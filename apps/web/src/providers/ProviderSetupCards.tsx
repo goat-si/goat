@@ -13,7 +13,7 @@ export function RepairCard({ e, onReinstall, busy }: { e: ServerProviderEntry; o
   const name = titleParts(e).name;
   const skipReinstall = isNonReinstallableFailure(e.probe.message);
   return (
-    <div role="group" aria-label={tr("providers.state.needsRepair")} style={{ borderRadius: 10, boxShadow: "var(--goat2-danger-border, #F2C9C9) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", gap: 10, marginTop: 10, padding: 14 }}>
+    <div role="group" aria-label={tr("providers.state.needsRepair")} style={{ borderRadius: "var(--radius-control)", boxShadow: "var(--goat2-danger-border, #F2C9C9) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", gap: 10, marginTop: 10, padding: 14 }}>
       <div style={text(14, INK, 600)}>{e.probe.message ? tr("providers.repair.cantStartReason", { name, reason: lower(e.probe.message) }) : tr("providers.repair.cantStart", { name })}</div>
       {skipReinstall ? null : (
         <>
@@ -37,7 +37,7 @@ export function InstallCard({ e, onInstall, busy }: { e: ServerProviderEntry; on
   const tr = useWebT();
   const name = titleParts(e).name;
   return (
-    <div role="group" aria-label={tr("providers.badge.notInstalled")} style={{ borderRadius: 10, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", gap: 10, marginTop: 10, padding: 14 }}>
+    <div role="group" aria-label={tr("providers.badge.notInstalled")} style={{ borderRadius: "var(--radius-control)", boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", gap: 10, marginTop: 10, padding: 14 }}>
       <div style={text(14, INK, 600)}>{tr("providers.install.notInstalled", { name })}</div>
       <div style={text(13, MUTED)}>{onInstall ? tr("providers.install.auto", { name }) : tr("providers.install.manual", { name })}</div>
       {onInstall ? <div style={{ display: "flex", gap: 8 }}><Button primary onClick={onInstall} disabled={busy}>{tr("providers.action.install")}</Button></div> : null}

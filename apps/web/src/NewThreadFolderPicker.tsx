@@ -68,7 +68,7 @@ export function NewThreadFolderPicker({ supported }: { readonly supported: boole
             setPath("");
             setError("");
           }}>
-            <input className="min-w-0 flex-1 rounded border border-input px-2 py-1 text-sm"
+            <input className="min-w-0 flex-1 rounded-sm border border-input px-2 py-1 text-sm"
               aria-label={t("settings.projects.add.folderAria")} placeholder={t("newThread.folders.absolute")}
               value={path} onChange={(event) => { setPath(event.target.value); setError(""); }} />
             <Button type="submit" size="xs" variant="outline" disabled={!path.trim()}>{t("providers.action.add")}</Button>
@@ -79,7 +79,7 @@ export function NewThreadFolderPicker({ supported }: { readonly supported: boole
         {choices.size > 0 && <div className="flex max-h-48 flex-col gap-1 overflow-y-auto">
           {[...choices.values()].map((folder) => {
             const checked = roots.includes(folder);
-            return <label key={folder} className="flex cursor-pointer items-center gap-2 rounded px-1 py-1 text-xs hover:bg-accent">
+            return <label key={folder} className="flex cursor-pointer items-center gap-2 rounded-sm px-1 py-1 text-xs hover:bg-accent">
               <input type="checkbox" checked={checked} disabled={!supported && !checked}
                 onChange={() => checked ? removeNewThreadFolder(folder) : addNewThreadFolders([folder])} />
               <span className="break-all">{folder}</span>

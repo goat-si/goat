@@ -50,7 +50,7 @@ const TOUCH_BTN: CSSProperties = {
   minHeight: 44,
   minWidth: 44,
   padding: "8px 14px",
-  borderRadius: 10,
+  borderRadius: "var(--radius-control)",
   border: `1px solid ${INPUT_BORDER}`,
   backgroundColor: SURFACE,
   color: INK,
@@ -178,7 +178,7 @@ export function MobileLiteWorkspace({
             minHeight: 44,
             minWidth: 44,
             padding: "0 12px",
-            borderRadius: 8,
+            borderRadius: "calc(var(--radius-control) - 2px)",
             border: `1px solid ${INPUT_BORDER}`,
             backgroundColor: SURFACE_SUBTLE,
             color: INK,
@@ -216,7 +216,7 @@ export function MobileLiteWorkspace({
               <div
                 style={{
                   border: `1px solid ${BORDER}`,
-                  borderRadius: 10,
+                  borderRadius: "var(--radius-control)",
                   padding: 16,
                   backgroundColor: SURFACE_SUBTLE,
                   fontSize: 13,
@@ -236,7 +236,7 @@ export function MobileLiteWorkspace({
                         width: "100%",
                         minHeight: 56,
                         padding: "11px 12px",
-                        borderRadius: 10,
+                        borderRadius: "var(--radius-control)",
                         border: `1px solid ${isSelected ? INK : BORDER}`,
                         backgroundColor: isSelected ? SURFACE_SUBTLE : SURFACE,
                         textAlign: "left",
@@ -321,7 +321,7 @@ export function MobileLiteWorkspace({
                   flex: 1,
                   minHeight: 44,
                   padding: "0 12px",
-                  borderRadius: 10,
+                  borderRadius: "var(--radius-control)",
                   border: `1px solid ${INPUT_BORDER}`,
                   backgroundColor: SURFACE,
                   color: INK,
@@ -358,7 +358,7 @@ export function MobileLiteWorkspace({
               <div
                 style={{
                   border: `1px solid ${BORDER}`,
-                  borderRadius: 10,
+                  borderRadius: "var(--radius-control)",
                   padding: 16,
                   backgroundColor: SURFACE_SUBTLE,
                   fontSize: 13,
@@ -374,7 +374,7 @@ export function MobileLiteWorkspace({
                   data-hosted-mobile-approval={item.approvalId}
                   style={{
                     border: `1px solid ${BORDER}`,
-                    borderRadius: 10,
+                    borderRadius: "var(--radius-control)",
                     padding: 14,
                     backgroundColor: SURFACE,
                     display: "flex",
@@ -388,7 +388,7 @@ export function MobileLiteWorkspace({
                         fontFamily: MONO,
                         fontSize: 12,
                         padding: "2px 7px",
-                        borderRadius: 6,
+                        borderRadius: "var(--radius-mark)",
                         border: `1px solid ${BORDER}`,
                         backgroundColor: SURFACE_SUBTLE,
                         color: INK,
@@ -470,7 +470,7 @@ export function MobileLiteWorkspace({
               <div
                 style={{
                   border: `1px solid ${BORDER}`,
-                  borderRadius: 10,
+                  borderRadius: "var(--radius-control)",
                   padding: 16,
                   backgroundColor: SURFACE_SUBTLE,
                   fontSize: 13,
@@ -486,7 +486,7 @@ export function MobileLiteWorkspace({
                   data-hosted-mobile-host={host.nodeId}
                   style={{
                     border: `1px solid ${BORDER}`,
-                    borderRadius: 10,
+                    borderRadius: "var(--radius-control)",
                     padding: 14,
                     backgroundColor: SURFACE,
                     display: "flex",
@@ -612,7 +612,7 @@ export function MobileLiteWorkspace({
                 gap: 3,
                 minHeight: 48,
                 padding: "4px 6px",
-                borderRadius: 10,
+                borderRadius: "var(--radius-control)",
                 border: `1px solid ${active ? INPUT_BORDER : "transparent"}`,
                 backgroundColor: active ? SURFACE_SUBTLE : "transparent",
                 color: active ? INK : MUTED,

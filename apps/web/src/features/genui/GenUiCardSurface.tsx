@@ -39,7 +39,7 @@ export function GenUiCard(props: GenUiCardProps) {
         data-genui-skeleton="true"
         style={{
           marginBlock: 8,
-          borderRadius: 10,
+          borderRadius: "var(--radius-control)",
           border: "1px solid var(--border-subtle)",
           backgroundColor: "var(--surface-code-well)",
           padding: "14px 16px",
@@ -69,7 +69,7 @@ export function GenUiCard(props: GenUiCardProps) {
         data-genui-dismissed="true"
         style={{
           marginBlock: 8,
-          borderRadius: 10,
+          borderRadius: "var(--radius-control)",
           border: "1px solid var(--border-subtle)",
           backgroundColor: "var(--surface-code-well)",
           padding: "8px 12px",
@@ -89,7 +89,7 @@ export function GenUiCard(props: GenUiCardProps) {
           style={{
             backgroundColor: "var(--surface-bevel-inner)",
             border: "1px solid var(--border-bevel-inner)",
-            borderRadius: 6,
+            borderRadius: "var(--radius-mark)",
             color: "var(--fg-primary)",
             cursor: "pointer",
             fontSize: 12,
@@ -154,7 +154,7 @@ export function GenUiCard(props: GenUiCardProps) {
       data-genui-final={isFinal ? "true" : "false"}
       style={{
         marginBlock: 8,
-        borderRadius: 10,
+        borderRadius: "var(--radius-control)",
         border: "1px solid var(--border-subtle)",
         backgroundColor: "var(--surface-code-well)",
         padding: "12px 14px",
@@ -186,7 +186,7 @@ export function GenUiCard(props: GenUiCardProps) {
               style={{
                 backgroundColor: "transparent",
                 border: "1px solid var(--border-subtle)",
-                borderRadius: 6,
+                borderRadius: "var(--radius-mark)",
                 color: "var(--fg-muted)",
                 cursor: "pointer",
                 fontSize: 12,

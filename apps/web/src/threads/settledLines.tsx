@@ -44,8 +44,8 @@ export function TimelineReplaySkeleton() {
       <div className="chat-content-lane flex flex-col gap-4">
         {[0, 1, 2].map((index) => (
           <div key={index} aria-hidden="true" className={index % 2 === 0 ? "ml-auto w-2/5 space-y-2" : "w-4/5 space-y-2"}>
-            <span className="block h-3.5 w-full animate-pulse rounded bg-muted" />
-            <span className="block h-3.5 w-3/4 animate-pulse rounded bg-muted" />
+            <span className="block h-3.5 w-full animate-pulse rounded-sm bg-muted" />
+            <span className="block h-3.5 w-3/4 animate-pulse rounded-sm bg-muted" />
           </div>
         ))}
       </div>

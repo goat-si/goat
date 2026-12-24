@@ -92,7 +92,7 @@ export function ProofTimelineCard({
         style={{
           backgroundColor: "var(--surface-code-well)",
           border: "1px solid var(--border-subtle)",
-          borderRadius: 10,
+          borderRadius: "var(--radius-control)",
           padding: "8px 10px",
           fontSize: 12,
           color: "var(--fg-muted)",
@@ -111,7 +111,7 @@ export function ProofTimelineCard({
         style={{
           backgroundColor: "var(--surface-code-well)",
           border: "1px solid var(--border-subtle)",
-          borderRadius: 10,
+          borderRadius: "var(--radius-control)",
           padding: "8px 10px",
           fontSize: 12,
           color: "var(--fg-muted)",
@@ -139,7 +139,7 @@ export function ProofTimelineCard({
       style={{
         backgroundColor: "var(--surface-code-well)",
         border: "1px solid var(--border-subtle)",
-        borderRadius: 10,
+        borderRadius: "var(--radius-control)",
         padding: "10px 12px",
         display: "flex",
         flexDirection: "column",
@@ -209,7 +209,7 @@ export function ProofTimelineCard({
               style={{
                 backgroundColor: "var(--surface-well)",
                 border: "1px solid var(--border-bevel-inner)",
-                borderRadius: 6,
+                borderRadius: "var(--radius-mark)",
                 color: "var(--fg-primary)",
                 cursor: "pointer",
                 fontSize: 12,
@@ -227,7 +227,7 @@ export function ProofTimelineCard({
               style={{
                 backgroundColor: snapshot.playing ? "var(--fg-primary)" : "var(--surface-well)",
                 border: "1px solid var(--border-bevel-inner)",
-                borderRadius: 6,
+                borderRadius: "var(--radius-mark)",
                 color: snapshot.playing ? "var(--fg-on-primary)" : "var(--fg-primary)",
                 cursor: "pointer",
                 fontSize: 12,
@@ -245,7 +245,7 @@ export function ProofTimelineCard({
               style={{
                 backgroundColor: "var(--surface-well)",
                 border: "1px solid var(--border-bevel-inner)",
-                borderRadius: 6,
+                borderRadius: "var(--radius-mark)",
                 color: "var(--fg-primary)",
                 cursor: "pointer",
                 fontSize: 12,
@@ -290,7 +290,7 @@ export function ProofTimelineCard({
                 border: selected
                   ? "1px solid var(--border-bevel-inner)"
                   : "1px solid transparent",
-                borderRadius: 7,
+                borderRadius: "calc(var(--radius-mark) + 1px)",
                 color: selected ? "var(--fg-primary)" : "var(--fg-muted)",
                 cursor: "pointer",
                 fontSize: 12,
@@ -373,7 +373,7 @@ export function ProofTimelineCard({
               maxHeight: 200,
               width: "100%",
               objectFit: "contain",
-              borderRadius: 8,
+              borderRadius: "calc(var(--radius-control) - 2px)",
               border: "1px solid var(--border-subtle)",
               backgroundColor: "var(--surface-well)",
             }}

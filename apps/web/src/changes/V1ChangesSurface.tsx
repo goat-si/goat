@@ -312,7 +312,7 @@ export function ChangesFilterToolbar({
                     type="button"
                     data-changes-file-jump={file.path}
                     onClick={() => onSelectFile(file.path)}
-                    className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded border border-border/60 bg-muted/30 px-1.5 py-0.5 font-mono text-xs text-foreground hover:border-border hover:bg-muted/70"
+                    className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm border border-border/60 bg-muted/30 px-1.5 py-0.5 font-mono text-xs text-foreground hover:border-border hover:bg-muted/70"
                   >
                     <span className={`font-semibold ${badge.className}`}>{badge.code}</span>
                     <span className="truncate">{file.path}</span>

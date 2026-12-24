@@ -56,8 +56,8 @@ export function FleetDevicesTab() {
                     {tr("settings.deviceSettings.scanningPhysical")}
                   </span>
                   <div data-goat-skeleton-delay="" aria-hidden="true" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                    <span className="goat2-skeleton-bar" style={{ borderRadius: 10, height: 52, width: "100%" }} />
-                    <span className="goat2-skeleton-bar" style={{ borderRadius: 10, height: 52, width: "100%" }} />
+                    <span className="goat2-skeleton-bar" style={{ borderRadius: "var(--radius-control)", height: 52, width: "100%" }} />
+                    <span className="goat2-skeleton-bar" style={{ borderRadius: "var(--radius-control)", height: 52, width: "100%" }} />
                   </div>
                 </div>
               }

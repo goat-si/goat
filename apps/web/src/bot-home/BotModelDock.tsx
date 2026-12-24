@@ -264,7 +264,7 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
         {primary === "use_for_reply" && candidates.length > 1 ? (
           <select className="goat2-select" aria-label={webReplyOverrideModelLabel(locale)} data-model-dock-pick="" value={String(Math.min(pick, candidates.length - 1))} disabled={busy}
             onChange={(e) => setPick(Number(e.target.value))}
-            style={{ ...text(12, INK, 500), backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)", border: "1px solid var(--goat2-input-border, #DFDFDF)", borderRadius: 7, height: 28, maxWidth: 180, padding: "0 28px 0 8px" }}>
+            style={{ ...text(12, INK, 500), backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)", border: "1px solid var(--goat2-input-border, #DFDFDF)", borderRadius: "calc(var(--radius-mark) + 1px)", height: 28, maxWidth: 180, padding: "0 28px 0 8px" }}>
             {candidates.map((c, i) => <option key={i} value={String(i)}>{modelName(providers, c)}</option>)}
           </select>
         ) : primary === "use_for_reply" && chosen ? (

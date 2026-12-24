@@ -53,7 +53,7 @@ export function StageRail({
                 </span>
                 {row.subject ? <span className="min-w-0 truncate text-muted-foreground">{row.subject}</span> : null}
                 {row.shortcut ? (
-                  <kbd className="shrink-0 rounded border border-border px-1 font-mono text-muted-foreground text-xs">{formatStageShortcut(row.shortcut)}</kbd>
+                  <kbd className="shrink-0 rounded-sm border border-border px-1 font-mono text-muted-foreground text-xs">{formatStageShortcut(row.shortcut)}</kbd>
                 ) : null}
               </li>
             ))}

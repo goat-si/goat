@@ -44,7 +44,7 @@ export interface PastedTextViewerProps {
 /** Revisions kept for undo and redo while the viewer is open, by total characters (always at least one step). */
 const HISTORY_MAX_CHARS = 32_000_000;
 const ICON_BUTTON =
-  "inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40";
+  "inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40";
 
 interface RevisionHistory {
   readonly past: ReadonlyArray<LargePasteChip>;
@@ -290,7 +290,7 @@ function PastedTextViewerBody(props: {
           <button
             type="button"
             data-pasted-text-copy=""
-            className="inline-flex h-7 items-center gap-1 rounded px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="inline-flex h-7 items-center gap-1 rounded-sm px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             onClick={copy}
           >
             <CopyIcon className="size-3.5" aria-hidden="true" />
@@ -331,7 +331,7 @@ function PastedTextViewerBody(props: {
         <div className="flex items-center gap-2 border-t border-border/60 px-3 py-1.5 text-xs text-muted-foreground">
           <span id={hintId} className="min-w-0 truncate">{t("composer.pastedTextEditHint")}</span>
           {history.past.length > 0 ? (
-            <span data-pasted-text-edited="" className="shrink-0 rounded border border-border/80 px-1">
+            <span data-pasted-text-edited="" className="shrink-0 rounded-sm border border-border/80 px-1">
               {t("composer.pastedTextEdited")}
             </span>
           ) : null}

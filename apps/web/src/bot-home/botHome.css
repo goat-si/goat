@@ -11,7 +11,7 @@
   appearance: none;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   color: var(--goat2-ink, #0D0D0D);
   cursor: pointer;
@@ -78,7 +78,7 @@
   align-items: center;
   background: var(--goat2-surface-subtle, #FAFAFA);
   border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   color: var(--goat2-ink-secondary, #3C3C3C);
   display: inline-flex;
@@ -92,7 +92,7 @@
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   cursor: pointer;
   display: flex;
@@ -112,7 +112,7 @@
   appearance: none;
   background: var(--goat2-input-bg, #EDEDED);
   border: none;
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   color: var(--goat2-faint, #8F8F8F);
   cursor: pointer;
@@ -130,7 +130,7 @@
 }
 .bh-kbd {
   border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 4px;
+  border-radius: max(0px, calc(var(--radius-mark) - 2px));
   color: var(--goat2-muted, #5D5D5D);
   font-size: 12px;
   line-height: 16px;
@@ -159,7 +159,7 @@
   --face-surface: var(--goat2-sidebar, var(--surface-sidebar, #F6F6F8));
   align-items: center;
   border: 1px solid transparent;
-  border-radius: 12px;
+  border-radius: var(--radius-row);
   box-sizing: border-box;
   cursor: pointer;
   display: flex;
@@ -176,7 +176,7 @@
   --face-surface: var(--goat2-selected-strong, #EFEFF0);
   background: var(--goat2-selected-strong, #EFEFF0);
   border-color: var(--border-bevel-inner, rgb(0 0 0 / 9.2%));
-  border-radius: 12px;
+  border-radius: var(--radius-row);
 }
 .bh-tile-face { height: 44px; position: relative; width: 44px; }
 .bh-tile-name {
@@ -329,7 +329,7 @@
   appearance: none;
   background: var(--goat2-canvas, #FFFFFF);
   border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   color: var(--goat2-ink, #0D0D0D);
   cursor: pointer;
   display: inline-flex;
@@ -354,7 +354,7 @@
 .bh-card {
   background: var(--surface-code-well, var(--goat2-canvas, #FFFFFF));
   border: 1px solid var(--border-subtle, var(--goat2-border, #ECECEC));
-  border-radius: 16px;
+  border-radius: var(--radius-card);
   box-sizing: border-box;
 }
 /* INV-03: Chips nested inside cards use tonal fill only (zero nested pill border). */
@@ -504,7 +504,7 @@
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   color: var(--fg-muted);
   cursor: pointer;
   font-family: var(--font-sans);
@@ -520,7 +520,7 @@
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 7px;
+  border-radius: calc(var(--radius-mark) + 1px);
   color: var(--goat2-muted, #5D5D5D);
   cursor: pointer;
   display: inline-flex;
@@ -545,7 +545,7 @@
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 7px;
+  border-radius: calc(var(--radius-mark) + 1px);
   color: var(--goat2-muted, #5D5D5D);
   cursor: pointer;
   display: inline-flex;
@@ -667,7 +667,7 @@ button.bh-group-row:hover { background: var(--goat2-surface-muted, #F3F3F4); }
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   color: var(--fg-link);
   cursor: pointer;
   display: inline-flex;
@@ -725,7 +725,7 @@ button.bh-group-row:hover .bh-row-chevron { color: var(--goat2-muted, #5D5D5D); 
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   color: var(--goat2-muted, #5D5D5D);
   cursor: pointer;
   display: inline-flex;
@@ -815,7 +815,7 @@ button.bh-group-row:focus-visible,
   align-items: center;
   background: var(--goat2-canvas, #FFFFFF);
   border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   color: var(--goat2-ink, #0D0D0D);
   display: inline-flex;
@@ -832,7 +832,7 @@ button.bh-group-row:focus-visible,
 .bh-search-field {
   align-items: center;
   background: var(--goat2-input-bg, #EDEDED);
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   color: var(--goat2-muted, #5D5D5D);
   display: flex;
@@ -864,7 +864,7 @@ button.bh-group-row:focus-visible,
 .bh-input::placeholder { color: var(--goat2-faint, #8F8F8F); opacity: 1; }
 .bh-file-row {
   align-items: center;
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   display: flex;
   gap: 10px;
   min-height: 44px;
@@ -876,7 +876,7 @@ button.bh-group-row:focus-visible,
   align-items: center;
   background: var(--goat2-surface-subtle, #FAFAFA);
   border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   color: var(--goat2-ink-secondary, #3C3C3C);
   display: inline-flex;
@@ -1041,7 +1041,7 @@ button.bh-group-row:focus-visible,
   align-items: center;
   background: var(--goat2-surface-subtle, #FAFAFA);
   border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   color: var(--goat2-ink, #0D0D0D);
   display: flex;
@@ -1106,7 +1106,7 @@ button.bh-group-row:focus-visible,
   appearance: none;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: calc(var(--radius-mark) + 1px);
   box-sizing: border-box;
   color: var(--goat2-muted, #5D5D5D);
   cursor: pointer;
@@ -1306,7 +1306,7 @@ button.bh-group-row:focus-visible,
   appearance: none;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 16px;
+  border-radius: var(--radius-card);
   cursor: pointer;
   display: inline-flex;
   position: relative;
@@ -1328,7 +1328,7 @@ button.bh-group-row:focus-visible,
   inset-block-end: 0;
   background: var(--surface-popover);
   padding-inline: 0.25rem;
-  border-radius: 0.25rem;
+  border-radius: max(0px, calc(var(--radius-mark) - 2px));
   white-space: nowrap;
   color: var(--goat2-muted, #5D5D5D);
   font-size: 12px;
@@ -1347,7 +1347,7 @@ button.bh-group-row:focus-visible,
 .bh-inspector-face-popover {
   background: var(--goat2-popover, #FFFFFF);
   border: 1px solid var(--goat2-card-border, var(--goat2-border, #ECECEC));
-  border-radius: 14px;
+  border-radius: var(--radius-menu);
   box-shadow: var(--goat2-shadow-popover, 0 12px 32px rgb(0 0 0 / 16%));
   box-sizing: border-box;
   margin-top: 8px;
@@ -1374,7 +1374,7 @@ button.bh-group-row:focus-visible,
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   color: var(--goat2-muted, #5D5D5D);
   cursor: pointer;
   font: inherit;
@@ -1393,7 +1393,7 @@ button.bh-group-row:focus-visible,
   align-items: center;
   background: var(--surface-code-well, var(--goat2-surface-subtle, #FAFAFA));
   border: 1px solid var(--border-subtle, var(--goat2-border, #ECECEC));
-  border-radius: 16px;
+  border-radius: var(--radius-card);
   display: flex;
   gap: 12px;
   padding: 10px 12px;
@@ -1454,7 +1454,7 @@ button.bh-group-row:focus-visible,
   appearance: none;
   background: var(--goat2-surface-subtle, #FAFAFA);
   border: 1px solid transparent;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   box-sizing: border-box;
   cursor: pointer;
   display: flex;
@@ -1496,7 +1496,7 @@ button.bh-group-row:focus-visible,
 .bh-face-ai-textarea {
   background: var(--goat2-surface-subtle, #FAFAFA);
   border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   color: var(--goat2-ink, #0D0D0D);
   font: inherit;
@@ -1535,7 +1535,7 @@ button.bh-group-row:focus-visible,
 .bh-face-ai-empty {
   background: var(--goat2-surface-subtle, #FAFAFA);
   border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   color: var(--goat2-muted, #5D5D5D);
   display: flex;
   flex-direction: column;
@@ -1549,7 +1549,7 @@ button.bh-group-row:focus-visible,
   align-items: center;
   background: var(--goat2-surface-subtle, #FAFAFA);
   border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 12px;
+  border-radius: var(--radius-row);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1570,7 +1570,7 @@ button.bh-group-row:focus-visible,
   align-items: center;
   background: var(--goat2-surface-subtle, #FAFAFA);
   border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 12px;
+  border-radius: var(--radius-row);
   display: flex;
   gap: 12px;
   padding: 10px 12px;
@@ -1585,7 +1585,7 @@ button.bh-group-row:focus-visible,
   appearance: none;
   background: var(--goat2-surface-subtle, #FAFAFA);
   border: 1.5px dashed var(--goat2-border-strong, #DADADA);
-  border-radius: 12px;
+  border-radius: var(--radius-row);
   color: var(--goat2-ink, #0D0D0D);
   cursor: pointer;
   display: flex;

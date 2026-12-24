@@ -350,7 +350,7 @@ export function ReportProblemDialog({
                 resize: "vertical",
                 minHeight: 88,
                 padding: "10px 12px",
-                borderRadius: 10,
+                borderRadius: "var(--radius-control)",
                 lineHeight: "19px",
               }}
             />
@@ -362,7 +362,7 @@ export function ReportProblemDialog({
               flexDirection: "column",
               gap: 10,
               padding: "12px 14px",
-              borderRadius: 10,
+              borderRadius: "var(--radius-control)",
               backgroundColor: "var(--surface-code-well)",
               border: "1px solid var(--border-subtle)",
             }}
@@ -507,7 +507,7 @@ export function ReportProblemDialog({
                 flexDirection: "column",
                 gap: 8,
                 padding: 10,
-                borderRadius: 10,
+                borderRadius: "var(--radius-control)",
                 backgroundColor: "var(--surface-code-well)",
                 border: "1px solid var(--border-subtle)",
               }}
@@ -525,7 +525,7 @@ export function ReportProblemDialog({
                         style={{
                           height: 24,
                           paddingInline: 8,
-                          borderRadius: 6,
+                          borderRadius: "var(--radius-mark)",
                           border: active
                             ? "1px solid var(--border-bevel-inner)"
                             : "1px solid transparent",

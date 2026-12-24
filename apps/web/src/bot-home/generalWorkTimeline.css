@@ -35,7 +35,7 @@
 .gw-track :is(.gw-actions, dialog) button, .gw-track .gw-result {
   border: thin solid var(--goat2-border);
   background: var(--goat2-surface);
-  border-radius: .55rem;
+  border-radius: calc(var(--radius-control) - 1.2px);
   padding: .36rem .75rem;
   font-size: .875rem;
   font-weight: 500;
@@ -47,7 +47,7 @@
   font: inherit;
   text-align: start;
   border: none;
-  border-radius: .5rem;
+  border-radius: calc(var(--radius-control) - 2px);
   transition: background-color 90ms ease-out;
 }
 .gw-track button:where(:not(.bh-worker-answer *)):disabled { opacity: .55; cursor: default; }

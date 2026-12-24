@@ -526,19 +526,19 @@ export function V1PullRequestDetailSurface({
               <span className="sr-only">{webT("pullRequest.loadingProgress")}</span>
               <div className="space-y-2 rounded-xl border border-border bg-background p-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span aria-hidden="true" className="h-3.5 w-20 rounded bg-muted" />
-                  <span aria-hidden="true" className="h-3 w-24 rounded bg-muted" />
+                  <span aria-hidden="true" className="h-3.5 w-20 rounded-sm bg-muted" />
+                  <span aria-hidden="true" className="h-3 w-24 rounded-sm bg-muted" />
                 </div>
                 <div className="space-y-1.5 pt-1">
-                  <span aria-hidden="true" className="block h-3 w-full rounded bg-muted" />
-                  <span aria-hidden="true" className="block h-3 w-4/5 rounded bg-muted" />
+                  <span aria-hidden="true" className="block h-3 w-full rounded-sm bg-muted" />
+                  <span aria-hidden="true" className="block h-3 w-4/5 rounded-sm bg-muted" />
                 </div>
               </div>
               <div className="space-y-2">
-                <span aria-hidden="true" className="block h-3 w-24 rounded bg-muted" />
-                <span aria-hidden="true" className="block h-3 w-full rounded bg-muted" />
-                <span aria-hidden="true" className="block h-3 w-5/6 rounded bg-muted" />
-                <span aria-hidden="true" className="block h-3 w-2/3 rounded bg-muted" />
+                <span aria-hidden="true" className="block h-3 w-24 rounded-sm bg-muted" />
+                <span aria-hidden="true" className="block h-3 w-full rounded-sm bg-muted" />
+                <span aria-hidden="true" className="block h-3 w-5/6 rounded-sm bg-muted" />
+                <span aria-hidden="true" className="block h-3 w-2/3 rounded-sm bg-muted" />
               </div>
             </div>
           ) : !activeDetail ? (
