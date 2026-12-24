@@ -53,6 +53,19 @@ system messages without a menu. Steps 3, 5 and 7 and the limits above are the an
 
 Stop and ask the owner if a real touch shows that selecting moves the feed, blocks a scroll or breaks a link, and UIKit offers no way out.
 
+## What real touches showed
+
+Checked by hand on `GOAT Dev iPhone` (iOS 27.3) in the app's demo mode, in Bot Chat and in a thread with a running turn.
+
+- A long press selects the word in place, with the system's handles and a small edit menu. The feed stands still.
+- Scrolls and flings that start on words, also on selected ones, move the feed as before.
+- **Found and fixed:** with the keyboard open, a press selected another word. The text takes the focus, the keyboard closes, the feed
+  moves down, and UIKit asks again for the words at the finger. `MessageSelectionTouch.swift` watches the finger without taking a touch.
+  While the finger stands still and the text has moved, the text view answers with the place that was pressed.
+- **Found and fixed:** a handle held at the edge did not scroll the feed. UIKit does that only for a text view that scrolls by itself. The
+  same file scrolls the feed in animated steps, which both feeds count as the reader's own scroll, so nothing takes them back to the end.
+- The selection on the dark bubble of Bot Chat was hard to see. It uses the blue of the dark palette in both appearances.
+
 ## Tests first
 
 `Build32InlineSelectionTests` (Simulator) asks every view around a message whether it would open a menu for a press on the words.
