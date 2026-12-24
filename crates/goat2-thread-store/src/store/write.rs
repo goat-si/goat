@@ -84,8 +84,9 @@ impl Store {
             };
             let (blob, full_item) = (write(blobs.blob)?, write(blobs.full_item)?);
             if let LogEvent::ItemCompleted(item) = &mut lines[i].event {
-                item.blob = blob;
-                item.full_item = full_item;
+                // An item can come with its blobs already in place.
+                item.blob = blob.or(item.blob.take());
+                item.full_item = full_item.or(item.full_item.take());
             }
         }
         let mut bytes = Vec::new();

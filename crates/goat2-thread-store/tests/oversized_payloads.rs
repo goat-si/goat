@@ -345,6 +345,31 @@ fn a_cut_event_never_keeps_part_of_a_secret() {
     assert!(!log_text(dir.path(), "t").contains("abcdefgh"));
 }
 
+/// An item written with blobs that are already in place keeps its references.
+#[test]
+fn an_item_keeps_the_blobs_it_came_with() {
+    let (dir, store, t) = running_thread();
+    let LogEvent::ItemCompleted(mut item) = item(
+        "r1",
+        "a1",
+        json!({"type":"assistant_message","messageId":"m1","text":"start","streaming":false}),
+    ) else {
+        unreachable!()
+    };
+    let given = |path: &str| BlobRef {
+        path: path.into(),
+        size_bytes: 9,
+    };
+    item.blob = Some(given("blobs/text"));
+    item.full_item = Some(given("blobs/whole"));
+    store
+        .append(&t, vec![LogEvent::ItemCompleted(item)])
+        .unwrap();
+    let line = raw_line(dir.path(), "a1");
+    assert_eq!(line["blob"]["path"], "blobs/text");
+    assert_eq!(line["fullItem"]["path"], "blobs/whole");
+}
+
 /// The whole copy goes into the thread's cold pack with the other text blobs and is read from it.
 #[test]
 fn a_whole_item_is_packed_and_read_back() {

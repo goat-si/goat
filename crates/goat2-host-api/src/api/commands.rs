@@ -57,6 +57,13 @@ impl Refusal {
             ..Self::new(code, message)
         }
     }
+
+    /// Whether the request surely left nothing behind. Not so for a thread out of use, although a
+    /// repeat may run again: the line whose write failed is only dropped by the thread's recovery,
+    /// and a host that dies before that can still find it in the log.
+    pub fn nothing_written(&self) -> bool {
+        self.passing && self.code != Reason::RestartRequired
+    }
 }
 
 /// The domain reasons a command can fail with (contracts R7), each with its v1 code.

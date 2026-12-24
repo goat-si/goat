@@ -1,5 +1,4 @@
-//! A thread stopped by a failed log write comes back on its own (#7241): its log is tried again on
-//! a backoff, while every other thread keeps running.
+//! A thread stopped by a failed log write comes back on its own, tried again on a backoff (#7241).
 
 use super::*;
 use goat2_host_kit::backoff::BackoffPolicy;
@@ -72,12 +71,8 @@ impl Actor {
             self.arm_idle_in(after);
         }
         let _ = self.tx.send(Msg::Tick);
-        let task = tokio::spawn(crate::core::settle::settle_recovered(
-            host.clone(),
-            id,
-            head,
-        ));
-        host.track(&task);
+        let settle = crate::core::settle::settle_recovered(host.clone(), id, head);
+        host.track(&tokio::spawn(settle));
     }
 
     /// No engine start, preparation, restore, fork or answer of the old state is still to come.

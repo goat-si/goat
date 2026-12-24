@@ -57,7 +57,9 @@ An independent plan audit (Opus 5.6, high) found no P0 and six P1s; decisions 5 
    actor then starts over from the store, as after a restart, and its queue goes on.
 7. **Lost child results.** After a recovery, a child result sent while the parent (or both) was stopped
    is reported once. Startup and recovery share the code.
-8. **A refused message can be sent again** under its own request id once the thread is back.
+8. **A refused message can be sent again** under its own request id once the thread is back. Its uploads
+   stay marked as sent, and a merge back keeps its receipt: a host that dies before the recovery can
+   still find the failed line in the log.
 9. **Purge and cold storage.** A connector purge drops `fullItem` with `blob`, also for a person's message
    it rewrote. Cold packing packs both.
 10. **The final review of the first commit** (Opus 5.6, high) found no P0 and two P1s, both fixed. A bot
