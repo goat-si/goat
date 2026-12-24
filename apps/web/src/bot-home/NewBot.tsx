@@ -23,6 +23,7 @@ import { useProviderEntries, useProvidersRefused } from "../providers/context.ts
 import { ModelChip, selectionToSend, startableSelection, type Selection } from "../providers/ModelChip.tsx";
 import { Chevron } from "../providers/ui.tsx";
 import { useWebT, webT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import { useWelcomeDefault } from "../onboarding/useWelcomeDefault.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { BotFacePicker } from "./BotFacePicker.tsx";
@@ -274,7 +275,7 @@ function NewBotForm({ onClose, onCreated, scopedMachine, draft, machine, blocked
       if (machine) onCreated(r.value.botId, machine, r.value.threadId);
       else onCreated(r.value.botId);
     } else {
-      setError(r.error?.message ?? t("newBot.createFailed"));
+      setError(r.error?.message ? localizeHostError(r.error.message) : t("newBot.createFailed"));
     }
   };
   return (

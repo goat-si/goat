@@ -1,4 +1,4 @@
-import { useWebT } from "../../i18n/index.ts";
+import { useWebLocale, useWebT } from "../../i18n/index.ts";
 // Seam: renders the inner GOAT tool calls of a Universal Code Mode (`goat_run`) cell beneath the parent
 // WorkLogRow as one quiet summary line (path chips, status words, total time) that opens into flat, indented
 // sub-rows. Owner-approved design B + C (2026-12-09): no card box, no second header, no green success marks.
@@ -6,6 +6,7 @@ import { use, useState } from "react";
 import type { CodeRunInnerCall } from "@goat2/contracts-rs";
 import { ChevronRightIcon } from "../solar";
 import { cn } from "../../lib/utils";
+import { localizeDurationText } from "../../durationText.ts";
 import { ToolRowDecorationsContext } from "../../timeline/toolRowDecorations.ts";
 import { isRecord } from "~/lib/records.ts";
 
@@ -193,6 +194,7 @@ function CallStatusMark({ status }: { readonly status: NormalizedCallStatus }) {
 
 export function CodeModeInnerCallsCard({ itemId }: { readonly itemId: string | undefined }) {
   const t = useWebT();
+  const locale = useWebLocale();
   const decoration = use(ToolRowDecorationsContext).get(itemId ?? "");
   const innerCalls = decoration?.innerCalls;
   const [listOpen, setListOpen] = useState(false);
@@ -235,7 +237,7 @@ export function CodeModeInnerCallsCard({ itemId }: { readonly itemId: string | u
     stoppedCount > 0 ? t(stoppedCount === 1 ? "chat.callsStoppedOne" : "chat.callsStoppedOther", { count: stoppedCount }) : null,
   ];
   // The accessible name carries what the line shows: the count, the status words and the time.
-  const accessibleName = [summaryLabel, ...statusWords, total !== undefined ? formatDuration(total) : null]
+  const accessibleName = [summaryLabel, ...statusWords, total !== undefined ? localizeDurationText(formatDuration(total), locale) : null]
     .filter((part): part is string => part !== null)
     .join(", ");
 
@@ -305,7 +307,7 @@ export function CodeModeInnerCallsCard({ itemId }: { readonly itemId: string | u
         ) : null}
         {total !== undefined ? (
           <span data-code-mode-total-duration="" className={statusWord}>
-            {formatDuration(total)}
+            {localizeDurationText(formatDuration(total), locale)}
           </span>
         ) : null}
         <ChevronRightIcon
@@ -350,7 +352,7 @@ export function CodeModeInnerCallsCard({ itemId }: { readonly itemId: string | u
                 <span className="min-w-0 flex-1" />
                 {ms !== undefined ? (
                   <span data-code-mode-call-duration="" className="shrink-0 text-2xs text-muted-foreground tabular-nums">
-                    {formatDuration(ms)}
+                    {localizeDurationText(formatDuration(ms), locale)}
                   </span>
                 ) : null}
                 {expandable ? (

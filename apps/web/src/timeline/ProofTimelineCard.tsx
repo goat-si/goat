@@ -5,7 +5,9 @@
 import "../i18n/groups/proofTimeline.ts";
 import { useState, useSyncExternalStore } from "react";
 import { SurfaceUseIcon } from "../components/icons/SurfaceUseIcons.tsx";
-import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { localizeDurationText } from "../durationText.ts";
+import { useWebLocale, useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { screenActionLabel, screenSubjectLabel } from "./screenCellRow.ts";
 import {
   createProofTimelineController,
   type ProofChapterOutcome,
@@ -69,6 +71,7 @@ export function ProofTimelineCard({
   isRemoteThread = false,
 }: ProofTimelineCardProps) {
   const t = useWebT();
+  const locale = useWebLocale();
   const [controllerState] = useState(() => ({
     key: `${threadId}\0${cellId}`,
     controller: createProofTimelineController(threadId, cellId, initialRecord, fetchDeps),
@@ -195,7 +198,7 @@ export function ProofTimelineCard({
               fontVariantNumeric: "tabular-nums",
             }}
           >
-            {formatMs(record.totalDurationMs)}
+            {localizeDurationText(formatMs(record.totalDurationMs), locale)}
           </span>
         </div>
 
@@ -303,7 +306,7 @@ export function ProofTimelineCard({
                 aria-hidden="true"
                 className="block size-3 shrink-0"
               />
-              <span>{chapter.verb}</span>
+              <span>{screenActionLabel(chapter.verb, locale)}</span>
             </button>
           );
         })}
@@ -334,9 +337,9 @@ export function ProofTimelineCard({
           <span style={{ fontWeight: 500, color: "var(--fg-primary)" }}>
             {t(surfaceLabelKey(active.surface))}
           </span>
-          <span>{active.verb}</span>
+          <span>{screenActionLabel(active.verb, locale)}</span>
           {active.targetLabel ? (
-            <span style={{ color: "var(--fg-muted)" }}>{active.targetLabel}</span>
+            <span style={{ color: "var(--fg-muted)" }}>{screenSubjectLabel(active.targetLabel, locale)}</span>
           ) : null}
           <span
             data-proof-outcome={active.outcome}
@@ -353,7 +356,7 @@ export function ProofTimelineCard({
           >
             {t(outcomeLabelKey(active.outcome))}
           </span>
-          <span style={{ color: "var(--fg-faint)" }}>{formatMs(active.durationMs)}</span>
+          <span style={{ color: "var(--fg-faint)" }}>{localizeDurationText(formatMs(active.durationMs), locale)}</span>
           {active.errorCode ? (
             <span style={{ fontFamily: "var(--font-mono)", color: "var(--signal-danger-text)" }}>
               {active.errorCode}
@@ -367,7 +370,7 @@ export function ProofTimelineCard({
             src={snapshot.frameUrl}
             alt={t("proofTimeline.frameAlt", {
               index: snapshot.activeIndex + 1,
-              verb: active.verb,
+              verb: screenActionLabel(active.verb, locale),
             })}
             style={{
               maxHeight: 200,

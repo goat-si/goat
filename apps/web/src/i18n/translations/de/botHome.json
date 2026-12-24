@@ -2,6 +2,8 @@
   "botHome.activity.channelsTitle": "Slack und Kanäle",
   "botHome.activity.slack": "Slack",
   "botHome.activity.summaryLabel": "Aktivitätsübersicht",
+  "botHome.avatar.noHost": "Kein verbundener Host verfügbar.",
+  "botHome.avatar.requestFailed": "Anfrage fehlgeschlagen ({status})",
   "botHome.cancelReply": "Antwort abbrechen",
   "botHome.computerBlocked": "Aufmerksamkeit nötig",
   "botHome.computerGoatOff": "GOAT ist aus",

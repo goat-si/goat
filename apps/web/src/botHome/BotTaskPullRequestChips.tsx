@@ -13,7 +13,8 @@ import { PULL_REQUEST_STATE_PRESENTATION, PullRequestGlyph } from "../components
 import "../index.css";
 import "../lift-entry.css";
 import { V1I18n } from "../i18n.tsx";
-import { useWebT } from "../i18n/index.ts";
+import { useWebT, webT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
+import "../i18n/groups/workerSteps.ts";
 
 /** The card's pull request fields read here (GOAT 2 ThreadCardPullRequest, structurally). */
 export interface BotTaskCardPullRequest {
@@ -39,13 +40,27 @@ export function botTaskPullRequestRow(pullRequests: ReadonlyArray<BotTaskCardPul
 
 const VISIBLE_PULL_REQUESTS = 2;
 
+type PullRequestChip = ReturnType<typeof goatBotRowPullRequests>["chips"][number];
+
+const SPOKEN_KEYS: Readonly<Record<PullRequestChip["state"], WebTranslationKey>> = {
+  open: "workerSteps.pullRequest.open",
+  merged: "workerSteps.pullRequest.merged",
+  closed: "workerSteps.pullRequest.closed",
+  unknown: "workerSteps.pullRequest.unknown",
+};
+const STATE_KEYS = {
+  open: "threadPr.state.open",
+  merged: "threadPr.state.merged",
+  closed: "threadPr.state.closed",
+} as const satisfies Readonly<Record<string, WebTranslationKey>>;
+
 /** What the chips say to a screen reader, for the row control's own name (the row button sets an explicit aria-label,
  * which hides the chips' sr-only names; v1's row takes its name from its text, GoatBotHomeWork.tsx:489-506). */
-export function botTaskPullRequestsSpokenLabel(pullRequests: ReadonlyArray<BotTaskCardPullRequest> | null | undefined): string | null {
+export function botTaskPullRequestsSpokenLabel(pullRequests: ReadonlyArray<BotTaskCardPullRequest> | null | undefined, locale?: WebLocale): string | null {
   if (!pullRequests || pullRequests.length === 0) return null;
   const { chips, more } = goatBotRowPullRequests(botTaskPullRequestRow(pullRequests), VISIBLE_PULL_REQUESTS);
-  const parts = chips.map((chip) => chip.accessibleName);
-  if (more > 0) parts.push(more === 1 ? "1 more pull request" : `${more} more pull requests`);
+  const parts = chips.map((chip) => webT(SPOKEN_KEYS[chip.state], { reference: chip.key }, locale));
+  if (more > 0) parts.push(more === 1 ? webT("botHome.tasks.morePullRequestOne", undefined, locale) : webT("botHome.tasks.morePullRequests", { count: more }, locale));
   return parts.length > 0 ? parts.join(", ") : null;
 }
 
@@ -57,6 +72,7 @@ function CompactSingleLinePullRequestChips(props: {
   const chip = chips[0];
   if (!chip) return null;
   const presentation = chip.state === "unknown" ? null : PULL_REQUEST_STATE_PRESENTATION[chip.state];
+  const stateKey = chip.state === "unknown" ? null : STATE_KEYS[chip.state];
   const Icon = presentation?.Icon ?? PullRequestGlyph.pullRequest;
   const number = `#${chip.number}`;
   const repository = chip.text.slice(0, chip.text.length - number.length);
@@ -70,12 +86,12 @@ function CompactSingleLinePullRequestChips(props: {
           {repository === "" ? null : <span className="truncate">{repository}</span>}
           <span className="shrink-0">{number}</span>
         </span>
-        {more === 0 && presentation !== null ? (
+        {more === 0 && stateKey !== null ? (
           <span aria-hidden className="shrink-0">
-            {presentation.label}
+            {t(stateKey)}
           </span>
         ) : null}
-        <span className="sr-only">{chip.accessibleName}</span>
+        <span className="sr-only">{t(SPOKEN_KEYS[chip.state], { reference: chip.key })}</span>
       </span>
       {more > 0 ? (
         <span className="shrink-0 tabular-nums text-muted-foreground" data-task-pr-more="">
