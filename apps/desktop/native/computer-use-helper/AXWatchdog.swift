@@ -134,6 +134,19 @@ enum AXIPC {
     return error
   }
 
+  static func isSettable(_ element: AXUIElement, _ name: String) -> Bool {
+    let (error, settable) = run(element, name, false) {
+      var out: DarwinBoolean = false
+      let error = AXUIElementIsAttributeSettable(element, name as CFString, &out)
+      return (error, out.boolValue)
+    }
+    return error == .success && settable
+  }
+
+  static func set(_ element: AXUIElement, _ name: String, _ value: CFTypeRef) -> AXError {
+    run(element, name, ()) { (AXUIElementSetAttributeValue(element, name as CFString, value), ()) }.0
+  }
+
   static func copyParameterized(
     _ element: AXUIElement, _ name: String, _ parameter: CFTypeRef, _ value: inout CFTypeRef?
   ) -> AXError {

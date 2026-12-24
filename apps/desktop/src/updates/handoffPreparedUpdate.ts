@@ -16,6 +16,7 @@ import { acquireSwapLock, releaseSwapLock, SWAP_LOCK_TTL_MS, updateSwapLockHelpe
 import { helperEnvironment, relaunchCaArgs, relaunchIdentityArgs, SWAP_HELPER_MAX_WAIT_S, SWAP_HELPER_SCRIPT } from "./swapHelperScript.ts";
 import { HELPER_PID_FILENAME } from "./updateLeftovers.ts";
 import { startWindowsUpdateInstall } from "./windowsUpdateInstaller.ts";
+import { findUpdateSupervisor } from "./updateSupervisor.ts";
 
 // Real files only: the Electron ASAR hook would turn app.asar into a folder (rawFs.ts).
 const { access, lstat, readFile, rm, writeFile } = rawFs;
@@ -219,14 +220,20 @@ export async function handoffPreparedUpdate(
     ];
 
     const useSystemd = await shouldUseSystemdRun(request.platform, request.env, deps);
-    const spawnFile = useSystemd ? "systemd-run" : "/bin/sh";
+    const supervisor = request.platform === "darwin" ? await findUpdateSupervisor(request.execPath) : null;
+    const spawnFile = useSystemd ? "systemd-run" : supervisor ?? "/bin/sh";
     const spawnArgs = useSystemd
       ? ["--user", "--collect", "--quiet", "--property=KillMode=process", `--unit=goat2-desktop-update-${request.processId}`, "/bin/sh", ...shArgs]
-      : shArgs;
+      : supervisor !== null ? ["--handoff-v1", ...shArgs] : shArgs;
 
     let spawnedPid: number | undefined;
     try {
-      spawnedPid = await deps.spawnDetached(spawnFile, spawnArgs, helperEnvironment(request.env));
+      try {
+        spawnedPid = await deps.spawnDetached(spawnFile, spawnArgs, helperEnvironment(request.env));
+      } catch (error) {
+        if (supervisor === null) throw error;
+        spawnedPid = await deps.spawnDetached("/bin/sh", shArgs, helperEnvironment(request.env));
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === "EROFS") {
         throw new UpdateDiagnostic("updateInstallReadOnlyVolume");

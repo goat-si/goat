@@ -270,6 +270,7 @@ impl CuaAppEngine {
         self.check_live_window_stack_locked(inner, key, tool, &forwarded, window_point)?;
         self.activity_handle().touch_session(&ctx.thread);
         inner.leases.record_use(&ctx.thread, &need, now);
+        inner.note_admitted_input(ctx);
         self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
         if self.is_emergency_stopped() {
             return Err(Self::emergency_stopped_error());

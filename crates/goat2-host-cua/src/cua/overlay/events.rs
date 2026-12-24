@@ -149,6 +149,28 @@ impl NativeOverlayBridge {
         self.render_active(config, event.overlay_only)
     }
 
+    /// The window placed beside GOAT, or none any more. [Self::on_settings_changed] redraws it.
+    pub fn set_staged(&mut self, window_id: Option<u64>) {
+        self.staged_window = window_id;
+    }
+
+    /// `config` with the border on when `window_id` is the staged window.
+    fn staged_config(&self, window_id: u64, config: &HostCursorConfig) -> HostCursorConfig {
+        let mut config = config.clone();
+        config.cursor_window_border |= self.staged_window == Some(window_id);
+        config
+    }
+
+    /// Tells the helper to keep the staged window's border while the agent thinks.
+    fn hold_if_staged(&self, window_id: u64, mut show: Value) -> Value {
+        if self.staged_window == Some(window_id)
+            && let Some(show) = show.as_object_mut()
+        {
+            show.insert("hold".into(), Value::Bool(true));
+        }
+        show
+    }
+
     /// Re-evaluates the currently active overlay after a live change to `showAgentCursor`,
     /// `cursorNameLabel`, `cursorWindowBorder`, `agent_cursor_enabled`, `active_bots`, or
     /// `waiting_for_user`.
@@ -277,6 +299,7 @@ impl NativeOverlayBridge {
             overlay_enabled: config.agent_cursor_enabled,
             tool: tool.map(str::to_owned),
         });
+        let config = &self.staged_config(binding.window_id, config);
         let show_cursor = config.effective_enabled();
         let show_border = config.cursor_window_border;
         if !show_cursor && !show_border {
@@ -296,7 +319,7 @@ impl NativeOverlayBridge {
             false,
         )?;
         self.visible_on_helper = true;
-        Some(cmd)
+        Some(self.hold_if_staged(binding.window_id, cmd))
     }
 
     /// Returns whether the bridge currently tracks an active scoped owner.
@@ -310,6 +333,8 @@ impl NativeOverlayBridge {
         overlay_only: bool,
     ) -> Option<Value> {
         let active = self.active.as_ref()?;
+        let window_id = active.binding.window_id;
+        let config = &self.staged_config(window_id, config);
         let cmd = build_show_command(
             &active.binding,
             active.identity.as_ref(),
@@ -325,7 +350,7 @@ impl NativeOverlayBridge {
         match cmd {
             Some(show) => {
                 self.visible_on_helper = true;
-                Some(show)
+                Some(self.hold_if_staged(window_id, show))
             }
             None => {
                 let was_visible = self.visible_on_helper;

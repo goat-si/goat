@@ -15,6 +15,7 @@ import {
   nativeImage,
   net,
   powerMonitor,
+  screen,
   session,
   shell,
   systemPreferences,
@@ -79,6 +80,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     connectRelayWebSocket,
     createAgentTabHost,
     createCuaSafetyBridge,
+    withAutoStage,
     createExternalLauncher,
     createHostRunningWorkAdapter,
     createPreviewManager,
@@ -266,7 +268,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     showItemInFolder: (filePath) => shell.showItemInFolder(filePath),
     openPath: (filePath) => shell.openPath(filePath),
   });
-  const cuaSafetyBridge = createCuaSafetyBridge({
+  const cuaSafetyBridge = withAutoStage(createCuaSafetyBridge({
     powerMonitor,
     globalShortcut,
     powerGuard,
@@ -275,6 +277,12 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     env: process.env,
     onActivityChange: () => syncTrayComputerUseFromSafety?.(),
     onEscapeCapabilityChange: () => syncTrayComputerUseFromSafety?.(),
+    log,
+  }), {
+    platform: process.platform,
+    settingsFile: join(app.getPath("userData"), "auto-stage.json"),
+    mainWindow,
+    workAreaFor: (bounds) => screen.getDisplayMatching(bounds).workArea,
     log,
   });
   const passkeyExecutor = new MacPasskeyExecutor({

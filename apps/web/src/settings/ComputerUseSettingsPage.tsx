@@ -26,6 +26,7 @@ import { HostErrorText } from "../i18n/HostErrorText.tsx";
 import { Chevron, FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
 import { syncHostAgentCursorSettings } from "../surfaces.ts";
 import { ComputerUseAllowedAppsCard } from "./ComputerUseAllowedAppsCard.tsx";
+import { AutoStageCard } from "../cua/AutoStageCard.tsx";
 import { ComputerUseCursorSettingsCard } from "./ComputerUseCursorSettingsCard.tsx";
 import { ComputerUseInputGuardsCard } from "./ComputerUseInputGuardsCard.tsx";
 import {
@@ -640,6 +641,9 @@ export function ComputerUseSettingsMain({
             onSettingsUpdated={setHostSettings}
           />
         </div>
+
+        {/* GOAT beside the app an agent holds in front: this Mac's own windows, so never for another machine. */}
+        {isLocalMacDesktop ? <AutoStageCard cardStyle={CARD_STYLE} /> : null}
 
         {/* Strict input guards (cuaStrictInputGuards, host default off, opt-in) */}
         <div id="computer-use-input-guards" tabIndex={-1}>

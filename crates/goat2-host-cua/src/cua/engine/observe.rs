@@ -74,6 +74,18 @@ impl CuaAppEngine {
         args: &Value,
         capture: bool,
     ) -> Result<AppReply, AppError> {
+        self.observe_as(inner, ctx, args, capture, final_frame::Admission::Ask)
+            .await
+    }
+
+    pub(super) async fn observe_as(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        args: &Value,
+        capture: bool,
+        admission: final_frame::Admission,
+    ) -> Result<AppReply, AppError> {
         // Text-only mode: refuse pixel captures and explicit OCR (via either snake_case or
         // camelCase alias, even if the other alias is null/false) before any window lookup,
         // driver launch, or overlay change.
@@ -103,18 +115,21 @@ impl CuaAppEngine {
         if let Some(err) = self.check_host_pid_exclusion(target_pid) {
             return Err(err);
         }
-        self.approved(inner, ctx, &app).await?;
-        self.activity_handle().touch_session(&ctx.thread);
-        // Promote the admitted target window before driver dispatch (matching `input`) so live
-        // preview cards immediately follow window switches even while the driver call is pending
-        // or if it later returns an error.
-        if target_window_id > 0
-            && let Ok(pid32) = u32::try_from(target_pid)
-        {
-            self.promote_live_target(&ctx.thread, pid32, target_window_id);
+        // The picture at a run's end uses the driver and admission its last input had.
+        if admission == final_frame::Admission::Ask {
+            self.approved(inner, ctx, &app).await?;
+            self.activity_handle().touch_session(&ctx.thread);
+            // Promote the admitted target window before driver dispatch (matching `input`) so live
+            // preview cards immediately follow window switches even while the driver call is pending
+            // or if it later returns an error.
+            if target_window_id > 0
+                && let Ok(pid32) = u32::try_from(target_pid)
+            {
+                self.promote_live_target(&ctx.thread, pid32, target_window_id);
+            }
+            self.driver_for_thread(inner, Some(&app), Some(&ctx.thread), ctx.deadline)
+                .await?;
         }
-        self.driver_for_thread(inner, Some(&app), Some(&ctx.thread), ctx.deadline)
-            .await?;
         let generation = inner.generation;
         let empty = Map::new();
         let args_map = args.as_object().unwrap_or(&empty);

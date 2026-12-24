@@ -72,6 +72,7 @@ const ROUTES: &[(&str, Wire)] = &[
     // Server-sent events and NDJSON streams.
     ("/api/device/events", Wire::Stream),
     ("/lifecycle/cua/events", Wire::Stream),
+    ("/api/computer-use/stage/foreground", Wire::Stream),
     // MCP streamable HTTP for engines on loopback: GET is the event stream.
     ("/mcp", Wire::Stream),
     // Physical iOS video and input sockets (the proxy answers no-store on every response).
@@ -109,6 +110,10 @@ const ROUTES: &[(&str, Wire)] = &[
     // B-08 external bot API: replies and refusals per caller, never cached.
     ("/v1/bots/{bot_id}/messages", Wire::NoStore),
     ("/api/device/state", Wire::NoStore),
+    (
+        "/api/threads/{thread_id}/computer-use/final-frame",
+        Wire::NoStore,
+    ),
     ("/api/device/physical-ios/devices", Wire::NoStore),
     ("/api/device/physical-ios/{udid}/screenshot", Wire::NoStore),
     (
