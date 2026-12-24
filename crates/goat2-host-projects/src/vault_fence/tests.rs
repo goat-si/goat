@@ -89,6 +89,9 @@ impl Host {
                 asked.fetch_add(1, Ordering::SeqCst);
                 answer.lock().unwrap().clone()
             }),
+            compile: Arc::new(|_: &Path, _: &[u8]| {
+                Err(FenceStartError::refused("unsupported", "said the test"))
+            }),
             chosen: Arc::new(move || chosen.clone()),
             running: self.running.clone(),
         }
@@ -115,6 +118,7 @@ impl Host {
         std::fs::copy(built.join("goat2-sandbox-exec"), copy).unwrap();
         FenceConfig {
             probe: Arc::new(goat2_engine_api::vault_fence::probe_machine),
+            compile: Arc::new(goat2_engine_api::vault_fence::compile_profile),
             ..self.config()
         }
     }

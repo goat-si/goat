@@ -16,6 +16,11 @@ pub fn probe_machine(_launcher: &Path) -> Result<(), FenceStartError> {
     Err(no_launcher())
 }
 
+/// There is no profile to compile on this system.
+pub fn compile_profile(_launcher: &Path, _policy: &[u8]) -> Result<Vec<u8>, FenceStartError> {
+    Err(no_launcher())
+}
+
 fn no_launcher() -> FenceStartError {
     FenceStartError::refused("system_unsupported", "there is no launcher here")
 }

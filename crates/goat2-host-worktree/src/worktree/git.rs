@@ -17,6 +17,9 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 
 pub use goat2_host_kit::cancel::CancellationToken;
+use goat2_host_kit::fenced_start::{
+    NEVER_RAN, fenced_command, find_for_work, never_ran, sign_in_hint_for,
+};
 
 mod cancel_push;
 pub use cancel_push::{GIT_PUSH_TIMEOUT, GitPushRequest};
@@ -183,6 +186,8 @@ pub struct Git {
     program: PathBuf,
     hardening: Option<std::sync::Arc<GitHardening>>,
     bare_root: Option<PathBuf>,
+    /// See [Git::with_private_folders].
+    private_folders: Vec<PathBuf>,
 }
 
 impl Default for Git {
@@ -191,6 +196,7 @@ impl Default for Git {
             program: PathBuf::from("git"),
             hardening: None,
             bare_root: None,
+            private_folders: Vec::new(),
         }
     }
 }
@@ -257,12 +263,21 @@ fn process_alive(pid: Option<u32>) -> bool {
     false
 }
 
+/// Never returns without a token.
+async fn wait_for_cancel(cancel: Option<&CancellationToken>) {
+    match cancel {
+        Some(cancel) => cancel.cancelled().await,
+        None => std::future::pending().await,
+    }
+}
+
 impl Git {
     pub fn new(program: impl Into<PathBuf>) -> Self {
         Self {
             program: program.into(),
             hardening: None,
             bare_root: None,
+            private_folders: Vec::new(),
         }
     }
     /// The same git program with `hardening` applied to every run (it replaces any earlier profile).
@@ -271,6 +286,7 @@ impl Git {
             program: self.program.clone(),
             hardening: Some(std::sync::Arc::new(hardening)),
             bare_root: self.bare_root.clone(),
+            private_folders: self.private_folders.clone(),
         }
     }
     /// Sets an explicit `GIT_DIR` strictly when `cwd` matches `bare_root` (`safe.bareRepository=explicit`).
@@ -279,6 +295,16 @@ impl Git {
             program: self.program.clone(),
             hardening: self.hardening.clone(),
             bare_root: Some(bare_root.to_path_buf()),
+            private_folders: self.private_folders.clone(),
+        }
+    }
+
+    /// For work in folders of the data folder that the Vault fence hides from everything else. Git behind the fence sees these
+    /// as well. Without a fence this changes nothing.
+    pub fn with_private_folders(&self, folders: &[&Path]) -> Self {
+        Self {
+            private_folders: folders.iter().map(|folder| folder.to_path_buf()).collect(),
+            ..self.clone()
         }
     }
 
@@ -344,42 +370,93 @@ impl Git {
                 None,
             ));
         }
-        let mut cmd = Command::new(&self.program);
-        use goat2_engine_api::spawn_guard::NoConsoleWindow;
-        cmd.no_console_window();
-        // A canonical path is verbatim on Windows (`\\?\C:\...`); git gets the plain form of its
-        // working folder too (#4158/#4174 did it for path arguments; lane WC R6).
-        cmd.args(&args)
-            .current_dir(goat2_engine_api::verbatim::plain_path(cwd));
-        for name in REPOSITORY_SELECTORS {
-            cmd.env_remove(name);
-        }
-        if let Some(dir) = hardening::bare_git_dir_for(self.bare_root.as_deref(), cwd) {
-            cmd.env("GIT_DIR", dir);
-        }
-        cmd.env("GIT_OPTIONAL_LOCKS", "0");
-        if opts.isolate_git_config {
-            hardening::apply_isolated_env_scrub(&mut cmd);
-        } else {
-            if opts.scrub_host_env {
-                hardening::apply_host_env_scrub(&mut cmd);
-            }
-            for (key, value) in server_git_config_env(std::env::var("GIT_CONFIG_COUNT").ok()) {
-                cmd.env(key, value);
-            }
-        }
-        for (key, value) in &opts.env {
-            cmd.env(key, value);
-        }
-        if let Some(hardening) = &self.hardening {
-            for name in &hardening.env_remove {
+        // The same for a plain start and one behind the Vault fence.
+        let configure = |cmd: &mut std::process::Command| {
+            use goat2_engine_api::spawn_guard::NoConsoleWindow;
+            cmd.no_console_window();
+            // A canonical path is verbatim on Windows (`\\?\C:\...`); git gets the plain form of its
+            // working folder too (#4158/#4174 did it for path arguments; lane WC R6).
+            cmd.args(&args)
+                .current_dir(goat2_engine_api::verbatim::plain_path(cwd));
+            for name in REPOSITORY_SELECTORS {
                 cmd.env_remove(name);
             }
-            for (key, value) in &hardening.env {
+            if let Some(dir) = hardening::bare_git_dir_for(self.bare_root.as_deref(), cwd) {
+                cmd.env("GIT_DIR", dir);
+            }
+            cmd.env("GIT_OPTIONAL_LOCKS", "0");
+            if opts.isolate_git_config {
+                hardening::apply_isolated_env_scrub(cmd);
+            } else {
+                if opts.scrub_host_env {
+                    hardening::apply_host_env_scrub(cmd);
+                }
+                for (key, value) in server_git_config_env(std::env::var("GIT_CONFIG_COUNT").ok()) {
+                    cmd.env(key, value);
+                }
+            }
+            for (key, value) in &opts.env {
                 cmd.env(key, value);
             }
-        }
-        cmd.stdin(if opts.stdin.is_some() || opts.stdin_bytes.is_some() {
+            if let Some(hardening) = &self.hardening {
+                for name in &hardening.env_remove {
+                    cmd.env_remove(name);
+                }
+                for (key, value) in &hardening.env {
+                    cmd.env(key, value);
+                }
+            }
+            goat2_engine_api::node_inspector::remove_inspector_node_options(cmd, true);
+        };
+        let cancelled = || {
+            fail(
+                GitFailureReason::Cancelled,
+                format!("{command} was cancelled before starting."),
+                None,
+            )
+        };
+        let not_started = |error: std::io::Error| {
+            goat2_host_kit::fenced_start::log_refusal("git", &error);
+            fail(
+                GitFailureReason::Spawn,
+                format!("Failed to spawn Git process: {error}"),
+                None,
+            )
+        };
+        let has_stdin = opts.stdin.is_some() || opts.stdin_bytes.is_some();
+        // Filters, hooks and settings of a repository run with git, so with a fence git always starts behind it.
+        let private: Vec<&Path> = (self.private_folders.iter())
+            .chain(&self.bare_root)
+            .map(PathBuf::as_path)
+            .collect();
+        let found = find_for_work(&self.program, cwd, &private)
+            .await
+            .map_err(not_started)?;
+        let is_fenced = found.fence.is_some();
+        let fenced = match found.fence {
+            None => None,
+            Some(request) => {
+                let start = async {
+                    fenced_command(request, &found.path, has_stdin, configure)
+                        .spawn()?
+                        .confirm()
+                        .await
+                };
+                let child = tokio::select! {
+                    biased;
+                    () = wait_for_cancel(opts.cancel.as_ref()) => return Err(cancelled()),
+                    child = start => child.map_err(not_started)?,
+                };
+                #[cfg(any(test, feature = "test-support"))]
+                spawn_log::record(operation, cwd, &args);
+                Some(child)
+            }
+        };
+        let mut cmd = std::process::Command::new(&found.path);
+        goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut cmd);
+        configure(&mut cmd);
+        let mut cmd = Command::from(cmd);
+        cmd.stdin(if has_stdin {
             Stdio::piped()
         } else {
             Stdio::null()
@@ -389,11 +466,13 @@ impl Git {
         .kill_on_drop(true);
         #[cfg(unix)]
         cmd.process_group(0);
-        goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
         // A program written a moment ago can be "busy" (ETXTBSY) while another thread of this
         // process forks and briefly holds the writer's descriptor: retry a few times.
         let mut attempts = 0u64;
         let spawned = loop {
+            if let Some(child) = fenced {
+                break child;
+            }
             if opts
                 .cancel
                 .as_ref()
@@ -426,11 +505,7 @@ impl Git {
                             None,
                         ));
                     }
-                    return Err(fail(
-                        GitFailureReason::Spawn,
-                        format!("Failed to spawn Git process: {e}"),
-                        None,
-                    ));
+                    return Err(not_started(e));
                 }
             }
         };
@@ -618,6 +693,15 @@ impl Git {
                 None,
             )
         })?;
+        if never_ran(is_fenced, status.code()) {
+            return Err(fail(
+                GitFailureReason::Spawn,
+                format!("{command}: {NEVER_RAN}"),
+                None,
+            ));
+        }
+        let mut stderr = String::from_utf8_lossy(&err.buf).into_owned();
+        stderr.push_str(sign_in_hint_for(is_fenced, &stderr));
         let (stdout, stdout_bytes) = if opts.raw_stdout {
             (String::new(), out.buf)
         } else {
@@ -627,7 +711,7 @@ impl Git {
             exit_code: status.code(),
             stdout,
             stdout_bytes,
-            stderr: String::from_utf8_lossy(&err.buf).into_owned(),
+            stderr,
             stdout_truncated: out.truncated,
             stdout_unfinished: !out_eof,
             stderr_watch_seen: err.seen,

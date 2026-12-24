@@ -270,7 +270,22 @@ fn untracked_local_settings(dir: &Path) -> Option<Map<String, Value>> {
 /// relative to `dir` and matched literally.
 fn git_says_untracked(dir: &Path, path: &Path) -> bool {
     use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
-    let mut command = std::process::Command::new("git");
+    use goat2_engine_api::vault_fence::{FenceScope, FencedCommand, program};
+    // Behind the Vault fence like every git of GOAT, because a repository can make git run something.
+    let scope = FenceScope::Work {
+        folder: dir,
+        private_folders: &[],
+    };
+    let Ok(found) = program::find("git", None, Some(scope)) else {
+        return false;
+    };
+    let mut fenced = (found.fence).map(|request| FencedCommand::discarded(request, &found.path));
+    let mut plain = std::process::Command::new(&found.path);
+    plain.no_console_window();
+    let command = match &mut fenced {
+        Some(fenced) => fenced.as_std_mut(),
+        None => &mut plain,
+    };
     command
         .no_console_window()
         // Never a repository laid out in the folder itself: a sandboxed program can make one, and
@@ -285,11 +300,20 @@ fn git_says_untracked(dir: &Path, path: &Path) -> bool {
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_GLOB_PATHSPECS")
         .env_remove("GIT_ICASE_PATHSPECS")
-        .env("GIT_LITERAL_PATHSPECS", "1")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    let Ok(mut child) = spawn_locked(|| command.spawn()) else {
+        .env("GIT_LITERAL_PATHSPECS", "1");
+    let child = match fenced {
+        Some(fenced) => fenced
+            .spawn_std()
+            .and_then(goat2_engine_api::vault_fence::StartingStdChild::confirm_blocking),
+        None => {
+            plain
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            spawn_locked(|| plain.spawn())
+        }
+    };
+    let Ok(mut child) = child else {
         return false;
     };
     let deadline = std::time::Instant::now() + GIT_CHECK_TIMEOUT;

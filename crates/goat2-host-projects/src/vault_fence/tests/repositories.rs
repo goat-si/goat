@@ -24,10 +24,10 @@ fn host() -> Host {
     host
 }
 
-fn scope<'a>(folder: &'a Path, repository: Option<&'a Path>) -> FenceScope<'a> {
+fn scope<'a>(folder: &'a Path, private_folders: &'a [&'a Path]) -> FenceScope<'a> {
     FenceScope::Work {
         folder,
-        private_repository: repository,
+        private_folders,
     }
 }
 
@@ -45,10 +45,9 @@ fn a_git_start_in_a_managed_repository_may_write_to_that_one_only() {
     let own = host.data.join(REPOSITORY);
     let worktree = host.data.join(WORKTREE);
     // For a worktree of it, for the repository itself, and when the caller names only the folder.
-    for (folder, repository) in [(&worktree, Some(&own)), (&own, Some(&own)), (&own, None)] {
-        let plan = policy(&fence, scope(folder, repository.map(PathBuf::as_path)))
-            .plan()
-            .unwrap();
+    let named: &[&Path] = &[&own];
+    for (folder, repository) in [(&worktree, named), (&own, named), (&own, &[])] {
+        let plan = policy(&fence, scope(folder, repository)).plan().unwrap();
         assert!(!plan.protects(&own) && !plan.protects(&own.join("worktrees/tool-1/index")));
         assert!(!plan.protects(&worktree.join("file")));
         let dev = host.home.join(".goat2-dev");
@@ -67,7 +66,8 @@ fn a_git_start_in_a_managed_repository_may_write_to_that_one_only() {
     std::fs::create_dir(&work).unwrap();
     let checkpoints = host.data.join("checkpoints/a.git");
     std::fs::create_dir_all(&checkpoints).unwrap();
-    for repository in [None, Some(&*checkpoints)] {
+    let private: &[&Path] = &[&checkpoints];
+    for repository in [&[], private] {
         let plan = policy(&fence, scope(&work, repository)).plan().unwrap();
         assert!(!plan.protects(&own) && !plan.protects(&host.data.join(OTHER)));
     }
@@ -97,7 +97,7 @@ fn a_folder_that_is_no_repository_of_goat_is_not_opened() {
         "repos/github.com/owner/../../../secrets/a/b",
         "repos/github.com/owner/missing.git",
     ] {
-        let decision = fence.decide(scope(&worktree, Some(&host.data.join(name))));
+        let decision = fence.decide(scope(&worktree, &[&host.data.join(name)]));
         let FenceDecision::Refuse(error) = decision else {
             panic!("{name}: {decision:?}");
         };

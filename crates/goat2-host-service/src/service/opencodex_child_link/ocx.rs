@@ -40,6 +40,11 @@ pub(super) enum Connect {
 }
 
 fn command(ocx: &Path) -> tokio::process::Command {
+    // Not found when agents can change it and the Vault fence is on.
+    let ocx = goat2_engine_api::vault_fence::program::unchangeable(ocx).unwrap_or_else(|error| {
+        goat2_host_kit::fenced_start::log_refusal("ocx", &error);
+        "/nonexistent/changed-by-agents".into()
+    });
     let mut cmd = tokio::process::Command::new(ocx);
     goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
     cmd.no_console_window();

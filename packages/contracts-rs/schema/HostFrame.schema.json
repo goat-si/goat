@@ -30961,11 +30961,11 @@
           "type": "boolean"
         },
         "blockedBrowserHosts": {
-          "description": "Normalized hosts ([crate::blocked_browser_hosts]); each blocks itself and its subdomains.",
+          "description": "Normalized hosts ([crate::blocked_browser_hosts]); each blocks itself and its subdomains. An entry \":<port>\" blocks that\nport on every host.",
           "items": {
             "type": "string"
           },
-          "maxItems": 256,
+          "maxItems": 272,
           "type": "array"
         },
         "generation": {

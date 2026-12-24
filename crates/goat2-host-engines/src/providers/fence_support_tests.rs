@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{ProviderConfigPatch, ProviderEnvironmentPatch, ThreadId};
 use goat2_engine_api::vault_fence::{
-    AccountChange, FenceDecision, FenceScope, FolderList, HostFence, InstallHold, ProgramRefusal,
-    SignInCheck, UnfencedStart,
+    AccountChange, FenceDecision, FenceScope, FolderList, HostFence, InstallHold, PrivateFolder,
+    ProgramRefusal, SignInCheck, UnfencedStart,
 };
 use goat2_host_store::{LaneAStore, ThreadStore};
 
@@ -76,6 +76,9 @@ impl HostFence for Fence {
         _program: &Path,
         _arguments: &[PathBuf],
     ) -> Result<Option<SignInCheck>, ProgramRefusal> {
+        Ok(None)
+    }
+    fn private_folder(&self) -> std::io::Result<Option<PrivateFolder>> {
         Ok(None)
     }
     fn account_refusal(&self, _account: &str) -> Option<ProgramRefusal> {

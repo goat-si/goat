@@ -60,6 +60,20 @@ fn the_program_gets_every_byte_after_the_policy() {
     }
 }
 
+/// 1 is an answer for some programs, such as git, so a program that never ran needs another code.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_program_that_cannot_run_behind_the_fence_has_a_code_of_its_own() {
+    let fixture = Fixture::new();
+    let output = finish(
+        fixture.agent_stdio(&["/nonexistent/program"]),
+        &framed(&fixture.policy(&[1])),
+    );
+    let (stdout, stderr) = said(&output);
+    assert_eq!(stdout, "exec\n", "{stderr}");
+    assert_eq!(output.status.code(), Some(126), "{stderr}");
+}
+
 /// The host sends the first message only after the answer, so the answer may not wait for more input.
 #[test]
 fn the_answer_comes_while_standard_input_is_still_open() {

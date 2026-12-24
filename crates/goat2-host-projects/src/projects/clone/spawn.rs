@@ -66,6 +66,40 @@ impl PinnedFolder {
         self.spawn_git_on_path(program, args, std::env::var_os("PATH"))
     }
 
+    /// [Self::spawn_git] behind the Vault fence. The launcher enters this very folder through its handle, and the child is the
+    /// caller's to reap, as there.
+    #[cfg(unix)]
+    pub(super) async fn spawn_git_fenced(
+        &self,
+        request: goat2_engine_api::vault_fence::FenceRequest,
+        program: &Path,
+        args: &[&std::ffi::OsStr],
+    ) -> std::io::Result<(GitChild, std::io::PipeReader)> {
+        use goat2_engine_api::vault_fence::FencedCommand;
+        let mut command = FencedCommand::in_folder(request, program, &self.handle)?.args(args);
+        let environment = build_clone_env(std::env::vars_os());
+        command.as_std_mut().env_clear().envs(environment);
+        let child = tokio::task::spawn_blocking(move || command.spawn_std()?.confirm_blocking());
+        let mut child = child.await.map_err(std::io::Error::other)??;
+        // Git writes nothing there that anybody reads.
+        if let Some(mut output) = child.stdout.take() {
+            std::thread::spawn(move || std::io::copy(&mut output, &mut std::io::sink()));
+        }
+        let Some(stderr) = child.stderr.take() else {
+            goat2_engine_api::GroupGuard::new(Some(child.id())).kill_now();
+            let _ = child.wait();
+            return Err(std::io::Error::other("git started without its stderr pipe"));
+        };
+        let reader = std::io::PipeReader::from(std::os::fd::OwnedFd::from(stderr));
+        Ok((GitChild(child.id()), reader))
+    }
+
+    /// Where this folder is now, for the policy of the fence.
+    #[cfg(unix)]
+    pub(super) fn path(&self) -> std::io::Result<PathBuf> {
+        super::super::clone_unix_fd::real_path_of_fd(&self.handle)
+    }
+
     /// [Self::spawn_git] with \`path_var\` as the PATH a bare program name is looked up in.
     #[cfg(unix)]
     pub(super) fn spawn_git_on_path(

@@ -303,6 +303,33 @@ async fn a_start_runs_in_an_empty_clean_checkout_of_the_asked_branch() {
     assert_eq!(lab.calls(), ["send", "get"]);
 }
 
+/// The clone runs what this machine's Git settings name, and agents can change those.
+#[tokio::test]
+async fn with_a_fence_the_checkout_is_made_behind_it_or_nothing_starts() {
+    use goat2_host_kit::fenced_start::test_support::FakeFence;
+    let lab = lab();
+    {
+        let (fence, _seen) = FakeFence::working().on_this_thread();
+        let started = lab.spawn(json!({})).await.unwrap();
+        assert_eq!(started.session_id.as_deref(), Some(ID));
+        // Clone, checkout and status.
+        assert_eq!(fence.starts().len(), 3);
+        let gone =
+            json!({ "repos": [{ "remoteUrl": "https://github.com/acme/app", "branch": "gone" }] });
+        let refused = lab.spawn(gone).await.unwrap_err();
+        assert!(refused.message.contains("not on GitHub"));
+    }
+    lab.calls();
+    let (_fence, _seen) = FakeFence::refusing("kernel_too_old").on_this_thread();
+    let refused = lab.spawn(json!({})).await.unwrap_err();
+    assert!(
+        refused.message.contains("saved secrets"),
+        "{}",
+        refused.message
+    );
+    assert!(lab.calls().is_empty());
+}
+
 #[tokio::test]
 async fn a_start_the_program_cannot_make_is_refused_before_it_runs() {
     let lab = lab();

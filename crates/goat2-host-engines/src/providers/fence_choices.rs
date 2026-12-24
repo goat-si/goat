@@ -155,7 +155,7 @@ fn program_names() -> Vec<String> {
     let packages = [AcpRegistryDistribution::Npx, AcpRegistryDistribution::Uvx];
     let mut names: Vec<&str> = recipes
         .flat_map(|recipe| std::iter::once(recipe.binary).chain(recipe.aliases.iter().copied()))
-        .chain([RUNTIME_PROGRAM, PiProfile::Mhc.binary()])
+        .chain([RUNTIME_PROGRAM, PiProfile::Mhc.binary(), "aside", "ego"])
         .chain(ACP_LOCAL_PRESETS.iter().map(|preset| preset.command))
         .chain(packages.map(AcpRegistryDistribution::as_str))
         .chain(packages.into_iter().filter_map(package_manager_for))

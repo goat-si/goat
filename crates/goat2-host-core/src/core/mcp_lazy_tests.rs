@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use goat2_contracts::{EngineConfig, HostSettings, ModelSelection, RuntimeModeKnown, ThreadId};
 use goat2_engine_api::vault_fence::{
-    FenceRequest, FencedCommand, VaultFenceSupport, probe_machine,
+    FenceRequest, FencedCommand, VaultFenceSupport, compile_profile, probe_machine,
 };
 use goat2_engine_api::{ExternalMcpTransport, McpEndpoint, ResolvedExternalMcpServer, SessionSpec};
 use goat2_host_mcp::events::{McpEventsQuery, global_mcp_event_bus};
@@ -215,6 +215,7 @@ fn a_server_behind_the_fence_answers_and_reads_no_other_sessions_folder() {
         },
         host_program: Some(install.join("goat2-host")),
         probe: Arc::new(probe_machine),
+        compile: Arc::new(compile_profile),
         chosen: Arc::new(Default::default),
         running: Running::new(),
     });

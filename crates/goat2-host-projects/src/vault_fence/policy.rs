@@ -13,11 +13,15 @@ use super::tools::Tool;
 /// Folders in a data folder that some session or other fenced start may write to, besides [FENCE_WRITABLE_DIRS]. One
 /// start sees only its own part of them. [build] opens nothing else, so no other folder in a data folder ever holds
 /// something an agent wrote, except the homes in [NotedHomes].
-const PRIVATE_WRITABLE: &[&str] = &[THREADS, "checkpoints", MCP_CACHE];
+const PRIVATE_WRITABLE: &[&str] = &[THREADS, "checkpoints", MCP_CACHE, TRASH, PRIVATE_STARTS];
 /// Where GOAT makes the homes of accounts. Each is written down before an agent may write to it.
 const HOMES: &[&str] = &["provider-homes", "claude-home"];
 pub(super) const THREADS: &str = "threads";
 const MCP_CACHE: &str = "cache/mcp-lazy";
+/// Removed worktrees. Git looks through one before it goes for good.
+const TRASH: &str = "trash";
+/// The folders of [goat2_engine_api::vault_fence::HostFence::private_folder].
+pub(super) const PRIVATE_STARTS: &str = "cache/private-starts";
 /// GOAT's own copies of repositories, each at `<host>/<owner>/<repository>` or deeper.
 pub(super) const REPOSITORIES: &str = "repos";
 const REPOSITORY_LEVEL: usize = 3;

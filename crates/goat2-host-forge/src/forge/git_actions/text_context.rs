@@ -17,6 +17,11 @@ pub(super) struct RangeContext {
 fn context_git_error(error: GitCommandError) -> GitActionError {
     // Git::run has already redacted stderr; do not return its command or stderr to callers.
     tracing::debug!(detail = %error.detail, "git generation context failed");
+    if error.reason == crate::worktree::git::GitFailureReason::Spawn
+        && error.detail.contains("Vault fence")
+    {
+        return GitActionError::GitFailed("The Vault fence refused the Git start.".into());
+    }
     GitActionError::GitFailed("Could not read the changes to describe.".into())
 }
 
@@ -70,13 +75,12 @@ fn args(parts: &[&str]) -> Vec<String> {
 pub(super) fn copy_index(source: &Path, destination: &Path) -> std::io::Result<()> {
     // v1 GitVcsDriverCore.ts:1959-1966 @ 064e2b2814d preserves the index's
     // whole-second timestamp so Git handles racy index entries consistently.
-    let modified = std::fs::metadata(source)?.modified()?;
+    let modified = goat2_host_kit::fenced_files::named_by_git::copy(source, destination)?;
     let seconds = modified
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
     let timestamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
-    std::fs::copy(source, destination)?;
     std::fs::OpenOptions::new()
         .write(true)
         .open(destination)?
@@ -149,26 +153,41 @@ pub(super) async fn prepare_commit_context(
         ("GIT_ALTERNATE_OBJECT_DIRECTORIES".into(), alternates),
     ];
     let index = physical.join(index.trim());
-    if index.exists() {
-        copy_index(&index, &tmp_index).map_err(|_| {
-            GitActionError::GitFailed("Failed to prepare temporary commit context.".into())
-        })?;
-        run(
-            git,
-            cwd,
-            &args(&[
-                "-c",
-                "core.splitIndex=false",
-                "-c",
-                "splitIndex.sharedIndexExpire=never",
-                "update-index",
-                "--no-split-index",
-            ]),
-            &env,
-        )
-        .await?;
+    let fenced = goat2_engine_api::vault_fence::installed().is_some();
+    let was_missing = !fenced && !index.exists();
+    let copy = if was_missing {
+        Err(std::io::ErrorKind::NotFound.into())
     } else {
-        run(git, cwd, &args(&["read-tree", "--empty"]), &env).await?;
+        copy_index(&index, &tmp_index)
+    };
+    match copy {
+        Ok(()) => {
+            run(
+                git,
+                cwd,
+                &args(&[
+                    "-c",
+                    "core.splitIndex=false",
+                    "-c",
+                    "splitIndex.sharedIndexExpire=never",
+                    "update-index",
+                    "--no-split-index",
+                ]),
+                &env,
+            )
+            .await?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && (fenced || was_missing) => {
+            run(git, cwd, &args(&["read-tree", "--empty"]), &env).await?;
+        }
+        Err(error) => {
+            let detail = if error.to_string().contains("Vault fence") {
+                format!("Failed to prepare temporary commit context: {error}")
+            } else {
+                "Failed to prepare temporary commit context.".into()
+            };
+            return Err(GitActionError::GitFailed(detail));
+        }
     }
     if let Some(paths) = paths {
         let head = git

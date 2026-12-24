@@ -112,3 +112,23 @@ fn equality_leaves_out_the_outcome_and_debug_names_no_path() {
     assert!(!debug.contains('/') && !debug.contains("hidden"), "{debug}");
     assert!(debug.contains("kernel_too_old"), "{debug}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_compiled_profile_goes_after_the_policy_and_is_no_other_fence() {
+    let plain = FenceRequest::new("/opt/goat/launcher", *b"policy");
+    assert_eq!(plain.message(), b"6\npolicy");
+    assert!(!plain.has_compiled_profile());
+    let compiled = plain
+        .clone()
+        .with_compiled_profile(Some(Arc::from(*b"a profile")));
+    for request in [
+        &compiled,
+        &compiled.attempt(),
+        &compiled.clone().watched().0,
+    ] {
+        assert!(request.has_compiled_profile());
+        assert_eq!(request.message(), b"6\npolicy9\na profile");
+        assert_eq!(*request, plain);
+    }
+}

@@ -37,6 +37,8 @@ enum Slot {
 pub struct FenceRequest {
     launcher: PathBuf,
     policy: Arc<[u8]>,
+    /// See [Self::with_compiled_profile].
+    compiled: Option<Arc<[u8]>>,
     start: Arc<Start>,
     /// Set by [Self::watched].
     watch: Option<StartWatch>,
@@ -56,9 +58,20 @@ impl FenceRequest {
         Self {
             launcher: launcher.into(),
             policy: policy.into(),
+            compiled: None,
             start: Arc::default(),
             watch: None,
         }
+    }
+
+    /// Send the launcher a profile that [super::compile_profile] gave for this policy earlier. The launcher uses it only when it
+    /// is the one it would compile itself now, so this makes a start faster and changes nothing else.
+    pub fn with_compiled_profile(self, compiled: Option<Arc<[u8]>>) -> Self {
+        Self { compiled, ..self }
+    }
+
+    pub(super) fn has_compiled_profile(&self) -> bool {
+        self.compiled.is_some()
     }
 
     /// For a start that the host counts as running until its program has ended. Called before the request is given away.
@@ -143,11 +156,13 @@ impl FenceRequest {
         &self.launcher
     }
 
-    /// What the launcher reads first: a decimal length, a newline and that many policy bytes.
+    /// What the launcher reads first: the policy, and the compiled profile when there is one.
     #[cfg(unix)]
     pub(super) fn message(&self) -> Vec<u8> {
-        let mut message = format!("{}\n", self.policy.len()).into_bytes();
-        message.extend_from_slice(&self.policy);
+        let mut message = framed(&self.policy);
+        if let Some(compiled) = &self.compiled {
+            message.extend(framed(compiled));
+        }
         message
     }
 
@@ -185,6 +200,14 @@ impl FenceRequest {
     }
 }
 
+/// A decimal length, a newline and the bytes.
+#[cfg(unix)]
+pub(super) fn framed(bytes: &[u8]) -> Vec<u8> {
+    let mut out = format!("{}\n", bytes.len()).into_bytes();
+    out.extend_from_slice(bytes);
+    out
+}
+
 impl Start {
     fn watched_by(watch: &StartWatch) -> Self {
         let ticket = watch.ticket();
@@ -211,7 +234,7 @@ impl std::fmt::Debug for FenceRequest {
     }
 }
 
-/// Whether two requests ask for the same fence. What became of them does not count.
+/// Whether two requests ask for the same fence. What became of them does not count, and neither does a compiled profile.
 impl PartialEq for FenceRequest {
     fn eq(&self, other: &Self) -> bool {
         self.launcher == other.launcher && self.policy == other.policy

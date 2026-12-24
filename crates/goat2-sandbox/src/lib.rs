@@ -14,6 +14,7 @@ pub mod limits;
 pub mod linux;
 mod login_shell_script;
 pub mod macos;
+pub mod macos_compiled_profile;
 pub mod macos_vault_fence;
 pub mod permission_ceiling;
 pub mod policy;
@@ -80,6 +81,7 @@ pub use macos::{
     SeatbeltCredentialRule, compile_seatbelt_profile, compile_seatbelt_profile_for_homes,
     escape_sbpl_string, seatbelt_credential_files,
 };
+pub use macos_compiled_profile::{MAX_COMPILED_PROFILE_BYTES, ProfileForm};
 pub use macos_vault_fence::compile_vault_fence_profile;
 pub use permission_ceiling::{
     ERR_EXEC_APPROVAL_ALREADY_CONSUMED, ERR_EXEC_APPROVAL_CWD_MISMATCH,
@@ -150,7 +152,9 @@ pub use linux::vault_fence::{enter_vault_fence, hide_launcher_from_other_process
 #[cfg(target_os = "macos")]
 pub use macos::{apply_seatbelt, apply_seatbelt_for_homes};
 #[cfg(target_os = "macos")]
-pub use macos_vault_fence::enter_vault_fence;
+pub use macos_compiled_profile::compile_vault_fence;
+#[cfg(target_os = "macos")]
+pub use macos_vault_fence::{enter_vault_fence, enter_vault_fence_with};
 #[cfg(windows)]
 pub use windows::{
     IsolatedWindowsProcess, WindowsJobGuard, WindowsJobObservedLimits, apply_windows_job,

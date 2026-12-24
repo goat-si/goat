@@ -60,6 +60,9 @@ flate2 = "1"
 libc.workspace = true
 
 [dev-dependencies]
+goat2-engine-api = { workspace = true, features = ["test-support"] }
+# A fake Vault fence (fenced_start::test_support).
+goat2-host-kit = { workspace = true, features = ["test-support"] }
 # Test archives for the Azure DevOps blobs reader.
 zip.workspace = true
 tracing-subscriber.workspace = true

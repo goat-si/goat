@@ -2,6 +2,8 @@
 //! Fork PR REST creation adapted from T3 Code (MIT, Copyright (c) 2026 T3 Tools Inc.).
 
 use super::*;
+use crate::forge::fenced_starts::{self, CredentialFolder};
+use goat2_host_kit::fenced_start::{NEVER_RAN, never_ran};
 
 /// Classify `gh` CLI stderr into fixed, secret-free errors (never leaks raw stderr to wire).
 pub(super) fn classify_gh_stderr(raw_stderr: &str) -> GitActionError {
@@ -104,6 +106,8 @@ impl GhCliPrDriver {
         args: &[&str],
         stdin_body: Option<&str>,
     ) -> Result<GhProcessOutput, GitActionError> {
+        // The repository of the call, with its host.
+        let mut named = None;
         let binding = if let Some(pin) = &self.pin {
             let (host, _) = pr_create::repository_parts(&pin.base)?;
             let allowed = match args {
@@ -150,71 +154,106 @@ impl GhCliPrDriver {
                     (host, Some(repo))
                 }
             };
-            cli.selected_snapshot_for_repository(&host, repository.as_deref())
+            let selected = cli
+                .selected_snapshot_for_repository(&host, repository.as_deref())
                 .await
-                .map_err(|problem| GitActionError::Unavailable(problem.message()))?
-                .map(|snapshot| (host, snapshot))
+                .map_err(|problem| GitActionError::Unavailable(problem.message()))?;
+            named = repository.map(|repository| format!("{host}/{repository}"));
+            selected.map(|snapshot| (host, snapshot))
         } else {
             None
         };
         // env_clear changes the child's PATH, and std then forks for a bare name such as the default
         // `gh`: resolve it against the PATH the child gets (goat2_engine_api::path_env::resolve_program).
         // Pinned commands use explicit targets and never run in an untrusted checkout.
-        let cwd = self.pin.as_ref().map_or(cwd, |pin| pin.config.path());
+        // Behind the Vault fence a token never meets a repository or settings that agents can write, because both can make gh
+        // run something that would get it.
+        let hidden = if self.pin.is_none() && binding.is_some() && fenced_starts::is_on() {
+            Some(CredentialFolder::new("goat2-gh-").await.map_err(|_| {
+                GitActionError::Unavailable("Forge CLI could not be started.".to_owned())
+            })?)
+        } else {
+            None
+        };
+        let own_folder = (self.pin.as_ref().map(|pin| &pin.config)).or(hidden.as_ref());
+        let cwd = own_folder.map_or(cwd, CredentialFolder::path);
+        // Outside its repository gh has to be told which one is meant.
+        let mut args = args.to_vec();
+        if let Some(named) = named.as_deref().filter(|_| hidden.is_some())
+            && args.starts_with(&["pr"])
+            && !args.contains(&"--repo")
+        {
+            args.extend(["--repo", named]);
+        }
         let child_path = GH_ENV_ALLOWLIST
             .contains(&"PATH")
             .then(|| std::env::var_os("PATH"))
             .flatten();
+        let not_started = |e: std::io::Error| {
+            if fenced_starts::is_outdated(&e) {
+                return pr_create::auth_error();
+            }
+            GitActionError::Unavailable(match fenced_starts::refusal(&e) {
+                Some(reason) => reason,
+                None if e.kind() == std::io::ErrorKind::NotFound => {
+                    "GitHub CLI (gh) is not installed.".to_owned()
+                }
+                None => "Forge CLI could not be started.".to_owned(),
+            })
+        };
         let program = goat2_engine_api::path_env::resolve_program(
             &self.program,
             child_path.as_deref(),
             Some(cwd),
         )
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                GitActionError::Unavailable("GitHub CLI (gh) is not installed.".to_owned())
-            } else {
-                GitActionError::Unavailable("Forge CLI could not be started.".to_owned())
+        .map_err(not_started)?;
+        let secret = match &binding {
+            None => None,
+            Some((host, snapshot)) => Some((
+                host,
+                snapshot.value().ok_or_else(|| {
+                    GitActionError::Unavailable("GitHub CLI credential unavailable.".into())
+                })?,
+            )),
+        };
+        let configure = |cmd: &mut std::process::Command| {
+            use goat2_engine_api::spawn_guard::NoConsoleWindow;
+            cmd.no_console_window();
+            // Clear ambient host environment completely; forward only the non-secret allowlist.
+            cmd.env_clear();
+            for key in GH_ENV_ALLOWLIST {
+                if let Some(val) = std::env::var_os(key) {
+                    cmd.env(key, val);
+                }
             }
-        })?;
-        let mut cmd = Command::new(program);
-        use goat2_engine_api::spawn_guard::NoConsoleWindow;
-        cmd.no_console_window();
-        // Clear ambient host environment completely; forward only the non-secret allowlist.
-        cmd.env_clear();
-        for key in GH_ENV_ALLOWLIST {
-            if let Some(val) = std::env::var_os(key) {
-                cmd.env(key, val);
+            if args.starts_with(&["repo", "create"]) {
+                cmd.env("GH_HOST", "github.com");
             }
-        }
-        if args.starts_with(&["repo", "create"]) {
-            cmd.env("GH_HOST", "github.com");
-        }
-        if let Some(pin) = &self.pin {
-            cmd.env("GH_CONFIG_DIR", pin.config.path())
-                .env("GH_NO_UPDATE_NOTIFIER", "1");
-        }
-        if let Some((host, snapshot)) = &binding {
-            cmd.env("GH_HOST", host);
-            let secret = snapshot.value().ok_or_else(|| {
-                GitActionError::Unavailable("GitHub CLI credential unavailable.".into())
-            })?;
-            if crate::forge::cli_credentials::uses_gh_token(host) {
-                cmd.env("GH_TOKEN", secret.expose());
-            } else {
-                cmd.env("GH_ENTERPRISE_TOKEN", secret.expose());
+            if let Some(folder) = own_folder {
+                cmd.env("GH_CONFIG_DIR", folder.path())
+                    .env("GH_NO_UPDATE_NOTIFIER", "1");
             }
-        }
-        cmd.args(args)
-            .current_dir(cwd)
-            .env("GH_PROMPT_DISABLED", "1")
-            // For the git that gh runs: never a repository laid out in the folder itself, which a
-            // sandboxed program can make and whose config runs commands.
-            .env("GIT_CONFIG_COUNT", "1")
-            .env("GIT_CONFIG_KEY_0", "safe.bareRepository")
-            .env("GIT_CONFIG_VALUE_0", "explicit")
-            .env("NO_COLOR", "1")
-            .stdin(if stdin_body.is_some() {
+            if let Some((host, secret)) = &secret {
+                cmd.env("GH_HOST", host);
+                if crate::forge::cli_credentials::uses_gh_token(host) {
+                    cmd.env("GH_TOKEN", secret.expose());
+                } else {
+                    cmd.env("GH_ENTERPRISE_TOKEN", secret.expose());
+                }
+            }
+            cmd.args(&args)
+                .current_dir(cwd)
+                .env("GH_PROMPT_DISABLED", "1")
+                // For the git that gh runs: never a repository laid out in the folder itself, which a
+                // sandboxed program can make and whose config runs commands.
+                .env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_KEY_0", "safe.bareRepository")
+                .env("GIT_CONFIG_VALUE_0", "explicit")
+                .env("NO_COLOR", "1");
+        };
+        let changed = || std::io::Error::from(std::io::ErrorKind::Interrupted);
+        let plain = |cmd: &mut Command| {
+            cmd.stdin(if stdin_body.is_some() {
                 Stdio::piped()
             } else {
                 Stdio::null()
@@ -222,24 +261,32 @@ impl GhCliPrDriver {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        #[cfg(unix)]
-        cmd.process_group(0);
-        // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
-        let mut spawn = || goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn());
-        let mut child = if let Some(pin) = &self.pin {
-            pin.snapshot
-                .dispatch_if_current(spawn)
-                .map_err(|_| pr_create::auth_error())?
-        } else {
-            spawn()
-        }
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                GitActionError::Unavailable("GitHub CLI (gh) is not installed.".to_owned())
-            } else {
-                GitActionError::Unavailable("Forge CLI could not be started.".to_owned())
+            #[cfg(unix)]
+            cmd.process_group(0);
+            // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+            let mut spawn = || goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn());
+            match &self.pin {
+                Some(pin) => (pin.snapshot.dispatch_if_current(spawn)).map_err(|_| changed())?,
+                None => spawn(),
             }
-        })?;
+        };
+        let is_current = || {
+            let pin = self.pin.as_ref();
+            pin.is_none_or(|pin| pin.snapshot.dispatch_if_current(|| ()).is_ok())
+        };
+        let private: Vec<&Path> = own_folder
+            .filter(|_| fenced_starts::is_on())
+            .map(CredentialFolder::path)
+            .into_iter()
+            .collect();
+        let has_body = stdin_body.is_some();
+        let started = fenced_starts::start_while(
+            is_current, &program, cwd, &private, has_body, configure, plain,
+        )
+        .await
+        .map_err(not_started)?;
+        let is_fenced = started.is_fenced;
+        let mut child = started.child;
         let mut guard = GroupGuard::new(child.id());
         if let (Some(body), Some(mut stdin)) = (stdin_body, child.stdin.take()) {
             let owned = body.to_owned();
@@ -301,6 +348,9 @@ impl GhCliPrDriver {
             return Err(GitActionError::ForgeFailed(
                 "Forge CLI output exceeded its limit.".into(),
             ));
+        }
+        if never_ran(is_fenced, status.code()) {
+            return Err(GitActionError::Unavailable(NEVER_RAN.to_owned()));
         }
         Ok(GhProcessOutput {
             success: status.success(),

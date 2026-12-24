@@ -9,17 +9,16 @@
 //! the token again (CredentialSource contract, credentials.rs). No token reaches an error, a log or
 //! a Debug string.
 
+use crate::forge::fenced_starts::CredentialFolder;
+use goat2_host_kit::fenced_start::sign_in_hint;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
-use tokio::io::AsyncReadExt;
-use tokio::process::Command;
 
 use super::account_routing::{
     AccountRouteMatch, AccountRouteScope, AccountRouteSelector, AccountRoutingError,
@@ -29,12 +28,12 @@ use super::credentials::{
     CredentialError, CredentialMetadata, CredentialSnapshot, CredentialSource,
 };
 use crate::secrets::SecretValue;
-use crate::worktree::git::GroupGuard;
+
+mod start;
+pub(super) use start::{RunError, run};
 
 const CLI_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a killed gh child may take to be reaped before it is left to kill_on_drop.
-const REAP_GRACE: Duration = Duration::from_secs(2);
-const OUTPUT_CAP: u64 = 64 * 1024;
 const ACCOUNT_CACHE_CAP: usize = 64;
 
 /// Non-secret variables a gh child may see. Token variables are never forwarded; the one token a
@@ -112,12 +111,29 @@ impl std::fmt::Debug for CliCredentialConfig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CliCredentialProblem {
     InvalidHost,
-    GhMissing { host: String },
-    NotSignedIn { host: String },
-    Rejected { host: String },
-    Unreachable { host: String },
-    Failed { host: String },
-    ChosenAccountUnavailable { host: String, login: String },
+    GhMissing {
+        host: String,
+    },
+    NotSignedIn {
+        host: String,
+    },
+    Rejected {
+        host: String,
+    },
+    Unreachable {
+        host: String,
+    },
+    Failed {
+        host: String,
+    },
+    ChosenAccountUnavailable {
+        host: String,
+        login: String,
+    },
+    /// The Vault fence is why the program did not start.
+    Fenced {
+        reason: String,
+    },
 }
 
 impl CliCredentialProblem {
@@ -127,9 +143,10 @@ impl CliCredentialProblem {
             Self::GhMissing { host } => format!(
                 "No forge credential is configured for {host}, and GitHub CLI (gh) was not found on this host. Install gh from https://cli.github.com, run `gh auth login --hostname {host}`, then retry."
             ),
-            Self::NotSignedIn { host } if host == "github.com" => "GitHub CLI is not signed in to github.com on this host. Run `gh auth login --hostname github.com`, then retry.".to_owned(),
+            Self::NotSignedIn { host } if host == "github.com" => "GitHub CLI is not signed in to github.com on this host. Run `gh auth login --hostname github.com`, then retry.".to_owned() + sign_in_hint(),
+            Self::Fenced { reason } => reason.clone(),
             Self::NotSignedIn { host } => format!(
-                "No forge credential is configured for {host}. For GitHub Enterprise, run `gh auth login --hostname {host}` on this host; for a self-hosted GitLab, set GITLAB_HOST={host} and run `glab auth login --hostname {host}`. Then retry."
+                "No forge credential is configured for {host}. For GitHub Enterprise, run `gh auth login --hostname {host}` on this host; for a self-hosted GitLab, set GITLAB_HOST={host} and run `glab auth login --hostname {host}`. Then retry.{}", sign_in_hint()
             ),
             Self::Rejected { host } => format!(
                 "GitHub rejected the login for {host}. Run `gh auth refresh --hostname {host}` (or `gh auth login --hostname {host}`), then retry."
@@ -141,7 +158,7 @@ impl CliCredentialProblem {
                 "GitHub CLI could not read its login for {host}. Run `gh auth status --hostname {host}` to check it, then retry."
             ),
             Self::ChosenAccountUnavailable { host, login } => format!(
-                "GitHub account {login} is unavailable for {host}. Run `gh auth login --hostname {host}` or change the account choice in Settings."
+                "GitHub account {login} is unavailable for {host}. Run `gh auth login --hostname {host}` or change the account choice in Settings.{}", sign_in_hint()
             ),
         }
     }
@@ -391,6 +408,7 @@ impl CliCredentials {
                 &gh,
                 &["auth", "status", "--json", "hosts"],
                 self.base_env(&gh),
+                None,
                 self.timeout(),
             )
             .await;
@@ -406,8 +424,14 @@ impl CliCredentials {
                 });
             if let Some(found) = json_hosts {
                 hosts.extend(found);
-            } else if let Ok(out) =
-                run(&gh, &["auth", "status"], self.base_env(&gh), self.timeout()).await
+            } else if let Ok(out) = run(
+                &gh,
+                &["auth", "status"],
+                self.base_env(&gh),
+                None,
+                self.timeout(),
+            )
+            .await
             {
                 hosts.extend(
                     String::from_utf8_lossy(&out.stderr)
@@ -435,6 +459,7 @@ impl CliCredentials {
             &gh,
             &["auth", "status", "--hostname", &host, "--json", "hosts"],
             self.base_env(&gh),
+            None,
             self.timeout(),
         )
         .await
@@ -469,6 +494,7 @@ impl CliCredentials {
             &gh,
             &["auth", "status", "--hostname", &host],
             self.base_env(&gh),
+            None,
             self.timeout(),
         )
         .await
@@ -648,7 +674,7 @@ impl CliCredentials {
         if let Some(login) = choice {
             args.extend(["--user", login]);
         }
-        let output = run(gh, &args, self.base_env(gh), self.timeout())
+        let output = run(gh, &args, self.base_env(gh), None, self.timeout())
             .await
             .map_err(|error| error.problem(host))?;
         if !output.success {
@@ -687,9 +713,8 @@ impl CliCredentials {
         }
         // An empty gh config: gh can only use the token given here, never another stored login,
         // so the account read is the account of this token (or the read fails).
-        let config_dir = tempfile::Builder::new()
-            .prefix("goat2-gh-account-")
-            .tempdir()
+        let config_dir = CredentialFolder::new("goat2-gh-account-")
+            .await
             .map_err(|_| CliCredentialProblem::Failed {
                 host: host.to_owned(),
             })?;
@@ -707,6 +732,7 @@ impl CliCredentials {
             gh,
             &["api", "--hostname", host, "user", "--jq", ".login"],
             env,
+            Some(&config_dir),
             self.timeout(),
         )
         .await
@@ -865,113 +891,6 @@ fn is_executable(path: &Path) -> bool {
     #[cfg(not(unix))]
     {
         meta.is_file()
-    }
-}
-
-pub(super) struct CliOutput {
-    pub(super) success: bool,
-    pub(super) stdout: Vec<u8>,
-    stderr: Vec<u8>,
-}
-
-pub(super) enum RunError {
-    NotFound,
-    Failed,
-    TimedOut,
-}
-
-impl RunError {
-    fn problem(self, host: &str) -> CliCredentialProblem {
-        let host = host.to_owned();
-        match self {
-            Self::NotFound => CliCredentialProblem::GhMissing { host },
-            Self::Failed | Self::TimedOut => CliCredentialProblem::Failed { host },
-        }
-    }
-}
-
-pub(super) async fn run(
-    program: &Path,
-    args: &[&str],
-    env: Vec<(String, OsString)>,
-    timeout: Duration,
-) -> Result<CliOutput, RunError> {
-    let mut cmd = Command::new(program);
-    cmd.env_clear()
-        .envs(env)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    if let Some(dir) = program.parent().filter(|dir| dir.is_dir()) {
-        cmd.current_dir(dir);
-    }
-    #[cfg(unix)]
-    cmd.process_group(0);
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console window per gh call.
-    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            RunError::NotFound
-        } else {
-            RunError::Failed
-        }
-    })?;
-    let mut guard = GroupGuard::new(child.id());
-    let mut stdout = child.stdout.take().ok_or(RunError::Failed)?;
-    let mut stderr = child.stderr.take().ok_or(RunError::Failed)?;
-    let deadline = tokio::time::Instant::now() + timeout;
-    let mut out = Vec::new();
-    let mut err = Vec::new();
-    // Pipes first, then reap: until the leader is reaped its process group id stays reserved, so
-    // the guard can never signal a reused group.
-    let pipes = async {
-        let mut limited_out = (&mut stdout).take(OUTPUT_CAP);
-        let mut limited_err = (&mut stderr).take(OUTPUT_CAP);
-        let (read_out, read_err) = tokio::join!(
-            limited_out.read_to_end(&mut out),
-            limited_err.read_to_end(&mut err)
-        );
-        read_out.and(read_err)
-    };
-    let failure = match tokio::time::timeout_at(deadline, pipes).await {
-        Ok(Ok(_)) => None,
-        Ok(Err(_)) => Some(RunError::Failed),
-        Err(_) => Some(RunError::TimedOut),
-    };
-    if let Some(failure) = failure {
-        stop(&mut child, &mut guard).await;
-        return Err(failure);
-    }
-    match tokio::time::timeout_at(deadline, child.wait()).await {
-        Ok(Ok(status)) => {
-            guard.disarm();
-            Ok(CliOutput {
-                success: status.success(),
-                stdout: out,
-                stderr: err,
-            })
-        }
-        Ok(Err(_)) => {
-            guard.disarm();
-            Err(RunError::Failed)
-        }
-        Err(_) => {
-            stop(&mut child, &mut guard).await;
-            Err(RunError::TimedOut)
-        }
-    }
-}
-
-/// Kill a gh child that overran or failed: its process group on Unix (descendants included), the
-/// child itself on every platform, then a bounded reap. A child that is still not reaped is left
-/// to the guard's drop (Unix group kill while the leader is unreaped) and kill_on_drop.
-async fn stop(child: &mut tokio::process::Child, guard: &mut GroupGuard) {
-    guard.kill();
-    let _ = child.start_kill();
-    if tokio::time::timeout(REAP_GRACE, child.wait()).await.is_ok() {
-        guard.disarm();
     }
 }
 

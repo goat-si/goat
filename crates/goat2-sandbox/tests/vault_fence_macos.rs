@@ -450,3 +450,31 @@ fn open_starts_nothing() {
     );
     assert!(!ran.status.success());
 }
+
+/// The simulator service starts programs that read this Mac's files, for everyone who reaches it. Whether a simulator runs does
+/// not matter here: without the service simctl cannot even list them.
+#[test]
+fn the_simulator_service_does_not_answer() {
+    let script = "xcrun --find simctl >/dev/null && echo found; \\
+                  xcrun simctl list devices >/dev/null 2>&1 && echo answered; echo end";
+    if unfenced(script) != "found\nanswered\nend\n" {
+        eprintln!("NOT RUN: no simulators on this machine");
+        return;
+    }
+    let fixture = Fixture::new();
+    let ran = fixture.run(&fixture.policy(&[1]), script);
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "found\nend\n");
+}
+
+#[test]
+fn shortcuts_do_not_run() {
+    let script = "/usr/bin/shortcuts help >/dev/null 2>&1 && echo runs; \\
+                  /usr/bin/shortcuts list >/dev/null 2>&1 && echo answered; echo end";
+    if unfenced(script) != "runs\nanswered\nend\n" {
+        eprintln!("NOT RUN: shortcuts does not answer in this session");
+        return;
+    }
+    let fixture = Fixture::new();
+    let ran = fixture.run(&fixture.policy(&[1]), script);
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "runs\nend\n");
+}

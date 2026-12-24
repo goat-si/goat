@@ -8,11 +8,12 @@ use std::time::Duration;
 use goat2_engine_api::private_fs::create_private_dir_all;
 use goat2_engine_api::vault_fence::{
     AccountChange, FenceDecision, FenceRequest, FenceScope, FenceStartError, FolderList, HostFence,
-    InstallHold, ProgramRefusal, SignInCheck, UnfencedStart,
+    InstallHold, PrivateFolder, ProgramRefusal, SignInCheck, UnfencedStart,
 };
 use goat2_sandbox::{FenceUnavailable, VaultFencePolicy};
 
 use super::Chosen;
+use super::compiled::{Compile, CompiledProfiles};
 use super::machine::{Machine, MachineFence, Probe};
 use super::policy::{self, Places};
 use super::programs::{Programs, own_path, unchangeable_folders};
@@ -35,6 +36,7 @@ pub struct FenceConfig {
     /// The running host. None when the system did not say.
     pub host_program: Option<PathBuf>,
     pub probe: Probe,
+    pub compile: Compile,
     /// What the person chose. A choice that is missing here is refused.
     pub chosen: AskChosen,
     /// What runs behind this fence and the ones before it.
@@ -48,6 +50,7 @@ impl FenceConfig {
             env: HostEnv::of_this_process(),
             host_program: std::env::current_exe().ok(),
             probe: Arc::new(goat2_engine_api::vault_fence::probe_machine),
+            compile: Arc::new(goat2_engine_api::vault_fence::compile_profile),
             chosen,
             running: Running::of_this_process(),
         }
@@ -64,6 +67,7 @@ pub struct VaultFence {
     ports: RwLock<Vec<u16>>,
     pub(super) programs: Programs,
     pub(super) running: Arc<Running>,
+    pub(super) compiled: Arc<CompiledProfiles>,
     /// Set when the setting goes off, for what this fence started.
     pub(super) retired: Arc<AtomicBool>,
 }
@@ -92,6 +96,7 @@ impl VaultFence {
             ports: RwLock::default(),
             programs: Programs::load(&config.data_dir, &config.env, config.running.clone()),
             running: config.running.clone(),
+            compiled: CompiledProfiles::new(config.compile.clone()),
             retired: Arc::default(),
             config,
         })
@@ -330,7 +335,10 @@ impl VaultFence {
         self.while_programs_stay(&work, |keep| {
             let policy = self.policy_for(records, scope, keep)?;
             let bytes = policy::to_bytes(&policy)?;
-            let (request, watch) = FenceRequest::new(records.launcher.clone(), bytes).watched();
+            let compiled = self.compiled.for_start(&records.launcher, &policy);
+            let (request, watch) = FenceRequest::new(records.launcher.clone(), bytes)
+                .with_compiled_profile(compiled)
+                .watched();
             (self.running).enter_start(policy::fixed(&policy, &[]), watch)?;
             Ok(Some(request))
         })
@@ -347,14 +355,34 @@ impl VaultFence {
         match scope {
             FenceScope::Work {
                 folder,
-                private_repository,
+                private_folders,
             } => {
                 places.workspaces.push(folder.to_path_buf());
                 let data_dir = records.data_dir();
-                places.repository =
-                    policy::managed_repository(data_dir, private_repository.unwrap_or(folder))?;
+                // Elsewhere nothing is hidden, so there is nothing to open.
+                let in_data = |path: &&&Path| {
+                    let real = super::reach::resolved(path);
+                    (records.data_dirs.iter()).any(|dir| {
+                        path.starts_with(&dir.path)
+                            || real.starts_with(super::reach::resolved(&dir.path))
+                    })
+                };
+                for private in private_folders.iter().filter(in_data) {
+                    match policy::managed_repository(data_dir, private)? {
+                        None => places.writable.push(private.to_path_buf()),
+                        Some(repository) if places.repository.is_none() => {
+                            places.repository = Some(repository);
+                        }
+                        Some(_) => {
+                            return Err(FenceStartError::refused(
+                                "unsupported",
+                                "one start cannot work in two of GOAT's own repositories",
+                            ));
+                        }
+                    }
+                }
                 if places.repository.is_none() {
-                    (places.writable).extend(private_repository.map(Path::to_path_buf));
+                    places.repository = policy::managed_repository(data_dir, folder)?;
                 }
             }
             FenceScope::Provider { home, folder } => {
@@ -455,6 +483,18 @@ impl HostFence for VaultFence {
         })?;
         let path = unchangeable_folders(&own_path(), &Fixed::default());
         Ok(Some(SignInCheck::new(start, path, folder)))
+    }
+
+    fn private_folder(&self) -> std::io::Result<Option<PrivateFolder>> {
+        if self.cannot() {
+            return Ok(None);
+        }
+        let name = uuid::Uuid::new_v4().simple().to_string();
+        let folder = (self.config.data_dir)
+            .join(policy::PRIVATE_STARTS)
+            .join(name);
+        create_private_dir_all(&folder)?;
+        Ok(Some(PrivateFolder::new(folder)))
     }
 
     fn account_refusal(&self, account: &str) -> Option<ProgramRefusal> {

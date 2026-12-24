@@ -347,11 +347,11 @@ fn other_starts_get_a_policy_for_their_own_folder() {
     let requests: Vec<_> = [
         FenceScope::Work {
             folder: &work,
-            private_repository: None,
+            private_folders: &[],
         },
         FenceScope::Work {
             folder: &work,
-            private_repository: Some(&private),
+            private_folders: &[&private],
         },
         FenceScope::Provider {
             home: None,
@@ -377,7 +377,7 @@ fn other_starts_get_a_policy_for_their_own_folder() {
     };
     let scope = FenceScope::Work {
         folder: &work,
-        private_repository: Some(&private),
+        private_folders: &[&private],
     };
     let policy = fence.policy_for(&records, scope, &[]).unwrap();
     assert_eq!(policy.workspaces, [work]);

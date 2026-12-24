@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use goat2_engine_api::vault_fence::{HostFence, VaultFenceSupport};
+use goat2_engine_api::vault_fence::{HostFence, VaultFenceSupport, compile_profile};
 use goat2_host::config::{EngineChoice, HostConfig, HostOwner};
 use goat2_host_projects::vault_fence::{FenceConfig, HostEnv, Running, SessionInput, VaultFence};
 use serde_json::json;
@@ -146,6 +146,7 @@ fn accounts_are_protected_and_their_secrets_stay_where_they_are() {
         },
         host_program: Some(install.join("goat2-host")),
         probe: Arc::new(|_| Ok(())),
+        compile: Arc::new(compile_profile),
         chosen: chosen.clone(),
         running: Running::new(),
     });

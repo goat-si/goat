@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use goat2_contracts::{ProviderInstallPhase, ProviderInstallState};
-use goat2_engine_api::vault_fence::{self, HostFence, VaultFenceSupport};
+use goat2_engine_api::vault_fence::{self, HostFence, VaultFenceSupport, compile_profile};
 use goat2_host::config::{EngineChoice, HostConfig, HostOwner};
 use goat2_host::phones::Phones;
 use goat2_host::ws::WsOptions;
@@ -93,6 +93,7 @@ fn turn_on(home: &Path, host: &TestHost) -> Arc<VaultFence> {
         },
         host_program: Some(install.join("goat2-host")),
         probe: Arc::new(|_| Ok(())),
+        compile: Arc::new(compile_profile),
         running: Running::new(),
     });
     fence.prepare();

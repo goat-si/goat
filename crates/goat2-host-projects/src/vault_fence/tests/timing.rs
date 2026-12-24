@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goat2_engine_api::vault_fence::VaultFenceSupport;
+use goat2_engine_api::vault_fence::{FenceScope, FencedCommand, HostFence, VaultFenceSupport};
 
-use super::super::{SessionFence, SessionInput, VaultFence};
+use super::super::{FenceConfig, SessionFence, SessionInput, VaultFence};
 use super::binaries::Binary;
 use super::{Host, file, link, session};
 
@@ -227,5 +227,97 @@ fn the_time_of_one_decision() {
     }
     if !cfg!(debug_assertions) {
         assert!(p95 < Duration::from_millis(30), "{p95:?}");
+    }
+}
+
+/// One call of git in `folder`, as GOAT makes it.
+fn git(fence: Option<&VaultFence>, folder: &Path, args: &[&str]) {
+    let program = "/usr/bin/git";
+    let output = match fence {
+        None => {
+            let mut command = std::process::Command::new(program);
+            command.args(args).current_dir(folder).output().unwrap()
+        }
+        Some(fence) => {
+            let scope = FenceScope::Work {
+                folder,
+                private_folders: &[],
+            };
+            let request = fence.decide(scope).request().unwrap().unwrap();
+            let mut command = FencedCommand::new(request, program).args(args);
+            command.as_std_mut().current_dir(folder);
+            let child = command.spawn_std().unwrap().confirm_blocking().unwrap();
+            child.wait_with_output().unwrap()
+        }
+    };
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{errors}");
+}
+
+/// Repositories as many as a busy machine works in.
+const REPOSITORIES: usize = 30;
+
+#[test]
+#[ignore = "measures time: build goat2-sandbox and run it in a release build on a quiet machine, with --nocapture"]
+fn the_time_of_git_behind_the_fence() {
+    for (all, (host, brew)) in [
+        ("no provider", {
+            let host = Host::new();
+            let brew = host.home.join("brew");
+            (host, brew)
+        }),
+        ("a full set of providers", everything()),
+    ] {
+        println!("{all}");
+        for i in 0..500 {
+            file(&host.data.join(format!("secrets/{i}.bin")), "secret");
+        }
+        let repositories: Vec<PathBuf> = (0..REPOSITORIES)
+            .map(|i| {
+                let folder = host.home.join(format!("work/{i}"));
+                files(&folder, 40, "txt");
+                git(None, &folder, &["init", "-q"]);
+                git(None, &folder, &["add", "-A"]);
+                folder
+            })
+            .collect();
+        let status = ["status", "--porcelain"];
+        let real = host.with_the_real_launcher();
+        let path = host.path(&[".local/bin", "brew/bin"]);
+        let start = |config: FenceConfig| {
+            let fence = VaultFence::new(config);
+            fence.programs.record(&path, host.chosen.clone()).unwrap();
+            if brew.exists() {
+                for name in ["claude", "gemini", "node", "python3", "aws", "op"] {
+                    let start = fence.unfenced_start(Path::new(name), &[], Some(&path));
+                    assert!(start.is_ok(), "{name}: {start:?}");
+                }
+            }
+            fence
+        };
+        let each = |fence: Option<&VaultFence>, name: &str| {
+            let mut next = repositories.iter().cycle();
+            measure(name, || git(fence, next.next().unwrap(), &status))
+        };
+        each(None, "git status without a fence");
+        let text = start(FenceConfig {
+            compile: host.config().compile,
+            ..real.clone()
+        });
+        each(Some(&text), "behind it, the text compiled each time");
+        let compiled = start(real);
+        git(Some(&compiled), &repositories[0], &status);
+        while compiled.compiled.is_working() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        each(Some(&compiled), "behind it, compiled before");
+        let scope = |folder| FenceScope::Work {
+            folder,
+            private_folders: &[],
+        };
+        measure("of that the decision", || {
+            drop(compiled.decide(scope(&repositories[0])));
+        });
+        each(None, "git status without a fence, again");
     }
 }

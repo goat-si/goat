@@ -41,6 +41,8 @@ fn a_program_in_the_data_folder_counts_when_no_policy_opens_its_folder() {
         "threads",
         "checkpoints",
         "cache/mcp-lazy",
+        "trash",
+        "cache/private-starts",
         "provider-homes",
         "claude-home",
     ];
@@ -108,7 +110,7 @@ fn a_policy_opens_no_folder_that_counts_as_closed() {
         std::fs::create_dir_all(&repository).unwrap();
         let decision = fence.decide(FenceScope::Work {
             folder: &host.home,
-            private_repository: Some(&repository),
+            private_folders: &[&repository],
         });
         assert_eq!(
             matches!(decision, FenceDecision::Fenced(_)),

@@ -7,6 +7,7 @@
 //!   `goat2-sandbox-exec --vault-fence --policy-fd <N> --check-only`
 //!   `goat2-sandbox-exec --vault-fence --agent-stdio [--new-session] [--folder-fd <N>] -- <program> [args...]`
 //!   `goat2-sandbox-exec --probe-machine`
+//!   `goat2-sandbox-exec --compile-vault-fence`
 //!   `--status-fd <M>` (optional, before `--`): the launcher writes `exec\n` there just before it
 //!   execs the program and its error text if it fails first; the descriptor is close-on-exec, so a
 //!   reader that gets exactly `exec\n` and then EOF knows the program started.
@@ -18,6 +19,15 @@
 //!
 //! `goat2-sandbox-exec --probe-machine` takes nothing else. It puts up a fence over folders it makes itself and writes
 //! the same answer line to standard output, about this machine alone: see [goat2_sandbox::MachineProbe].
+//!
+//! `goat2-sandbox-exec --compile-vault-fence` takes nothing else either. It reads a framed policy from standard input, as with
+//! `--agent-stdio`, and writes the compiled profile of that fence to standard output. It starts nothing. Only macOS has one.
+//!
+//! `--compiled-profile`, only with `--agent-stdio`, says that such a profile follows the policy, framed in the same way. It is
+//! used when it belongs to the fence that is put up now, and otherwise makes no difference.
+//!
+//! When the program itself cannot be started, although the fence is up, a `--vault-fence` launcher exits with 126, because 1 can
+//! be an answer of the program.
 //!
 //! `--agent-stdio` replaces both descriptors where the program's own standard input and output are the only
 //! pipes. Standard input starts with the policy as a decimal length, a newline and exactly that many bytes, and
@@ -44,6 +54,9 @@
 use std::ffi::OsString;
 use std::process::ExitCode;
 
+#[path = "goat2-sandbox-exec/probe.rs"]
+mod probe;
+
 #[derive(Debug, PartialEq, Eq)]
 struct CliArgs {
     policy_fd: i32,
@@ -59,6 +72,8 @@ struct CliArgs {
     new_session: bool,
     /// An open folder to start in.
     folder_fd: Option<i32>,
+    /// A compiled profile follows the policy.
+    compiled_profile: bool,
     program: Option<OsString>,
     program_args: Vec<OsString>,
 }
@@ -88,6 +103,7 @@ where
     let mut agent_stdio = false;
     let mut new_session = false;
     let mut folder_fd: Option<i32> = None;
+    let mut compiled_profile = false;
     let mut program: Option<OsString> = None;
     let mut program_args: Vec<OsString> = Vec::new();
     let mut saw_separator = false;
@@ -157,6 +173,11 @@ where
                 return Err("duplicate --new-session flag".to_string());
             }
             new_session = true;
+        } else if text == "--compiled-profile" {
+            if compiled_profile {
+                return Err("duplicate --compiled-profile flag".to_string());
+            }
+            compiled_profile = true;
         } else if text == "--folder-fd" {
             let Some(val) = iter.next().filter(|_| folder_fd.is_none()) else {
                 return Err("missing or duplicate --folder-fd".to_string());
@@ -185,6 +206,8 @@ where
         return Err("--new-session requires --agent-stdio".to_string());
     } else if folder_fd.is_some() {
         return Err("--folder-fd requires --agent-stdio".to_string());
+    } else if compiled_profile {
+        return Err("--compiled-profile requires --agent-stdio".to_string());
     }
     let policy_fd = policy_fd.ok_or_else(|| "missing required --policy-fd <N> flag".to_string())?;
 
@@ -222,14 +245,39 @@ where
         agent_stdio,
         new_session,
         folder_fd,
+        compiled_profile,
         program,
         program_args,
     })
 }
 
+/// Why `--vault-fence` started nothing.
+enum NotStarted {
+    Fence(String),
+    /// The fence was up. The program could not be run.
+    #[cfg(unix)]
+    Program(String),
+}
+
+impl NotStarted {
+    /// The code a shell gives for a program that it found and could not run.
+    #[cfg(unix)]
+    const PROGRAM_CODE: u8 = 126;
+
+    fn told(self) -> ExitCode {
+        let (message, code) = match self {
+            Self::Fence(message) => (message, 1),
+            #[cfg(unix)]
+            Self::Program(message) => (message, Self::PROGRAM_CODE),
+        };
+        eprintln!("goat2-sandbox-exec: {message}");
+        ExitCode::from(code)
+    }
+}
+
 /// `--vault-fence`. Every failure before the program starts is a refusal, told on the status descriptor.
 #[cfg(unix)]
-fn run_vault_fence(args: CliArgs) -> Result<(), String> {
+fn run_vault_fence(args: CliArgs) -> Result<(), NotStarted> {
     use std::os::unix::process::CommandExt;
 
     if let Err(refusal) = enter_vault_fence(&args) {
@@ -239,7 +287,7 @@ fn run_vault_fence(args: CliArgs) -> Result<(), String> {
         if let Some(fd) = args.status_fd {
             write_status(fd, &refusal.reason.status_line());
         }
-        return Err(refusal.to_string());
+        return Err(NotStarted::Fence(refusal.to_string()));
     }
     let Some(program) = args.program.filter(|_| !args.check_only) else {
         return Ok(());
@@ -249,7 +297,7 @@ fn run_vault_fence(args: CliArgs) -> Result<(), String> {
     }
     if args.agent_stdio {
         // Without this line the host treats the start as failed, so nothing may run.
-        write_all_to_stdout("exec\n").map_err(|err| format!("status: {err}"))?;
+        write_all_to_stdout("exec\n").map_err(|err| NotStarted::Fence(format!("status: {err}")))?;
     }
     let _ = goat2_sandbox::restore_default_sigpipe();
     let mut command = std::process::Command::new(&program);
@@ -261,7 +309,7 @@ fn run_vault_fence(args: CliArgs) -> Result<(), String> {
     if let Some(fd) = args.status_fd {
         write_status(fd, &format!("goat2-sandbox-exec: {message}\n"));
     }
-    Err(message)
+    Err(NotStarted::Program(message))
 }
 
 #[cfg(unix)]
@@ -281,15 +329,19 @@ fn enter_vault_fence(args: &CliArgs) -> Result<(), goat2_sandbox::FenceRefusal> 
     let folder = (args.folder_fd.map(enter_folder).transpose())
         .map_err(|err| failed("the open working folder", &err))?;
     let policy = if args.agent_stdio {
-        read_policy_from_stdin().map_err(|err| failed("policy", &err))?
+        read_framed(goat2_sandbox::MAX_POLICY_BYTES).map_err(|err| failed("policy", &err))?
     } else {
         goat2_sandbox::read_policy_bytes_from_fd(args.policy_fd)
             .map_err(|err| failed("policy", &err))?
     };
+    let compiled = (args.compiled_profile)
+        .then(|| read_framed(goat2_sandbox::MAX_COMPILED_PROFILE_BYTES))
+        .transpose()
+        .map_err(|err| failed("compiled profile", &err))?;
     let policy = VaultFencePolicy::from_json_slice(&policy)?;
     // An inherited descriptor could lead to a folder that is about to be hidden.
     goat2_sandbox::close_extra_fds(args.status_fd).map_err(|err| failed("descriptors", &err))?;
-    put_up_vault_fence(&policy, args.program.as_deref())?;
+    put_up_vault_fence(&policy, args.program.as_deref(), compiled.as_deref())?;
     // On Linux the launcher had to enter its working folder again by name, below the new mounts.
     if let Some(folder) = folder {
         let now = folder_identity(".").map_err(|err| failed("the open working folder", &err))?;
@@ -336,23 +388,28 @@ fn harden_launcher(status_fd: Option<i32>) -> Result<(), goat2_sandbox::FenceRef
     Ok(())
 }
 
-/// Only Linux needs the name of the program: it looks for it behind the fence before it answers.
+/// Only Linux needs the name of the program: it looks for it behind the fence before it answers. Only macOS has a use for a
+/// compiled profile.
 #[cfg(unix)]
 fn put_up_vault_fence(
     policy: &goat2_sandbox::VaultFencePolicy,
     program: Option<&std::ffi::OsStr>,
+    compiled: Option<&[u8]>,
 ) -> Result<(), goat2_sandbox::FenceRefusal> {
     #[cfg(target_os = "linux")]
-    return goat2_sandbox::enter_vault_fence(policy, program);
+    {
+        let _ = compiled;
+        goat2_sandbox::enter_vault_fence(policy, program)
+    }
     #[cfg(target_os = "macos")]
     {
         let _ = program;
-        goat2_sandbox::enter_vault_fence(policy)
+        goat2_sandbox::enter_vault_fence_with(policy, compiled).map(drop)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         use goat2_sandbox::{FenceRefusal, FenceUnavailable};
-        let _ = (policy, program);
+        let _ = (policy, program, compiled);
         Err(FenceRefusal::new(
             FenceUnavailable::SystemUnsupported,
             "only Linux and macOS have a Vault fence",
@@ -360,131 +417,11 @@ fn put_up_vault_fence(
     }
 }
 
-/// `--probe-machine`. Exits with 0 only when the whole fence can be put up.
-#[cfg(unix)]
-fn run_probe() -> Result<(), String> {
-    match probe_machine() {
-        Probed::Answer(answer) => {
-            let line = match &answer {
-                Ok(()) => "exec\n".to_string(),
-                Err(refusal) => refusal.reason.status_line(),
-            };
-            write_all_to_stdout(&line).map_err(|err| format!("status: {err}"))?;
-            answer.map_err(|refusal| refusal.to_string())
-        }
-        Probed::ChildAnswered => Err("the fence was refused".to_string()),
-    }
-}
-
-#[cfg(unix)]
-enum Probed {
-    Answer(Result<(), goat2_sandbox::FenceRefusal>),
-    /// The child wrote the refusal to standard output.
-    ChildAnswered,
-}
-
-/// The fence cannot be taken down again, so a child enters it and this process removes the folders afterwards.
-#[cfg(unix)]
-fn probe_machine() -> Probed {
-    use goat2_sandbox::{FenceRefusal, FenceUnavailable, MachineProbe};
-    /// The child's exit code after it wrote the refusal.
-    const ANSWERED: i32 = 3;
-
-    let failed = |what: &str, err: &dyn std::fmt::Display| {
-        let detail = format!("the machine probe: {what}: {err}");
-        Probed::Answer(Err(FenceRefusal::new(
-            FenceUnavailable::Unsupported,
-            detail,
-        )))
-    };
-    let launcher = match std::env::current_exe() {
-        Ok(launcher) => launcher,
-        Err(err) => return failed("the launcher's own path", &err),
-    };
-    if let Err(refusal) = harden_launcher(None) {
-        return Probed::Answer(Err(refusal));
-    }
-    if let Err(err) = goat2_sandbox::close_extra_fds(None) {
-        return failed("descriptors", &err);
-    }
-    let probe = match MachineProbe::prepare(&launcher) {
-        Ok(probe) => probe,
-        Err(refusal) => return Probed::Answer(Err(refusal)),
-    };
-    // SAFETY: the launcher has one thread, so the child may do everything this process may.
-    let child = unsafe { libc::fork() };
-    if child < 0 {
-        return failed("fork", &std::io::Error::last_os_error());
-    }
-    if child == 0 {
-        // exit() and exec() run no destructors, so the folders stay for the parent to remove.
-        std::process::exit(match run_behind_probe_fence(&probe) {
-            Ok(never) => match never {},
-            Err(refusal) => {
-                eprintln!("goat2-sandbox-exec: {refusal}");
-                match write_all_to_stdout(&refusal.reason.status_line()) {
-                    Ok(()) => ANSWERED,
-                    Err(_) => 1,
-                }
-            }
-        });
-    }
-    let mut status = 0;
-    // SAFETY: waits for the child made above and writes to a local.
-    while unsafe { libc::waitpid(child, &mut status, 0) } != child {
-        let err = std::io::Error::last_os_error();
-        if err.kind() != std::io::ErrorKind::Interrupted {
-            return failed("waiting for the child", &err);
-        }
-    }
-    match (libc::WIFEXITED(status), libc::WEXITSTATUS(status)) {
-        (true, 0) => Probed::Answer(probe.answer()),
-        (true, ANSWERED) => Probed::ChildAnswered,
-        _ => failed(
-            "the program behind the fence",
-            &format!("wait status {status}"),
-        ),
-    }
-}
-
-/// Returns only when the fence or the program behind it did not start.
-#[cfg(unix)]
-fn run_behind_probe_fence(
-    probe: &goat2_sandbox::MachineProbe,
-) -> Result<std::convert::Infallible, goat2_sandbox::FenceRefusal> {
-    use std::os::unix::process::CommandExt;
-    const SHELL: &str = "/bin/sh";
-
-    let failed = |what: &str, err: std::io::Error| {
-        goat2_sandbox::FenceRefusal::new(
-            goat2_sandbox::FenceUnavailable::Unsupported,
-            format!("the machine probe: {what}: {err}"),
-        )
-    };
-    std::env::set_current_dir(probe.folder()).map_err(|err| failed("its folder", err))?;
-    put_up_vault_fence(probe.policy(), Some(SHELL.as_ref()))?;
-    let _ = goat2_sandbox::restore_default_sigpipe();
-    let err = std::process::Command::new(SHELL)
-        .args(["-c", ":"])
-        .env_clear()
-        .exec();
-    Err(failed(SHELL, err))
-}
-
 #[cfg(not(unix))]
-fn run_probe() -> Result<(), String> {
-    println!(
-        "{}",
-        goat2_sandbox::FenceUnavailable::SystemUnsupported
-            .status_line()
-            .trim_end()
-    );
-    Err("only Linux and macOS have a Vault fence".to_string())
-}
-
-#[cfg(not(unix))]
-fn run_vault_fence(_args: CliArgs) -> Result<(), String> {
-    Err("--vault-fence is only supported on Linux and macOS".to_string())
+fn run_vault_fence(_args: CliArgs) -> Result<(), NotStarted> {
+    Err(NotStarted::Fence(
+        "--vault-fence is only supported on Linux and macOS".to_string(),
+    ))
 }
 
 #[cfg(unix)]
@@ -510,13 +447,34 @@ fn write_all_to_stdout(text: &str) -> std::io::Result<()> {
 }
 
 #[cfg(unix)]
-fn read_policy_from_stdin() -> std::io::Result<Vec<u8>> {
-    read_framed_policy(&mut *unbuffered(0))
+fn read_framed(largest: usize) -> std::io::Result<Vec<u8>> {
+    read_block(&mut *unbuffered(0), largest)
+}
+
+/// `--compile-vault-fence`. The host ends this process when it takes too long.
+#[cfg(target_os = "macos")]
+fn run_compile() -> Result<(), String> {
+    use std::io::Write;
+    let _ = goat2_sandbox::suppress_sigpipe();
+    let policy =
+        read_framed(goat2_sandbox::MAX_POLICY_BYTES).map_err(|err| format!("policy: {err}"))?;
+    let policy = goat2_sandbox::VaultFencePolicy::from_json_slice(&policy)
+        .map_err(|refusal| refusal.to_string())?;
+    let compiled =
+        goat2_sandbox::compile_vault_fence(&policy).map_err(|refusal| refusal.to_string())?;
+    unbuffered(1)
+        .write_all(&compiled)
+        .map_err(|err| format!("output: {err}"))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run_compile() -> Result<(), String> {
+    Err("only macOS has a compiled profile".to_string())
 }
 
 /// A decimal length, a newline and that many bytes. Reads nothing beyond them.
 #[cfg(unix)]
-fn read_framed_policy(input: &mut impl std::io::Read) -> std::io::Result<Vec<u8>> {
+fn read_block(input: &mut impl std::io::Read, largest: usize) -> std::io::Result<Vec<u8>> {
     let invalid = |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what);
     let mut length: Option<usize> = None;
     loop {
@@ -529,15 +487,15 @@ fn read_framed_policy(input: &mut impl std::io::Read) -> std::io::Result<Vec<u8>
             (digit @ b'0'..=b'9', Some(high)) if high > 0 => {
                 Some(high * 10 + usize::from(digit - b'0'))
             }
-            _ => return Err(invalid("the policy length is not a number")),
+            _ => return Err(invalid("the length is not a number")),
         };
-        if length.is_some_and(|length| length > goat2_sandbox::MAX_POLICY_BYTES) {
-            return Err(invalid("the policy is too large"));
+        if length.is_some_and(|length| length > largest) {
+            return Err(invalid("it is too large"));
         }
     }
-    let mut policy = vec![0u8; length.unwrap_or(0)];
-    input.read_exact(&mut policy)?;
-    Ok(policy)
+    let mut block = vec![0u8; length.unwrap_or(0)];
+    input.read_exact(&mut block)?;
+    Ok(block)
 }
 
 #[cfg(unix)]
@@ -720,7 +678,16 @@ fn write_status(fd: i32, text: &str) {
 
 fn main() -> ExitCode {
     if std::env::args_os().skip(1).eq(["--probe-machine"]) {
-        return match run_probe() {
+        return match probe::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(msg) => {
+                eprintln!("goat2-sandbox-exec: {msg}");
+                ExitCode::from(1)
+            }
+        };
+    }
+    if std::env::args_os().skip(1).eq(["--compile-vault-fence"]) {
+        return match run_compile() {
             Ok(()) => ExitCode::SUCCESS,
             Err(msg) => {
                 eprintln!("goat2-sandbox-exec: {msg}");
@@ -741,10 +708,7 @@ fn main() -> ExitCode {
         // It reports to the status descriptor itself.
         return match run_vault_fence(args) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(msg) => {
-                eprintln!("goat2-sandbox-exec: {msg}");
-                ExitCode::from(1)
-            }
+            Err(not_started) => not_started.told(),
         };
     }
     if let Err(msg) = run(args) {
@@ -807,7 +771,7 @@ mod tests {
     #[test]
     fn the_framed_policy_ends_where_its_length_says() {
         let read = |mut bytes: &[u8]| {
-            let policy = read_framed_policy(&mut bytes);
+            let policy = read_block(&mut bytes, goat2_sandbox::MAX_POLICY_BYTES);
             (policy.ok(), bytes.to_vec())
         };
         assert_eq!(
@@ -872,6 +836,23 @@ mod tests {
                 "/bin/echo",
             ],
             &["--vault-fence", "--agent-stdio", "--folder-fd"],
+            &["--compile-vault-fence", "--", "/bin/echo"],
+            &[
+                "--vault-fence",
+                "--compiled-profile",
+                "--policy-fd",
+                "3",
+                "--",
+                "/bin/echo",
+            ],
+            &[
+                "--vault-fence",
+                "--agent-stdio",
+                "--compiled-profile",
+                "--compiled-profile",
+                "--",
+                "/bin/echo",
+            ],
             &[
                 "--vault-fence",
                 "--agent-stdio",

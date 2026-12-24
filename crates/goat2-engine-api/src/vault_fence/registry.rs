@@ -2,8 +2,10 @@
 
 use std::any::Any;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
 use std::time::Duration;
+
+use tokio::sync::watch;
 
 use super::{
     AccountChange, FenceRequest, FenceStartError, ProgramRefusal, SignInCheck, UnfencedStart,
@@ -15,9 +17,10 @@ pub enum FenceScope<'a> {
     /// Something from a folder agents work in: a script, a gate, a setup command, git.
     Work {
         folder: &'a Path,
-        /// A private repository in the data folder that this start may write to: one for checkpoints, or one of GOAT's own
-        /// copies of repositories. Of those copies it is then the only one the start sees.
-        private_repository: Option<&'a Path>,
+        /// Folders in the data folder that only this start sees and may write to, such as the repository of a checkpoint or
+        /// a folder of [HostFence::private_folder]. One of GOAT's own copies of repositories may be among them. Of those
+        /// copies it is then the only one the start sees.
+        private_folders: &'a [&'a Path],
     },
     /// A provider's program outside a session: version, sign-in and model checks, and text, voice and image generation.
     Provider {
@@ -102,6 +105,11 @@ pub trait HostFence: Send + Sync {
         arguments: &[PathBuf],
     ) -> Result<Option<SignInCheck>, ProgramRefusal>;
 
+    /// A new empty folder for one job of GOAT, in which it may keep a credential next to what git or gh reads. Agents do not see
+    /// it. A start sees it when its scope names it. None on a machine that cannot fence. Makes a folder, so call it off the
+    /// runtime.
+    fn private_folder(&self) -> std::io::Result<Option<PrivateFolder>>;
+
     /// Why GOAT does not start `account`, the id of a provider instance, without the fence. The reason lies in its settings,
     /// as they were when the fence was turned on or this host started. Ask before [Self::unfenced_start] and
     /// [Self::sign_in_check], which know nothing about accounts.
@@ -135,6 +143,27 @@ pub trait HostFence: Send + Sync {
     /// Whether a session of `thread` runs behind the fence, from the moment its request exists until the host lets go of
     /// the session. That includes a session from before the setting went off and on again.
     fn is_fenced(&self, thread: &str) -> bool;
+}
+
+/// See [HostFence::private_folder]. It is removed with everything in it when this is dropped.
+#[derive(Debug)]
+pub struct PrivateFolder(PathBuf);
+
+impl PrivateFolder {
+    /// `folder` was made for this and belongs to it from now on.
+    pub fn new(folder: PathBuf) -> Self {
+        Self(folder)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for PrivateFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// See [HostFence::hold_for_install]. The last copy that is dropped lets agents start again, also when a task panics.
@@ -176,14 +205,41 @@ impl Registry {
 
 static INSTALLED: Registry = Registry::new();
 
-/// Turn the fence on for everything that asks from now on, in place of an earlier one.
+static ON_INSTALL: Mutex<Vec<fn()>> = Mutex::new(Vec::new());
+static CHANGES: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::channel(0).0);
+
+/// Turn the fence on for everything that asks from now on, in place of an earlier one. Returns when all of [on_install] ran.
 pub fn install(fence: Arc<dyn HostFence>) {
     INSTALLED.set(Some(fence));
+    let hooks = ON_INSTALL
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    for run in hooks {
+        run();
+    }
+    CHANGES.send_modify(|count| *count += 1);
 }
 
 /// Turn the fence off. What runs already keeps its fence.
 pub fn clear() {
     INSTALLED.set(None);
+    CHANGES.send_modify(|count| *count += 1);
+}
+
+/// Run `end` whenever a fence was installed. It ends what GOAT started before and what an agent behind the fence must not find,
+/// so it must be quick. Something that starts such a thing asks [installed] again after it is on the list that `end` goes
+/// through: then either of the two sees it.
+pub fn on_install(end: fn()) {
+    let mut hooks = ON_INSTALL.lock().unwrap_or_else(PoisonError::into_inner);
+    if !hooks.contains(&end) {
+        hooks.push(end);
+    }
+}
+
+/// Changes after each [install] and [clear], for what was worked out from the answers before.
+pub fn changes() -> watch::Receiver<u64> {
+    CHANGES.subscribe()
 }
 
 /// The fence that is installed now. Code that asks more than one question asks them all of one answer, so that a change

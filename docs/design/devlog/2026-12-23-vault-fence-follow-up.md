@@ -270,14 +270,33 @@ DONE
 
 REMAINING
 
-- [ ] **Git and gh (not built, needs a decision).** Its measurement stopped it. `git status` with 500 secret files, 200 runs,
-  release build, load about 11: the host's decision and the launcher add 60.5 ms (median) and 69.7 ms (p95), with a full set
-  of providers 69.9 and 100.3 ms. The limit was 30 ms. macOS needs 48.7 ms to load the profile of 820 rules. Choices: make the
-  profile smaller, raise the limit, or stop giving each git call a fence of its own. Without the second names below
-  `/System/Volumes/Data` the profile loads in 15.9 ms, and whether the fence still holds then is not tested.
-- [ ] Browser and desktop: `screen.app()`, the host's ports in tabs, the debugging port of the browser, the lookup of `aside`.
-- [ ] Other programs: `aws` and `op` as unfenced starts, ssh, device tools, the check of `hc` when it starts, the Pen supervisor,
-  `caffeinate`, `systemd-inhibit`, `gdbus`, `dbus-monitor`, and a test that lists every program start of the host.
+- [x] **Git and gh.** Every start of git and gh for a repository runs behind the fence, whoever asked, and so do the forge
+  helpers that hold a token. A folder with a token is visible to its own start only. macOS now compiles a profile once and
+  applies it often. The launcher still works out the rules itself and takes the compiled form only when the SHA-256 of its own
+  text matches, so a changed link or folder leads to a new compile. No rule was dropped. `git status`, 500 secret files, 200
+  runs, release build, macOS 26.6.2 on arm64, load 38 to 52:
+
+  | Start | median | p95 | with a full set of providers, median | p95 |
+  |---|---|---|---|---|
+  | no fence (before, after) | 23.1, 17.1 ms | 32.0, 25.1 ms | 15.9, 13.2 ms | 21.8, 14.3 ms |
+  | fence, text compiled each time | 89.7 ms | 102.8 ms | 83.7 ms | 126.7 ms |
+  | fence, compiled before | 42.3 ms | 52.8 ms | 33.2 ms | 40.2 ms |
+
+  So the fence adds 17 to 25 ms at the median and 18 to 28 ms at p95. The limit of 30 ms at p95 stays. The first start in a
+  work folder still pays for a compile. A sign-in that is only in the Keychain does not work for git and gh, and the
+  message says so.
+- [x] Browser and desktop. The host's ports are blocked in every tab on every host name, also after a redirect. The headless
+  browser listens on no port while the fence is on, and one that already listened ends when the fence goes on. A browser that
+  agents could change is not used, and neither is an outside browser tool. `screen.app()` is refused for fenced threads.
+- [x] **The simulator service was a way out, measured on macOS 26.6.2.** A fenced program could ask it to start another one,
+  and that one read a file the fence hides. The profile now denies that service and three similar ones, and the simulator's
+  app folder is read-only. `crontab` and `at` do not start behind the fence.
+- [x] Other programs: `aws`, `op`, device tools, the helpers that keep the machine awake and the Pen supervisor run without the
+  fence only when agents cannot change them. ssh runs behind it.
+- [ ] A test that lists every program start of the host with a reason.
+- Limits: in the person's own Chrome one request can reach a blocked port before the tab closes. Programs of the person that take
+  commands over a socket of their own, such as a terminal with remote control or an editor server, are not covered. Building
+  an app for the simulator from a fenced session may fail, which was not measured.
 - [ ] Engines: Codex through the launcher with the MCP-only listener, Claude with `--setting-sources user` last, every unfenced
   start asks `account_refusal` and passes its arguments and homes.
 - [ ] Codex home: a session works with its settings read-only (measured with 0.179.0 on macOS, a fake model and no sign-in). Codex
@@ -290,4 +309,9 @@ REMAINING
 - [ ] An independent review of the whole branch. The last two P1 fixes of phase 2 (`4da0fef04b`) and all of phase 3 have had none
   after they were built.
 
-NOT RUN: the merged tree on Linux or Windows, the complete library tests of all changed crates on the merged tree, PR Fast Gate.
+Verified on macOS 26.6.2 for git, browser and programs: Clippy of the changed crates with `-D warnings`, their tests, 34 tests with the
+real launcher in `goat2-sandbox` and 14 in `goat2-host`, ratchets with unchanged limits, parity and discipline. Four tests fail there for
+other reasons, in code this branch does not change: an upload path test (`/var` against `/private/var`), an HTTP test (a
+refused connection arrives as a timeout), a sandbox test without `HOME`, and under load a checkpoint test with a 250 ms limit.
+
+NOT RUN: the merged tree on Linux or Windows, PR Fast Gate.

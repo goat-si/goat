@@ -21,6 +21,19 @@ const DENIED_SERVICES: &[&str] = &[
     "com.apple.CoreAuthentication.daemon.libxpc",
 ];
 
+/// Services of the system that start a program for whoever asks, outside the profile of the one that asked. All of a
+/// service's names begin with one of these.
+///
+/// `simctl spawn` runs any program in a simulator, where it reads the files of this Mac. Previews and tests of Xcode and
+/// Shortcuts with a shell script run what an agent wrote too. Builds that ask the simulator service, for example for an asset
+/// catalog, may fail.
+const DENIED_STARTERS: &[&str] = &[
+    "com.apple.CoreSimulator.",
+    "com.apple.dt.previewsd",
+    "com.apple.testmanagerd",
+    "com.apple.siri.VoiceShortcuts",
+];
+
 /// Asking launchd or another program to start something, which would then run without this profile: a launchd
 /// job, a document or program opened through LaunchServices, and an Apple event. The profile allows by default,
 /// so each needs its own rule.
@@ -134,6 +147,11 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
     for service in DENIED_SERVICES {
         out.push_str(&format!("(deny mach-lookup (global-name \"{service}\"))\n"));
     }
+    for starter in DENIED_STARTERS {
+        out.push_str(&format!(
+            "(deny mach-lookup (global-name-prefix \"{starter}\"))\n"
+        ));
+    }
     for operation in DENIED_STARTS.iter().chain(DENIED_INPUT) {
         out.push_str(&format!("(deny {operation})\n"));
     }
@@ -202,13 +220,29 @@ fn names(plan: &FencePlan, path: &Path) -> Result<Vec<String>, SandboxError> {
 pub fn enter_vault_fence(
     policy: &crate::vault_fence::VaultFencePolicy,
 ) -> Result<(), crate::vault_fence::FenceRefusal> {
+    enter_vault_fence_with(policy, None).map(drop)
+}
+
+/// [enter_vault_fence] with the profile that [crate::compile_vault_fence] made earlier. It is used only when it belongs to
+/// the profile this process needs now.
+#[cfg(target_os = "macos")]
+pub fn enter_vault_fence_with(
+    policy: &crate::vault_fence::VaultFencePolicy,
+    compiled: Option<&[u8]>,
+) -> Result<crate::macos_compiled_profile::ProfileForm, crate::vault_fence::FenceRefusal> {
+    use crate::macos_compiled_profile::{ProfileForm, apply, check_hidden};
     use crate::vault_fence::FenceRefusal;
     let plan = policy.plan()?;
     plan.require_protected(std::env::current_exe())?;
     let profile = compile_vault_fence_profile(&plan)
         .map_err(|err| FenceRefusal::unsupported(err.to_string()))?;
+    if compiled.is_some_and(|compiled| apply(&profile, compiled)) {
+        check_hidden(&plan)?;
+        return Ok(ProfileForm::Compiled);
+    }
     crate::macos::load_seatbelt_profile(profile)
-        .map_err(|err| FenceRefusal::unsupported(err.to_string()))
+        .map_err(|err| FenceRefusal::unsupported(err.to_string()))?;
+    Ok(ProfileForm::Text)
 }
 
 #[cfg(all(test, unix))]

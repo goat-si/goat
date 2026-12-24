@@ -28,6 +28,12 @@ use uuid::Uuid;
 
 fn sidecar_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    // A Python or uv of the person that agents can change is not used while the Vault fence is on.
+    let program = goat2_engine_api::vault_fence::program::unchangeable(program.as_ref())
+        .unwrap_or_else(|error| {
+            goat2_host_kit::fenced_start::log_refusal("a phone tool", &error);
+            "/nonexistent/changed-by-agents".into()
+        });
     let mut cmd = Command::new(program);
     cmd.no_console_window();
     cmd

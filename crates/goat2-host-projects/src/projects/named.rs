@@ -8,6 +8,9 @@
 //! creation: it is returned as `commit_error` so the caller can tell the person while keeping the
 //! registered project.
 
+use goat2_host_kit::fenced_start::{
+    NEVER_RAN, fenced_like, find_for_work_blocking, log_refusal, never_ran,
+};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -253,7 +256,17 @@ fn run_git(
     timeout: Duration,
 ) -> Result<GitOutput, GitRunError> {
     let program = git_bin.unwrap_or_else(|| Path::new("git"));
-    let mut cmd = Command::new(program);
+    let not_started = |e: io::Error| {
+        log_refusal("git", &e);
+        if e.kind() == io::ErrorKind::NotFound {
+            GitRunError::MissingExecutable
+        } else {
+            GitRunError::Failed(format!("Failed to start git: {e}"))
+        }
+    };
+    let found = find_for_work_blocking(program, cwd, &[]).map_err(not_started)?;
+    let is_fenced = found.fence.is_some();
+    let mut cmd = Command::new(&found.path);
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
     cmd.no_console_window();
     for var in REPOSITORY_SELECTORS {
@@ -271,14 +284,14 @@ fn run_git(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
-    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).map_err(|e| {
-        if e.kind() == io::ErrorKind::NotFound {
-            GitRunError::MissingExecutable
-        } else {
-            GitRunError::Failed(format!("Failed to start git: {e}"))
-        }
-    })?;
+    let mut child = match found.fence {
+        // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+        None => goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()),
+        Some(request) => fenced_like(request, &found.path, false, &cmd)
+            .spawn_std()
+            .and_then(goat2_engine_api::vault_fence::StartingStdChild::confirm_blocking),
+    }
+    .map_err(not_started)?;
     #[cfg(unix)]
     let group_guard = crate::worktree::git::GroupGuard::new(Some(child.id()));
     let mut stdout_pipe = child.stdout.take();
@@ -333,6 +346,11 @@ fn run_git(
     drop(group_guard);
     let stdout = out_reader.join().unwrap_or_default();
     let stderr = err_reader.join().unwrap_or_default();
+    if never_ran(is_fenced, status.code()) {
+        return Err(GitRunError::Failed(format!(
+            "Failed to start git: {NEVER_RAN}"
+        )));
+    }
     Ok(GitOutput {
         exit_code: status.code(),
         stdout,

@@ -6,7 +6,7 @@
 //! - `switch` installs a [VaultFence] while the setting is on and clears it when the setting goes off.
 //! - `machine` asks the launcher whether this machine can put up the fence.
 //! - `records` holds what this host found and made when the fence was turned on.
-//! - `policy` turns that into the policy of one start.
+//! - `policy` turns that into the policy of one start, and `compiled` keeps compiled profiles for later ones.
 //! - `programs` and `reach` say which programs a fenced agent could change, and keep it from changing those that GOAT
 //!   starts without the fence. `homes` does the same for the homes of accounts, and `list` is the file for both.
 //! - `tools` does it for `aws` and `op`, whose settings and installation have to stay unchanged as well.
@@ -19,6 +19,7 @@
 //! answer is the one GOAT gives without a fence.
 
 mod binary;
+mod compiled;
 mod eligibility;
 mod fence;
 mod homes;
@@ -50,6 +51,7 @@ pub use policy::mcp_cache_folder;
 pub use switch::{current, serve, start_early};
 #[cfg(any(test, feature = "test-support"))]
 pub use {
+    compiled::Compile,
     fence::FenceConfig,
     records::HostEnv,
     running::Running,

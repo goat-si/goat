@@ -27,6 +27,7 @@ pub mod checkout_info;
 pub mod child_env;
 pub mod cli_credentials;
 pub mod credentials;
+mod fenced_starts;
 pub mod git_actions;
 pub mod gitea_credentials;
 pub mod github_app;

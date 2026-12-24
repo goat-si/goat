@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use goat2_engine_api::vault_fence::{
     AccountChange, FenceDecision, FenceRequest, FenceScope, FolderList, HostFence, InstallHold,
-    ProgramRefusal, SignInCheck, UnfencedStart, clear, decide, denied_ports, folders, install,
-    installed, is_fenced,
+    PrivateFolder, ProgramRefusal, SignInCheck, UnfencedStart, clear, decide, denied_ports,
+    folders, install, installed, is_fenced,
 };
 
 struct Fence(FenceRequest);
@@ -37,6 +37,9 @@ impl HostFence for Fence {
         _program: &Path,
         _arguments: &[PathBuf],
     ) -> Result<Option<SignInCheck>, ProgramRefusal> {
+        Ok(None)
+    }
+    fn private_folder(&self) -> std::io::Result<Option<PrivateFolder>> {
         Ok(None)
     }
     fn account_refusal(&self, _account: &str) -> Option<ProgramRefusal> {

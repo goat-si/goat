@@ -17,7 +17,7 @@ use goat2_contracts::{
     ClientFrame, ModelSelection, RuntimeMode, RuntimeModeKnown, ThreadId, ThreadKind,
 };
 use goat2_engine_api::vault_fence::{
-    FenceRequest, FencedCommand, VaultFenceSupport, probe_machine,
+    FenceFailure, FenceRequest, FencedCommand, VaultFenceSupport, compile_profile, probe_machine,
 };
 use goat2_host::api::{Caller, McpHost, SurfaceResult, WsHost as _};
 use goat2_host::core::{Host, HostOptions};
@@ -25,6 +25,7 @@ use goat2_host::engine::EngineFactory;
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
+use goat2_host_kit::fenced_start::test_support::write_launcher;
 use goat2_host_projects::vault_fence::{
     FenceConfig, HostEnv, Running, SessionFence, SessionInput, ThreadVaultFence, VaultFence,
     vault_fence_for_this_thread,
@@ -107,8 +108,8 @@ impl Scene {
         }
     }
 
-    /// Runs the agent's session behind the fence from now on. Real programs are used only when asked, and then the launcher
-    /// has to be built.
+    /// Runs the agent's session behind the fence from now on. Only when asked is the launcher the real one, which has to be built.
+    /// The other one starts programs without a fence.
     fn fence(&self, real: bool) -> Fenced {
         let install = self.home.join("apps/goat/versions/1");
         put(&install.join("goat2-host"), "host");
@@ -120,7 +121,7 @@ impl Scene {
                 std::fs::copy(&built, &launcher).unwrap()
             });
         } else {
-            put(&launcher, "launcher");
+            write_launcher(&launcher, ":");
         }
         let fence = VaultFence::new(FenceConfig {
             data_dir: self.home.join(".goat2"),
@@ -132,6 +133,10 @@ impl Scene {
             probe: match real {
                 true => Arc::new(probe_machine),
                 false => Arc::new(|_| Ok(())),
+            },
+            compile: match real {
+                true => Arc::new(compile_profile),
+                false => Arc::new(|_, _| Err(FenceFailure::Closed.into())),
             },
             chosen: Arc::new(Default::default),
             running: Running::new(),

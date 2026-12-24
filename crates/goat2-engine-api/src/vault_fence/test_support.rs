@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::{
-    AccountChange, FenceDecision, FenceScope, FolderList, HostFence, InstallHold, ProgramRefusal,
-    SignInCheck, UnfencedStart,
+    AccountChange, FenceDecision, FenceScope, FolderList, HostFence, InstallHold, PrivateFolder,
+    ProgramRefusal, SignInCheck, UnfencedStart,
 };
 
 /// Gives the same answers every time and treats `writable` as the only folder agents can change. Only the thread
@@ -82,6 +82,10 @@ impl HostFence for FixedFence {
         let folder = PathBuf::from("/nonexistent/check");
         let start = self.unfenced_start(program, arguments)?;
         Ok(start.map(|start| SignInCheck::new(start, "/usr/bin".into(), folder)))
+    }
+
+    fn private_folder(&self) -> std::io::Result<Option<PrivateFolder>> {
+        Ok(None)
     }
 
     fn account_refusal(&self, account: &str) -> Option<ProgramRefusal> {

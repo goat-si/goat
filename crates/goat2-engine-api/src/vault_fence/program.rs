@@ -59,6 +59,43 @@ pub fn system(name: &str) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+/// The program to start for `name` without the fence: the system's own, or else the one that a lookup finds, when agents cannot
+/// change it. Without an installed fence this gives the name back. For programs that cannot run behind the fence, or that
+/// GOAT needs before anybody works. It reads files.
+pub fn unchangeable(name: impl AsRef<Path>) -> io::Result<PathBuf> {
+    let name = name.as_ref();
+    let Some(fence) = installed() else {
+        return Ok(name.to_path_buf());
+    };
+    let is_bare = name.file_name() == Some(name.as_os_str());
+    let mut of_system = SYSTEM_FOLDERS
+        .iter()
+        .map(|folder| Path::new(folder).join(name));
+    if is_bare
+        && let Some(path) = of_system.find(|path| crate::path_env::runnable(path) == Some(true))
+        && !fence.agent_writable(&path)
+    {
+        return Ok(path);
+    }
+    find(name, None, None).map(|found| found.path)
+}
+
+/// The folders of this process's `PATH` in which agents can put nothing. For a program that looks others up itself and runs without
+/// the fence. None without an installed fence: leave its `PATH` as it is.
+pub fn unchangeable_path() -> Option<std::ffi::OsString> {
+    let fence = installed()?;
+    let own = std::env::var_os("PATH").unwrap_or_default();
+    // A name that nobody has, because a program that is there already can be protected by itself.
+    let is_closed = |folder: &PathBuf| {
+        folder.is_absolute() && !fence.agent_writable(&folder.join("goat2-not-there"))
+    };
+    let folders = crate::path_env::split_paths(&own).filter(is_closed);
+    let folders: Vec<_> = folders
+        .chain(SYSTEM_FOLDERS.iter().map(PathBuf::from))
+        .collect();
+    std::env::join_paths(folders).ok()
+}
+
 /// A program and how to start it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoundProgram {

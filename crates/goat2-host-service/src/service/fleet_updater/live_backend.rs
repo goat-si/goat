@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// `ssh` or `sh`, never one that somebody put on `PATH` while the Vault fence is on.
+fn system_program(name: &str) -> Result<PathBuf, String> {
+    goat2_engine_api::vault_fence::program::system(name).map_err(|error| error.to_string())
+}
+
 impl LiveFleetBackend {
     /// Creates a new [`LiveFleetBackend`].
     #[must_use]
@@ -443,7 +448,7 @@ impl LiveFleetBackend {
         }
         crate::ssh::pin::secure_all_in(None)?;
         use goat2_engine_api::spawn_guard::NoConsoleWindow;
-        let mut cmd = Command::new("ssh");
+        let mut cmd = Command::new(system_program("ssh")?);
         cmd.no_console_window();
         cmd.args([
             "-o",
@@ -462,18 +467,19 @@ impl LiveFleetBackend {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-        let output = tokio::time::timeout(
-            timeout,
-            goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
-        )
-        .await
-        .map_err(|_| {
-            format!(
-                "SSH command to `{host}` timed out after {}s",
-                timeout.as_secs()
-            )
-        })?
-        .map_err(|e| format!("failed to invoke ssh for `{host}`: {e}"))?;
+        let output = async {
+            let child = goat2_host_kit::fenced_start::spawn_behind_fence(&mut cmd).await?;
+            child.wait_with_output().await
+        };
+        let output = tokio::time::timeout(timeout, output)
+            .await
+            .map_err(|_| {
+                format!(
+                    "SSH command to `{host}` timed out after {}s",
+                    timeout.as_secs()
+                )
+            })?
+            .map_err(|e| format!("failed to invoke ssh for `{host}`: {e}"))?;
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         Ok((output.status.success(), stdout, stderr))
@@ -491,7 +497,7 @@ impl LiveFleetBackend {
                 return Err(WINDOWS_SH.to_owned());
             }
             use goat2_engine_api::spawn_guard::NoConsoleWindow;
-            let mut cmd = Command::new("sh");
+            let mut cmd = Command::new(system_program("sh")?);
             cmd.no_console_window();
             // A runtime probe or script never inherits the host's identity, ports or tokens.
             goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
@@ -511,7 +517,7 @@ impl LiveFleetBackend {
             // The remote login shell runs `sh -c '<script>'`, whatever shell it is.
             let remote = format!("sh -c {}", runtime_install::sh_quote(script));
             use goat2_engine_api::spawn_guard::NoConsoleWindow;
-            let mut cmd = Command::new("ssh");
+            let mut cmd = Command::new(system_program("ssh")?);
             cmd.no_console_window();
             cmd.args([
                 "-o",

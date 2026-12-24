@@ -353,10 +353,9 @@ fn the_real_launcher_starts_in_an_open_folder_and_discards_output() {
         std::fs::File::open(&work).unwrap()
     };
     let decide = |folder: &Path| {
-        let private_repository = None;
         let decided = fence.decide(FenceScope::Work {
             folder,
-            private_repository,
+            private_folders: &[],
         });
         decided.request().unwrap().unwrap()
     };

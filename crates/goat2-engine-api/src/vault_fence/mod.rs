@@ -36,16 +36,17 @@ mod watch;
 
 pub use account::{AccountChange, AccountFiles, Choice, Chosen, FILES_UNKNOWN, RefusedAccount};
 pub use command::{
-    FENCE_START_TIMEOUT, FencedCommand, StartingChild, StartingStdChild, is_loader_variable,
-    probe_machine,
+    FENCE_START_TIMEOUT, FencedCommand, StartingChild, StartingStdChild, compile_profile,
+    is_loader_variable, probe_machine,
 };
 pub use error::{FenceFailure, FenceStartError};
 pub use links::leads_to;
 pub use own_device::{Sender, is_from_own_device, run_as_own_device};
 pub use registry::{
-    FenceDecision, FenceScope, FolderList, HostFence, InstallHold, account_refusal, agent_writable,
-    begin_install, clear, decide, denied_ports, folders, hold_for_install, install, installed,
-    is_fenced, program_installed, program_updated, sign_in_check, unfenced_start,
+    FenceDecision, FenceScope, FolderList, HostFence, InstallHold, PrivateFolder, account_refusal,
+    agent_writable, begin_install, changes, clear, decide, denied_ports, folders, hold_for_install,
+    install, installed, is_fenced, on_install, program_installed, program_updated, sign_in_check,
+    unfenced_start,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use registry::{ThreadFence, fence_for_this_thread};

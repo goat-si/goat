@@ -13,6 +13,8 @@ use super::FenceRequest;
 #[cfg(unix)]
 mod answer;
 #[cfg(unix)]
+mod compile;
+#[cfg(unix)]
 mod pipes;
 #[cfg(unix)]
 mod probe;
@@ -26,13 +28,15 @@ mod stop;
 mod unsupported;
 
 #[cfg(unix)]
+pub use compile::compile_profile;
+#[cfg(unix)]
 pub use probe::probe_machine;
 #[cfg(unix)]
 pub use start::StartingChild;
 #[cfg(unix)]
 pub use start_std::StartingStdChild;
 #[cfg(not(unix))]
-pub use unsupported::{StartingChild, StartingStdChild, probe_machine};
+pub use unsupported::{StartingChild, StartingStdChild, compile_profile, probe_machine};
 
 /// How long a launcher may take to answer once somebody waits for it.
 pub const FENCE_START_TIMEOUT: Duration = Duration::from_secs(15);
@@ -146,7 +150,11 @@ impl FencedCommand {
         // Before anything the caller sets.
         crate::process::scrub_host_runtime_env(&mut command);
         command.args(["--vault-fence", "--agent-stdio"]);
-        command.args(flags).arg("--");
+        command.args(flags);
+        if request.has_compiled_profile() {
+            command.arg("--compiled-profile");
+        }
+        command.arg("--");
         if let Some(script) = form.script() {
             command.args(["/bin/sh", "-c", script]);
         }

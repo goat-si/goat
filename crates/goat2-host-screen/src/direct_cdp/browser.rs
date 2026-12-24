@@ -102,6 +102,7 @@ impl Browser {
         let spec = LaunchSpec {
             executable: options.executable.clone(),
             proxy_url: proxy.proxy_url(),
+            by_pipe: super::process::wants_pipe(),
             sandbox: options.sandbox,
         };
         let (process, conn, events) =

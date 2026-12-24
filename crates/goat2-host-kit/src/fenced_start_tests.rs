@@ -123,3 +123,116 @@ fn planted_programs_run_without_a_fence_and_not_with_one() {
     assert_eq!(ran("plain"), NAMES);
     assert_eq!(ran("fenced"), Vec::<String>::new());
 }
+
+#[tokio::test]
+async fn git_starts_in_its_folder_behind_the_fence_and_an_install_holds_it_up() {
+    let (work, private) = (Path::new("/work"), Path::new("/data/checkpoints/a"));
+    {
+        let _none = fence_for_this_thread(None);
+        let found = find_for_work(Path::new("git"), work, &[private])
+            .await
+            .unwrap();
+        assert_eq!((&*found.path, found.fence), (Path::new("git"), None));
+        assert_eq!(sign_in_hint(), "");
+        assert!(private_folder().await.unwrap().is_none());
+    }
+    let (fence, seen) = FakeFence::working().on_this_thread();
+    let found = find_for_work(Path::new("sh"), work, &[private])
+        .await
+        .unwrap();
+    assert!(found.path.is_absolute() && found.fence.is_some());
+    let asked = &fence.asked()[0];
+    assert!(asked.contains("\"/work\"") && asked.contains("\"/data/checkpoints/a\""));
+    assert!(sign_in_hint().contains("Vault fence"));
+    let folder = private_folder().await.unwrap().unwrap();
+    let path = folder.path().to_path_buf();
+    assert!(path.is_dir());
+    drop(folder);
+    assert!(!path.exists());
+    drop(seen);
+
+    let (fence, _seen) = FakeFence::installing(3).on_this_thread();
+    let found = find_for_work(Path::new("sh"), work, &[]).await.unwrap();
+    assert!(found.fence.is_some());
+    assert_eq!(fence.asked().len(), 4);
+}
+
+#[test]
+fn only_a_fenced_program_can_have_never_run() {
+    assert!(never_ran(true, Some(126)));
+    assert!(!never_ran(false, Some(126)));
+    assert!(!never_ran(true, Some(1)) && !never_ran(true, None));
+}
+
+#[test]
+fn a_fenced_start_gets_what_the_plain_one_has() {
+    let (fence, _seen) = FakeFence::working().on_this_thread();
+    let found = find_for_work_blocking(Path::new("sh"), Path::new("/work"), &[]).unwrap();
+    let mut plain = Command::new("sh");
+    plain
+        .args(["-c", "echo $ADDED; echo \"[$HOME]\"; pwd; exit 3"])
+        .env("ADDED", "added")
+        .env_remove("HOME")
+        .current_dir("/usr");
+    let fenced = fenced_like(found.fence.unwrap(), &found.path, false, &plain);
+    let child = fenced.spawn_std().unwrap().confirm_blocking().unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.stdout, b"added\n[]\n/usr\n");
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(output, plain.output().unwrap());
+    assert_eq!(fence.starts().len(), 1);
+}
+
+#[test]
+fn only_a_failed_sign_in_behind_the_fence_gets_the_hint() {
+    let failed = "fatal: could not read Username for 'https://example.invalid'";
+    let _none = fence_for_this_thread(None);
+    assert_eq!(sign_in_hint_for(true, failed), "");
+    let (_fence, _seen) = FakeFence::working().on_this_thread();
+    assert!(sign_in_hint_for(true, failed).contains("Vault fence"));
+    assert_eq!(sign_in_hint_for(false, failed), "");
+    assert_eq!(sign_in_hint_for(true, "fatal: not a git repository"), "");
+}
+
+/// What agents could change never runs without the fence, and without a fence nothing is looked at.
+#[tokio::test]
+async fn a_changed_tool_starts_behind_the_fence_or_not_at_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().canonicalize().unwrap();
+    let tool = folder.join("adb");
+    goat2_engine_api::spawn_guard::create_locked(|| {
+        std::fs::write(&tool, "#!/bin/sh\necho ran\n").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    });
+    {
+        let _none = fence_for_this_thread(None);
+        assert_eq!(
+            unchangeable(Path::new("curl")).await.unwrap(),
+            Path::new("curl")
+        );
+        assert_eq!(unchangeable(&tool).await.unwrap(), tool);
+        assert!(find_tool(&tool).await.unwrap().fence.is_none());
+    }
+    let (fence, _seen) = FakeFence::working().with_writable(&folder).on_this_thread();
+    // The system's own, wherever PATH leads.
+    let of_system = unchangeable(Path::new("ps")).await.unwrap();
+    assert!(of_system.is_absolute() && of_system.ends_with("ps"));
+    assert!(find_tool(Path::new("ps")).await.unwrap().fence.is_none());
+    assert!(fence.asked().is_empty());
+
+    let refused = unchangeable(&tool).await.unwrap_err();
+    let refused = FenceStartError::of(&refused).unwrap();
+    assert!(matches!(
+        refused.failure,
+        FenceFailure::AgentWritable { .. }
+    ));
+    let found = find_tool(&tool).await.unwrap();
+    assert!(found.path == tool && found.fence.is_some());
+    assert!(find_tool(&folder.join("missing")).await.is_err());
+
+    let mut command = tokio::process::Command::new(&tool);
+    command.stdout(std::process::Stdio::piped());
+    let child = spawn_behind_fence(&mut command).await.unwrap();
+    assert_eq!(child.wait_with_output().await.unwrap().stdout, b"ran\n");
+    assert_eq!(fence.starts().len(), 1);
+}

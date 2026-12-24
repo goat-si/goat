@@ -167,6 +167,15 @@ fn keychain_services_and_the_host_port_are_denied() {
         let rule = format!("(deny mach-lookup (global-name \"{service}\"))\n");
         assert!(profile.contains(&rule), "{service}");
     }
+    for starter in [
+        "com.apple.CoreSimulator.",
+        "com.apple.dt.previewsd",
+        "com.apple.testmanagerd",
+        "com.apple.siri.VoiceShortcuts",
+    ] {
+        let rule = format!("(deny mach-lookup (global-name-prefix \"{starter}\"))\n");
+        assert!(profile.contains(&rule), "{starter}");
+    }
     for port in [4100, 4101] {
         let rule = format!("(deny network-outbound (remote ip \"*:{port}\"))\n");
         assert!(profile.contains(&rule), "{port}");

@@ -141,6 +141,69 @@ impl FencedCaller {
     }
 }
 
+/// The files that git names, such as the index that GOAT copies. An agent can write what git reads those names from, and can
+/// lead GOAT to a file that the fence hides from it. So while a fence is installed its guard looks at each, whoever asked.
+/// Without a fence these are ordinary file calls. They read the file system, so call them off the runtime.
+pub mod named_by_git {
+    use std::fs::File;
+    use std::io::{Error, ErrorKind, Result};
+    use std::path::Path;
+    use std::time::SystemTime;
+
+    use super::{FenceRule, FencedCaller, FencedFiles};
+    use crate::data_folders::FolderRefusal;
+
+    fn files() -> Result<Option<FencedFiles>> {
+        let Some(caller) = FencedCaller::any() else {
+            return Ok(None);
+        };
+        caller.files_if_any().map_err(refused)
+    }
+
+    fn refused(rule: FenceRule) -> Error {
+        Error::new(ErrorKind::PermissionDenied, rule)
+    }
+
+    fn error(refusal: FolderRefusal) -> Error {
+        match (FenceRule::of(&refusal), refusal) {
+            (Some(rule), _) => refused(rule),
+            (None, FolderRefusal::Missing) => ErrorKind::NotFound.into(),
+            (None, FolderRefusal::Io(error)) => error,
+            (None, other) => Error::other(other),
+        }
+    }
+
+    pub fn open(path: &Path) -> Result<File> {
+        match files()? {
+            None => File::open(path),
+            Some(files) => files.read(path).map_err(error),
+        }
+    }
+
+    /// Copy the file `from` to GOAT's own `to`. Gives the time at which `from` was changed, read before its content: a file that is
+    /// written meanwhile then only gets an earlier time.
+    pub fn copy(from: &Path, to: &Path) -> Result<SystemTime> {
+        let Some(files) = files()? else {
+            let modified = std::fs::metadata(from)?.modified()?;
+            std::fs::copy(from, to)?;
+            return Ok(modified);
+        };
+        let mut source = files.read(from).map_err(error)?;
+        let modified = source.metadata()?.modified()?;
+        std::io::copy(&mut source, &mut File::create(to)?)?;
+        Ok(modified)
+    }
+
+    /// Refuse a file whose folder is hidden, before GOAT makes, replaces or locks it.
+    pub fn check_place(path: &Path) -> Result<()> {
+        match (files()?, path.parent()) {
+            (None, _) => Ok(()),
+            (Some(files), Some(folder)) => files.folder(folder).map(drop).map_err(error),
+            (Some(_), None) => Err(ErrorKind::InvalidInput.into()),
+        }
+    }
+}
+
 /// Opens files for one call of a fenced agent.
 #[derive(Debug, Clone)]
 pub struct FencedFiles {

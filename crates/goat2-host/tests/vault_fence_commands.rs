@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goat2_contracts::{RuntimeMode, ThreadId};
-use goat2_engine_api::vault_fence::probe_machine;
+use goat2_engine_api::vault_fence::{compile_profile, probe_machine};
 use goat2_host_diagnostics::{ProcessInspector, SystemProcessInspector};
 use goat2_host_kit::process_bg::{ProcessMode, ProcessWakeMode};
 use goat2_host_projects::scripts::{ProjectScripts, ScriptOutcome, run_shell_script};
@@ -91,6 +91,7 @@ impl Host {
                 },
                 host_program: Some(self.install().join("goat2-host")),
                 probe: Arc::new(probe_machine),
+                compile: Arc::new(compile_profile),
                 chosen: Arc::new(Default::default),
                 running: Running::new(),
             })

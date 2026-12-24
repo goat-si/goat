@@ -20,7 +20,9 @@ const STARTUP_NAMES: &[&str] = &[
     ".ssh/authorized_keys",
 ];
 
-const MACOS_STARTUP_NAMES: &[&str] = &["Library/LaunchAgents"];
+/// An app in a simulator runs outside the fence and reads this Mac's files. GOAT's device tools can open one, so an agent must not
+/// put its own program in the place of an app that is there.
+const MACOS_STARTUP_NAMES: &[&str] = &["Library/LaunchAgents", "Library/Developer/CoreSimulator"];
 
 const LINUX_STARTUP_NAMES: &[&str] = &[
     ".xprofile",

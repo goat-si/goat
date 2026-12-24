@@ -1,11 +1,12 @@
 //! A fence for tests of the crates that start programs, with a launcher that puts up nothing.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use goat2_engine_api::vault_fence::{
-    AccountChange, FenceDecision, FenceRequest, FenceScope, FenceStartError, FolderList, HostFence,
-    InstallHold, ProgramRefusal, SignInCheck, ThreadFence, UnfencedStart, fence_for_this_thread,
+    AccountChange, FenceDecision, FenceFailure, FenceRequest, FenceScope, FenceStartError,
+    FolderList, HostFence, InstallHold, PrivateFolder, ProgramRefusal, SignInCheck, ThreadFence,
+    UnfencedStart, fence_for_this_thread,
 };
 
 /// Set for whatever the launcher starts.
@@ -32,11 +33,33 @@ export TEST_BEHIND_THE_FENCE=1
 exec "$@"
 "#;
 
+/// Write a launcher that puts up nothing. It writes down its starts beside itself.
+#[cfg(unix)]
+pub fn write_launcher(launcher: &Path, before: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = launcher.parent().unwrap_or(Path::new("/"));
+    let text = LAUNCHER
+        .replace("HERE", &folder.to_string_lossy())
+        .replace("BEFORE", before);
+    // Under the spawn lock: a child started at the same moment would hold the file open for writing, and Linux then
+    // refuses to run it.
+    goat2_engine_api::spawn_guard::create_locked(|| {
+        let written = std::fs::write(launcher, text).and_then(|()| {
+            std::fs::set_permissions(launcher, std::fs::Permissions::from_mode(0o755))
+        });
+        if let Err(error) = written {
+            panic!("the launcher: {error}");
+        }
+    });
+}
+
 /// Answers every question as it was told to and remembers what it was asked.
 pub struct FakeFence {
     folder: tempfile::TempDir,
     /// A code, when nothing may start.
     refuses: Option<&'static str>,
+    /// How many more questions meet an install by GOAT.
+    installing: Mutex<usize>,
     /// Agents can change what lies in it.
     writable: Option<PathBuf>,
     asked: Mutex<Vec<String>>,
@@ -49,6 +72,14 @@ impl FakeFence {
         Self::with_launcher(":")
     }
 
+    /// GOAT installs something, and is done after `questions` questions.
+    pub fn installing(questions: usize) -> Self {
+        Self {
+            installing: Mutex::new(questions),
+            ..Self::working()
+        }
+    }
+
     /// The host itself says no.
     pub fn refusing(code: &'static str) -> Self {
         Self {
@@ -59,22 +90,13 @@ impl FakeFence {
 
     /// The launcher runs these lines of shell before it answers. `$here` is [Self::folder].
     pub fn with_launcher(before: &str) -> Self {
-        use std::os::unix::fs::PermissionsExt;
-        let folder = tempfile::tempdir().expect("a scratch folder");
-        let launcher = folder.path().join("launcher");
-        let text = LAUNCHER
-            .replace("HERE", &folder.path().to_string_lossy())
-            .replace("BEFORE", before);
-        // Under the spawn lock: a child started at the same moment would hold the file open for writing, and Linux then
-        // refuses to run it.
-        goat2_engine_api::spawn_guard::create_locked(|| {
-            std::fs::write(&launcher, text).expect("the launcher");
-            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755))
-                .expect("the launcher");
-        });
+        let folder =
+            tempfile::tempdir().unwrap_or_else(|error| panic!("a scratch folder: {error}"));
+        write_launcher(&folder.path().join("launcher"), before);
         Self {
             folder,
             refuses: None,
+            installing: Mutex::default(),
             writable: None,
             asked: Mutex::default(),
         }
@@ -105,7 +127,10 @@ impl FakeFence {
 
     /// The scopes it was asked about.
     pub fn asked(&self) -> Vec<String> {
-        self.asked.lock().expect("the questions").clone()
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The process id and the arguments of every launcher that ran.
@@ -119,8 +144,16 @@ impl HostFence for FakeFence {
     fn decide(&self, scope: FenceScope<'_>) -> FenceDecision {
         self.asked
             .lock()
-            .expect("the questions")
+            .unwrap_or_else(PoisonError::into_inner)
             .push(format!("{scope:?}"));
+        let mut installing = self
+            .installing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *installing > 0 {
+            *installing -= 1;
+            return FenceDecision::Refuse(FenceFailure::InstallRuns.into());
+        }
         match self.refuses {
             Some(code) => FenceDecision::Refuse(FenceStartError::refused(code, "said the test")),
             None => FenceDecision::Fenced(FenceRequest::new(
@@ -156,6 +189,14 @@ impl HostFence for FakeFence {
         _arguments: &[PathBuf],
     ) -> Result<Option<SignInCheck>, ProgramRefusal> {
         Ok(None)
+    }
+
+    /// In the folder of this fence, so that a test can look for it.
+    fn private_folder(&self) -> std::io::Result<Option<PrivateFolder>> {
+        let folder = tempfile::Builder::new()
+            .prefix("private-")
+            .tempdir_in(self.folder())?;
+        Ok(Some(PrivateFolder::new(folder.keep())))
     }
 
     fn account_refusal(&self, _account: &str) -> Option<ProgramRefusal> {

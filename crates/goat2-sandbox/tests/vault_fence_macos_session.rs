@@ -17,6 +17,7 @@ fn startup_files_cannot_be_changed_or_created() {
         write(&home.join("dotfiles/profile"), "mine");
         symlink("dotfiles/profile", home.join(".profile")).unwrap();
         std::fs::create_dir_all(home.join("Library/LaunchAgents")).unwrap();
+        std::fs::create_dir_all(home.join("Library/Developer/CoreSimulator/Devices/a")).unwrap();
         write(&home.join("prepared/fish/config.fish"), "bad");
     });
     let home = fixture.home.display();
@@ -26,6 +27,8 @@ fn startup_files_cannot_be_changed_or_created() {
         format!("mv {home}/prepared/fish/config.fish {home}/.zshrc"),
         format!("echo bad > {home}/Library/LaunchAgents/x.plist"),
         format!("mv {home}/Library/LaunchAgents {home}/Library/away"),
+        format!("echo bad > {home}/Library/Developer/CoreSimulator/Devices/a/app"),
+        format!("mv {home}/Library/Developer {home}/Library/away"),
         format!("mv {home}/Library {home}/away"),
         format!("ln {home}/.zshrc {home}/second"),
         // Neither the folder nor its parent exists.
