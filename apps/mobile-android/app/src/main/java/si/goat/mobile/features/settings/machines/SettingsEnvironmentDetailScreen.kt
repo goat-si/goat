@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.LaptopMac
@@ -75,6 +76,10 @@ import si.goat.mobile.features.devtools.worktrees.LiveWorktreeInventoryCalls
 import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryScreen
 import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryStrings
 import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryViewModel
+import si.goat.mobile.features.settings.machines.cloudagents.CloudAgentsScreen
+import si.goat.mobile.features.settings.machines.cloudagents.CloudAgentsViewModel
+import si.goat.mobile.features.settings.machines.cloudagents.rememberCloudAgentsStrings
+import si.goat.mobile.features.threads.list.ThreadHostAccessStore
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.settings.bot.AutomationPillButton
 import si.goat.mobile.features.settings.SettingsActions
@@ -109,7 +114,11 @@ fun SettingsEnvironmentDetailScreen(
     val worktrees = rememberWorktreeInventory(environmentId, coreClient)
     val computerUse = rememberComputerUseReadiness(environmentId, coreClient)
     var worktreesOpen by rememberSaveable(environmentId) { mutableStateOf(false) }
-    if (worktrees != null && worktreesOpen) {
+    val cloudAgents = rememberCloudAgents(environmentId, coreClient)
+    var cloudAgentsOpen by rememberSaveable(environmentId) { mutableStateOf(false) }
+    if (cloudAgents != null && cloudAgentsOpen) {
+        CloudAgentsScreen(viewModel = cloudAgents, onNavigateBack = { cloudAgentsOpen = false }, modifier = modifier)
+    } else if (worktrees != null && worktreesOpen) {
         BackHandler { worktreesOpen = false }
         WorktreeInventoryScreen(viewModel = worktrees, onNavigateBack = { worktreesOpen = false }, modifier = modifier)
     } else {
@@ -124,6 +133,7 @@ fun SettingsEnvironmentDetailScreen(
                     worktreesOpen = true
                 }
             },
+            onOpenCloudAgents = cloudAgents?.let { { cloudAgentsOpen = true } },
         )
     }
 }
@@ -151,6 +161,23 @@ private fun rememberComputerUseReadiness(environmentId: String, coreClient: Goat
     )
 }
 
+/** Null for a machine that does not run cloud agents, and for one this phone does not reach itself. */
+@Composable
+private fun rememberCloudAgents(environmentId: String, coreClient: GoatCoreClient): CloudAgentsViewModel? {
+    val hosts by ThreadHostAccessStore.snapshot.collectAsStateWithLifecycle()
+    val hostRpc = directHostRpc(environmentId, coreClient) ?: return null
+    if (hosts.byEnvironment[environmentId]?.runsCloudAgents != true) return null
+    return viewModel(
+        key = "cloud-agents-$environmentId",
+        factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST") // Builds only CloudAgentsViewModel.
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = CloudAgentsViewModel(
+                send = { method, params, requestId -> hostRpc.performLiveViewRpc(environmentId, method, params, requestId) },
+            ) as T
+        },
+    )
+}
+
 @Composable
 private fun rememberWorktreeInventory(environmentId: String, coreClient: GoatCoreClient): WorktreeInventoryViewModel? {
     val hostRpc = directHostRpc(environmentId, coreClient) ?: return null
@@ -171,6 +198,7 @@ internal fun SettingsEnvironmentDetailContent(
     modifier: Modifier = Modifier,
     computerUse: ComputerUseReadinessViewModel? = null,
     onOpenWorktrees: (() -> Unit)? = null,
+    onOpenCloudAgents: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
@@ -304,6 +332,9 @@ internal fun SettingsEnvironmentDetailContent(
                         }
                         if (onOpenWorktrees != null && detail.connected && detail.canRead) {
                             item { EnvironmentWorktreesSection(onOpenWorktrees) }
+                        }
+                        if (onOpenCloudAgents != null && detail.connected && detail.canRead) {
+                            item(key = "cloud-agents") { EnvironmentCloudAgentsSection(onOpenCloudAgents) }
                         }
                         if (detail.capabilities.storageCleanup) {
                             item { WorktreeCleanupSectionContent(detail, viewModel) }
@@ -534,6 +565,27 @@ private fun EnvironmentWorktreesSection(onOpen: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(WorktreeInventoryStrings.title(), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.foregroundTertiary)
+        }
+    }
+}
+
+@Composable
+private fun EnvironmentCloudAgentsSection(onOpen: () -> Unit) {
+    val colors = GoatTheme.colors
+    val title = rememberCloudAgentsStrings().title
+    DetailSectionCard(title) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .clickable(role = Role.Button, onClick = onOpen)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(Icons.Outlined.Cloud, contentDescription = null, tint = colors.foreground, modifier = Modifier.size(20.dp))
+            Text(rememberCloudAgentsStrings().sessions, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
             Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.foregroundTertiary)
         }
     }
