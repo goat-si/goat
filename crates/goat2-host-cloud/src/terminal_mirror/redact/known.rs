@@ -6,13 +6,13 @@
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::ops::Range;
 
 use goat2_secret_redaction::{
     LiveSecretGroup, MIN_LIVE_SECRET_BYTES, register_live_secret_variants,
 };
 
 use super::gutter::{is_frame, is_mark};
-use super::rows::HIDDEN;
 
 /// The shortest part of a value that is hidden anywhere.
 const MIN_PART_CHARS: usize = 12;
@@ -89,14 +89,14 @@ impl KnownValues {
         known
     }
 
-    /// `text` with every value and every long enough part of one replaced.
-    pub(super) fn hide(&self, text: &str) -> String {
+    /// Where every value and every long enough part of one is in `text`.
+    pub(super) fn find(&self, text: &str) -> Vec<Range<usize>> {
+        let mut found = Vec::new();
         if self.needles.is_empty() {
-            return text.to_owned();
+            return found;
         }
         let compact = compact(text);
-        let mut out = String::with_capacity(text.len());
-        let mut copied = 0;
+        let mut from = 0;
         let mut at = 0;
         while at < compact.len() {
             let Some(len) = self.part_at(&compact, at) else {
@@ -104,15 +104,14 @@ impl KnownValues {
                 continue;
             };
             let last = &compact[at + len - 1];
-            let before = &text[copied..compact[at].at];
-            out.push_str(before.trim_end_matches(self.first_marks.as_slice()));
-            out.push(HIDDEN);
+            let before = &text[from..compact[at].at];
+            let start = from + before.trim_end_matches(self.first_marks.as_slice()).len();
             let after = &text[last.at + last.c.len_utf8()..];
-            copied = text.len() - after.trim_start_matches(self.last_marks.as_slice()).len();
+            from = text.len() - after.trim_start_matches(self.last_marks.as_slice()).len();
+            found.push(start..from);
             at += len;
         }
-        out.push_str(&text[copied..]);
-        out
+        found
     }
 
     /// The longest part of a value that starts at `at` and is long enough to hide.

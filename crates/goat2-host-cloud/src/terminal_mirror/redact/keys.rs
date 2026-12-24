@@ -1,11 +1,10 @@
 //! Private key blocks: whole, cut at either end, broken by the terminal, or only their data.
 
-use std::borrow::Cow;
+use std::ops::Range;
 
 use super::gutter::{
     is_empty, numbered_text, one_mark_start, own_mark_start, text_end, text_start,
 };
-use super::rows::HIDDEN;
 
 pub(super) const BEGIN: &str = "-----BEGIN";
 
@@ -19,34 +18,66 @@ const MIN_WALL_ROWS: usize = 4;
 
 const MIN_WALL_CHARS: usize = 200;
 
-/// The text with every such marker on one row: a terminal can break it anywhere.
-pub(super) fn join_markers(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    // Where the last row in `out` starts.
-    let mut above = 0;
-    for (n, row) in text.split('\n').enumerate() {
-        let mut row = Cow::Borrowed(row);
-        if n > 0 {
-            let end = above + text_end(&out[above..]);
-            let broken = [BEGIN, END].into_iter().find_map(|marker| {
-                (1..marker.len()).rev().find_map(|len| {
-                    let (head, tail) = marker.split_at(len);
-                    let start = [text_start(&row), one_mark_start(&row), own_mark_start(&row)]
-                        .into_iter()
-                        .find(|start| row[*start..].starts_with(tail))?;
-                    out[above..end].ends_with(head).then_some((tail, start))
-                })
-            });
-            if let Some((tail, start)) = broken {
-                out.insert_str(end, tail);
-                row = Cow::Owned([&row[..start], &row[start + tail.len()..]].concat());
+/// A text with every such marker on one row, since a terminal can break it anywhere, and where each byte of it was.
+pub(super) struct Joined {
+    pub(super) text: String,
+    places: Vec<usize>,
+}
+
+impl Joined {
+    pub(super) fn of(original: &str) -> Self {
+        let mut text = String::with_capacity(original.len());
+        let mut places = Vec::with_capacity(original.len());
+        // Where the last row in `text` starts, and the next one in the original.
+        let mut above = 0;
+        let mut at = 0;
+        for (n, row) in original.split('\n').enumerate() {
+            let mut taken = 0..0;
+            if n > 0 {
+                let end = above + text_end(&text[above..]);
+                let broken = [BEGIN, END].into_iter().find_map(|marker| {
+                    (1..marker.len()).rev().find_map(|len| {
+                        let (head, tail) = marker.split_at(len);
+                        let start = [text_start(row), one_mark_start(row), own_mark_start(row)]
+                            .into_iter()
+                            .find(|start| row[*start..].starts_with(tail))?;
+                        text[above..end].ends_with(head).then_some((tail, start))
+                    })
+                });
+                if let Some((tail, start)) = broken {
+                    taken = start..start + tail.len();
+                    text.insert_str(end, tail);
+                    places.splice(end..end, at + taken.start..at + taken.end);
+                }
+                text.push('\n');
+                places.push(at - 1);
+                above = text.len();
             }
-            out.push('\n');
-            above = out.len();
+            text.push_str(&row[..taken.start]);
+            text.push_str(&row[taken.end..]);
+            places.extend((at..at + taken.start).chain(at + taken.end..at + row.len()));
+            at += row.len() + 1;
         }
-        out.push_str(&row);
+        Self { text, places }
     }
-    out
+
+    /// Where the original text ends when this one ends at `end`.
+    pub(super) fn original_end(&self, end: usize) -> usize {
+        end.checked_sub(1).map_or(0, |last| self.places[last] + 1)
+    }
+
+    /// Which of the first `len` bytes of the original text belong to a private key block, when this one ends at `end`.
+    pub(super) fn key_bytes(&self, end: usize, len: usize) -> Vec<bool> {
+        let mut bytes = vec![false; len];
+        for block in key_blocks(&self.text[..end]) {
+            for place in &self.places[block] {
+                if let Some(byte) = bytes.get_mut(*place) {
+                    *byte = true;
+                }
+            }
+        }
+        bytes
+    }
 }
 
 /// Where the marker at the start of `text` ends, when it is complete, and whether it belongs to a private key. It can be on
@@ -114,11 +145,11 @@ fn open_block_end(block: &str) -> usize {
     empty.map_or(block.len(), |stop| stop - 1)
 }
 
-/// Hides private key blocks, also inside a frame, where the shared rule does not see one. A block without its end goes on
+/// Where private key blocks are, also inside a frame, where the shared rule does not see one. A block without its end goes on
 /// to [open_block_end]; one whose first rows have scrolled away starts after the last empty row before its end.
-pub(super) fn hide_key_blocks(plain: &str) -> String {
+fn key_blocks(plain: &str) -> Vec<Range<usize>> {
     let find = |marker: &str, from: usize| plain[from..].find(marker).map(|at| from + at);
-    let mut out = String::with_capacity(plain.len());
+    let mut blocks = Vec::new();
     let mut at = 0;
     let mut next_begin = find(BEGIN, 0);
     let mut end = find(END, 0);
@@ -129,10 +160,7 @@ pub(super) fn hide_key_blocks(plain: &str) -> String {
             let (marker, private) = key_marker(&plain[end_at..], END);
             let after = end_at + marker.unwrap_or(END.len());
             if private {
-                out.push_str(&plain[at..at + block_start(&plain[at..end_at])]);
-                out.push(HIDDEN);
-            } else {
-                out.push_str(&plain[at..after]);
+                blocks.push(at + block_start(&plain[at..end_at])..after);
             }
             at = after;
             end = find(END, at);
@@ -141,27 +169,24 @@ pub(super) fn hide_key_blocks(plain: &str) -> String {
             }
             continue;
         }
-        out.push_str(&plain[at..begin]);
         let (marker, private) = key_marker(&plain[begin..], BEGIN);
         if private {
-            out.push(HIDDEN);
             at = match end {
                 Some(end) => end + key_marker(&plain[end..], END).0.unwrap_or(END.len()),
                 None => begin + open_block_end(&plain[begin..]),
             };
+            blocks.push(begin..at);
             end = find(END, at);
         } else {
             // Only the marker: the end of the block can be cut off, and the next END can belong to a key.
             at = begin + marker.unwrap_or(BEGIN.len());
-            out.push_str(&plain[begin..at]);
             if end.is_some_and(|end| end < at) {
                 end = find(END, at);
             }
         }
         next_begin = find(BEGIN, at);
     }
-    out.push_str(&plain[at..]);
-    out
+    blocks
 }
 
 /// The rows that are nothing but base64: the middle of a key that is longer than the screen has neither of its markers.

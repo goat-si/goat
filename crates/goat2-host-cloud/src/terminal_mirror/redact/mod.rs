@@ -142,21 +142,24 @@ impl MirrorRedactor {
                 touched: true,
             };
         }
-        let plain = keys::join_markers(&plain.text);
-        let end = settled(&plain).unwrap_or(plain.len());
-        let text = &plain[..end];
-        let known = self.known.hide(text);
-        let shown = rows::redact(&known);
-        Redacted {
-            touched: shown.touched || known != text,
-            text: shown.text,
-        }
+        let joined = keys::Joined::of(&plain.text);
+        let end = settled(&joined.text).unwrap_or(joined.text.len());
+        let text = &plain.text[..joined.original_end(end)];
+        let keys = joined.key_bytes(end, text.len());
+        rows::redact(text, &self.known.find(text), &keys)
     }
 
     /// How much of a growing text can be shown: complete rows, without a last word that may be the start of a secret or
     /// the name before one, without an open private key block or quoted credential, and without the start of a known value.
     fn settled_len(&self, plain: &str) -> usize {
-        let end = self.settled_words(plain);
+        let mut end = self.settled_words(plain);
+        if let Some(address) = plain[..end].rfind("//")
+            && is_open_address(&plain[address + 2..end])
+        {
+            // The break can be before the slashes.
+            let row_start = |at: usize| plain[..at].rfind('\n').map_or(0, |newline| newline + 1);
+            end = row_start(row_start(address).saturating_sub(1));
+        }
         // The end marker of a private key hides the rows above it, so they wait until all of it is there.
         match plain[..end].rfind(keys::END) {
             Some(at) if keys::key_marker(&plain[at..end], keys::END).0.is_none() => {
@@ -221,6 +224,21 @@ impl MirrorRedactor {
         }
         end
     }
+}
+
+/// Whether an address may go on with a password, from the text after its slashes: only its `@` tells that there is one.
+fn is_open_address(text: &str) -> bool {
+    let (first, below) = text.split_once('\n').unwrap_or((text, ""));
+    let first = &first[..gutter::text_end(first)];
+    let is_port =
+        |rest: &str| (2..=5).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_digit());
+    if first.split_once(':').is_some_and(|(_, rest)| is_port(rest)) {
+        return false;
+    }
+    let below: String = below.split('\n').map(gutter::numbered_text).collect();
+    let word = [first, &below].concat();
+    word.contains(':')
+        && !word.contains(|c: char| c.is_whitespace() || matches!(c, '@' | '/' | '?' | '#'))
 }
 
 /// Whether a word looks like more than prose: a key, a part of one, or a name that a value follows.

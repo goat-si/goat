@@ -10,7 +10,7 @@ pub(super) fn is_mark(c: char) -> bool {
     matches!(
         c,
         '>' | '<' | '#' | '+' | '-' | '*' | '/' | ';' | '%' | '!' | '~' | '$'
-    ) || !(c.is_ascii() || c.is_alphanumeric() || ('\u{FDD0}'..='\u{FDEF}').contains(&c))
+    ) || !(c.is_ascii() || c.is_alphanumeric())
 }
 
 /// Where the text of a row starts, after its frame and the marks before it. A program can repeat them on every row of a word

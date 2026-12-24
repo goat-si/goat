@@ -7,17 +7,18 @@
 
 use std::ops::Range;
 
-use goat2_secret_redaction::{redact_text, redact_text_with_replacement, replacement};
+use goat2_secret_redaction::{
+    SecretMatchScope, find_first_secret_match, redact_text, redact_text_with_replacement,
+    replacement,
+};
 
 use super::Redacted;
 use super::gutter::{READINGS, is_frame, is_mark, text_end};
-use super::keys::{hide_key_blocks, wall_rows};
+use super::keys::wall_rows;
 use super::names::{is_header, open_secret_quote};
 
-/// Stands for something hidden before the rows are looked at. A Unicode noncharacter: no text holds one, because
-/// [super::plain] drops it.
-pub(super) const HIDDEN: char = '\u{FDD0}';
-/// Stands for a secret in the output of the shared rules, to tell where it was. A noncharacter too.
+/// Stands for a secret in the output of the shared rules, to tell where it was. A Unicode noncharacter: no text holds one,
+/// because [super::plain] drops it.
 const FOUND: &str = "\u{FDD1}";
 /// How many rows are joined to find a secret. A rule knows one by its first characters, and the rest is followed row by row.
 const MAX_FIND_ROWS: usize = 8;
@@ -71,6 +72,11 @@ impl<'a> Row<'a> {
             word.and_then(|word| word.strip_suffix(':'))
                 .is_some_and(is_name)
         })
+    }
+
+    fn is_header(&self) -> bool {
+        let mut starts = self.starts.iter();
+        starts.any(|start| is_header(&self.text[*start..self.end]))
     }
 
     fn is_one_word(&self, reading: usize) -> bool {
@@ -134,11 +140,16 @@ struct Screen<'a> {
     hidden: Vec<bool>,
     /// For each row that ends in a secret: the widest row that secret is on so far. The smallest one, when there are more.
     open: Vec<Option<usize>>,
+    /// The bytes of private key blocks, whose end is certain.
+    keys: &'a [bool],
+    /// For each row: a header is on it, so the next field starts something new.
+    header: Vec<bool>,
+    /// Whether the CLI was started with values, which the shared rules know too.
+    has_known: bool,
 }
 
-/// Applies the shared rules to `plain`, across its rows.
-pub(super) fn redact(plain: &str) -> Redacted {
-    let text = hide_key_blocks(plain);
+/// Applies the shared rules to `text`, across its rows, and hides what is found already: known values and private keys.
+pub(super) fn redact(text: &str, known: &[Range<usize>], keys: &[bool]) -> Redacted {
     let mut at = 0;
     let rows: Vec<Row<'_>> = text
         .split('\n')
@@ -149,26 +160,29 @@ pub(super) fn redact(plain: &str) -> Redacted {
         })
         .collect();
     let mut screen = Screen {
-        hidden: vec![false; text.len()],
+        hidden: keys.to_vec(),
         open: vec![None; rows.len()],
+        keys,
+        header: vec![false; rows.len()],
+        has_known: !known.is_empty(),
         rows,
     };
-    for found in secrets(&text) {
+    for found in known.iter().cloned().chain(secrets(text)) {
         screen.hidden[found].fill(true);
     }
     for first in 0..screen.rows.len() {
         screen.look_from(first);
     }
-    for n in wall_rows(&text) {
+    for n in wall_rows(text) {
         let row = &screen.rows[n];
         screen.hidden[row.at..row.at + row.end].fill(true);
     }
     screen.follow();
-    let touched = text.contains(HIDDEN) || screen.hidden.contains(&true);
+    let touched = screen.hidden.contains(&true);
     // Last, the whole text: another part of the process may have registered a value that no single row shows.
-    let shown = redact_text(&screen.shown().replace(HIDDEN, replacement()));
+    let shown = redact_text(&screen.shown());
     Redacted {
-        touched: touched || shown.contains(replacement()) || shown != plain,
+        touched: touched || shown.contains(replacement()) || shown != text,
         text: shown,
     }
 }
@@ -235,7 +249,17 @@ impl Screen<'_> {
             places.push(text.len());
             text.push_str(row.core(reading.of(n)));
         }
+        // The next field after a header is not a part of it.
+        let rows = &self.rows[first..first + size];
+        if (1..size).any(|n| {
+            rows[n].starts_field() && (rows[0].is_header() || is_header(&text[..places[n]]))
+        }) {
+            return;
+        }
         let mut found = secrets(&text);
+        if self.has_known {
+            found.extend(secrets_beside_known(&text));
+        }
         found.extend(open_token(&text));
         for part in found {
             self.hide(first, &places, reading, part);
@@ -268,7 +292,7 @@ impl Screen<'_> {
             edge = edge.max(row.width.0);
             // A rule can leave out the last sign of a value that goes on below. A quote or a bracket ends it.
             let is_open = |c: char| c.is_ascii_punctuation() && !"\"'`,;)]}>".contains(c);
-            if core[to..].chars().all(is_open) {
+            if core[to..].chars().all(is_open) && !self.ends_in_key(n) {
                 self.open[n] = Some(self.open[n].map_or(edge, |other| other.min(edge)));
             }
         }
@@ -290,6 +314,7 @@ impl Screen<'_> {
     /// Hides the rows that a header goes on to, which starts in row `first` and is known after `size` rows.
     fn hide_header_rows(&mut self, first: usize, size: usize, reading: usize) {
         let mut edge = 0;
+        self.header[first..first + size].fill(true);
         for n in first + 1..self.rows.len() {
             let (last, next) = (&self.rows[n - 1], &self.rows[n]);
             edge = edge.max(last.width.0);
@@ -300,7 +325,14 @@ impl Screen<'_> {
                 break;
             }
             self.hidden[next.at + next.starts[reading]..next.at + next.end].fill(true);
+            self.header[n] = true;
         }
+    }
+
+    /// Whether row `n` ends in a private key block. Nothing goes on after one.
+    fn ends_in_key(&self, n: usize) -> bool {
+        let row = &self.rows[n];
+        row.end > 0 && self.keys[row.at + row.end - 1]
     }
 
     /// Hides the first word below every row that ends in a secret, and goes on while that word is all of its row.
@@ -310,7 +342,9 @@ impl Screen<'_> {
                 continue;
             };
             let (last, next) = (&self.rows[n - 1], &self.rows[n]);
-            if !(0..READINGS.len()).any(|reading| last.may_go_on(next, reading, edge)) {
+            if (self.header[n - 1] && next.starts_field())
+                || !(0..READINGS.len()).any(|reading| last.may_go_on(next, reading, edge))
+            {
                 continue;
             }
             for start in next.starts {
@@ -323,7 +357,7 @@ impl Screen<'_> {
                     continue;
                 }
                 self.hidden[next.at + start..next.at + start + len].fill(true);
-                if len == text.len() {
+                if len == text.len() && !self.ends_in_key(n) {
                     let edge = edge.max(next.width.0);
                     self.open[n] = Some(self.open[n].map_or(edge, |other| other.min(edge)));
                 }
@@ -337,6 +371,15 @@ impl Screen<'_> {
         // What follows a hidden part at the end of a row, until it is known whether that goes on.
         let mut pending: Option<&str> = None;
         for (n, row) in self.rows.iter().enumerate() {
+            let next = row.at + row.text.len();
+            if pending.is_some()
+                && row.end == 0
+                && self.hidden[row.at - 1]
+                && self.hidden.get(next) == Some(&true)
+            {
+                // An empty row inside a private key block or a known value.
+                continue;
+            }
             let hidden = &self.hidden[row.at..row.at + row.end];
             let run = |at: usize| {
                 hidden[at..]
@@ -389,6 +432,20 @@ fn secrets(text: &str) -> Vec<Range<usize>> {
             masked.replace_range(at..=at, "_");
         }
         found.extend(found_in(&masked, text));
+    }
+    found
+}
+
+/// What the shared rules hide in `text` when they do not look for the values the CLI was started with. Those come first and can
+/// be a part of a name: a database's password is often `postgres`.
+fn secrets_beside_known(text: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(rest) = text.get(from..)
+        && let Some(secret) = find_first_secret_match(rest, SecretMatchScope::AllText)
+    {
+        found.push(from + secret.start..from + secret.end);
+        from += secret.end.max(1);
     }
     found
 }
