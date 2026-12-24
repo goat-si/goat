@@ -40,10 +40,7 @@ pub fn plan_theme_set(
             sanitized_css: None,
         });
     }
-    if let Some(layout) = &args.layout {
-        crate::appearance_layout::validate_layout(layout)?;
-    }
-    let layout = args.layout.clone().map(normalized_layout);
+    let layout = args.layout.clone().map(checked_layout).transpose()?;
     let touches_theme = args.theme_id.is_some()
         || args.label.is_some()
         || args.appearance.is_some()
@@ -70,8 +67,11 @@ pub fn plan_theme_set(
     })
 }
 
-/// The stored form of a checked layout: the font scale clamped into its range, font family names trimmed.
-fn normalized_layout(mut layout: AppearanceLayoutSlots) -> AppearanceLayoutSlots {
+/// Checks a layout and returns its stored form: the font scale clamped into its range, font family names trimmed.
+pub fn checked_layout(
+    mut layout: AppearanceLayoutSlots,
+) -> Result<AppearanceLayoutSlots, CssSanitizerRejection> {
+    crate::appearance_layout::validate_layout(&layout)?;
     if let Some(typography) = &mut layout.typography {
         if let Some(scale) = &mut typography.font_scale {
             *scale = goat2_contracts::FontScale(scale.get().clamp(
@@ -89,7 +89,7 @@ fn normalized_layout(mut layout: AppearanceLayoutSlots) -> AppearanceLayoutSlots
             *value = value.trim().to_owned();
         }
     }
-    layout
+    Ok(layout)
 }
 
 fn checked_theme(
@@ -142,6 +142,8 @@ fn checked_theme(
         colors,
         variants: args.variants.clone(),
         css: sanitized_css.clone(),
+        // The host keeps the picture of the same theme id (appearance_review::apply_agent_write).
+        background_image: None,
         updated_at: updated_at.to_owned(),
     };
     Ok((theme, sanitized_css))

@@ -54,6 +54,16 @@
             }
           ]
         },
+        "sidebarRowSlots": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SidebarRowSlots"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "sidebarStyle": {
           "anyOf": [
             {
@@ -245,6 +255,11 @@
       },
       "type": "object"
     },
+    "BackgroundOpacity": {
+      "description": "`backgroundImage.opacity`: 0 to 1.",
+      "format": "double",
+      "type": "number"
+    },
     "ClientAppearanceSettings": {
       "additionalProperties": true,
       "description": "Persisted client appearance settings under `<dataDir>/settings/client.json`.",
@@ -357,6 +372,17 @@
       "properties": {
         "appearance": {
           "type": "string"
+        },
+        "backgroundImage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThemeBackgroundImage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The theme's picture on this host. The host owns it; clients may set only its opacity."
         },
         "colors": {
           "additionalProperties": {
@@ -471,6 +497,30 @@
       ],
       "type": "string"
     },
+    "SidebarRowItem": {
+      "description": "One item of a sidebar thread row, with an optional width after a colon.",
+      "enum": [
+        "projectIcon",
+        "projectName",
+        "title",
+        "title:truncate",
+        "title:wrap",
+        "environment",
+        "environment:wide",
+        "environment:compact",
+        "branch",
+        "branch:wide",
+        "branch:compact",
+        "terminals",
+        "subagents",
+        "pullRequest",
+        "issues",
+        "agents",
+        "time",
+        "spacer"
+      ],
+      "type": "string"
+    },
     "SidebarRowLayout": {
       "description": "`layout.sidebarRowLayout`: thread rows in the sidebar. `slim` one line, `compact` two lines for active and\npinned threads and one for settled ones, `card` two-line cards for every thread. The person's own sidebar row\nsetting wins over it when that setting is not its default.",
       "enum": [
@@ -480,11 +530,96 @@
       ],
       "type": "string"
     },
+    "SidebarRowLine": {
+      "description": "A line [SidebarRowSlots::keep] names.",
+      "enum": [
+        "middle",
+        "bottom"
+      ],
+      "type": "string"
+    },
+    "SidebarRowSlots": {
+      "additionalProperties": false,
+      "description": "`layout.sidebarRowSlots`: which items a sidebar thread row draws on its three lines, left to right.\nEach item appears at most once, except `spacer` (at most [MAX_SIDEBAR_ROW_SPACERS], never hidden). The title\ncan never be hidden. `keep` names lines that stay even when nothing on them has a value. Empty is the default row.",
+      "properties": {
+        "bottom": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowItem"
+          },
+          "type": "array"
+        },
+        "hidden": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowItem"
+          },
+          "type": "array"
+        },
+        "keep": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowLine"
+          },
+          "type": "array"
+        },
+        "middle": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowItem"
+          },
+          "type": "array"
+        },
+        "top": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowItem"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "SidebarStyle": {
       "description": "`layout.sidebarStyle`: sidebar row spacing.",
       "enum": [
         "default",
         "compact"
+      ],
+      "type": "string"
+    },
+    "ThemeBackgroundImage": {
+      "description": "A theme's background picture, kept on this host only. `url` is relative to the host and carries the random\nkey that opens it, so it works in CSS and in an image element without a header.",
+      "properties": {
+        "fileName": {
+          "description": "The host's own name for the file (`bg_<32 hex>.<ext>`), never the name of the uploaded one.",
+          "type": "string"
+        },
+        "mimeType": {
+          "$ref": "#/$defs/ThemeBackgroundMime"
+        },
+        "opacity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BackgroundOpacity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "fileName",
+        "mimeType",
+        "url"
+      ],
+      "type": "object"
+    },
+    "ThemeBackgroundMime": {
+      "description": "Types a background picture may have, decided from its bytes.",
+      "enum": [
+        "image/jpeg",
+        "image/png",
+        "image/webp"
       ],
       "type": "string"
     },

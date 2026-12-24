@@ -13,6 +13,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+pub use crate::theme_customization::*;
+
 /// File schema version written to `<dataDir>/settings/client.json`.
 pub const APPEARANCE_CLIENT_SETTINGS_VERSION: u32 = 1;
 
@@ -29,7 +31,7 @@ pub const MAX_KEYBINDING_VALUE_LENGTH: usize = 64;
 pub const MAX_KEYBINDING_WHEN_LENGTH: usize = 256;
 
 /// Maximum byte length allowed for custom theme CSS.
-pub const THEME_CSS_MAX_BYTES: usize = 20_000;
+pub const THEME_CSS_MAX_BYTES: usize = 100_000;
 
 /// Most imported custom themes one machine keeps (`update_appearance` `customThemes`).
 pub const MAX_CUSTOM_THEMES: usize = 256;
@@ -37,7 +39,7 @@ pub const MAX_CUSTOM_THEMES: usize = 256;
 pub const MAX_THEME_COLOR_ROLES: usize = 256;
 
 /// The person's appearance change from Settings > Appearance (`update_appearance`), as decoded from
-/// the frame. Only these three fields belong to the person; the environment theme and machine color
+/// the frame. Mode, palette, imported themes and layout belong to the person; the environment theme and machine color
 /// stay agent-owned. `None` leaves a field as saved; `theme_id: Some(None)` clears the palette.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClientAppearancePatch {
@@ -47,6 +49,8 @@ pub struct ClientAppearancePatch {
     /// The person's answer to an agent theme review, or a history restore or reset
     /// ([AppearanceThemeAction]); sent only to a host advertising `host_status.appearanceReview`.
     pub theme_action: Option<AppearanceThemeAction>,
+    /// Layout slots the person set themselves, merged by key ([merge_person_layout]).
+    pub layout: Option<AppearanceLayoutSlots>,
 }
 
 /// Most entries kept in [ClientAppearanceSettings::theme_history].
@@ -122,101 +126,6 @@ pub enum ComposerLayout {
     CompactBar,
 }
 
-/// `layout.typography.uiFont`: an allowlisted interface font family installed on the device (no font files are
-/// downloaded). `system` is the default stack.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum UiFont {
-    System,
-    Pretendard,
-    Inter,
-    Serif,
-    Mono,
-}
-
-/// `layout.typography.monoFont`: an allowlisted code font family installed on the device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum MonoFont {
-    System,
-    Jetbrains,
-    #[serde(rename = "sf-mono")]
-    SfMono,
-    #[serde(rename = "geist-mono")]
-    GeistMono,
-}
-
-/// Smallest and largest `layout.typography.fontScale`; the host clamps a finite value into this range.
-pub const MIN_FONT_SCALE: f64 = 0.9;
-pub const MAX_FONT_SCALE: f64 = 1.15;
-
-/// `layout.typography.fontScale`: multiplies the person's own text sizes. A finite number; the host clamps it to
-/// [MIN_FONT_SCALE]..=[MAX_FONT_SCALE].
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(transparent)]
-#[ts(type = "number")]
-pub struct FontScale(pub f64);
-
-impl FontScale {
-    pub fn get(self) -> f64 {
-        self.0
-    }
-}
-
-impl PartialEq for FontScale {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.to_bits() == other.0.to_bits()
-    }
-}
-
-impl Eq for FontScale {}
-
-/// `layout.typography`: allowlisted font families and a bounded size scale. Never a font URL or a free name.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AppearanceTypography {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub ui_font: Option<UiFont>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub mono_font: Option<MonoFont>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub font_scale: Option<FontScale>,
-    /// A font installed on the device, by family name (e.g. a Hangul or coding font). Wins over `uiFont`; rendered
-    /// as `"<name>", <default stack>`, never downloaded. Letters, digits, spaces, `-`, `_`, `.`; at most
-    /// [MAX_FONT_FAMILY_CHARS] characters.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub ui_font_family: Option<String>,
-    /// A code font installed on the device, by family name. Wins over `monoFont`; same rules as `uiFontFamily`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub mono_font_family: Option<String>,
-    /// Persisted keys this build does not read (a newer build's fields), written back unchanged so a downgrade
-    /// never erases them. Never taken from input.
-    #[serde(default, flatten, skip_deserializing)]
-    #[ts(skip)]
-    #[schemars(skip)]
-    pub preserved: BTreeMap<String, serde_json::Value>,
-}
-
-/// Longest local font family name `layout.typography` takes.
-pub const MAX_FONT_FAMILY_CHARS: usize = 64;
-
-/// A local font family name: 1..=[MAX_FONT_FAMILY_CHARS] characters (after trimming) of Unicode letters or digits,
-/// spaces, `-`, `_` and `.`. Nothing else, so the name can never close the quoted CSS string it is rendered in,
-/// start a comment, a URL or an at-rule. The host refuses other names; persisted settings drop them.
-pub fn is_safe_font_family(name: &str) -> bool {
-    let trimmed = name.trim();
-    !trimmed.is_empty()
-        && trimmed.chars().count() <= MAX_FONT_FAMILY_CHARS
-        && trimmed
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))
-}
-
 /// Composer accessories `layout.toolbarVisibility` may hide. Everything else in the composer and
 /// the app chrome is either protected ([PROTECTED_TOOLBAR_CONTROLS]) or not a slot.
 pub const HIDEABLE_TOOLBAR_ACCESSORIES: &[&str] = &["attach", "voice", "contextStrip"];
@@ -257,6 +166,9 @@ pub struct AppearanceLayoutSlots {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub sidebar_row_layout: Option<SidebarRowLayout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sidebar_row_slots: Option<SidebarRowSlots>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub composer_layout: Option<ComposerLayout>,
@@ -325,6 +237,7 @@ impl AppearanceLayoutSlots {
                 "sidebarStyle",
                 "chatWidth",
                 "sidebarRowLayout",
+                "sidebarRowSlots",
                 "composerLayout",
                 "typography",
                 "toolbarVisibility",
@@ -389,6 +302,7 @@ impl AppearanceLayoutSlots {
             sidebar_style: slot(object, "sidebarStyle", &mut kept),
             chat_width: slot(object, "chatWidth", &mut kept),
             sidebar_row_layout: slot(object, "sidebarRowLayout", &mut kept),
+            sidebar_row_slots: slot(object, "sidebarRowSlots", &mut kept),
             composer_layout: slot(object, "composerLayout", &mut kept),
             typography,
             toolbar_visibility,
@@ -429,7 +343,7 @@ fn lenient_u32<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> 
         .unwrap_or(0))
 }
 
-fn lenient_opt<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
+pub(crate) fn lenient_opt<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
     d: D,
 ) -> Result<Option<T>, D::Error> {
     let value = Option::<serde_json::Value>::deserialize(d)?;
@@ -620,6 +534,14 @@ pub struct EnvironmentThemeRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub css: Option<String>,
+    /// The theme's picture on this host. The host owns it; clients may set only its opacity.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_opt"
+    )]
+    #[ts(optional)]
+    pub background_image: Option<ThemeBackgroundImage>,
     pub updated_at: String,
 }
 
@@ -880,6 +802,14 @@ pub struct AppearanceThemeReadResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub theme_review: Option<AppearanceThemeReview>,
+    /// Set when the theme's CSS does not fit this answer whole: `environmentTheme.css` is left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub css_page: Option<ThemeCssPage>,
+    /// How to restyle GOAT; left out when `cssOffset` asks for a later page of CSS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub guide: Option<AppearanceRestylingGuide>,
 }
 
 /// Input payload for `appearance.theme_set`.

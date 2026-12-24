@@ -16,8 +16,9 @@
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use goat2_contracts::{
     AppearanceLayoutSlots, AppearanceReviewApplied, AppearanceThemeAction, AppearanceThemeReview,
-    AppearanceThemeSnapshot, ClientAppearanceSettings, EnvironmentThemeRecord, MAX_THEME_HISTORY,
-    THEME_REVIEW_SECONDS,
+    AppearanceThemeSnapshot, CUSTOM_THEMES_CSS_MAX_BYTES, ClientAppearanceSettings,
+    EnvironmentThemeRecord, MAX_THEME_HISTORY, THEME_REVIEW_SECONDS, ThemeBackgroundImage,
+    merge_person_layout,
 };
 
 /// What an agent's `appearance.theme_set` changes.
@@ -45,6 +46,20 @@ impl std::fmt::Display for ThemeActionError {
             Self::NothingToSave => "themeAction.saveAs needs an environment theme on screen",
         })
     }
+}
+
+/// Most bytes the settings may take as JSON after a person's save; what agents add later (history, one theme)
+/// still fits one frame ([goat2_contracts::limits::HOST_FRAME_MAX_BYTES]).
+const MAX_SETTINGS_JSON_BYTES: usize = 6 * 1024 * 1024;
+
+/// The picture this machine keeps for a theme id: the environment theme's, else the custom theme's.
+fn stored_picture(settings: &ClientAppearanceSettings, id: &str) -> Option<ThemeBackgroundImage> {
+    settings
+        .environment_theme
+        .iter()
+        .chain(&settings.custom_themes)
+        .filter(|t| t.id == id)
+        .find_map(|t| t.background_image.clone())
 }
 
 fn stamp(now: DateTime<Utc>) -> String {
@@ -171,7 +186,8 @@ pub fn apply_agent_write(
     };
     if let Some(theme) = write.theme {
         match theme {
-            Some(theme) => {
+            Some(mut theme) => {
+                theme.background_image = stored_picture(settings, &theme.id);
                 settings.theme_id = Some(theme.id.clone());
                 settings.environment_theme = Some(theme);
             }
@@ -226,7 +242,13 @@ pub fn apply_person_action(
                 let Some(theme) = settings.environment_theme.clone() else {
                     return Err(ThemeActionError::NothingToSave);
                 };
+                let background_image = theme
+                    .background_image
+                    .as_ref()
+                    .and_then(|picture| picture.for_theme(&save_as.id))
+                    .or_else(|| stored_picture(settings, &save_as.id));
                 let copy = EnvironmentThemeRecord {
+                    background_image,
                     id: save_as.id,
                     label: save_as.label,
                     updated_at: stamp(now),
@@ -321,6 +343,7 @@ pub fn apply_person_patch(
 ) -> Result<(), String> {
     let mut next = settings.clone();
     settle_expired(&mut next, now);
+    let mut custom_themes_changed = false;
     if let Some(mode) = patch.theme_mode {
         next.theme_mode = mode;
     }
@@ -331,9 +354,20 @@ pub fn apply_person_patch(
         close_review_for_person_choice(&mut next);
     }
     if let Some(themes) = patch.custom_themes {
-        next.custom_themes = themes;
+        next.custom_themes = with_stored_pictures(themes, settings);
+        custom_themes_changed = true;
+    }
+    if let Some(change) = &patch.layout {
+        apply_person_layout(&mut next, change);
     }
     if let Some(action) = patch.theme_action {
+        custom_themes_changed |= matches!(
+            action,
+            AppearanceThemeAction::Keep {
+                save_as: Some(_),
+                ..
+            }
+        );
         apply_person_action(&mut next, action, now, new_id).map_err(|why| why.to_string())?;
         if next.custom_themes.len() > goat2_contracts::MAX_CUSTOM_THEMES {
             return Err(format!(
@@ -342,7 +376,74 @@ pub fn apply_person_patch(
             ));
         }
     }
+    if custom_themes_changed {
+        check_total_size(&next)?;
+    }
     *settings = next;
+    Ok(())
+}
+
+/// The themes a client sent, each with the picture this host keeps for it. A client may change only the opacity;
+/// leaving the picture out, as clients that do not know it do, keeps it.
+fn with_stored_pictures(
+    mut themes: Vec<EnvironmentThemeRecord>,
+    settings: &ClientAppearanceSettings,
+) -> Vec<EnvironmentThemeRecord> {
+    let stored: std::collections::BTreeMap<&str, &ThemeBackgroundImage> = settings
+        .custom_themes
+        .iter()
+        .filter_map(|t| Some((t.id.as_str(), t.background_image.as_ref()?)))
+        .collect();
+    for theme in &mut themes {
+        let sent = theme.background_image.take();
+        theme.background_image = stored.get(theme.id.as_str()).map(|picture| {
+            let mut picture = (*picture).clone();
+            if let Some(sent) = sent {
+                picture.opacity = sent.opacity.and_then(|o| o.checked());
+            }
+            picture
+        });
+    }
+    themes
+}
+
+/// A person's own layout change. During an open review it also goes into the look Revert returns to, and the
+/// review goes on; a review whose look something else already changed is left as it is.
+fn apply_person_layout(settings: &mut ClientAppearanceSettings, change: &AppearanceLayoutSlots) {
+    let still_reviewed = settings
+        .theme_review
+        .as_ref()
+        .filter(|review| applied_state(settings) == review.applied)
+        .map(|review| review.snapshot_id.clone());
+    settings.layout = merge_person_layout(settings.layout.as_ref(), change);
+    let Some(baseline_id) = still_reviewed else {
+        return;
+    };
+    if let Some(baseline) = settings
+        .theme_history
+        .iter_mut()
+        .find(|snapshot| snapshot.id == baseline_id)
+    {
+        baseline.layout = merge_person_layout(baseline.layout.as_ref(), change);
+    }
+    let applied = applied_state(settings);
+    if let Some(review) = &mut settings.theme_review {
+        review.applied = applied;
+    }
+}
+
+fn check_total_size(settings: &ClientAppearanceSettings) -> Result<(), String> {
+    let css: usize = settings
+        .custom_themes
+        .iter()
+        .filter_map(|t| t.css.as_ref().map(String::len))
+        .sum();
+    let json = serde_json::to_vec(settings).map_or(usize::MAX, |bytes| bytes.len());
+    if css > CUSTOM_THEMES_CSS_MAX_BYTES || json > MAX_SETTINGS_JSON_BYTES {
+        return Err(
+            "customThemes: the saved themes are too large together; remove one first".into(),
+        );
+    }
     Ok(())
 }
 

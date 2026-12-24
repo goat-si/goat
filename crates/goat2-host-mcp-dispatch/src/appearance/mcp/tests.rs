@@ -1,6 +1,7 @@
 //! Tests of goat2-host-core's appearance MCP tools (theme read and update) that call McpHost on a whole Host.
 
 use crate::HostMcp as _;
+use serde_json::json;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -126,7 +127,8 @@ async fn theme_and_machine_color_handlers_enforce_toggle_and_sanitizer() {
     let (_tid, caller) = start_active_caller(&host, &engine, "appearance-basic", &cwd).await;
 
     // Initially disabled.
-    let SurfaceResult::Ok { value: initial, .. } = crate::appearance::mcp::theme_read(&host).await
+    let SurfaceResult::Ok { value: initial, .. } =
+        crate::appearance::mcp::theme_read(&host, None).await
     else {
         panic!("expected ok theme_read");
     };
@@ -275,7 +277,8 @@ async fn theme_and_machine_color_handlers_enforce_toggle_and_sanitizer() {
     };
     assert_eq!(mc_v["machineColor"]["color"], "#0169cc");
 
-    let SurfaceResult::Ok { value: after, .. } = crate::appearance::mcp::theme_read(&host).await
+    let SurfaceResult::Ok { value: after, .. } =
+        crate::appearance::mcp::theme_read(&host, None).await
     else {
         panic!("expected ok theme_read");
     };
@@ -303,7 +306,7 @@ async fn theme_and_machine_color_handlers_enforce_toggle_and_sanitizer() {
     assert!(matches!(cleared, SurfaceResult::Ok { .. }));
     let SurfaceResult::Ok {
         value: final_read, ..
-    } = crate::appearance::mcp::theme_read(&host).await
+    } = crate::appearance::mcp::theme_read(&host, None).await
     else {
         panic!("expected ok theme_read");
     };
@@ -526,7 +529,7 @@ async fn one_call_sets_colors_and_layout_and_the_host_reverts_it_with_no_window_
     );
     assert_eq!(value["layout"]["composerStyle"], "docked");
     assert_eq!(value["review"]["generation"], 1);
-    let read = ok_value(crate::appearance::mcp::theme_read(&host).await);
+    let read = ok_value(crate::appearance::mcp::theme_read(&host, None).await);
     assert_eq!(read["activeThemeId"], "warm-paper");
     assert_eq!(read["layout"]["toolbarVisibility"]["voice"], false);
     assert!(read["themeReview"]["expiresAt"].is_string());
@@ -757,4 +760,160 @@ async fn a_review_left_open_by_a_stopped_host_is_reverted_when_the_host_opens() 
     let disk: serde_json::Value =
         serde_json::from_slice(&std::fs::read(settings_dir.join("client.json")).unwrap()).unwrap();
     assert_eq!(disk["settings"]["laterField"], serde_json::json!([1, 2]));
+}
+
+/// What an MCP client receives: the answer with its envelope.
+fn wire_size(value: &serde_json::Value) -> usize {
+    json!({"status": "ok", "value": value}).to_string().len()
+}
+
+#[tokio::test]
+async fn theme_read_teaches_restyling_and_pages_long_css() {
+    let (dir, host, engine) = open_test_host().await;
+    host.settings_store()
+        .update(|s| s.enable_agent_theme_writes = true)
+        .unwrap();
+    let cwd = dir.path().display().to_string();
+    let (_tid, caller) = start_active_caller(&host, &engine, "theme-guide", &cwd).await;
+
+    let read = ok_value(crate::appearance::mcp::theme_read(&host, None).await);
+    let guide = &read["guide"];
+    assert_eq!(
+        guide["colorRoles"].as_array().unwrap().len(),
+        goat2_contracts::THEME_COLOR_ROLES.len()
+    );
+    for hook in goat2_contracts::THEME_CSS_HOOKS {
+        assert_eq!(guide["cssHooks"][hook.selector], hook.styles);
+    }
+    assert!(guide["cssHooks"][".chat-markdown"].is_string());
+    assert!(guide["cssHooks"]["[data-mark-rank]"].is_string());
+    assert!(guide["cssHooks"]["[data-mark-tone]"].is_string());
+    assert_eq!(guide["cssMaxBytes"], 100_000);
+    for part in [
+        "review",
+        "colors",
+        "css",
+        "backgroundImage",
+        "sidebarRowSlots",
+    ] {
+        assert!(guide[part].as_str().unwrap().len() > 40, "{part}");
+    }
+
+    // The largest theme an agent can set: every role in three maps and 100,000 bytes of CSS.
+    let colors: serde_json::Map<String, serde_json::Value> = goat2_contracts::THEME_COLOR_ROLES
+        .iter()
+        .map(|role| {
+            let is_ink = role.to_lowercase().contains("foreground") || role.starts_with("text");
+            (
+                (*role).to_owned(),
+                json!(if is_ink {
+                    "oklch(0.98 0.001 280.123)"
+                } else {
+                    "oklch(0.2 0.0123 280.123)"
+                }),
+            )
+        })
+        .collect();
+    let rule = ".chat-markdown {\n  color: #ffffff; /* \u{d55c} */\n}\n[data-slot=\"input\"] { color: #eeeeee; }\n";
+    let css = rule.repeat(100_000 / rule.len());
+    let args: AppearanceThemeSetInput = serde_json::from_value(json!({
+        "themeId": "big", "appearance": "dark", "colors": colors, "css": css,
+        "variants": {"light": colors, "dark": colors},
+        "layout": {"sidebarRowSlots": {"top": ["title", "spacer", "time"]}}, "clientRequestId": "big-1"
+    }))
+    .unwrap();
+    let set = ok_value(crate::appearance::mcp::theme_set(&host, &caller, args).await);
+    assert!(set.get("sanitizedCss").is_none() && set["theme"].get("css").is_none());
+    assert_eq!(
+        set["layout"]["sidebarRowSlots"]["top"],
+        json!(["title", "spacer", "time"])
+    );
+
+    let stored = host
+        .appearance_store()
+        .read_client()
+        .environment_theme
+        .unwrap()
+        .css
+        .unwrap();
+    let read = ok_value(crate::appearance::mcp::theme_read(&host, None).await);
+    let cap = crate::mcp::outbound::DEFAULT_MCP_RESULT_MAX_BYTES;
+    assert!(wire_size(&read) < cap, "{} bytes", wire_size(&read));
+    assert!(read["environmentTheme"].get("css").is_none());
+    let mut page = read["cssPage"].clone();
+    let mut text = String::new();
+    loop {
+        text.push_str(page["text"].as_str().unwrap());
+        assert_eq!(page["totalBytes"], stored.len());
+        let Some(next) = page.get("nextOffset").and_then(serde_json::Value::as_u64) else {
+            break;
+        };
+        let read = ok_value(crate::appearance::mcp::theme_read(&host, Some(next as u32)).await);
+        let small_cap = crate::mcp::outbound::ANTIGRAVITY_MCP_RESULT_MAX_BYTES;
+        assert!(wire_size(&read) < small_cap, "{} bytes", wire_size(&read));
+        assert!(read.get("guide").is_none());
+        page = read["cssPage"].clone();
+    }
+    assert_eq!(text, stored);
+    for bad in [stored.len() as u32, u32::MAX] {
+        assert!(matches!(
+            crate::appearance::mcp::theme_read(&host, Some(bad)).await,
+            SurfaceResult::Error { .. }
+        ));
+    }
+}
+
+#[tokio::test]
+async fn an_agent_cannot_load_a_remote_file_or_hide_the_title() {
+    let (dir, host, engine) = open_test_host().await;
+    host.settings_store()
+        .update(|s| s.enable_agent_theme_writes = true)
+        .unwrap();
+    let cwd = dir.path().display().to_string();
+    let (_tid, caller) = start_active_caller(&host, &engine, "theme-guard", &cwd).await;
+    let set = |fields: serde_json::Value| {
+        let mut args = json!({"themeId": "guard", "clientRequestId": "guard-1"});
+        args.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        crate::appearance::mcp::theme_set(&host, &caller, serde_json::from_value(args).unwrap())
+    };
+    for (fields, code) in [
+        (
+            json!({"css": ".a { background: \\75rl(https://e.example/x) }"}),
+            "DISALLOWED_RESOURCE_URL",
+        ),
+        (
+            json!({"css": "@\\69mport 'https://e.example/x';"}),
+            "DISALLOWED_RESOURCE_URL",
+        ),
+        (
+            json!({"css": format!("/*{}*/", "x".repeat(100_000))}),
+            "CSS_TOO_LARGE",
+        ),
+        (
+            json!({"layout": {"sidebarRowSlots": {"hidden": ["title"]}}}),
+            "PROTECTED_UI_HIDDEN",
+        ),
+        (
+            json!({"layout": {"sidebarRowSlots": {"top": ["time", "time"]}}}),
+            "CSS_PARSE_ERROR",
+        ),
+    ] {
+        let refused = serde_json::to_value(set(fields).await).unwrap();
+        assert_eq!(refused["error"]["reason"], code, "{refused}");
+    }
+    assert!(
+        host.appearance_store()
+            .read_client()
+            .environment_theme
+            .is_none()
+    );
+    let ok = set(json!({"css": ".composer-tiptap { background-image: url(data:image/png;base64,iVBORw0KGgo=); }"})).await;
+    assert!(
+        ok_value(ok)["sanitizedCss"]
+            .as_str()
+            .unwrap()
+            .contains("data:image/png")
+    );
 }

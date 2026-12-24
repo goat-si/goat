@@ -6,16 +6,15 @@ use std::collections::BTreeSet;
 
 use goat2_contracts::{
     AppearanceThemeColors, ClientAppearancePatch, ClientAppearanceSettings, EnvironmentThemeRecord,
-    MAX_CUSTOM_THEMES, MAX_THEME_COLOR_ROLES,
+    MAX_CUSTOM_THEMES, MAX_THEME_COLOR_ROLES, MAX_THEME_ID_BYTES,
+    is_valid_theme_id as valid_theme_id,
 };
 
-use crate::appearance::{AppearanceStore, sanitizer};
+use crate::appearance::{AppearanceStore, css_guard::checked_theme_css, sanitizer};
 use goat2_host_kit::appearance_review;
 
 /// Theme modes Settings > Appearance offers.
 const THEME_MODES: [&str; 3] = ["system", "light", "dark"];
-/// Longest theme id, as `appearance.theme_set` takes it.
-const MAX_THEME_ID_BYTES: usize = 128;
 /// Longest theme label, in characters.
 const MAX_THEME_LABEL_CHARS: usize = 128;
 /// Longest color value, as the client's import accepts it.
@@ -42,7 +41,10 @@ impl AppearanceStore {
         &self,
         patch: ClientAppearancePatch,
     ) -> Result<ClientAppearanceSettings, AppearanceUpdateError> {
-        let patch = checked_client_patch(patch).map_err(AppearanceUpdateError::Invalid)?;
+        let stored_css = stored_css(&self.read_client());
+        let replaces_themes = patch.custom_themes.is_some() || patch.theme_action.is_some();
+        let patch =
+            checked_patch_over(patch, &stored_css).map_err(AppearanceUpdateError::Invalid)?;
         let mut refused = None;
         let saved = self
             .update_client(|settings| {
@@ -56,14 +58,32 @@ impl AppearanceStore {
                 .err();
             })
             .map_err(AppearanceUpdateError::NotSaved)?;
+        if replaces_themes {
+            self.sweep_backgrounds();
+        }
         refused.map_or(Ok(saved), |why| Err(AppearanceUpdateError::Invalid(why)))
     }
 }
 
 /// The patch ready to save: `themeId` trimmed (a blank id clears the palette) and each theme's CSS
 /// replaced by its sanitized form; or why it is refused.
-pub fn checked_client_patch(
+pub fn checked_client_patch(patch: ClientAppearancePatch) -> Result<ClientAppearancePatch, String> {
+    checked_patch_over(patch, &BTreeSet::new())
+}
+
+/// The CSS of the saved themes. It was checked when it was saved, so sending it back unchanged never fails, also
+/// after the rules became stricter.
+fn stored_css(settings: &ClientAppearanceSettings) -> BTreeSet<String> {
+    settings
+        .custom_themes
+        .iter()
+        .filter_map(|t| t.css.clone())
+        .collect()
+}
+
+fn checked_patch_over(
     mut patch: ClientAppearancePatch,
+    stored_css: &BTreeSet<String>,
 ) -> Result<ClientAppearancePatch, String> {
     if let Some(mode) = &patch.theme_mode
         && !THEME_MODES.contains(&mode.as_str())
@@ -80,6 +100,12 @@ pub fn checked_client_patch(
             patch.theme_id = Some(Some(trimmed.to_owned()));
         }
     }
+    if let Some(layout) = patch.layout.take() {
+        patch.layout = Some(
+            goat2_host_kit::appearance_theme_set::checked_layout(layout)
+                .map_err(|rejection| format!("layout: {rejection}"))?,
+        );
+    }
     if let Some(action) = &mut patch.theme_action {
         appearance_review::check_theme_action(action)?;
     }
@@ -89,7 +115,8 @@ pub fn checked_client_patch(
         }
         let mut ids = BTreeSet::new();
         for (index, theme) in themes.iter_mut().enumerate() {
-            check_theme(theme).map_err(|why| format!("customThemes[{index}]: {why}"))?;
+            check_theme(theme, stored_css)
+                .map_err(|why| format!("customThemes[{index}]: {why}"))?;
             if !ids.insert(theme.id.clone()) {
                 return Err(format!("customThemes[{index}]: duplicate theme id"));
             }
@@ -98,7 +125,10 @@ pub fn checked_client_patch(
     Ok(patch)
 }
 
-fn check_theme(theme: &mut EnvironmentThemeRecord) -> Result<(), String> {
+fn check_theme(
+    theme: &mut EnvironmentThemeRecord,
+    stored_css: &BTreeSet<String>,
+) -> Result<(), String> {
     if !valid_theme_id(&theme.id) {
         return Err(invalid_id("id"));
     }
@@ -124,10 +154,10 @@ fn check_theme(theme: &mut EnvironmentThemeRecord) -> Result<(), String> {
         }
     }
     theme.css = match theme.css.take() {
-        Some(css) if !css.trim().is_empty() => Some(
-            sanitizer::sanitize_css(&css)
-                .map_err(|rejection| format!("css: {}", rejection.code))?,
-        ),
+        Some(css) if stored_css.contains(&css) => Some(css),
+        Some(css) if !css.trim().is_empty() => {
+            Some(checked_theme_css(&css).map_err(|rejection| format!("css: {}", rejection.code))?)
+        }
         _ => None,
     };
     if theme.updated_at.len() > MAX_UPDATED_AT_BYTES
@@ -163,14 +193,6 @@ fn usable_color_role(role: &str) -> bool {
     valid_theme_id(role)
 }
 
-fn valid_theme_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= MAX_THEME_ID_BYTES
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
 fn invalid_id(field: &str) -> String {
     format!(
         "{field} must be 1 to {MAX_THEME_ID_BYTES} ASCII letters, digits, hyphens or underscores"
@@ -192,6 +214,7 @@ mod tests {
                 .collect(),
             variants: None,
             css: None,
+            background_image: None,
             updated_at: "2026-12-08T00:00:00.000Z".into(),
         }
     }

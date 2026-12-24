@@ -2,22 +2,34 @@
   {
     "path": "appearance.theme_read",
     "name": "goat_appearance_theme_read",
-    "summary": "Read active appearance theme, agent theme write policy, and machine accent color.",
-    "description": "Read the current appearance state on this host: whether agent theme writes are enabled, the active theme identifier, color mode, environment theme record, layout slots, any open review of an agent change, and the machine accent color.",
-    "guide": "Inspect the host's appearance and policy toggle (enableAgentThemeWrites) before calling appearance.theme_set or machine.color_set, or to reconcile after an uncertain write. themeReview is present while an agent change waits for the person's Keep; the host reverts it at themeReview.expiresAt.",
+    "summary": "Read the active theme and a guide for restyling GOAT: color roles, CSS selectors, pictures, sidebar rows.",
+    "description": "Read the current appearance on this host: whether agent theme writes are enabled, the active theme, color mode, layout slots, any open review and the machine accent color, with the complete restyling guide (guide): every color role, every stable CSS selector, what CSS may do, background pictures and the sidebar row arrangement.",
+    "guide": "Read this before appearance.theme_set or machine.color_set, or to reconcile after an uncertain write. themeReview is present while an agent change waits for the person's Keep; the host reverts it at themeReview.expiresAt. When the theme's CSS is long, environmentTheme.css is left out and cssPage holds its start: pass cssPage.nextOffset as cssOffset for the next page, until nextOffset is absent.",
     "effect": "read",
     "requires": "either",
     "hostRoutable": false,
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "properties": {},
+      "properties": {
+        "cssOffset": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Only the theme's CSS, from this byte on (cssPage.nextOffset)."
+        }
+      },
       "required": []
     },
     "examples": [
       {
         "title": "Read current appearance theme and policy",
         "args": {}
+      },
+      {
+        "title": "Read the next page of long theme CSS",
+        "args": {
+          "cssOffset": 6000
+        }
       }
     ],
     "annotations": {
@@ -35,7 +47,7 @@
     ],
     "summary": "Restyle this host's GOAT in one call: colors, light/dark variants, optional CSS and layout slots.",
     "description": "Set or clear the host theme (colors, light/dark variants, sanitized CSS) and layout slots (composer, toolbar, corners, sidebar, chat width, typography, accessories). Requires enableAgentThemeWrites and clientRequestId. Each change opens a 15 second review on every GOAT window and paired phone; unless the person presses Keep, the previous look returns. Reconcile with appearance.theme_read.",
-    "guide": "One call restyles the app from a description or screenshot: colors, layout and typography. Colors: semantic roles such as canvas, surface, text, mutedForeground, accent, accentForeground, border, sidebar, sidebarForeground, messageSurface, codeBackground; give variants.light and variants.dark so the theme follows the person's light/dark mode; text pairs need 4.5:1 contrast and accent/accentForeground 3:1 (NEEDS_CONTRAST_LOW otherwise). Layout values are the schema enums; font families must be installed on the device (never a URL). toolbarVisibility may hide only attach, voice and contextStrip; send, stop, approval, auth, settings, modelPicker, runtimeMode and usage can never be hidden (PROTECTED_UI_HIDDEN). Send only layout to keep the current colors; layout {} restores the default structure; clear: true restores the default look. Raw CSS may not hide or move UI (display, visibility, opacity, z-index, position, transform and similar are refused); use layout slots. Returns AGENT_THEME_DISABLED until the person allows agent theme changes (Settings > Appearance > Customize with a prompt). Tell the person to press Keep within 15 seconds or it reverts.",
+    "guide": "One call restyles the app from a description or screenshot: colors, layout and typography. Colors: semantic roles such as canvas, surface, text, mutedForeground, accent, accentForeground, border, sidebar, sidebarForeground, messageSurface, codeBackground; give variants.light and variants.dark so the theme follows the person's light/dark mode; text pairs need 4.5:1 contrast and accent/accentForeground 3:1 (NEEDS_CONTRAST_LOW otherwise). Layout values are the schema enums; font families must be installed on the device (never a URL). toolbarVisibility may hide only attach, voice and contextStrip; send, stop, approval, auth, settings, modelPicker, runtimeMode and usage can never be hidden (PROTECTED_UI_HIDDEN). Send only layout to keep the current colors; layout {} restores the default structure; clear: true restores the default look. Raw CSS may not hide or move UI (display, visibility, opacity, z-index, position, transform and similar are refused); use layout slots. url() takes only data: and #id. sidebarRowSlots arranges the thread rows. appearance.theme_read returns the full guide. CSS over 6,000 bytes is left out of the answer; read it back with theme_read. Returns AGENT_THEME_DISABLED until the person allows agent theme changes (Settings > Appearance > Customize with a prompt). Tell the person to press Keep within 15 seconds or it reverts.",
     "effect": "write",
     "capability": "settings.write",
     "idempotency": "key",
@@ -94,7 +106,7 @@
         },
         "css": {
           "type": "string",
-          "description": "Custom CSS, sanitized, at most 20,000 bytes."
+          "description": "Custom CSS, sanitized, at most 100,000 bytes. Selectors: guide.cssHooks of appearance.theme_read."
         },
         "layout": {
           "type": "object",
@@ -150,6 +162,132 @@
                 "card"
               ],
               "description": "slim 1 line, compact mixed, card 3-line cards. The person's own setting wins."
+            },
+            "sidebarRowSlots": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Items of a thread row, left to right. Each once; spacer up to 6 times. {} is the default row.",
+              "properties": {
+                "top": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "projectIcon",
+                      "projectName",
+                      "title",
+                      "title:truncate",
+                      "title:wrap",
+                      "environment",
+                      "environment:wide",
+                      "environment:compact",
+                      "branch",
+                      "branch:wide",
+                      "branch:compact",
+                      "terminals",
+                      "subagents",
+                      "pullRequest",
+                      "issues",
+                      "agents",
+                      "time",
+                      "spacer"
+                    ]
+                  },
+                  "description": "First line."
+                },
+                "middle": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "projectIcon",
+                      "projectName",
+                      "title",
+                      "title:truncate",
+                      "title:wrap",
+                      "environment",
+                      "environment:wide",
+                      "environment:compact",
+                      "branch",
+                      "branch:wide",
+                      "branch:compact",
+                      "terminals",
+                      "subagents",
+                      "pullRequest",
+                      "issues",
+                      "agents",
+                      "time",
+                      "spacer"
+                    ]
+                  },
+                  "description": "Second line."
+                },
+                "bottom": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "projectIcon",
+                      "projectName",
+                      "title",
+                      "title:truncate",
+                      "title:wrap",
+                      "environment",
+                      "environment:wide",
+                      "environment:compact",
+                      "branch",
+                      "branch:wide",
+                      "branch:compact",
+                      "terminals",
+                      "subagents",
+                      "pullRequest",
+                      "issues",
+                      "agents",
+                      "time",
+                      "spacer"
+                    ]
+                  },
+                  "description": "Third line."
+                },
+                "hidden": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "projectIcon",
+                      "projectName",
+                      "title",
+                      "title:truncate",
+                      "title:wrap",
+                      "environment",
+                      "environment:wide",
+                      "environment:compact",
+                      "branch",
+                      "branch:wide",
+                      "branch:compact",
+                      "terminals",
+                      "subagents",
+                      "pullRequest",
+                      "issues",
+                      "agents",
+                      "time",
+                      "spacer"
+                    ]
+                  },
+                  "description": "Not shown; never title or spacer."
+                },
+                "keep": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "middle",
+                      "bottom"
+                    ]
+                  },
+                  "description": "Lines that stay even when empty."
+                }
+              }
             },
             "composerLayout": {
               "type": "string",

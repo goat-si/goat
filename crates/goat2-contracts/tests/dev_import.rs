@@ -130,6 +130,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         keybindings: false,
         appearance_sync: false,
         appearance_review: false,
+        theme_studio: false,
         storage_measure: false,
         storage_compact: false,
         keep_awake_while_agents_work: false,

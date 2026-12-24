@@ -1301,6 +1301,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         keybindings: false,
         appearance_sync: false,
         appearance_review: false,
+        theme_studio: false,
         storage_measure: false,
         storage_compact: false,
         keep_awake_while_agents_work: false,

@@ -4909,3 +4909,12 @@ The per-repository fetch queue, bounded backoff and transaction barrier test are
 | GOAT 2 path | Source | Treatment |
 |---|---|---|
 | `apps/web/src/components/ui/{tooltip.tsx,input-group.tsx,number-field.tsx,scroll-area.tsx}`, `apps/web/src/components/sidebar/SidebarThreadHeader.tsx`, `apps/web/src/components/diffs/StyledDiffCodeView.tsx`, `apps/web/src/components/chat/ComposerPrimaryActions.tsx` | Corresponding GOAT 1 lifted files (`apps/web/v1-lift-manifest.json`) | Adapted (INV-07 / INV-10): raised sub-12px literals (`tooltip.tsx`, `SidebarThreadHeader.tsx`, `StyledDiffCodeView.tsx` embedded CSS) to `12px` / `text-xs`, replaced `transition-shadow` with `transition-colors` (`input-group.tsx`, `number-field.tsx`, `scroll-area.tsx`), and narrowed `ComposerPrimaryActions.tsx` send-button `transition-all` to `transition-[background-color,color,opacity,scale]`. |
+
+## Rust appearance engine (T3+ Track 2, 2026-12-24)
+
+| GOAT 2 path | Source | Treatment |
+|---|---|---|
+| `crates/goat2-host-assets/src/appearance/theme_color.rs`, `vscode_import.rs` | `apps/web/src/themePalette.ts`, `vscodeThemeImport.ts`, `themeFileImport.ts`, `themeIdFromName.ts` (lifted from GOAT 1 @ `916b5ccc1b2`) | ported to Rust: same color math, names and ids, checked by golden vectors (`scripts/theme-import-vectors.ts`); unreadable text and surfaces are repaired |
+| `crates/goat2-host-assets/src/appearance/open_vsx.rs` | `apps/web/src/openVsxThemes.ts`, `openVsxThemeLibrary.ts` (lifted from GOAT 1 @ `916b5ccc1b2`) | ported to Rust: same limits, license list and theme ids; a theme that cannot be read is skipped and named, where the web client refuses the whole extension |
+| `crates/goat2-host-assets/src/appearance/css_guard.rs` | CSS Syntax Module Level 3, section 4 | written new from the specification |
+| `crates/goat2-host-assets/src/appearance/background_image.rs`, `crates/goat2-host-ws/src/theme_studio_http.rs`, `crates/goat2-contracts/src/theme_customization.rs` | none | written new; no T3 Code source was read or copied |

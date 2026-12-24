@@ -22,9 +22,9 @@ fn enforces_css_parse_error_on_malformed_and_disallowed_at_rules() {
         ".a { color: \"unclosed; }",
         "/* unclosed comment",
         ".a { color: red; } </style><script>alert(1)</script>",
-        "@import url('/api/assets/a.css');",
+        "@import url('data:text/css,a');",
         "@charset \"utf-8\";",
-        "@namespace svg url('/api/assets/ns');",
+        "@namespace svg url('data:,ns');",
         "@font-face { font-family: x; }",
         ".a, , .b { color: #111; }",
         ".a { missing-colon }",
@@ -44,7 +44,7 @@ fn enforces_disallowed_resource_url_including_escape_vendor_and_comment_bypass()
         ".a { background: url(https://evil.example/a.png); }",
         ".a { background: url(http://evil.example/a.png); }",
         ".a { background: url(//evil.example/a.png); }",
-        ".a { background: url(data:image/svg+xml;base64,PHN2Zz4=); }",
+        ".a { background: url(/api/assets/a.png); }",
         ".a { background: url(javascript:alert(1)); }",
         ".a { background: \\75\\72\\6c(https://evil.example/a.png); }",
         ".a { background: u\\72 l('https://evil.example/a.png'); }",
@@ -70,8 +70,10 @@ fn enforces_disallowed_resource_url_including_escape_vendor_and_comment_bypass()
         );
     }
 
-    // Local /api/assets/ URL is allowed.
-    let ok = sanitize_css(".banner { background-image: url('/api/assets/bg-1.png'); }");
+    // Only data: values and #id are allowed.
+    let ok = sanitize_css(
+        ".banner { background-image: url('data:image/svg+xml,<svg><g fill=%22url(#a)%22/></svg>'); fill: url(#b); }",
+    );
     assert!(ok.is_ok(), "{ok:?}");
 }
 
