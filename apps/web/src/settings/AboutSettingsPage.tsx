@@ -40,7 +40,7 @@ export function AboutSettingsMain() {
     return (
       <V1Boundary
         data-settings-page="about"
-        style={{ backgroundColor: "var(--background)", display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, minWidth: 0, paddingBlock: 28 }}
+        style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, minWidth: 0, paddingBlock: 28 }}
       >
         <AboutSettingsScreen
           updateStatus={{
@@ -97,7 +97,7 @@ export function AboutSettingsMain() {
   return (
     <V1Boundary
       data-settings-page="about"
-      style={{ backgroundColor: "var(--background)", display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, minWidth: 0, paddingBlock: 28 }}
+      style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, minWidth: 0, paddingBlock: 28 }}
     >
       <AboutSettingsScreen
         updateStatus={{

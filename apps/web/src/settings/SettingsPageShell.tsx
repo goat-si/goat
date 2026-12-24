@@ -1,6 +1,9 @@
 // Shared single-column (720px) Settings shell, segmented tabs, drill-down rows, and UX-STATE-01 skeletons (IA-RULE-03).
 import { useRef, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { CARD_SURFACE } from "../cardSurface.ts";
 import { useWebT } from "../i18n/index.ts";
+import { settleKoreanDirection } from "../i18n/koreanParticles.ts";
+import "../motion/microMotion.css";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { SettingsArrowLeftSvg, SettingsChevronRightSvg } from "./settingsNavIcons.tsx";
@@ -25,7 +28,6 @@ export function SettingsPageShell({
         // Top-aligned so a page taller than the window keeps its 48 px bottom padding under the last card (#4245: a
         // stretched column clipped its overflow at the window's edge, the bot delete confirmation sat on it).
         alignItems: "flex-start",
-        backgroundColor: "var(--surface-well, var(--goat2-canvas))",
         display: "flex",
         flex: "1 1 0%",
         justifyContent: "center",
@@ -39,7 +41,7 @@ export function SettingsPageShell({
           boxSizing: "border-box",
           display: "flex",
           flexDirection: "column",
-          gap: 18,
+          gap: 24,
           maxWidth,
           minHeight: "100%",
           padding: "28px 28px 48px",
@@ -71,15 +73,14 @@ export function SettingsSkeleton({
       aria-busy="true"
       aria-live="polite"
       data-settings-skeleton=""
+      data-goat-skeleton-delay=""
       {...dataAttr}
       style={{
         display: "flex",
         flexDirection: "column",
         gap: compact ? 8 : 10,
         padding: compact ? "8px 0" : "12px 14px",
-        borderRadius: compact ? 0 : 10,
-        backgroundColor: compact ? "transparent" : "var(--surface-well, var(--goat2-surface))",
-        border: compact ? "none" : "1px solid var(--border-subtle, var(--goat2-border))",
+        ...(compact ? {} : CARD_SURFACE),
       }}
     >
       <span style={text(12, MUTED)}>{label}</span>
@@ -94,6 +95,11 @@ export function SettingsSkeleton({
       </div>
     </div>
   );
+}
+
+/** "Back to Memory", with the Korean ending that fits the page's name. */
+export function subpageBackLabel(webT: ReturnType<typeof useWebT>, page: string): string {
+  return settleKoreanDirection(webT("settings.subpage.backTo", { page }));
 }
 
 export function SettingsSubpageBackButton({
@@ -122,7 +128,7 @@ export function SettingsSubpageBackButton({
         }}
       >
         <SettingsArrowLeftSvg size={13} />
-        <span>{webT("settings.subpage.backTo", { page: pageLabel })}</span>
+        <span>{subpageBackLabel(webT, pageLabel)}</span>
       </button>
     </div>
   );
@@ -171,17 +177,9 @@ export function SettingsSegmentTabs<T extends string>({
       role="tablist"
       aria-label={ariaLabel}
       data-settings-tabs={dataGroup}
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        alignSelf: "flex-start",
-        flexWrap: "wrap",
-        gap: 2,
-        padding: 2,
-        borderRadius: 8,
-        backgroundColor: "var(--surface-bevel-outer, var(--goat2-seg-track))",
-        border: "1px solid var(--border-bevel-outer, var(--goat2-border))",
-      }}
+      className="goat2-segmented"
+      data-size="lg"
+      style={{ alignSelf: "flex-start", flexWrap: "wrap" }}
     >
       {visibleTabs.map((tab, index) => {
         const active = tab.id === activeId;
@@ -199,13 +197,7 @@ export function SettingsSegmentTabs<T extends string>({
             data-settings-tab={tab.id}
             onKeyDown={(event) => handleKeyDown(event, index)}
             onClick={() => onSelect(tab.id)}
-            style={{
-              cursor: "pointer",
-              fontFamily: "var(--font-sans, system-ui, -apple-system, sans-serif)",
-              fontSize: 12,
-              lineHeight: "16px",
-              padding: "5px 12px",
-            }}
+            className="goat2-segment"
           >
             {tab.label}
           </button>

@@ -85,6 +85,7 @@ import {
   userMessageFileLabel,
   USER_MESSAGE_REMARK_PLUGINS,
 } from "./TimelineUserMessageRow.logic";
+import "../../i18n/groups/threadView.ts";
 
 export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
@@ -149,6 +150,7 @@ function RemoteReportsRow({
 
 /** Automation prompts are long, repeated runbooks; a folded bubble keeps them out of the way. */
 function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
+  const t = useWebT();
   const ctx = use(TimelineRowCtx);
   const [expanded, setExpanded] = useState(false);
   const revealRef = findRevealRef(() => setExpanded(true));
@@ -179,14 +181,14 @@ function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mess
       ) : null}
       <div
         className={cn(
-          "min-w-0 max-w-[80%] rounded-2xl bg-message text-message-foreground",
+          "min-w-0 max-w-[80%] rounded-(--radius-bubble) bg-message text-message-foreground",
           expanded && "w-full",
         )}
       >
-        <MessageAuthorHeading>Automation</MessageAuthorHeading>
+        <MessageAuthorHeading>{t("threadView.automation")}</MessageAuthorHeading>
         <FoldedMessageHeader
-          lead={{ icon: CalendarClockIcon, label: "Automation" }}
-          name="Automation"
+          lead={{ icon: CalendarClockIcon, label: t("threadView.automation") }}
+          name={t("threadView.automation")}
           summary={summary}
           expanded={expanded}
           onToggle={() => setExpanded((value) => !value)}
@@ -213,7 +215,7 @@ function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mess
                 search={{ environmentId: ctx.activeThreadEnvironmentId, taskId: scheduledTaskId }}
                 className="rounded-sm text-xs text-muted-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring"
               >
-                Open automation
+                {t("threadView.openAutomation")}
               </Link>
             ) : null}
             <TimelineRowTimestamp
@@ -226,7 +228,7 @@ function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mess
               {promptLink !== null && (
                 <MessageCopyButton
                   text={promptLink}
-                  label="Copy prompt link"
+                  label={t("threadView.copyPromptLink")}
                   icon={LinkIcon}
                   variant="ghost"
                 />
@@ -248,15 +250,16 @@ function FoldedMessageHeader(props: {
   expanded: boolean;
   onToggle: () => void;
 }) {
+  const t = useWebT();
   const Lead = props.lead?.icon;
   return (
     <button
       type="button"
       aria-expanded={props.expanded}
-      aria-label={props.summary ? undefined : `Message from ${props.name}`}
+      aria-label={props.summary ? undefined : t("threadView.messageFrom", { name: props.name })}
       data-scroll-anchor-ignore
       onClick={props.onToggle}
-      className="flex w-full min-w-0 items-center gap-1.5 rounded-2xl px-3 py-2 text-left text-sm focus-visible:outline-2 focus-visible:outline-ring"
+      className="flex w-full min-w-0 items-center gap-1.5 rounded-(--radius-bubble) px-3 py-2 text-left text-sm focus-visible:outline-2 focus-visible:outline-ring"
     >
       {Lead ? <Lead className="size-4 shrink-0 stroke-2 text-muted-foreground" /> : null}
       {props.lead ? (
@@ -294,6 +297,7 @@ function UserMessageProjectedStatus({ row }: { row: Extract<TimelineRow, { kind:
 }
 
 function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
+  const t = useWebT();
   const ctx = use(TimelineRowCtx);
   const activity = use(TimelineRowActivityCtx);
   const branchCtx = useTimelineBranch();
@@ -335,7 +339,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
       : null,
   );
   const senderBot = useBotOfThread(folded ? (senderThreadId ?? null) : null);
-  const senderTitle = senderShell?.title.trim() || "Untitled thread";
+  const senderTitle = senderShell?.title.trim() || t("inbox.untitledThread");
   // An inherited message in a fork was delivered to the thread it was forked from.
   const destinationThreadId = row.projectedItem?.item.threadId ?? ctx.threadRef?.threadId ?? null;
   // A send from another machine names its sender in the context, as that machine described it.
@@ -538,8 +542,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                   theme={ctx.resolvedTheme}
                 />
                 <span className="min-w-0 flex-1 truncate">
-                  {label}
-                  {file.downloadable === false ? " · Sending…" : ""}
+                  {file.downloadable === false ? t("threadView.fileSending", { name: label }) : label}
                 </span>
               </>
             );
@@ -548,7 +551,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                 <div key={file.id} className="flex min-w-0 items-center gap-1">
                   <button
                     type="button"
-                    aria-label={`Preview ${label}`}
+                    aria-label={t("composer.preview", { label })}
                     onClick={() => ctx.onFileOpen(file)}
                     className="focus-visible:ring-ring/70 flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md py-1 text-left text-sm hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none"
                   >
@@ -561,14 +564,14 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                         <Button
                           size="icon-xs"
                           variant="ghost-muted"
-                          aria-label={`Download ${label}`}
+                          aria-label={t("threadView.downloadNamed", { name: label })}
                           onClick={() => ctx.onFileDownload(file)}
                         />
                       }
                     >
                       <DownloadIcon />
                     </TooltipTrigger>
-                    <TooltipPopup side="top">Download {label}</TooltipPopup>
+                    <TooltipPopup side="top">{t("threadView.downloadNamed", { name: label })}</TooltipPopup>
                   </Tooltip>
                 </div>
               );
@@ -663,10 +666,10 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     <div className="group flex flex-col items-end gap-1">
       {userMessage.attribution === "goat2" ? (
         <p
-          className="me-1 text-2xs text-muted-foreground/70"
+          className="me-1 text-2xs text-secondary-label"
           data-user-message-attribution="goat2"
         >
-          Sent by GOAT
+          {t("threadView.sentByGoat")}
         </p>
       ) : null}
       {/* The row's heading already names the guest for screen readers. */}
@@ -695,13 +698,14 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
         />
       ) : (
         <div
+          data-user-message-bubble=""
           className={cn(
-            "relative min-w-0 max-w-[70%] rounded-2xl px-4 py-2.5 text-message-foreground",
+            "relative min-w-0 max-w-[70%] rounded-(--radius-bubble) px-4 py-2.5 text-message-foreground",
             userMessage.attribution === "guest" ? guestBubbleClassName(false) : "bg-message",
           )}
         >
           <MessageAuthorHeading>
-            {userMessage.guestName === undefined ? "You" : `${userMessage.guestName} (guest)`}
+            {userMessage.guestName === undefined ? t("threadView.you") : t("threadView.guestNamed", { name: userMessage.guestName })}
           </MessageAuthorHeading>
           {messageBody}
         </div>
@@ -730,7 +734,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
             {promptLink !== null && (
               <MessageCopyButton
                 text={promptLink}
-                label="Copy prompt link"
+                label={t("threadView.copyPromptLink")}
                 icon={LinkIcon}
                 variant="ghost"
               />
@@ -747,6 +751,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
 
 /** What GOAT put in front of a launched thread's first message, collapsed until asked for. */
 function UserMessageStandingInstructions({ block }: { readonly block: StandingInstructionsBlock }) {
+  const t = useWebT();
   const [open, setOpen] = useState(false);
   const Icon = open ? ChevronDownIcon : ChevronRightIcon;
   return (
@@ -760,7 +765,7 @@ function UserMessageStandingInstructions({ block }: { readonly block: StandingIn
           className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
         >
           <Icon aria-hidden="true" className="size-3" />
-          Standing instructions
+          {t("threadView.standingInstructions")}
           <span className="font-mono text-2xs opacity-70">{block.version}</span>
         </CollapsibleTrigger>
         <CollapsiblePanel animate={false}>
@@ -783,6 +788,7 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody(prop
   collapsible?: boolean;
   footer?: ReactNode;
 }) {
+  const t = useWebT();
   const [expanded, setExpanded] = useState(false);
   const revealForFind = () => setExpanded(true);
   const revealRef = findRevealRef(revealForFind);
@@ -843,7 +849,7 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody(prop
               onClick={() => setExpanded((value) => !value)}
               className="-ml-1"
             >
-              {expanded ? "Show less" : "Show full message"}
+              {expanded ? t("botHome.showLess") : t("threadView.showFullMessage")}
             </Button>
           ) : null}
           {props.footer ? (

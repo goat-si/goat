@@ -23,7 +23,7 @@ export declare function useMuxTerminalRows(threadIds: ReadonlyArray<string>): Mu
 export declare function useMuxTerminalFolder(threadId: string | null, cwd: string | null): string | null;
 export declare function launchMuxTerminal(client: import("./host/client").HostClient, threadId: string, folder: string): Promise<{ readonly terminalId: string; readonly cwd: string } | null>;
 export declare function openTerminalInDrawer(threadId: string, terminalId: string): void;
-export declare const MuxTerminalPane: ComponentType<{ readonly standalone?: boolean; readonly threadId: string; readonly terminalId: string; readonly cwd: string; readonly visible: boolean }>;
+export declare const MuxTerminalPane: ComponentType<{ readonly standalone?: boolean; readonly threadId: string; readonly terminalId: string; readonly cwd: string; readonly visible: boolean; readonly onSplitPane?: ((zone: "right" | "bottom") => void) | undefined; readonly onNewTerminal?: (() => void) | undefined }>;
 
 // MUX-3: terminal lifecycle, Needs-you and the chat bridge (seam goat2/terminal/terminalRuntime.ts, terminalSurfaces.ts).
 export interface TerminalRuntime {

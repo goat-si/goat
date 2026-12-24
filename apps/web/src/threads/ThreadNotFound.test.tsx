@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// #5910: a valid-format link to a thread that exists nowhere opened the new-thread composer ("What should we build?")
+// #5910: a valid-format link to a thread that exists nowhere opened the new-thread composer ("What do you need done?")
 // as if the person had started a thread, so they could type into a context they never chose. A linked id with no card
 // now shows a not-found view with explicit ways out once the host says the thread is nowhere; a new thread the person
 // starts themselves keeps the composer.
@@ -56,7 +56,7 @@ describe("a link to a thread that does not exist (#5910)", () => {
     const { container, setUi } = await openThread(UNKNOWN, (c) => c.querySelector("[data-thread-not-found]") !== null);
     const notFound = container.querySelector("[data-thread-not-found]");
     expect(notFound?.textContent).toContain("Thread not found");
-    expect(container.textContent).not.toContain("What should we build?");
+    expect(container.textContent).not.toContain("What do you need done");
     expect(container.querySelector("[contenteditable=true]")).toBeNull();
     const start = [...notFound!.querySelectorAll("button")].find((b) => b.textContent === "Start a new thread");
     await act(async () => start!.click());

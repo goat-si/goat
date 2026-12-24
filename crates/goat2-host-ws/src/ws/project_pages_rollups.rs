@@ -31,16 +31,18 @@ pub(super) struct ZeroIdle {
 }
 
 impl ZeroIdle {
-    /// The checks serde cannot make: which fields go together.
+    /// The checks serde cannot make: which fields go together. `other_answer`: the request also asks for a first
+    /// answer that leaves out threads by other rules.
     pub(super) fn new(
         host: &dyn WsHost,
         sort: Option<&str>,
-        launch_children: bool,
-        cross_machine: bool,
+        other_answer: bool,
         budget: Option<u32>,
     ) -> Result<Self, &'static str> {
-        if launch_children || cross_machine {
-            return Err("zeroIdleChildren cannot be combined with launch pages");
+        if other_answer {
+            return Err(
+                "zeroIdleChildren cannot be combined with launch, descendant or archived pages",
+            );
         }
         if !matches!(sort, None | Some("updated_at")) {
             return Err("zeroIdleChildren supports only the updated_at order");
@@ -397,6 +399,7 @@ impl Feed {
             HostFrame::CardPage {
                 sub_id: self.sub_id.clone(),
                 pages: Vec::new(),
+                update: false,
                 node_id: None,
             },
         );
@@ -517,6 +520,10 @@ impl Feed {
         });
         let mut more = !self.owners_due.is_empty();
         if let Some((rows, head)) = read {
+            // a log that was rewritten or recovered while the host runs
+            if rows.unread_pending > 0 {
+                resolve_unread(&self.host);
+            }
             more |= rows.seq < head;
             self.rows_at = rows.seq;
             if !rows.rows.is_empty() {

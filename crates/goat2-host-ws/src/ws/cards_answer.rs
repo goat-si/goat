@@ -26,15 +26,16 @@ pub(super) async fn cards_answer(
         _ => 0,
     });
     if let (Some(reason), Some(_)) = (read.reset, &client.cursor) {
-        send(
-            tx,
-            HostFrame::CardsReset {
-                machine: None,
-                sub_id: sub_id.to_owned(),
-                reason,
-                epoch: read.cursor.epoch.clone(),
-            },
-        );
+        let reset = HostFrame::CardsReset {
+            machine: None,
+            sub_id: sub_id.to_owned(),
+            reason,
+            epoch: read.cursor.epoch.clone(),
+        };
+        match &client.pages {
+            Some(pages) => pages.hidden.reset(None, || send(tx, reset)),
+            None => send(tx, reset),
+        }
     }
     // push/1 known cards: a client without a cursor names what it holds; same epoch and cardSeq is
     // not sent again, and a listed card the store no longer has is removed.
@@ -86,18 +87,32 @@ pub(super) async fn cards_answer(
                 card
             })
             .collect();
+        if let Some(r) = remote.as_deref() {
+            pages.hidden.archived.learn_bots(&r.hub);
+        }
         if pages.cross_machine() {
             if let Some(r) = remote.as_deref_mut() {
                 let mut prepared = r.prepare_bootstrap();
                 pages.bootstrap_fleet(&mut read.cards, &mut prepared.ready);
+                pages.hold_back_archived(&mut read.cards, &mut prepared.ready);
                 bootstrap_remote = Some(prepared);
             } else {
                 pages.bootstrap_fleet(&mut read.cards, &mut []);
+                pages.hold_back_archived(&mut read.cards, &mut []);
             }
         } else {
             pages.local(&mut read.cards);
+            pages.hold_back_archived(&mut read.cards, &mut []);
         }
     }
+    let archived = (client.pages.as_ref()).map(|pages| pages.hidden.archived.clone());
+    // Archived cards that a change after the cursor brings along, below the cursor's cardSeq.
+    let along = match &archived {
+        Some(archived) if !bootstrap => {
+            archived.recover(None, &mut read.cards, |c| Ok(c), || host.store().cards())
+        }
+        _ => Vec::new(),
+    };
     for card in read.cards {
         if !known_local.is_empty() {
             present.insert(card.id.clone());
@@ -110,9 +125,10 @@ pub(super) async fn cards_answer(
                 if unknown {
                     deferred.push(card.id.clone());
                 }
-                if let Some(pages) = &client.pages {
-                    pages.hidden.reveal(&card.id);
-                }
+                let Some(named) = client.local_changed(&card) else {
+                    continue;
+                };
+                cards_remote::send_child_keys_raw(host, None, tx, sub_id, named);
                 card
             };
             if known_local.get(&card.id) == Some(&card.card_seq) && !refreshed.contains(&card.id) {
@@ -132,6 +148,7 @@ pub(super) async fn cards_answer(
             sent += 1;
         }
     }
+    send_along(host, tx, sub_id, along);
     let mut gone_known: Vec<&ThreadId> = known_local
         .keys()
         .filter(|id| !present.contains(*id))
@@ -185,11 +202,8 @@ pub(super) async fn cards_answer(
             if unknown {
                 deferred.push(card.id.clone());
             }
-            if client
-                .pages
-                .as_ref()
-                .is_none_or(|pages| pages.hidden.refresh(&card))
-            {
+            if let Some(named) = client.local_refreshed(&card) {
+                cards_remote::send_child_keys_raw(host, None, tx, sub_id, named);
                 send(
                     tx,
                     HostFrame::CardChanged {
@@ -221,17 +235,22 @@ pub(super) async fn cards_answer(
     // the answer cursor before bots and CardsCaughtUp so every bot's session thread arrives
     // before caught-up and the live feed skips those already-sent versions via `seen`.
     let mut cursor = read.cursor;
-    let after_operational = host.store().cards_after(Some(&cursor));
+    let mut after_operational = host.store().cards_after(Some(&cursor));
     if after_operational.reset.is_none() {
+        let along = archived.as_ref().map(|archived| {
+            let cards = &mut after_operational.cards;
+            archived.recover(None, cards, |c| Ok(c), || host.store().cards())
+        });
         for card in after_operational.cards {
             if seen.fresh(&card.id, card.card_seq) {
                 let (card, unknown) = host.serve_snapshot_card(card);
                 if unknown {
                     deferred.push(card.id.clone());
                 }
-                if let Some(pages) = &client.pages {
-                    pages.hidden.reveal(&card.id);
-                }
+                let Some(named) = client.local_changed(&card) else {
+                    continue;
+                };
+                cards_remote::send_child_keys_raw(host, None, tx, sub_id, named);
                 if known_local.get(&card.id) == Some(&card.card_seq)
                     && !refreshed.contains(&card.id)
                 {
@@ -246,6 +265,7 @@ pub(super) async fn cards_answer(
                 );
             }
         }
+        send_along(host, tx, sub_id, along.unwrap_or_default());
         cursor = after_operational.cursor;
     }
     send_bots(host, tx, sub_id, client);
@@ -352,4 +372,21 @@ pub(super) fn send_bots(host: &Arc<dyn WsHost>, tx: &Tx, sub_id: &str, client: &
         );
     }
     client.bots = current;
+}
+
+fn send_along(
+    host: &Arc<dyn WsHost>,
+    tx: &Tx,
+    sub_id: &str,
+    cards: Vec<goat2_contracts::ThreadCard>,
+) {
+    for card in cards {
+        send(
+            tx,
+            HostFrame::CardChanged {
+                sub_id: sub_id.to_owned(),
+                card: Box::new(host.serve_card(card)),
+            },
+        );
+    }
 }

@@ -29,6 +29,7 @@ mod service;
 mod slot;
 mod storage;
 mod thread;
+mod uninstall;
 
 use access::*;
 use accounts::parse_provider_accounts;
@@ -49,6 +50,8 @@ pub use storage::StorageCommand;
 use storage::*;
 pub use thread::ThreadWaitArgs;
 use thread::*;
+pub use uninstall::UninstallArgs;
+use uninstall::*;
 /// Top-level usage text printed for `-h` / `--help`.
 pub const HELP_TEXT: &str = "\
 Usage: goat2 [GLOBAL OPTIONS] <COMMAND>
@@ -108,6 +111,7 @@ Commands:
   service install [--dry-run] [--platform launchd|systemd] [--host-bin <path>] [--label <label>]
   service uninstall [--dry-run] [--platform launchd|systemd] [--label <label>]
   service status [--platform launchd|systemd] [--label <label>]
+  uninstall [--dry-run | --yes] [--purge-data]    (shows what goes first; keeps your data folder unless --purge-data)
   host restart [--force]    (stops this machine's host and waits for the next one; refuses while threads work, --force interrupts them)
   update [check] [--version <ver>] [--base-url <url>] [--prefix <path>]
   update apply [--archive <path>] [--sha256 <hex>] [--base-url <url>] [--version <ver>] [--prefix <path>] [--stage-only] [--yes]
@@ -145,6 +149,7 @@ Commands:
   cloud wake <session_id> --allow-wake [--request-id <id>]
   cloud keep-awake <session_id> [--off] [--request-id <id>]
   cloud raise-budget <session_id> --max-cost-cents <n> --allow-wake [--request-id <id>]
+  doctor    (checks GOAT, its databases, the provider CLIs and this machine, and says how to fix what is wrong; exit 1 when something failed)
   doctor --reindex-threads    (GOAT 2 must not be running on the data folder)
   doctor --storage [--dry-run] [--days <n>]
   storage audit [--days <n>] [--cache-dir <path>]
@@ -320,6 +325,8 @@ pub enum ChannelCommand {
 /// Subcommands for `goat2 doctor`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DoctorCommand {
+    /// Look at everything and change nothing.
+    Check,
     /// Rebuild `cards.sqlite` from the thread folders (#5518).
     ReindexThreads,
     /// Move threads idle for `days` days (default 7) into cold storage: through the running host
@@ -465,6 +472,8 @@ pub enum CliCommand {
         host_bin: Option<PathBuf>,
         label: Option<String>,
     },
+    /// `goat2 uninstall`.
+    Uninstall(UninstallArgs),
     ServiceUninstall {
         dry_run: bool,
         platform: Option<ServicePlatform>,
@@ -707,6 +716,7 @@ fn parse_command(
         "computer-use" => parse_computer_use(tail, json),
         "usage" => parse_usage(tail, json),
         "service" => parse_service(tail, json),
+        "uninstall" => parse_uninstall(tail, json),
         "host" => parse_host(tail, json),
         "update" => parse_update(tail, json),
         "slot" => parse_slot(tail, None, json),

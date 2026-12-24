@@ -15,8 +15,6 @@ import {
   INPUT_STYLE,
   PRIMARY_BUTTON,
   SECONDARY_BUTTON,
-  SEGMENT_TRACK,
-  segmentButtonStyle,
   SettingRow,
   SUBTLE_BOX_STYLE,
 } from "./styles.tsx";
@@ -245,7 +243,7 @@ export function ProjectIconEditorRow({
       {editing && (
         <div data-project-icon-editor="" style={SUBTLE_BOX_STYLE}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-            <div style={SEGMENT_TRACK} role="group" aria-label={webT("settings.projects.icon.styleAria")}>
+            <div className="goat2-segmented" role="group" aria-label={webT("settings.projects.icon.styleAria")}>
               {(["monogram", "emoji", "lucide"] as const).map((option) => (
                 <button
                   key={option}
@@ -256,7 +254,7 @@ export function ProjectIconEditorRow({
                     setKind(option);
                     setError(null);
                   }}
-                  style={segmentButtonStyle(kind === option)}
+                  className="goat2-segment"
                 >
                   {option === "monogram" ? webT("settings.projects.icon.monogram") : option === "emoji" ? webT("settings.projects.icon.emoji") : webT("settings.projects.icon.symbol")}
                 </button>
@@ -325,7 +323,7 @@ export function ProjectIconEditorRow({
                         alignItems: "center",
                         gap: 5,
                         padding: "4px 8px",
-                        borderRadius: 6,
+                        borderRadius: "var(--radius-mark)",
                         cursor: busy ? "default" : "pointer",
                         backgroundColor: active ? "var(--goat2-row-selected, #EFEFEF)" : "var(--goat2-surface, #FFFFFF)",
                         border: active

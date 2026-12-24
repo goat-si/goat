@@ -259,12 +259,16 @@ export function focusMuxTerminal(threadId: string, terminalId: string): void {
  * A standalone or Space terminal pane: v1's panel terminal view for one terminal. While mounted the pane holds the terminal, so
  * the drawer leaves it alone; once released the drawer adopts it on its next host list. Detaching the pane or dissolving its Space never closes the PTY.
  */
-export function MuxTerminalPane({ threadId, terminalId, cwd, visible, standalone = false }: {
+export function MuxTerminalPane({ threadId, terminalId, cwd, visible, standalone = false, onSplitPane, onNewTerminal }: {
   readonly standalone?: boolean;
   readonly threadId: string;
   readonly terminalId: string;
   readonly cwd: string;
   readonly visible: boolean;
+  /** The pane toolbar's Split: the pane layout's own split of this pane. */
+  readonly onSplitPane?: ((zone: "right" | "bottom") => void) | undefined;
+  /** The pane toolbar's New terminal; without it the terminal is a right-panel tab of its thread. */
+  readonly onNewTerminal?: (() => void) | undefined;
 }) {
   const keybindings = useResolvedKeybindings();
   const threadRef = refOf(threadId);
@@ -282,6 +286,8 @@ export function MuxTerminalPane({ threadId, terminalId, cwd, visible, standalone
           visible={visible}
           keybindings={keybindings}
           onAddTerminalContext={onAddTerminalContext}
+          onSplitPane={onSplitPane}
+          onNewTerminal={onNewTerminal}
         />
       </AppAtomRegistryProvider>
     </V1Boundary>

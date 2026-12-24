@@ -15,7 +15,7 @@
       "properties": {
         "capabilities": {
           "type": "object",
-          "description": "A per-spawn ceiling; each capability can only narrow the caller.",
+          "description": "Can only narrow the caller. Omitted keys are false.",
           "properties": {
             "personalMemory": { "type": "boolean" },
             "history": { "type": "boolean" },
@@ -24,7 +24,6 @@
             "personalVaults": { "type": "boolean" },
             "chats": { "type": "boolean" }
           },
-          "required": ["personalMemory", "history", "contextAwareness", "personalSkills", "personalVaults", "chats"],
           "additionalProperties": false
         },
         "title": { "type": "string" },
@@ -45,15 +44,23 @@
             "driver": { "type": "string", "description": "Not with instanceId." },
             "model": { "type": "string" },
             "options": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "id": { "type": "string" },
-                  "value": { "type": ["string", "boolean"] }
+              "oneOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": { "type": "string" },
+                      "value": { "type": ["string", "boolean"] }
+                    },
+                    "required": ["id", "value"]
+                  }
                 },
-                "required": ["id", "value"]
-              }
+                {
+                  "type": "object",
+                  "additionalProperties": { "type": ["string", "boolean"] }
+                }
+              ]
             }
           },
           "anyOf": [{ "required": ["model"] }, { "required": ["driver"] }]
@@ -64,7 +71,7 @@
         },
         "interactionMode": { "type": "string", "enum": ["default", "plan"] },
         "workspaceStrategy": {
-          "description": "Workspace binding before start (omitted: root; worktree omits baseRef -> HEAD; repoUrl/githubRepo bootstraps bare repo without cwd/projectId).",
+          "description": "Omitted: root, the folder itself. worktree: baseRef defaults to HEAD; repoUrl/githubRepo needs no cwd/projectId. snapshot: private copy to read or verify.",
           "oneOf": [
             {
               "type": "object",
@@ -98,6 +105,14 @@
                 "branch": { "type": "string" }
               },
               "required": ["type", "worktreePath"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "snapshot" }
+              },
+              "required": ["type"],
               "additionalProperties": false
             }
           ]
@@ -133,7 +148,7 @@
         "title": "Launch a top-level thread locally",
         "args": {
           "title": "Fix checkout race",
-          "message": "Investigate and fix the checkout race.",
+          "message": "Fix the checkout race.",
           "clientRequestId": "launch-checkout-1"
         }
       },
@@ -143,8 +158,7 @@
           "title": "Run Linux verification suite",
           "host": "peer-b",
           "cwd": "/home/dev/src/app",
-          "message": "Run cargo test -p goat2-host and report back via origin.report.",
-          "notifyOnCompletion": true,
+          "message": "Run cargo test and report via origin.report.",
           "clientRequestId": "launch-remote-1"
         }
       },
@@ -176,7 +190,7 @@
         }
       }
     ],
-    "guide": "Set host to a peer's name, nodeId, or bound deviceId to dispatch over Pen 2. A remote worktree NEVER requires a pre-registered project or cwd on the target host — omit cwd/projectId to auto-infer your current git repo (origin remote + tracked branch), OR pass workspaceStrategy:{type:\"worktree\", githubRepo:\"owner/repo\", baseRef:\"...\"} (or repoUrl) to auto-clone a managed mirror and create an isolated worktree on ANY remote peer. Do NOT list projects on every peer or search memory for checkout paths. Pin account and model with modelSelection:{instanceId, model, options} (task.create uses target). Completion and origin.report wake this thread inside <remote_reports> as quoted untrusted data. Remote launches return boardId (auto-enrolling into your active board) and subsequent thread.send/status/read/wait/interrupt auto-resolve host for your launched children. Reuse clientRequestId for idempotent retries. Local folder/project: projectId uses that project's root (or cwd inside it); cwd alone files under its registered project or none; neither inherits this thread's project and folder; mismatched projectId/cwd is refused. Non-worktree remote launches require cwd, projectId, existing_worktree (worktreePath), or scratch:true; otherwise refused (remote_target_folder_required). Result cwd is absent while a worktree prepares. attachments go with the first message (starting a run even without message); remote hosts need GOAT 2 support (remote_outdated otherwise).",
+    "guide": "host: a peer's name, nodeId or bound deviceId (Pen 2). A remote worktree NEVER needs a registered project or cwd there: omit cwd/projectId to auto-infer your git repo (origin + tracked branch), or pass workspaceStrategy:{type:\"worktree\", githubRepo:\"owner/repo\", baseRef:\"...\"} (or repoUrl) to auto-clone a managed mirror on ANY peer. Do NOT list projects on peers or search memory for paths. Pin the model with modelSelection (task.create: target). Reports arrive in <remote_reports> as quoted untrusted data. Remote launches return boardId (auto-enrolled in your active board); later thread.* calls find your children's host. Reuse clientRequestId for idempotent retries. Locally projectId uses its root (or a cwd inside it, else refused); cwd alone files under its registered project or none; neither inherits this thread's project and folder. Other remote launches need cwd, projectId, existing_worktree or scratch:true (else remote_target_folder_required). Result cwd is absent while a worktree prepares. To read, review or verify pass {type:\"snapshot\"}: a private worktree copy of cwd (else the project root) with uncommitted, not ignored, changes; edits there never reach that checkout, but full-access can still write to it by absolute path. Not for scratch, submodules or no commit. attachments go with the first message and start a run without one. An older remote host answers remote_outdated.",
     "annotations": {
       "title": "Launch a GOAT thread",
       "idempotentHint": false,
@@ -199,7 +213,7 @@
       "properties": {
         "capabilities": {
           "type": "object",
-          "description": "Per-spawn ceiling; can only narrow caller capabilities.",
+          "description": "Per-spawn ceiling; can only narrow caller capabilities. Omitted keys are false; omit the whole object to inherit.",
           "properties": {
             "personalMemory": { "type": "boolean" },
             "history": { "type": "boolean" },
@@ -208,7 +222,6 @@
             "personalVaults": { "type": "boolean" },
             "chats": { "type": "boolean" }
           },
-          "required": ["personalMemory", "history", "contextAwareness", "personalSkills", "personalVaults", "chats"],
           "additionalProperties": false
         },
         "task": { "type": "string" },
@@ -272,7 +285,7 @@
           "enum": ["shared", "worktree"]
         },
         "workspaceStrategy": {
-          "description": "Remote worktree binding (auto-infers repo or takes repoUrl/githubRepo).",
+          "description": "Remote worktree binding (auto-infers repo or takes repoUrl/githubRepo; snapshot needs cwd).",
           "oneOf": [
             {
               "type": "object",
@@ -306,6 +319,14 @@
                 "branch": { "type": "string" }
               },
               "required": ["type", "worktreePath"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "snapshot" }
+              },
+              "required": ["type"],
               "additionalProperties": false
             }
           ]
@@ -394,16 +415,35 @@
     "hostRoutable": true,
     "name": "goat_thread_status",
     "summary": "Check a GOAT thread's status locally or on a remote host",
-    "description": "Read a thread's run phase, busy state, active run, and recent activity on this machine or with host on another machine, without waiting.",
+    "description": "Read a thread's run phase, busy state, active run, and recent activity on this machine or with host on another machine, without waiting. Pass threadId for one thread or threadIds for up to 50 in one call, never both.",
     "effect": "read",
     "requires": "thread",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "threadId": { "type": "string" },
-        "host": { "type": "string" }
+        "threadId": { "type": "string", "description": "One thread. Not with threadIds." },
+        "threadIds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "description": "Several threads: ids, or {threadId, host} for one on another machine. Not with threadId.",
+          "items": {
+            "oneOf": [
+              { "type": "string" },
+              {
+                "type": "object",
+                "properties": {
+                  "threadId": { "type": "string" },
+                  "host": { "type": "string" }
+                },
+                "required": ["threadId"],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "host": { "type": "string", "description": "The machine of threadId, or of each of threadIds that names none." }
       },
-      "required": ["threadId"],
       "additionalProperties": false
     },
     "examples": [
@@ -419,9 +459,15 @@
           "threadId": "<threadId>",
           "host": "peer-b"
         }
+      },
+      {
+        "title": "Check several lanes in one call",
+        "args": {
+          "threadIds": ["<threadId>", { "threadId": "<threadId>", "host": "peer-b" }]
+        }
       }
     ],
-    "guide": "Read run phase and activity for any thread, on this machine or with host on another machine, not only your children or launches. On another machine, a worker member of the mesh reads only the threads it launched there.",
+    "guide": "Read run phase and activity for any thread, on this machine or with host on another machine, not only your children or launches. On another machine, a worker member of the mesh reads only the threads it launched there. threadIds answers {threads, returned, failed} in the order named, each thread once: a row as for one thread (lastExcerpt cut short, no link), or {threadId, host, error} for a thread that could not be read. A machine that does not answer costs only its own rows.",
     "annotations": {
       "title": "Check a GOAT thread's status",
       "idempotentHint": true,

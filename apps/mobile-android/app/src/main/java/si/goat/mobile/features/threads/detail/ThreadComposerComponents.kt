@@ -30,7 +30,6 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoveToInbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -41,13 +40,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.ComposerPromptSuggestion
 import si.goat.mobile.core.rpc.PromptSuggestionFrameStore
@@ -58,6 +61,7 @@ import si.goat.mobile.features.threads.InlineDecisionState
 import si.goat.mobile.features.threads.accountIn
 import si.goat.mobile.features.threads.attach.ComposerAttachmentStrip
 import si.goat.mobile.features.threads.composer.ThreadComposerInlineField
+import si.goat.mobile.features.threads.composer.rememberThreadComposerTokens
 import si.goat.mobile.features.adaptive.adaptiveComposerInput
 import si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior
 import si.goat.mobile.features.voice.live.LiveVoiceTriggerButton
@@ -69,11 +73,11 @@ import si.goat.mobile.designsystem.components.GoatGlyphRenderingMode
 import si.goat.mobile.designsystem.components.GoatProviderGlyph
 import si.goat.mobile.designsystem.components.GoatProviderKind
 import si.goat.mobile.designsystem.components.goatDropShadow
+import si.goat.mobile.designsystem.components.rememberComposerLineFit
 import si.goat.mobile.designsystem.theme.GoatComposerStyle
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
-import si.goat.mobile.designsystem.theme.GoatTokens
 
 internal fun composerPlaceholder(
     state: ThreadUiState,
@@ -300,13 +304,15 @@ private fun ThreadComposerBarContent(
     // The capsule and the field read the same text. The draft comes back from the view model later, and by then the field is higher already.
     val fieldRevision = effectiveRevision + pastedChips
     val sync = remember(slice.threadId) { ComposerTextFieldSynchronizer(mentions.body, fieldRevision) }
-    val typedNewLine by remember(sync) { derivedStateOf { '\n' in sync.value.text } }
-    val hasNewLine = remember(sync, typedNewLine, mentions.body, fieldRevision) {
-        '\n' in Snapshot.withoutReadObservation { sync.previewExternal(mentions.body, fieldRevision) }.text
+    val lineFit = rememberComposerLineFit()
+    val shownBy = rememberThreadComposerTokens()
+    val typedSeveralLines by remember(sync, lineFit, shownBy) { derivedStateOf { lineFit.needsSeveralLines(sync.value.text, shownBy) } }
+    val hasSeveralLines = remember(sync, lineFit, shownBy, typedSeveralLines, mentions.body, fieldRevision) {
+        Snapshot.withoutReadObservation { lineFit.needsSeveralLines(sync.previewExternal(mentions.body, fieldRevision).text, shownBy) }
     }
     // Also while dictation stands in for the field.
     SideEffect { sync.commitExternal(mentions.body, fieldRevision) }
-    val expanded = slice.attachments.isNotEmpty() || mentions.hasChips || hasNewLine
+    val expanded = slice.attachments.isNotEmpty() || mentions.hasChips || hasSeveralLines
     val selectedModel = remember(slice.availableModels, slice.composerSelection) {
         ComposerModelOption.resolve(
             models = slice.availableModels,
@@ -430,6 +436,7 @@ private fun ThreadComposerBarContent(
                             sync = sync,
                             onSelectionChange = onSelectionChange,
                             onPasteImageUris = onPasteImageUris,
+                            onTextLayout = { lineFit.onTextLayout(it, expanded) },
                             // Lane A10 hook: composer focus is "composer editing" for the split's soft-keyboard rule.
                             modifier = Modifier
                                 .adaptiveComposerInput()
@@ -448,22 +455,14 @@ private fun ThreadComposerBarContent(
                 } else {
                     {
                         if (showModelTrigger) {
-                            if (expanded) {
-                                ComposerModelChip(
-                                    selection = slice.composerSelection,
-                                    model = selectedModel,
-                                    onClick = onOpenModelPicker,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                            } else {
-                                ComposerCompactModelTrigger(
-                                    selection = slice.composerSelection,
-                                    model = selectedModel,
-                                    enabled = slice.hasSnapshot && !slice.isSending,
-                                    onClick = onOpenModelPicker,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                            }
+                            ComposerCompactModelTrigger(
+                                selection = slice.composerSelection,
+                                model = selectedModel,
+                                enabled = slice.hasSnapshot && !slice.isSending,
+                                onClick = onOpenModelPicker,
+                                modifier = Modifier.weight(1f, fill = false),
+                                expanded = expanded,
+                            )
                         }
                         if (dictation != null) {
                             dictation(Modifier)
@@ -503,8 +502,12 @@ private fun ThreadComposerBarContent(
 }
 
 /**
- * Compact monochrome `[bolt?] [provider glyph] [infinity?] ⌄` model trigger shared across
- * single-row [GoatComposerCapsule] composers (ThreadDetail, BotChat, NewTaskDraft).
+ * Monochrome model trigger of the three [GoatComposerCapsule] composers (ThreadDetail, BotChat, NewTaskDraft):
+ * `[bolt?] [provider glyph] [infinity?] ⌄` in the small capsule, and `[bolt?] [provider glyph] [model] [effort or infinity] ⌄` in the
+ * tall one ([expanded]). The provider and the account are never written: the glyph says the one and its dot the other. TalkBack reads
+ * the model, the account and the effort in both.
+ *
+ * In a rail [modifier] is a weight without fill: a long name then shortens before the microphone beside it gives way.
  */
 @Composable
 internal fun ComposerCompactModelTrigger(
@@ -513,6 +516,7 @@ internal fun ComposerCompactModelTrigger(
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    expanded: Boolean = false,
 ) {
     val colors = GoatTheme.colors
     val indicators = composerChipIndicators(selection, model)
@@ -522,12 +526,13 @@ internal fun ComposerCompactModelTrigger(
     Row(
         modifier = modifier
             .height(GoatLayout.MinTouchTarget)
+            .widthIn(min = GoatLayout.MinTouchTarget)
             .clip(RoundedCornerShape(12.dp))
             .semantics(mergeDescendants = true) { contentDescription = description }
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
     ) {
         repeat(indicators.speedBolts) {
             Icon(
@@ -538,15 +543,13 @@ internal fun ComposerCompactModelTrigger(
             )
         }
         ProviderAccountGlyph(model, selection, size = 18.dp, tint = tint)
-        accountName?.let { name ->
-            Text(
-                text = name,
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.foregroundMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                // The capsule shares one row with the message field, so a long name gives way to it.
-                modifier = Modifier.weight(1f, fill = false).padding(start = 2.dp).widthIn(max = 64.dp),
+        if (expanded) {
+            val isUnset = selection.modelId.isBlank() && selection.modelLabel == ComposerSelection().modelLabel
+            ComposerModelPhrase(
+                name = if (isUnset) stringResource(R.string.b23_task_choose_model) else selection.modelLabel.ifBlank { model?.label ?: selection.modelId },
+                effort = indicators.effortLabel,
+                color = tint,
+                modifier = Modifier.weight(1f, fill = false).padding(start = 3.dp),
             )
         }
         if (indicators.persistent) {
@@ -566,12 +569,44 @@ internal fun ComposerCompactModelTrigger(
     }
 }
 
+/** The model and its effort on one line. When they do not fit the model shortens. An effort that would leave it too little is left out. */
+@Composable
+private fun ComposerModelPhrase(name: String, effort: String?, color: Color, modifier: Modifier = Modifier) {
+    Layout(
+        content = {
+            Text(name, style = MaterialTheme.typography.labelLarge, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (effort != null) {
+                Text(effort, style = MaterialTheme.typography.labelMedium, color = GoatTheme.colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        },
+        modifier = modifier,
+    ) { measurables, constraints ->
+        val room = minOf(constraints.maxWidth, ModelPhraseMaxWidth.roundToPx())
+        val effortP = measurables.getOrNull(1)?.let {
+            val left = room - measurables[0].maxIntrinsicWidth(Constraints.Infinity) - 4.dp.roundToPx()
+            if (it.maxIntrinsicWidth(Constraints.Infinity) <= maxOf(left, room * 3 / 5)) it.measure(Constraints(maxWidth = room)) else null
+        }
+        val gap = if (effortP != null) 4.dp.roundToPx() else 0
+        val nameP = measurables[0].measure(Constraints(maxWidth = (room - gap - (effortP?.width ?: 0)).coerceAtLeast(0)))
+        val baseline = maxOf(nameP[FirstBaseline], effortP?.get(FirstBaseline) ?: 0)
+        val nameY = baseline - nameP[FirstBaseline]
+        val effortY = baseline - (effortP?.get(FirstBaseline) ?: 0)
+        layout(nameP.width + gap + (effortP?.width ?: 0), maxOf(nameY + nameP.height, effortY + (effortP?.height ?: 0))) {
+            nameP.placeRelative(0, nameY)
+            effortP?.placeRelative(nameP.width + gap, effortY)
+        }
+    }
+}
+
+/** Keeps the button short on a tablet. */
+private val ModelPhraseMaxWidth = 232.dp
+
 /**
  * Composer chip indicators (DESIGN.md §5.1, PHIL-02 "Default Is Silent").
  *
  * The chip shows the model, its effort, a bolt only for Fast (two for Ultrafast) and an infinity
  * glyph only while Persistent is on (it replaces the effort label). Standard and the model's
- * default mode show nothing extra. A non-default mode such as Plan shows its name once.
+ * default mode show nothing extra. A non-default mode such as Plan is said by TalkBack and not written.
  */
 internal data class ComposerChipIndicators(
     val speedBolts: Int,
@@ -668,83 +703,4 @@ internal fun ComposerProviderMark(
         tint = ink,
         modifier = modifier,
     )
-}
-
-/**
- * Borderless composer model chip (INV-03, PHIL-04): one fused phrase
- * `[bolt] [provider mark] [model] [effort or infinity]` at a fixed 48dp height.
- */
-@Composable
-internal fun ComposerModelChip(
-    selection: ComposerSelection,
-    model: ComposerModelOption?,
-    onClick: () -> Unit,
-    /** In a composer rail, a weight without fill: a long name then shortens before the microphone beside it gives way. */
-    modifier: Modifier = Modifier,
-) {
-    val colors = GoatTheme.colors
-    val indicators = composerChipIndicators(selection, model)
-    val accountName = model?.accountIn(selection)?.accountNameIfShared()
-    val description = composerChipAccessibilityLabel(selection, indicators, accountName)
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = Color.Transparent,
-        contentColor = colors.foreground,
-        modifier = modifier
-            .height(GoatTokens.MinTouchTarget)
-            .semantics { contentDescription = description },
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            repeat(indicators.speedBolts) {
-                Icon(
-                    imageVector = Icons.Rounded.Bolt,
-                    contentDescription = null,
-                    tint = colors.foreground,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-            ProviderAccountGlyph(model, selection, size = 16.dp, tint = colors.foreground)
-            Text(
-                text = selection.modelLabel,
-                style = MaterialTheme.typography.labelLarge,
-                color = colors.foreground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false).widthIn(max = 168.dp),
-            )
-            accountName?.let {
-                // Measured before the model name, which then gets all the room a short account name leaves.
-                ProviderAccountPill(it, content = colors.foregroundMuted, container = colors.groupedCard, modifier = Modifier.widthIn(max = 80.dp))
-            }
-            if (indicators.persistent) {
-                Icon(
-                    imageVector = Icons.Rounded.AllInclusive,
-                    contentDescription = null,
-                    tint = colors.foregroundMuted,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-            indicators.effortLabel?.let { effort ->
-                Text(
-                    text = effort,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.foregroundMuted,
-                    maxLines = 1,
-                )
-            }
-            indicators.modeLabel?.let { mode ->
-                Text(
-                    text = mode,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.foregroundMuted,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
 }

@@ -16,13 +16,16 @@ test("Workspace edits the selected Hub bot's chats on its machine", async ({ pag
     };
   });
   await page.locator('[data-tile="main"]').click();
-  await expect(page.locator('[data-bot-chat-tab="t-main"]')).toBeVisible();
   const bar = page.locator("[data-bot-chat-tabs]");
+  // One chat: the top bar names it, so no tab is drawn.
+  await expect(bar).toHaveAttribute("data-solo", "");
   const tabs = bar.locator("[data-bot-chat-tab]");
+  await expect(tabs).toHaveCount(0);
   const add = bar.locator("[data-bot-chat-new]");
   await expect(add).toBeVisible();
   await add.click();
   await expect(tabs).toHaveCount(2);
+  await expect(tabs.first()).toHaveAttribute("data-bot-chat-tab", "t-main");
   const chat = tabs.nth(1);
   await expect(chat).toHaveAttribute("aria-selected", "true");
   await tabs.first().click();
@@ -32,7 +35,7 @@ test("Workspace edits the selected Hub bot's chats on its machine", async ({ pag
   await chat.locator("input").press("Enter");
   await expect(chat).toContainText("Release review");
   await chat.locator("button").click();
-  await expect(tabs).toHaveCount(1);
+  await expect(tabs).toHaveCount(0);
   await bar.locator("[data-bot-chat-reopen]").click();
   await expect(chat).toHaveAttribute("aria-selected", "true");
   await expect(chat).toContainText("Release review");

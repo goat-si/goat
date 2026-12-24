@@ -11,7 +11,10 @@ import {
 import {
   maintainWindowsStartMenu,
   removeStaleElectronShortcut,
+  repairUpdateFolderShortcuts,
+  type ShortcutDetailsLike,
   syncWindowsStartMenuShortcutAumid,
+  windowsShortcutFolders,
   windowsStartMenuShortcutPath,
 } from "./windowsStartMenu.ts";
 
@@ -235,7 +238,7 @@ describe("desktopPlatformIdentity", () => {
         const written: string[] = [];
         maintainWindowsStartMenu(
           {
-            app: { isPackaged, once: (_event, listener) => quit.push(listener) },
+            app: { isPackaged, getPath: () => "C:\\Desktop", once: (_event, listener) => quit.push(listener) },
             shell: {
               readShortcutLink: (path) => links.get(nameOf(path)) ?? {},
               writeShortcutLink: (path) => written.push(nameOf(path)) > 0,
@@ -248,6 +251,7 @@ describe("desktopPlatformIdentity", () => {
             execPath,
             appDataDir: "C:\\Roaming",
             existsSync: (path) => links.has(nameOf(String(path))),
+            listFolder: () => [...links.keys()],
             removeFile: (path) => void links.delete(nameOf(path)),
           },
         );
@@ -259,6 +263,81 @@ describe("desktopPlatformIdentity", () => {
         assert.equal(links.has("Electron.lnk"), isPackaged);
       });
     }
+  });
+
+  describe("repairUpdateFolderShortcuts", () => {
+    const dir = "C:\\Users\\jun\\AppData\\Local\\Programs\\GOAT 2 (Nightly)";
+    const exe = "GOAT 2 (Nightly).exe";
+    const repair = (links: Record<string, ShortcutDetailsLike>, over: Partial<Parameters<typeof repairUpdateFolderShortcuts>[0]> = {}) => {
+      const writes: Array<[string, unknown]> = [];
+      const logs: string[] = [];
+      const count = repairUpdateFolderShortcuts({
+        platform: "win32",
+        isPackaged: true,
+        execPath: dir + "\\" + exe,
+        folders: ["TaskBar"],
+        listFolder: () => Object.keys(links),
+        readShortcutLink: (path) => links[path.split(/[\\/]/u).at(-1) ?? ""] ?? {},
+        writeShortcutLink: (path, _operation, options) => writes.push([path.split(/[\\/]/u).at(-1) ?? "", options]) > 0,
+        log: (line) => void logs.push(line),
+        ...over,
+      });
+      return { count, writes, logs };
+    };
+
+    it("points a pin that names an update folder back at this exe, with its icon and working folder", () => {
+      const { count, writes } = repair({
+        "GOAT.lnk": { target: dir.toUpperCase() + ".UPDATE-OLD\\" + exe, cwd: dir + ".update-old", icon: dir + ".update-old\\resources\\icon.ico", iconIndex: 2 },
+        "New.LNK": { target: dir + ".update-new\\" + exe, cwd: "D:\\Work", icon: "D:\\mine.ico" },
+      });
+      assert.equal(count, 2);
+      assert.deepEqual(writes, [
+        ["GOAT.lnk", { target: dir + "\\" + exe, cwd: dir, icon: dir + "\\resources\\icon.ico", iconIndex: 2 }],
+        ["New.LNK", { target: dir + "\\" + exe }],
+      ]);
+    });
+
+    it("keeps the rest of a path whose letters change length in lower case", () => {
+      const home = "C:\\Users\\\u0130lker\\Programs\\GOAT 2";
+      const { writes } = repair(
+        { "GOAT.lnk": { target: home + ".update-old\\GOAT 2.exe", icon: home + ".update-old\\resources\\icon.ico" } },
+        { execPath: home + "\\GOAT 2.exe" },
+      );
+      assert.deepEqual(writes, [["GOAT.lnk", { target: home + "\\GOAT 2.exe", icon: home + "\\resources\\icon.ico", iconIndex: 0 }]]);
+    });
+
+    it("never writes a healthy shortcut or one it cannot prove is this app's", () => {
+      const { writes } = repair({
+        "Healthy.lnk": { target: dir + "\\" + exe },
+        "Stable.lnk": { target: "C:\\Users\\jun\\AppData\\Local\\Programs\\GOAT 2.update-old\\GOAT 2.exe" },
+        "Tool.lnk": { target: dir + ".update-old\\other.exe" },
+        "Longer.lnk": { target: dir + ".update-older\\" + exe },
+        "Empty.lnk": {},
+        "notes.txt": { target: dir + ".update-old\\" + exe },
+      });
+      assert.deepEqual(writes, []);
+    });
+
+    it("does nothing off Windows, unpackaged or while GOAT itself runs from the update folder, and survives a bad link", () => {
+      const stale = { "GOAT.lnk": { target: dir + ".update-old\\" + exe } };
+      assert.equal(repair(stale, { platform: "darwin" }).count, 0);
+      assert.equal(repair(stale, { isPackaged: false }).count, 0);
+      assert.equal(repair(stale, { execPath: dir + ".update-old\\" + exe }).count, 0);
+      assert.equal(repair(stale, { listFolder: () => { throw new Error("ENOENT"); } }).count, 0);
+      const bad = repair(stale, { readShortcutLink: () => { throw new Error("bad link"); } });
+      assert.deepEqual([bad.count, bad.logs.length], [0, 1]);
+    });
+
+    it("looks at the Start Menu, taskbar and Start pins and the desktop", () => {
+      const folders = windowsShortcutFolders("C:\\Roaming", "D:\\OneDrive\\Desktop").map((path) => path.replaceAll("/", "\\"));
+      assert.deepEqual(folders, [
+        "C:\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs",
+        "C:\\Roaming\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar",
+        "C:\\Roaming\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\StartMenu",
+        "D:\\OneDrive\\Desktop",
+      ]);
+      assert.deepEqual(windowsShortcutFolders(undefined, undefined), []);
+    });
   });
 
   it("guards Linux headless tray installation and catches tray errors", () => {

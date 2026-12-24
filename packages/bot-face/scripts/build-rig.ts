@@ -3,16 +3,17 @@
 //   node packages/bot-face/scripts/build-rig.ts --check   exit 1 when the file is not up to date
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import type {
-  FaceRig,
-  RigArt,
-  RigEye,
-  RigGesture,
-  RigGoat,
-  RigMember,
-  RigMouth,
-  RigMoveData,
-  RigState,
+import {
+  type FaceRig,
+  type RigArt,
+  type RigEye,
+  type RigGesture,
+  type RigGoat,
+  type RigMember,
+  type RigMouth,
+  type RigMoveData,
+  type RigState,
+  wholeOutline,
 } from "../src/engine/rig.ts";
 import { item } from "../src/engine/math.ts";
 import { FACE_SIZES, type RigMove } from "../src/engine/sizes.ts";
@@ -25,7 +26,6 @@ import { flatten, type Point, resample, strokeOutline } from "./svg-path.ts";
 export const RIG_PATH = fileURLToPath(new URL("../rig/face-rig.json", import.meta.url));
 
 const EYE_POINTS = 44;
-const PART_POINTS = 40;
 const OUTLINE_POINTS = 180;
 /** The mouth's stroke in GoatBotFace.tsx and BotFaceV1.tsx. */
 const MOUTH_STROKE = 1.05;
@@ -107,19 +107,84 @@ function sleepingArt(scale: number, mouthScale: number, mouthDrop: number): RigA
 const HEAD_PARTS = flatten(GOAT_HEAD).map((sub) => sub.points);
 if (HEAD_PARTS.length !== 5) throw new Error("GOAT_HEAD must be the face, two ears and two horns");
 
+/** Middle and radius. */
 type Ball = readonly [number, number, number];
-const EAR_BALLS: readonly Ball[] = [[7, 8.9, 1.2], [5.4, 9.8, 1.25], [4, 11.2, 0.95]];
-const HORN_BALLS: readonly Ball[] = [[8.7, 8.2, 0.9], [9.5, 7.1, 1.05], [9.3, 5.6, 0.6], [9.05, 4.1, 0.16]];
 
-function part(side: -1 | 1, ear: boolean, outline: readonly Point[], balls: readonly Ball[], z: number) {
+/** The largest ball inside an outline that touches it at one of its points. */
+function ballAt(outline: readonly Point[], i: number): Ball {
+  const n = outline.length;
+  const at = item(outline, i);
+  const [before, after] = [item(outline, (i + n - 3) % n), item(outline, (i + 3) % n)];
+  const length = Math.hypot(after[0] - before[0], after[1] - before[1]);
+  // The outlines run clockwise on screen, so the inside lies to the right of the way along them.
+  const [inX, inY] = [(before[1] - after[1]) / length, (after[0] - before[0]) / length];
+  let radius = Infinity;
+  for (const [x, y] of outline) {
+    const [dx, dy] = [x - at[0], y - at[1]];
+    const depth = inX * dx + inY * dy;
+    // Its own neighbours lie on the edge too and say nothing.
+    if (dx * dx + dy * dy > 0.04 && depth > 1e-6) radius = Math.min(radius, (dx * dx + dy * dy) / (2 * depth));
+  }
+  return [at[0] + inX * radius, at[1] + inY * radius, radius];
+}
+
+/** A ball and the point of the outline it touches. */
+interface Filling {
+  readonly ball: Ball;
+  readonly touches: Point;
+}
+
+/**
+ * The row of balls that fills a left ear or horn, from its tip to its root in the head. Each touches both sides of the drawn
+ * outline, so the row has the outline's own shape, hollow sides too. The root is hidden at rest. Balls smaller than least grow
+ * there and touch only the edge that shows, so the part has a round end and no thin neck. The
+ * middles are at least step apart.
+ */
+function ballsAlong(outline: readonly Point[], from: Point, to: Point, step: number, least: number): Filling[] {
+  const points = resample(outline, 800, true);
+  const nearest = ([x, y]: Point) => {
+    const far = points.map((p) => Math.hypot(p[0] - x, p[1] - y));
+    return far.indexOf(Math.min(...far));
+  };
+  const [first, last] = [nearest(from), nearest(to)];
+  const count = (last - first + points.length) % points.length;
+  const row: Filling[] = [];
+  for (let k = 0; k <= count; k++) {
+    const i = (first + k) % points.length;
+    const touches = item(points, i);
+    let ball = ballAt(points, i);
+    if (k > count / 2 && ball[2] < least) {
+      const grow = least / ball[2];
+      ball = [touches[0] + (ball[0] - touches[0]) * grow, touches[1] + (ball[1] - touches[1]) * grow, least];
+    }
+    const before = row.at(-1)?.ball;
+    if (before === undefined || k === count || Math.hypot(ball[0] - before[0], ball[1] - before[1]) >= step) row.push({ ball, touches });
+  }
+  return row;
+}
+
+/** An ear hangs down from here, fully from this far out, and the bend starts and ends softly. */
+const EAR_PIVOT: Point = [7.8, 8.9];
+const EAR_FOLD = 3;
+
+const earRow = ballsAlong(item(HEAD_PARTS, 1), [2.76, 11.93], [8.2, 7.09], 0.4, 1.25).map(({ ball, touches }) => {
+  const out = Math.min(1, Math.max(0, (EAR_PIVOT[0] - touches[0]) / EAR_FOLD));
+  return [...ball, out * out * (3 - 2 * out)] as const;
+});
+/** From the root to the tip, the way an ear bends. */
+const EAR_BALLS = earRow.toReversed();
+const hornRow = ballsAlong(item(HEAD_PARTS, 3), [9.2, 3.83], [10.4, 5.65], 0.35, 0).map(({ ball }) => ball);
+/** The point of the tip, the row, and a round trip through the foot of the horn, where it is wider than high. */
+const HORN_BALLS = [[9.02, 3.62, 0.01] as const, ...hornRow, [9.36, 7.2, 1.13] as const, [9.9, 6.43, 0.77] as const, item(hornRow, hornRow.length - 1)].map((ball) => [...ball, 1] as const);
+
+/** Both sides use the left outline, so the head is the same in a mirror. */
+function part(side: -1 | 1, ear: boolean, z: number) {
   const mirror = (x: number) => round(side < 0 ? x : 24 - x);
   return {
     side,
     ear,
-    pivot: ear ? ([mirror(6.9), 8.9] as const) : ([12, 13] as const),
-    points: flat(resample(outline, PART_POINTS, true)),
-    z,
-    balls: balls.map(([x, y, r]) => [mirror(x), y, z, r] as const),
+    pivot: ear ? ([mirror(EAR_PIVOT[0]), EAR_PIVOT[1]] as const) : ([12, 13] as const),
+    balls: (ear ? EAR_BALLS : HORN_BALLS).map(([x, y, r, droop]) => [mirror(x), round(y), z, round(r), round(droop)] as const),
   };
 }
 
@@ -132,14 +197,18 @@ const goat: RigGoat = {
   centre: [12, 13],
   radii: [6.5, 7.1],
   bodyPoints: 96,
-  ballPoints: 32,
+  thickness: 0.8,
   parts: [
-    part(-1, true, item(HEAD_PARTS, 1), EAR_BALLS, -0.1),
-    part(1, true, item(HEAD_PARTS, 2), EAR_BALLS, -0.1),
-    part(-1, false, item(HEAD_PARTS, 3), HORN_BALLS, 0.04),
-    part(1, false, item(HEAD_PARTS, 4), HORN_BALLS, 0.04),
+    part(-1, true, -0.1),
+    part(1, true, -0.1),
+    part(-1, false, 0.04),
+    part(1, false, 0.04),
   ],
-  earReach: 1.6,
+  earReach: 3.4,
+  // Ears hang down by up to 16 degrees at rest and by 30 in a move.
+  fill: [EAR_BALLS.findIndex(([x]) => x < 4.6), EAR_BALLS.findIndex(([x]) => x < 4.15)],
+  fillFrom: 0.28,
+  fillOver: 0.2,
   backDepth: -0.02,
   nearDepth: 0.22,
   nearGain: 2.2,
@@ -147,6 +216,13 @@ const goat: RigGoat = {
 };
 
 // Member shapes ----------------------------------------------------------------------------------------------------
+
+/** An outline whose sides are the same is its right one, from the top to the bottom. The engines read both forms. */
+function halfWhereMirrored(whole: readonly number[]): readonly number[] {
+  const half = whole.length / 2;
+  const right = Array.from({ length: half + 1 }, (_, i) => item(whole, (i + 1.5 * half) % whole.length));
+  return wholeOutline(right).every((far, i) => far === whole[i]) ? right : whole;
+}
 
 /** Distance from the centre to the outline in one direction. */
 function reach(outline: readonly Point[], centre: Point, angle: number): number {
@@ -168,6 +244,12 @@ function reach(outline: readonly Point[], centre: Point, angle: number): number 
   return best;
 }
 
+/**
+ * The star's eyes lie on a small ball, which squeezes its mouth flat when it looks down, and the notches beside the
+ * clover's stem cut the corners off. Both need the mouth higher up then.
+ */
+const MOUTH_LIFT: Partial<Record<BotShape, number>> = { star: 2.6, clover: 5 };
+
 function member(shape: BotShape): RigMember {
   const { body, eyes: rects } = SHAPES[shape];
   // The apps draw the 40 unit shape with translate(2 0) scale(0.5); an eye rect is 3.2 by 6.6.
@@ -186,8 +268,10 @@ function member(shape: BotShape): RigMember {
     const row = resample(outline, 960, true).filter((p) => Math.abs(p[1] - y) < 0.08).map((p) => p[0]);
     if (row.length > 1) half = Math.min(half, (Math.max(...row) - Math.min(...row)) / 2);
   }
+  const mouthLift = MOUTH_LIFT[shape];
   return {
     eyes,
+    ...(mouthLift === undefined ? {} : { mouthLift }),
     roundScale: 0.89,
     ball: {
       centre: pair([(eyes[0][0] + eyes[1][0]) / 2, eyes[0][1] + 0.35]),
@@ -196,7 +280,9 @@ function member(shape: BotShape): RigMember {
     rollCentre: centre,
     groundY: round(bottom),
     centre,
-    outline: Array.from({ length: OUTLINE_POINTS }, (_, i) => round(reach(outline, centre, (2 * Math.PI * i) / OUTLINE_POINTS))),
+    outline: halfWhereMirrored(
+      Array.from({ length: OUTLINE_POINTS }, (_, i) => round(reach(outline, centre, (2 * Math.PI * i) / OUTLINE_POINTS))),
+    ),
   };
 }
 
@@ -227,6 +313,7 @@ const moves: Record<RigMove, RigMoveData> = {
   spin: {
     len: 1.2,
     fullTurn: true,
+    big: true,
     yaw: [0, 0, 0.2, -20, 0.82, 374, 1.2, 360],
     ty: [0, 0, 0.2, 0.35, 0.5, -1.1, 0.85, 0.2, 1.1, 0],
     sq: [0, 1, 0.2, 0.95, 0.5, 1.03, 0.86, 0.96, 1.15, 1],
@@ -235,6 +322,7 @@ const moves: Record<RigMove, RigMoveData> = {
   flip: {
     len: 1.3,
     fullTurn: true,
+    big: true,
     pitch: [0, 0, 0.24, 12, 0.88, -368, 1.3, -360],
     ty: [0, 0, 0.24, 0.5, 0.56, -4.2, 0.88, 0.35, 1.1, 0],
     sq: [0, 1, 0.24, 0.9, 0.42, 1.06, 0.7, 1, 0.9, 0.9, 1.05, 1.03, 1.25, 1],
@@ -242,15 +330,27 @@ const moves: Record<RigMove, RigMoveData> = {
   headbutt: {
     len: 1.25,
     fullTurn: false,
+    big: true,
     pitch: [0, 0, 0.34, 14, 0.5, 15, 0.62, -33, 0.76, -29, 1.2, 0],
     zoom: [0, 1, 0.34, 0.9, 0.5, 0.88, 0.62, 1.2, 0.78, 1.13, 1.2, 1],
     ty: [0, 0, 0.34, -0.3, 0.62, 1, 1.15, 0],
     roll: [0, 0, 0.62, 0, 0.69, 3, 0.76, -2.5, 0.84, 1.5, 0.95, 0],
     round: [0, 0, 0.3, 1, 1, 1, 1.2, 0],
   },
+  bump: {
+    len: 1.15,
+    fullTurn: false,
+    big: true,
+    pitch: [0, 0, 0.32, 10, 0.46, 11, 0.58, -13, 0.74, -9, 1.1, 0],
+    zoom: [0, 1, 0.32, 0.88, 0.46, 0.86, 0.58, 1.2, 0.74, 1.12, 1.1, 1],
+    ty: [0, 0, 0.32, -0.5, 0.58, 0.7, 1.05, 0],
+    sq: [0, 1, 0.32, 1.04, 0.46, 1.05, 0.58, 0.92, 0.7, 1.04, 0.84, 0.98, 1, 1],
+    roll: [0, 0, 0.58, 0, 0.66, -4, 0.76, 3, 0.86, -1.5, 1, 0],
+  },
   hop: {
     len: 0.85,
     fullTurn: false,
+    big: true,
     ty: [0, 0, 0.13, 0.35, 0.36, -3.1, 0.58, 0.3, 0.85, 0],
     sq: [0, 1, 0.13, 0.89, 0.28, 1.07, 0.58, 0.89, 0.7, 1.03, 0.85, 1],
     pitch: [0, 0, 0.3, 9, 0.58, -7, 0.85, 0],
@@ -355,7 +455,7 @@ const states: Record<FaceState, RigState> = {
   idle: {
     ...STILL,
     blink: true,
-    bag: ["glance", "glance", "up", "inspect", "flick"],
+    bag: ["glance", "glance", "glance", "up", "up", "inspect", "inspect", "flick", "flick", "nod", "shake", "hop", "headbutt"],
     first: [0.9, 0.9],
     pause: [1.4, 2.6],
     calmPause: 3,
@@ -374,7 +474,10 @@ const states: Record<FaceState, RigState> = {
     blink: true,
     pose: { ...FRONT, ty: 0.1 },
     bob: { hz: 1.1, ty: 0.14, sq: -0.01 },
-    bag: ["dart", "dart", "inspect", "tilt", "flip", "spin"],
+    bag: [
+      ...["dart", "dart", "dart", "dart", "dart", "inspect", "inspect", "tilt", "tilt", "nod", "nod"],
+      ...["flip", "spin", "headbutt", "hop"],
+    ],
     first: [0.25, 0.25],
     pause: [0.25, 0.7],
     calmPause: 8,
@@ -383,8 +486,8 @@ const states: Record<FaceState, RigState> = {
   waiting: {
     ...STILL,
     blink: true,
-    enter: [{ at: 0.1, play: "hop" }],
-    bag: ["leanLeft", "leanRight", "nod"],
+    enter: [[{ at: 0.1, play: "hop", afterBig: "nod" }]],
+    bag: ["leanLeft", "leanLeft", "leanLeft", "leanRight", "leanRight", "leanRight", "nod", "nod", "headbutt"],
     first: [1.1, 1.1],
     pause: [1.1, 1.1],
     calmPause: 3,
@@ -393,17 +496,23 @@ const states: Record<FaceState, RigState> = {
     ...STILL,
     pose: { gazePitch: -19, headPitch: -16.15, roll: 3, ty: 0.5, sq: 0.985, flap: -16 },
     enter: [
-      { at: 0, yaw: [0, 0], pitch: [-17, -17] },
-      { at: 0.5, yaw: [-13, -13], pitch: [-18, -18] },
-      { at: 0.8, yaw: [11, 11], pitch: [-18, -18] },
-      { at: 1.1, home: true },
+      [
+        { at: 0, yaw: [0, 0], pitch: [-17, -17] },
+        { at: 0.5, yaw: [-13, -13], pitch: [-18, -18] },
+        { at: 0.8, yaw: [11, 11], pitch: [-18, -18] },
+        { at: 1.1, home: true },
+      ],
     ],
   },
   finished: {
     ...STILL,
+    // Three of them do without a full turn, for a face that has just made one.
     enter: [
-      { at: 0.12, play: "hop" },
-      { at: 1.15, play: "spin" },
+      [{ at: 0.12, play: "hop" }, { at: 1.15, play: "spin" }],
+      [{ at: 0.12, play: "flip" }, { at: 1.6, play: "nod" }],
+      [{ at: 0.12, play: "hop" }, { at: 1.15, play: "headbutt" }],
+      [{ at: 0.12, play: "hop" }, { at: 1.05, play: "hop" }],
+      [{ at: 0.12, play: "nod" }, { at: 1.05, play: "hop" }],
     ],
   },
   sleeping: {
@@ -434,7 +543,7 @@ export function buildRig(): FaceRig {
     ) as Record<FaceState, RigArt>,
     memberArt: { sleeping: sleepingArt(0.89, 0.8, 3.102) },
     moves,
-    memberMoves: { headbutt: "nod", flick: "shiver", wake: "wakeShiver" },
+    memberMoves: { headbutt: "bump", flick: "shiver", wake: "wakeShiver" },
     gestures,
     states,
     calmAfter: 60,
@@ -474,7 +583,7 @@ export function buildRig(): FaceRig {
       dragStaleMs: 90,
       dragMaxSpeed: 1500,
       dragCoast: 0.22,
-      taps: ["nod", "hop", "spin", "headbutt"],
+      taps: ["nod", "hop", "spin", "flip", "headbutt", "shake"],
       tapGapMs: 450,
       dizzyTaps: 4,
       dizzy: [

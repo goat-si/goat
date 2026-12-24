@@ -5,7 +5,7 @@
   "status.action.switchModel": "Trocar modelo",
   "status.diskFull.detail": "Disco cheio (ENOSPC). As gravações locais foram pausadas — libere espaço em Armazenamento para retomar.",
   "status.diskFull.label": "Disco cheio",
-  "status.fenced.detail": "Esta conversa parou de gravar. Reinicie o GOAT para continuar.",
+  "status.fenced.detail": "Esta conversa não conseguiu salvar seu registro. O GOAT está tentando de novo.",
   "status.fenced.label": "Conversa interrompida",
   "status.hostDisconnected.detail": "A conexão com o host do GOAT foi perdida. Reconectando automaticamente. As mensagens não enviadas ficam aqui em segurança.",
   "status.hostDisconnected.detailWithCount": "Conexão com o host GOAT perdida ({count}x). Reconectando automaticamente.",

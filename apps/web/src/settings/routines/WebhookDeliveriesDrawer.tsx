@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type CSSProperties, type RefCallback } from "react";
 import type { WebLocale } from "../../i18n/index.ts";
+import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import { MONO_TEXT, SECONDARY_BUTTON, disabledStyle } from "../projects/styles.tsx";
 import {
@@ -11,6 +12,7 @@ import {
   ReplayIcon,
   RotateIcon,
 } from "./WebhookIcons.tsx";
+import { uiDateTimeFormat } from "../../uiDateTime.ts";
 
 export interface WebhookDeliveriesDrawerLabels {
   readonly title: string;
@@ -88,7 +90,7 @@ const PANEL_STYLE: CSSProperties = {
   flexDirection: "column",
   minHeight: 0,
   border: "var(--hairline-width, 1px) solid var(--border-subtle)",
-  borderRadius: 12,
+  borderRadius: "var(--radius-row)",
   backgroundColor: "var(--surface-popover)",
   color: INK,
 };
@@ -102,19 +104,13 @@ const ICON_BUTTON_STYLE: CSSProperties = {
   width: 28,
   height: 28,
   flexShrink: 0,
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   color: MUTED,
   cursor: "pointer",
 };
 
-const BADGE_STYLE: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  minHeight: 22,
-  padding: "2px 7px",
-  borderRadius: 6,
-  backgroundColor: "var(--surface-code-well)",
-  ...text(12, MUTED, 500),
+const FACT_STYLE: CSSProperties = {
+  ...text(12, MUTED),
   whiteSpace: "nowrap",
 };
 
@@ -124,7 +120,7 @@ function formatDeliveryTimestamp(receivedAt: string, locale: WebLocale): string 
   const parsed = new Date(receivedAt);
   if (Number.isNaN(parsed.getTime())) return receivedAt;
   try {
-    return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "medium" }).format(parsed);
+    return uiDateTimeFormat({ dateStyle: "medium", timeStyle: "medium" }, locale).format(parsed);
   } catch {
     return receivedAt;
   }
@@ -323,7 +319,7 @@ export function WebhookDeliveriesDrawer({
               <div
                 key={row}
                 aria-hidden="true"
-                style={{ height: 76, borderRadius: 8, backgroundColor: "var(--surface-code-well)" }}
+                style={{ height: 76, borderRadius: "max(1px, calc(var(--radius-control) - 2px))", backgroundColor: "var(--surface-code-well)" }}
               />
             ))}
             <span style={text(12, MUTED)}>{labels.loadingLabel}</span>
@@ -393,14 +389,14 @@ export function WebhookDeliveriesDrawer({
                     {delivery.status === "captured" &&
                     delivery.source &&
                     delivery.source !== "external" ? (
-                      <span style={BADGE_STYLE}>
+                      <span style={FACT_STYLE}>
                         {delivery.source === "owner_replay"
                           ? (labels.statusOwnerReplay ?? labels.replayedBadge)
                           : (labels.statusOwnerTest ?? labels.title)}
                       </span>
                     ) : null}
-                    {delivery.eventType ? <span style={BADGE_STYLE}>{delivery.eventType}</span> : null}
-                    {delivery.replayedFromDeliveryId ? <span style={BADGE_STYLE}>{labels.replayedBadge}</span> : null}
+                    {delivery.eventType ? <span style={FACT_STYLE}>{delivery.eventType}</span> : null}
+                    {delivery.replayedFromDeliveryId ? <span style={FACT_STYLE}>{labels.replayedBadge}</span> : null}
                     <time
                       dateTime={delivery.receivedAt}
                       style={{ ...text(12, MUTED), fontVariantNumeric: "tabular-nums", marginLeft: "auto" }}
@@ -434,7 +430,7 @@ export function WebhookDeliveriesDrawer({
                             alignItems: "center",
                             gap: 5,
                             minHeight: 28,
-                            borderRadius: 6,
+                            borderRadius: "var(--radius-mark)",
                             cursor: "pointer",
                             ...text(12, INK, 500),
                           }}
@@ -469,7 +465,7 @@ export function WebhookDeliveriesDrawer({
                                 overflow: "auto",
                                 whiteSpace: "pre-wrap",
                                 wordBreak: "break-word",
-                                borderRadius: 8,
+                                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                                 backgroundColor: "var(--surface-code-well)",
                                 fontVariantNumeric: "tabular-nums",
                               }}
@@ -530,7 +526,7 @@ export function WebhookDeliveriesDrawer({
                         overflowWrap: "anywhere",
                       }}
                     >
-                      {feedback.message}
+                      <HostErrorText message={feedback.message} />
                     </div>
                   ) : null}
                 </li>

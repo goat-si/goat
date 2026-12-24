@@ -108,6 +108,52 @@ for (const view of VIEWS) {
     await done();
   });
 
+  test("the guide on the old computer, from the request to signing out " + suffix, async ({ browser }) => {
+    const moves: Json[] = [];
+    const routes: Routes = {
+      status: () => [200, account],
+      "/api/fleet/home": (body) => (moves.push(body), [200, { homeNodeId: "new", handoverPending: true }]),
+      logout: () => [200, { ...account, authenticated: false, account: null, status: "anonymous", meshBound: false }],
+    };
+    const old = machine("old", "Old MacBook", true);
+    const fresh = machine("new", "MacBook Pro");
+    const guided = (home: string, machines: unknown[]) => ({
+      ...fleet(home, machines),
+      controlPlane: { state: "healthy", homeNodeId: home, voterNodeIds: [home], switchableNodeIds: home === "old" && machines.length > 1 ? ["new"] : [] },
+    });
+    const { page, done } = await open(browser, view, "account-join-dock", routes, guided("old", [old]));
+    const report = (snapshot: unknown, hub: string | null) =>
+      page.evaluate(([fleetSnapshot, nodeId]) => {
+        const host = (window as unknown as { __goat2FakeHost: { showFleetSnapshot(s: unknown): void; servePoolOwner(s: unknown): void } }).__goat2FakeHost;
+        host.showFleetSnapshot(fleetSnapshot);
+        host.servePoolOwner({ v: 1, clusterId: "c1", generation: "3", rosterRevision: "1", nodeId: nodeId ?? "new", phase: nodeId === null ? "preparing" : "ready", roster: { "old/goat": "goat" } });
+      }, [snapshot, hub] as const);
+    await report(guided("old", [old]), "old");
+    await page.getByRole("button", { name: /^(Account and settings|계정 및 설정)$/ }).click();
+    await page.getByRole("menuitem", { name: /^(Settings|설정)$/ }).click();
+    await openAccountSettings(page);
+    await page.locator("[data-account-replace-computer]").click();
+    const guide = page.locator('[data-recovery-dialog="replace-computer"]');
+    // The request is drawn inside the guide: in the corner it would lie under the backdrop, and this press would miss it.
+    await expect(guide.locator("[data-admission-hint]")).toBeVisible();
+    await expect(page.locator("[data-admission-hint]")).toHaveCount(1);
+    await shoot(page, "7a-guide-request", '[data-recovery-dialog="replace-computer"]');
+    await guide.locator('[data-admission-action="allow"]').click();
+    await expect(guide.locator("[data-admission-hint]")).toHaveCount(0);
+    await report(guided("old", [old, fresh]), "old");
+    await expect(guide.locator('[data-guide-step="connect"]')).toHaveAttribute("data-state", "done");
+    await shoot(page, "7b-guide-move-hub", '[data-recovery-dialog="replace-computer"]');
+    await guide.locator("[data-guide-move-hub]").click();
+    await expect.poll(() => moves).toEqual([{ nodeId: "new", confirmSwitch: true }]);
+    await report(guided("new", [old, fresh]), null);
+    await expect(guide.locator('[data-guide-hub="moving"]')).toBeVisible();
+    await expect(guide.locator("[data-guide-sign-out]")).toHaveCount(0);
+    await report(guided("new", [old, fresh]), "new");
+    await expect(guide.locator("[data-guide-sign-out]")).toBeVisible();
+    await shoot(page, "7c-guide-sign-out", '[data-recovery-dialog="replace-computer"]');
+    await done();
+  });
+
   test("waiting join, denial countdown and fleet reset " + suffix, async ({ browser }) => {
     let armed = false;
     const resets: Json[] = [];

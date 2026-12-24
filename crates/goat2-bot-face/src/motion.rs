@@ -13,8 +13,8 @@ use crate::moves::{NO_OFFSETS, Offsets, Running, offsets};
 use crate::plans::{Plan, Planned, Plans};
 use crate::pose::{FacePose, rest_pose};
 use crate::rig::{
-    BagEntry, Cue, GESTURES, Gesture, Move, MoveName, Order, Range, Rig, SizeRule, StateMotion,
-    TAPS,
+    BagEntry, Cue, Cues, GESTURES, Gesture, Move, MoveName, Order, Range, Rig, SizeRule,
+    StateMotion, TAPS,
 };
 use crate::size::size_rule;
 use crate::springs::Springs;
@@ -55,6 +55,10 @@ pub(crate) struct FaceMotion {
     bag: Vec<BagEntry>,
     /// What the state drew from its bag last, after the size and the shape had their say.
     last: Option<BagEntry>,
+    /// The last move was a big one.
+    big: bool,
+    /// Which of its lists of cues the last state with a choice of them started with.
+    opening: Option<usize>,
     turn_in_order: usize,
     next_move: i64,
     next_blink: i64,
@@ -79,7 +83,7 @@ pub(crate) struct FaceMotion {
     last_drag: i64,
     last_tap: i64,
     quick_taps: u32,
-    next_tap: usize,
+    last_tapped: Option<MoveName>,
 
     springs: Springs,
     moves: Offsets,
@@ -117,6 +121,8 @@ impl FaceMotion {
             running: Vec::new(),
             bag: Vec::new(),
             last: None,
+            big: false,
+            opening: None,
             turn_in_order: 0,
             next_move: NEVER,
             next_blink: NEVER,
@@ -137,7 +143,7 @@ impl FaceMotion {
             last_drag: 0,
             last_tap: -NEVER,
             quick_taps: 0,
-            next_tap: 0,
+            last_tapped: None,
             springs: Springs::new(rig),
             moves: NO_OFFSETS,
             turn_speed: 0.0,
@@ -256,9 +262,12 @@ impl FaceMotion {
             // The first move starts now, so one more tap finds a face that is busy.
             self.run_due();
         } else if self.running.is_empty() {
-            let wanted = TAPS[self.next_tap % TAPS.len()];
-            self.next_tap = (self.next_tap + 1) % TAPS.len();
-            self.play(wanted);
+            let last = self.last_tapped;
+            let wanted = self.pick_one(TAPS.iter().filter(|wanted| Some(**wanted) != last));
+            self.last_tapped = wanted.copied();
+            if let Some(wanted) = wanted {
+                self.play(*wanted);
+            }
         }
     }
 
@@ -430,7 +439,7 @@ impl FaceMotion {
             self.go_home();
         }
         let rule = self.rule;
-        for cue in rule.enter.list() {
+        for cue in self.open_state().list() {
             self.plan_cue(start, *cue, 1.0, false);
         }
         self.next_move = if rule.bag.entries().is_empty() {
@@ -445,6 +454,27 @@ impl FaceMotion {
         } else {
             NEVER
         };
+    }
+
+    /// The cues the state starts with: not the same choice again, and none with a full turn too soon after another.
+    fn open_state(&mut self) -> Cues {
+        let enter = self.rule.enter;
+        if enter.len() < 2 {
+            return enter.first().copied().unwrap_or(Cues::NONE);
+        }
+        let may_turn = self.may_turn();
+        let turns = |cue: &Cue| cue.play.is_some_and(|play| self.move_data(play).full_turn);
+        let fits = |i: &usize| {
+            Some(*i) != self.opening && (may_turn || !enter[*i].list().iter().any(turns))
+        };
+        let choices: Vec<usize> = (0..enter.len()).filter(fits).collect();
+        self.opening = self.pick_one(choices.into_iter());
+        self.opening.map_or(Cues::NONE, |i| enter[i])
+    }
+
+    fn pick_one<T>(&mut self, mut choices: impl Iterator<Item = T> + Clone) -> Option<T> {
+        let count = choices.clone().count() as f64;
+        choices.nth(self.random.between(0.0, count).floor() as usize)
     }
 
     /// Clears the stage for something the person asked for. What the state must still play comes after it.
@@ -535,7 +565,8 @@ impl FaceMotion {
                     self.blink();
                 }
                 if let Some(wanted) = cue.play {
-                    self.start(wanted, planned.asked);
+                    let small = cue.after_big.filter(|_| self.big);
+                    self.start(small.unwrap_or(wanted), planned.asked);
                 }
             }
         }
@@ -564,6 +595,7 @@ impl FaceMotion {
 
     /// Plans a gesture from now and returns its length in steps.
     fn gesture(&mut self, gesture: &'static Gesture) -> i64 {
+        self.big = false;
         let side = if gesture.mirror && self.random.between(0.0, 1.0) < 0.5 {
             -1.0
         } else {
@@ -583,7 +615,7 @@ impl FaceMotion {
         steps
     }
 
-    /// Next entry of the shuffled bag: never what was drawn last, and no full turn too soon after another.
+    /// Next entry of the shuffled bag: never what was played last, no big move after another, and no full turn too soon.
     fn draw(&mut self) -> Option<BagEntry> {
         let source = self.rule.bag.entries();
         for _ in 0..2 {
@@ -596,15 +628,17 @@ impl FaceMotion {
             }
             for i in (0..self.bag.len()).rev() {
                 let entry = self.bag[i];
-                let (played, too_soon) = match entry {
-                    BagEntry::Gesture(_) => (entry, false),
+                let (played, too_soon, big) = match entry {
+                    BagEntry::Gesture(_) => (entry, false, false),
                     BagEntry::Move(wanted) => {
                         let name = self.variant(wanted);
-                        let turns = self.rig.moves[name as usize].full_turn;
-                        (BagEntry::Move(name), turns && !self.may_turn())
+                        let data = &self.rig.moves[name as usize];
+                        let too_soon = data.full_turn && !self.may_turn();
+                        (BagEntry::Move(name), too_soon, data.big)
                     }
                 };
-                if !too_soon && self.last == Some(played) && source.len() > 1 {
+                let again = self.last == Some(played) || (self.big && big);
+                if !too_soon && again && source.len() > 1 {
                     continue;
                 }
                 self.bag.remove(i);
@@ -648,6 +682,9 @@ impl FaceMotion {
             }
             self.last_full_turn = self.tick;
         }
+        self.big = data.big;
+        // Also for a move from a cue or a person, so the first draw after it does not repeat it.
+        self.last = Some(BagEntry::Move(self.variant(wanted)));
         let steps = self.steps(data.len);
         self.running.push(Running {
             data,

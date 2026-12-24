@@ -843,7 +843,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
         "min-w-0 overflow-hidden border border-border/70 bg-card/50 text-foreground",
         fullscreen
           ? "fixed inset-0 z-50 flex flex-col rounded-none bg-background"
-          : "rounded-xl shadow-xs",
+          : "rounded-(--radius-card) shadow-xs",
       )}
     >
       <header
@@ -907,9 +907,9 @@ export function McpAppFrame(props: McpAppFrameProps) {
             data-mcp-app-skeleton=""
             className="flex size-full flex-col justify-center gap-2.5 p-4"
           >
-            <div className="h-4 w-1/3 animate-pulse rounded bg-muted" />
+            <div className="h-4 w-1/3 animate-pulse rounded-sm bg-muted" />
             <div className="h-24 w-full animate-pulse rounded-lg bg-muted/70" />
-            <div className="h-4 w-2/3 animate-pulse rounded bg-muted/60" />
+            <div className="h-4 w-2/3 animate-pulse rounded-sm bg-muted/60" />
           </div>
         ) : errorMessage !== null ? (
           <div
@@ -965,9 +965,9 @@ export function McpAppFrame(props: McpAppFrameProps) {
                 data-mcp-app-skeleton=""
                 className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-center gap-2.5 bg-background/95 p-4"
               >
-                <div className="h-4 w-1/3 animate-pulse rounded bg-muted" />
+                <div className="h-4 w-1/3 animate-pulse rounded-sm bg-muted" />
                 <div className="h-24 w-full animate-pulse rounded-lg bg-muted/70" />
-                <div className="h-4 w-2/3 animate-pulse rounded bg-muted/60" />
+                <div className="h-4 w-2/3 animate-pulse rounded-sm bg-muted/60" />
               </div>
             ) : null}
             <iframe

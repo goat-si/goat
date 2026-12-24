@@ -37,6 +37,8 @@ export interface DesktopThreadDeepLink {
   readonly threadId: string;
   /** The machine (mesh node id) the thread lives on; absent for a thread on this machine. The renderer builds its cards key. */
   readonly machineId?: string;
+  /** A right panel tab a popout handed over; never read from a link that came from outside. */
+  readonly panelTab?: string;
   readonly url: string;
 }
 

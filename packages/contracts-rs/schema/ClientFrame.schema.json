@@ -178,6 +178,113 @@
       ],
       "type": "string"
     },
+    "AppearanceLayoutSlots": {
+      "additionalProperties": false,
+      "description": "Typed, additive layout slots an agent may set with `appearance.theme_set` `layout`. Every slot is\noptional; an absent slot is today's look. Decoded strictly on input; persisted copies are read\nleniently ([AppearanceLayoutSlots::from_lenient_value]) so a value from a newer build is dropped,\nnever a reason to refuse the settings file.",
+      "properties": {
+        "chatWidth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LayoutChatWidth"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "composerLayout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComposerLayout"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "composerStyle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComposerStyle"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cornerRadius": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CornerRadius"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sidebarRowLayout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SidebarRowLayout"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sidebarRowSlots": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SidebarRowSlots"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sidebarStyle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SidebarStyle"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "toolbarDensity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolbarDensity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "toolbarVisibility": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "Accessory name -> shown. Only [HIDEABLE_TOOLBAR_ACCESSORIES] may be false.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "typography": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppearanceTypography"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
     "AppearanceThemeAction": {
       "description": "The person's appearance action on `update_appearance` `themeAction`.",
       "oneOf": [
@@ -282,6 +389,57 @@
         "id",
         "label"
       ],
+      "type": "object"
+    },
+    "AppearanceTypography": {
+      "additionalProperties": false,
+      "description": "`layout.typography`: allowlisted font families and a bounded size scale. Never a font URL or a free name.",
+      "properties": {
+        "fontScale": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FontScale"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monoFont": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MonoFont"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monoFontFamily": {
+          "description": "A code font installed on the device, by family name. Wins over `monoFont`; same rules as `uiFontFamily`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "uiFont": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UiFont"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "uiFontFamily": {
+          "description": "A font installed on the device, by family name (e.g. a Hangul or coding font). Wins over `uiFont`; rendered\nas `\"<name>\", <default stack>`, never downloaded. Letters, digits, spaces, `-`, `_`, `.`; at most\n[MAX_FONT_FAMILY_CHARS] characters.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "ApprovedFallback": {
@@ -456,6 +614,11 @@
           "type": "object"
         }
       ]
+    },
+    "BackgroundOpacity": {
+      "description": "`backgroundImage.opacity`: 0 to 1.",
+      "format": "double",
+      "type": "number"
     },
     "BlobRef": {
       "description": "Where a large body or attachment lives inside the thread folder.",
@@ -2145,10 +2308,6 @@
       "additionalProperties": false,
       "description": "What a `subscribe_cards` asks for beyond today's cards stream (capability [PUSH_CAPABILITY]).\nEvery field is absent-only (null is invalid); an empty object asks for nothing.",
       "properties": {
-        "groupRollups": {
-          "description": "A linked host asks for this host's `group_rollups` beside its cards. Sent only to a peer whose hello lists\nthe mesh capability `group_rollups/1`: an older one refuses the field. Omitted when false.",
-          "type": "boolean"
-        },
         "known": {
           "$ref": "#/$defs/KnownCards",
           "description": "Resume a cursorless subscription from the card versions the client holds."
@@ -3388,6 +3547,24 @@
         }
       ]
     },
+    "ComposerLayout": {
+      "description": "`layout.composerLayout`: how the composer arranges its input and controls. `stacked` is today's input above the\ncontrol row; `inline` puts the input and the controls on one row; `compact-bar` keeps one control row with the\ncontrols gathered at the right; the access and model labels stay. Combines with `composerStyle`.",
+      "enum": [
+        "stacked",
+        "inline",
+        "compact-bar"
+      ],
+      "type": "string"
+    },
+    "ComposerStyle": {
+      "description": "`layout.composerStyle`: how the composer card sits under the timeline.",
+      "enum": [
+        "floating",
+        "docked",
+        "minimal"
+      ],
+      "type": "string"
+    },
     "ConnectorAccessLevel": {
       "description": "Bot-level connector access level (`Off | ReadOnly | ReadWrite`).",
       "enum": [
@@ -3419,6 +3596,15 @@
           "type": "string"
         }
       ]
+    },
+    "CornerRadius": {
+      "description": "`layout.cornerRadius`: the shared corner radius scale.",
+      "enum": [
+        "sharp",
+        "default",
+        "soft"
+      ],
+      "type": "string"
     },
     "CursorNameLabel": {
       "description": "When the bot name badge is shown beside the agent cursor.",
@@ -3739,6 +3925,17 @@
         "appearance": {
           "type": "string"
         },
+        "backgroundImage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThemeBackgroundImage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The theme's picture on this host. The host owns it; clients may set only its opacity."
+        },
         "colors": {
           "additionalProperties": {
             "type": "string"
@@ -3757,6 +3954,17 @@
         },
         "label": {
           "type": "string"
+        },
+        "marks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarksThemeConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the theme paints inline marks. Without it a mark is plain text."
         },
         "updatedAt": {
           "type": "string"
@@ -3780,25 +3988,47 @@
       ],
       "type": "object"
     },
+    "EnvironmentThemeVariant": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "The colors of one appearance of a theme, and how it paints inline marks there. Reads as its color map.",
+      "properties": {
+        "marks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarksThemeConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Overrides the theme's own `marks`, field by field."
+        }
+      },
+      "type": "object"
+    },
     "EnvironmentThemeVariants": {
       "description": "Optional light/dark color role variants for an environment theme.",
       "properties": {
         "dark": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "type": [
-            "object",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentThemeVariant"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "light": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "type": [
-            "object",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentThemeVariant"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -4016,6 +4246,11 @@
       ],
       "type": "string"
     },
+    "FontScale": {
+      "description": "`layout.typography.fontScale`: multiplies the person's own text sizes. A finite number; the host clamps it to\n[MIN_FONT_SCALE]..=[MAX_FONT_SCALE].",
+      "format": "double",
+      "type": "number"
+    },
     "ForgeGithubAppAction": {
       "description": "What a `forge_github_app` frame asks the host to do.",
       "enum": [
@@ -4134,27 +4369,6 @@
       ],
       "type": "string"
     },
-    "GroupPageFilter": {
-      "description": "Which of a group's threads a `projectPage.group` read answers.",
-      "oneOf": [
-        {
-          "enum": [
-            "all"
-          ],
-          "type": "string"
-        },
-        {
-          "const": "active",
-          "description": "Running, queued or needing the person.",
-          "type": "string"
-        },
-        {
-          "const": "completed",
-          "description": "Everything else.",
-          "type": "string"
-        }
-      ]
-    },
     "HostNotificationSettings": {
       "description": "Host-owned cross-surface notification policy persisted in `<dataDir>/settings.json`.",
       "properties": {
@@ -4268,6 +4482,201 @@
         "segment",
         "through"
       ],
+      "type": "object"
+    },
+    "InlineMarkColor": {
+      "description": "A hex color.",
+      "pattern": "^#([0-9A-Fa-f]{3,4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$",
+      "type": "string"
+    },
+    "InlineMarkIntensity": {
+      "description": "Which ranks are painted. The look of a rank never depends on it.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "No rank.",
+          "type": "string"
+        },
+        {
+          "const": "low",
+          "description": "Rank 1.",
+          "type": "string"
+        },
+        {
+          "const": "medium",
+          "description": "Ranks 1 and 2.",
+          "type": "string"
+        },
+        {
+          "const": "high",
+          "description": "Every rank.",
+          "type": "string"
+        }
+      ]
+    },
+    "InlineMarkRankColors": {
+      "description": "The color of a rank whose tone is neutral, by its number.",
+      "properties": {
+        "1": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "2": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "3": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "InlineMarkShape": {
+      "description": "How a painted mark is drawn.",
+      "oneOf": [
+        {
+          "const": "highlighter",
+          "description": "A fill behind the words, square at the ends.",
+          "type": "string"
+        },
+        {
+          "const": "plate",
+          "description": "A fill with small rounded corners.",
+          "type": "string"
+        },
+        {
+          "const": "band",
+          "description": "A fill as high as the line. A client whose design allows it adds a bar in the margin.",
+          "type": "string"
+        },
+        {
+          "const": "underline",
+          "description": "A line under the words. The text keeps its color.",
+          "type": "string"
+        },
+        {
+          "const": "pill",
+          "description": "A fill with round ends and an outline.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "Plain text, for every rank.",
+          "type": "string"
+        }
+      ]
+    },
+    "InlineMarkToneColors": {
+      "description": "The color of each tone. `neutral` is the color of a rank that has none of its own.",
+      "properties": {
+        "danger": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "good": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "neutral": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "warn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "InlineMarksThemeConfig": {
+      "description": "How a theme paints inline marks (`marks` of a theme, or of one of its variants). Every field is optional: what a\ntheme leaves out comes from the built-in look.",
+      "properties": {
+        "intensity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkIntensity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent is `low`."
+        },
+        "ranks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkRankColors"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shape": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkShape"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The shape of rank 1. Ranks 2 and 3 are always underlined, so nothing outshines the conclusion. Absent is\n`highlighter`."
+        },
+        "tones": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkToneColors"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
       "type": "object"
     },
     "InputId": {
@@ -4793,6 +5202,15 @@
         "epoch"
       ],
       "type": "object"
+    },
+    "LayoutChatWidth": {
+      "description": "`layout.chatWidth`: the reading width of the timeline and composer. The person's own Chat width\nsetting wins over it when that setting is not its default.",
+      "enum": [
+        "narrow",
+        "standard",
+        "wide"
+      ],
+      "type": "string"
     },
     "LiveAccessMode": {
       "description": "How far remote people may reach one live surface. Ordered: `off` < `view` < `control`.",
@@ -5545,6 +5963,16 @@
         "model"
       ],
       "type": "object"
+    },
+    "MonoFont": {
+      "description": "`layout.typography.monoFont`: an allowlisted code font family installed on the device.",
+      "enum": [
+        "system",
+        "jetbrains",
+        "sf-mono",
+        "geist-mono"
+      ],
+      "type": "string"
     },
     "NativeAppIconRef": {
       "description": "Reference to a native desktop application whose icon the host should resolve and serve as PNG\n(matches GOAT 1 `NativeAppIconReference` plus `bundle-id` alias).",
@@ -6701,16 +7129,17 @@
           "additionalProperties": false,
           "description": "First ten ordinary roots per project, plus priority and context cards.",
           "properties": {
+            "archivedPages": {
+              "description": "Leave archived threads out of the answer and of later changes, until one is unarchived\nor read ([ARCHIVED_PAGES_CAPABILITY]). `card_page` then has one page per machine with\n`archived: true` that counts them. Omitted when false.",
+              "type": "boolean"
+            },
             "crossMachineLaunchChildren": {
               "description": "Also fold and page quiet launched threads across local and linked remote machines\n([CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]). Omitted when false.",
               "type": "boolean"
             },
-            "initialBudget": {
-              "description": "Most cards that are not active in the first answer (default\n[crate::ZERO_IDLE_BUDGET_DEFAULT]). Only with `zeroIdleChildren`.",
-              "format": "uint32",
-              "maximum": 200,
-              "minimum": 1,
-              "type": "integer"
+            "foldDescendants": {
+              "description": "Also hold back finished subagents and quiet launched threads whose descendants are all\nquiet ([DESCENDANT_PAGES_CAPABILITY]). Implies `crossMachineLaunchChildren`. Running and\nwaiting threads, unread failures and everything above them are always sent. Omitted when false.",
+              "type": "boolean"
             },
             "kind": {
               "const": "initial",
@@ -6725,62 +7154,10 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
-            },
-            "zeroIdleChildren": {
-              "description": "Send no idle thread beyond `initialBudget`: active cards, a recent window and\n`group_rollups` ([crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]). Not together with the two\nlaunch fields, nor with a `sort` other than updated_at. Omitted when false.",
-              "type": "boolean"
             }
           },
           "required": [
             "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "One group's threads on one machine, newest update first\n([crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]).",
-          "properties": {
-            "before": {
-              "description": "Opaque page cursor from the group's last `card_page`.",
-              "maxLength": 4096,
-              "minLength": 1,
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "filter": {
-              "$ref": "#/$defs/GroupPageFilter",
-              "description": "Defaults to `all`."
-            },
-            "groupKey": {
-              "description": "`groupKey` of the group's row.",
-              "maxLength": 1024,
-              "minLength": 1,
-              "type": "string"
-            },
-            "kind": {
-              "const": "group",
-              "type": "string"
-            },
-            "limit": {
-              "description": "Page size (default [crate::GROUP_PAGE_DEFAULT]).",
-              "format": "uint32",
-              "maximum": 100,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "nodeId": {
-              "maxLength": 256,
-              "minLength": 1,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "groupKey",
-            "before"
           ],
           "type": "object"
         },
@@ -6921,6 +7298,14 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
+            },
+            "subagents": {
+              "description": "Read the finished subagents of `parentThreadId` instead, up to [DESCENDANT_PAGE_STEP]\n([DESCENDANT_PAGES_CAPABILITY]). Omitted when false.",
+              "type": "boolean"
+            },
+            "unreadOnly": {
+              "description": "Read every unread thread held anywhere under this launcher\n([DESCENDANT_PAGES_CAPABILITY]). `before` is ignored. Omitted when false.",
+              "type": "boolean"
             }
           },
           "required": [
@@ -6976,6 +7361,54 @@
             },
             "status": {
               "description": "Optional status filter: `all` (default), `needs_you`, `active`, or `quiet`.",
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Archived threads of this host and (when `includeRemote` is true) its linked machines, newest\narchive first ([ARCHIVED_PAGES_CAPABILITY]). Bots, side chats and subagents are not listed. The\narchived side chats and subagents of a listed thread come with it when the connection's\nsubscription left them out, beyond `limit`.",
+          "properties": {
+            "before": {
+              "description": "Opaque cursor from the previous `card_page` of the same query, sort and scopes.",
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "const": "archived",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Page size (default [ARCHIVED_PAGE_STEP]; must be within `1..=FLEET_LIST_PAGE_MAX`).",
+              "format": "uint32",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "query": {
+              "description": "Optional case-insensitive title substring filter.",
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "scopes": {
+              "description": "Only threads of these projects. Omit for every thread.",
+              "items": {
+                "$ref": "#/$defs/ProjectCardScope"
+              },
+              "maxItems": 200,
+              "minItems": 1,
+              "type": "array"
+            },
+            "sort": {
+              "description": "Defaults to `archived_at`. Also supports `created_at`.",
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
@@ -9917,6 +10350,92 @@
         }
       ]
     },
+    "SidebarRowItem": {
+      "description": "One item of a sidebar thread row, with an optional width after a colon.",
+      "enum": [
+        "projectIcon",
+        "projectName",
+        "title",
+        "title:truncate",
+        "title:wrap",
+        "environment",
+        "environment:wide",
+        "environment:compact",
+        "branch",
+        "branch:wide",
+        "branch:compact",
+        "terminals",
+        "subagents",
+        "pullRequest",
+        "issues",
+        "agents",
+        "time",
+        "spacer"
+      ],
+      "type": "string"
+    },
+    "SidebarRowLayout": {
+      "description": "`layout.sidebarRowLayout`: thread rows in the sidebar. `slim` one line, `compact` two lines for active and\npinned threads and one for settled ones, `card` two-line cards for every thread. The person's own sidebar row\nsetting wins over it when that setting is not its default.",
+      "enum": [
+        "slim",
+        "compact",
+        "card"
+      ],
+      "type": "string"
+    },
+    "SidebarRowLine": {
+      "description": "A line [SidebarRowSlots::keep] names.",
+      "enum": [
+        "middle",
+        "bottom"
+      ],
+      "type": "string"
+    },
+    "SidebarRowSlots": {
+      "additionalProperties": false,
+      "description": "`layout.sidebarRowSlots`: which items a sidebar thread row draws on its three lines, left to right.\nEach item appears at most once, except `spacer` (at most [MAX_SIDEBAR_ROW_SPACERS], never hidden). The title\ncan never be hidden. `keep` names lines that stay even when nothing on them has a value. Empty is the default row.",
+      "properties": {
+        "bottom": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowItem"
+          },
+          "type": "array"
+        },
+        "hidden": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowItem"
+          },
+          "type": "array"
+        },
+        "keep": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowLine"
+          },
+          "type": "array"
+        },
+        "middle": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowItem"
+          },
+          "type": "array"
+        },
+        "top": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowItem"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "SidebarStyle": {
+      "description": "`layout.sidebarStyle`: sidebar row spacing.",
+      "enum": [
+        "default",
+        "compact"
+      ],
+      "type": "string"
+    },
     "SidecarBackpressurePolicy": {
       "description": "Policy applied when a sidecar slot's bounded inbound event queue is full.",
       "enum": [
@@ -10703,6 +11222,46 @@
       ],
       "type": "object"
     },
+    "ThemeBackgroundImage": {
+      "description": "A theme's background picture, kept on this host only. `url` is relative to the host and carries the random\nkey that opens it, so it works in CSS and in an image element without a header.",
+      "properties": {
+        "fileName": {
+          "description": "The host's own name for the file (`bg_<32 hex>.<ext>`), never the name of the uploaded one.",
+          "type": "string"
+        },
+        "mimeType": {
+          "$ref": "#/$defs/ThemeBackgroundMime"
+        },
+        "opacity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BackgroundOpacity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "fileName",
+        "mimeType",
+        "url"
+      ],
+      "type": "object"
+    },
+    "ThemeBackgroundMime": {
+      "description": "Types a background picture may have, decided from its bytes.",
+      "enum": [
+        "image/jpeg",
+        "image/png",
+        "image/webp"
+      ],
+      "type": "string"
+    },
     "ThreadCursor": {
       "description": "Position in one thread's `goat.jsonl`.",
       "properties": {
@@ -11027,6 +11586,15 @@
         }
       ]
     },
+    "ToolbarDensity": {
+      "description": "`layout.toolbarDensity`: spacing of the composer toolbar and other control rows.",
+      "enum": [
+        "compact",
+        "default",
+        "comfortable"
+      ],
+      "type": "string"
+    },
     "TurnCompleteNotificationMode": {
       "description": "When finished turns notify across surfaces.",
       "oneOf": [
@@ -11051,6 +11619,17 @@
           "type": "string"
         }
       ]
+    },
+    "UiFont": {
+      "description": "`layout.typography.uiFont`: an allowlisted interface font family installed on the device (no font files are\ndownloaded). `system` is the default stack.",
+      "enum": [
+        "system",
+        "pretendard",
+        "inter",
+        "serif",
+        "mono"
+      ],
+      "type": "string"
     },
     "VcsRefKind": {
       "description": "v1 `VcsListRefsInput.refKind` (git.ts:151). Closed: an unknown kind is refused.",
@@ -11186,6 +11765,20 @@
           "required": [
             "type",
             "worktreePath"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A new managed worktree with the folder's `HEAD` and uncommitted changes, for threads that\nread or verify: what they write in their folder never reaches the source checkout.",
+          "properties": {
+            "type": {
+              "const": "snapshot",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
           ],
           "type": "object"
         }
@@ -12630,6 +13223,10 @@
           },
           "maxItems": 256,
           "type": "array"
+        },
+        "layout": {
+          "$ref": "#/$defs/AppearanceLayoutSlots",
+          "description": "Layout slots the person set: the keys sent replace those slots, the others stay, and an\nempty `sidebarRowSlots` goes back to the default row. Opens no review. Local UI only, sent only\nwhen `host_status.themeStudio` is true."
         },
         "reqId": {
           "maxLength": 256,
@@ -14944,53 +15541,6 @@
         "clientRequestId",
         "threadId",
         "seq"
-      ],
-      "type": "object"
-    },
-    {
-      "description": "Marks one group's threads read up to a rollup sequence (capability\n[crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]). Only direct members on that machine whose newest news is at\nor below `untilSeq` change; a thread with later news stays unread. Another epoch, an unknown group or an\n`untilSeq` above the current sequence is refused and changes nothing. Never repeat a refused frame\nwith a newer row's sequence unless the person asks again: that row can cover news nobody saw.",
-      "properties": {
-        "clientRequestId": {
-          "maxLength": 256,
-          "minLength": 1,
-          "type": "string"
-        },
-        "epoch": {
-          "$ref": "#/$defs/Epoch",
-          "description": "`epoch` of the frame that carried the row."
-        },
-        "groupKey": {
-          "description": "`groupKey` of the row.",
-          "type": "string"
-        },
-        "machine": {
-          "$ref": "#/$defs/ClosedMachineRef",
-          "description": "Machine of the row; omitted for this host."
-        },
-        "reqId": {
-          "maxLength": 256,
-          "minLength": 1,
-          "type": "string"
-        },
-        "type": {
-          "const": "mark_group_read",
-          "type": "string"
-        },
-        "untilSeq": {
-          "description": "`latestSeq` of the row the person saw.",
-          "format": "uint64",
-          "maximum": 9007199254740991,
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "type",
-        "reqId",
-        "clientRequestId",
-        "groupKey",
-        "untilSeq",
-        "epoch"
       ],
       "type": "object"
     },

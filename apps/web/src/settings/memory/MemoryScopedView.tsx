@@ -23,6 +23,7 @@ import {
 } from "../settingsScope.tsx";
 import { emitSettingsScopeToast } from "../settingsScopeToast.ts";
 import { SettingsSkeleton } from "../SettingsPageShell.tsx";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export type ScopedMemorySettingsPatch = Pick<
   HostSettingsUpdatePatch,
@@ -88,7 +89,7 @@ export async function fanOutRemoteMemorySettings(
         return {
           ok: false as const,
           label: remote.name,
-          message: res.error?.message || translate("settings.memory.scoped.hostDidNotSave"),
+          message: res.error?.message || translate("common.memoryScopedHostDidNotSave"),
         };
       } catch (error) {
         return {
@@ -121,9 +122,7 @@ const RETENTION_OPTIONS: ReadonlyArray<{
 ];
 
 const CARD_STYLE = {
-  backgroundColor: "var(--goat2-surface, #FFFFFF)",
-  border: "1px solid var(--goat2-border, #ECECEC)",
-  borderRadius: 12,
+  ...CARD_SURFACE,
   padding: "16px 18px",
   display: "flex",
   flexDirection: "column" as const,
@@ -230,7 +229,6 @@ export function MemoryRemoteScopeView() {
     <V1Boundary
       data-settings-page="memory"
       style={{
-        backgroundColor: "var(--surface-well, var(--background))",
         display: "flex",
         flex: "1 1 0%",
         flexDirection: "column",
@@ -324,7 +322,7 @@ export function MemoryRemoteScopeView() {
                   style={{
                     backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)",
                     border: "1px solid var(--goat2-input-border, #D8DADF)",
-                    borderRadius: 7,
+                    borderRadius: "max(1px, calc(var(--radius-control) - 3px))",
                     padding: "5px 28px 5px 10px",
                     ...text(12, INK, 500),
                   }}
@@ -396,7 +394,7 @@ export function MemoryRemoteScopeView() {
                     style={{
                       backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)",
                       border: "1px solid var(--goat2-input-border, #D8DADF)",
-                      borderRadius: 7,
+                      borderRadius: "max(1px, calc(var(--radius-control) - 3px))",
                       padding: "5px 28px 5px 10px",
                       ...text(12, INK, 500),
                     }}

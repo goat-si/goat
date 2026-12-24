@@ -48,6 +48,13 @@ extension ThreadDetailViewModel {
 }
 
 extension LiveGoatCoreClient {
+    /// The card's own requests, and those of the threads it started.
+    func cardWaitsForPerson(threadID: String, machineID: String?) -> Bool {
+        guard let target = try? resolveReadPageTarget(threadID: threadID, machineID: machineID),
+              let card = frames.threadList.lifecycleRecord(forScopedID: target.cacheScopedID) else { return false }
+        return card.openAsks > 0 || card.needsInput || card.hasOpenApprovalOrOtherRequest || card.hasChildAttention
+    }
+
     /// Nil without a card: then nothing says whether the thread waits for an answer.
     func cardWaitsForAnswer(threadID: String, machineID: String?) -> Bool? {
         guard let target = try? resolveReadPageTarget(threadID: threadID, machineID: machineID) else { return nil }

@@ -62,6 +62,7 @@ import { SettingsScopeProvider } from "./settingsScope.tsx";
 import { SettingsScopeFrame } from "./SettingsScopeFrame.tsx";
 import { LazyRouteLoaded, RootErrorBoundary } from "../components/RootErrorBoundary.tsx";
 import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
+import "./fixedMessages.ts";
 
 // P14-4b: each Settings page is its own chunk (2.9 MB of pages before, parsed whichever page opened). A page whose chunk
 // has not arrived suspends (React.lazy) in the route's Suspense below, which shows the route placeholder and holds back
@@ -275,7 +276,7 @@ export function SettingsRouteContent({
   const settingsSidebar = responsiveSidebar.effectiveOpen ? wrapFrameSidebar(settingsNav) : null;
 
   if (resolved.kind === "redirect-mode") {
-    return <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<RouteSuspenseFallback />} />;
+    return <P.Frame floor="page" top={top} rail={rail} sidebar={settingsSidebar} main={<RouteSuspenseFallback />} />;
   }
 
   let page: ReactNode;
@@ -343,13 +344,11 @@ export function SettingsRouteContent({
         <V1Boundary
           data-settings-page="skills-mcp"
           style={{
-            backgroundColor: "var(--surface-well, var(--background))",
             display: "flex",
             flex: "1 1 0%",
             flexDirection: "column",
             minWidth: 0,
             overflow: "auto",
-            paddingBlock: 28,
           }}
         >
           <SkillsMcpSettingsScreen
@@ -528,6 +527,7 @@ export function SettingsRouteContent({
 
   return (
     <P.Frame
+      floor="page"
       top={top}
       rail={rail}
       sidebar={settingsSidebar}

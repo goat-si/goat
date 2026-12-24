@@ -1,20 +1,23 @@
 // GOAT 2 seam (#6D): Settings › Developer — Live Client & Host Diagnostics.
-// Uses verbatim-lifted GOAT 1 diagnostic primitives (StatsGrid, formatDuration) from
+// Uses GOAT 1's diagnostic primitives (StatsGrid without its divider lines, formatDuration) from
 // apps/web/src/components/settings/{DiagnosticsStatsGrid,diagnosticsDuration} (@916b5ccc1b2)
 // inside GOAT 1's SettingsPageContainer / SettingsSection / SettingsGroup visual system,
 // backed by live GOAT 2 client, store, build, and provider health data.
+import "./i18n/groups/settings.ts";
 import { useState, useSyncExternalStore } from "react";
+import { visibleInterval } from "./lib/visibleInterval.ts";
 import { CheckIcon, CopyIcon, DownloadIcon } from "./components/solar";
 import { StatsGrid } from "./components/settings/DiagnosticsStatsGrid";
 import { formatDuration } from "./components/settings/diagnosticsDuration";
+import { localizeDurationText } from "./durationText.ts";
 import { providerClients } from "./components/settings/providerDriverMeta";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./components/settings/settingsLayout";
-import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
 import { ScrollArea } from "./components/ui/scroll-area";
 import { toastManager } from "./components/ui/toast";
 import { useCopyToClipboard } from "./hooks/useCopyToClipboard";
 import { cn } from "./lib/utils";
+import { StatusPill, type PillTone } from "./settings/projects/styles.tsx";
 import { useWebLocale, useWebT, type WebTranslationKey } from "./i18n/index.ts";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import { hostAuthToken, hostHttpBase } from "./host/hostHttpBase.ts";
@@ -28,20 +31,22 @@ import {
   type DeveloperDiagnosticsData,
 } from "./developerDiagnostics";
 
+type StatTone = "default" | "needs" | "warning" | "danger";
+
 const CONNECTION_META: Readonly<
   Record<
     DeveloperConnectionStatus,
     {
       readonly labelKey: WebTranslationKey;
-      readonly badgeVariant: "success" | "info" | "warning" | "error";
-      readonly tone: "default" | "warning" | "danger";
+      readonly dot: PillTone;
+      readonly tone: StatTone;
     }
   >
 > = {
-  connected: { labelKey: "settings.developer.status.connected", badgeVariant: "success", tone: "default" },
-  demo: { labelKey: "settings.developer.status.demo", badgeVariant: "info", tone: "default" },
-  connecting: { labelKey: "settings.developer.status.connecting", badgeVariant: "warning", tone: "warning" },
-  disconnected: { labelKey: "settings.developer.status.disconnected", badgeVariant: "error", tone: "danger" },
+  connected: { labelKey: "settings.developer.status.connected", dot: "ready", tone: "default" },
+  demo: { labelKey: "settings.developer.status.demo", dot: "info", tone: "default" },
+  connecting: { labelKey: "settings.developer.status.connecting", dot: "warn", tone: "warning" },
+  disconnected: { labelKey: "settings.developer.status.disconnected", dot: "danger", tone: "danger" },
 };
 
 const DRIVER_LABELS: Readonly<Record<string, string>> = Object.fromEntries(
@@ -69,27 +74,43 @@ function StatCell({
   readonly label: string;
   readonly value: string;
   readonly hint?: string;
-  readonly tone?: "default" | "warning" | "danger";
+  readonly tone?: StatTone;
   readonly testId?: string;
 }) {
   return (
-    <div className="min-w-0 border-border/60 px-4 py-3 sm:px-5" data-testid={testId}>
-      <div className="truncate text-xs font-medium uppercase tracking-widest text-muted-foreground/70">
-        {label}
-      </div>
+    <div className="min-w-0 px-4 py-3" data-testid={testId}>
+      <div className="text-xs font-medium text-muted-foreground">{label}</div>
       <div
         className={cn(
-          "mt-1 truncate font-mono text-lg font-semibold tabular-nums text-foreground",
-          tone === "warning" && "text-warning-foreground",
-          tone === "danger" && "text-destructive",
+          "mt-1 text-lg font-semibold break-words tabular-nums text-foreground",
+          tone === "danger" && "text-(--goat2-danger-text)",
         )}
       >
+        {tone === "default" ? null : (
+          <span
+            aria-hidden="true"
+            data-stat-dot={tone}
+            className={cn(
+              "mr-1.5 inline-block size-1.5 rounded-full align-middle",
+              tone === "danger" ? "bg-(--goat2-danger)" : tone === "needs" ? "bg-(--signal-needs)" : "bg-(--goat2-status-warn)",
+            )}
+          />
+        )}
         {value}
       </div>
       {hint ? (
-        <div className="mt-0.5 truncate text-xs text-muted-foreground">{hint}</div>
+        <div className="mt-0.5 text-xs text-pretty text-muted-foreground">{hint}</div>
       ) : null}
     </div>
+  );
+}
+
+/** One count of the provider table: a zero stays quiet, and a count with a state carries its dot. */
+function ProviderCount({ value, tone }: { readonly value: string; readonly tone: PillTone | null }) {
+  return tone === null ? (
+    <span className="text-muted-foreground">{value}</span>
+  ) : (
+    <StatusPill dot tone={tone} label={<span className={tone === "danger" ? "font-medium" : "font-medium text-foreground"}>{value}</span>} />
   );
 }
 
@@ -105,13 +126,11 @@ function createElapsedClock() {
   return {
     mountedAt,
     read: () => elapsedMs,
-    subscribe: (onChange: () => void) => {
-      const timer = window.setInterval(() => {
+    subscribe: (onChange: () => void) =>
+      visibleInterval(() => {
         elapsedMs = Date.now() - mountedAt;
         onChange();
-      }, 5_000);
-      return () => window.clearInterval(timer);
-    },
+      }, 5_000),
   };
 }
 
@@ -202,9 +221,7 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
           title={webT("settings.developer.connectionTitle")}
           headerAction={
             <div className="flex items-center gap-2">
-              <Badge variant={connectionMeta.badgeVariant} size="sm" data-testid="developer-connection-badge">
-                {connectionLabel}
-              </Badge>
+              <StatusPill dot tone={connectionMeta.dot} label={connectionLabel} data-testid="developer-connection-badge" />
               <Button
                 variant="outline"
                 size="sm"
@@ -258,7 +275,7 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
             />
             <StatCell
               label={webT("settings.developer.viewUptime")}
-              value={formatDuration(data.sessionUptimeMs ?? elapsedMs)}
+              value={localizeDurationText(formatDuration(data.sessionUptimeMs ?? elapsedMs), locale)}
               hint={
                 data.fromCache
                   ? webT("settings.developer.showingCachedCards")
@@ -339,13 +356,13 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
         <SettingsSection id="developer-build" title={webT("settings.developer.buildTitle")}>
           <StatsGrid>
             <StatCell
-              label={webT("settings.developer.commit")}
+              label={webT("common.developerCommit")}
               value={commitShort ?? "—"}
               hint={data.build?.commit ? data.build.commit.slice(0, 12) : webT("settings.developer.noBuildStamp")}
               testId="stat-build-commit"
             />
             <StatCell
-              label={webT("settings.developer.branch")}
+              label={webT("common.developerBranch")}
               value={data.build?.branch ?? "—"}
               hint={data.build ? webT("settings.developer.hostBuildBranch") : webT("settings.developer.webPrototype")}
               testId="stat-build-branch"
@@ -377,7 +394,7 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
           title={webT("settings.developer.providersTitle")}
           headerAction={
             providerSummary.status === "loaded" ? (
-              <span className="font-mono text-xs tabular-nums text-muted-foreground">
+              <span className="text-xs tabular-nums text-muted-foreground">
                 {webT("settings.developer.providerTotals", {
                   enabled: formatCount(providerSummary.totals.enabled),
                   total: formatCount(providerSummary.totals.total),
@@ -397,7 +414,7 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
               label={webT("settings.developer.needsSignIn")}
               value={providerSummary.status === "loaded" ? formatCount(providerSummary.totals.needsSignIn) : "—"}
               hint={webT("settings.developer.unauthenticated")}
-              tone={providerSummary.totals.needsSignIn > 0 ? "warning" : "default"}
+              tone={providerSummary.totals.needsSignIn > 0 ? "needs" : "default"}
               testId="stat-providers-signin"
             />
             <StatCell
@@ -420,15 +437,15 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
           </StatsGrid>
 
           {providerSummary.status === "unavailable" ? (
-            <div className="px-4 py-4 text-xs text-muted-foreground sm:px-5" data-testid="developer-providers-unavailable">
+            <div className="px-4 py-4 text-xs text-muted-foreground" data-testid="developer-providers-unavailable">
               {webT("settings.developer.providersUnavailable")}
             </div>
           ) : providerSummary.status === "loading" ? (
-            <div className="px-4 py-4 text-xs text-muted-foreground sm:px-5" data-testid="developer-providers-loading">
+            <div className="px-4 py-4 text-xs text-muted-foreground" data-testid="developer-providers-loading">
               {webT("settings.developer.providersLoading")}
             </div>
           ) : providerSummary.byDriver.length === 0 ? (
-            <div className="px-4 py-4 text-xs text-muted-foreground sm:px-5">
+            <div className="px-4 py-4 text-xs text-muted-foreground">
               {webT("settings.developer.providersEmpty")}
             </div>
           ) : (
@@ -440,66 +457,42 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
               className="w-full max-w-full"
             >
               <table className="w-full min-w-[580px] text-left text-xs" data-testid="developer-provider-table">
-                <thead className="border-b border-border/60 text-xs uppercase tracking-widest text-muted-foreground/70">
+                <thead className="border-b border-border/60 text-xs text-muted-foreground">
                   <tr>
-                    <th className="whitespace-nowrap px-4 py-2.5 font-semibold sm:pl-5">{webT("settings.developer.table.driver")}</th>
-                    <th className="whitespace-nowrap px-3 py-2.5 text-right font-semibold">{webT("settings.developer.ready")}</th>
-                    <th className="whitespace-nowrap px-3 py-2.5 text-right font-semibold">{webT("settings.developer.needsSignIn")}</th>
-                    <th className="whitespace-nowrap px-3 py-2.5 text-right font-semibold">{webT("settings.developer.table.warning")}</th>
-                    <th className="whitespace-nowrap px-3 py-2.5 text-right font-semibold">{webT("settings.developer.table.error")}</th>
-                    <th className="whitespace-nowrap px-3 py-2.5 text-right font-semibold">{webT("settings.developer.disabled")}</th>
-                    <th className="whitespace-nowrap px-4 py-2.5 text-right font-semibold sm:pr-5">{webT("settings.developer.table.total")}</th>
+                    <th className="whitespace-nowrap px-4 py-2.5 font-medium">{webT("settings.developer.table.driver")}</th>
+                    <th className="whitespace-nowrap px-3 py-2.5 text-right font-medium">{webT("settings.developer.ready")}</th>
+                    <th className="whitespace-nowrap px-3 py-2.5 text-right font-medium">{webT("settings.developer.needsSignIn")}</th>
+                    <th className="whitespace-nowrap px-3 py-2.5 text-right font-medium">{webT("settings.developer.table.warning")}</th>
+                    <th className="whitespace-nowrap px-3 py-2.5 text-right font-medium">{webT("common.developerTableError")}</th>
+                    <th className="whitespace-nowrap px-3 py-2.5 text-right font-medium">{webT("settings.developer.disabled")}</th>
+                    <th className="whitespace-nowrap px-4 py-2.5 text-right font-medium">{webT("settings.developer.table.total")}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/60">
                   {providerSummary.byDriver.map((row) => (
                     <tr key={row.driver} className="hover:bg-muted/20" data-provider-driver={row.driver}>
-                      <td className="px-4 py-2.5 align-middle font-medium text-foreground sm:pl-5">
-                        <div className="flex items-center gap-2">
-                          <span>{driverLabel(row.driver)}</span>
-                          <span className="font-mono text-xs text-muted-foreground">{row.driver}</span>
-                        </div>
-                      </td>
-                      <td className="px-3 py-2.5 text-right align-middle font-mono tabular-nums">
-                        {row.ready > 0 ? (
-                          <Badge variant="success" size="sm">
-                            {formatCount(row.ready)}
-                          </Badge>
-                        ) : (
-                          <span className="text-muted-foreground">0</span>
+                      <td className="px-4 py-2.5 align-middle whitespace-nowrap">
+                        <div className="font-medium text-foreground">{driverLabel(row.driver)}</div>
+                        {driverLabel(row.driver).toLowerCase() === row.driver.toLowerCase() ? null : (
+                          <div className="text-xs text-muted-foreground">{row.driver}</div>
                         )}
                       </td>
-                      <td className="px-3 py-2.5 text-right align-middle font-mono tabular-nums">
-                        {row.needsSignIn > 0 ? (
-                          <Badge variant="warning" size="sm">
-                            {formatCount(row.needsSignIn)}
-                          </Badge>
-                        ) : (
-                          <span className="text-muted-foreground">0</span>
-                        )}
+                      <td className="px-3 py-2.5 text-right align-middle tabular-nums">
+                        <ProviderCount value={formatCount(row.ready)} tone={row.ready > 0 ? "ready" : null} />
                       </td>
-                      <td className="px-3 py-2.5 text-right align-middle font-mono tabular-nums">
-                        {row.warning > 0 ? (
-                          <Badge variant="warning" size="sm">
-                            {formatCount(row.warning)}
-                          </Badge>
-                        ) : (
-                          <span className="text-muted-foreground">0</span>
-                        )}
+                      <td className="px-3 py-2.5 text-right align-middle tabular-nums">
+                        <ProviderCount value={formatCount(row.needsSignIn)} tone={row.needsSignIn > 0 ? "needs" : null} />
                       </td>
-                      <td className="px-3 py-2.5 text-right align-middle font-mono tabular-nums">
-                        {row.error > 0 ? (
-                          <Badge variant="error" size="sm">
-                            {formatCount(row.error)}
-                          </Badge>
-                        ) : (
-                          <span className="text-muted-foreground">0</span>
-                        )}
+                      <td className="px-3 py-2.5 text-right align-middle tabular-nums">
+                        <ProviderCount value={formatCount(row.warning)} tone={row.warning > 0 ? "warn" : null} />
                       </td>
-                      <td className="px-3 py-2.5 text-right align-middle font-mono tabular-nums text-muted-foreground">
+                      <td className="px-3 py-2.5 text-right align-middle tabular-nums">
+                        <ProviderCount value={formatCount(row.error)} tone={row.error > 0 ? "danger" : null} />
+                      </td>
+                      <td className="px-3 py-2.5 text-right align-middle tabular-nums text-muted-foreground">
                         {formatCount(row.disabled)}
                       </td>
-                      <td className="px-4 py-2.5 text-right align-middle font-mono font-medium tabular-nums text-foreground sm:pr-5">
+                      <td className="px-4 py-2.5 text-right align-middle font-medium tabular-nums text-foreground">
                         {formatCount(row.total)}
                       </td>
                     </tr>

@@ -81,7 +81,9 @@ fn phone_hello_lists_push_only_when_the_host_serves_it() {
     let pages = [
         goat2_contracts::LAUNCH_PAGES_CAPABILITY,
         goat2_contracts::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY,
+        goat2_contracts::DESCENDANT_PAGES_CAPABILITY,
         goat2_contracts::FLEET_THREAD_PAGES_CAPABILITY,
+        goat2_contracts::ARCHIVED_PAGES_CAPABILITY,
         goat2_contracts::ZERO_IDLE_BOOTSTRAP_CAPABILITY,
     ];
     let services = PhoneServices::default();
@@ -1973,6 +1975,10 @@ fn phone_hello_advertises_launch_pages() {
         assert!(
             caps.iter()
                 .any(|c| c == goat2_contracts::LAUNCH_PAGES_CAPABILITY)
+        );
+        assert!(
+            caps.iter()
+                .any(|c| c == goat2_contracts::DESCENDANT_PAGES_CAPABILITY)
         );
     }
 }

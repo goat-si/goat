@@ -46,8 +46,8 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             let mut zero = None;
             let pages = match project_page {
                 None => None,
-                Some(goat2_contracts::ProjectCardRequest::Initial { sort, launch_children, cross_machine_launch_children, zero_idle_children: true, initial_budget }) => {
-                    match project_pages_rollups::ZeroIdle::new(&*app.host, sort.as_deref(), launch_children, cross_machine_launch_children, initial_budget) {
+                Some(goat2_contracts::ProjectCardRequest::Initial { sort, launch_children, cross_machine_launch_children, zero_idle_children: true, initial_budget, fold_descendants, archived_pages }) => {
+                    match project_pages_rollups::ZeroIdle::new(&*app.host, sort.as_deref(), launch_children || cross_machine_launch_children || fold_descendants || archived_pages, initial_budget) {
                         Ok(asked) => { zero = Some(asked); None }
                         Err(reason) => { error(tx,Some(sub_id),None,"bad_frame",reason); return; }
                     }
@@ -56,9 +56,9 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                     error(tx,Some(sub_id),None,"bad_frame","initialBudget needs zeroIdleChildren");
                     return;
                 }
-                Some(goat2_contracts::ProjectCardRequest::Initial { sort, launch_children, cross_machine_launch_children, .. }) => {
-                    match project_pages::ProjectFeed::new(sort.as_deref(), launch_children, cross_machine_launch_children, app.host.this_machine().map(|m| m.node_id)) {
-                        Ok(pages) => Some(pages),
+                Some(goat2_contracts::ProjectCardRequest::Initial { sort, launch_children, cross_machine_launch_children, fold_descendants, archived_pages, .. }) => {
+                    match project_pages::ProjectFeed::new(sort.as_deref(), launch_children, cross_machine_launch_children, fold_descendants, app.host.this_machine().map(|m| m.node_id)) {
+                        Ok(pages) => Some(pages.with_archived_pages(archived_pages)),
                         Err(reason) => { error(tx,Some(sub_id),None,"bad_frame",reason); return; }
                     }
                 }

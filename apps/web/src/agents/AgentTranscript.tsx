@@ -1,7 +1,7 @@
 import { isKnownTurnItem } from '@goat2/contracts-rs'
 import { V1Boundary, V1ThreadTimeline } from '../surfaces.ts'
 import { humanizeToolName, stripAgentOutputBoilerplate } from '../bot-home/workerStepPresentation.ts'
-import { webT } from '../i18n/index.ts'
+import { useWebLocale, webT, type WebLocale } from '../i18n/index.ts'
 import type { LogLine, TurnItem } from '../host/wire'
 import type { AgentEntry } from './model'
 import type { AgentDetailData } from './AgentDetail'
@@ -25,7 +25,7 @@ function cleanInlineSummary(text: string): string | undefined {
 // Native engine subagents do not have a GOAT log. Project their recorded prompt, reply-only subagentActivity
 // steps (from get_turn_item), progress fallback, and final response through the same timeline seam as a real thread;
 // keep progress visible while the engine is still working.
-export function nativeLines(agent: AgentEntry, data: Extract<AgentDetailData, { kind: 'available' }>): LogLine[] {
+export function nativeLines(agent: AgentEntry, data: Extract<AgentDetailData, { kind: 'available' }>, locale?: WebLocale): LogLine[] {
   const isActive = agent.lifecycle === 'running' || agent.lifecycle === 'queued'
   const startMs =
     agent.createdAt ??
@@ -125,7 +125,7 @@ export function nativeLines(agent: AgentEntry, data: Extract<AgentDetailData, { 
       }
       for (let t = 0; t < tools.length; t++) {
         const rawToolName = tools[t] ?? 'Tool'
-        const displayName = humanizeToolName(rawToolName, { active: false }).label
+        const displayName = humanizeToolName(rawToolName, { active: false, locale }).label
         pushItem(lines, stepAt, `step-model-tool-${i}-${t}`, step.error ? 'failed' : 'completed', displayName, {
           type: 'dynamic_tool',
           toolName: rawToolName,
@@ -140,7 +140,7 @@ export function nativeLines(agent: AgentEntry, data: Extract<AgentDetailData, { 
       const cleanedText = stripAgentOutputBoilerplate(text)
       const toolLabel =
         tools.length > 0
-          ? tools.map((name) => humanizeToolName(name, { active: false }).label).join(', ')
+          ? tools.map((name) => humanizeToolName(name, { active: false, locale }).label).join(', ')
           : step.error
             ? webT('agents.transcript.toolFailed')
             : webT('agents.transcript.toolOutput')
@@ -185,7 +185,7 @@ export function nativeLines(agent: AgentEntry, data: Extract<AgentDetailData, { 
     }
 
     pendingTools.length = 0
-    const fallbackText = text || tools.map((name) => humanizeToolName(name, { active: false }).label).join(', ')
+    const fallbackText = text || tools.map((name) => humanizeToolName(name, { active: false, locale }).label).join(', ')
     if (fallbackText) {
       pushItem(lines, stepAt, `step-other-${i}`, step.error ? 'failed' : 'completed', null, {
         type: 'system_notice',
@@ -200,7 +200,7 @@ export function nativeLines(agent: AgentEntry, data: Extract<AgentDetailData, { 
   const activityTrimmed = stripAgentOutputBoilerplate(data.activity?.trim() ?? '')
   if (steps.length === 0 && activityTrimmed.length > 0 && activityTrimmed !== finalTrimmed) {
     const rawFirstLine = activityTrimmed.split(/\r?\n/)[0]?.slice(0, 140) || activityTrimmed
-    const firstLine = humanizeToolName(rawFirstLine, { active: isActive }).label
+    const firstLine = humanizeToolName(rawFirstLine, { active: isActive, locale }).label
     pushItem(lines, endAt, 'native-progress', isActive ? 'running' : 'completed', firstLine, {
       type: 'dynamic_tool',
       toolName: firstLine,
@@ -231,7 +231,7 @@ export function nativeLines(agent: AgentEntry, data: Extract<AgentDetailData, { 
 }
 
 export function AgentTranscript({ agent, data, onOpenThread, scrollToEndDock = null }: { agent: AgentEntry; data: Extract<AgentDetailData, { kind: 'available' }>; onOpenThread: (threadId: string) => void; scrollToEndDock?: HTMLElement | null }) {
-  const native = nativeLines(agent, data)
+  const native = nativeLines(agent, data, useWebLocale())
   const thread = data.thread
   // Provider-native subagents have no GOAT child thread card; using a non-colliding synthetic
   // timeline id prevents V1ThreadTimeline from reading the parent thread's live running card

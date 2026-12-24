@@ -67,7 +67,8 @@ async fn silent(ws: &mut Socket, quiet: Duration) {
         match tokio::time::timeout_at(until, ws.next()).await {
             Err(_) => return,
             Ok(msg) => {
-                let frame: Value = serde_json::from_str(msg.unwrap().unwrap().to_text().unwrap()).unwrap();
+                let frame: Value =
+                    serde_json::from_str(msg.unwrap().unwrap().to_text().unwrap()).unwrap();
                 if !test_ping::answered_ping(ws, &frame).await {
                     panic!("expected no frame, got {frame}");
                 }
@@ -81,7 +82,10 @@ fn bytes(frames: &[(Value, usize)]) -> usize {
 }
 
 fn types(frames: &[(Value, usize)]) -> Vec<String> {
-    frames.iter().map(|(f, _)| f["type"].as_str().unwrap().to_owned()).collect()
+    frames
+        .iter()
+        .map(|(f, _)| f["type"].as_str().unwrap().to_owned())
+        .collect()
 }
 
 /// A running thread's routine card change: one log line moves appliedSeq, updatedAt and cardSeq, an answer item the
@@ -127,16 +131,28 @@ async fn coalescing_sends_the_newest_version_of_each_card_once_per_window() {
             for card in last.iter_mut() {
                 seq += 1;
                 *card = line(card, seq);
-                host.cards.send(CardUpdate::Changed(Arc::new(card.clone()))).unwrap();
+                host.cards
+                    .send(CardUpdate::Changed(Arc::new(card.clone())))
+                    .unwrap();
             }
         }
         (last, seq)
     };
 
     let mut before_ws = connect(&url).await;
-    subscribe(&mut before_ws, None, json!({"type":"subscribe_cards","subId":"c"})).await;
+    subscribe(
+        &mut before_ws,
+        None,
+        json!({"type":"subscribe_cards","subId":"c"}),
+    )
+    .await;
     let mut after_ws = connect(&url).await;
-    subscribe(&mut after_ws, Some(WINDOW_MS), json!({"type":"subscribe_cards","subId":"c"})).await;
+    subscribe(
+        &mut after_ws,
+        Some(WINDOW_MS),
+        json!({"type":"subscribe_cards","subId":"c"}),
+    )
+    .await;
     let (last, seq) = run(&host);
 
     let before = take(&mut before_ws, 6 * 29).await;
@@ -151,9 +167,20 @@ async fn coalescing_sends_the_newest_version_of_each_card_once_per_window() {
     );
     assert_eq!(types(&after), ["cards_changed", "cards_caught_up"]);
     let sent: Vec<ThreadCard> = serde_json::from_value(after[0].0["cards"].clone()).unwrap();
-    assert_eq!(sent, last, "each card's newest version, in first-held order");
-    assert_eq!(after[1].0["cursor"]["cardSeq"], json!(seq), "the cursor carries what was sent");
-    assert_eq!(after[1].0.get("delta"), None, "a local-only cursor goes whole");
+    assert_eq!(
+        sent, last,
+        "each card's newest version, in first-held order"
+    );
+    assert_eq!(
+        after[1].0["cursor"]["cardSeq"],
+        json!(seq),
+        "the cursor carries what was sent"
+    );
+    assert_eq!(
+        after[1].0.get("delta"),
+        None,
+        "a local-only cursor goes whole"
+    );
     silent(&mut after_ws, Duration::from_millis(300)).await;
 }
 
@@ -163,12 +190,25 @@ async fn the_open_thread_is_never_held() {
     let (_dir, host, url) = push_host().await;
     let cards = local_cards(&host, 2).await;
     let mut ws = connect(&url).await;
-    subscribe(&mut ws, Some(WINDOW_MS), json!({"type":"subscribe_cards","subId":"c"})).await;
-    write(&mut ws, json!({"type":"subscribe_thread","subId":"open","threadId":"t1","after":null})).await;
+    subscribe(
+        &mut ws,
+        Some(WINDOW_MS),
+        json!({"type":"subscribe_cards","subId":"c"}),
+    )
+    .await;
+    write(
+        &mut ws,
+        json!({"type":"subscribe_thread","subId":"open","threadId":"t1","after":null}),
+    )
+    .await;
     until_type(&mut ws, "thread_caught_up").await;
     let top = cards.iter().map(|c| c.card_seq).max().unwrap();
-    host.cards.send(CardUpdate::Changed(Arc::new(line(&cards[0], top + 1)))).unwrap();
-    host.cards.send(CardUpdate::Changed(Arc::new(line(&cards[1], top + 2)))).unwrap();
+    host.cards
+        .send(CardUpdate::Changed(Arc::new(line(&cards[0], top + 1))))
+        .unwrap();
+    host.cards
+        .send(CardUpdate::Changed(Arc::new(line(&cards[1], top + 2))))
+        .unwrap();
     // order, not time: the held t0 waits for the window, the open t1 goes out at once
     let half = tokio::time::Instant::now() + PHASE;
     let first = loop {
@@ -177,7 +217,11 @@ async fn the_open_thread_is_never_held() {
             break f;
         }
     };
-    assert_eq!((first["type"].as_str(), first["card"]["id"].as_str()), (Some("card_changed"), Some("t1")), "{first}");
+    assert_eq!(
+        (first["type"].as_str(), first["card"]["id"].as_str()),
+        (Some("card_changed"), Some("t1")),
+        "{first}"
+    );
     let rest: Vec<(Value, usize)> = until_type(&mut ws, "cards_caught_up")
         .await
         .into_iter()
@@ -188,7 +232,9 @@ async fn the_open_thread_is_never_held() {
     // closing the thread ends the exemption
     write(&mut ws, json!({"type":"unsubscribe","subId":"open"})).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
-    host.cards.send(CardUpdate::Changed(Arc::new(line(&cards[1], top + 3)))).unwrap();
+    host.cards
+        .send(CardUpdate::Changed(Arc::new(line(&cards[1], top + 3))))
+        .unwrap();
     silent(&mut ws, Duration::from_millis(300)).await;
     let held = until_type(&mut ws, "cards_caught_up").await;
     assert_eq!(held[0].0["card"]["id"], "t1");
@@ -198,9 +244,12 @@ async fn the_open_thread_is_never_held() {
 #[tokio::test]
 async fn fleet_sends_the_latest_snapshot_once_per_window() {
     let (_dir, host, url) = push_host().await;
-    let fixture: Value =
-        serde_json::from_str(include_str!("../../../goat2-contracts/tests/fixtures/host_frame/fleet.json")).unwrap();
-    let snapshot: goat2_contracts::FleetSnapshot = serde_json::from_value(fixture["snapshot"].clone()).unwrap();
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../goat2-contracts/tests/fixtures/host_frame/fleet.json"
+    ))
+    .unwrap();
+    let snapshot: goat2_contracts::FleetSnapshot =
+        serde_json::from_value(fixture["snapshot"].clone()).unwrap();
     *host.fleet_snapshot.lock().unwrap() = Some(Ok(snapshot.clone()));
     let mut ws = connect(&url).await;
     write(&mut ws, json!({"type":"set_push","coalesceMs": WINDOW_MS})).await;
@@ -216,7 +265,8 @@ async fn fleet_sends_the_latest_snapshot_once_per_window() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let second = take(&mut ws, 1).await;
-    let got: goat2_contracts::FleetSnapshot = serde_json::from_value(second[0].0["snapshot"].clone()).unwrap();
+    let got: goat2_contracts::FleetSnapshot =
+        serde_json::from_value(second[0].0["snapshot"].clone()).unwrap();
     assert_eq!(got, latest, "the latest of five changes, in one frame");
     silent(&mut ws, Duration::from_millis(WINDOW_MS as u64 + 500)).await;
 }
@@ -227,7 +277,12 @@ async fn known_cards_skip_what_the_client_holds() {
     let (_dir, host, url) = push_host().await;
     local_cards(&host, 40).await;
     let mut before_ws = connect(&url).await;
-    let before = subscribe(&mut before_ws, None, json!({"type":"subscribe_cards","subId":"c","after":null})).await;
+    let before = subscribe(
+        &mut before_ws,
+        None,
+        json!({"type":"subscribe_cards","subId":"c","after":null}),
+    )
+    .await;
     // the client holds every card but t39, and one the host no longer has, under the card index's epoch
     let epoch = before.last().unwrap().0["cursor"]["epoch"].clone();
     let mut known: Vec<Value> = before
@@ -250,20 +305,35 @@ async fn known_cards_skip_what_the_client_holds() {
         after.len(),
         bytes(&after)
     );
-    assert_eq!(types(&after), ["card_changed", "card_removed", "cards_caught_up"], "{after:?}");
+    assert_eq!(
+        types(&after),
+        ["card_changed", "card_removed", "cards_caught_up"],
+        "{after:?}"
+    );
     assert_eq!(after[0].0["card"]["id"], "t39");
     assert_eq!(after[1].0["threadId"], "gone");
-    assert_eq!(after[2].0["cursor"], before.last().unwrap().0["cursor"], "the same cursor as a full answer");
+    assert_eq!(
+        after[2].0["cursor"],
+        before.last().unwrap().0["cursor"],
+        "the same cursor as a full answer"
+    );
     // A historical unread refresh keeps the same cardSeq. A known-card reconnect that
     // missed it must get that card even when its cached version number still matches.
-    host.read_refreshed.lock().unwrap().push((ThreadId::from("t1"), 1));
+    host.read_refreshed
+        .lock()
+        .unwrap()
+        .push((ThreadId::from("t1"), 1));
     let mut returning = connect(&url).await;
     let refreshed = subscribe(
         &mut returning,
         None,
         json!({"type":"subscribe_cards","subId":"c","after":null,"options":{"known":{"epoch":epoch,"cards":known}}}),
     ).await;
-    assert!(refreshed.iter().any(|(frame, _)| frame["card"]["id"] == "t1"));
+    assert!(
+        refreshed
+            .iter()
+            .any(|(frame, _)| frame["card"]["id"] == "t1")
+    );
     host.read_refreshed.lock().unwrap().clear();
     // another epoch confirms nothing: every card again, no removal
     let mut other = connect(&url).await;
@@ -277,7 +347,10 @@ async fn known_cards_skip_what_the_client_holds() {
     // known with a cursor is refused
     write(&mut other, json!({"type":"subscribe_cards","subId":"d","after": after[2].0["cursor"],"options":{"known":{"epoch":"e","cards":[]}}})).await;
     let refused = take(&mut other, 1).await;
-    assert_eq!((refused[0].0["type"].as_str(), refused[0].0["code"].as_str()), (Some("error"), Some("bad_frame")));
+    assert_eq!(
+        (refused[0].0["type"].as_str(), refused[0].0["code"].as_str()),
+        (Some("error"), Some("bad_frame"))
+    );
 }
 
 /// Without push/1 on the host: set_push is refused, options ignored, host_status says nothing.
@@ -293,10 +366,22 @@ async fn a_host_without_push_keeps_todays_frames() {
     write(&mut ws, json!({"type":"set_push","coalesceMs": 300})).await;
     let refused = take(&mut ws, 1).await;
     assert_eq!(refused[0].0["code"], "not_available");
-    let known = json!({"epoch": cards[0].epoch, "cards":[{"threadId":"t0","cardSeq":cards[0].card_seq}]});
-    let frames = subscribe(&mut ws, None, json!({"type":"subscribe_cards","subId":"c","options":{"known": known}})).await;
-    assert_eq!(frames.len(), cards.len() + 2, "every card (and t), options ignored");
-    host.cards.send(CardUpdate::Changed(Arc::new(line(&cards[0], 100)))).unwrap();
+    let known =
+        json!({"epoch": cards[0].epoch, "cards":[{"threadId":"t0","cardSeq":cards[0].card_seq}]});
+    let frames = subscribe(
+        &mut ws,
+        None,
+        json!({"type":"subscribe_cards","subId":"c","options":{"known": known}}),
+    )
+    .await;
+    assert_eq!(
+        frames.len(),
+        cards.len() + 2,
+        "every card (and t), options ignored"
+    );
+    host.cards
+        .send(CardUpdate::Changed(Arc::new(line(&cards[0], 100))))
+        .unwrap();
     assert_eq!(types(&take(&mut ws, 1).await), ["card_changed"]);
 }
 
@@ -305,8 +390,10 @@ fn machine(node: &str) -> MachineRef {
 }
 
 fn remote_card(id: &str, seq: u64) -> ThreadCard {
-    let mut c: ThreadCard =
-        serde_json::from_str(include_str!("../../../goat2-contracts/tests/fixtures/thread_card/example.json")).unwrap();
+    let mut c: ThreadCard = serde_json::from_str(include_str!(
+        "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+    ))
+    .unwrap();
     c.id = ThreadId::from(id);
     c.card_seq = seq;
     c.parent = None;
@@ -360,20 +447,44 @@ async fn remote_flush_ends_with_a_delta_caught_up() {
     }
     let after = until_type(&mut ws, "cards_caught_up").await;
     assert_eq!(types(&after), ["cards_changed", "cards_caught_up"]);
-    assert_eq!(after[0].0["cards"].as_array().unwrap().len(), 3, "the newest of 5 versions per card");
-    assert!(after[0].0["cards"].as_array().unwrap().iter().all(|c| c["latestAnswerExcerpt"] == "step 4"));
+    assert_eq!(
+        after[0].0["cards"].as_array().unwrap().len(),
+        3,
+        "the newest of 5 versions per card"
+    );
+    assert!(
+        after[0].0["cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["latestAnswerExcerpt"] == "step 4")
+    );
     let delta = &after[1].0;
     assert_eq!(delta["delta"], true);
-    let moved: Vec<&str> = delta["cursor"]["remotes"].as_array().unwrap().iter().map(|r| r["nodeId"].as_str().unwrap()).collect();
+    let moved: Vec<&str> = delta["cursor"]["remotes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["nodeId"].as_str().unwrap())
+        .collect();
     assert_eq!(moved, ["m00", "m01", "m02"]);
     // merged by nodeId, the client's cursor is what a whole caught_up would carry
     let mut merged = whole.clone();
     for r in delta["cursor"]["remotes"].as_array().unwrap() {
-        let slot = merged["remotes"].as_array_mut().unwrap().iter_mut().find(|e| e["nodeId"] == r["nodeId"]).unwrap();
+        let slot = merged["remotes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|e| e["nodeId"] == r["nodeId"])
+            .unwrap();
         *slot = r.clone();
     }
     let mut resumed = connect(&url).await;
-    write(&mut resumed, json!({"type":"subscribe_cards","subId":"c","includeRemote":true,"after": merged})).await;
+    write(
+        &mut resumed,
+        json!({"type":"subscribe_cards","subId":"c","includeRemote":true,"after": merged}),
+    )
+    .await;
     let replay = until_type(&mut resumed, "cards_caught_up").await;
     eprintln!(
         "push/1 remote flush: 15 remote card changes -> {} frames {} bytes (caught_up {} bytes, whole cursor {} bytes); resume replays {} frames",
@@ -383,16 +494,29 @@ async fn remote_flush_ends_with_a_delta_caught_up() {
         whole.to_string().len(),
         replay.len()
     );
-    assert_eq!(types(&replay), ["cards_caught_up"], "nothing to replay after the merged cursor");
+    assert_eq!(
+        types(&replay),
+        ["cards_caught_up"],
+        "nothing to replay after the merged cursor"
+    );
     // a machine joins: its reset and cards, then a WHOLE caught_up (a reset makes the next one whole, so a client
     // that dropped entries on a reset never merges a delta into a cursor missing them)
     let mut joined = hub.attach(machine("m10")).unwrap();
     sync(&mut joined, &[remote_card("a", 1)]);
     let join = until_type(&mut ws, "cards_caught_up").await;
-    assert_eq!(types(&join), ["cards_reset", "card_changed", "cards_caught_up"], "{join:?}");
+    assert_eq!(
+        types(&join),
+        ["cards_reset", "card_changed", "cards_caught_up"],
+        "{join:?}"
+    );
     let whole_after_reset = &join[2].0;
     assert_eq!(whole_after_reset.get("delta"), None, "{whole_after_reset}");
-    let listed: Vec<&str> = whole_after_reset["cursor"]["remotes"].as_array().unwrap().iter().map(|r| r["nodeId"].as_str().unwrap()).collect();
+    let listed: Vec<&str> = whole_after_reset["cursor"]["remotes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["nodeId"].as_str().unwrap())
+        .collect();
     assert_eq!(listed.len(), 11, "every machine, m10 included: {listed:?}");
     let merged2 = whole_after_reset["cursor"].clone();
     // the next flush is a delta again
@@ -404,16 +528,33 @@ async fn remote_flush_ends_with_a_delta_caught_up() {
     let next = until_type(&mut ws, "cards_caught_up").await;
     assert_eq!(types(&next), ["card_changed", "cards_caught_up"]);
     assert_eq!(next[1].0["delta"], true);
-    let moved: Vec<&str> = next[1].0["cursor"]["remotes"].as_array().unwrap().iter().map(|r| r["nodeId"].as_str().unwrap()).collect();
+    let moved: Vec<&str> = next[1].0["cursor"]["remotes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["nodeId"].as_str().unwrap())
+        .collect();
     assert_eq!(moved, ["m05"]);
     let mut merged2 = merged2;
     for r in next[1].0["cursor"]["remotes"].as_array().unwrap() {
-        let slot = merged2["remotes"].as_array_mut().unwrap().iter_mut().find(|e| e["nodeId"] == r["nodeId"]).unwrap();
+        let slot = merged2["remotes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|e| e["nodeId"] == r["nodeId"])
+            .unwrap();
         *slot = r.clone();
     }
     let mut again = connect(&url).await;
-    write(&mut again, json!({"type":"subscribe_cards","subId":"c","includeRemote":true,"after": merged2})).await;
-    assert_eq!(types(&until_type(&mut again, "cards_caught_up").await), ["cards_caught_up"]);
+    write(
+        &mut again,
+        json!({"type":"subscribe_cards","subId":"c","includeRemote":true,"after": merged2}),
+    )
+    .await;
+    assert_eq!(
+        types(&until_type(&mut again, "cards_caught_up").await),
+        ["cards_caught_up"]
+    );
 }
 
 /// (a) Held changes go out before a removal; a change and a removal of the same card in one window send only the
@@ -424,9 +565,19 @@ async fn a_removal_sends_the_held_cards_first_and_drops_its_own() {
     let cards = local_cards(&host, 3).await;
     let top = cards.iter().map(|c| c.card_seq).max().unwrap();
     let mut ws = connect(&url).await;
-    subscribe(&mut ws, Some(WINDOW_MS), json!({"type":"subscribe_cards","subId":"c"})).await;
+    subscribe(
+        &mut ws,
+        Some(WINDOW_MS),
+        json!({"type":"subscribe_cards","subId":"c"}),
+    )
+    .await;
     for (i, card) in cards.iter().enumerate() {
-        host.cards.send(CardUpdate::Changed(Arc::new(line(card, top + 1 + i as u64)))).unwrap();
+        host.cards
+            .send(CardUpdate::Changed(Arc::new(line(
+                card,
+                top + 1 + i as u64,
+            ))))
+            .unwrap();
     }
     host.cards
         .send(CardUpdate::Removed {
@@ -436,7 +587,12 @@ async fn a_removal_sends_the_held_cards_first_and_drops_its_own() {
         .unwrap();
     let frames = take(&mut ws, 2).await;
     assert_eq!(types(&frames), ["cards_changed", "card_removed"]);
-    let ids: Vec<&str> = frames[0].0["cards"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+    let ids: Vec<&str> = frames[0].0["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
     assert_eq!(ids, ["t0", "t1"]);
     assert_eq!(frames[1].0["threadId"], "t2");
     silent(&mut ws, Duration::from_millis(WINDOW_MS as u64 + 500)).await;
@@ -456,6 +612,10 @@ fn push_is_on_unless_opted_out() {
 
 mod project_pages {
     include!("project_pages_tests.rs");
+}
+
+mod project_pages_fold {
+    include!("project_pages_fold_ws_tests.rs");
 }
 
 mod zero_idle {

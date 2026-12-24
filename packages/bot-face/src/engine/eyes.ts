@@ -5,13 +5,22 @@ import type { FacePose } from "./motion.ts";
 import type { Layer } from "./picture.ts";
 import type { FaceRig, RigArt, RigEye, RigFace, RigMouth, RigPoints } from "./rig.ts";
 
-/** The outline an eye must stay inside. */
+/** The head an eye must stay inside. */
 export interface EyeLimit {
-  /** Moves the point (x, y) onto the outline when it is outside, and says whether it was inside. */
+  /** Moves the point (x, y) to the inner edge of the rim when it is outside it, and says whether it was inside. */
   hold(): boolean;
   x: number;
   y: number;
 }
+
+/**
+ * Eyes and mouth end this far inside the head, in face units, so a turning head keeps its colour all around them. At
+ * rest every one of them is further in than this.
+ */
+export const RIM = 0.36;
+
+/** A mark that the rim cuts down to less than this area, in square face units, is too thin to be a clean line. */
+const TRACE = 0.15;
 
 /** A sleeping mouth narrower than this share is shut. */
 const MOUTH_SHUT = 0.02;
@@ -38,7 +47,11 @@ export class Eyes {
   private artY = 0;
   private grow = 1;
   private limit: EyeLimit | null = null;
+  /** Whether any point of the mark can be seen, and whether any is hidden. */
   private seen = false;
+  private cut = false;
+  /** How many numbers of the mark to go through. Hidden points before the first one that can be seen come last. */
+  private todo = 0;
 
   constructor(rig: FaceRig, face: RigFace) {
     this.rig = rig;
@@ -69,8 +82,9 @@ export class Eyes {
     const px = pivot[0];
     const py = pivot[1];
     const scale = round === null ? 1 : this.grow;
-    this.seen = false;
-    for (let i = 0; i < points.length; i += 2) {
+    this.start(points);
+    for (let k = 0; k < this.todo && (this.seen || k < points.length); k += 2) {
+      const i = k % points.length;
       let x = (points[i] ?? NaN) - px;
       let y = (points[i + 1] ?? NaN) - py;
       if (round !== null && pose.round > 0) {
@@ -89,18 +103,25 @@ export class Eyes {
     const points: RigPoints = mouth.points;
     const px = mouth.pivot[0];
     const py = mouth.pivot[1];
+    const middleY = this.middleY + Math.min(0, this.sinPitch) * (this.face.mouthLift ?? 0);
     const wide = mouth.breath ? pose.mouth : 1;
     const high = mouth.breath ? pose.mouth : 1 - this.rig.blink.mouth * (1 - pose.open);
-    this.seen = false;
-    for (let i = 0; i < points.length; i += 2) {
+    this.start(points);
+    for (let k = 0; k < this.todo && (this.seen || k < points.length); k += 2) {
+      const i = k % points.length;
       this.artX = this.middleX + px + ((points[i] ?? NaN) - px) * wide;
-      this.artY = this.middleY + py + ((points[i + 1] ?? NaN) - py) * high;
+      this.artY = middleY + py + ((points[i + 1] ?? NaN) - py) * high;
       this.lay(layer);
     }
     this.end(layer);
   }
 
-  /** Puts a point of the flat art on the ball, turns it, and keeps it at the edge once it is behind. */
+  private start(points: RigPoints): void {
+    this.seen = this.cut = false;
+    this.todo = points.length;
+  }
+
+  /** Puts a point of the flat art on the ball, turns it, and keeps it at the rim once it is behind. */
   private lay(layer: Layer): void {
     const { centre, radii } = this.face.ball;
     let x = (this.artX - centre[0]) / radii[0];
@@ -115,28 +136,31 @@ export class Eyes {
     const depth = z * this.cosPitch - y * this.sinPitch;
     let side = x * this.cosYaw + depth * this.sinYaw;
     let height = up;
-    const front = depth * this.cosYaw - x * this.sinYaw > 0;
-    if (!front) {
-      const edge = Math.sqrt(side * side + height * height) || 1;
-      side /= edge;
-      height /= edge;
+    let inside = depth * this.cosYaw - x * this.sinYaw > 0;
+    // GOAT's ball is its head. A member's outline sets its own limit.
+    const edge = this.limit === null ? 1 - RIM / radii[0] : 1;
+    const far = Math.sqrt(side * side + height * height) || 1;
+    if (!inside || far > edge) {
+      side *= edge / far;
+      height *= edge / far;
+      inside = false;
     }
     let outX = this.atX + radii[0] * side;
     let outY = this.atY - this.radiusY * height;
-    let inside = true;
     if (this.limit !== null) {
       this.limit.x = outX;
       this.limit.y = outY;
-      inside = this.limit.hold();
+      inside = this.limit.hold() && inside;
       outX = this.limit.x;
       outY = this.limit.y;
     }
-    if (front && inside) this.seen = true;
-    layer.add(outX, outY);
+    if (inside) this.seen = true;
+    else this.cut = true;
+    if (this.seen) layer.add(outX, outY, !inside);
+    else this.todo += 2;
   }
 
   private end(layer: Layer): void {
-    if (this.seen) layer.close();
-    else layer.drop();
+    layer.close(this.cut ? TRACE : 0);
   }
 }

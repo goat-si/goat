@@ -30,12 +30,12 @@ pub fn format_outcome(
     }
 }
 
-fn redact_output_text(text: &str) -> String {
+pub(super) fn redact_output_text(text: &str) -> String {
     let redacted = crate::secrets::redact::redact_text(text);
     crate::auth::client_tokens::redact_client_tokens(&redacted)
 }
 
-fn redact_output_value(value: &mut Value) {
+pub(super) fn redact_output_value(value: &mut Value) {
     crate::control::redact_value(value, &[]);
     crate::auth::client_tokens::redact_client_tokens_value(value);
 }
@@ -112,7 +112,9 @@ fn format_json(outcome: &CliOutcome, command: Option<&CliCommand>) -> CliOutput 
                 .get("timedOut")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let code = if timed_out {
+            let code = if matches!(command, Some(CliCommand::Doctor(_))) {
+                "problems_found"
+            } else if timed_out {
                 "slot_timeout"
             } else {
                 "command_failed"
@@ -186,7 +188,12 @@ fn format_human(outcome: &CliOutcome, command: Option<&CliCommand>) -> CliOutput
         CliOutcome::Exited { exit_code, payload } => {
             let mut redacted = payload.clone();
             redact_output_value(&mut redacted);
-            let (stdout, stderr) = render_slot_human(&redacted);
+            let (stdout, stderr) = match command {
+                Some(CliCommand::Doctor(_)) => {
+                    (render_applied_human(&redacted, command), String::new())
+                }
+                _ => render_slot_human(&redacted),
+            };
             CliOutput {
                 stdout: redact_output_text(&stdout),
                 stderr: redact_output_text(&stderr),
@@ -638,6 +645,9 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
         }
         Some(CliCommand::Doctor(cmd)) => {
             let rendered = match cmd {
+                crate::cli::args::DoctorCommand::Check => {
+                    super::domains::doctor_check::render_human(value)
+                }
                 crate::cli::args::DoctorCommand::ReindexThreads => {
                     super::domains::history_cmd::render_doctor_human(value)
                 }
@@ -659,6 +669,7 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
             | CliCommand::Version
             | CliCommand::Auth(_)
             | CliCommand::Repl(_)
+            | CliCommand::Uninstall(_)
             | CliCommand::Board(BoardCommand::Watch { .. }),
         )
         | None => {}

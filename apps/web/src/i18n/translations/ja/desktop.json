@@ -444,6 +444,7 @@
   "desktop.updates.installFailedDescription": "アップデート{version}をインストールできませんでした。{message}",
   "desktop.updates.installInstallerAction": "インストールして再起動…",
   "desktop.updates.lastInstallBlocked": "GOAT のフォルダーから {process} がまだ実行されていたため、アップデート v{version} をインストールできませんでした。そのプロセスを終了するか、タスク マネージャーで終了してから、もう一度アップデートをインストールしてください。",
+  "desktop.updates.lastInstallBusy": "GOAT の別のインストールまたはアンインストールが実行中か、終わったばかりだったため、アップデート v{version} をインストールできませんでした。もう一度アップデートを確認してください。",
   "desktop.updates.lastInstallCustomFolder": "GOAT がアップデートで置き換えられないカスタムフォルダーにインストールされているため、アップデート v{version} をインストールできませんでした: {folder}。GOAT をアンインストールしてから、新しいインストーラーを実行してください。",
   "desktop.updates.lastInstallFailed": "アップデート v{version} をインストールできませんでした (インストーラーの終了コード {code})。インストール済みのバージョンは変更されていません。",
   "desktop.updates.lastInstallHelperError": "アップデート v{version} をインストールできませんでした: {detail}。インストール済みのバージョンは変更されていません。",

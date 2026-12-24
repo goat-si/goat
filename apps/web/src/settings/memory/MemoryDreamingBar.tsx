@@ -7,6 +7,8 @@ import { ModelChip } from "../../providers/ModelChip.tsx";
 import { RemoteProvidersScope } from "../../providers/RemoteProvidersScope.tsx";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip.tsx";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
+import { CARD_SURFACE } from "../../cardSurface.ts";
+import { DANGER_TEXT } from "../projects/styles.tsx";
 
 export interface MemoryDreamingBarProps {
   readonly detail: MemoryStatusDetail;
@@ -264,9 +266,7 @@ export function MemoryDreamingBar({
       data-memory-dream-resolved-mode={detail.dreamResolvedMode ?? "deterministic"}
       data-memory-dream-badge-state={badgeState}
       style={{
-        backgroundColor: "var(--goat2-surface, #FFFFFF)",
-        border: "1px solid var(--goat2-border, #ECECEC)",
-        borderRadius: 12,
+        ...CARD_SURFACE,
         padding: "12px 16px",
         display: "flex",
         flexDirection: "column",
@@ -291,11 +291,7 @@ export function MemoryDreamingBar({
                 display: "inline-flex",
                 alignItems: "center",
                 gap: 5,
-                padding: "2px 8px",
-                borderRadius: 999,
-                backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                border: "1px solid var(--goat2-border, #E5E5E5)",
-                ...text(12, INK, 500),
+                ...text(12, badgeState === "failed" ? DANGER_TEXT : MUTED),
                 whiteSpace: "nowrap",
               }}
             >
@@ -381,16 +377,8 @@ export function MemoryDreamingBar({
             role="radiogroup"
             aria-label={webT("settings.memory.dreamBar.routingModeAria")}
             data-memory-dream-routing=""
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 2,
-              padding: 2,
-              borderRadius: 9,
-              backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-              border: "1px solid var(--goat2-border, #ECECEC)",
-              flexShrink: 0,
-            }}
+            className="goat2-segmented"
+            style={{ flexShrink: 0 }}
           >
             <button
               type="button"
@@ -401,24 +389,7 @@ export function MemoryDreamingBar({
               onClick={() => {
                 if (mode !== "auto") onUpdateDreamModel({ mode: "auto" });
               }}
-              style={{
-                all: "unset",
-                boxSizing: "border-box",
-                cursor: disabled || !detail.hasV2Fields ? "default" : "pointer",
-                opacity: disabled || !detail.hasV2Fields ? 0.55 : 1,
-                height: 24,
-                paddingInline: 9,
-                borderRadius: 7,
-                display: "inline-flex",
-                alignItems: "center",
-                backgroundColor: mode === "auto" ? "var(--goat2-surface, #FFFFFF)" : "transparent",
-                boxShadow:
-                  mode === "auto"
-                    ? "var(--goat2-border-strong, #DFDFDF) 0px 0px 0px 1px inset"
-                    : undefined,
-                ...text(12, mode === "auto" ? INK : MUTED, mode === "auto" ? 600 : 500),
-                whiteSpace: "nowrap",
-              }}
+              className="goat2-segment"
             >
               {webT("settings.memory.dreamBar.autoOption")}
             </button>
@@ -431,23 +402,7 @@ export function MemoryDreamingBar({
               onClick={() => {
                 if (!isDeterministicOnly) onUpdateDreamModel({ mode: "deterministic_only" });
               }}
-              style={{
-                all: "unset",
-                boxSizing: "border-box",
-                cursor: disabled || !detail.hasV2Fields ? "default" : "pointer",
-                opacity: disabled || !detail.hasV2Fields ? 0.55 : 1,
-                height: 24,
-                paddingInline: 9,
-                borderRadius: 7,
-                display: "inline-flex",
-                alignItems: "center",
-                backgroundColor: isDeterministicOnly ? "var(--goat2-surface, #FFFFFF)" : "transparent",
-                boxShadow: isDeterministicOnly
-                  ? "var(--goat2-border-strong, #DFDFDF) 0px 0px 0px 1px inset"
-                  : undefined,
-                ...text(12, isDeterministicOnly ? INK : MUTED, isDeterministicOnly ? 600 : 500),
-                whiteSpace: "nowrap",
-              }}
+              className="goat2-segment"
             >
               {webT("settings.memory.dreamBar.deterministicOption")}
             </button>
@@ -475,7 +430,7 @@ export function MemoryDreamingBar({
               gap: 6,
               height: 28,
               paddingInline: 12,
-              borderRadius: 8,
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               cursor: isRunning || disabled || !detail.hasV2Fields ? "default" : "pointer",
               opacity: isRunning || disabled || !detail.hasV2Fields ? 0.5 : 1,
               backgroundColor: "var(--goat2-surface, #FFFFFF)",
@@ -504,7 +459,7 @@ export function MemoryDreamingBar({
                 justifyContent: "center",
                 height: 28,
                 paddingInline: 10,
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 cursor: disabled ? "default" : "pointer",
                 opacity: disabled ? 0.5 : 1,
                 backgroundColor: "var(--goat2-surface, #FFFFFF)",
@@ -530,9 +485,8 @@ export function MemoryDreamingBar({
             alignItems: "center",
             gap: 8,
             padding: "7px 10px",
-            borderRadius: 8,
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-            border: "1px solid var(--goat2-border, #ECECEC)",
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
+            backgroundColor: "var(--surface-code-well)",
             ...text(12, INK, 500),
           }}
         >
@@ -547,7 +501,7 @@ export function MemoryDreamingBar({
           data-memory-dream-bar-error=""
           style={{
             padding: "7px 10px",
-            borderRadius: 8,
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
             border: "1px solid var(--goat2-danger, #D83A3A)",
             ...text(12, "var(--goat2-danger, #D83A3A)", 500),

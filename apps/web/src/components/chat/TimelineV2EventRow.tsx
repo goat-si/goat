@@ -4,7 +4,6 @@ import { useAtomValue } from "@effect/atom-react";
 import { environmentThreadDetails } from "../../state/threads";
 import {
   subagentGroupSummary,
-  summarizeSubagentStatuses,
 } from "@goat2/client/runtime/state/subagentDisplay";
 import { memo, use, useState } from "react";
 import ChatMarkdown from "../ChatMarkdown";
@@ -22,8 +21,13 @@ import { SecretRequestCard } from "../../secrets/deferredSecretRequestCard.tsx";
 import { HandoffCard } from "./HandoffCard";
 import { TimelineRowCtx, type TimelineRow } from "./timelineRowContext";
 import { v2EventPresentation, subagentGroupTiming } from "./TimelineV2EventRow.logic";
+import "../../i18n/groups/threadView.ts";
+import { subagentCountsText } from "../../timeline/threadStateText.ts";
+import { useWebLocale, useWebT } from "../../i18n/index.ts";
 
 export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "event" }> }) {
+  const t = useWebT();
+  const locale = useWebLocale();
   const ctx = use(TimelineRowCtx);
   const { item, visibility, sourceThreadId } = row.projectedItem;
   if (item.type === "subagent" && (row.subagents?.length ?? 1) > 1) {
@@ -58,7 +62,7 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
       />
     );
   }
-  const presentation = v2EventPresentation(item);
+  const presentation = v2EventPresentation(item, locale);
   const Icon = presentation.icon;
   if (item.type === "error") {
     return (
@@ -96,13 +100,13 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
             </span>
           ) : null}
           {presentation.detail ? (
-            <span className="min-w-0 flex-1 truncate text-muted-foreground/65">
+            <span className="min-w-0 flex-1 truncate text-secondary-label">
               {presentation.detail}
             </span>
           ) : null}
           {visibility !== "local" ? (
             <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-3xs text-muted-foreground">
-              {visibility === "inherited" ? "Inherited" : "Synthetic"}
+              {t(visibility === "inherited" ? "threadView.inherited" : "threadView.synthetic")}
             </span>
           ) : null}
           <ChevronDownIcon className="size-3 shrink-0 text-muted-foreground/60 transition-transform group-open:rotate-180" />
@@ -121,8 +125,8 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
             </div>
           ) : null}
           {visibility === "inherited" ? (
-            <p className="mt-1 font-mono text-3xs text-muted-foreground/65">
-              From {sourceThreadId}
+            <p className="mt-1 font-mono text-3xs text-secondary-label">
+              {t("threadView.fromThread", { thread: sourceThreadId })}
             </p>
           ) : null}
           <div className={presentation.detail ? "mt-2" : undefined}>
@@ -181,7 +185,7 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
             ) : null}
             {visibility !== "local" ? (
               <span className="rounded-full bg-muted px-1.5 py-0.5 text-3xs text-muted-foreground">
-                {visibility === "inherited" ? "Inherited" : "Synthetic"}
+                {t(visibility === "inherited" ? "threadView.inherited" : "threadView.synthetic")}
               </span>
             ) : null}
           </div>
@@ -198,8 +202,8 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
             </div>
           ) : null}
           {visibility === "inherited" ? (
-            <p className="mt-1 font-mono text-3xs text-muted-foreground/65">
-              From {sourceThreadId}
+            <p className="mt-1 font-mono text-3xs text-secondary-label">
+              {t("threadView.fromThread", { thread: sourceThreadId })}
             </p>
           ) : null}
           <div className="mt-2">
@@ -226,6 +230,8 @@ const V2SubagentGroup = memo(function V2SubagentGroup({
 }: {
   row: Extract<TimelineRow, { kind: "event" }>;
 }) {
+  const t = useWebT();
+  const locale = useWebLocale();
   const ctx = use(TimelineRowCtx);
   const groupId = `subagent-group:${row.id}`;
   const [expanded, setExpanded] = useState(() =>
@@ -251,8 +257,17 @@ const V2SubagentGroup = memo(function V2SubagentGroup({
   });
   const summary = subagentGroupSummary(agents);
   // GOAT 2: apply v1 agentSpawnSummary.ts:34-38 wording to this inline group (916b5ccc1b2).
-  const label = `${summary.active ? "Kicked off" : "Ran"} ${members.length} ${members.length === 1 ? "agent" : "agents"}`;
-  const statusSummary = summarizeSubagentStatuses(agents.map(({ status }) => status));
+  const label = t(
+    summary.active
+      ? members.length === 1
+        ? "threadView.agentsStartedOne"
+        : "threadView.agentsStartedOther"
+      : members.length === 1
+        ? "threadView.agentsRanOne"
+        : "threadView.agentsRanOther",
+    { count: members.length },
+  );
+  const statusSummary = subagentCountsText(agents.map(({ status }) => status), locale);
   const toggleExpanded = (open: boolean) => {
     ctx.onToggleWorkEntry(row.id, expanded);
     if (open) ctx.workGroupViewState.expandedEntries.add(groupId);

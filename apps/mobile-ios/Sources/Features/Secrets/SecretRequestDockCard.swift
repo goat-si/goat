@@ -117,10 +117,10 @@ struct SecretRequestDock: View {
             ComposerSecretState.shared.requestedSheet = nil
             isSheetPresented = true
         }
-        // The sheet goes with its dock, so the thread says why an open form vanished.
+        // The sheet goes with its dock, so the thread says why an open form vanished, unless the person answered it.
         .onDisappear {
-            guard isSheetPresented, !flow.isAnswered, !viewModel.openSecretRequestIDs.contains(card.decisionID) else { return }
-            viewModel.sendErrorMessage = SecretVaultL10n.notice(.answeredElsewhere)
+            guard isSheetPresented, !viewModel.openSecretRequestIDs.contains(card.decisionID) else { return }
+            SecretSaveLedger.shared.requestEnded(routeKey) { viewModel.sendErrorMessage = SecretVaultL10n.notice(.answeredElsewhere) }
         }
         .sheet(isPresented: $isSheetPresented, onDismiss: reopenFlow) {
             SecretRequestSheet(viewModel: viewModel, card: card, flow: flow, onTakeOver: takeOver, onScan: scan, onAccounts: openAccounts)

@@ -10,8 +10,8 @@ import { computersHubState, SLACK_REFRESH_MS, slackHubState, slackStatusStore } 
 import { filterLibrary, formatBytes, libraryGroupOf, libraryItems } from "../slot-features/bot-inspector/libraryItems.ts";
 import { PINNED_COLUMNS, PINNED_ROWS, pinnedColumns, pinnedTiles, rosterRows } from "./pinnedBots.ts";
 
-const bot = (botId: string, state: BotRowData["state"] = "idle", role: BotRowData["role"] = "member"): BotRowData =>
-  ({ botId, threadId: null, name: botId, purpose: "", face: null, role, state, line: "", updatedAt: null, card: null });
+const bot = (botId: string, state: BotRowData["state"] = "idle", role: BotRowData["role"] = "member", updatedAt: string | null = null): BotRowData =>
+  ({ botId, threadId: null, name: botId, purpose: "", face: null, role, state, line: "", updatedAt, card: null });
 
 describe("pinnedTiles and rosterRows", () => {
   const rows = Array.from({ length: 10 }, (_, i) => bot("b" + i));
@@ -30,9 +30,18 @@ describe("pinnedTiles and rosterRows", () => {
     expect(pinnedTiles(rows, ids, false, 2)).toMatchObject({ hidden: 6 });
     expect(pinnedTiles(rows, ids, false, 3).shown).toHaveLength(6);
   });
-  it("lists every unpinned bot once: main first, then needs-you, then working, then the rest in host order", () => {
-    const list = [bot("z"), bot("w", "working"), bot("m", "idle", "main"), bot("n", "needs-you"), bot("p"), bot("a")];
-    expect(rosterRows(list, ["p"]).map((r) => r.botId)).toEqual(["m", "n", "w", "z", "a"]);
+  it("lists every unpinned bot once: main first, then newest first, whatever each bot is doing", () => {
+    const list = [
+      bot("z", "idle", "member", "2026-12-16T09:00:00Z"), bot("w", "working", "member", "2026-12-14T09:00:00Z"), bot("m", "idle", "main"),
+      bot("n", "needs-you", "member", "2026-12-23T09:00:00Z"), bot("p", "idle", "member", "2026-12-24T14:00:00Z"), bot("a", "idle", "member", "2026-12-24T13:34:00Z"),
+    ];
+    expect(rosterRows(list, ["p"]).map((r) => r.botId)).toEqual(["m", "a", "n", "z", "w"]);
+  });
+  it("orders equal times by id and puts bots without a readable time last, whatever order they arrive in", () => {
+    // The same moment, written with and without milliseconds and with an offset.
+    const list = [bot("x"), bot("c", "idle", "member", "2026-12-24T22:34:00+09:00"), bot("bad", "idle", "member", "soon"), bot("a", "idle", "member", "2026-12-24T13:34:00.000Z"), bot("b", "idle", "member", "2026-12-24T13:34:00Z")];
+    expect(rosterRows(list, []).map((r) => r.botId)).toEqual(["a", "b", "c", "bad", "x"]);
+    expect(rosterRows([...list].reverse(), []).map((r) => r.botId)).toEqual(["a", "b", "c", "bad", "x"]);
   });
 });
 

@@ -74,5 +74,6 @@
   "inbox.untitledThread": "Untitled thread",
   "inbox.unwatchedNotice": "This thread’s full request details have not loaded in Inbox yet. Open the thread to inspect and answer it directly.",
   "inbox.updateRemote": "Update GOAT 2 on {machine} to view and answer its requests.",
-  "inbox.waitingHeader": "Waiting ({count})"
+  "inbox.waitingHeader": "Waiting ({count})",
+  "inbox.waitingLabel": "Waiting"
 }

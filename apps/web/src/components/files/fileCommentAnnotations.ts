@@ -1,4 +1,6 @@
 import type { LineAnnotation, SelectedLineRange } from "@pierre/diffs";
+import "../../i18n/groups/fileView.ts";
+import type { useWebT } from "../../i18n/index.ts";
 
 export interface FileCommentAnnotationEntry {
   id: string;
@@ -31,8 +33,12 @@ export function normalizeFileCommentRange(range: SelectedLineRange): {
   };
 }
 
-export function formatFileCommentRange(startLine: number, endLine: number): string {
-  return startLine === endLine ? `L${startLine}` : `L${startLine} to L${endLine}`;
+export function formatFileCommentRange(
+  startLine: number,
+  endLine: number,
+  t: ReturnType<typeof useWebT>,
+): string {
+  return startLine === endLine ? `L${startLine}` : t("fileView.comment.lineRange", { start: startLine, end: endLine });
 }
 
 export function remapFileCommentAnnotations(

@@ -34,6 +34,8 @@ import {
 } from "./streamRecovery.ts";
 import { withDeviceHubQuery } from "@goat2/client/runtime/device/hubAccess";
 import type { DeviceScreenSize, DeviceStreamTarget } from "~/lib/deviceStream.types.ts";
+import "../i18n/groups/surfaceView.ts";
+import { webT } from "../i18n/index.ts";
 
 // Part 13 P13-2: the screen and target shapes live in the kit, where the phone viewer feature reads them too.
 export type { DeviceScreenSize, DeviceStreamTarget };
@@ -183,7 +185,6 @@ const IOS_MAX_STALLS = 3;
 const TICKET_PROOF_MS = 10_000;
 // One failed snapshot can be a blip; after this many the picture on screen no longer counts as current.
 const SNAPSHOT_MAX_FAILURES = 2;
-const NO_VIDEO_DETAIL = "No video received from the device. Reconnect to try again.";
 const FRAME_DURATION_US = 16_667;
 const SEMU_MAGIC = 0x53454d55;
 const SEMU_HEADER_BYTES = 16;
@@ -805,7 +806,7 @@ export function createDeviceStreamClient(
 
   const showSnapshots = () => {
     // A fixed Duo panel has no picture of its own to fall back on: the panel returns to the main feed.
-    if (target.videoOnly) return fail(NO_VIDEO_DETAIL);
+    if (target.videoOnly) return fail(webT("surfaceView.noVideo"));
     abandonLive();
     firstFrame = false;
     if (!recovering) {
@@ -815,7 +816,7 @@ export function createDeviceStreamClient(
       snapshotState = "none";
       snapshotFailures = 0;
       reportSnapshots(true);
-      setStatus("connecting", "Live video is unavailable. Loading a snapshot…");
+      setStatus("connecting", webT("surfaceView.loadingSnapshot"));
       if (!isDocumentHidden()) snapshots.start();
       if (platform === "android" && socket === null) {
         cancelRetry("input");
@@ -875,7 +876,7 @@ export function createDeviceStreamClient(
     snapshotState = "none";
     setCurtain(null);
     clearPicture();
-    setStatus("connecting", "The device does not answer. Reconnecting…");
+    setStatus("connecting", webT("surfaceView.deviceSilent"));
   };
 
   const mjpegPainter = createMjpegPainter({
@@ -923,7 +924,7 @@ export function createDeviceStreamClient(
     if (mjpegSince !== null && Date.now() - mjpegSince >= STABLE_CONNECTION_MS) mjpegFailures = 0;
     mjpegSince = null;
     if (recovering || mjpegFailures >= MJPEG_RETRY_DELAYS_MS.length) return showSnapshots();
-    connecting("Device stream stopped. Reconnecting…");
+    connecting(webT("surfaceView.streamStopped"));
     scheduleRetry("video", readMjpeg, retryDelay(MJPEG_RETRY_DELAYS_MS, mjpegFailures++));
   };
 
@@ -970,7 +971,7 @@ export function createDeviceStreamClient(
       lastFrameLandscape = frameLandscape;
     }
     if (!sink.present(source, width, height)) {
-      fail("Could not display the device stream. Reconnect to try again.");
+      fail(webT("surfaceView.displayFailed"));
       return;
     }
     frameReceived();
@@ -1082,7 +1083,7 @@ export function createDeviceStreamClient(
     else {
       clearGopBuffer();
       closeDecoder();
-      connecting("Video decoder restarted.");
+      connecting(webT("surfaceView.decoderRestarted"));
       requestAndroidKeyframe();
     }
   };
@@ -1284,7 +1285,7 @@ export function createDeviceStreamClient(
         // Drop stale GOP on backpressure instead of replaying up to 120 old deltas.
         clearGopBuffer();
         closeDecoder();
-        connecting("Video decoder fell behind. Requesting keyframe…");
+        connecting(webT("surfaceView.decoderKeyframe"));
         requestAndroidKeyframe();
         return;
       }
@@ -1366,7 +1367,7 @@ export function createDeviceStreamClient(
       }
       if (target.panelId && [400, 404, 405, 410].includes(response.status)) {
         await response.body?.cancel();
-        fail("This Device Hub does not provide fixed Duo display feeds.");
+        fail(webT("surfaceView.duoFeedsMissing"));
         return;
       }
       if (!response.ok || !response.body) throw new Error(`stream ${response.status}`);
@@ -1392,7 +1393,7 @@ export function createDeviceStreamClient(
               if (ownReadTimer === timer) ownReadTimer = null;
               if (videoReadTimer === timer) videoReadTimer = null;
               if (!isCurrent() || isDocumentHidden()) return;
-              retryDetail = "Device stream stopped receiving video. Reconnecting…";
+              retryDetail = webT("surfaceView.streamNoVideo");
               videoController.abort();
             }, FIRST_FRAME_TIMEOUT_MS);
             ownReadTimer = timer;
@@ -1450,7 +1451,7 @@ export function createDeviceStreamClient(
                   if (!isCurrent()) return;
                   if (target.videoOnly)
                     fail(
-                      `This browser cannot decode the Duo panel's ${avcCodecString(chunk.payload)} stream.`,
+                      webT("surfaceView.duoCodec", { codec: avcCodecString(chunk.payload) }),
                     );
                   else fallBackToMjpeg();
                   return;
@@ -1469,12 +1470,12 @@ export function createDeviceStreamClient(
         videoController.signal.removeEventListener("abort", cancelReaderOnAbort);
       }
       if (videoController.signal.aborted) {
-        retryDetail ??= "Video decoder fell behind. Reconnecting…";
+        retryDetail ??= webT("surfaceView.decoderReconnect");
       }
     } catch (cause) {
       if (!isCurrent()) return;
       retryDetail ??= videoController.signal.aborted
-        ? "Video decoder fell behind. Reconnecting…"
+        ? webT("surfaceView.decoderReconnect")
         : (cause as Error).message;
     }
     if (isCurrent()) {
@@ -1662,7 +1663,7 @@ export function createDeviceStreamClient(
           if (isDocumentHidden()) return;
           checksWithoutFrame++;
           if (checksWithoutFrame * WEBRTC_STALL_CHECK_MS >= WEBRTC_STALL_TIMEOUT_MS) {
-            retry("Device stream stalled. Reconnecting…");
+            retry(webT("surfaceView.streamStalled"));
           }
         }, WEBRTC_STALL_CHECK_MS);
       }
@@ -1686,7 +1687,7 @@ export function createDeviceStreamClient(
     };
     connection.onconnectionstatechange = () => {
       if (connection.connectionState === "failed")
-        retry("Device stream connection failed. Reconnecting…");
+        retry(webT("surfaceView.streamConnectionFailed"));
     };
     try {
       await connection.setLocalDescription(await connection.createOffer());
@@ -1716,7 +1717,7 @@ export function createDeviceStreamClient(
         iceGatheringDeadlineMs < ICE_GATHERING_MAX_TIMEOUT_MS
       ) {
         iceGatheringDeadlineMs = Math.min(iceGatheringDeadlineMs * 2, ICE_GATHERING_MAX_TIMEOUT_MS);
-        return retry("Device stream found no network candidates yet. Retrying…");
+        return retry(webT("surfaceView.streamNoCandidates"));
       }
       const response = await fetch(webRtcUrl("offer"), {
         method: "POST",
@@ -1740,12 +1741,12 @@ export function createDeviceStreamClient(
       if (!response.ok) {
         // Any other refusal means this serve-sim will not stream WebRTC.
         if (mjpegIfWebRtcStalls && response.status !== 409) return webRtcToMjpeg();
-        return retry(`Device stream offer failed (${response.status}). Retrying…`);
+        return retry(webT("surfaceView.streamOfferFailed", { status: response.status }));
       }
       const answer = decodeWebRtcAnswer(await response.json());
       if (!isCurrent()) return;
       if (Option.isNone(answer))
-        return retry("Device stream returned an invalid answer. Retrying…");
+        return retry(webT("surfaceView.streamBadAnswer"));
       await connection.setRemoteDescription(answer.value);
     } catch (cause) {
       retry((cause as Error).message);
@@ -1791,7 +1792,7 @@ export function createDeviceStreamClient(
     abandonLive();
     // MJPEG may have shown frames already: say the stream is connecting again
     // rather than leave a blank canvas until the first WebRTC frame.
-    connecting("Switching to WebRTC.");
+    connecting(webT("surfaceView.switchingWebRtc"));
     void readWebRtc(settings);
   };
 
@@ -1873,7 +1874,7 @@ export function createDeviceStreamClient(
             iosInputUnavailable = config.value.inputUnavailable === true;
             events.onInputConnected(
               iosInputAdmitted && !iosInputUnavailable,
-              iosInputUnavailable ? "Simulator input is unavailable" : undefined,
+              iosInputUnavailable ? webT("surfaceView.simulatorInputUnavailable") : undefined,
             );
             const previous = screen;
             screen = config.value;

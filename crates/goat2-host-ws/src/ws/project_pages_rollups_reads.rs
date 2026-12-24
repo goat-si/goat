@@ -101,7 +101,11 @@ fn local_page(
                 parent_thread_id: page.group.owner_thread_id.map(|id| id.0),
                 group_key: Some(ask.key),
                 omitted_count: 0,
+                archived: false,
+                subagents: false,
+                unread_count: 0,
             }],
+            update: false,
             node_id: None,
         },
     );
@@ -272,6 +276,7 @@ fn from_owner(
             Some(HostFrame::CardPage {
                 sub_id,
                 pages,
+                update: false,
                 node_id: None,
             })
         }
@@ -527,6 +532,9 @@ pub(in crate::ws) async fn peer_rows(host: Arc<dyn WsHost>, tx: Tx, sub_id: Stri
             return;
         };
         at = rows.seq;
+        if rows.unread_pending > 0 {
+            resolve_unread(&host);
+        }
         if reset || !rows.rows.is_empty() {
             let out = if reset { tx.unbounded() } else { tx.clone() };
             send(&out, rows_frame(&*host, &sub_id, rows, reset));

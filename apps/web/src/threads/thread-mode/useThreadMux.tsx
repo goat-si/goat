@@ -168,7 +168,15 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
     const partial = client.projectPages?.partial;
     if (cardsSettled && partial) {
       const missing = spaceKeys.filter(key => !spaceCards[key]);
-      if (missing.length) void client.lookupProjectCards(missing);
+      if (missing.length) void client.lookupProjectCards(missing).then(ok => {
+        if (!ok) return;
+        // The host looked and has no such thread. Another machine may just not have sent it yet, so its panes stay.
+        const cards = client.getSnapshot().state.cards;
+        const deleted = new Set(missing.filter(key => !cards[key] && !threadKeyParts(key)));
+        if (deleted.size) store.reconcile({
+          threadExists: key => deleted.has(key) ? false : null, terminalExists: () => null, machineOffline: () => false,
+        });
+      });
     }
     store.reconcile({
       threadExists: (key) => (spaceCards[key] ? true : cardsSettled && !partial ? false : null),
@@ -234,7 +242,7 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
   const renameChat = (threadKey: string, title: string) => {
     const machine = cardOf(threadKey)?.machine;
     if (machine && client.remoteThreadCommands?.() !== true) {
-      shortcutActionToast("error", remoteActionDetail("Rename thread", machine, client.remoteThreadCommands?.()));
+      shortcutActionToast("error", remoteActionDetail(t("thread.rename.title"), machine, client.remoteThreadCommands?.()));
       return;
     }
     void client.command({ type: "rename_thread", threadId: threadKey, title }).then((result) => {

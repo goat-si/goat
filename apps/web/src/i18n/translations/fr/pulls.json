@@ -9,6 +9,8 @@
   "pulls.density.compact": "Compacte",
   "pulls.density.detailed": "Détaillée",
   "pulls.detailPaneAria": "Pull request {repository}#{number}",
+  "pulls.display": "Affichage",
+  "pulls.displayAria": "Options d’affichage",
   "pulls.emptyDescription": "Les pull requests de tous les projets de cet espace de travail apparaissent ici.",
   "pulls.emptyFilteredDescription": "Élargissez le filtre d’état, d’implication ou de projet pour en voir plus.",
   "pulls.emptyFilteredTitle": "Rien ne correspond à ces filtres",

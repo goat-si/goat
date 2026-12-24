@@ -8,6 +8,10 @@
   --surface-sidebar: #F6F6F8;
   --surface-well: #FBFCFD;
   --surface-code-well: #F5F6F8;
+  --surface-page: #F1F2F4;
+  --surface-card: #FDFDFE;
+  --segment-track: #E0E4EB;
+  --segment-thumb: #FDFDFE;
   --surface-bevel-outer: #EFF1F5;
   --surface-bevel-inner: #FDFDFE;
   --surface-user-bubble: #EFF1F5;
@@ -16,6 +20,38 @@
   --surface-row-selected: #E0E4EB;
   --surface-popover: #FFFFFF;
   --well-radius: 14px;
+  /* Corner scale (DESIGN.md section 2.3). */
+  --radius-mark: 6px;
+  --radius-control: 10px;
+  --radius-row: 12px;
+  --radius-menu: 14px;
+  --radius-card: 16px;
+  --radius-bubble: 18px;
+  --radius-composer: 20px;
+  --chat-lane-max-width: 52rem;
+  /* How far a banner attached to the composer stands in from its edge (ComposerSurface.tsx). */
+  --composer-attached-inset: 1.375rem;
+  /* A secondary button is a quiet fill without a border. The tint reads on a page, a card and an open menu alike.
+     Dark danger is opaque instead, so red text stays at AA on the overlay. High contrast draws the border. */
+  --control-border: transparent;
+  /* The chosen row on a card, the composer or another raised surface (DESIGN.md section 2.3). In light it is the grey of every
+     other chosen row. In dark --surface-row-selected is the card's own colour, so there it is ink over whatever lies below and
+     differs from every palette and brightness step (a palette checks its own, appearancePaletteScope.ts raisedSelected).
+     Options that rest on a fill use the two weaker steps. */
+  --raised-row-rest: color-mix(in srgb, var(--fg-primary) 4%, transparent);
+  --raised-row-hover: color-mix(in srgb, var(--fg-primary) 7%, transparent);
+  --raised-row-selected: var(--surface-row-selected);
+  /* Cards have no edge. High contrast draws one. */
+  --card-outline: none;
+  --control-fill: color-mix(in srgb, var(--fg-primary) 7%, transparent);
+  --control-fill-hover: color-mix(in srgb, var(--fg-primary) 12%, transparent);
+  --control-fill-danger: color-mix(in srgb, var(--signal-danger) 9%, transparent);
+  --control-fill-danger-hover: color-mix(in srgb, var(--signal-danger) 14%, transparent);
+  /* A filled danger button (Delete, Stop all). The label is the ink that reads on this red, and hover moves the red away
+     from the label. A palette computes all three (appearancePaletteScope.ts dangerFill). */
+  --danger-fill: var(--signal-danger);
+  --danger-fill-hover: color-mix(in srgb, var(--danger-fill) 90%, #000000);
+  --fg-on-danger: #FFFFFF;
   --hairline-width: 1px;
   /* Window chrome scale: one bar height, button and icon size per tier (DESIGN.md section 8.2). */
   --chrome-topbar-h: 40px;
@@ -25,8 +61,8 @@
   --chrome-btn-pane: 24px;
   --chrome-btn-micro: 20px;
   --chrome-icon-stroke: 1.75;
-  --chrome-radius-btn: 6px;
-  --chrome-radius-tab: 7px;
+  --chrome-radius-btn: var(--radius-mark);
+  --chrome-radius-tab: calc(var(--radius-mark) + 1px);
   --chrome-gap-topbar: 4px;
   --chrome-gap-pane: 2px;
   --pane-header-idle-bg: var(--surface-code-well);
@@ -56,7 +92,9 @@
   --fg-secondary: #363E49;
   --fg-muted: #363E49;
   --fg-faint: #555E6B;
-  --signal-needs: #115EA6;
+  --signal-needs: #9A4708;
+  --signal-unread: #115EA6;
+  --fg-link: #115EA6;
   --signal-danger: #B51D2B;
   --signal-success: #0F6D43;
   --signal-warning: #9A4708;
@@ -79,18 +117,13 @@
   --goat2-message-bot: #EFF1F5;
   --goat2-message-user: #15171B;
   --goat2-message-user-ink: #FFFFFF;
-  /* Bot chat bubbles (owner 2026-12-07, Grok reference): the user's bubble a clearly darker neutral than the canvas,
-     the bot's a quieter surface with a 1px edge, so both read as shapes. Neutral only (FE-COLOR-RESTRAINT-01). */
+  /* Bot chat bubbles (owner 2026-12-07, Grok reference): the user's bubble a clearly darker neutral than the canvas;
+     the bot's answer is prose without a surface. Neutral only (FE-COLOR-RESTRAINT-01). */
   --goat2-bot-bubble-user: #E2E5EA;
-  --goat2-bot-bubble-bot: #EFF1F5;
-  --goat2-bot-bubble-bot-border: rgb(21 23 27 / 0.14);
   --goat2-input-bg: #EFF1F5;
-  --goat2-row-selected: #E0E4EB;
+  --goat2-row-selected: var(--surface-row-selected);
   --goat2-popover-selected: #E0E4EB;
-  --goat2-selected-strong: #E0E4EB;
-  --goat2-selected-shadow: inset 0 1px 0 var(--bevel-highlight), 0 1px 2px var(--bevel-contact-shadow);
-  --goat2-seg-track: #EFF1F5;
-  --goat2-seg-active: #FDFDFE;
+  --goat2-selected-strong: var(--surface-row-selected);
   --goat2-backdrop: #F1F2F4;
   --goat2-backdrop-scrim: rgb(21 23 27 / 38%);
   --goat2-ink: #15171B;
@@ -155,7 +188,7 @@
   --goat2-platform-material: web-standard;
   --goat2-window-corner-radius: 0px;
   --goat2-window-frame-rim: transparent;
-  --goat2-scrollbar-thumb: rgb(0 0 0 / 22%);
+  --goat2-scrollbar-thumb: color-mix(in srgb, var(--fg-primary) 50%, transparent);
   --goat2-selection-bg: rgb(1 105 204 / 18%);
   --goat2-selection-fg: inherit;
 
@@ -200,9 +233,18 @@ html.dark {
   --surface-sidebar: #101013;
   --surface-well: #16171A;
   --surface-code-well: #101114;
+  --surface-page: #0B0B0D;
+  --surface-card: #24262C;
+  --segment-track: #1C1E23;
+  --segment-thumb: #363940;
   --surface-bevel-outer: #24262C;
   --surface-bevel-inner: #2B2E35;
   --surface-user-bubble: #24262C;
+  --control-fill-danger: color-mix(in srgb, var(--signal-danger) 14%, var(--surface-shell));
+  --control-fill-danger-hover: color-mix(in srgb, var(--signal-danger) 20%, var(--surface-shell));
+  --danger-fill-hover: color-mix(in srgb, var(--danger-fill) 90%, #FFFFFF);
+  --raised-row-selected: color-mix(in srgb, var(--fg-primary) 12%, transparent);
+  --fg-on-danger: #15171B;
   --surface-row-hover: #1C1E23;
   --surface-row-active: #2C3038;
   --surface-row-selected: #23262D;
@@ -223,7 +265,9 @@ html.dark {
   --fg-secondary: #BCC2CF;
   --fg-muted: #BCC2CF;
   --fg-faint: #9BA3B3;
-  --signal-needs: #83C1FF;
+  --signal-needs: #FCD34D;
+  --signal-unread: #83C1FF;
+  --fg-link: #83C1FF;
   --signal-danger: #FF7B86;
   --signal-success: #6EE7B7;
   --signal-warning: #FCD34D;
@@ -247,17 +291,12 @@ html.dark {
   --goat2-message-user: #24262C;
   --goat2-message-user-ink: #F1F2F5;
   /* On the Recessed Precision dark canvas (#16171A): the user bubble is a clear neutral step lighter than the
-     #24262C bot bubble (and sits above the #363940 overlay rung). */
+     canvas (and sits above the #363940 overlay rung). */
   --goat2-bot-bubble-user: #3C3E44;
-  --goat2-bot-bubble-bot: #24262C;
-  --goat2-bot-bubble-bot-border: rgb(255 255 255 / 0.14);
   --goat2-input-bg: #24262C;
-  --goat2-row-selected: #23262D;
+  --goat2-row-selected: var(--surface-row-selected);
   --goat2-popover-selected: #3C3E44;
-  --goat2-selected-strong: #23262D;
-  --goat2-selected-shadow: inset 0 1px 0 var(--bevel-highlight), 0 1px 2px var(--bevel-contact-shadow);
-  --goat2-seg-track: #24262C;
-  --goat2-seg-active: #2B2E35;
+  --goat2-selected-strong: var(--surface-row-selected);
   --goat2-backdrop: rgb(0 0 0 / 68%);
   --goat2-backdrop-scrim: rgb(0 0 0 / 68%);
   --goat2-ink: #F1F2F5;
@@ -302,7 +341,7 @@ html.dark {
   --goat2-analysis-rule: rgb(255 255 255 / 8%);
   --goat2-analysis-dotted: rgb(255 255 255 / 16%);
   --goat2-analysis-bg: var(--goat2-canvas);
-  --goat2-scrollbar-thumb: rgb(255 255 255 / 26%);
+  --goat2-scrollbar-thumb: color-mix(in srgb, var(--fg-primary) calc(42% + var(--dark-lift, 0%) * 0.14), transparent);
   --goat2-selection-bg: rgb(131 193 255 / 26%);
 }
 
@@ -377,7 +416,45 @@ html[data-platform="web"] {
   --goat2-window-frame-rim: transparent;
 }
 
+/* The chat width setting: how wide the conversation and the composer are (lift-entry.css --chat-content-max-width). */
+html[data-chat-width="narrow"] { --chat-lane-max-width: 40rem; }
+html[data-chat-width="wide"] { --chat-lane-max-width: 72rem; }
+html[data-chat-width="full"] { --chat-lane-max-width: 100%; }
+
+/* A status banner or a line above the composer has the width of the banners attached to the composer (V1ThreadComposer.tsx). */
+[data-composer-lane] {
+  --composer-lane-gutter: var(--goat2-chat-gutter, clamp(16px, 4.5cqi, 48px));
+  box-sizing: border-box;
+  margin-inline: auto;
+  max-width: calc(var(--chat-lane-max-width) + 2 * var(--composer-lane-gutter));
+  /* 1px is the composer's own edge. */
+  padding-inline: calc(var(--composer-lane-gutter) + 1px + var(--composer-attached-inset));
+  width: 100%;
+}
+
+/* The person's corner setting (appearanceLayout.ts) moves the whole scale. */
+html[data-corner-radius="sharp"] {
+  --radius-mark: 2px;
+  --radius-control: 4px;
+  --radius-row: 6px;
+  --radius-menu: 6px;
+  --radius-card: 8px;
+  --radius-bubble: 12px;
+  --radius-composer: 6px;
+}
+html[data-corner-radius="soft"] {
+  --radius-mark: 8px;
+  --radius-control: 12px;
+  --radius-row: 14px;
+  --radius-menu: 16px;
+  --radius-card: 20px;
+  --radius-bubble: 22px;
+  --radius-composer: 24px;
+}
+
 html[data-high-contrast="true"] {
+  --control-border: var(--goat2-border-strong);
+  --card-outline: 1px solid var(--goat2-border-strong);
   --goat2-muted: #2E2E2E;
   --goat2-faint: #4A4A4A;
   --goat2-border: #BDBDBD;
@@ -385,7 +462,6 @@ html[data-high-contrast="true"] {
   --goat2-input-border: #8F8F8F;
   --goat2-line: #CCCCCC;
   --goat2-card-border: #A8A8A8;
-  --goat2-bot-bubble-bot-border: var(--goat2-border-strong);
   --goat2-danger-text: color-mix(in srgb, var(--goat2-danger-strong) 70%, var(--goat2-ink));
   --goat2-status-ready: color-mix(in srgb, var(--goat2-fleet-ok) 55%, var(--goat2-ink));
   --goat2-status-info: color-mix(in srgb, var(--goat2-accent-blue) 65%, var(--goat2-ink));
@@ -409,6 +485,10 @@ html.dark[data-dark-brightness] {
   --surface-row-selected: color-mix(in srgb, #23262D, #3E414A var(--dark-lift));
   --surface-row-active: color-mix(in srgb, #2C3038, #484C56 var(--dark-lift));
   --surface-popover: color-mix(in srgb, #363940, #50545D var(--dark-lift));
+  --surface-page: var(--surface-shell);
+  --surface-card: var(--surface-bevel-outer);
+  --segment-track: var(--surface-row-hover);
+  --segment-thumb: var(--surface-popover);
   --goat2-bot-bubble-user: color-mix(in srgb, #3C3E44, #575A63 var(--dark-lift));
   --fg-muted: color-mix(in srgb, #BCC2CF, #DCE0E8 var(--dark-lift));
   --fg-faint: color-mix(in srgb, #9BA3B3, #C6CBD6 var(--dark-lift));
@@ -432,18 +512,12 @@ html.dark[data-dark-brightness] {
   --goat2-surface-subtle: var(--surface-bevel-outer);
   --goat2-surface-muted: var(--surface-popover);
   --goat2-popover: var(--surface-popover);
-  --goat2-row-selected: var(--surface-row-selected);
-  --goat2-selected-strong: var(--surface-row-selected);
   --goat2-popover-selected: var(--goat2-bot-bubble-user);
   --goat2-composer: var(--surface-bevel-inner);
   --goat2-queue-bg: color-mix(in srgb, var(--goat2-composer) 94%, transparent);
   --goat2-message-user: var(--surface-user-bubble);
   --goat2-message-bot: var(--surface-bevel-outer);
-  --goat2-bot-bubble-bot: var(--surface-bevel-outer);
-  --goat2-bot-bubble-bot-border: var(--border-bevel-inner);
   --goat2-input-bg: var(--surface-bevel-outer);
-  --goat2-seg-track: var(--surface-bevel-outer);
-  --goat2-seg-active: var(--surface-bevel-inner);
   --goat2-analysis-header: color-mix(in srgb, var(--surface-shell) 94%, transparent);
   --goat2-muted: var(--fg-muted);
   --goat2-muted-soft: var(--fg-muted);
@@ -489,7 +563,7 @@ html.dark[data-dark-brightness] :is([data-v1], [data-v1-body]) {
   --sidebar: var(--surface-sidebar);
   --sidebar-control-surface: var(--goat2-sidebar-muted);
   --sidebar-row-hover: var(--surface-row-hover);
-  --sidebar-row-active: var(--surface-row-active);
+  --sidebar-row-active: var(--surface-row-selected);
   --sidebar-row-selected: var(--surface-row-selected);
   --sidebar-border: var(--goat2-border);
   --accent: var(--surface-row-hover);
@@ -550,6 +624,81 @@ code, pre, kbd:not([data-slot="kbd"]), samp {
 [data-v1] {
   --font-sans: var(--goat2-font-sans, var(--goat2-os-font-sans));
   --font-mono: var(--goat2-font-mono, var(--goat2-os-font-mono));
+}
+
+/* The one segmented control (DESIGN.md section 2.3): a track without a border and a lighter thumb without a shadow. The
+   markup keeps its own roles and keys; the thumb follows aria-selected, aria-checked, aria-pressed or data-pressed.
+   The Toggle "segmented" variant (components/ui/toggle.tsx) draws with the same two classes. Default 28px tall for
+   toolbars, data-size="lg" 34px for the tabs of a page or dialog, data-fill for equal parts over the full width
+   (data-fill="auto" shares the width by label length). */
+.goat2-segmented {
+  --segment-pad: 3px;
+  --segment-min-height: 22px;
+  align-items: stretch;
+  background-color: var(--segment-track);
+  border: 0;
+  border-radius: var(--radius-control);
+  box-shadow: none;
+  box-sizing: border-box;
+  display: inline-flex;
+  gap: 2px;
+  max-width: 100%;
+  padding: var(--segment-pad);
+}
+.goat2-segmented[data-size="lg"] { --segment-min-height: 28px; }
+.goat2-segmented[data-fill] { display: flex; }
+.goat2-segment {
+  align-items: center;
+  appearance: none;
+  background-color: transparent;
+  border: 0;
+  border-radius: max(1px, calc(var(--radius-control) - var(--segment-pad, 3px)));
+  box-shadow: none;
+  box-sizing: border-box;
+  color: var(--fg-muted);
+  cursor: pointer;
+  display: inline-flex;
+  font-family: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  gap: 5px;
+  justify-content: center;
+  line-height: 16px;
+  margin: 0;
+  min-height: var(--segment-min-height, 22px);
+  min-width: 0;
+  padding: 3px 10px;
+  text-align: center;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+  white-space: nowrap;
+}
+.goat2-segmented[data-size="lg"] > .goat2-segment { padding-inline: 12px; }
+.goat2-segmented[data-fill] > .goat2-segment { flex: 1 1 0%; padding-inline: 4px; }
+.goat2-segmented[data-fill="auto"] > .goat2-segment { flex: 1 1 auto; }
+.goat2-segment:hover:not(:disabled, [aria-disabled="true"]) {
+  background-color: color-mix(in srgb, var(--segment-thumb) 45%, transparent);
+  color: var(--fg-primary);
+  transition-duration: 0ms;
+}
+.goat2-segment:is([aria-selected="true"], [aria-checked="true"], [aria-pressed="true"], [data-pressed], [data-popup-open]),
+.goat2-segment:is([aria-selected="true"], [aria-checked="true"], [aria-pressed="true"], [data-pressed], [data-popup-open]):hover:not(:disabled, [aria-disabled="true"]) {
+  background-color: var(--segment-thumb);
+  color: var(--fg-primary);
+}
+.goat2-segment:is([aria-selected="true"], [aria-checked="true"], [aria-pressed="true"], [data-pressed]) { font-weight: 600; }
+.goat2-segment:is(:disabled, [aria-disabled="true"]) { cursor: default; opacity: 0.55; }
+.goat2-segment:focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: 0; }
+html[data-high-contrast="true"] .goat2-segmented { box-shadow: inset 0 0 0 1px var(--goat2-border-strong); }
+@media (forced-colors: active) {
+  .goat2-segment:is([aria-selected="true"], [aria-checked="true"], [aria-pressed="true"], [data-pressed]) {
+    background-color: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .goat2-segment { transition: none; }
 }
 
 /* OS-native window chrome & material guards (Windows Fluent/Mica solid neutral & Linux GTK/Wayland opaque safety).
@@ -627,7 +776,11 @@ html:is([data-platform="win32"], [data-platform="linux"]) :is([data-slot="kbd"],
 [data-host-app] [data-frame] { height: 100% !important; }
 [data-frame] > div { width: 100% !important; height: 100% !important; }
 [data-active="false"] { background-color: transparent !important; box-shadow: none !important; }
-[data-selected="true"]:not(mark) { background-color: var(--goat2-selected-strong) !important; box-shadow: var(--goat2-selected-shadow) !important; }
+/* The one selected row (DESIGN.md section 2.3): the fill alone, no border and no shadow. A row on a card sets --selected-fill. */
+[data-selected="true"]:not(mark) { background-color: var(--selected-fill, var(--surface-row-selected)) !important; border-color: transparent !important; box-shadow: none !important; }
+/* A card that takes the focus shows the ring in place of its edge. The edge is an inline style (cardSurface.ts), so only
+   !important reaches it. */
+[style*="--card-outline"]:focus-visible { outline: 2px solid var(--goat2-focus-ring) !important; outline-offset: 2px !important; }
 [role="button"]:not([aria-disabled="true"]) { cursor: default; }
 [data-spin] { animation: goat2-spin 0.9s linear infinite; transform-origin: 50% 50%; }
 @keyframes goat2-spin { to { transform: rotate(360deg); } }
@@ -642,6 +795,8 @@ html[data-reduced-motion="true"] *::after {
   transition-duration: 0.001ms !important;
   scroll-behavior: auto !important;
 }
+/* The rule above does not reach into the file tree's shadow root (pierre-tree-theme.ts). */
+html[data-reduced-motion="true"] { --goat-tree-loading: none; }
 
 /* Desktop shell (hiddenInset): the top bar moves the window; controls stay clickable. */
 [data-desktop] [data-topbar],
@@ -705,18 +860,41 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   flex-direction: column;
   flex: 0 1 auto;
   gap: 4px;
-  margin-top: -4px;
+  /* Room for a wide [data-rail-count] above the first icon. */
+  margin-top: -7px;
   min-height: 0;
   overflow-y: auto;
-  padding-top: 4px;
+  padding-top: 7px;
   scrollbar-width: none;
   width: 100%;
 }
+/* Every count on the rail, for the bots, the inbox and the updates. One digit sits on the icon's empty corner. A wider count
+   rises above the icon, so it covers nothing at "99+". */
+[data-rail-count] {
+  align-items: center;
+  border-radius: 9999px;
+  box-sizing: border-box;
+  display: flex;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  height: 14px;
+  justify-content: center;
+  line-height: 1;
+  min-width: 14px;
+  padding-inline: 2px;
+  pointer-events: none;
+  position: absolute;
+  right: -4px;
+  top: -4px;
+  white-space: nowrap;
+}
+[data-rail-count="wide"] { top: -7px; }
 [data-rail-icon] { position: relative; flex-shrink: 0; }
 [data-rail-footer] { align-items: center; display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; }
 [data-rail-account-dock] {
   border: 1px dashed var(--border-strong);
-  border-radius: 4px;
+  border-radius: max(1px, calc(var(--radius-mark) - 2px));
   box-sizing: border-box;
   height: 30px;
   width: 30px;
@@ -724,7 +902,7 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
 [data-rail-dock-over] { background: var(--surface-shell); border-color: var(--fg-primary); }
 [data-rail-insert]::after {
   background: var(--fg-primary);
-  border-radius: 4px;
+  border-radius: max(1px, calc(var(--radius-mark) - 2px));
   content: "";
   height: 2px;
   inset-inline: 0;
@@ -1226,6 +1404,18 @@ html[data-reduced-motion="true"] [data-resize-handle]:hover > [data-resize-rail=
 :where([data-v1]:not(iframe))::-webkit-scrollbar-thumb:hover {
   background: var(--app-scrollbar-thumb-hover);
 }
+/* Forced colours leave a thumb in the page's own faint grey. Take the system's text colour, still only while it shows. */
+@media (forced-colors: active) {
+  :root, [data-v1] {
+    --app-scrollbar-thumb: CanvasText !important;
+    --app-scrollbar-thumb-hover: Highlight !important;
+    --goat2-scrollbar-thumb: CanvasText !important;
+  }
+  :where(:not(iframe))::-webkit-scrollbar-thumb,
+  :is([data-slot="scroll-area-thumb"], [data-v1] [role="scrollbar"] > *) {
+    forced-color-adjust: none;
+  }
+}
 [data-v1]:not(iframe, [data-goat2-scroll-hover], [data-goat2-scrolling])::-webkit-scrollbar-thumb,
 [data-v1] :not(iframe, [data-goat2-scroll-hover], [data-goat2-scrolling])::-webkit-scrollbar-thumb {
   background: transparent;
@@ -1274,7 +1464,7 @@ html[data-reduced-motion="true"] [data-resize-handle]:hover > [data-resize-rail=
   align-items: center;
   justify-content: center;
   gap: 6px;
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   border: var(--hairline-width, 1px) solid var(--goat2-input-border);
   background-color: var(--goat2-surface-subtle);
   color: var(--goat2-ink);
@@ -1327,7 +1517,7 @@ html[data-reduced-motion="true"] [data-resize-handle]:hover > [data-resize-rail=
   width: 28px;
   height: 28px;
   padding: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background-color: transparent;
   border-color: transparent;
   color: var(--goat2-muted);
@@ -1436,7 +1626,7 @@ html[data-reduced-motion="true"] [data-resize-handle]:hover > [data-resize-rail=
   appearance: none;
   -webkit-appearance: none;
   box-sizing: border-box;
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   border: var(--hairline-width, 1px) solid var(--goat2-input-border);
   background-color: var(--goat2-input-bg);
   color: var(--goat2-ink);
@@ -1462,7 +1652,7 @@ html[data-reduced-motion="true"] [data-resize-handle]:hover > [data-resize-rail=
 .goat2-menu {
   background-color: var(--surface-popover, var(--goat2-popover));
   border: var(--hairline-width, 1px) solid var(--goat2-input-border);
-  border-radius: 9px;
+  border-radius: var(--radius-menu);
   box-shadow: var(--goat2-shadow-popover);
   padding: 4px;
   min-width: 132px;
@@ -1475,7 +1665,7 @@ html[data-reduced-motion="true"] [data-resize-handle]:hover > [data-resize-rail=
   align-items: center;
   width: 100%;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background-color: transparent;
   color: var(--goat2-ink);
   font-family: inherit;
@@ -1498,7 +1688,7 @@ html[data-reduced-motion="true"] [data-resize-handle]:hover > [data-resize-rail=
 .goat2-code-well {
   background-color: var(--surface-code-well);
   border: var(--hairline-width, 1px) solid var(--goat2-border);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--goat2-ink);
   font-family: var(--font-mono, var(--goat2-os-font-mono));
   font-size: 12px;
@@ -1517,7 +1707,7 @@ select:not([aria-hidden="true"]):not([hidden]),
   -webkit-appearance: none;
   -moz-appearance: none;
   box-sizing: border-box;
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   border: var(--hairline-width, 1px) solid var(--goat2-input-border);
   background-color: var(--goat2-surface-subtle);
   color: var(--goat2-ink);
@@ -1577,7 +1767,7 @@ select:not([aria-hidden="true"]):not([hidden]):disabled,
   align-items: center;
   background: none;
   border: none;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--goat2-ink);
   cursor: pointer;
   display: flex;

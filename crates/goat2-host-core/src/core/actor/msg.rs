@@ -31,7 +31,7 @@ pub struct NewInput {
 
 impl NewInput {
     /// A host-generated message with the thread's normal follow-up mode and no caller attribution.
-    pub(crate) fn system(text: String, client_request_id: String) -> Self {
+    pub fn system(text: String, client_request_id: String) -> Self {
         Self {
             from: InputSource::System,
             text,
@@ -63,6 +63,18 @@ pub type Reply<T> = oneshot::Sender<Result<T, Refusal>>;
 pub struct InputAck {
     pub input_id: InputId,
     pub run_id: Option<RunId>,
+    /// The thread already had this input: a redelivery, answered from its log.
+    pub repeated: bool,
+}
+
+impl InputAck {
+    pub(super) fn prior(input_id: InputId) -> Self {
+        Self {
+            input_id,
+            run_id: None,
+            repeated: true,
+        }
+    }
 }
 
 /// Queue edits (`input.changed`).
@@ -332,7 +344,9 @@ pub enum Msg {
     Forget,
     ChildResult {
         outcome: ChildOutcome,
-        delivered_in_wait: bool,
+        /// Found by a restart or a recovery, not sent by the child: dropped when the parent's log
+        /// has the child's result by the time this is taken.
+        only_if_running: bool,
     },
     Permit(RunPermit),
     DiskPermit {

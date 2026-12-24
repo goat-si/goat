@@ -34,9 +34,23 @@ pub(crate) fn backend(origin: &str, gh_version: Option<&'static str>) -> GitHubB
     backend_with_socket(origin, gh_version, false)
 }
 
+/// [backend] whose time is `clock`.
+pub(crate) fn backend_with_clock(origin: &str, clock: fn() -> u64) -> GitHubBackend {
+    build(origin, clock, None, false)
+}
+
 /// [backend], with gh reporting an `http_unix_socket` when `socket` is set.
 pub(crate) fn backend_with_socket(
     origin: &str,
+    gh_version: Option<&'static str>,
+    socket: bool,
+) -> GitHubBackend {
+    build(origin, fixed_clock, gh_version, socket)
+}
+
+fn build(
+    origin: &str,
+    clock: fn() -> u64,
     gh_version: Option<&'static str>,
     socket: bool,
 ) -> GitHubBackend {
@@ -48,7 +62,7 @@ pub(crate) fn backend_with_socket(
     GitHubBackend::with_parts(
         config,
         Some(origin.to_owned()),
-        fixed_clock,
+        clock,
         Arc::new(move |_| async move { gh_version.map(str::to_owned) }.boxed()),
         Arc::new(move || async move { socket }.boxed()),
     )

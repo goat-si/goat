@@ -74,36 +74,87 @@
   mark[data-mark-rank="1"] {
   background-color: var(--mark-color);
   color: var(--mark-ink, inherit);
+
+  /* A link and a file name have the ink of the words around them. A file has its icon, a link gets a line. */
+  & :is(a:not([data-context-chip-appearance]), [data-context-chip-appearance="link"]) {
+    color: inherit;
+    outline-color: currentColor;
+  }
+
+  & a:not([data-context-chip-appearance], :has([data-slot="context-chip-label"])) {
+    text-decoration: underline 1px currentColor;
+  }
+
+  /* Code keeps its own ground, so it keeps its own ink. */
+  & code {
+    background-color: var(--surface-code-well);
+    color: var(--fg-primary);
+  }
+}
+
+/* Room for the fill, on both ends of every line. Padding above and below an inline box does not move the lines. */
+[data-mark-intensity][data-mark-shape="highlighter"] .chat-markdown mark[data-mark-rank="1"] {
+  padding-inline: 2px;
 }
 
 [data-mark-shape="plate"] .chat-markdown mark[data-mark-rank="1"] {
-  border-radius: 4px;
-  box-shadow: 0 0 0 2px var(--mark-color);
+  border-radius: var(--radius-mark);
+  padding: 2px 4px;
 }
 
+/* Full rounding is the person's own choice of shape here, so the corner scale does not apply. */
 [data-mark-shape="pill"] .chat-markdown mark[data-mark-rank="1"] {
   border-radius: 999px;
-  box-shadow:
-    -3px 0 0 2px var(--mark-color),
-    3px 0 0 2px var(--mark-color);
+  padding: 2px 8px;
 }
 
 [data-mark-shape="underline"] .chat-markdown mark[data-mark-rank="1"] {
   text-decoration: underline 3px var(--mark-color);
 }
 
-/* A band tints the whole block that holds the conclusion, on every side alike. */
+/* A band tints the whole block that holds the conclusion, on every side alike. The shadow adds 4px to the corner. */
 [data-mark-intensity][data-mark-shape="band"] .chat-markdown [data-has-mark-rank="1"] {
-  border-radius: 6px;
+  border-radius: calc(var(--radius-control) - 4px);
   background-color: color-mix(in srgb, var(--mark-color-1) 16%, transparent);
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--mark-color-1) 16%, transparent);
 }
 
 @media (forced-colors: active) {
-  [data-mark-intensity] .chat-markdown mark[data-mark-rank="1"] {
+  /* The browser gives every mark element the ink of its own highlight, which is black on a black page. */
+  html .chat-markdown mark[data-mark-rank] {
     forced-color-adjust: none;
+    background-color: transparent;
+    color: CanvasText;
+
+    & :is(a, [data-context-chip-appearance="link"]) {
+      color: LinkText;
+    }
+
+    & code {
+      background-color: Canvas;
+      color: CanvasText;
+    }
+
+    & [data-context-chip-appearance="pill"] {
+      forced-color-adjust: auto;
+    }
+  }
+
+  [data-mark-intensity] .chat-markdown mark[data-mark-rank][data-mark-tone] {
+    --mark-color: currentColor;
+  }
+
+  [data-mark-intensity][data-mark-shape] .chat-markdown mark[data-mark-rank="1"] {
     background-color: Mark;
-    box-shadow: none;
     color: MarkText;
+
+    & :is(a, [data-context-chip-appearance="link"]) {
+      color: inherit;
+    }
+
+    & code {
+      background-color: Canvas;
+      color: CanvasText;
+    }
   }
 }

@@ -24,8 +24,6 @@ import {
   MONO_TEXT,
   PRIMARY_BUTTON,
   SECONDARY_BUTTON,
-  SEGMENT_TRACK,
-  segmentButtonStyle,
   SUBTLE_BOX_STYLE,
 } from "./styles.tsx";
 
@@ -419,7 +417,7 @@ export function AddProjectCard({
               justifyContent: "space-between",
               gap: 8,
               padding: "5px 8px",
-              borderRadius: 6,
+              borderRadius: "var(--radius-mark)",
               border: "1px solid var(--goat2-border, #ECECEC)",
               backgroundColor: "var(--goat2-surface, #FFFFFF)",
               cursor: "pointer",
@@ -442,7 +440,7 @@ export function AddProjectCard({
       />
 
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-        <div style={SEGMENT_TRACK} role="group" aria-label={webT("settings.projects.add.modeGroupAria")}>
+        <div className="goat2-segmented" role="group" aria-label={webT("settings.projects.add.modeGroupAria")}>
           <button
             type="button"
             aria-pressed={activeMode === "folder"}
@@ -451,7 +449,7 @@ export function AddProjectCard({
               setMode("folder");
               setError(null);
             }}
-            style={segmentButtonStyle(activeMode === "folder")}
+            className="goat2-segment"
           >
             {webT("settings.projects.add.modeFolder")}
           </button>
@@ -465,7 +463,7 @@ export function AddProjectCard({
                 setCopiedCloneCmd(false);
                 setError(null);
               }}
-              style={segmentButtonStyle(activeMode === "clone")}
+              className="goat2-segment"
             >
               {webT("settings.projects.add.modeClone")}
             </button>
@@ -478,7 +476,7 @@ export function AddProjectCard({
               setMode("title");
               setError(null);
             }}
-            style={segmentButtonStyle(activeMode === "title")}
+            className="goat2-segment"
           >
             {webT("settings.projects.add.modeTitle")}
           </button>
@@ -610,7 +608,7 @@ export function AddProjectCard({
 
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             <span style={text(12, INK, 500)}>{webT("settings.projects.add.cloneProtocolLabel")}</span>
-            <div style={SEGMENT_TRACK} role="group" aria-label={webT("settings.projects.add.cloneProtocolAria")}>
+            <div className="goat2-segmented" role="group" aria-label={webT("settings.projects.add.cloneProtocolAria")}>
               <button
                 type="button"
                 aria-pressed={cloneProtocol === "https"}
@@ -619,7 +617,7 @@ export function AddProjectCard({
                   setCloneProtocol("https");
                   setCopiedCloneCmd(false);
                 }}
-                style={segmentButtonStyle(cloneProtocol === "https")}
+                className="goat2-segment"
               >
                 HTTPS
               </button>
@@ -631,7 +629,7 @@ export function AddProjectCard({
                   setCloneProtocol("ssh");
                   setCopiedCloneCmd(false);
                 }}
-                style={segmentButtonStyle(cloneProtocol === "ssh")}
+                className="goat2-segment"
               >
                 SSH
               </button>
@@ -722,7 +720,7 @@ export function AddProjectCard({
                       ...MONO_TEXT,
                       ...text(12, INK),
                       padding: "6px 8px",
-                      borderRadius: 6,
+                      borderRadius: "var(--radius-mark)",
                       border: "1px solid var(--goat2-border, #ECECEC)",
                       backgroundColor: "var(--goat2-surface, #FFFFFF)",
                       overflowX: "auto",

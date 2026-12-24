@@ -11,7 +11,6 @@
 // ancestor (project, parent) is capped at a quarter of the row (and a fixed rem cap on wide rows), so a long parent title
 // (a first-message fallback can run past 100 characters) ellipsizes with its full text in the tooltip, and the title
 // keeps the larger share of the row instead of shrinking to its 40px floor.
-import { FolderIcon } from "./components/solar";
 import { MiddleTruncate } from "./components/ui/middle-truncate";
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem, WorkspaceBreadcrumbSeparator, WorkspaceBreadcrumbText } from "./components/WorkspaceBreadcrumb";
 import { V1Boundary } from "./V1Boundary";
@@ -31,13 +30,13 @@ export function ThreadHeaderBreadcrumb({ project, title, parent, launchedBy, onO
         <WorkspaceBreadcrumb ariaLabel={t("thread.breadcrumb.aria")} className="flex-1 overflow-clip [overflow-clip-margin:2px] @max-[4rem]/thread-header:opacity-0 @max-[4rem]/thread-header:focus-within:opacity-100">
           {project ? (
             <>
-              <WorkspaceBreadcrumbItem className={showParent ? "max-w-[min(12rem,25%)] shrink" : "max-w-1/2 shrink"}>
-                <span data-thread-header-project="" className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-sm font-normal text-muted-foreground">
-                  <FolderIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground/85" />
+              {/* Under 8rem the title gets the whole row: the project was cut to a letter or less beside its "/". */}
+              <WorkspaceBreadcrumbItem className={(showParent ? "max-w-[min(12rem,25%)] shrink" : "max-w-1/2 shrink") + " @max-[8rem]/thread-header:hidden"}>
+                <span data-thread-header-project="" className="inline-flex min-w-0 max-w-full items-center rounded-sm font-normal text-muted-foreground">
                   <MiddleTruncate data-slot="workspace-breadcrumb-text" value={project} showTitle={false} variant="cap-aligned" />
                 </span>
               </WorkspaceBreadcrumbItem>
-              <WorkspaceBreadcrumbSeparator>
+              <WorkspaceBreadcrumbSeparator className="@max-[8rem]/thread-header:hidden">
                 <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>
               </WorkspaceBreadcrumbSeparator>
             </>

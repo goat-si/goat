@@ -9,10 +9,16 @@ use goat2_contracts::{
 };
 use std::{cmp::Reverse, sync::Mutex};
 
+#[path = "project_pages_archived.rs"]
+mod archived;
 #[path = "project_pages_cross.rs"]
 mod cross_machine;
 #[path = "project_pages_list.rs"]
 mod fleet_list;
+#[path = "project_pages_fold.rs"]
+mod fold;
+#[path = "project_pages_fold_feed.rs"]
+mod fold_feed;
 #[path = "project_pages_hidden.rs"]
 mod hidden;
 #[path = "project_pages_terminal.rs"]
@@ -23,6 +29,8 @@ use cross_machine::{
     CrossLaunchKey, cross_launch_key, fleet_family_ids, fleet_live_launchers,
     folded_launcher_cross_machine, window_cross_launch,
 };
+pub(super) use fold::PAGE_UPDATE_EVERY;
+use fold_feed::snapshot_cards;
 use hidden::Coverage;
 pub(super) use hidden::Hidden;
 pub(super) use terminal_read::terminal;
@@ -118,31 +126,9 @@ fn ordinary(card: &ThreadCard) -> bool {
 
 fn quiet(card: &ThreadCard) -> bool {
     card.kind == ThreadKind::User
-        && card.bot_id.is_none()
-        && card.bot_work_kind.is_none()
         && card.parent.is_none()
-        && card.side_chat_of.is_none()
-        && card.forked_from.is_none()
         && card.children.total == 0
-        && card.archived_at.is_none()
-        && card.pinned_at.is_none()
-        && card.snoozed_until.is_none()
-        && card.woke_at.is_none()
-        && card.settled_override != Some(SettledOverride::Active)
-        && card.active_run_id.is_none()
-        && card.fenced.is_none()
-        && matches!(card.status, ThreadStatus::Idle | ThreadStatus::Failed)
-        && card.needs_you.is_none()
-        && card.open_asks == 0
-        && card.open_resends.unwrap_or_default() == 0
-        && !card.queue_held
-        && card.run_stop.is_none()
-        && card.start_hold.is_none()
-        && card.provider_wait.is_none()
-        && card
-            .active_background_processes
-            .as_ref()
-            .is_none_or(Vec::is_empty)
+        && fold::at_rest(card)
 }
 
 /// Threads that launch, parent, fork or own a side chat of another card in \`cards\`.
@@ -265,6 +251,9 @@ fn window(
             total_count,
             remaining,
             omitted_count: 0,
+            archived: false,
+            subagents: false,
+            unread_count: 0,
         },
     )
 }
@@ -355,6 +344,7 @@ fn ack(tx: &Tx, sub_id: &str, pages: Vec<ProjectCardPage>, node_id: Option<Strin
         HostFrame::CardPage {
             sub_id: sub_id.to_owned(),
             pages,
+            update: false,
             node_id,
         },
     );
@@ -422,15 +412,19 @@ impl ProjectFeed {
         sort: Option<&str>,
         launch_children: bool,
         cross_machine_launch_children: bool,
+        fold_descendants: bool,
         local_node_id: Option<String>,
     ) -> Result<Self, &'static str> {
+        let cross_machine_launch_children = cross_machine_launch_children || fold_descendants;
         let launch_children = launch_children || cross_machine_launch_children;
+        let order = Order::parse(sort)?;
+        let fold = fold_descendants.then(|| fold::Fold::new(order, local_node_id.clone()));
         Ok(Self {
-            order: Order::parse(sort)?,
+            order,
             launch_children,
             cross_machine_launch_children,
             local_node_id,
-            hidden: Hidden::new(cross_machine_launch_children),
+            hidden: Hidden::new(cross_machine_launch_children, fold),
             pending: None,
             scoped: BTreeMap::new(),
             local_project_pages: Vec::new(),
@@ -489,6 +483,10 @@ impl ProjectFeed {
         local_cards: &mut Vec<ThreadCard>,
         remote_machines: &mut [goat2_mesh::remote::MachineAnswer],
     ) {
+        if self.hidden.folds() {
+            self.bootstrap_fold(local_cards, remote_machines);
+            return;
+        }
         let total_remote_omitted = u32::try_from(
             remote_machines
                 .iter()
@@ -635,12 +633,10 @@ impl ProjectFeed {
         host: &dyn WsHost,
         hub: &RemoteCards,
     ) -> Vec<ChildKey> {
-        let local_cards: Vec<ThreadCard> = host
-            .store()
-            .cards()
-            .into_iter()
-            .map(|card| host.serve_snapshot_card(card).0)
-            .collect();
+        if self.hidden.folds() {
+            return self.remote_fold(node, changes, node_omitted, host, hub);
+        }
+        let local_cards = snapshot_cards(host);
         let other_nodes: Vec<String> = self
             .remote_project_pages
             .keys()
@@ -715,32 +711,8 @@ impl ProjectFeed {
         //    an ordinary local root hidden on bootstrap before a cold peer synced its children),
         //    reveal it and recompute `local_project_pages` excluding the updated `family` while
         //    preserving already-sent cards.
-        let mut local_family_revealed = false;
-        for card in &local_cards {
-            let key = (None, card.id.0.clone());
-            if (family.contains(&key) || launch_groups.contains_key(&key))
-                && self.hidden.take_hidden(None, &card.id)
-            {
-                revealed.push((None, card.id.clone()));
-                local_family_revealed = true;
-            }
-        }
-        if local_family_revealed {
-            let local_refs: Vec<&ThreadCard> = local_cards.iter().collect();
-            let (new_local_root_hidden, new_local_project_pages) =
-                project_root_pages(&local_refs, self.order, None, &family);
-            for card in &local_refs {
-                if ordinary(card)
-                    && card.project_id.is_some()
-                    && !family.contains(&(None, card.id.0.clone()))
-                    && !new_local_root_hidden.contains(&card.id)
-                    && self.hidden.take_hidden(None, &card.id)
-                {
-                    revealed.push((None, card.id.clone()));
-                }
-            }
-            self.local_project_pages = new_local_project_pages;
-        }
+        let local_family_revealed =
+            self.reveal_local_launchers(&local_cards, &family, &mut revealed);
 
         let mut node_launch_hidden = HashSet::new();
         let mut cross_launched: HashMap<LauncherKey, Vec<ChildKey>> = HashMap::new();
@@ -833,13 +805,14 @@ impl ProjectFeed {
             );
             self.scoped.insert(node.to_owned(), node_pages);
         }
+        self.hidden.archived.hold_back(Some(node), changes, changed);
         revealed
     }
 
     pub(super) fn forget(&mut self, node: &str) {
         self.scoped.remove(node);
         self.remote_project_pages.remove(node);
-        self.hidden.remote_map().remove(node);
+        self.hidden.forget(node);
     }
 
     /// Forgets a remote peer in cross-machine launch mode, recomputing fleet launch pages and
@@ -853,14 +826,12 @@ impl ProjectFeed {
     ) -> Vec<ChildKey> {
         self.scoped.remove(node);
         self.remote_project_pages.remove(node);
-        self.hidden.remote_map().remove(node);
+        self.hidden.forget(node);
+        if self.hidden.folds() {
+            return self.forget_fold(node, host, hub);
+        }
 
-        let local_cards: Vec<ThreadCard> = host
-            .store()
-            .cards()
-            .into_iter()
-            .map(|card| host.serve_snapshot_card(card).0)
-            .collect();
+        let local_cards = snapshot_cards(host);
         let other_nodes: Vec<String> = self.remote_project_pages.keys().cloned().collect();
         let mut other_answers = Vec::new();
         let mut total_remote_omitted_u64 = 0u64;
@@ -967,18 +938,23 @@ impl ProjectFeed {
         }
         changes.retain(|change| changed(change).is_none_or(|c| !hidden.contains(&c.id)));
         self.scoped.insert(node.to_owned(), pages);
+        self.hidden.archived.hold_back(Some(node), changes, changed);
     }
 
     pub(super) fn flush(&mut self, tx: &Tx, sub_id: &str) {
+        if self.hidden.folds() {
+            self.flush_fold(tx, sub_id);
+            return;
+        }
         if self.cross_machine_launch_children {
             if self.full_flush {
                 self.full_flush = false;
                 self.scoped.clear();
                 self.pending = None;
-                ack(tx, sub_id, self.all_pages(), None);
+                self.ack_all(tx, sub_id, self.all_pages());
             } else {
                 for (node, pages) in std::mem::take(&mut self.scoped) {
-                    ack(tx, sub_id, pages, Some(node));
+                    self.ack_machine(tx, sub_id, pages, node);
                 }
             }
             return;
@@ -986,10 +962,10 @@ impl ProjectFeed {
         let remote = std::mem::take(&mut self.scoped);
         if let Some(mut pages) = self.pending.take() {
             pages.extend(remote.into_values().flatten());
-            ack(tx, sub_id, pages, None);
+            self.ack_all(tx, sub_id, pages);
         } else {
             for (node, pages) in remote {
-                ack(tx, sub_id, pages, Some(node));
+                self.ack_machine(tx, sub_id, pages, node);
             }
         }
     }

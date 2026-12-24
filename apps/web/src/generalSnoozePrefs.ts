@@ -35,11 +35,11 @@ const RESOLVED_DAY_LABELS: Readonly<Record<string, WebTranslationKey>> = {
   "Next week": "ux.snooze.nextWeek",
 };
 const WHEN_KEYS: Record<SnoozePresetDay, WebTranslationKey> = {
-  today: "settings.general.snooze.when.today", tomorrow: "settings.general.snooze.when.tomorrow",
-  monday: "settings.general.snooze.when.monday", tuesday: "settings.general.snooze.when.tuesday",
-  wednesday: "settings.general.snooze.when.wednesday", thursday: "settings.general.snooze.when.thursday",
-  friday: "settings.general.snooze.when.friday", saturday: "settings.general.snooze.when.saturday",
-  sunday: "settings.general.snooze.when.sunday",
+  today: "common.generalSnoozeWhenToday", tomorrow: "common.generalSnoozeWhenTomorrow",
+  monday: "common.generalSnoozeWhenMonday", tuesday: "common.generalSnoozeWhenTuesday",
+  wednesday: "common.generalSnoozeWhenWednesday", thursday: "common.generalSnoozeWhenThursday",
+  friday: "common.generalSnoozeWhenFriday", saturday: "common.generalSnoozeWhenSaturday",
+  sunday: "common.generalSnoozeWhenSunday",
 };
 
 const isSnoozePresetDay = Schema.is(SnoozePresetDay);

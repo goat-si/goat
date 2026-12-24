@@ -37,15 +37,15 @@ describe("added providers", () => {
 });
 
 describe("state", () => {
-  it("names the next step with the board colours (setup steps blue, issue 4258)", () => {
+  it("names the next step with the board colours (sign-in in the amber of needs you, owner 2026-12-25; install blue; issue 4258)", () => {
     const list = demo();
     expect(providerState(byId(list, "codex"))).toMatchObject({ dot: "green", word: "Ready", need: "none" });
-    expect(providerState(byId(list, "claudeAgent"))).toMatchObject({ dot: "blue", word: "Needs sign-in", need: "sign-in" });
-    expect(providerState(byId(list, "antigravity"))).toMatchObject({ dot: "blue", need: "sign-in" }); // pending engine sign-in link
+    expect(providerState(byId(list, "claudeAgent"))).toMatchObject({ dot: "needs", word: "Needs sign-in", need: "sign-in" });
+    expect(providerState(byId(list, "antigravity"))).toMatchObject({ dot: "needs", need: "sign-in" }); // pending engine sign-in link
     expect(providerState(byId(list, "omo"))).toMatchObject({ dot: "red", word: "Needs repair", need: "repair" });
     // Real host, Claude without sign-in: status error + unauthenticated -> sign in first.
     expect(providerState({ ...byId(list, "claudeAgent"), probe: { ...byId(list, "claudeAgent").probe, status: "error", message: "Claude Code is not signed in for GOAT. Sign in from Settings > Providers > Claude." } }))
-      .toMatchObject({ dot: "blue", need: "sign-in" });
+      .toMatchObject({ dot: "needs", need: "sign-in" });
     expect(providerState(byId(list, "muse"))).toMatchObject({ dot: "grey", word: "Off" });
     expect(providerState({ ...byId(list, "muse"), enabled: true })).toMatchObject({ dot: "blue", word: "Not installed", need: "install" });
     // No one-click install either: still "Not installed", never a red "Not found" (issue 4258).

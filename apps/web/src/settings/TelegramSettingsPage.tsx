@@ -193,7 +193,6 @@ export function TelegramSettingsPage({
       data-settings-page="telegram"
       data-channel-settings-surface=""
       style={{
-        backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))",
         display: "flex",
         flex: "1 1 0%",
         justifyContent: "center",
@@ -206,7 +205,7 @@ export function TelegramSettingsPage({
         <header style={colGap(4)}>
           <h1 style={{ ...text(20, INK, 600), alignItems: "center", display: "flex", gap: 10, margin: 0 }}>
             <TelegramLogo size={22} />
-            <span>{t("settings.channels.platform.telegram")}</span>
+            <span>{t("common.channelsPlatformTelegram")}</span>
           </h1>
           <p style={{ ...text(13, MUTED), margin: 0 }}>{t("settings.channels.telegram.subtitle")}</p>
         </header>
@@ -214,7 +213,7 @@ export function TelegramSettingsPage({
         {loading && connections.length === 0 ? (
           <ChannelLoadingSkeleton />
         ) : loadError && connections.length === 0 ? (
-          <section role="alert" data-telegram-load-error="" style={{ ...CARD_STYLE, borderColor: DANGER_BORDER }}>
+          <section role="alert" data-telegram-load-error="" style={{ ...CARD_STYLE, border: `1px solid ${DANGER_BORDER}` }}>
             <div style={text(14, INK, 600)}>{t("settings.channels.loadError.title")}</div>
             <p style={{ ...text(13, MUTED), margin: 0 }}><HostErrorText message={loadError} /></p>
             {onRetryLoad ? (

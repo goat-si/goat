@@ -25,13 +25,16 @@ afterEach(() => { if (root) act(() => root.unmount()); element?.remove(); setWeb
 it("shows Korean snooze previews", () => {
   const format = formatSnoozePresetLabel("ko");
   function Preview() { return <div>{format({kind:"at", day:"today", time:"19:00"}, 0, "This evening")} / {format({kind:"at", day:"tomorrow", time:"09:00"}, 1, "Tomorrow")} / {format({kind:"at", day:"monday", time:"09:00"}, 7, "Next week")}</div>; }
-  expect(mount(<Preview />).textContent).toBe(`${ko["ux.snooze.evening"]} / ${ko["settings.general.snooze.when.tomorrow"]} / ${ko["ux.snooze.nextWeek"]}`);
+  expect(mount(<Preview />).textContent).toBe(`${ko["ux.snooze.evening"]} / ${ko["common.generalSnoozeWhenTomorrow"]} / ${ko["ux.snooze.nextWeek"]}`);
 });
 
 it("shows Korean new chat and priority with accessible names", () => {
   const view = mount(<><SidebarThreadHeader hasProjects={false} projectScope={null} onNewThread={() => {}} newThreadDisabled={false} newThreadShortcutLabel={null} newThreadInProjectShortcutLabel={null} showNewThreadInProjectHint={false} searchInputRef={createRef()} searchQuery="" onSearchQueryChange={() => {}} onSearchKeyDown={() => {}} isSearching={false} searchResultCount={0} activeSearchResultIndex={0} onClearSearch={() => {}} /><SidebarPriorityHeader count={2} canMarkAllRead={false} onMarkAllRead={() => {}} canClearRead={false} onClearRead={() => {}} /></>);
   expect(view.querySelector('[data-sidebar-new-chat]')?.textContent).toContain(ko["ux.sidebar.newChat"]);
   expect(view.querySelector('[data-sidebar-new-chat]')?.getAttribute('aria-label')).toBe(ko["ux.sidebar.newChat"]);
+  const search = view.querySelector<HTMLInputElement>('input[type=search]');
+  expect(search?.placeholder).toBe(ko["sidebar.search.placeholder"]);
+  expect(search?.getAttribute("aria-label")).toBe(ko["sidebar.search.inputAria"]);
   expect(view.textContent).toContain(ko["ux.sidebar.priority"].replace('{count}', '2'));
   // MUX-2: the Priority header holds Sort/Filter [⫶] (and clear-read when there is read work); v1's … menu is gone.
   expect(view.querySelector(`button[aria-label="${ko["ux.sidebar.priorityActions"]}"]`)).toBeNull();

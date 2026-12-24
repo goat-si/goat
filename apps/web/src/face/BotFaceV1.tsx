@@ -11,6 +11,7 @@ import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useBotAvatarSrc } from "../bot-home/botAvatarApi.ts";
 import { GoatBotFace } from "../components/goatBot/GoatBotFace";
 import "./botFace3d.css";
+import { isNearBlack } from "./edgeLight.tsx";
 import { MemberFace } from "./MemberFace.tsx";
 import { memberShapeId } from "./memberShapes.ts";
 import { FLAT_MAX_PX } from "./StillFace.tsx";
@@ -20,7 +21,7 @@ import { useFaceSeat, useGoatBotFaceState } from "./useBotFace.ts";
 import { botFaceInput } from "./faceShell.ts";
 import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
 
-const NEEDS_YOU = "var(--signal-needs, var(--goat2-accent-blue, #115EA6))";
+const NEEDS_YOU = "var(--signal-needs)";
 const noSubscribe = () => () => {};
 
 function cropBorderRadius(crop: string | null | undefined): string {
@@ -67,7 +68,7 @@ export const StillBotFace = memo(function StillBotFace(props: {
           style={{ borderRadius: cropBorderRadius(imageCrop) }}
         />
       ) : goatHead ? (
-        <GoatBotFace state="idle" size={props.size} customColor={!neutral} className="size-full" />
+        <GoatBotFace state="idle" size={props.size} customColor={!neutral} nearBlack={!neutral && isNearBlack(hex)} className="size-full" />
       ) : (
         <MemberFace shape={shape} color={hex} state="idle" size={props.size} />
       )}
@@ -83,14 +84,12 @@ interface FaceLook {
   /** The GOAT bot (role main) defaults to the GOAT head when shape is "goat", or renders a chosen shape/image. */
   readonly main: boolean;
   readonly size: number;
-  /** Where the face sits: the page's one moving face goes to the header first, then a list, then the rail. */
+  /** Where the face sits: the page's one moving face goes to a guide or a preview first, then the header, a list, the rail. */
   readonly place: BotFacePlace;
   /** The bot's name, said with what the face shows. */
   readonly title?: string | undefined;
   /** The bot's id. A face that shows another bot starts anew. */
   readonly seed?: string | null | undefined;
-  /** A large preview: it moves whenever it is seen, beside the page's one moving face. */
-  readonly alwaysAnimate?: boolean | undefined;
   /** Owning machine ID when rendering a remote machine's bot avatar over Pen 2. */
   readonly machineId?: string | null | undefined;
 }
@@ -110,7 +109,6 @@ export function BotFaceV1(props: FaceLook & { readonly input: GoatBotFaceInput; 
       place={props.place}
       title={props.title}
       seed={props.seed}
-      alwaysAnimate={props.alwaysAnimate}
       machineId={props.machineId}
       state={state}
       since={since}
@@ -145,7 +143,6 @@ export const BotFaceDrawing = memo(function BotFaceDrawing(props: FaceLook & { r
           state,
           rank: FACE_MOTION_RANK[props.place],
           since: props.since ?? null,
-          preview: props.alwaysAnimate === true,
         },
   );
   return (
@@ -184,7 +181,7 @@ export const BotFaceDrawing = memo(function BotFaceDrawing(props: FaceLook & { r
           }}
         />
       ) : drawGoatHead ? (
-        <GoatBotFace state={state} size={props.size} customColor={!isNeutralMain} className="size-full" />
+        <GoatBotFace state={state} size={props.size} customColor={!isNeutralMain} nearBlack={goatColor !== undefined && isNearBlack(goatColor)} className="size-full" />
       ) : (
         <MemberFace shape={props.shape} color={hex} state={state} size={props.size} />
       )}

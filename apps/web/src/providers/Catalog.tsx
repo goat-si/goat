@@ -71,17 +71,16 @@ export function Catalog({
     <div data-provider-catalog="" data-settings-ld-pad="" style={{ display: "flex", flexDirection: "column", maxWidth: 760, paddingBlock: 28, paddingInline: 32, width: "100%", boxSizing: "border-box" }}>
       <h1 style={{ margin: 0, ...text(20, INK, 600) }}>{tr("providers.addProvider")}</h1>
       <div style={{ ...text(13, MUTED), marginTop: 4 }}>{tr("providers.catalog.subtitle")}</div>
-      <label style={{ alignItems: "center", backgroundColor: "var(--goat2-input-bg, #F3F3F3)", borderRadius: 10, display: "flex", flexShrink: 0, gap: 8, height: 36, marginTop: 16, paddingInline: 12 }}>
+      <label style={{ alignItems: "center", backgroundColor: "var(--goat2-input-bg, #F3F3F3)", borderRadius: "var(--radius-control)", display: "flex", flexShrink: 0, gap: 8, height: 36, marginTop: 16, paddingInline: 12 }}>
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="2" /><path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="2" strokeLinecap="round" /></svg>
         <input aria-label={tr("providers.catalog.search")} placeholder={tr("providers.catalog.search")} value={query} onChange={(e) => setQuery(e.target.value)}
           style={{ all: "unset", flex: 1, ...text(13) }} />
       </label>
-      <div role="group" aria-label={tr("providers.catalog.filterGroup")} style={{ display: "flex", gap: 8, marginTop: 12 }}>
+      <div role="group" aria-label={tr("providers.catalog.filterGroup")} className="goat2-segmented" data-size="lg" style={{ alignSelf: "flex-start", marginTop: 12 }}>
         {FILTERS.map(([id, labelKey]) => (
           <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)}
-            style={{ all: "unset", boxSizing: "border-box", alignItems: "center", borderRadius: 99, display: "flex", height: 28, paddingInline: 12, cursor: "pointer",
-              ...(filter === id ? { backgroundColor: INK } : { boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset" }) }}>
-            <span style={text(12, filter === id ? "var(--goat2-primary-ink, #FFFFFF)" : INK, 500)}>{tr(labelKey)}</span>
+            className="goat2-segment">
+            {tr(labelKey)}
           </button>
         ))}
       </div>
@@ -98,18 +97,18 @@ export function Catalog({
           <span style={text(12, FAINT)}>{tr("providers.catalog.customHint")}</span>
         </div>
         {customOpen ? (
-          <div data-custom-acp-form="" style={{ borderRadius: 10, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", gap: 10, padding: 14 }}>
+          <div data-custom-acp-form="" style={{ borderRadius: "var(--radius-control)", boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", gap: 10, padding: 14 }}>
             <Row label={tr("providers.catalog.customDisplayName")}>
               <input aria-label={tr("providers.catalog.customNameAria")} placeholder={tr("providers.catalog.customNamePlaceholder")} value={customName} onChange={(e) => setCustomName(e.target.value)} disabled={busy !== null}
-                style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", ...text(13) }} />
+                style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: "calc(var(--radius-control) - 2px)", boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", ...text(13) }} />
             </Row>
             <Row label={tr("providers.catalog.customCommandPath")}>
               <input aria-label={tr("providers.catalog.customCommandAria")} placeholder={tr("providers.catalog.customCommandPlaceholder")} value={customCommand} onChange={(e) => setCustomCommand(e.target.value)} disabled={busy !== null}
-                style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", ...text(13) }} />
+                style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: "calc(var(--radius-control) - 2px)", boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", ...text(13) }} />
             </Row>
             <Row label={tr("providers.catalog.customArgs")}>
               <input aria-label={tr("providers.catalog.customArgsAria")} placeholder={tr("providers.catalog.customArgsPlaceholder")} value={customArgs} onChange={(e) => setCustomArgs(e.target.value)} disabled={busy !== null}
-                style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", ...text(13) }} />
+                style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: "calc(var(--radius-control) - 2px)", boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", ...text(13) }} />
             </Row>
             <div style={{ display: "flex", gap: 8 }}>
               <Button primary disabled={busy !== null || !customName.trim() || !customCommand.trim()} onClick={addCustomAgent}>

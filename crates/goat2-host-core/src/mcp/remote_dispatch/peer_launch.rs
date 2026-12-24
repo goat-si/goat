@@ -440,7 +440,8 @@ pub(super) async fn execute_remote_launch(
     fingerprint: &str,
     files: AgentFiles,
 ) -> SurfaceResult {
-    if work_kind == RemoteWorkKind::Launch
+    if (work_kind == RemoteWorkKind::Launch
+        || matches!(workspace_strategy, Some(WorkspaceStrategy::Snapshot {})))
         && let Err(refusal) = require_remote_launch_folder(
             project_id.as_ref(),
             cwd.as_deref(),
@@ -486,7 +487,7 @@ pub(super) async fn execute_remote_launch(
             Err(refused) => return *refused,
         },
     };
-    let wants_worktree = matches!(workspace_strategy, Some(WorkspaceStrategy::Worktree { .. }));
+    let wants_worktree = (workspace_strategy.as_ref()).is_some_and(|s| s.makes_worktree());
     let has_managed_repo = managed_repo_root.is_some();
     let mut resolved_cwd = managed_repo_root
         .map(|p| p.to_string_lossy().into_owned())

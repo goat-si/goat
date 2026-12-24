@@ -88,7 +88,7 @@ export function RemoteAuthStatusCard({
         flexDirection: "column",
         gap: 6,
         padding: "10px 12px",
-        borderRadius: 10,
+        borderRadius: "var(--radius-control)",
         backgroundColor: "var(--goat2-surface-recessed, rgba(128, 128, 128, 0.06))",
         boxShadow: "var(--goat2-border-strong, rgba(128, 128, 128, 0.22)) 0px 0px 0px 1px inset",
       }}
@@ -195,7 +195,7 @@ export function CredentialsForm({ fields, values, onChange }: {
               width: "100%",
               height: 28,
               paddingInline: 8,
-              borderRadius: 8,
+              borderRadius: "calc(var(--radius-control) - 2px)",
               boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
               ...text(13),
             }}

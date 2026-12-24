@@ -22,6 +22,12 @@ final class ThreadFeedOffsetKeeper {
     @ObservationIgnored private var rowIDs: Set<String> = []
     /// The replies that came with the last change of the feed.
     @ObservationIgnored private var arrived: Set<String> = []
+    /// Headers of a turn that is open. They stand above the first loaded row of the turn, so an older page takes them away from the
+    /// rows below. A turn that is opened or folded now is not one of them: its header is what the reader touched.
+    @ObservationIgnored private var headers: Set<String> = []
+    @ObservationIgnored private var openTurns: Set<String> = []
+    /// The open turns when the feed was last laid out.
+    @ObservationIgnored private var laidOutOpenTurns: Set<String> = []
     /// Whether the feed is to stay at its end.
     @ObservationIgnored var follows: @MainActor () -> Bool = { true }
 
@@ -36,6 +42,8 @@ final class ThreadFeedOffsetKeeper {
             arrived = rowIDs.isEmpty ? [] : Set(rows.lazy.filter(\.isReply).map(\.id)).subtracting(rowIDs)
             rowIDs = ids
         }
+        openTurns = Set(rows.lazy.filter(\.isOpenTurnHeader).map(\.id))
+        headers = openTurns.intersection(laidOutOpenTurns).union(rows.lazy.filter(\.isWorkingHeader).map(\.id))
         self.rows = rows
         onRows?()
         #if canImport(UIKit)
@@ -94,7 +102,8 @@ final class ThreadFeedOffsetKeeper {
     private var topRow: String? {
         guard let scroll else { return nil }
         let top = scroll.contentOffset.y + scroll.adjustedContentInset.top
-        return frames.first { $0.maxY > top }?.rowID
+        let below = frames.lazy.filter { $0.maxY > top }
+        return (below.first { !headers.contains($0.rowID) } ?? below.first)?.rowID
     }
 
     private var end: CGFloat {
@@ -147,6 +156,7 @@ final class ThreadFeedOffsetKeeper {
         }
         lastOffset = scroll.contentOffset.y
         lastHeight = scroll.contentSize.height
+        laidOutOpenTurns = openTurns
         cover()
     }
 
@@ -156,7 +166,8 @@ final class ThreadFeedOffsetKeeper {
         let clock = ContinuousClock.now
         if let lost, lost.until < clock { self.lost = nil }
         let next = ThreadFeedRowFrame.place(
-            keeping: (readerMoves ? scroll.contentOffset.y : lastOffset) + insets.top, viewport: viewport, before: old, after: frames, arrived: arrived, lost: lost?.place
+            keeping: (readerMoves ? scroll.contentOffset.y : lastOffset) + insets.top, viewport: viewport, before: old, after: frames, arrived: arrived, lost: lost?.place,
+            headers: headers
         )
         if next.lost != lost?.place { lost = next.lost.map { ($0, clock.advanced(by: .seconds(5))) } }
         let offset = next.top - insets.top

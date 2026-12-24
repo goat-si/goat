@@ -61,7 +61,7 @@ export function FirstCloseResidencyNotice({
         gap: 12,
         paddingBlock: 10,
         paddingInline: 14,
-        borderRadius: 10,
+        borderRadius: "var(--radius-control)",
         border: "1px solid var(--goat2-border-strong)",
         backgroundColor: "var(--goat2-surface)",
         color: "var(--goat2-ink)",
@@ -163,7 +163,7 @@ export function ActiveRunQuitDialog({
         alignItems: "center",
         justifyContent: "center",
         padding: 20,
-        backgroundColor: "var(--goat2-backdrop)",
+        backgroundColor: "var(--goat2-backdrop-scrim)",
         zIndex: 50,
       }}
     >
@@ -180,7 +180,7 @@ export function ActiveRunQuitDialog({
           backgroundColor: "var(--goat2-surface)",
           color: "var(--goat2-ink)",
           border: "1px solid var(--goat2-card-border)",
-          borderRadius: 14,
+          borderRadius: "var(--radius-menu)",
           padding: 22,
           fontFamily: SANS_FONT,
           display: "flex",

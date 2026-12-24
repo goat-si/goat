@@ -26,7 +26,8 @@ export function PoolFailoverBanner({ notice, nameOf, onDismiss }: PoolFailoverBa
     <div
       role="status"
       data-pool-failover={notice.id}
-      style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 8, margin: "0 auto", maxWidth: 700, padding: "6px 24px", width: "100%" }}
+      data-composer-lane=""
+      style={{ alignItems: "center", display: "flex", gap: 8, paddingBlock: 6 }}
     >
       <span data-pool-failover-text="" style={{ color: "var(--goat2-muted)", flex: "1 1 0%", fontSize: 12, lineHeight: "16px", minWidth: 0 }}>
         {text}

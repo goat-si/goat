@@ -3,6 +3,7 @@
 use super::*;
 use goat2_host_kit::media_turn::input_summary;
 use goat2_host_ports::bot::hub_files;
+use goat2_host_ports::thread_rules::accepted_input;
 
 impl Actor {
     pub(super) fn prior_input(&self, key: &str) -> Result<Option<InputAccepted>, Refusal> {
@@ -11,10 +12,7 @@ impl Actor {
             .store()
             .read_after(&self.id, 0)
             .map_err(|_| Refusal::new(Reason::Internal, "cannot verify input history"))?;
-        Ok(lines.into_iter().find_map(|line| match line.event {
-            LogEvent::InputAccepted(i) if i.client_request_id == key => Some(i),
-            _ => None,
-        }))
+        Ok(accepted_input(lines, |i| i.client_request_id == key))
     }
 
     #[inline(never)]
@@ -34,10 +32,7 @@ impl Actor {
             ));
         }
         if let Some(prior) = self.prior_input(&input.client_request_id)? {
-            return Ok(InputAck {
-                input_id: prior.input_id,
-                run_id: None,
-            });
+            return Ok(InputAck::prior(prior.input_id));
         }
         self.check_tui_free().await?;
         self.accept_with_ceiling(
@@ -755,6 +750,7 @@ impl Actor {
                 goat2_thread_store::lock_off_async_workers(&order).expect("publish order");
             let mut archived = false;
             let mut caller_ended = false;
+            let mut refused = None;
             // The checked write runs off the async workers like every append (Host::ordered).
             let store = &self.host.inner.store;
             let appended = goat2_thread_store::off_async_workers(|| {
@@ -788,6 +784,10 @@ impl Actor {
                 if resume.is_some() && matches!(err, crate::store::StoreError::InvalidCursor(_)) {
                     return Ok(None);
                 }
+                if err.is_refused_write() {
+                    refused = Some(refused_write(&err));
+                    return Ok(None);
+                }
                 tracing::error!(thread = %self.id, %err, "checked admission failed");
                 self.trip_fence();
                 Err(Refusal::new(
@@ -795,7 +795,7 @@ impl Actor {
                     "checked input admission has an unknown outcome",
                 ))
             })?;
-            if resume.is_some() && appended.is_none() {
+            if (resume.is_some() || refused.is_some()) && appended.is_none() {
                 drop(_ordered);
                 if wrote_before && let Some(parent) = &card.parent {
                     self.host
@@ -813,7 +813,7 @@ impl Actor {
                             Refusal::new(Reason::Internal, "cannot close child registration")
                         })?;
                 }
-                return Err(persistence::stale());
+                return Err(refused.unwrap_or_else(persistence::stale));
             }
             let appended = appended.ok_or_else(|| {
                 if caller_ended {
@@ -987,6 +987,10 @@ impl Actor {
         if !is_retry_admission {
             self.maybe_start();
         }
-        Ok(InputAck { input_id, run_id })
+        Ok(InputAck {
+            input_id,
+            run_id,
+            repeated: false,
+        })
     }
 }

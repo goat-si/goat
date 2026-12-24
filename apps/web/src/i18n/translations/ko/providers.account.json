@@ -21,7 +21,7 @@
   "providers.account.resumeAria": "{account} 다시 사용",
   "providers.account.revert": "복귀",
   "providers.account.saveDefault": "기본 저장",
-  "providers.account.setDefault": "기본으로",
+  "providers.account.setDefault": "기본으로 설정",
   "providers.account.setDefaultAria": "{account} 계정을 {provider} 기본으로 설정",
   "providers.account.signOutOnly": "{account}만 로그아웃",
   "providers.account.switchAria": "{provider} 계정: {account}",

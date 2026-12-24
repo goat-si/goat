@@ -19,6 +19,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { useAtomValue } from "@effect/atom-react";
 import { shortcutLabelForCommand } from "../keybindings";
 import { primaryServerKeybindingsAtom } from "../state/server";
+import { useWebT } from "../i18n/index.ts";
 
 const EMPTY_SSH_OPTIONS: ReadonlyArray<SavedSshWorktreeOption> = [];
 
@@ -48,6 +49,7 @@ export const BranchToolbarEnvModeSelector = memo(function BranchToolbarEnvModeSe
   sshDisabledReason = null,
   onSshDestinationChange,
 }: BranchToolbarEnvModeSelectorProps) {
+  const t = useWebT();
   const composerFloatingLayerProps = useComposerMenuProps();
   const shortcutLabel = shortcutLabelForCommand(
     useAtomValue(primaryServerKeybindingsAtom),
@@ -61,8 +63,8 @@ export const BranchToolbarEnvModeSelector = memo(function BranchToolbarEnvModeSe
       effectiveEnvMode,
       activeWorktreePath,
       activeEnvironment,
-    }),
-  });
+    }, t),
+  }, t);
 
   const stopContextMenuMouseDown = (event: ReactMouseEvent) => {
     if (event.button !== 0 || event.ctrlKey) {
@@ -73,7 +75,7 @@ export const BranchToolbarEnvModeSelector = memo(function BranchToolbarEnvModeSe
   if (envLocked || forceNewWorktree) {
     const lockedRow = (
       <span
-        className="inline-flex h-7 min-w-0 items-center gap-1 border border-transparent px-1.75 font-normal text-muted-foreground/70 text-xs sm:h-6"
+        className="inline-flex h-7 min-w-0 items-center gap-1 border border-transparent px-1.75 font-normal text-secondary-label text-xs sm:h-6"
         data-composer-context-control
       >
         {activeWorktreePath ? (
@@ -92,7 +94,7 @@ export const BranchToolbarEnvModeSelector = memo(function BranchToolbarEnvModeSe
         <TooltipTrigger render={lockedRow} />
         <TooltipPopup>
           {forceNewWorktree
-            ? "Each model starts in its own worktree."
+            ? t("thread.runContext.eachModelWorktree")
             : (activeWorktreePath ?? workspaceLabel)}
         </TooltipPopup>
       </Tooltip>
@@ -106,7 +108,7 @@ export const BranchToolbarEnvModeSelector = memo(function BranchToolbarEnvModeSe
           render={
             <MenuTrigger
               render={<ComposerControl size="xs" />}
-              aria-label="Workspace"
+              aria-label={t("details.workspace")}
               data-composer-shortcut="composer.workspace"
               data-composer-context-control
               onMouseDownCapture={stopContextMenuMouseDown}
@@ -132,7 +134,7 @@ export const BranchToolbarEnvModeSelector = memo(function BranchToolbarEnvModeSe
           envMode={effectiveEnvMode}
           locked={envLocked}
           forceNewWorktree={forceNewWorktree}
-          localLabel={resolveCurrentWorkspaceLabel(activeWorktreePath)}
+          localLabel={resolveCurrentWorkspaceLabel(activeWorktreePath, t)}
           sshDestination={sshDestination}
           sshOptions={sshOptions}
           sshDisabledReason={sshDisabledReason}

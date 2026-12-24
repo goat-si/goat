@@ -7,6 +7,7 @@ import { turnItemDetailRevision } from "@goat2/client/runtime/work-log/itemDetai
 import { use, useEffect, useId, useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 
+import { cardsSubscribeOf } from "../../lib/cardsSubscribe.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import type { HostClient } from "../../host/client.ts";
 import { findThreadCard } from "../../host/threadIdentity.ts";
@@ -14,17 +15,19 @@ import { useWebT } from "../../i18n/index.ts";
 import { ArtifactKindIcon } from "../../artifacts/ArtifactIcons.tsx";
 import { ArtifactQuickActions } from "../../artifacts/ArtifactQuickActions.tsx";
 import { confirmWithDialogFallback } from "../../confirmDialog.ts";
-import { findArtifact } from "../../artifacts/artifactGroups.ts";
 import { internMachine, useArtifactMachineOffline } from "../../artifacts/artifactMachines.ts";
 import { openInArtifacts } from "../../artifacts/navigation.ts";
-import { useArtifactScopes } from "../../artifacts/useArtifacts.ts";
+import { useArtifactRecord } from "../../artifacts/useArtifacts.ts";
 import { useSavedArtifact } from "../../artifacts/savedArtifacts.ts";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 import { TimelineRowCtx } from "./timelineRowContext";
 import { useTurnItemDetail } from "../../state/queries.ts";
-import { openArtifactInThreadPanel } from "../../rightPanel/artifactPanel.ts";
+import { openPanelTab } from "../../rightPanel/openPanelTab.ts";
+import { canShowRightPanel } from "../../rightPanel/panelHost.ts";
+import { isHostedBrowserOrigin } from "../../hosted/hostedRuntime.ts";
+import { rightPanelThreadRef } from "../../rightPanel/rightPanelControls.ts";
 import { usePanelThreadId } from "../../rightPanel/panelThreadContext.ts";
 import { artifactOfResult, type TurnArtifactTarget } from "./turnArtifactTargets.ts";
 
@@ -40,7 +43,7 @@ export function useThreadMachine(client: HostClient | null, threadId: string | n
     const machine = findThreadCard(client.getSnapshot().state.cards, threadId)?.machine;
     return machine ? machine.nodeId + "\u0000" + machine.name : null;
   };
-  const key = useSyncExternalStore(client ? client.subscribe : NOOP_SUBSCRIBE, read, () => null);
+  const key = useSyncExternalStore(client ? cardsSubscribeOf(client) : NOOP_SUBSCRIBE, read, () => null);
   if (key === null) return null;
   const [nodeId, name] = key.split("\u0000") as [string, string];
   return internMachine({ nodeId, name });
@@ -154,7 +157,7 @@ function TurnArtifactCard(props: {
 }
 
 /**
- * One artifact chip: the artifact's live record (title, kind, newest version) from the feed when it is known, what the
+ * One artifact chip: the artifact's live record (title, kind, newest version) when it is known, what the
  * turn named otherwise. Also drawn under a live visual or page the person saved as an artifact (SavedArtifactChip).
  */
 export function ArtifactChip(props: {
@@ -173,9 +176,8 @@ export function ArtifactChip(props: {
   const webT = useWebT();
   const client = useOptionalHostClient();
   const detailId = useId();
-  const feed = useArtifactScopes(client, [machine]);
+  const { record } = useArtifactRecord(client, machine, artifactId);
   const offline = useArtifactMachineOffline(machine);
-  const record = artifactId === null ? null : findArtifact(feed, machine, artifactId);
   const title = record?.title ?? props.title ?? webT("artifacts.chip.untitled");
   const kind = record?.kind ?? props.kind ?? null;
   const kindLabel = kind !== null && KINDS.has(kind) ? webT(("artifacts.kind." + kind) as "artifacts.kind.html") : webT("artifacts.kind.code");
@@ -242,8 +244,12 @@ export function openArtifactWhereThePersonIs(
   tab: { readonly artifactId: string; readonly machine: MachineRef | null; readonly title: string; readonly version: number | null },
   panelThreadId: string | null,
 ) {
-  if (panelThreadId !== null) openArtifactInThreadPanel(panelThreadId, tab);
-  else openInArtifacts(tab);
+  const ref = panelThreadId === null ? null : rightPanelThreadRef(panelThreadId);
+  // Hosted web keeps its sign-in in the page (hosted/hostedAuth.ts), so a new tab could not show the artifact.
+  if (ref === null || (isHostedBrowserOrigin() && !canShowRightPanel(ref))) {
+    if (openInArtifacts(tab) || ref === null) return;
+  }
+  openPanelTab(ref, (store) => store.openArtifact(ref, tab));
 }
 
 /** The chip under a live visual or page the person saved as an artifact (artifacts/savedArtifacts.ts). */

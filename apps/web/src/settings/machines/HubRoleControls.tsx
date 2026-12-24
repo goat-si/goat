@@ -13,6 +13,7 @@ import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../
 import { localizeHostError } from "../../i18n/hostErrors";
 import { SECURITY_RED } from "../../fleet/machineActions.tsx";
 import { FAINT, INK, MUTED, NEEDS_YOU, mText } from "./MachineControls.tsx";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
@@ -25,22 +26,13 @@ export type StepDownHandler = (
   targetNodeId?: string,
 ) => void | FleetHubMutationResult | Promise<void | FleetHubMutationResult>;
 
-/** Monochrome Hub badge (FE-COLOR-RESTRAINT-01). */
-export function HubBadge({ compact = false }: { readonly compact?: boolean }) {
+/** The Hub's role beside its name, as text in full ink. */
+export function HubBadge() {
   const webT = useWebT();
   return (
     <span
       data-machine-hub-badge=""
-      style={{
-        alignItems: "center",
-        backgroundColor: INK,
-        borderRadius: 999,
-        display: "inline-flex",
-        flexShrink: 0,
-        paddingBlock: compact ? 1 : 2,
-        paddingInline: compact ? 6 : 8,
-        ...mText(12, 16, "var(--goat2-primary-ink, #FFFFFF)", 600),
-      }}
+      style={{ flexShrink: 0, ...mText(12, 16, INK, 600) }}
     >
       {webT("settings.machines.hub.badge")}
     </span>
@@ -73,7 +65,7 @@ export function hubDisabledReasonText(reason: HubDisabledReason | null, webT: We
     case "control_plane_failed":
       return webT("settings.machines.hub.disabledControlPlaneFailed");
     case "reconnecting":
-      return webT("settings.machines.status.reconnecting");
+      return webT("common.machinesStatusReconnecting");
     case "host_controls_unavailable":
       return webT("settings.machines.hub.disabledControlsUnavailable");
     case "already_hub":
@@ -146,7 +138,7 @@ export function HubConfirmPanel({
       data-hub-confirm-panel={evaluation.mode}
       style={{
         backgroundColor: "var(--goat2-surface, #FFFFFF)",
-        borderRadius: 10,
+        borderRadius: "var(--radius-control)",
         boxShadow: "var(--goat2-border-strong, #D8D8D8) 0px 0px 0px 1px inset",
         display: "flex",
         flexDirection: "column",
@@ -162,9 +154,8 @@ export function HubConfirmPanel({
           data-hub-sleep-warning=""
           role="note"
           style={{
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-            borderRadius: 8,
-            boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+            backgroundColor: "var(--surface-code-well)",
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             paddingBlock: 8,
             paddingInline: 10,
             ...mText(12, 17, INK, 500),
@@ -201,7 +192,7 @@ export function HubConfirmPanel({
           style={{
             all: "unset",
             alignItems: "center",
-            borderRadius: 8,
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
             boxSizing: "border-box",
             cursor: busy ? "default" : "pointer",
@@ -223,7 +214,7 @@ export function HubConfirmPanel({
             all: "unset",
             alignItems: "center",
             backgroundColor: INK,
-            borderRadius: 8,
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             boxSizing: "border-box",
             cursor: busy ? "default" : "pointer",
             display: "inline-flex",
@@ -333,8 +324,7 @@ export function HubRecoveryBanner({
       role="alert"
       data-hub-recovery-banner={isSuperseded ? "superseded" : isQuorumLost ? "quorum_lost" : "hub_offline"}
       style={{
-        backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-        borderRadius: 12,
+        ...CARD_SURFACE,
         boxShadow: "var(--goat2-border-strong, #DADADA) 0px 0px 0px 1px inset",
         display: "flex",
         flexDirection: "column",
@@ -373,7 +363,7 @@ export function HubRecoveryBanner({
                 all: "unset",
                 alignItems: "center",
                 backgroundColor: INK,
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 boxSizing: "border-box",
                 cursor: "pointer",
                 display: "inline-flex",
@@ -394,7 +384,7 @@ export function HubRecoveryBanner({
                 all: "unset",
                 alignItems: "center",
                 backgroundColor: "var(--goat2-surface, #FFFFFF)",
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
                 boxSizing: "border-box",
                 cursor: "pointer",
@@ -535,9 +525,7 @@ export function HubRoleSection({
       aria-label={webT("settings.machines.hub.sectionTitle")}
       data-machine-hub-role={machine.status.machine.nodeId}
       style={{
-        backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-        borderRadius: 12,
-        boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+        ...CARD_SURFACE,
         display: "flex",
         flexDirection: "column",
         gap: 10,
@@ -565,7 +553,7 @@ export function HubRoleSection({
               all: "unset",
               alignItems: "center",
               backgroundColor: "var(--goat2-surface, #FFFFFF)",
-              borderRadius: 8,
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
               boxSizing: "border-box",
               cursor: canStepDown && !busy ? "pointer" : "default",
@@ -598,7 +586,7 @@ export function HubRoleSection({
               all: "unset",
               alignItems: "center",
               backgroundColor: evaluation.canSetAsHub ? INK : "var(--goat2-surface, #FFFFFF)",
-              borderRadius: 8,
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               boxShadow: evaluation.canSetAsHub
                 ? undefined
                 : "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",

@@ -4,6 +4,7 @@
 // (deriveTurnDiffSummaries + onOpenTurnDiff -> DiffPanel), Turn Fork (onForkFromRun + TurnForkMenu),
 // Checkpoint Rollback (onRevertToTurnCount + onRollbackCheckpoint + CheckpointRollbackDialog + Undo safety),
 // scroll-to-bottom pill (ScrollToEndButton), and optional calm bot presentation (`variant="bot"` for BotChat).
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { linkedCloudCard } from "../cloud-agents/cloudRunCard.ts";
 import { useCloudThreadLink } from "../cloud-agents/cloudThreadLinks.ts";
 import { memo, use, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
@@ -26,7 +27,7 @@ import { TimelineRowCtx } from "../components/chat/timelineRowContext.ts";
 import { useComposerReplyTarget } from "../components/chat/composerReplyTarget.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import { useDiffPanelStore } from "../diffPanelStore.ts";
-import { useRightPanelStore } from "../rightPanelStore.ts"; import { PanelThreadContext } from "../rightPanel/panelThreadContext.ts";
+import { openDiffTab, openPanelTab } from "../rightPanel/openPanelTab.ts"; import { PanelThreadContext } from "../rightPanel/panelThreadContext.ts";
 import type { OpenTurnDiff } from "../components/chat/diffPanelTypes.ts";
 import type { ChatFileAttachment } from "../types.ts";
 import { ComposerHandleContext, useThreadComposerHandleRef } from "../composerHandleContext.ts";
@@ -291,7 +292,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   }, [client, threadId, cwd]);
 
   const card = useSyncExternalStore(
-    client ? client.subscribe : NO_SUBSCRIBE,
+    client ? cardsSubscribeOf(client) : NO_SUBSCRIBE,
     client ? () => findThreadCard(client.getSnapshot().state.cards, threadId) : READ_NULL_CARD,
     READ_NULL_CARD,
   );
@@ -533,8 +534,8 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const childRuns = childProjected.runs;
   // Tool completions replace the run projection. Keep the shared row action stable and
   // resolve its destination against the latest committed fork history on click.
-  const openAttachment = useStableCallback((file: ChatFileAttachment) => useRightPanelStore.getState().openAttachment(panelThreadRef, file, threadRef.threadId));
-  const openDiffTab = () => useRightPanelStore.getState().openDiff(panelThreadRef, panelThreadKey === threadKey ? undefined : threadRef.threadId);
+  const openAttachment = useStableCallback((file: ChatFileAttachment) => openPanelTab(panelThreadRef, (store) => store.openAttachment(panelThreadRef, file, threadRef.threadId)));
+  const showDiffTab = (turn: { readonly runId: RunId; readonly filePath?: string | undefined } | null) => openDiffTab(panelThreadRef, panelThreadKey === threadKey ? undefined : threadRef.threadId, turn);
   const openTurnDiff: OpenTurnDiff = useStableCallback((runId, filePath, sourceItem) => {
     const address = composed?.runs.get(runId);
     if (composed && (address ? address.sourceThreadId !== threadId : !childRuns.some((run) => run.runId === runId))) return;
@@ -550,7 +551,8 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     } else {
       useDiffPanelStore.getState().selectTurn(threadRef, hostRunId, filePath);
     }
-    openDiffTab();
+    // Another window does not know which edit was picked, so there the turn's diff opens at that file.
+    showDiffTab({ runId: hostRunId, filePath });
     onShowTurnDiff?.();
   });
   const effectiveOpenTurnDiff = onOpenTurnDiffProp !== undefined || ((variant === "thread" || onShowTurnDiff !== undefined) && Boolean(cwd))
@@ -742,7 +744,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
       effectiveOpenTurnDiff(RunId.make(runId));
       return;
     }
-    openDiffTab();
+    showDiffTab(null);
   };
 
   const handleUndoRollback = () => {

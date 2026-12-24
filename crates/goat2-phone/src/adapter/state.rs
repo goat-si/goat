@@ -19,7 +19,8 @@ impl Goat2PhoneAdapter {
             return true;
         }
         if self
-            .sidecar_stopped_devices
+            .pauses()
+            .stopped
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
@@ -28,7 +29,8 @@ impl Goat2PhoneAdapter {
             return true;
         }
         let key = device_id.trim().to_ascii_lowercase();
-        self.sidecar_paused_devices
+        self.pauses()
+            .paused
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .contains_key(&key)
@@ -141,7 +143,7 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    pub(super) fn is_adapter_tainted(&self, device_id: &str) -> bool {
+    pub(crate) fn is_adapter_tainted(&self, device_id: &str) -> bool {
         self.adapter_tainted
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -226,6 +228,35 @@ impl Goat2PhoneAdapter {
             .unwrap_or_else(|e| e.into_inner())
             .get(device_id)
             .and_then(|o| o.snapshot_id.clone())
+    }
+
+    /// [Self::cached_snapshot_id] unless only GOAT saw that observation. A ref that names no
+    /// snapshot means the last screen the agent was shown, so it must not resolve against a newer one.
+    pub fn shown_snapshot_id(&self, device_id: &str) -> Option<SnapshotId> {
+        self.last_observed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(device_id)
+            .filter(|o| !o.unshown)
+            .and_then(|o| o.snapshot_id.clone())
+    }
+
+    /// [Self::observe] for the host's own next step. The agent never sees this observation.
+    pub async fn observe_unshown(&self, target: impl Into<CommandTarget>) -> CommandReceipt {
+        let target = target.into();
+        let device_id = target.device_id.clone();
+        let receipt = self.observe(target).await;
+        if let Some(seen) = self
+            .last_observed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&device_id)
+            && receipt.snapshot_id.is_some()
+            && seen.snapshot_id == receipt.snapshot_id
+        {
+            seen.unshown = true;
+        }
+        receipt
     }
 
     /// Finds a safe text-area focus point inside `ref_id` that prefers avoiding interactive child
@@ -461,6 +492,7 @@ impl Goat2PhoneAdapter {
     /// privacy curtain and pauses/releases HID on `device_id` without affecting other devices.
     pub async fn emergency_stop_device(&self, device_id: &str) -> EmergencyStopReport {
         let was_stopped = self.is_device_stopped(device_id);
+        self.count_device_stop(device_id);
         self.privacy_curtain.set_device_curtain(device_id, true);
         if !self.use_sidecar_for(device_id).await {
             let report = self.engine.emergency_stop_device_report(device_id).await;
@@ -477,11 +509,13 @@ impl Goat2PhoneAdapter {
             return report;
         }
         self.note_sidecar_device(device_id);
-        self.sidecar_stopped_devices
+        self.pauses()
+            .stopped
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(device_id.to_owned());
-        self.sidecar_paused_devices
+        self.pauses()
+            .paused
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(
@@ -511,47 +545,6 @@ impl Goat2PhoneAdapter {
             }
         }
         self.engine.emergency_stop_device_report(device_id).await
-    }
-
-    /// Atomically emergency-stops every registered device: bumps epochs, activates the
-    /// global Privacy Curtain, releases HID, and stops active streams concurrently.
-    pub async fn emergency_stop_all(&self) -> EmergencyStopReport {
-        let was_global = self.privacy_curtain.is_global_curtain();
-        {
-            let known: Vec<String> = self
-                .known_sidecar_devices
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .cloned()
-                .collect();
-            let mut stopped = self
-                .sidecar_stopped_devices
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let mut paused = self
-                .sidecar_paused_devices
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            for id in known {
-                self.privacy_curtain.set_device_curtain(&id, true);
-                paused.insert(id.trim().to_ascii_lowercase(), PauseSource::EmergencyStop);
-                stopped.insert(id);
-            }
-        }
-        self.privacy_curtain.set_global_curtain(true);
-        if !was_global {
-            self.notify_pause_state_changed();
-        }
-        let mut report = self.engine.emergency_stop_all_report().await;
-        if (self.sidecar.is_attached_socket() || self.sidecar.has_running_child().await)
-            && let Ok(sidecar_report) = self.sidecar.emergency_stop_all().await
-        {
-            report.stopped_devices += sidecar_report.stopped_devices;
-            report.privacy_curtain_active |= sidecar_report.privacy_curtain_active;
-            report.errors.extend(sidecar_report.errors);
-        }
-        report
     }
 
     /// Stops active media streams on a single device (or all devices when `None`).
@@ -695,18 +688,18 @@ impl Goat2PhoneAdapter {
                     .is_none()
                     && crate::wait::is_retryable_transition_curtain(&receipt.detail);
                 if !retryable_unattested {
+                    // The wait takes the next frame itself, so it also sees this one.
+                    let mut detail = surface_reread::curtained_leak_detail(&leak, &receipt.detail);
+                    if self.is_rereadable_frame(&target.device_id, &receipt).await {
+                        detail[crate::wait::REREADABLE_KEY] = json!(true);
+                    }
                     return CommandReceipt {
                         verdict: CommandVerdict::Refused,
                         effect: ActionEffect::NotSent,
                         snapshot_id: None,
                         error_code: Some(leak.code.to_owned()),
                         nothing_sent: true,
-                        detail: json!({
-                            "method": "phone.observe",
-                            "reason": leak.reason,
-                            "privacyCurtainActive": true,
-                            "elements": [],
-                        }),
+                        detail,
                     };
                 }
             }
@@ -795,7 +788,7 @@ impl Goat2PhoneAdapter {
 
         let mut attempt = 0usize;
         let mut transport_retries = 0usize;
-        let mut cold_retries = 0usize;
+        let mut rereads = surface_reread::SurfaceRereads::new();
         loop {
             if attempt > 0 {
                 let pre_retry = self.privacy_curtain.snapshot(device_id);
@@ -824,13 +817,11 @@ impl Goat2PhoneAdapter {
                 && transport_retries < 1;
             if retry_transport {
                 transport_retries += 1;
-            } else if !self.should_retry_sidecar_observe(device_id, &current).await {
-                if cold_retries >= cold_start::COLD_START_MAX_RETRIES
-                    || !self.is_cold_unattested_frame(device_id, &current).await
-                {
-                    return (current, capture_started_gen);
-                }
-                cold_retries += 1;
+            } else if !self.should_retry_sidecar_observe(device_id, &current).await
+                && !self.takes_reread(device_id, &current, &mut rereads).await
+            {
+                rereads.mark_mismatch(&mut current);
+                return (current, capture_started_gen);
             }
             attempt += 1;
             tokio::time::sleep(retry_delay).await;
@@ -896,12 +887,7 @@ impl Goat2PhoneAdapter {
                     snapshot_id: None,
                     error_code: Some(leak.code.to_owned()),
                     nothing_sent: true,
-                    detail: json!({
-                        "method": "phone.observe",
-                        "reason": leak.reason,
-                        "privacyCurtainActive": leak.code != crate::ios_diagnostics::DDI_NOT_MOUNTED_CODE,
-                        "elements": [],
-                    }),
+                    detail: surface_reread::curtained_leak_detail(&leak, &receipt.detail),
                 };
             }
             if use_sidecar && detail_attested(&receipt.detail) {

@@ -878,6 +878,7 @@ async fn checkout_worktree(
                     crate::worktree::setup_script::worktree_hook_digest_enforcement_env_opted_in(),
                 reuse_existing_branch: false,
                 adopt_existing_checkout: false,
+                link_project_directories: true,
                 carry_snapshot: None,
                 carry_snapshot_oid: None,
             };

@@ -95,6 +95,7 @@ describe("Media Studio page, light and dark", () => {
         });
         await expect.poll(() => host.querySelector("[data-media-providers-panel]")).not.toBeNull();
         expect(host.querySelector("[data-media-prompt-bar]")).not.toBeNull();
+        await act(async () => (host.querySelector("[data-media-sidebar] [data-media-model-open]") as HTMLElement).click());
         expect(host.querySelector('[data-media-model="antigravity-cli-image"]')).not.toBeNull();
         expect(host.querySelector('[data-media-model="grok-imagine-image"]')).toBeNull();
         expect(host.querySelectorAll("[data-media-ratio]").length).toBe(5);

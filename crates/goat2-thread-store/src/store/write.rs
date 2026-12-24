@@ -19,27 +19,20 @@ impl Store {
         let mut fold_state = slot.fold.clone();
         let old_status = card.status.clone();
         let mut lines: Vec<LogLine> = Vec::new();
-        let mut pending_blobs: Vec<(usize, String, String)> = Vec::new();
+        let mut pending_blobs: Vec<(usize, String, blob::ItemBlobs)> = Vec::new();
         let mut finished = false;
         let at = match at {
             Some(at) => at,
             None => now_rfc3339()?,
         };
         for mut event in events {
-            let blob_text = self.validate(slot, &card, &fold_state, &mut event)?;
-            if !matches!(event, LogEvent::ItemCompleted(_)) {
-                let size = serde_json::to_vec(&event)?.len();
-                if size > BLOB_THRESHOLD_BYTES {
-                    return Err(StoreError::PayloadTooLarge(format!(
-                        "{} event is {size} bytes",
-                        event.type_tag()
-                    )));
-                }
+            let blobs = self.validate(slot, &card, &fold_state, &mut event)?;
+            if let LogEvent::ItemCompleted(item) = &event {
+                pending_blobs.push((lines.len(), item.item.id.to_string(), blobs));
+            } else {
+                blob::fit_event(&mut event)?;
             }
             let is_finish = matches!(event, LogEvent::RunFinished(_));
-            if let (Some(text), LogEvent::ItemCompleted(item)) = (blob_text, &event) {
-                pending_blobs.push((lines.len(), item.item.id.to_string(), text));
-            }
             let line = LogLine::new(card.applied_seq + 1, at.clone(), event);
             fold::apply(&mut card, &mut fold_state, &line);
             lines.push(line);
@@ -84,10 +77,16 @@ impl Store {
             slot.durable_dirty = true;
         }
         // Blobs before the lines that point at them.
-        for (i, name, text) in pending_blobs {
-            let blob_ref = blob::write_blob(&slot.dir, &name, text.as_bytes(), self.opts.fsync)?;
+        for (i, name, blobs) in pending_blobs {
+            let write = |text: Option<String>| {
+                text.map(|t| blob::write_blob(&slot.dir, &name, t.as_bytes(), self.opts.fsync))
+                    .transpose()
+            };
+            let (blob, full_item) = (write(blobs.blob)?, write(blobs.full_item)?);
             if let LogEvent::ItemCompleted(item) = &mut lines[i].event {
-                item.blob = Some(blob_ref);
+                // An item can come with its blobs already in place.
+                item.blob = blob.or(item.blob.take());
+                item.full_item = full_item.or(item.full_item.take());
             }
         }
         let mut bytes = Vec::new();
@@ -177,14 +176,16 @@ impl Store {
         })
     }
 
-    /// Append `bytes` and make them durable (group commit on Apple, see `syncgroup`).
+    /// Append `bytes` and make them durable (group commit on Apple, see `syncgroup`). The slot's
+    /// length moves only once they are: after a failure it still ends at the last line anyone
+    /// was told about, where [Store::recover_thread] cuts the file.
     pub(super) fn write_log(&self, slot: &mut Slot, bytes: &[u8]) -> Result<()> {
         let writer = self.writer(slot)?;
         (&*writer).write_all(bytes)?;
-        slot.len += bytes.len() as u64;
         if self.opts.fsync {
             self.sync_file(&writer)?;
         }
+        slot.len += bytes.len() as u64;
         slot.synced_len = slot.len;
         Ok(())
     }

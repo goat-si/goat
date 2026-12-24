@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from "react";
 import type { PhoneInvite, PhoneRow } from "@goat2/contracts-rs";
 import { directModeOf } from "@goat2/client";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import { confirmDialog } from "../surfaces.ts";
 import { V1QRCodeSvg } from "../surfaces.settings.ts";
 import { useCloudAccountStore } from "../auth/cloudAccountClient.ts";
@@ -21,6 +22,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import type { HostClient } from "../host/client.ts";
 import { readLanConnections, waitForLanListener } from "./machines/lanConnectionsStore.ts";
 import { OnboardingDiagnosticsBanner } from "./onboarding/OnboardingDiagnosticsBanner.tsx";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
@@ -32,7 +34,7 @@ const t = (size: number, line: number, color: string, weight?: number): CSSPrope
   boxSizing: "border-box", color, fontFamily: FONT, fontSize: size, lineHeight: `${line}px`,
   ...(weight === undefined ? {} : { fontWeight: weight, fontVariationSettings: `"wght" ${weight}` }),
 });
-const BUTTON: CSSProperties = { all: "unset", alignItems: "center", borderRadius: 8, boxSizing: "border-box", cursor: "pointer", display: "flex", flexShrink: 0, gap: 6, height: 30, paddingInline: 12 };
+const BUTTON: CSSProperties = { all: "unset", alignItems: "center", borderRadius: "max(1px, calc(var(--radius-control) - 2px))", boxSizing: "border-box", cursor: "pointer", display: "flex", flexShrink: 0, gap: 6, height: 30, paddingInline: 12 };
 const FRAMED: CSSProperties = { ...BUTTON, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset" };
 
 const EMPTY_PHONES: PhonesFeed = { known: false, capacity: null, phones: null, pairings: [], ended: [], endedInvites: [], connection: 0, machineCheck: null, unavailable: null };
@@ -200,8 +202,7 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
   // A clock only while a QR is shown (its countdown); the list's "Last seen" reads the time of the last render.
   useEffect(() => {
     if (invite === null) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
+    return visibleInterval(() => setNow(Date.now()), 1000);
   }, [invite]);
   // The phone that scanned this QR is waiting (or done): the QR has served its purpose.
   const scanned = invite !== null && (feed.pairings.some((p) => p.inviteId === invite.inviteId) || feed.ended.some((e) => e.inviteId === invite.inviteId));
@@ -390,7 +391,7 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
           </button>
         </div>
       </div>
-      <div style={{ borderRadius: 12, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", overflow: "clip" }}>
+      <div style={{ ...CARD_SURFACE, display: "flex", flexDirection: "column", overflow: "clip" }}>
         {offer === "lan" && invite === null ? (
           <div data-phone-lan-offer="" style={{ borderBottom: "1px solid var(--goat2-line, #F0F0F0)", display: "flex", flexDirection: "column", gap: 8, padding: 14 }}>
             <div style={t(13, 18, INK, 500)}>{webT("settings.devices.lanOfferTitle")}</div>

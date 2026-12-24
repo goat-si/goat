@@ -3,7 +3,9 @@
 
 use super::*;
 
-pub(super) fn compact_signature(e: &Value, max_optional: usize) -> String {
+/// The path with its required arguments and some optional ones: the `pinned` ones when given, else the
+/// first `max_optional`. "..." says there are more.
+pub(super) fn compact_signature(e: &Value, max_optional: usize, pinned: Option<&[&str]>) -> String {
     let schema = &e["inputSchema"];
     let required = schema["required"].as_array();
     let mut s = format!("({}", e["path"].as_str().unwrap_or(""));
@@ -12,7 +14,10 @@ pub(super) fn compact_signature(e: &Value, max_optional: usize) -> String {
         let mut optional_omitted = false;
         for k in props.keys() {
             let needed = required.is_some_and(|r| r.contains(&json!(k)));
-            if needed || optional_shown < max_optional {
+            let listed = pinned.map_or(optional_shown < max_optional, |keys| {
+                keys.contains(&k.as_str())
+            });
+            if needed || listed {
                 s.push_str(&format!(" :{k}{}", if needed { "" } else { "?" }));
                 if !needed {
                     optional_shown += 1;

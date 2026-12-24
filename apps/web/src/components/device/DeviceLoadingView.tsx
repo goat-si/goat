@@ -34,17 +34,13 @@ export function DeviceLoadingView(props: {
         ) : null}
       </div>
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        {!props.error ? <Spinner size="xs" /> : null}
+        {!props.error ? <Spinner size="xs" aria-hidden="true" /> : null}
         <span>{props.message}</span>
       </div>
       {props.children}
       {!props.error ? (
-        <div
-          className="flex w-24 gap-1"
-          aria-label={
-            props.stage === "opening" ? "Step 1 of 2: open device" : "Step 2 of 2: connect video"
-          }
-        >
+        // Two steps, opening the device and connecting its video. The message above says which one, so the bar is decor.
+        <div className="flex w-24 gap-1" aria-hidden="true">
           <span className="h-1 flex-1 rounded-full bg-foreground/60" />
           <span
             className={`h-1 flex-1 rounded-full ${props.stage === "stream" ? "bg-foreground/60" : "bg-muted"}`}

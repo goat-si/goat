@@ -24,6 +24,7 @@ import {
 } from "./HubRoleControls.tsx";
 import { MachineAvailabilityBadge } from "./MachineAvailabilityBadge.tsx";
 import { INK, Laptop, MUTED, mText } from "./MachineControls.tsx";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
@@ -52,7 +53,7 @@ function voterPlanReasonText(reason: VoterPlanDisabledReason | null, webT: WebTr
     case "control_plane_failed":
       return webT("settings.machines.hub.disabledControlPlaneFailed");
     case "reconnecting":
-      return webT("settings.machines.status.reconnecting");
+      return webT("common.machinesStatusReconnecting");
     case "control_plane_disabled":
       return webT("settings.machines.hub.disabledControlPlane");
     case "host_controls_unavailable":
@@ -209,7 +210,7 @@ export function HubVoterSection({
             onClick={openEditor}
             style={{
               all: "unset",
-              borderRadius: 8,
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
               cursor: busy ? "default" : "pointer",
               height: 28,
@@ -225,8 +226,7 @@ export function HubVoterSection({
 
       <div
         style={{
-          borderRadius: 12,
-          boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+          ...CARD_SURFACE,
           display: "flex",
           flexDirection: "column",
           overflow: "clip",
@@ -288,19 +288,9 @@ export function HubVoterSection({
                   <div style={{ alignItems: "center", display: "flex", gap: 8, flexWrap: "wrap" }}>
                     <span style={mText(13, 18, INK, 500)}>{entry.name}</span>
                     {entry.isHome ? (
-                      <HubBadge compact />
+                      <HubBadge />
                     ) : (
-                      <span
-                        style={{
-                          backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                          borderRadius: 6,
-                          paddingBlock: 1,
-                          paddingInline: 7,
-                          ...mText(12, 16, MUTED, 500),
-                        }}
-                      >
-                        {webT("settings.machines.home.voterBadge")}
-                      </span>
+                      <span style={mText(12, 16, MUTED)}>{webT("settings.machines.home.voterBadge")}</span>
                     )}
                     <MachineAvailabilityBadge availability={entry.machine?.sample?.availability} />
                   </div>
@@ -310,8 +300,8 @@ export function HubVoterSection({
                       : switchedOff || entry.machine.status.state === "goat_off"
                         ? webT("settings.machines.status.switchedOff")
                         : isOnline
-                          ? webT("settings.machines.status.online")
-                          : webT("settings.machines.status.offline")}
+                          ? webT("common.machinesStatusOnline")
+                          : webT("common.machinesStatusOffline")}
                     {disabledNote !== null ? ` · ${disabledNote}` : ""}
                   </div>
                 </div>
@@ -322,7 +312,7 @@ export function HubVoterSection({
                     onClick={onStepDownClick}
                     style={{
                       all: "unset",
-                      borderRadius: 8,
+                      borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                       boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
                       cursor: canStepDown ? "pointer" : "default",
                       height: 28,
@@ -345,7 +335,7 @@ export function HubVoterSection({
                     }}
                     style={{
                       all: "unset",
-                      borderRadius: 8,
+                      borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                       boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
                       cursor: busy ? "default" : "pointer",
                       height: 28,
@@ -368,7 +358,7 @@ export function HubVoterSection({
                     }}
                     style={{
                       all: "unset",
-                      borderRadius: 8,
+                      borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                       boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
                       cursor: canSetHome ? "pointer" : "default",
                       height: 28,
@@ -405,7 +395,7 @@ export function HubVoterSection({
           data-home-voter-demote-confirm=""
           style={{
             backgroundColor: "var(--goat2-surface, #FFFFFF)",
-            borderRadius: 10,
+            borderRadius: "var(--radius-control)",
             boxShadow: "var(--goat2-border-strong, #D8D8D8) 0px 0px 0px 1px inset",
             display: "flex",
             flexDirection: "column",
@@ -427,7 +417,7 @@ export function HubVoterSection({
               onClick={() => setDemoteConfirmOpen(false)}
               style={{
                 all: "unset",
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
                 cursor: busy ? "default" : "pointer",
                 height: 30,
@@ -445,7 +435,7 @@ export function HubVoterSection({
               style={{
                 all: "unset",
                 backgroundColor: INK,
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 cursor: busy ? "default" : "pointer",
                 height: 30,
                 opacity: busy ? 0.6 : 1,
@@ -469,8 +459,7 @@ export function HubVoterSection({
           </div>
           <div
             style={{
-              borderRadius: 12,
-              boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+              ...CARD_SURFACE,
               display: "flex",
               flexDirection: "column",
               overflow: "clip",
@@ -506,17 +495,7 @@ export function HubVoterSection({
                   <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
                     <div style={{ alignItems: "center", display: "flex", gap: 8, flexWrap: "wrap" }}>
                       <span style={mText(13, 18, INK, 500)}>{entry.name}</span>
-                      <span
-                        style={{
-                          backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                          borderRadius: 6,
-                          paddingBlock: 1,
-                          paddingInline: 7,
-                          ...mText(12, 16, MUTED, 500),
-                        }}
-                      >
-                        {webT("settings.machines.home.standbyBadge")}
-                      </span>
+                      <span style={mText(12, 16, MUTED)}>{webT("settings.machines.home.standbyBadge")}</span>
                       <MachineAvailabilityBadge availability={entry.machine?.sample?.availability} />
                     </div>
                     <div style={mText(12, 16, MUTED)}>
@@ -525,8 +504,8 @@ export function HubVoterSection({
                         : switchedOff || entry.machine.status.state === "goat_off"
                           ? webT("settings.machines.status.switchedOff")
                           : isOnline
-                            ? webT("settings.machines.status.online")
-                            : webT("settings.machines.status.offline")}
+                            ? webT("common.machinesStatusOnline")
+                            : webT("common.machinesStatusOffline")}
                     </div>
                   </div>
                 </div>
@@ -540,9 +519,8 @@ export function HubVoterSection({
         <div
           data-home-voter-editor-bar=""
           style={{
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-            borderRadius: 10,
-            boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+            backgroundColor: "var(--surface-code-well)",
+            borderRadius: "var(--radius-control)",
             display: "flex",
             flexDirection: "column",
             gap: 8,
@@ -563,7 +541,7 @@ export function HubVoterSection({
               onClick={() => setEditingVoters(false)}
               style={{
                 all: "unset",
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
                 cursor: busy ? "default" : "pointer",
                 height: 30,
@@ -581,7 +559,7 @@ export function HubVoterSection({
               style={{
                 all: "unset",
                 backgroundColor: INK,
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 cursor: busy || !editPlan?.valid ? "default" : "pointer",
                 height: 30,
                 opacity: busy || !editPlan?.valid ? 0.45 : 1,

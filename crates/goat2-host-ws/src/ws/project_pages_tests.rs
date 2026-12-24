@@ -678,7 +678,16 @@ async fn launched_threads_clients_do_not_fold_are_never_hidden() {
             cards.last_mut().unwrap().archived_at = Some("2026-01-01T00:00:00Z".into());
             cards
         }),
-        ("unread", peer_launch(15, plain_launch()).into_iter().map(|mut card| { card.unread = card.launched_by.is_some(); card }).collect()),
+        (
+            "unread",
+            peer_launch(15, plain_launch())
+                .into_iter()
+                .map(|mut card| {
+                    card.unread = card.launched_by.is_some();
+                    card
+                })
+                .collect(),
+        ),
     ];
     for (name, cards) in cases {
         let (_dir, host, url) = push_host().await;
@@ -690,15 +699,21 @@ async fn launched_threads_clients_do_not_fold_are_never_hidden() {
         let mut request = initial_request();
         request["projectPage"]["launchChildren"] = json!(true);
         let first = subscribe(&mut ws, None, request).await;
-        let launched = ids(&first).into_iter().filter(|id| id.starts_with("p-")).count();
+        let launched = ids(&first)
+            .into_iter()
+            .filter(|id| id.starts_with("p-"))
+            .count();
         assert_eq!(launched, 15, "{name}");
         assert!(
-            metadata(&first)["pages"].as_array().unwrap().iter().all(|page| page.get("parentThreadId").is_none()),
+            metadata(&first)["pages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|page| page.get("parentThreadId").is_none()),
             "{name}"
         );
     }
 }
-
 
 #[tokio::test]
 async fn a_settled_launcher_keeps_its_unsettled_launched_threads() {
@@ -718,7 +733,10 @@ async fn a_settled_launcher_keeps_its_unsettled_launched_threads() {
         let mut request = initial_request();
         request["projectPage"]["launchChildren"] = json!(true);
         let first = subscribe(&mut ws, None, request).await;
-        let launched = ids(&first).into_iter().filter(|id| id.starts_with("p-")).count();
+        let launched = ids(&first)
+            .into_iter()
+            .filter(|id| id.starts_with("p-"))
+            .count();
         assert_eq!(launched, 15 - hidden, "children settled: {child_settled}");
     }
 }
@@ -985,7 +1003,10 @@ async fn cross_machine_launch_rollup_counts_and_pages_fleet_children_for_local_l
     assert!(seen.iter().any(|(n, _)| n.is_none()));
     assert!(seen.iter().any(|(n, _)| n.as_deref() == Some("lidge")));
     assert!(seen.iter().any(|(n, _)| n.as_deref() == Some("mac-studio")));
-    assert!(seen.iter().any(|(n, _)| n.as_deref() == Some("macbookpro2")));
+    assert!(
+        seen.iter()
+            .any(|(n, _)| n.as_deref() == Some("macbookpro2"))
+    );
 }
 
 #[tokio::test]
@@ -1390,7 +1411,10 @@ async fn cross_machine_late_remote_sync_and_forget_emit_full_card_page_and_propa
     let synced_frames = until_type(&mut ws, "cards_caught_up").await;
     let ack = metadata(&synced_frames);
     // Changing local launcher `t`'s cross-machine launch page emits a full card_page (nodeId absent).
-    assert!(ack.get("nodeId").is_none(), "expected full card_page ack: {ack}");
+    assert!(
+        ack.get("nodeId").is_none(),
+        "expected full card_page ack: {ack}"
+    );
     let updated_page = ack["pages"]
         .as_array()
         .unwrap()
@@ -1405,7 +1429,10 @@ async fn cross_machine_late_remote_sync_and_forget_emit_full_card_page_and_propa
     assert!(hub.forget("late-peer"));
     let gone_frames = until_type(&mut ws, "cards_caught_up").await;
     let gone_ack = metadata(&gone_frames);
-    assert!(gone_ack.get("nodeId").is_none(), "expected full card_page ack after forget: {gone_ack}");
+    assert!(
+        gone_ack.get("nodeId").is_none(),
+        "expected full card_page ack after forget: {gone_ack}"
+    );
     let restored_page = gone_ack["pages"]
         .as_array()
         .unwrap()
@@ -1851,7 +1878,9 @@ async fn cross_machine_next_excludes_fleet_family_launchers_on_local_and_remote_
         .expect("local p page");
     let remote_rp = first_pages
         .iter()
-        .find(|p| p.get("projectId") == Some(&json!("rp")) && p.get("nodeId") == Some(&json!("peer-1")))
+        .find(|p| {
+            p.get("projectId") == Some(&json!("rp")) && p.get("nodeId") == Some(&json!("peer-1"))
+        })
         .expect("remote rp page");
     assert_eq!(local_p["totalCount"], 15);
     assert_eq!(local_p["remaining"], 5);
@@ -1883,4 +1912,8 @@ async fn cross_machine_next_excludes_fleet_family_launchers_on_local_and_remote_
     assert!(!next_remote_ids.contains(&"remote-launcher".to_owned()));
     assert_eq!(next_remote.last().unwrap().0["pages"][0]["totalCount"], 15);
     assert_eq!(next_remote.last().unwrap().0["pages"][0]["remaining"], 0);
+}
+
+mod archived {
+    include!("project_pages_archived_tests.rs");
 }

@@ -46,12 +46,16 @@ fn seed(host: &Fake) {
     for c in 0..1000 {
         let id = format!("c{c:04}");
         create(host, &id, Some(&format!("o{:02}", c % 40)));
-        host.store.append(&id.as_str().into(), vec![news("done")]).unwrap();
+        host.store
+            .append(&id.as_str().into(), vec![news("done")])
+            .unwrap();
     }
     for r in 0..3 {
         let id = format!("run{r}");
         create(host, &id, Some(&format!("o{r:02}")));
-        host.store.append(&id.as_str().into(), vec![running("r")]).unwrap();
+        host.store
+            .append(&id.as_str().into(), vec![running("r")])
+            .unwrap();
     }
 }
 
@@ -96,7 +100,9 @@ async fn within(ws: &mut Socket, wait: Duration) -> Vec<Value> {
     let mut out = Vec::new();
     while let Ok(Some(Ok(msg))) = tokio::time::timeout_at(until, ws.next()).await {
         let Ok(text) = msg.to_text() else { continue };
-        let Ok(frame) = serde_json::from_str::<Value>(text) else { continue };
+        let Ok(frame) = serde_json::from_str::<Value>(text) else {
+            continue;
+        };
         if !test_ping::answered_ping(ws, &frame).await {
             out.push(frame);
         }
@@ -114,7 +120,10 @@ async fn the_first_answer_holds_active_cards_a_window_and_exact_rows() {
     assert!(ids.len() <= 35 + 3, "{} cards", ids.len());
     for r in 0..3 {
         assert!(ids.contains(&format!("run{r}")));
-        assert!(ids.contains(&format!("o{r:02}")), "the owner of an active thread");
+        assert!(
+            ids.contains(&format!("o{r:02}")),
+            "the owner of an active thread"
+        );
     }
     assert!(!ids.iter().any(|id| id.starts_with('c')), "no idle child");
     let tail: Vec<&str> = first[first.len() - 3..]
@@ -139,7 +148,12 @@ async fn the_first_answer_holds_active_cards_a_window_and_exact_rows() {
 
     // a client that did not ask gets what it always got
     let mut old = connect(&url).await;
-    let full = subscribe(&mut old, None, json!({"type":"subscribe_cards","subId":"c"})).await;
+    let full = subscribe(
+        &mut old,
+        None,
+        json!({"type":"subscribe_cards","subId":"c"}),
+    )
+    .await;
     assert_eq!(card_ids(&full).len(), 1044);
     assert!(!types(&full).iter().any(|t| t == "group_rollups"));
     println!(
@@ -170,7 +184,11 @@ async fn a_group_is_paged_whole_and_its_cards_stay_fresh() {
         let page = until_type(&mut ws, "card_page").await;
         let ids = card_ids(&page);
         assert_eq!(ids.len(), n);
-        assert!(page.iter().filter(|(f, _)| f["type"] == "card_changed").all(|(f, _)| f["card"]["unread"] == true));
+        assert!(
+            page.iter()
+                .filter(|(f, _)| f["type"] == "card_changed")
+                .all(|(f, _)| f["card"]["unread"] == true)
+        );
         let end = &page.last().unwrap().0["pages"][0];
         assert_eq!(end["groupKey"], "thread:o07");
         assert_eq!(end["totalCount"], 25);
@@ -208,7 +226,9 @@ async fn a_group_read_answers_and_sends_one_rows_frame() {
     let rows = local_rows(&first).clone();
     let seen = row(&rows, "thread:o05")["latestSeq"].as_u64().unwrap();
     let late: ThreadId = "c0005".into();
-    host.store.append(&late, vec![news("after the person looked")]).unwrap();
+    host.store
+        .append(&late, vec![news("after the person looked")])
+        .unwrap();
     within(&mut ws, Duration::from_millis(900)).await;
 
     let mark = |until: u64, epoch: &Value| {
@@ -221,11 +241,17 @@ async fn a_group_read_answers_and_sends_one_rows_frame() {
     assert_eq!(answer["ok"], true, "{answer}");
     assert_eq!(answer["value"]["groupRead"]["marked"], 24);
     assert_eq!(answer["value"]["groupRead"]["unread"], 1);
-    let frames: Vec<&Value> = got.iter().filter(|f| f["type"] == "group_rollups").collect();
+    let frames: Vec<&Value> = got
+        .iter()
+        .filter(|f| f["type"] == "group_rollups")
+        .collect();
     assert_eq!(frames.len(), 1, "{got:?}");
     assert_eq!(frames[0]["rows"].as_array().unwrap().len(), 1);
     assert_eq!(row(frames[0], "thread:o05")["unread"], 1);
-    assert!(!got.iter().any(|f| f["type"] == "card_changed"), "no card of the 24");
+    assert!(
+        !got.iter().any(|f| f["type"] == "card_changed"),
+        "no card of the 24"
+    );
     let store = host.store();
     let rollups = store.rollups().unwrap();
     assert_eq!(rollups.unread_of(&[late, "c0045".into()]), [true, false]);
@@ -249,6 +275,8 @@ async fn requests_that_do_not_fit_together_are_refused() {
         json!({"kind":"initial","initialBudget":35}),
         json!({"kind":"initial","zeroIdleChildren":true,"launchChildren":true}),
         json!({"kind":"initial","zeroIdleChildren":true,"crossMachineLaunchChildren":true}),
+        json!({"kind":"initial","zeroIdleChildren":true,"foldDescendants":true}),
+        json!({"kind":"initial","zeroIdleChildren":true,"archivedPages":true}),
         json!({"kind":"initial","zeroIdleChildren":true,"sort":"created_at"}),
         json!({"kind":"group","groupKey":"thread:o07","nodeId":"elsewhere","before":null}),
     ] {
@@ -265,11 +293,18 @@ async fn an_overflow_starts_over_with_a_bounded_answer() {
     let mut ws = connect(&url).await;
     subscribe(&mut ws, None, zero("z", 10)).await;
     assert_eq!(host.overflow.trigger(), 1);
-    host.store.append(&"c0003".into(), vec![news("more")]).unwrap();
+    host.store
+        .append(&"c0003".into(), vec![news("more")])
+        .unwrap();
     let card = host.store.card(&"c0003".into()).unwrap();
-    host.cards.send(CardUpdate::Changed(Arc::new(card))).unwrap();
+    host.cards
+        .send(CardUpdate::Changed(Arc::new(card)))
+        .unwrap();
     let again = until_type(&mut ws, "cards_caught_up").await;
-    let at = again.iter().position(|(f, _)| f["type"] == "cards_reset").expect("a reset");
+    let at = again
+        .iter()
+        .position(|(f, _)| f["type"] == "cards_reset")
+        .expect("a reset");
     assert!(again[at].0["machine"].is_null());
     let after = &again[at..];
     assert!(card_ids(after).len() <= 13);
@@ -361,7 +396,12 @@ async fn a_linked_machine_shows_its_own_counts_beyond_what_this_host_holds() {
         .unwrap();
     let mut cards = vec![remote_card("far", 1, 900, None)];
     for i in 0..400 {
-        cards.push(remote_card(&format!("k{i:03}"), 2 + i as u64, i, Some("far")));
+        cards.push(remote_card(
+            &format!("k{i:03}"),
+            2 + i as u64,
+            i,
+            Some("far"),
+        ));
     }
     let mut busy = remote_card("busy", 402, 5, Some("far"));
     busy.status = ThreadStatus::Running;
@@ -380,10 +420,16 @@ async fn a_linked_machine_shows_its_own_counts_beyond_what_this_host_holds() {
         .filter(|f| f["type"] == "card_changed" && f["card"]["machine"]["nodeId"] == "m1")
         .map(|f| f["card"]["id"].as_str().unwrap())
         .collect();
-    assert_eq!(remote.iter().copied().collect::<HashSet<_>>(), HashSet::from(["busy", "far"]));
+    assert_eq!(
+        remote.iter().copied().collect::<HashSet<_>>(),
+        HashSet::from(["busy", "far"])
+    );
     let rows = machine_rows(&first, "m1");
     assert_eq!(rows.len(), 1);
-    assert_eq!((&rows[0]["reset"], &rows[0]["epoch"]), (&json!(true), &json!("owner-store")));
+    assert_eq!(
+        (&rows[0]["reset"], &rows[0]["epoch"]),
+        (&json!(true), &json!("owner-store"))
+    );
     assert_eq!(rows[0]["totals"]["total"], 5_001);
     assert_eq!(row(rows[0], "thread:far")["unread"], 3_000);
     assert!(rows[0]["omittedCount"].is_null());
@@ -400,7 +446,12 @@ async fn a_linked_machine_shows_its_own_counts_beyond_what_this_host_holds() {
     feed.apply(|p| {
         let mut out = Vec::new();
         for i in 0..150u64 {
-            out.extend(p.changed(remote_card(&format!("n{i:03}"), 500 + i, 1000 + i as usize % 60, Some("far"))));
+            out.extend(p.changed(remote_card(
+                &format!("n{i:03}"),
+                500 + i,
+                1000 + i as usize % 60,
+                Some("far"),
+            )));
         }
         (out, ())
     });
@@ -412,7 +463,10 @@ async fn a_linked_machine_shows_its_own_counts_beyond_what_this_host_holds() {
         .map(|f| f["threadId"].as_str().unwrap())
         .collect();
     assert_eq!(gone, ["busy"], "{got:?}");
-    assert!(!got.iter().any(|f| f["type"] == "card_changed"), "no idle child: {got:?}");
+    assert!(
+        !got.iter().any(|f| f["type"] == "card_changed"),
+        "no idle child: {got:?}"
+    );
 
     // offline: the last counts, marked
     feed.set_reachable(false);
@@ -423,7 +477,11 @@ async fn a_linked_machine_shows_its_own_counts_beyond_what_this_host_holds() {
 
     drop(feed);
     let got = within(&mut ws, Duration::from_millis(500)).await;
-    assert!(got.iter().any(|f| f["type"] == "cards_reset" && f["machine"]["nodeId"] == "m1"), "{got:?}");
+    assert!(
+        got.iter()
+            .any(|f| f["type"] == "cards_reset" && f["machine"]["nodeId"] == "m1"),
+        "{got:?}"
+    );
 }
 
 #[tokio::test]
@@ -443,8 +501,14 @@ async fn an_older_machine_is_counted_from_its_held_cards_and_says_what_is_missin
     sync(&mut feed, cards, 130);
     let got = within(&mut ws, Duration::from_millis(1200)).await;
     let order: Vec<&str> = got.iter().map(|f| f["type"].as_str().unwrap()).collect();
-    let reset = order.iter().position(|t| *t == "cards_reset").expect("its reset first");
-    let rows_at = order.iter().position(|t| *t == "group_rollups").expect("its rows");
+    let reset = order
+        .iter()
+        .position(|t| *t == "cards_reset")
+        .expect("its reset first");
+    let rows_at = order
+        .iter()
+        .position(|t| *t == "group_rollups")
+        .expect("its rows");
     assert!(reset < rows_at, "{order:?}");
     let rows = machine_rows(&got, "old");
     assert_eq!(rows[0]["reset"], true);

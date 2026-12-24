@@ -380,7 +380,7 @@ describe("W8-5b: sidebar thread menu 'project-settings' wired to live Settings â
               onRegenerateTitle: noop,
               onDelete: noop,
               onError: noop,
-              onMarkRead: async () => true,
+              onMarkThreadsRead: async () => new Set<string>(),
             }),
           }),
         ),

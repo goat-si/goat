@@ -136,6 +136,7 @@ pub fn route_host_frame(frame: &HostFrame, raw_json: &str) -> NormalizedHostFram
             sub_id,
             pages,
             node_id,
+            ..
         } => {
             let mut out = NormalizedHostFrame::base(HostFrameRouteKind::CardPage, raw_json)
                 .with_sub_id(sub_id);

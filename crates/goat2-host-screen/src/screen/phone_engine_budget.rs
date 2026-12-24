@@ -84,6 +84,14 @@ impl Goat2PhoneEngine {
     }
 }
 
+/// Tells a read when the cell ends, so it reads again only while there is time for the answer.
+pub(super) fn with_read_budget<'a, F: std::future::Future + Send + 'a>(
+    ctx: &PhoneCallCtx,
+    fut: F,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send + 'a>> {
+    scoped(ctx, Duration::ZERO, fut)
+}
+
 fn require_time_left(ctx: &PhoneCallCtx, needed: Duration) -> Result<(), PhoneError> {
     let left = ctx
         .deadline
@@ -214,6 +222,21 @@ impl PhoneEngine for Goat2PhoneEngine {
         self.sync_device_resumed(device_id).await;
     }
 
+    async fn follow_device_resume(&self, device_id: &str) {
+        self.adapter.follow_device_resume(device_id).await;
+    }
+
+    async fn stop_for_device_support_off(&self) -> Value {
+        self.screenshot_cache.evict_all();
+        json!(self.adapter.stop_for_device_support_off().await)
+    }
+
+    async fn resume_after_device_support_on(&self) {
+        if let Err(err) = self.adapter.resume_after_device_support_on().await {
+            tracing::warn!(error = %err, "some phones stayed stopped after device support was turned on");
+        }
+    }
+
     async fn resume_all(&self) -> Value {
         self.sync_resume_all().await
     }
@@ -278,6 +301,17 @@ impl PhoneEngine for Goat2PhoneEngine {
                 .release_control(device_id, Some(&owner), Some(lock.control_epoch))
                 .await;
         }
+    }
+
+    fn pause_source(&self, device_id: &str) -> Option<&'static str> {
+        self.adapter.pause_source(device_id).map(|s| s.as_str())
+    }
+
+    async fn recover_transition_pause(&self, device_id: &str, may_start: bool) -> bool {
+        self.screenshot_cache.evict_device(device_id);
+        self.adapter
+            .recover_transition_pause(device_id, may_start, &|| self.is_person_active(device_id))
+            .await
     }
 
     async fn clear_ephemeral_pause(&self, device_id: &str) {

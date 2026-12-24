@@ -1,0 +1,63 @@
+/* The one empty state (EmptyState) and the line of an empty list (EmptyList). Plain CSS, because Terminals, Artifacts and
+   Media draw outside the lifted [data-v1] boundary, where its utilities do not reach. */
+.goat2-empty {
+  align-items: center;
+  display: flex;
+  flex-direction: column;
+  font-family: var(--font-sans);
+  max-width: 420px;
+  min-width: 0;
+  text-align: center;
+}
+
+.goat2-empty[data-wide] {
+  max-width: 560px;
+}
+
+.goat2-empty-icon {
+  color: var(--fg-faint);
+  display: flex;
+  margin-bottom: 12px;
+}
+
+.goat2-empty-icon svg {
+  height: 24px;
+  width: 24px;
+}
+
+.goat2-empty-title {
+  color: var(--fg-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  margin: 0;
+  text-wrap: balance;
+}
+
+.goat2-empty-sentence {
+  color: var(--fg-muted);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+  margin: 4px 0 0;
+  text-wrap: balance;
+}
+
+.goat2-empty-action {
+  align-items: center;
+  display: flex;
+  flex-direction: column;
+  margin-top: 16px;
+  max-width: 100%;
+}
+
+.goat2-empty-list {
+  color: var(--fg-muted);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 16px;
+  margin: 0;
+  padding: 8px var(--empty-list-inset, 8px);
+  text-align: start;
+}

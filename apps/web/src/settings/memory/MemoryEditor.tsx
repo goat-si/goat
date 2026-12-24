@@ -254,7 +254,7 @@ export function MemoryEditor({
           style={{
             backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
             border: "1px solid var(--goat2-status-warn, #C27A0E)",
-            borderRadius: 8,
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             padding: "8px 10px",
             display: "flex",
             alignItems: "center",
@@ -276,7 +276,7 @@ export function MemoryEditor({
           style={{
             backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
             border: "1px solid var(--goat2-status-warn, #C27A0E)",
-            borderRadius: 10,
+            borderRadius: "var(--radius-control)",
             padding: "12px 14px",
             display: "flex",
             alignItems: "center",
@@ -310,7 +310,7 @@ export function MemoryEditor({
                 style={{
                   backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                   border: "1px solid var(--goat2-status-warn, #C27A0E)",
-                  borderRadius: 10,
+                  borderRadius: "var(--radius-control)",
                   padding: "12px 14px",
                   display: "flex",
                   flexDirection: "column",
@@ -352,7 +352,7 @@ export function MemoryEditor({
                         alignItems: "center",
                         height: 28,
                         paddingInline: 10,
-                        borderRadius: 8,
+                        borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                         cursor: "pointer",
                         boxShadow: "var(--goat2-border-strong, #DADADA) 0px 0px 0px 1px inset",
                         backgroundColor: compareOpen
@@ -385,16 +385,15 @@ export function MemoryEditor({
                         minWidth: 0,
                       }}
                     >
-                      <div style={{ ...text(12, MUTED, 600), textTransform: "uppercase" }}>
+                      <div style={text(12, MUTED, 600)}>
                         {webT("settings.memory.editor.yours")}
                       </div>
                       <pre
                         style={{
                           margin: 0,
                           padding: "8px 10px",
-                          borderRadius: 8,
-                          border: "1px solid var(--goat2-border, #ECECEC)",
-                          backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F7F7F8))",
+                          borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
+                          backgroundColor: "var(--surface-code-well)",
                           fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
                           fontSize: 12,
                           lineHeight: "17px",
@@ -416,16 +415,15 @@ export function MemoryEditor({
                         minWidth: 0,
                       }}
                     >
-                      <div style={{ ...text(12, MUTED, 600), textTransform: "uppercase" }}>
+                      <div style={text(12, MUTED, 600)}>
                         {webT("settings.memory.editor.theirs")}
                       </div>
                       <pre
                         style={{
                           margin: 0,
                           padding: "8px 10px",
-                          borderRadius: 8,
-                          border: "1px solid var(--goat2-border, #ECECEC)",
-                          backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F7F7F8))",
+                          borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
+                          backgroundColor: "var(--surface-code-well)",
                           fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
                           fontSize: 12,
                           lineHeight: "17px",
@@ -453,7 +451,7 @@ export function MemoryEditor({
           style={{
             backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
             border: "1px solid var(--goat2-status-warn, #C27A0E)",
-            borderRadius: 10,
+            borderRadius: "var(--radius-control)",
             padding: "12px 14px",
             display: "flex",
             alignItems: "center",
@@ -502,7 +500,7 @@ export function MemoryEditor({
           flex: "1 1 0%",
           flexDirection: "column",
           minHeight: 320,
-          borderRadius: 10,
+          borderRadius: "var(--radius-control)",
           border: `1px solid ${sizeInfo.overCap ? "var(--goat2-danger, #D83A3A)" : "var(--goat2-border, #ECECEC)"}`,
           backgroundColor: "var(--goat2-canvas, #FFFFFF)",
           padding: "14px 18px",

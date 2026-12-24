@@ -49,6 +49,7 @@ fn full_ctx(harness: &str) -> SessionInstructionsContext {
         // The <artifacts> section (artifact store open) has its own cap, ARTIFACTS_SECTION_MAX_BYTES.
         artifacts: false,
         artifacts_skill_path: None,
+        images: None,
         memory_block: None,
         worktree_block: None,
         channel_tools: None,
@@ -76,7 +77,18 @@ pub(super) fn profiles() -> Vec<(&'static str, SessionInstructionsContext)> {
                 ..full_ctx("Claude Code")
             },
         ),
-        ("antigravity", full_ctx("Antigravity")),
+        // The longest image rules: a ready route and the Antigravity preference.
+        (
+            "antigravity",
+            SessionInstructionsContext {
+                images: Some(ImageTools {
+                    routes: vec![("openai".into(), "gpt-image-2.6-sunburst".into())],
+                    transparent: true,
+                    edits: true,
+                }),
+                ..full_ctx("Antigravity")
+            },
+        ),
         (
             "bot",
             SessionInstructionsContext {

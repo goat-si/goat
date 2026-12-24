@@ -8,6 +8,7 @@ import { PullRequestMarkdownContext } from "../components/pullRequest/PullReques
 import { pullRequestMarkdownPlugins } from "../components/pullRequest/pullRequestMarkdown.logic";
 import { PullRequestTimelineTab } from "../components/pullRequest/PullRequestTimelineTab";
 import type { ForgePort } from "./forgePort.ts";
+import { localizeForgeError } from "./localizeForgeError.ts";
 export function V1PullRequestTimeline({ port, cwd, threadId, reference, detail, refreshTick, version, onOpenCommit }: { port: ForgePort; cwd: string; threadId: string | null; reference: PullRequestRef; detail: PullRequestDetail; refreshTick: number; version: number; onOpenCommit?: ((oid: string) => void) | undefined }) {
   const t = useWebT();
   const [activity, setActivity] = useState<PullRequestActivity | null>(null);
@@ -17,7 +18,7 @@ export function V1PullRequestTimeline({ port, cwd, threadId, reference, detail, 
   useEffect(() => {
     let cancelled = false;
     setError(null);
-    void port.getPullRequestTimeline?.({ cwd, pullRequest: reference, ...(threadId ? { threadId } : {}), ...(refreshTick || retry ? { refresh: true } : {}) }).then((value) => { if (!cancelled) setActivity(value); }).catch((err: unknown) => { if (!cancelled) setError(err instanceof Error ? err.message : t("pullRequestPanel.timelineLoadFailed")); });
+    void port.getPullRequestTimeline?.({ cwd, pullRequest: reference, ...(threadId ? { threadId } : {}), ...(refreshTick || retry ? { refresh: true } : {}) }).then((value) => { if (!cancelled) setActivity(value); }).catch((err: unknown) => { if (!cancelled) setError(err instanceof Error ? localizeForgeError(err.message) : t("pullRequestPanel.timelineLoadFailed")); });
     return () => { cancelled = true; };
   }, [port, cwd, threadId, reference.host, reference.repository, reference.number, refreshTick, retry, version]);
   if (error && !activity) return <div className="space-y-2 text-center"><p className="text-destructive text-xs">{error}</p><Button size="xs" variant="outline" onClick={() => setRetry((value) => value + 1)}>{t("status.action.retry")}</Button></div>;

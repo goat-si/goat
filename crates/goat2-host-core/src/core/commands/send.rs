@@ -215,7 +215,9 @@ pub(super) async fn send_input(
         return Err(command_error(Reason::PayloadTooLarge, "message is larger than 64 KB").into());
     }
     let trace = crate::send_trace::current();
-    let InputAck { input_id, run_id } = ask(host, thread_id, |tx| match (ui, trace) {
+    let InputAck {
+        input_id, run_id, ..
+    } = ask(host, thread_id, |tx| match (ui, trace) {
         (Some(ui), trace) => Msg::UiInput(input, tx, ui, trace),
         (None, Some(trace)) => Msg::TracedInput(input, tx, trace),
         (None, None) => Msg::Input(input, tx),
@@ -398,7 +400,7 @@ pub(super) async fn send_with_attachments(
         &marked,
         &client_request_id,
         reply.is_ok(),
-        reply.as_ref().err().is_some_and(|r| r.passing),
+        reply.as_ref().err().is_some_and(|r| r.nothing_written()),
     );
     reply
 }
@@ -442,7 +444,7 @@ where
     let reply = send(attachments).await;
     settle_binding(host, thread_id, &bound, key, reply.is_ok());
     if let Err(refusal) = &reply
-        && refusal.passing
+        && refusal.nothing_written()
         && !marked.0.is_empty()
     {
         host.inner

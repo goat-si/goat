@@ -6,7 +6,7 @@
 
 .welcome-providers .welcome-bubble {
   font-size: 14.5px;
-  margin: 0 0 14px;
+  margin-bottom: 14px;
 }
 
 .welcome-providers :is(button, a, select):focus-visible {
@@ -34,7 +34,7 @@
   margin: 0;
   padding: 0;
   border: 1px solid var(--goat2-border);
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--goat2-surface);
   overflow: hidden;
 }
@@ -82,34 +82,11 @@
   color: var(--goat2-ink);
 }
 
-.welcome-provider-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 1px 7px;
-  border: 1px solid var(--goat2-border);
-  border-radius: 999px;
-  background: var(--goat2-surface-subtle);
-  color: var(--goat2-ink);
+/* What the check found, as quiet text beside the name (DESIGN.md section 2.3: a fact is not a pill). */
+.welcome-provider-detected {
+  color: var(--goat2-muted);
   font-size: 12px;
-  font-weight: 500;
   line-height: 16px;
-  font-variant-numeric: tabular-nums;
-}
-
-.welcome-provider-badge-muted {
-  color: var(--goat2-muted);
-}
-
-.welcome-provider-badge-icon {
-  width: 11px;
-  height: 11px;
-  flex-shrink: 0;
-}
-
-.welcome-provider-version {
-  color: var(--goat2-muted);
-  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -149,7 +126,7 @@
   box-sizing: border-box;
   min-height: 32px;
   border: 1px solid var(--goat2-border-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   padding: 5px 11px;
   background: var(--goat2-surface);
   color: var(--goat2-ink);
@@ -217,7 +194,7 @@
   flex-direction: column;
   gap: 6px;
   padding: 9px 11px;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   border: 1px solid var(--border-subtle, var(--goat2-border));
   background: var(--surface-code-well, var(--goat2-surface-subtle));
   min-width: 0;
@@ -276,6 +253,7 @@
 }
 
 .welcome-provider-fallback-hint {
+  margin: 0;
   color: var(--goat2-muted);
   font-size: 12px;
   line-height: 1.45;
@@ -289,13 +267,24 @@
   min-width: 0;
 }
 
+.welcome-provider-help-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.welcome-provider-help-actions .welcome-provider-inline-link {
+  align-self: center;
+}
+
 .welcome-provider-code {
   flex: 1 1 180px;
   min-width: 0;
   overflow-wrap: anywhere;
   padding: 5px 8px;
   border: 1px solid var(--border-subtle, var(--goat2-border));
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background: var(--surface-well, var(--goat2-surface));
   color: var(--goat2-ink);
   font-family: var(--font-mono, "SF Mono", Menlo, Consolas, monospace);
@@ -312,7 +301,7 @@
 
 .welcome-provider-inline-link {
   align-self: flex-start;
-  color: var(--signal-needs, var(--goat2-accent-blue));
+  color: var(--fg-link);
   font-size: 12px;
   text-decoration: underline;
   text-underline-offset: 2px;
@@ -370,27 +359,13 @@
   line-height: 1.5;
 }
 
-.welcome-provider-manual {
-  margin-top: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--goat2-border);
-  border-radius: 10px;
-  background: var(--goat2-surface-subtle);
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-
-.welcome-provider-manual button {
-  margin-inline-start: 8px;
-}
-
 .welcome-provider-signin-dot {
   display: inline-block;
   width: 7px;
   height: 7px;
   margin-right: 6px;
   border-radius: 50%;
-  background: var(--goat2-danger);
+  background: var(--signal-needs);
   vertical-align: 1px;
 }
 

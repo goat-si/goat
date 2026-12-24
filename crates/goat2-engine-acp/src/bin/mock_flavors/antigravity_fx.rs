@@ -31,6 +31,14 @@
 //! - `GOAT_ACP_SESSION_FORK=1` (GOAT 2): advertise `sessionCapabilities.fork`; `session/fork`
 //!   answers `fork-of-<sessionId>`, or -32602 when its `_meta.jetbrains.air.fork.messageId` is
 //!   not one of `GOAT_ACP_FORK_KNOWN_MESSAGES` (comma separated).
+//! - `GOAT_ACP_FORK_NEEDS_CONVERSATION=1` (GOAT 2): `session/fork` answers -32603 unless the profile
+//!   (`GEMINI_HOME`) holds the source's `conversations/<id>.db`.
+//! - `GOAT_ACP_ANTIGRAVITY_KEEPS_FILES=1` (GOAT 2): `session/new` leaves the session's files in the
+//!   profile, as the CLI does.
+//! - `GOAT_ACP_MCP_PRELOAD_MISSES=<n>` (GOAT 2): the first n session/new, load or resume calls answer without
+//!   GOAT's tools, as `agy` does when an MCP server is slower than its preload limit. Later calls (and every
+//!   call by default) model a finished preload: the bridge's report in `GOAT_ACP_MCP_READY_DIR`.
+//! - `GOAT_ACP_FAIL_SETUP_FROM=<n>` (GOAT 2): the nth such call and every later one answer -32602 "Session not found".
 //! - `GOAT_ACP_FX=1` (GOAT 2): the fx profile; `GOAT_ACP_FX_MODES` lists the modes (default
 //!   `ask,code`), the session reports `ask`.
 //! - `GOAT_ACP_FX_SUBAGENT=1` (GOAT 2): a `subagent` call whose clipped reply says it failed.
@@ -41,14 +49,63 @@
 //!   `GOAT_ACP_ANTIGRAVITY_LOGIN_CODE` (default `4/mock-code`) writes the file and exits 0, else
 //!   exits 1.
 
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
+use goat2_engine_acp::mcp::ToolsReady;
 use serde_json::{Value, json};
 
 use super::{Agent, env, flag};
 
+/// Counts one session setup call and models `agy`'s MCP preload for it. False: this call must fail
+/// (`GOAT_ACP_FAIL_SETUP_FROM`).
+fn preload_goat_tools(params: &Value) -> bool {
+    static SETUPS: AtomicUsize = AtomicUsize::new(0);
+    let count = |name: &str| env(name).and_then(|n| n.parse::<usize>().ok());
+    let setup = SETUPS.fetch_add(1, Ordering::SeqCst) + 1;
+    if count("GOAT_ACP_FAIL_SETUP_FROM").is_some_and(|from| setup >= from) {
+        return false;
+    }
+    if setup <= count("GOAT_ACP_MCP_PRELOAD_MISSES").unwrap_or(0) {
+        return true;
+    }
+    let ready_dir = params["mcpServers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|server| server["name"] == "goat")
+        .flat_map(|server| server["env"].as_array().into_iter().flatten())
+        .find(|var| var["name"] == "GOAT_ACP_MCP_READY_DIR")
+        .and_then(|var| var["value"].as_str());
+    if let Some(dir) = ready_dir {
+        static BRIDGE: OnceLock<ToolsReady> = OnceLock::new();
+        BRIDGE.get_or_init(|| ToolsReady::new(dir)).delivered();
+    }
+    true
+}
+
 /// The mock's Google code-flow link (`agy acp --login`).
 pub const LOGIN_URL: &str = "https://accounts.google.com/o/oauth2/auth?client_id=mock&response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=mock-state";
+
+/// `<GEMINI_HOME>/antigravity-acp`, where the CLI keeps its sessions.
+fn data_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(env("GEMINI_HOME").unwrap_or_default()).join("antigravity-acp")
+}
+
+/// The files one session leaves in the profile.
+fn keep_files(session: &str) {
+    let data = data_dir();
+    for folder in ["conversations", "annotations", "brain"] {
+        let _ = std::fs::create_dir_all(data.join(folder));
+    }
+    for suffix in ["db", "db-wal", "db-shm", "meta"] {
+        let _ = std::fs::write(data.join(format!("conversations/{session}.{suffix}")), "x");
+    }
+    let _ = std::fs::write(data.join(format!("annotations/{session}.pbtxt")), "x");
+    let logs = data.join(format!("brain/{session}/.system_generated/logs"));
+    let _ = std::fs::create_dir_all(&logs);
+    let _ = std::fs::write(logs.join("transcript.jsonl"), "{}\n");
+}
 
 /// `agy acp --login`: true when this process was the login (it has ended).
 pub fn login(args: &[String]) -> bool {
@@ -363,8 +420,12 @@ pub fn handle_request(agent: &Arc<Agent>, id: &Value, method: &str, params: &Val
                     agent.error(id, -32000, "Authentication required");
                     return true;
                 }
+                preload_goat_tools(params);
                 let session_id =
                     env("GOAT_ACP_SESSION_ID").unwrap_or_else(|| "mock-session-1".to_owned());
+                if flag("GOAT_ACP_ANTIGRAVITY_KEEPS_FILES") {
+                    keep_files(&session_id);
+                }
                 agent.respond(
                     id,
                     json!({"sessionId": session_id, "configOptions": antigravity_config_options()}),
@@ -380,7 +441,7 @@ pub fn handle_request(agent: &Arc<Agent>, id: &Value, method: &str, params: &Val
                 }
             }
             "session/resume" | "session/load" => {
-                if flag("GOAT_ACP_ANTIGRAVITY_STALE_RESUME") {
+                if !preload_goat_tools(params) || flag("GOAT_ACP_ANTIGRAVITY_STALE_RESUME") {
                     agent.error(id, -32602, "Session not found");
                     return true;
                 }
@@ -517,6 +578,14 @@ pub fn handle_request(agent: &Arc<Agent>, id: &Value, method: &str, params: &Val
                     .get("sessionId")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
+                if flag("GOAT_ACP_FORK_NEEDS_CONVERSATION")
+                    && !data_dir()
+                        .join(format!("conversations/{source}.db"))
+                        .is_file()
+                {
+                    agent.error(id, -32603, "conversation not found");
+                    return true;
+                }
                 let known = env("GOAT_ACP_FORK_KNOWN_MESSAGES").unwrap_or_default();
                 match params
                     .pointer("/_meta/jetbrains/air/fork/messageId")

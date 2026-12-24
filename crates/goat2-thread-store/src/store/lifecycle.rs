@@ -300,162 +300,19 @@ impl Store {
                 }
                 continue;
             }
-            // Inputs admitted to start (startsRun) whose run never started: the start died with
-            // the host. They stay queued; a store-written input.changed withdraws each admission
-            // so live, replay and restart agree.
-            let mut withdrawn: Vec<LogEvent> = slot
-                .fold
-                .starting_input_ids
-                .iter()
-                .map(|id| {
-                    LogEvent::InputChanged(InputChanged {
-                        input_id: id.clone(),
-                        text: None,
-                        mode: None,
-                        cancelled: None,
-                        position: None,
-                        starts_run: Some(false),
-                    })
-                })
-                .collect();
-            if let Some(pending) = &slot.card.title_regeneration {
-                withdrawn.push(LogEvent::ThreadChanged(Box::new(ThreadChanged {
-                    last_title_regeneration: Some(LastTitleRegeneration {
-                        request_id: pending.request_id.clone(),
-                        outcome: TitleRegenerationOutcome::Failed,
-                        message: Some("The host restarted before the title was generated.".into()),
-                        completed_at: now_rfc3339()?,
-                    }),
-                    ..Default::default()
-                })));
-            }
-            let Some(run_id) = slot.fold.active_run_id.clone() else {
-                if !withdrawn.is_empty() {
-                    store.settle(&mut slot, withdrawn, &mut report)?;
-                }
-                continue;
-            };
-            let outcome = if slot.fold.active_run_reached_engine {
-                RunOutcome::Interrupted
-            } else {
-                RunOutcome::KnownUnknown
-            };
-            // v1 ProviderRuntimeRecoveryService.ts:370 expires requests the dead run was waiting on;
-            // here they resolve as cancelled before the run is settled.
-            let mut events: Vec<LogEvent> = slot
-                .fold
-                .open_requests
-                .iter()
-                .filter(|r| r.run_id.as_ref() == Some(&run_id) && r.kind != RequestKind::Resend)
-                .flat_map(|r| {
-                    let restartable = r.kind == RequestKind::Question
-                        && r.origin != Some(goat2_contracts::RequestOrigin::Agent)
-                        && r.restart_questions.as_ref().is_some_and(|questions| {
-                            !questions.is_empty()
-                                && questions.iter().all(|q| !q.question.trim().is_empty())
-                        });
-                    if restartable {
-                        let mut resumed = r.clone();
-                        resumed.response_mode = Some(goat2_contracts::RequestResponseMode::Message);
-                        resumed.resumed_after_restart = Some(true);
-                        vec![LogEvent::RequestOpened(resumed)]
-                    } else {
-                        vec![LogEvent::RequestResolved(RequestResolved {
-                            request_id: r.request_id.clone(),
-                            outcome: RequestOutcome::Cancel,
-                            option_id: None,
-                            text: Some(
-                                "The host restarted before this request was answered.".into(),
-                            ),
-                            answers: None,
-                        })]
-                    }
-                })
-                .collect();
-            // Legacy logs written before `input.steer_read` may have accepted steers whose
-            // user-message echo is already persisted in the active run's log. Recover those as
-            // `input.steer_read` so restart does not re-hold already-read steers, and group any
-            // remaining unconfirmed steers + pending steers into ONE resend hold per thread.
-            let echoed_steers = if !slot.fold.steered_inputs.is_empty() {
-                match store.recover_echoed_steers(&slot, &run_id) {
-                    Ok(echoed) => echoed,
+            let Settlement { events, run } =
+                match store.settlement(&slot, recover_thread::HOST_RESTARTED) {
+                    Ok(settlement) => settlement,
                     Err(e) if is_refusal(&e) => {
                         report.leave(&slot.id, format!("not settled: {}", refusal_detail(&e)));
                         continue;
                     }
                     Err(e) => return Err(e),
-                }
-            } else {
-                std::collections::HashSet::new()
-            };
-            let mut unconfirmed_steers = Vec::new();
-            for input in &slot.fold.steered_inputs {
-                if echoed_steers.contains(&input.input_id) {
-                    events.push(LogEvent::InputSteerRead(InputSteerRead {
-                        input_id: input.input_id.clone(),
-                        run_id: run_id.clone(),
-                    }));
-                } else {
-                    unconfirmed_steers.push(input.input_id.clone());
-                }
-            }
-            let unresolved_count = unconfirmed_steers.len() + slot.fold.pending_steers.len();
-            let resend_id = fold::resend_request_id(&run_id);
-            if unresolved_count > 1
-                && !slot
-                    .fold
-                    .open_requests
-                    .iter()
-                    .any(|r| r.request_id == resend_id)
+                };
+            if !events.is_empty()
+                && store.settle(&mut slot, events, &mut report)?
+                && let Some((run_id, outcome)) = run
             {
-                events.push(LogEvent::RequestOpened(RequestOpened {
-                    response_mode: None,
-                    restart_questions: None,
-                    resumed_after_restart: None,
-                    computer_use_app: None,
-                    opened_at: None,
-                    request_id: resend_id,
-                    run_id: Some(run_id.clone()),
-                    item_id: None,
-                    kind: RequestKind::Resend,
-                    summary: goat2_contracts::text::clamp_chars(
-                        &format!(
-                            "{unresolved_count} earlier messages may not have been read. Resend unread or drop all?"
-                        ),
-                        goat2_contracts::limits::NEEDS_YOU_SUMMARY_MAX_CHARS,
-                    ),
-                    context: None,
-                    options: None,
-                    recommended: None,
-                    item: None,
-                    origin: None,
-                    expires_at: None,
-                    secret: None,
-                    handoff: None,
-                    code_cell_approval: None,
-                }));
-            }
-            // Any remaining accepted steer has no durable read confirmation and no recorded
-            // user-message echo: record its uncertain delivery before finishing the dead run so
-            // replay groups it into the single resend hold alongside any pending steers.
-            events.extend(unconfirmed_steers.into_iter().map(|input_id| {
-                LogEvent::InputDelivered(InputDelivered {
-                    input_id,
-                    run_id: run_id.clone(),
-                    delivered_as: DeliveredAs::Steer,
-                    outcome: DeliveryOutcome::KnownUnknown,
-                })
-            }));
-            events.extend(withdrawn);
-            events.push(LogEvent::RunFinished(RunFinished {
-                stopped_by: None,
-                run_id: run_id.clone(),
-                outcome: outcome.clone(),
-                reason: Some("The host restarted before the run finished.".into()),
-                token_usage: None,
-                model_unavailable: None,
-            }));
-            if store.settle(&mut slot, events, &mut report)? {
                 report.settled.push(Settled {
                     thread_id: slot.id.to_string(),
                     run_id: run_id.to_string(),

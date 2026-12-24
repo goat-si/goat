@@ -1,4 +1,6 @@
 import { Button } from "../ui/button";
+import { useWebT } from "../../i18n/index";
+import "../../i18n/groups/prDetail";
 
 export function PullRequestStaleInlineDraft({
   text,
@@ -13,22 +15,21 @@ export function PullRequestStaleInlineDraft({
   readonly onReanchor: () => void;
   readonly onDiscard: () => void;
 }) {
+  const t = useWebT();
   return (
-    <section aria-label="Stale inline draft" className="shrink-0 border-b px-4 py-2 text-xs">
+    <section aria-label={t("prDetail.staleDraft")} className="shrink-0 border-b px-4 py-2 text-xs">
       <p role="status" className="text-muted-foreground">
-        {reanchoring
-          ? "Select a current line for this draft."
-          : "The diff changed while you were writing. Re-anchor your draft to continue."}
+        {t(reanchoring ? "prDetail.selectLineForDraft" : "prDetail.reanchorHint")}
       </p>
       <p className="my-2 max-h-24 overflow-auto whitespace-pre-wrap break-words">{text}</p>
       <div className="flex gap-2">
         {!reanchoring ? (
           <Button size="xs" variant="outline" disabled={!canReanchor} onClick={onReanchor}>
-            Re-anchor draft
+            {t("prDetail.reanchorDraft")}
           </Button>
         ) : null}
         <Button size="xs" variant="ghost" onClick={onDiscard}>
-          Discard draft
+          {t("sidebar.row.discardDraft")}
         </Button>
       </div>
     </section>

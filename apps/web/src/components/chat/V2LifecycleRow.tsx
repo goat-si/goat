@@ -1,5 +1,6 @@
 import { previewPrefix } from "@goat2/client/goat-bot-preview-text";
-import { useWebT } from "../../i18n/index.ts";
+import { useWebLocale, useWebT } from "../../i18n/index.ts";
+import { localizeDurationText } from "../../durationText.ts";
 // Seam (lane F / Wave 6-W5): replaces v1 apps/web/src/components/chat/V2LifecycleRow.tsx @916b5ccc1b2.
 // Restores v1-faithful lifecycle timeline rows (run_interrupt_request, run_interrupt_result, compaction,
 // handoff, fork, subagent, thread_created), EnvironmentSubagentAvatar, SubagentElapsed, and ModelSwitchRow
@@ -65,7 +66,7 @@ import {
 import { formatShortTimestamp } from "../../timestampFormat";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server.ts";
 import { environmentThreadDetails } from "../../state/threads.ts";
-import { useRightPanelStore } from "../../rightPanelStore.ts";
+import { openPanelTab } from "../../rightPanel/openPanelTab.ts";
 import { rightPanelThreadRef } from "../../rightPanel/rightPanelControls.ts";
 import { usePanelThreadId } from "../../rightPanel/panelThreadContext.ts";
 import { useTimelineConversationLink, useTimelineThreadId } from "../../timeline/threadContext.ts";
@@ -101,7 +102,7 @@ const STATUS_VISUALS: Record<
   { readonly dotClass: string; readonly label: import("../../i18n/index.ts").WebTranslationKey }
 > = {
   pending: { dotClass: "bg-info", label: "agents.status.queued" },
-  running: { dotClass: "bg-info", label: "settings.machines.card.running" },
+  running: { dotClass: "bg-info", label: "common.machinesCardRunning" },
   waiting: { dotClass: "bg-info", label: "chat.waiting" },
   idle: { dotClass: "bg-muted-foreground/50", label: "chat.subagentIdle" },
   completed: { dotClass: "bg-success", label: "agents.group.completed" },
@@ -300,6 +301,7 @@ export function SubagentElapsed({
     readonly completedAt: string | null;
   };
 }) {
+  const locale = useWebLocale();
   const active = ACTIVE_SUBAGENT_STATUSES.has(agent.status) && agent.startedAt !== null;
   const nowMs = useSyncExternalStore(
     active ? secondTick.subscribe : NO_CLOCK_SUBSCRIBE,
@@ -309,7 +311,7 @@ export function SubagentElapsed({
 
   const elapsedMs = deriveSubagentElapsedMs(agent, active ? nowMs : Date.now());
   if (elapsedMs === null) return null;
-  return <span data-subagent-elapsed="">{formatDuration(elapsedMs)}</span>;
+  return <span data-subagent-elapsed="">{localizeDurationText(formatDuration(elapsedMs), locale)}</span>;
 }
 
 function SubagentAvatar({
@@ -587,10 +589,10 @@ function SubagentTimelineLink(props: {
     if (conversationLinks?.onOpenAgentsPanel) {
       conversationLinks.onOpenAgentsPanel(agentKey);
     } else {
-      useRightPanelStore
-        .getState()
-        // A native agent's transcript has a made-up thread id; its own agents are listed with the panel's thread.
-        .openAgents(rightPanelThreadRef(panelThreadId), agentKey, panelThreadId === ownThreadId || ownThreadId.startsWith("native:") ? undefined : ownThreadId);
+      const panelRef = rightPanelThreadRef(panelThreadId);
+      // A native agent's transcript has a made-up thread id; its own agents are listed with the panel's thread.
+      const sourceThreadId = panelThreadId === ownThreadId || ownThreadId.startsWith("native:") ? undefined : ownThreadId;
+      openPanelTab(panelRef, (store) => store.openAgents(panelRef, agentKey, sourceThreadId));
     }
   };
   const content = (
@@ -664,6 +666,10 @@ function ProviderSwitchRow(props: {
   readonly failed: boolean;
 }) {
   const t = useWebT();
+  // The projection writes the count into an English title (timeline/projectThread.ts).
+  const turns = /^handed off (\d+) turns?$/.exec(props.detail ?? "")?.[1];
+  const detail =
+    turns === undefined ? props.detail : t(turns === "1" ? "chat.handedOffOne" : "chat.handedOffOther", { count: turns });
   const name = useAtomValue(
     providerSwitchDisplayNameAtom(JSON.stringify([props.environmentId, props.toInstanceId])),
   );
@@ -673,7 +679,7 @@ function ProviderSwitchRow(props: {
       label={t(props.failed ? "chat.switchFailed" : props.pending ? "chat.switchPending" : "chat.switchDone", { provider: name })}
       icon={ArrowRightLeftIcon}
       tone={props.failed ? "danger" : "neutral"}
-      detail={props.detail}
+      detail={detail}
     />
   );
 }

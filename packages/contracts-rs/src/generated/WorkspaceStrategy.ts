@@ -28,4 +28,4 @@ repoUrl?: HttpsRepoUrl,
 /**
  * Optional GitHub `owner/repo` shorthand normalized to `https://github.com/owner/repo.git`.
  */
-githubRepo?: GithubRepoSlug, } | { "type": "existing_worktree", worktreePath: string, branch?: GitRefName, };
+githubRepo?: GithubRepoSlug, } | { "type": "existing_worktree", worktreePath: string, branch?: GitRefName, } | { "type": "snapshot", };

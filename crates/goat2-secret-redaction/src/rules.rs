@@ -144,7 +144,12 @@ impl TextRule {
         self.is_structural()
             || matches!(
                 self.id(),
-                "bearer-auth" | "basic-auth" | "card-number" | "card-number-alphanumeric-prefix"
+                "bearer-auth"
+                    | "basic-auth"
+                    | "card-number"
+                    | "card-number-alphanumeric-prefix"
+                    // An authenticator's own string table holds the bare `otpauth://totp/` template.
+                    | "otpauth-uri"
             )
     }
 }

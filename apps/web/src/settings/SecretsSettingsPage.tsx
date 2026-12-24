@@ -8,8 +8,6 @@ import {
   PAGE_SHELL,
   PRIMARY_BUTTON,
   SECONDARY_BUTTON,
-  SEGMENT_TRACK,
-  segmentButtonStyle,
   StatusPill,
   SUBTLE_BOX_STYLE,
 } from "./projects/styles.tsx";
@@ -98,7 +96,7 @@ function SecretsLoadingSkeleton({ label }: { readonly label: string }) {
               style={{
                 width: "34%",
                 height: 16,
-                borderRadius: 6,
+                borderRadius: "var(--radius-mark)",
                 backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
               }}
             />
@@ -106,7 +104,7 @@ function SecretsLoadingSkeleton({ label }: { readonly label: string }) {
               style={{
                 width: 140,
                 height: 22,
-                borderRadius: 6,
+                borderRadius: "var(--radius-mark)",
                 backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
               }}
             />
@@ -115,7 +113,7 @@ function SecretsLoadingSkeleton({ label }: { readonly label: string }) {
             style={{
               width: "58%",
               height: 12,
-              borderRadius: 6,
+              borderRadius: "var(--radius-mark)",
               backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
             }}
           />
@@ -284,7 +282,6 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
           aria-label={copy.safetyTitle}
           style={{
             ...CARD_STYLE,
-            backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #FAFAFA))",
             gap: 10,
             padding: "14px 18px",
           }}
@@ -354,10 +351,7 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
             role="alert"
             style={{
               ...CARD_STYLE,
-              border:
-                loadState.kind === "error"
-                  ? "1px solid var(--goat2-danger-border, #F2C9C9)"
-                  : "1px solid var(--goat2-border, #ECECEC)",
+              ...(loadState.kind === "error" ? { border: "1px solid var(--goat2-danger-border, #F2C9C9)" } : {}),
             }}
           >
             <div style={text(14, INK, 600)}>
@@ -426,7 +420,7 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
                 <div
                   role="tablist"
                   aria-label={copy.scopeFilterLabel}
-                  style={{ ...SEGMENT_TRACK, flexWrap: "wrap" }}
+                  className="goat2-segmented" style={{ flexWrap: "wrap" }}
                 >
                   {SCOPE_FILTERS.map((scopeItem) => {
                     const active = scopeFilter === scopeItem;
@@ -437,13 +431,7 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
                         role="tab"
                         aria-selected={active}
                         onClick={() => setScopeFilter(scopeItem)}
-                        style={{
-                          ...segmentButtonStyle(active),
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 5,
-                          fontVariantNumeric: "tabular-nums",
-                        }}
+                        className="goat2-segment"
                       >
                         <span>{copy.scopes[scopeItem]}</span>
                         <span style={text(12, active ? MUTED : FAINT)}>{counts[scopeItem]}</span>

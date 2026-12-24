@@ -432,6 +432,8 @@ pub(super) async fn host_status(
                         // Layout slots, theme history and the agent theme review; phones read the appearance and
                         // answer a review under their own scopes (phone_policy.rs).
                         appearance_review: host.watch_appearance().is_some(),
+                        // theme_studio_http.rs serves its routes, and update_appearance takes a layout.
+                        theme_studio: host.appearance_store().is_some(),
                         storage_measure: local
                             && cfg!(any(target_os = "linux", target_os = "macos"))
                             && host.storage_measure_dir().is_some(),
@@ -446,7 +448,9 @@ pub(super) async fn host_status(
                         push,
                         launch_pages: true,
                         cross_machine_launch_pages: true,
+                        descendant_pages: true,
                         fleet_thread_pages: true,
+                        archived_pages: true,
                         // group rows, group pages and mark_group_read (ws/project_pages_rollups.rs)
                         zero_idle_bootstrap: host.store().rollups().is_some(),
                         remote_assets: true,

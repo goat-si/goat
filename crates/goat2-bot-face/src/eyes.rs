@@ -7,10 +7,17 @@ use crate::picture::FaceLayer;
 use crate::pose::FacePose;
 use crate::rig::{Art, Eye, Face, Mouth, Rig};
 
+/// Eyes and mouth end this far inside the head, in face units, so a turning head keeps its colour all around them. At
+/// rest every one of them is further in than this.
+pub(crate) const RIM: f64 = 0.36;
+
+/// A mark that the rim cuts down to less than this area, in square face units, is too thin to be a clean line.
+const TRACE: f64 = 0.15;
+
 /// A sleeping mouth narrower than this share is shut.
 const MOUTH_SHUT: f64 = 0.02;
 
-/// Where the ellipsoid is drawn, and the outline the eyes must stay inside.
+/// Where the ellipsoid is drawn, and the head the eyes must stay inside.
 pub(crate) struct Place<'a> {
     pub(crate) x: f64,
     pub(crate) y: f64,
@@ -64,24 +71,22 @@ impl TurnedBall<'_> {
     fn eye(&self, layer: &mut FaceLayer, eye: &Eye, centre: [f64; 2], pose: &FacePose, grow: f64) {
         let [px, py] = eye.pivot;
         let scale = if eye.round.is_some() { grow } else { 1.0 };
-        let mut round = eye.round.map(|round| round.groups());
-        let mut seen = false;
-        for [x, y] in eye.points.groups() {
+        trace(layer, eye.points.groups::<2>().len(), |i| {
+            let [x, y] = eye.points.point(i);
             let mut x = x - px;
             let mut y = y - py;
-            if let Some([round_x, round_y]) = round.as_mut().and_then(Iterator::next)
+            if let Some(round) = eye.round
                 && pose.round > 0.0
             {
+                let [round_x, round_y] = round.point(i);
                 x += ((round_x - px) * self.face.round_scale - x) * pose.round;
                 y += ((round_y - py) * self.face.round_scale - y) * pose.round;
             }
-            seen |= self.lay(
-                layer,
+            self.lay(
                 centre[0] + px + x * scale,
                 centre[1] + py + y * scale * pose.open,
-            );
-        }
-        end(layer, seen);
+            )
+        });
     }
 
     fn mouth(
@@ -101,18 +106,18 @@ impl TurnedBall<'_> {
         } else {
             (1.0, 1.0 - closing * (1.0 - pose.open))
         };
-        let mut seen = false;
-        for [x, y] in mouth.points.groups() {
+        let middle_y = middle[1] + self.sin_pitch.min(0.0) * self.face.mouth_lift;
+        trace(layer, mouth.points.groups::<2>().len(), |i| {
+            let [x, y] = mouth.points.point(i);
             let x = middle[0] + px + (x - px) * wide;
-            let y = middle[1] + py + (y - py) * high;
-            seen |= self.lay(layer, x, y);
-        }
-        end(layer, seen);
+            let y = middle_y + py + (y - py) * high;
+            self.lay(x, y)
+        });
     }
 
-    /// Puts a point of the flat art on the ball, turns it, and keeps it at the edge once it is behind. Says whether the
+    /// Puts a point of the flat art on the ball, turns it, and keeps it at the rim once it is behind. Says whether the
     /// point can be seen.
-    fn lay(&self, layer: &mut FaceLayer, art_x: f64, art_y: f64) -> bool {
+    fn lay(&self, art_x: f64, art_y: f64) -> (f64, f64, bool) {
         let ball = &self.face.ball;
         let mut x = (art_x - ball.centre[0]) / ball.radii[0];
         let mut y = (ball.centre[1] - art_y) / ball.radii[1];
@@ -125,29 +130,49 @@ impl TurnedBall<'_> {
         let mut height = y * self.cos_pitch + z * self.sin_pitch;
         let depth = z * self.cos_pitch - y * self.sin_pitch;
         let mut side = x * self.cos_yaw + depth * self.sin_yaw;
-        let front = depth * self.cos_yaw - x * self.sin_yaw > 0.0;
-        if !front {
-            let edge = (side * side + height * height).sqrt();
-            if edge > 0.0 {
-                side /= edge;
-                height /= edge;
-            }
+        let mut inside = depth * self.cos_yaw - x * self.sin_yaw > 0.0;
+        // GOAT's ball is its head. A member's outline sets its own limit.
+        let edge = match self.place.limit {
+            Some(_) => 1.0,
+            None => 1.0 - RIM / ball.radii[0],
+        };
+        let far = (side * side + height * height).sqrt();
+        if far > 0.0 && (!inside || far > edge) {
+            side *= edge / far;
+            height *= edge / far;
+            inside = false;
         }
         let x = self.place.x + ball.radii[0] * side;
         let y = self.place.y - self.place.radius_y * height;
-        let (x, y, inside) = match self.place.limit {
+        let (x, y, held) = match self.place.limit {
             Some(outline) => outline.hold(x, y),
             None => (x, y, true),
         };
-        layer.add(x, y);
-        front && inside
+        (x, y, inside && held)
     }
 }
 
-fn end(layer: &mut FaceLayer, seen: bool) {
-    if seen {
-        layer.close();
-    } else {
-        layer.drop_contour();
+/// Draws a mark from the place of each of its points and whether it can be seen. It starts at one that can, so the hidden
+/// points before that come last.
+///
+/// A hidden point lies on the rim. Where hidden points turn back, the way there and back covers nothing but would leave
+/// a dotted line, so both are taken out.
+fn trace(layer: &mut FaceLayer, count: usize, at: impl Fn(usize) -> (f64, f64, bool)) {
+    let Some(first) = (0..count).find(|&i| at(i).2) else {
+        return;
+    };
+    // Hidden points at the end of the outline so far.
+    let mut folds = 0;
+    let mut cut = false;
+    for i in first..first + count {
+        let (x, y, seen) = at(i % count);
+        while !seen && folds > 1 && layer.turns_back(x, y) {
+            layer.points.truncate(layer.points.len() - 2);
+            folds -= 1;
+        }
+        folds = if seen { 0 } else { folds + 1 };
+        cut |= !seen;
+        layer.add(x, y);
     }
+    layer.close_above(if cut { TRACE } else { 0.0 });
 }

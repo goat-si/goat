@@ -7,7 +7,7 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Dialog, DialogPopup, DialogHeader, DialogTitle, DialogDescription, DialogPanel, DialogFooter } from "../components/ui/dialog";
 import { Switch } from "../components/ui/switch";
-import { formatEnvironmentQueryError } from "../state/query";
+import { formatDeviceError } from "./deviceErrorText.ts";
 import { physicalIosRecoveryOf } from "../state/deviceRequestError";
 import { useAtomCommand } from "../state/use-atom-command";
 import { deviceEnvironment, readDevicePhysicalMeta, readProjectAgentAccess, type PhysicalIosDeviceInfo } from "../state/device";
@@ -22,7 +22,7 @@ const validAddress = (value: string) => {
 };
 
 function extractSafeError(cause: Cause.Cause<unknown>, fallback: string, secret?: string): string {
-  const raw = formatEnvironmentQueryError(cause).trim();
+  const raw = formatDeviceError(cause).trim();
   if (!raw) return fallback;
   const trimmedSecret = secret?.trim();
   if (trimmedSecret) {
@@ -235,7 +235,7 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
     <DialogPopup initialFocus={headingRef} showCloseButton={false}>
       <DialogHeader><DialogTitle ref={headingRef} tabIndex={-1} className="rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t("deviceAuth.title")}</DialogTitle><DialogDescription>{t("deviceAuth.description")}</DialogDescription></DialogHeader>
       <DialogPanel className="[html:lang(ko)_&]:break-keep">
-        <div role="tablist" className="grid grid-cols-2 gap-0.5 rounded-[8px] bg-[var(--surface-code-well)] p-0.5">
+        <div role="tablist" className="goat2-segmented" data-size="lg" data-fill="">
           {(["apple", "android"] as const).map((name) => (
             <button
               key={name}
@@ -262,7 +262,7 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
                 }
               }}
               onClick={() => { setTab(name); resetFeedback(); }}
-              className="cursor-pointer rounded-[6px] border border-transparent px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:text-foreground motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-selected:border-[var(--border-bevel-inner)] aria-selected:bg-[var(--surface-bevel-inner)] aria-selected:font-semibold aria-selected:text-foreground"
+              className="goat2-segment"
             >
               {t(name === "apple" ? "deviceAuth.apple" : "deviceAuth.android")}
             </button>
@@ -318,7 +318,7 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
           {pairedStatus?.kind === "android-enabled" && <p role="status" className="flex items-center gap-2"><CircleAlertIcon aria-hidden="true" className="size-4 shrink-0" />{t("deviceAuth.pairedAndroidAgentOn")}</p>}
           {error && !invalidField && <p role="alert" className="flex items-center gap-2 text-xs text-[var(--goat2-danger-text)]"><CircleAlertIcon aria-hidden="true" className="size-4 shrink-0" />{error}</p>}
         </div>
-      </DialogPanel><DialogFooter className="items-center sm:justify-between"><a href={guideUrl} target="_blank" rel="noopener noreferrer" className="rounded-sm text-xs text-[var(--goat2-accent-blue)] underline decoration-current/40 underline-offset-2 hover:decoration-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t("deviceAuth.setupGuide")}</a><Button variant="outline" size="sm" onClick={() => close(false)}>{t("deviceAuth.close")}</Button></DialogFooter>
+      </DialogPanel><DialogFooter className="items-center sm:justify-between"><a href={guideUrl} target="_blank" rel="noopener noreferrer" className="rounded-sm text-xs text-[var(--fg-link)] underline decoration-current/40 underline-offset-2 hover:decoration-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t("deviceAuth.setupGuide")}</a><Button variant="outline" size="sm" onClick={() => close(false)}>{t("deviceAuth.close")}</Button></DialogFooter>
     </DialogPopup>
   </Dialog>;
 }
@@ -336,7 +336,8 @@ export function DeviceRuntimeAuthCard(props: RuntimeProps) {
       if (previous?.isConnected) previous.focus();
     };
   }, []);
-  return <div role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-describedby={`${id}-description`} onKeyDown={(e) => { if (isImeComposingEvent(e)) return; if (e.key === "Escape" && props.onDismiss) { e.preventDefault(); e.stopPropagation(); props.onDismiss(); } }} className="space-y-3 rounded-[14px] border border-[var(--goat2-overlay-border-dialog)] bg-[var(--goat2-overlay-dialog-surface)] p-4 text-popover-foreground shadow-[var(--goat2-overlay-shadow)]">
+  // Not modal: the card sits in the device panel, and the page around it stays in use.
+  return <div role="dialog" aria-labelledby={`${id}-title`} aria-describedby={`${id}-description`} onKeyDown={(e) => { if (isImeComposingEvent(e)) return; if (e.key === "Escape" && props.onDismiss) { e.preventDefault(); e.stopPropagation(); props.onDismiss(); } }} className="space-y-3 rounded-(--radius-menu) border border-[var(--goat2-overlay-border-dialog)] bg-[var(--goat2-overlay-dialog-surface)] p-4 text-popover-foreground shadow-[var(--goat2-overlay-shadow)]">
     <div className="flex items-start justify-between gap-2"><h3 ref={headingRef} id={`${id}-title`} tabIndex={-1} className="rounded-sm text-base font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t("deviceAuth.runtimeTitle", { device: props.deviceName })}</h3>{props.onDismiss && <Button variant="ghost" size="icon-sm" aria-label={t("deviceAuth.close")} onClick={props.onDismiss}><XIcon aria-hidden="true" /></Button>}</div>
     <p id={`${id}-description`} className="text-sm text-muted-foreground">{t("deviceAuth.runtimeDescription")}</p>
     <p className="flex items-center gap-2 text-sm"><SmartphoneIcon aria-hidden="true" className="size-4 shrink-0" />{props.platform === "ios" ? t("deviceAuth.ios") : t("deviceAuth.android")}{props.transport ? ` · ${props.transport === "usb" ? "USB" : "Wi-Fi"}` : null}</p>

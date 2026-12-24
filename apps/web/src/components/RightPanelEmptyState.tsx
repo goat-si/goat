@@ -84,7 +84,7 @@ export function RightPanelEmptyState(props: {
       onClick: props.onAddFiles,
     },
     {
-      label: t("settings.general.jump.diff"),
+      label: t("common.generalJumpDiff"),
       kind: "diff",
       icon: FileDiff,
       shortcut: "D",
@@ -111,7 +111,7 @@ export function RightPanelEmptyState(props: {
       onClick: props.onAddPullRequests,
     },
     {
-      label: t("settings.memory.sync.columnDevice"),
+      label: t("common.memorySyncColumnDevice"),
       kind: "device",
       description: t("rightPanel.watchDevice"),
       icon: Smartphone,
@@ -192,7 +192,7 @@ export function RightPanelEmptyState(props: {
       data-workspace-focus-default
       tabIndex={0}
       onKeyDown={handleKeyDown}
-      aria-label={t("rightPanel.openSurface")}
+      aria-label={t("rightPanel.startTitle")}
       data-surface-launcher-keys={availableActions.map((action) => action.shortcut).join("")}
       className={cn(
         "scrollbar-gutter-both flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-6 outline-none",
@@ -200,7 +200,7 @@ export function RightPanelEmptyState(props: {
       )}
     >
       <div className="w-full max-w-xs py-6">
-        <h3 className="mb-3 text-center font-medium text-foreground text-sm">{t("rightPanel.openSurface")}</h3>
+        <h3 className="mb-3 text-center font-medium text-foreground text-sm">{t("rightPanel.startTitle")}</h3>
         <div className="flex flex-col gap-0.5">
           {actions.map((action) =>
             action.available ? (

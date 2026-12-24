@@ -6,7 +6,6 @@ import {
 } from "~/lib/atomCommands.ts";
 import {
   projectCloneDisplayName,
-  projectCloneProgressSummary,
   type EnvironmentId,
   type ProjectCloneSnapshot,
   type ProjectId,
@@ -26,7 +25,8 @@ import { sourceControlEnvironment } from "../state/sourceControl";
 import { useAtomCommand } from "../state/use-atom-command";
 import { toastManager } from "./ui/toast";
 import { stackedThreadToast } from "./ui/toastHelpers";
-import { formatCloneFailureMessage } from "../state/projectClones";
+import { formatCloneFailureMessage, formatCloneProgress } from "../projectCloneFormatting";
+import { webT } from "../i18n/index.ts";
 
 export function ProjectCloneToastCoordinator() {
   const { environments } = useEnvironments();
@@ -61,7 +61,7 @@ async function runCloneAction(
       stackedThreadToast({
         type: "error",
         title,
-        description: error instanceof Error ? error.message : "An error occurred.",
+        description: error instanceof Error ? error.message : webT("branchDelete.genericError"),
       }),
     );
   }
@@ -141,13 +141,13 @@ function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentI
       if (clone.phase === "running") {
         const options = stackedThreadToast({
           type: "loading",
-          title: `Cloning ${name}`,
-          description: projectCloneProgressSummary(clone),
+          title: webT("appError.cloning", { name }),
+          description: formatCloneProgress(clone),
           timeout: 0,
           actionProps: {
-            children: "Cancel",
+            children: webT("thread.cancel"),
             onClick: () => {
-              void runCloneAction("Failed to cancel clone", () =>
+              void runCloneAction(webT("settings.projects.add.cancelCloneToastTitle"), () =>
                 cancelClone({ environmentId, input: { projectId: clone.projectId } }),
               );
             },
@@ -161,11 +161,11 @@ function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentI
       if (clone.phase === "done") {
         const options = stackedThreadToast({
           type: "success",
-          title: `Cloned ${name}`,
+          title: webT("appError.cloned", { name }),
           description: clone.destinationPath,
           timeout: 8_000,
           actionProps: {
-            children: "Open project",
+            children: webT("appError.openProject"),
             onClick: () => {
               closeToast();
               openProject(clone.projectId);
@@ -180,13 +180,13 @@ function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentI
       const cancelled = clone.phase === "cancelled";
       const options = stackedThreadToast({
         type: cancelled ? "info" : "error",
-        title: cancelled ? `Cancelled cloning ${name}` : `Failed to clone ${name}`,
+        title: cancelled ? webT("appError.cloneCancelled", { name }) : webT("appError.cloneFailedNamed", { name }),
         description: cancelled ? clone.destinationPath : formatCloneFailureMessage(clone.errorReason, clone.error),
         timeout: 0,
         actionProps: {
-          children: "Retry",
+          children: webT("status.action.retry"),
           onClick: () => {
-            void runCloneAction("Failed to retry clone", () =>
+            void runCloneAction(webT("appError.cloneRetryFailed"), () =>
               retryClone({ environmentId, input: { projectId: clone.projectId } }),
             );
           },

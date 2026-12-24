@@ -20,6 +20,9 @@ import { THEME_CSS_MAX_LENGTH } from "@goat2/contracts";
 import { readThemeExtras, type ThemeExtras } from "./appearance/themeExtras.ts";
 import { __resetThemeCssForTests, syncThemeCss } from "./themeCss.ts";
 
+export { parseColorToRgba };
+export type { RgbTuple, RgbaTuple };
+
 export const ACTIVE_THEME_PALETTE_STORAGE_KEY = "goat2:theme-palette";
 export const CUSTOM_THEMES_STORAGE_KEY = "goat2:custom-themes";
 export const DEFAULT_THEME_PALETTE_ID = "default";
@@ -110,8 +113,6 @@ export const APPLIED_CSS_PROPERTIES: ReadonlyArray<string> = [
   "--goat2-row-selected",
   "--goat2-popover-selected",
   "--goat2-selected-strong",
-  "--goat2-seg-track",
-  "--goat2-seg-active",
   "--goat2-ink",
   "--goat2-ink-soft",
   "--goat2-ink-body",
@@ -143,7 +144,12 @@ export const APPLIED_CSS_PROPERTIES: ReadonlyArray<string> = [
   "--surface-row-hover",
   "--surface-row-active",
   "--surface-row-selected",
+  "--raised-row-selected",
   "--surface-popover",
+  "--surface-page",
+  "--surface-card",
+  "--segment-track",
+  "--segment-thumb",
   "--border-subtle",
   "--border-bevel-outer",
   "--border-bevel-inner",
@@ -154,7 +160,12 @@ export const APPLIED_CSS_PROPERTIES: ReadonlyArray<string> = [
   "--fg-muted",
   "--fg-faint",
   "--signal-needs",
+  "--signal-unread",
+  "--fg-link",
   "--signal-danger",
+  "--danger-fill",
+  "--danger-fill-hover",
+  "--fg-on-danger",
   "--signal-warning",
   "--goat-composer-fill",
   "--app-chrome-background",
@@ -169,8 +180,6 @@ export const APPLIED_CSS_PROPERTIES: ReadonlyArray<string> = [
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-
-export { parseColorToRgba };
 
 const LIGHT_BACKDROP_RGB: RgbTuple = { r: 1, g: 1, b: 1 };
 const DARK_BACKDROP_RGB: RgbTuple = { r: 24 / 255, g: 24 / 255, b: 24 / 255 };

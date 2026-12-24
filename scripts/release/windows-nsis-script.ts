@@ -4,10 +4,29 @@ import { readdir } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { desktopChannelIdentity } from "../../apps/desktop/src/app/desktopChannel.ts";
 import { desktopAppUserModelId, desktopToastActivatorClsid } from "../../apps/desktop/src/notifications/desktopPlatformIdentity.ts";
-import type { ReleaseChannel } from "./release-types.ts";
+import type { CrossArch, ReleaseChannel } from "./release-types.ts";
+import {
+  deleteFunction,
+  namesOwnProgramFunction,
+  setupLockFunction,
+  shortcutTargetFunction,
+  waitFreeFunction,
+  WINDOWS_HELD_FILE_TRIES,
+  windowsHeldFileAccess,
+} from "./windows-nsis-functions.ts";
+import { WINDOWS_CLI_DIR } from "./windows-cli-launcher.ts";
+import { pathAddFunctions, pathRemoveFunctions } from "./windows-nsis-path.ts";
 
+export { buildWindowsUninstallCloseScript } from "./windows-uninstall-close-script.ts";
+
+/** A path makensis opens while it builds (File, OutFile): it takes a dollar sign as it is and would not find $$. */
+function escapeNsisBuildPath(value: string): string {
+  return value.replaceAll('"', () => '$\\"').replaceAll("\r", "").replaceAll("\n", "");
+}
+
+/** Text the installer reads at run time, where $$ is a dollar sign. */
 function escapeNsisString(value: string): string {
-  return value.replaceAll("$", "$$").replaceAll('"', "$\\\"").replaceAll("\r", "").replaceAll("\n", "");
+  return escapeNsisBuildPath(value.replaceAll("$", () => "$$"));
 }
 
 export interface WindowsUninstallInventory {
@@ -17,75 +36,6 @@ export interface WindowsUninstallInventory {
 
 
 export const WINDOWS_UNINSTALL_CLOSE_SCRIPT = "resources\\goat2-uninstall-close.ps1";
-
-/**
- * PowerShell helper packed beside the app. The uninstaller uses it because NSIS cannot match process executable
- * paths itself: matching only process names would kill an independently installed server or another channel.
- * Protocol cleanup deliberately parses the registered command's executable instead of deleting the scheme key by name.
- */
-export function buildWindowsUninstallCloseScript(exeName: string): string {
-  const safeExeName = exeName.replaceAll("'", "''");
-  return [
-    "param(",
-    "  [Parameter(Mandatory = $true)][string]$InstallDir,",
-    "  [Parameter(Mandatory = $true)][string]$ProofPath,",
-    "  [ValidateSet('scan', 'close', 'protocol')][string]$Mode = 'close',",
-    "  [string]$Scheme = '',",
-    "  [string]$TempCopyPath = ''",
-    ")",
-    "$ErrorActionPreference = 'SilentlyContinue'",
-    `$appExe = Join-Path $InstallDir '${safeExeName}'`,
-    "$hostExe = Join-Path $InstallDir 'resources\\bin\\goat2-host.exe'",
-    "if ($Mode -eq 'protocol') {",
-    "  Remove-Item -LiteralPath $ProofPath -Force -ErrorAction SilentlyContinue",
-    "  if ($Scheme -ne '') {",
-    "    $commandKeyPath = 'Software\\Classes\\' + $Scheme + '\\shell\\open\\command'",
-    "    $commandKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($commandKeyPath)",
-    "    if ($commandKey -ne $null) {",
-    "      $command = [string]$commandKey.GetValue('')",
-    "      $commandExe = $null",
-    "      if ($command.StartsWith('\"')) {",
-    "        $end = $command.IndexOf('\"', 1)",
-    "        if ($end -gt 1) { $commandExe = $command.Substring(1, $end - 1) }",
-    "      } elseif ($command.Length -gt 0) {",
-    "        $commandExe = ($command -split ' ', 2)[0]",
-    "      }",
-    "      if ($commandExe -and [string]::Equals($commandExe, $appExe, [StringComparison]::OrdinalIgnoreCase)) {",
-    "        [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree('Software\\Classes\\' + $Scheme)",
-    "      }",
-    "    }",
-    "  }",
-    "  New-Item -ItemType File -Path $ProofPath -Force | Out-Null",
-    "  exit 0",
-    "}",
-    "$appProcessName = [IO.Path]::GetFileNameWithoutExtension($appExe)",
-    "function Get-OwnedGoatProcess {",
-    "  Get-Process -Name $appProcessName, 'goat2-host' -ErrorAction SilentlyContinue |",
-    "    Where-Object { $_.Path -and ($_.Path -ieq $appExe -or $_.Path -ieq $hostExe) }",
-    "}",
-    "$owned = @(Get-OwnedGoatProcess)",
-    "if ($Mode -eq 'scan') {",
-    "  Remove-Item -LiteralPath $ProofPath -Force -ErrorAction SilentlyContinue",
-    "  if ($owned.Count -gt 0) { New-Item -ItemType File -Path $ProofPath -Force | Out-Null }",
-    "  if ($TempCopyPath -ne '' -and $PSCommandPath) { Copy-Item -LiteralPath $PSCommandPath -Destination $TempCopyPath -Force }",
-    "  exit 0",
-    "}",
-    "foreach ($process in $owned) {",
-    "  if ($process.Path -ieq $appExe) { [void]$process.CloseMainWindow() }",
-    "}",
-    "Start-Sleep -Milliseconds 1500",
-    "$owned = @(Get-OwnedGoatProcess)",
-    "foreach ($process in $owned) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }",
-    "Start-Sleep -Milliseconds 500",
-    "Remove-Item -LiteralPath $ProofPath -Force -ErrorAction SilentlyContinue",
-    "if (@(Get-OwnedGoatProcess).Count -eq 0) {",
-    "  New-Item -ItemType File -Path $ProofPath -Force | Out-Null",
-    "  exit 0",
-    "}",
-    "exit 2",
-    "",
-  ].join("\r\n");
-}
 
 export const WINDOWS_INSTALL_PREFIX_BUDGET = 90;
 export const WINDOWS_MAX_PATH_BUDGET = 260;
@@ -131,6 +81,18 @@ export async function collectWindowsUninstallInventory(stageDir: string): Promis
   return { files, dirs };
 }
 
+/** The programs in the package, relative to the install folder: what setup and the uninstaller may close. */
+export function windowsInstalledPrograms(inventory: WindowsUninstallInventory): readonly string[] {
+  return inventory.files.filter((rel) => /\.exe$/iu.test(rel));
+}
+
+/** Electron's floor, and the first Windows 10 build. */
+export const WINDOWS_MIN_BUILD = 10240;
+/** Windows 10 on Arm runs no x64 programs; Windows 11 (22000) does. */
+export const WINDOWS_ARM64_X64_EMULATION_BUILD = 22000;
+/** A silent setup or uninstall waits this long for another one of the channel (the updater gives setup 240 s). */
+export const WINDOWS_SETUP_LOCK_WAIT_MS = 60_000;
+
 /** Marks a folder beside the install as made by this installer, so a later run may remove it. */
 export const WINDOWS_UPDATE_FOLDER_MARKER = ".goat2-update-folder";
 /**
@@ -152,6 +114,7 @@ export function buildWindowsNsisScript(params: {
   readonly exeName: string;
   readonly version: string;
   readonly channel: ReleaseChannel;
+  readonly arch: CrossArch;
   readonly stageDir: string;
   readonly outputExePath: string;
   readonly uninstallInventory: WindowsUninstallInventory;
@@ -159,44 +122,50 @@ export function buildWindowsNsisScript(params: {
   const appName = escapeNsisString(params.appName);
   const exeName = escapeNsisString(params.exeName);
   const version = escapeNsisString(params.version);
-  const stageDir = escapeNsisString(params.stageDir);
-  const outputExePath = escapeNsisString(params.outputExePath);
+  const stageDir = escapeNsisBuildPath(params.stageDir);
+  const outputExePath = escapeNsisBuildPath(params.outputExePath);
   const regKey = params.channel === "nightly" ? "GOAT2Nightly" : "GOAT2";
   const identity = desktopChannelIdentity(params.channel);
   const aumid = desktopAppUserModelId(identity);
-  const deleteFileLines = params.uninstallInventory.files.flatMap((rel, index) => [
-    `  IfFileExists "$INSTDIR\\${escapeNsisString(rel)}" 0 goat2_un_file_${index}_done`,
-    "  ClearErrors",
-    `  Delete "$INSTDIR\\${escapeNsisString(rel)}"`,
-    "  IfErrors goat2_un_delete_failed",
-    `goat2_un_file_${index}_done:`,
+  const programs = windowsInstalledPrograms(params.uninstallInventory);
+  // Uninstall: nothing is deleted until every installed file is free, so a program still running never costs half the app.
+  const waitFileLines = params.uninstallInventory.files.flatMap((rel) => [
+    `  StrCpy $R0 "$INSTDIR\\${escapeNsisString(rel)}"`,
+    `  StrCpy $R3 "${windowsHeldFileAccess(rel)}"`,
+    "  Call un.goat2_wait_free",
+    '  StrCmp $R4 "" 0 goat2_un_process_failed',
   ]);
-  const removeDirLines = params.uninstallInventory.dirs.flatMap((rel, index) => [
-    `  IfFileExists "$INSTDIR\\${escapeNsisString(rel)}" 0 goat2_un_dir_${index}_done`,
-    "  ClearErrors",
-    `  RMDir "$INSTDIR\\${escapeNsisString(rel)}"`,
-    "  IfErrors goat2_un_delete_failed",
-    `goat2_un_dir_${index}_done:`,
+  const deleteFileLines = params.uninstallInventory.files.flatMap((rel) => [
+    `  StrCpy $R0 "$INSTDIR\\${escapeNsisString(rel)}"`,
+    "  Call un.goat2_delete",
+    '  StrCmp $R4 "" 0 goat2_un_delete_failed',
+  ]);
+  const removeDirLines = params.uninstallInventory.dirs.flatMap((rel) => [
+    `  StrCpy $R0 "$INSTDIR\\${escapeNsisString(rel)}"`,
+    "  Call un.goat2_remove_dir",
+    '  StrCmp $R4 "" 0 goat2_un_delete_failed',
   ]);
   const uninstallKey = `Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}`;
   const aumidKey = `Software\\Classes\\AppUserModelId\\${aumid}`;
   const scheme = params.channel === "nightly" ? "goat2-nightly" : "goat2";
-  const scanProof = "$TEMP\\goat2-uninstall-scan-proof";
-  const closeProof = "$TEMP\\goat2-uninstall-close-proof";
-  const protocolProof = "$TEMP\\goat2-uninstall-protocol-proof";
-  const tempHelperCopy = "$TEMP\\goat2-uninstall-close-helper.ps1";
-  const uninstallerBackup = "$TEMP\\goat2-uninstall-retry.exe";
-  const helperBackup = "$TEMP\\goat2-uninstall-close-retry.ps1";
-  const helperTarget = (mode: "scan" | "close" | "protocol"): string =>
-    mode === "protocol" ? tempHelperCopy : `$INSTDIR\\${WINDOWS_UNINSTALL_CLOSE_SCRIPT}`;
-  // The uninstaller is a 32-bit NSIS process. On x64 Windows plain powershell.exe resolves through SysWOW64, whose
+  // $PLUGINSDIR is a new folder for each run, and NSIS removes it at the end.
+  const scanProof = "$PLUGINSDIR\\goat2-running";
+  const uninstallerBackup = "$PLUGINSDIR\\Uninstall.exe";
+  const closeHelper = "$PLUGINSDIR\\goat2-uninstall-close.ps1";
+  // Setup and uninstaller are 32-bit NSIS processes. On x64 Windows plain powershell.exe resolves through SysWOW64, whose
   // 32-bit process objects cannot read the executable path of the 64-bit app/host; SysNative names the native one.
-  const helperCommand = (proof: string, mode: "scan" | "close" | "protocol"): string =>
-    `  nsExec::ExecToStack '"$1" -NoProfile -ExecutionPolicy Bypass -File "${helperTarget(mode)}" "$INSTDIR" "${proof}" ${mode} ${scheme} "${tempHelperCopy}"'`;
+  const findPowerShell = (label: string): string[] => [
+    '  StrCpy $1 "$WINDIR\\SysNative\\WindowsPowerShell\\v1.0\\powershell.exe"',
+    `  IfFileExists "$1" ${label}`,
+    '  StrCpy $1 "powershell.exe"',
+    `${label}:`,
+  ];
+  const helperCommand = (mode: "scan" | "close"): string =>
+    `  nsExec::ExecToStack /TIMEOUT=60000 '"$1" -NoProfile -ExecutionPolicy Bypass -File "${closeHelper}" "$INSTDIR" ${mode} "${scanProof}"'`;
   const defaultInstallDir = `$LOCALAPPDATA\\Programs\\${appName}`;
   const protocolKey = `Software\\Classes\\${scheme}`;
   const registryLines = (displayVersion: string): string[] => [
-    `  CreateShortcut "$SMPROGRAMS\\${appName}.lnk" "$INSTDIR\\${exeName}"`,
+    "  Call goat2_start_menu_shortcut",
     `  WriteRegStr HKCU "${uninstallKey}" "DisplayName" "${appName}"`,
     `  WriteRegStr HKCU "${uninstallKey}" "DisplayVersion" "${displayVersion}"`,
     `  WriteRegStr HKCU "${uninstallKey}" "Publisher" "GOAT"`,
@@ -282,6 +251,38 @@ export function buildWindowsNsisScript(params: {
     `  SetErrorLevel ${code}`,
     "  Quit",
   ];
+  const activatorKey = `Software\\Classes\\CLSID\\${desktopToastActivatorClsid(identity)}`;
+  const runKey = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+  // The entries an uninstall takes away only when they name this install, each with the register that remembers it: they
+  // are judged before the files are deleted and removed after. The URL scheme needs a command that names GOAT; the others
+  // are GOAT's alone, so one that names no program at all goes too.
+  const ownEntries = [
+    { flag: "$5", label: "scheme", key: `${protocolKey}\\shell\\open\\command`, name: "", emptyIsOwn: false, remove: [`  DeleteRegKey HKCU "${protocolKey}"`] },
+    { flag: "$6", label: "aumid", key: aumidKey, name: "IconUri", emptyIsOwn: true, remove: [`  DeleteRegKey HKCU "${aumidKey}"`] },
+    // Written by Electron for notification clicks (windows_toast_activator.cc EnsureCLSIDRegistry).
+    { flag: "$7", label: "activator", key: `${activatorKey}\\LocalServer32`, name: "", emptyIsOwn: true, remove: [`  DeleteRegKey HKCU "${activatorKey}"`] },
+    {
+      flag: "$8", label: "login", key: runKey, name: aumid, emptyIsOwn: true,
+      remove: [
+        `  DeleteRegValue HKCU "${runKey}" "${aumid}"`,
+        `  DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run" "${aumid}"`,
+      ],
+    },
+  ] as const;
+  const judgeEntryLines = ownEntries.flatMap(({ flag, label, key, name, emptyIsOwn }) => [
+    `  StrCpy ${flag} "${emptyIsOwn ? "own" : ""}"`,
+    `  ReadRegStr $R0 HKCU "${key}" "${name}"`,
+    `  StrCmp $R0 "" goat2_un_${label}_judged`,
+    "  Call un.goat2_names_own_program",
+    `  StrCpy ${flag} "$R1"`,
+    `goat2_un_${label}_judged:`,
+  ]);
+  const removeEntryLines = ownEntries.flatMap(({ flag, label, remove }) => [
+    `  StrCmp ${flag} "own" 0 goat2_un_${label}_kept`,
+    ...remove,
+    `goat2_un_${label}_kept:`,
+  ]);
+  const kept = "Your conversations, workspaces, and settings are kept.";
   const unchanged = "Your installed version was not changed.";
   const text = escapeNsisString;
   const leftoverMessage = (dir: string): string =>
@@ -298,6 +299,31 @@ export function buildWindowsNsisScript(params: {
     `  Sleep ${WINDOWS_RENAME_RETRY_MS}`,
     `  Goto goat2_${label}_try`,
     `goat2_${label}_done:`,
+  ];
+  // Stops before anything changed: a message, then the exit code.
+  const stopLines = (label: string, code: number, message: string): string[] => [
+    `goat2_${label}:`,
+    `  MessageBox MB_OK|MB_ICONSTOP "${message}" /SD IDOK`,
+    `  SetErrorLevel ${code}`,
+    "  Quit",
+  ];
+  // IsWow64Process2 names the processor itself: 0xAA64 is Arm64, 0x8664 x64. Setup is a 32-bit program and starts on every
+  // one of them. A value that cannot be read never stops an install.
+  const supportedSystemLines = [
+    '  ReadRegStr $R0 HKLM "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion" "CurrentBuildNumber"',
+    '  StrCmp $R0 "" goat2_system_ready',
+    `  IntCmp $R0 ${WINDOWS_MIN_BUILD} 0 goat2_old_windows 0`,
+    "  System::Call 'kernel32::IsWow64Process2(p -1, *i .R1, *i .R2) i .R3'",
+    '  StrCmp $R3 "1" 0 goat2_system_ready',
+    "  IntOp $R2 $R2 & 0xFFFF",
+    ...(params.arch === "arm64"
+      ? ["  IntCmp $R2 0xAA64 goat2_system_ready goat2_wrong_processor goat2_wrong_processor"]
+      : [
+          "  IntCmp $R2 0x8664 goat2_system_ready",
+          "  IntCmp $R2 0xAA64 0 goat2_wrong_processor goat2_wrong_processor",
+          `  IntCmp $R0 ${WINDOWS_ARM64_X64_EMULATION_BUILD} 0 goat2_wrong_processor 0`,
+        ]),
+    "goat2_system_ready:",
   ];
   const strandedMessage = text(
     `Could not move ${params.appName} back into its folder. It still works from the folder "${params.appName}.update-old"; run this installer again to move it back.`,
@@ -324,11 +350,53 @@ export function buildWindowsNsisScript(params: {
     // install folder itself is never deleted from. Exit codes:
     // 3 unpack failed, 4 a file of the install is in use, 5 the swap failed (old install restored), 6 a folder of an
     // earlier update is in the way, 7 the old install could not be moved back (it is registered where it now is),
-    // 8 the install is in a custom folder. The desktop updater reports each one (windowsUpdateInstaller.ts).
+    // 8 the install is in a custom folder, 10 the person chose Cancel, 11 another setup or uninstall of this channel runs
+    // or changed the install while this one waited, 12 this Windows or processor is not supported. The desktop updater
+    // reports each one (windowsUpdateInstaller.ts).
+    // A file that cannot be written sets the error flag, which every unpack below checks. The default would ask, and the
+    // answer Abort would end the section before it takes back what it wrote.
+    "SetOverwrite try",
     'Section "Install"',
     "  SetRegView 64",
     '  SetOutPath "$TEMP"',
+    ...supportedSystemLines,
     `  ReadRegStr $R9 HKCU "${uninstallKey}" "DisplayVersion"`,
+    `  ReadRegStr $R1 HKCU "${uninstallKey}" "InstallLocation"`,
+    // One setup or uninstall at a time. A silent run (the updater's) waits for the other one and stops when that one
+    // removed or replaced GOAT, so an update never brings back what a person just uninstalled.
+    "  StrCpy $R2 0",
+    "  IfSilent 0 goat2_lock",
+    `  StrCpy $R2 ${WINDOWS_SETUP_LOCK_WAIT_MS}`,
+    "goat2_lock:",
+    "  Call goat2_setup_lock",
+    '  StrCmp $R4 "" 0 goat2_busy',
+    '  StrCpy $R0 "$R9"',
+    `  ReadRegStr $R9 HKCU "${uninstallKey}" "DisplayVersion"`,
+    '  StrCmp $R0 "$R9" 0 goat2_busy',
+    // $INSTDIR was read at the start too; the other run may have left GOAT in its update folder (exit 7).
+    `  ReadRegStr $R0 HKCU "${uninstallKey}" "InstallLocation"`,
+    '  StrCmp $R0 "$R1" 0 goat2_busy',
+    // With a window: ask before closing a GOAT that runs from the folder this run replaces (or moves back first). A
+    // silent run never closes it; the updater started it after GOAT quit, and the rename below refuses a folder in use.
+    "  IfSilent goat2_locate",
+    `  StrCmp "$INSTDIR" "${defaultInstallDir}" goat2_find_running`,
+    `  StrCmp "$INSTDIR" "${defaultInstallDir}.update-old" 0 goat2_locate`,
+    "goat2_find_running:",
+    `  StrCpy $R6 ${WINDOWS_HELD_FILE_TRIES}`,
+    ...programs.flatMap((rel) => [
+      `  StrCpy $R0 "$INSTDIR\\${escapeNsisString(rel)}"`,
+      `  StrCpy $R3 "${windowsHeldFileAccess(rel)}"`,
+      "  Call goat2_wait_free",
+      '  StrCmp $R4 "" 0 goat2_running',
+    ]),
+    "  Goto goat2_locate",
+    "goat2_running:",
+    `  MessageBox MB_OKCANCEL|MB_ICONINFORMATION "${appName} is running. Setup will close it and its local host, which stops the tasks they run. ${kept} Select OK to continue." /SD IDOK IDCANCEL goat2_cancel`,
+    "  InitPluginsDir",
+    `  File "/oname=${closeHelper}" "${stageDir}\\${WINDOWS_UNINSTALL_CLOSE_SCRIPT}"`,
+    ...findPowerShell("goat2_powershell_ready"),
+    helperCommand("close"),
+    "goat2_locate:",
     // #4764: exit 7 left the old app registered in "<default>.update-old" with the default folder gone. Move it back,
     // register the default folder, then update as usual; the update removes the marked ".update-new" that run left.
     // Never when the default folder exists too: that is exit 8. A recovery killed between the move and the registry
@@ -347,10 +415,42 @@ export function buildWindowsNsisScript(params: {
     `  IfFileExists "$INSTDIR\\${exeName}" 0 goat2_fresh`,
     `  StrCmp "$INSTDIR" "${defaultInstallDir}" goat2_update goat2_custom`,
     "goat2_fresh:",
+    "  ClearErrors",
     '  SetOutPath "$INSTDIR"',
     `  File /r "${stageDir}\\*.*"`,
     '  WriteUninstaller "$INSTDIR\\Uninstall.exe"',
+    "  IfErrors goat2_fresh_failed",
     "  Goto goat2_registry",
+    // Only what this package holds is taken back: the folder may be one the person chose, with files of their own.
+    "goat2_fresh_failed:",
+    '  SetOutPath "$TEMP"',
+    '  Delete "$INSTDIR\\Uninstall.exe"',
+    ...params.uninstallInventory.files.map((rel) => `  Delete "$INSTDIR\\${escapeNsisString(rel)}"`),
+    ...params.uninstallInventory.dirs.map((rel) => `  RMDir "$INSTDIR\\${escapeNsisString(rel)}"`),
+    '  RMDir "$INSTDIR"',
+    ...stopLines(
+      "fresh_stop",
+      3,
+      text(`Could not unpack ${params.appName}, so it was not installed. Check the free disk space and that you can write to the folder, then run this installer again.`),
+    ),
+    ...stopLines("old_windows", 12, text(`${params.appName} needs Windows 10 or newer. Nothing was changed.`)),
+    ...stopLines(
+      "wrong_processor",
+      12,
+      text(
+        params.arch === "arm64"
+          ? `This installer is for computers with an Arm processor. Download the x64 installer of ${params.appName}. Nothing was changed.`
+          : `This installer does not run on this computer. On Windows on Arm, download the Arm64 installer of ${params.appName}. Nothing was changed.`,
+      ),
+    ),
+    ...stopLines(
+      "busy",
+      11,
+      text(`Another setup or uninstall of ${params.appName} is running or has just finished. Wait for it, then run this installer again if you still need it. Nothing was changed.`),
+    ),
+    "goat2_cancel:",
+    "  SetErrorLevel 10",
+    "  Quit",
     "goat2_update:",
     ...removeOwnedLeftover("$INSTDIR.update-new", "clear_new"),
     ...removeOwnedLeftover("$INSTDIR.update-old", "clear_old"),
@@ -408,7 +508,26 @@ export function buildWindowsNsisScript(params: {
     ...failLines("recover_failed", 7, strandedMessage, []),
     "goat2_registry:",
     '  SetOutPath "$INSTDIR"',
+    `  ReadRegStr $R9 HKCU "${uninstallKey}" "InstallLocation"`,
     ...registryLines(version),
+    // Only a finished install gets its goat2 command onto the user PATH. It comes before the one of a folder GOAT was
+    // installed in before and, for Release, before Nightly's (the order macOS and Linux have, apps/desktop/src/cliShim.ts).
+    '  StrCpy $R1 ""',
+    '  StrCmp $R9 "" goat2_path_no_other',
+    '  StrCmp $R9 "$INSTDIR" goat2_path_no_other',
+    `  StrCpy $R1 "$R9\\${WINDOWS_CLI_DIR}"`,
+    "goat2_path_no_other:",
+    '  StrCpy $R2 ""',
+    ...(params.channel === "stable"
+      ? [
+          '  ReadRegStr $R9 HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\GOAT2Nightly" "InstallLocation"',
+          '  StrCmp $R9 "" goat2_path_ready',
+          `  StrCpy $R2 "$R9\\${WINDOWS_CLI_DIR}"`,
+          "goat2_path_ready:",
+        ]
+      : []),
+    `  StrCpy $R0 "$INSTDIR\\${WINDOWS_CLI_DIR}"`,
+    "  Call goat2_path_add",
     "SectionEnd",
     "",
     // Removes what is inside the folder $R0, then the folder; the marker directly in the top folder ($R3) stays for the
@@ -472,8 +591,36 @@ export function buildWindowsNsisScript(params: {
     "  Pop $R1",
     "FunctionEnd",
     "",
+    // A healthy shortcut stays as it is: writing it again would drop the app ID and notification activator the app stored in
+    // it, and with them the person's Start pin. $INSTDIR is the working folder of a new one.
+    "Function goat2_start_menu_shortcut",
+    `  StrCpy $R0 "$SMPROGRAMS\\${appName}.lnk"`,
+    "  Call goat2_shortcut_target",
+    `  StrCmp $R1 "$INSTDIR\\${exeName}" goat2_shortcut_ready`,
+    '  SetOutPath "$INSTDIR"',
+    `  CreateShortcut "$SMPROGRAMS\\${appName}.lnk" "$INSTDIR\\${exeName}"`,
+    "goat2_shortcut_ready:",
+    "FunctionEnd",
+    "",
+    ...shortcutTargetFunction(""),
+    ...waitFreeFunction(""),
+    ...setupLockFunction("", aumid),
+    ...pathAddFunctions(),
+    ...shortcutTargetFunction("un."),
+    ...waitFreeFunction("un."),
+    ...setupLockFunction("un.", aumid),
+    ...deleteFunction("goat2_delete"),
+    ...deleteFunction("goat2_remove_dir"),
+    ...namesOwnProgramFunction(),
+    ...pathRemoveFunctions(),
     'Section "Uninstall"',
     "  SetRegView 64",
+    "  StrCpy $R2 0",
+    "  IfSilent 0 goat2_un_lock",
+    `  StrCpy $R2 ${WINDOWS_SETUP_LOCK_WAIT_MS}`,
+    "goat2_un_lock:",
+    "  Call un.goat2_setup_lock",
+    '  StrCmp $R4 "" 0 goat2_un_busy',
     // _?=$INSTDIR runs Uninstall.exe in place (no %TEMP% copy): $EXEDIR is $INSTDIR and Windows locks the
     // image, so Delete of it and RMDir of $INSTDIR fail. Tolerate only that pair ($3 = locked). A normal
     // uninstall is the %TEMP% copy and both stay fail-closed (exit 9). $EXEDIR has no trailing backslash
@@ -497,33 +644,42 @@ export function buildWindowsNsisScript(params: {
     "  StrCmp $0 $INSTDIR goat2_un_ownercheck_done 0",
     '  StrCpy $2 "guest"',
     "goat2_un_ownercheck_done:",
-    `  Delete "${uninstallerBackup}"`,
-    `  Delete "${helperBackup}"`,
+    "  InitPluginsDir",
     '  IfFileExists "$INSTDIR\\Uninstall.exe" 0 goat2_un_backup_failed',
     "  ClearErrors",
     `  CopyFiles "$INSTDIR\\Uninstall.exe" "${uninstallerBackup}"`,
     "  IfErrors goat2_un_backup_failed",
     `  IfFileExists "$INSTDIR\\${WINDOWS_UNINSTALL_CLOSE_SCRIPT}" 0 goat2_un_backup_failed`,
     "  ClearErrors",
-    `  CopyFiles "$INSTDIR\\${WINDOWS_UNINSTALL_CLOSE_SCRIPT}" "${helperBackup}"`,
+    `  CopyFiles "$INSTDIR\\${WINDOWS_UNINSTALL_CLOSE_SCRIPT}" "${closeHelper}"`,
     "  IfErrors goat2_un_backup_failed",
-    '  StrCpy $1 "$WINDIR\\SysNative\\WindowsPowerShell\\v1.0\\powershell.exe"',
-    '  IfFileExists "$1" goat2_un_powershell_ready',
-    '  StrCpy $1 "powershell.exe"',
-    "goat2_un_powershell_ready:",
-    `  Delete "${scanProof}"`,
-    `  Delete "${tempHelperCopy}"`,
-    helperCommand(scanProof, "scan"),
+    ...findPowerShell("goat2_un_powershell_ready"),
+    helperCommand("scan"),
     `  IfFileExists "${scanProof}" 0 goat2_un_close`,
-    `  Delete "${scanProof}"`,
     "  IfSilent goat2_un_close",
-    `  MessageBox MB_OKCANCEL|MB_ICONINFORMATION "${appName} is running. Uninstall will close it and its local host. Your conversations, workspaces, and settings are kept. Select OK to continue." /SD IDOK IDCANCEL goat2_un_cancel`,
+    `  MessageBox MB_OKCANCEL|MB_ICONINFORMATION "${appName} is running. Uninstall will close it and its local host. ${kept} Select OK to continue." /SD IDOK IDCANCEL goat2_un_cancel`,
     "goat2_un_close:",
-    `  Delete "${closeProof}"`,
-    helperCommand(closeProof, "close"),
-    `  IfFileExists "${closeProof}" goat2_un_files goat2_un_process_failed`,
-    `  Delete "${closeProof}"`,
-    "goat2_un_files:",
+    helperCommand("close"),
+    // The files decide, not the helper: PowerShell may be blocked by policy, or a process hidden from it.
+    "  StrCpy $R6 0",
+    "  StrCpy $R7 0",
+    ...waitFileLines,
+    '  StrCmp $3 "locked" goat2_un_all_free',
+    '  StrCpy $R0 "$INSTDIR\\Uninstall.exe"',
+    `  StrCpy $R3 "${windowsHeldFileAccess("Uninstall.exe")}"`,
+    "  Call un.goat2_wait_free",
+    '  StrCmp $R4 "" 0 goat2_un_process_failed',
+    "goat2_un_all_free:",
+    // Every file is free now, so the uninstall goes through, and the folder still exists to compare its short name.
+    `  StrCpy $R0 "$INSTDIR\\${WINDOWS_CLI_DIR}"`,
+    "  Call un.goat2_path_remove",
+    // Exit 7 left the install in its update folder: the entry still names the folder it could not go back to.
+    `  StrCmp "$INSTDIR" "${defaultInstallDir}.update-old" 0 goat2_un_path_done`,
+    `  IfFileExists "${defaultInstallDir}\\*.*" goat2_un_path_done`,
+    `  StrCpy $R0 "${defaultInstallDir}\\${WINDOWS_CLI_DIR}"`,
+    "  Call un.goat2_path_remove",
+    "goat2_un_path_done:",
+    ...judgeEntryLines,
     `  IfFileExists "$INSTDIR\\${WINDOWS_UPDATE_FOLDER_MARKER}" 0 goat2_un_marker_done`,
     "  ClearErrors",
     `  Delete "$INSTDIR\\${WINDOWS_UPDATE_FOLDER_MARKER}"`,
@@ -532,61 +688,61 @@ export function buildWindowsNsisScript(params: {
     ...deleteFileLines,
     ...removeDirLines,
     '  IfFileExists "$INSTDIR\\Uninstall.exe" 0 goat2_un_uninstaller_done',
-    "  ClearErrors",
+    '  StrCmp $3 "locked" goat2_un_uninstaller_locked',
+    '  StrCpy $R0 "$INSTDIR\\Uninstall.exe"',
+    "  Call un.goat2_delete",
+    '  StrCmp $R4 "" goat2_un_uninstaller_done goat2_un_delete_failed',
+    "goat2_un_uninstaller_locked:",
     '  Delete "$INSTDIR\\Uninstall.exe"',
-    '  StrCmp $3 "locked" 0 goat2_un_uninstaller_check',
-    '  IfFileExists "$INSTDIR\\Uninstall.exe" goat2_un_uninstaller_done',
-    "goat2_un_uninstaller_check:",
-    "  IfErrors goat2_un_delete_failed",
-    "goat2_un_uninstaller_done:",
-    '  IfFileExists "$INSTDIR" 0 goat2_un_root_done',
-    "  ClearErrors",
-    '  RMDir "$INSTDIR"',
-    '  StrCmp $3 "locked" 0 goat2_un_root_check',
     '  IfFileExists "$INSTDIR\\Uninstall.exe" goat2_un_root_done',
-    "goat2_un_root_check:",
-    "  IfErrors goat2_un_delete_failed",
+    "goat2_un_uninstaller_done:",
+    '  StrCpy $R0 "$INSTDIR"',
+    "  Call un.goat2_remove_dir",
+    '  StrCmp $R4 "" 0 goat2_un_delete_failed',
     "goat2_un_root_done:",
     "  ClearErrors",
     '  StrCmp $2 "owner" goat2_un_owner goat2_un_done',
     "goat2_un_owner:",
+    // This install's program is gone by now, so a shortcut to a program that still exists belongs to another copy of GOAT.
+    `  StrCpy $R0 "$SMPROGRAMS\\${appName}.lnk"`,
+    "  Call un.goat2_shortcut_target",
+    '  StrCmp $R1 "" goat2_un_shortcut_delete',
+    '  IfFileExists "$R1" goat2_un_shortcut_done',
+    "goat2_un_shortcut_delete:",
     `  Delete "$SMPROGRAMS\\${appName}.lnk"`,
+    "goat2_un_shortcut_done:",
+    // #7235: left by a build whose exe was still named Electron, when the app never started again to remove it.
+    '  StrCpy $R0 "$SMPROGRAMS\\Electron.lnk"',
+    "  Call un.goat2_shortcut_target",
+    `  StrCmp $R1 "$INSTDIR\\${exeName}" 0 goat2_un_electron_done`,
+    '  Delete "$SMPROGRAMS\\Electron.lnk"',
+    "goat2_un_electron_done:",
     `  DeleteRegKey HKCU "${uninstallKey}"`,
-    `  DeleteRegKey HKCU "${aumidKey}"`,
-    // Written by Electron for notification clicks (windows_toast_activator.cc EnsureCLSIDRegistry).
-    `  DeleteRegKey HKCU "Software\\Classes\\CLSID\\${desktopToastActivatorClsid(identity)}"`,
-    `  DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "${aumid}"`,
-    `  DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run" "${aumid}"`,
-    `  Delete "${protocolProof}"`,
-    helperCommand(protocolProof, "protocol"),
-    `  IfFileExists "${protocolProof}" 0 goat2_un_done`,
-    `  Delete "${protocolProof}"`,
-    `  Delete "${tempHelperCopy}"`,
+    ...removeEntryLines,
     "goat2_un_done:",
-    `  Delete "${uninstallerBackup}"`,
-    `  Delete "${helperBackup}"`,
     `  MessageBox MB_OK|MB_ICONINFORMATION "${appName} was removed. Your conversations, workspaces, settings, and any separately installed GOAT server were kept." /SD IDOK`,
     "  Goto goat2_un_end",
     "goat2_un_process_failed:",
-    `  MessageBox MB_OK|MB_ICONSTOP "Could not close ${appName} and its local host. Close them and uninstall again. Your conversations, workspaces, and settings are kept." /SD IDOK`,
+    `  MessageBox MB_OK|MB_ICONSTOP "A program still uses the files of ${appName}, so nothing was removed. Close ${appName} and every program using its install folder, then uninstall again. ${kept}" /SD IDOK`,
     "  SetErrorLevel 9",
     "  Quit",
     "goat2_un_delete_failed:",
     `  IfFileExists "${uninstallerBackup}" 0 goat2_un_restore_helper`,
     `  CopyFiles "${uninstallerBackup}" "$INSTDIR\\Uninstall.exe"`,
     "goat2_un_restore_helper:",
-    `  IfFileExists "${helperBackup}" 0 goat2_un_restore_done`,
+    `  IfFileExists "${closeHelper}" 0 goat2_un_restore_done`,
     '  CreateDirectory "$INSTDIR\\resources"',
-    `  CopyFiles "${helperBackup}" "$INSTDIR\\${WINDOWS_UNINSTALL_CLOSE_SCRIPT}"`,
+    `  CopyFiles "${closeHelper}" "$INSTDIR\\${WINDOWS_UNINSTALL_CLOSE_SCRIPT}"`,
     "goat2_un_restore_done:",
-    `  Delete "${uninstallerBackup}"`,
-    `  Delete "${helperBackup}"`,
     `  MessageBox MB_OK|MB_ICONSTOP "Could not remove every ${appName} file. Close every program using its install folder and uninstall again. Your conversations, workspaces, and settings are kept." /SD IDOK`,
     "  SetErrorLevel 9",
     "  Quit",
+    ...stopLines(
+      "un_busy",
+      11,
+      text(`Another setup or uninstall of ${params.appName} is running. Wait for it, then uninstall again. Nothing was changed.`),
+    ),
     "goat2_un_backup_failed:",
-    `  Delete "${uninstallerBackup}"`,
-    `  Delete "${helperBackup}"`,
     `  MessageBox MB_OK|MB_ICONSTOP "Could not prepare ${appName} for uninstall. Close every program using its install folder and uninstall again. Your conversations, workspaces, and settings are kept." /SD IDOK`,
     "  SetErrorLevel 9",
     "  Quit",

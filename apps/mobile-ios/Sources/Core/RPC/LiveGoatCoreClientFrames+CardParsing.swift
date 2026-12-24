@@ -73,20 +73,22 @@ extension LiveGoatCoreClientFrames {
                 isQueuedOnHost: parsedLife.isQueuedOnHost, needsYouAtMs: parsedLife.needsYouAtMs, latestFailedAtMs: parsedLife.latestFailedAtMs,
                 latestUserMessageAtMs: parsedLife.latestUserMessageAtMs, latestRunCompletedAtMs: parsedLife.latestRunCompletedAtMs,
                 updatedAtMs: parsedLife.updatedAtMs, branch: parsedLife.branch, remoteMachineNodeID: nil, remoteMachineName: nil,
-                autoSettleDisabled: parsedLife.autoSettleDisabled, providerInstanceID: parsedLife.providerInstanceID
+                autoSettleDisabled: parsedLife.autoSettleDisabled, providerInstanceID: parsedLife.providerInstanceID,
+                hasActiveRun: parsedLife.hasActiveRun, activeRunID: parsedLife.activeRunID
             )
             : parsedLife
 
         let foldMeta = LiveThreadCardFoldMetadata.parse(from: obj, catalog: catalog)
         let excerpt = Self.cleanStr(obj["latestAnswerExcerpt"]), pinKey = Self.cleanStr(obj["pinOrderKey"])
-        let summary = ThreadSummary(
+        var summary = ThreadSummary(
             id: scopedID, title: title, projectName: joinedProject?.title ?? "", machineName: envName,
             previewText: excerpt ?? "", runState: status.runState, unreadCount: unreadCount,
             isPinned: (Self.cleanStr(obj["pinnedAt"]) != nil) || (pinKey != nil), isArchived: Self.cleanStr(obj["archivedAt"]) != nil,
             isOwnedAgent: (kindStr != "worker"), machineID: envID, status: status, projectID: projectID ?? "",
             projectTitle: joinedProject?.title, projectWorkspaceRoot: joinedProject?.workspaceRoot ?? cardWsRoot,
             updatedAt: updatedAt, lastPromptAt: lastPromptAt, providerID: resolvedProvider.providerID,
-            botSession: (kindStr == "bot") ? true : nil, botWorkKind: Self.cleanStr(obj["botWorkKind"]),
+            botSession: (kindStr == "bot") ? true : nil, botID: (kindStr == "bot") ? Self.cleanStr(obj["botId"]) : nil,
+            botWorkKind: Self.cleanStr(obj["botWorkKind"]),
             launchedBy: Self.cleanStr(launchedObj?["kind"]) ?? Self.cleanStr(launchedObj?["threadId"]),
             launchedByVia: Self.cleanStr(launchedObj?["via"]),
             launchedByEnvironmentID: foldMeta.launchOrigin?.environmentID ?? Self.cleanStr(launchedObj?["environmentId"]),
@@ -94,6 +96,8 @@ extension LiveGoatCoreClientFrames {
             parentThreadID: foldMeta.parentThreadID, launchOrigin: foldMeta.launchOrigin,
             organizedParent: foldMeta.organizedParent, childCounts: foldMeta.childCounts
         )
+        summary.lastActivityAt = Self.cleanStr(obj["lastActivityAt"]) == nil ? nil : updatedAt
+        summary.createdAt = createdAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
         let meta = LiveThreadCardMetadata(
             projectID: projectID, workspaceRoot: effectiveCwd, currentBranch: currentBranch, sideChatOfThreadID: sideChatOf,
             latestAnswerExcerpt: excerpt,

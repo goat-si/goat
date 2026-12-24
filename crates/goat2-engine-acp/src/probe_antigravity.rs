@@ -278,14 +278,24 @@ async fn check_catalog(
     started: &mut Option<crate::engine::StartedAcp>,
 ) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + timeout;
-    let run = run_catalog_check(&factory, spec, timeout, deadline, step_timeout, started);
+    let owner = crate::disposable::DisposableOwner::new();
+    let factory = factory.for_disposable(&owner);
+    let run = run_catalog_check(
+        &factory,
+        spec,
+        timeout,
+        deadline,
+        step_timeout,
+        &owner,
+        started,
+    );
     match tokio::time::timeout_at(deadline, run).await {
         Ok(outcome) => outcome,
         Err(_) => {
             // Dropping the run stopped a start in flight (its process group is killed on drop);
             // a started session is killed here.
             if let Some(started) = started {
-                started.session.kill_now();
+                started.session.abandon_disposable(&owner);
             }
             Err(REFRESH_TIMED_OUT.to_owned())
         }
@@ -428,9 +438,9 @@ async fn run_catalog_check(
     total_timeout: std::time::Duration,
     check_deadline: tokio::time::Instant,
     per_model_timeout: std::time::Duration,
+    owner: &crate::disposable::DisposableOwner,
     started: &mut Option<crate::engine::StartedAcp>,
 ) -> Result<(), String> {
-    use goat2_engine_api::EngineSession;
     let signed_out = || {
         matches!(
             factory.flavor().observed_account(),
@@ -471,7 +481,7 @@ async fn run_catalog_check(
                             .session
                             .delete_session(super::PROBE_SESSION_DELETE_TIMEOUT)
                             .await;
-                        acp.session.shutdown().await;
+                        acp.session.end_disposable(owner).await;
                         Ok(())
                     }
                     Err(_) if signed_out() => Ok(()),

@@ -6,7 +6,9 @@ import type { El } from "../parts.tsx";
 // @paper-parts-body
 // @paper-parts-segment 0
 /** 2R-1 0 */
-export function Frame({ top, rail, sidebar, main }: { top: ReactNode; rail: ReactNode; sidebar: ReactNode; main: ReactNode }) {
+export function Frame({ top, rail, sidebar, main, floor = 'well' }: { top: ReactNode; rail: ReactNode; sidebar: ReactNode; main: ReactNode;
+  /** 'page' is the floor of a page made of cards (DESIGN.md §2.1 --surface-page). The page itself paints no background. */
+  floor?: 'well' | 'page' }) {
   return (
     <div data-frame="" style={{ backgroundColor: 'var(--surface-shell)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', fontSize: '12px', fontSynthesis: 'none', lineHeight: '16px', MozOsxFontSmoothing: 'grayscale', overflow: 'clip', overflowWrap: 'anywhere', WebkitFontSmoothing: 'antialiased' }}>
       <div style={{ backgroundColor: 'var(--surface-shell)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: 0, height: '100%', minHeight: '0px', overflow: 'clip', position: 'relative', width: '100%' }}>
@@ -15,7 +17,7 @@ export function Frame({ top, rail, sidebar, main }: { top: ReactNode; rail: Reac
           {rail}
           <div data-card="" style={{ backgroundColor: 'var(--surface-sidebar)', borderBottomLeftRadius: 'var(--well-radius)', borderLeftColor: 'var(--shell-rim)', borderLeftStyle: 'solid', borderLeftWidth: '1px', borderTopColor: 'var(--well-rim-top)', borderTopLeftRadius: 'var(--well-radius)', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', minWidth: '0px', overflow: 'clip' }}>
             {sidebar}
-            <div data-main-well="" style={{ backgroundColor: 'var(--surface-well)', borderBottomLeftRadius: 'var(--well-radius)', borderLeftColor: 'var(--well-rim)', borderLeftStyle: 'solid', borderLeftWidth: '1px', borderTopColor: 'var(--well-rim-top)', borderTopLeftRadius: 'var(--well-radius)', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', margin: '0px', minHeight: '0px', minWidth: '0px', overflow: 'clip' }}>
+            <div data-main-well="" data-floor={floor} style={{ backgroundColor: floor === 'page' ? 'var(--surface-page)' : 'var(--surface-well)', borderBottomLeftRadius: 'var(--well-radius)', borderLeftColor: 'var(--well-rim)', borderLeftStyle: 'solid', borderLeftWidth: '1px', borderTopColor: 'var(--well-rim-top)', borderTopLeftRadius: 'var(--well-radius)', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', margin: '0px', minHeight: '0px', minWidth: '0px', overflow: 'clip' }}>
               {main}
             </div>
           </div>
@@ -78,19 +80,19 @@ export function TrafficLights() {
 export function NavButtons({ toggle, back, forward }: { toggle: El; back: El; forward: El }) {
   return (
     <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '2px', marginLeft: '8px' }}>
-      <div {...toggle} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
+      <div {...toggle} style={{ alignItems: 'center', borderRadius: 'var(--radius-mark)', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
         <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
           <path d="M22 11C22 7.229 22 5.343 20.828 4.172C19.657 3 17.771 3 14 3H10C6.229 3 4.343 3 3.172 4.172C2 5.343 2 7.229 2 11V13C2 16.771 2 18.657 3.172 19.828C4.343 21 6.229 21 10 21H14C17.771 21 19.657 21 20.828 19.828C22 18.657 22 16.771 22 13V11Z" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="1.75" strokeLinecap="round" />
           <path d="M9 21L9 3" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="1.75" strokeLinecap="round" />
           <path d="M16.783 9L14.211 12L16.783 15" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </div>
-      <div {...back} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
+      <div {...back} style={{ alignItems: 'center', borderRadius: 'var(--radius-mark)', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
         <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
           <path d="M20 12H4M10 18L4 12L10 6" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </div>
-      <div {...forward} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
+      <div {...forward} style={{ alignItems: 'center', borderRadius: 'var(--radius-mark)', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
         <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
           <path d="M4 12H20M14 18L20 12L14 6" fill="none" stroke="var(--goat2-disabled-icon, #BDBDBD)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
@@ -104,7 +106,7 @@ export function NavButtons({ toggle, back, forward }: { toggle: El; back: El; fo
 export function Bell({ button, count }: { button: El; count: ReactNode }) {
   return (
     <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px' }}>
-      <div {...button} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
+      <div {...button} style={{ alignItems: 'center', borderRadius: 'var(--radius-mark)', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
         <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
           <path d="M18.749 9.71V9.005C18.749 5.136 15.727 2 12 2C8.273 2 5.251 5.136 5.251 9.005V9.71C5.251 10.555 5.01 11.382 4.558 12.085L3.45 13.809C2.439 15.384 3.211 17.525 4.97 18.023C9.573 19.326 14.427 19.326 19.03 18.023C20.789 17.525 21.561 15.384 20.55 13.809L19.442 12.085C18.99 11.382 18.749 10.555 18.749 9.71Z" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.75" strokeLinecap="round" />
           <path d="M7.5 19C8.155 20.748 9.922 22 12 22C14.078 22 15.845 20.748 16.5 19" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.75" strokeLinecap="round" />
@@ -167,7 +169,7 @@ export function Rail({ main, extra, home, more, nav, bottom }: { main: ReactNode
 /** 2R-1 0.0.1.0.0 */
 export function RailMainBot({ face, badge, button }: { face: ReactNode; badge: ReactNode; button: El }) {
   return (
-    <div {...button} style={{ alignItems: 'center', backgroundColor: 'var(--surface-row-selected)', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', position: 'relative', width: '30px' }}>
+    <div {...button} style={{ alignItems: 'center', backgroundColor: 'var(--surface-row-selected)', borderRadius: 'calc(var(--radius-control) - 2px)', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', position: 'relative', width: '30px' }}>
       <div style={{ boxSizing: 'border-box', flexShrink: '0', height: '17px', width: '17px' }}>
         {face}
       </div>
@@ -177,22 +179,10 @@ export function RailMainBot({ face, badge, button }: { face: ReactNode; badge: R
 }
 
 // @paper-parts-segment 11
-/** 2R-1 0.0.1.0.0.1 */
-export function RailBadge({ count }: { count: ReactNode }) {
-  return (
-    <div style={{ backgroundColor: 'var(--goat2-ink, #0D0D0D)', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', height: '13px', minWidth: '13px', paddingInline: '3px', position: 'absolute', right: '-4px', textAlign: 'center', top: '-3px' }}>
-      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-primary-ink, #FFFFFF)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '8.5px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '13px', textAlign: 'center' }}>
-        {count}
-      </div>
-    </div>
-  );
-}
-
-// @paper-parts-segment 12
 /** 2R-1 0.0.1.0.1 */
 export function RailHome({ button }: { button: El }) {
   return (
-    <div {...button} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-surface-muted, #F3F3F3)', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
+    <div {...button} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-surface-muted, #F3F3F3)', borderRadius: 'calc(var(--radius-control) - 2px)', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
         <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         <path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -201,13 +191,13 @@ export function RailHome({ button }: { button: El }) {
   );
 }
 
-// @paper-parts-segment 13
+// @paper-parts-segment 12
 /** 2R-1 0.0.1.0.2 */
 export function RailMore({ button }: { button: El }) {
   const active = button["data-active"] === true || button["data-active"] === "true";
   const stroke = active ? "var(--fg-primary)" : "var(--goat2-muted, #5D5D5D)";
   return (
-    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
+    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: 'calc(var(--radius-control) - 2px)', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
         <circle cx="12" cy="12" r="1" fill="none" stroke={stroke} strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
         <circle cx="19" cy="12" r="1" fill="none" stroke={stroke} strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
@@ -217,13 +207,13 @@ export function RailMore({ button }: { button: El }) {
   );
 }
 
-// @paper-parts-segment 14
+// @paper-parts-segment 13
 /** 2R-1 0.0.1.0.5 */
 export function RailInbox({ button }: { button: El }) {
   const active = button["data-active"] === true || button["data-active"] === "true";
   const stroke = active ? "var(--fg-primary)" : "var(--goat2-muted, #5D5D5D)";
   return (
-    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', position: 'relative', width: '30px' }}>
+    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: 'calc(var(--radius-control) - 2px)', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', position: 'relative', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
         <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -232,13 +222,13 @@ export function RailInbox({ button }: { button: El }) {
   );
 }
 
-// @paper-parts-segment 15
+// @paper-parts-segment 14
 /** 2R-1 0.0.1.0.6 */
 export function RailUsage({ button }: { button: El }) {
   const active = button["data-active"] === true || button["data-active"] === "true";
   const stroke = active ? "var(--fg-primary)" : "var(--goat2-muted, #5D5D5D)";
   return (
-    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
+    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: 'calc(var(--radius-control) - 2px)', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
         <path d="M5 21v-6" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         <path d="M12 21V3" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -248,13 +238,13 @@ export function RailUsage({ button }: { button: El }) {
   );
 }
 
-// @paper-parts-segment 16
+// @paper-parts-segment 15
 /** 2R-1 0.0.1.0.7 */
 export function RailPulls({ button }: { button: El }) {
   const active = button["data-active"] === true || button["data-active"] === "true";
   const stroke = active ? "var(--fg-primary)" : "var(--goat2-muted, #5D5D5D)";
   return (
-    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
+    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: 'calc(var(--radius-control) - 2px)', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
         <circle cx="18" cy="18" r="3" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         <circle cx="6" cy="6" r="3" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -265,13 +255,13 @@ export function RailPulls({ button }: { button: El }) {
   );
 }
 
-// @paper-parts-segment 17
+// @paper-parts-segment 16
 /** 2R-1 0.0.1.0.8 */
 export function RailMemory({ button }: { button: El }) {
   const active = button["data-active"] === true || button["data-active"] === "true";
   const stroke = active ? "var(--fg-primary)" : "var(--goat2-muted, #5D5D5D)";
   return (
-    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
+    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: 'calc(var(--radius-control) - 2px)', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
         <path d="M12 18V5" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         <path d="M15 13a4.17 4.17 0 0 1-3-4 4.17 4.17 0 0 1-3 4" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -286,13 +276,13 @@ export function RailMemory({ button }: { button: El }) {
   );
 }
 
-// @paper-parts-segment 18
+// @paper-parts-segment 17
 /** 2R-1 0.0.1.0.9 */
 export function RailRoutines({ button }: { button: El }) {
   const active = button["data-active"] === true || button["data-active"] === "true";
   const stroke = active ? "var(--fg-primary)" : "var(--goat2-muted, #5D5D5D)";
   return (
-    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
+    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: 'calc(var(--radius-control) - 2px)', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
         <path d="M16 14v2.2l1.6 1" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         <path d="M16 2v4" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -305,13 +295,13 @@ export function RailRoutines({ button }: { button: El }) {
   );
 }
 
-// @paper-parts-segment 19
+// @paper-parts-segment 18
 /** 2R-1 0.0.1.0.10 */
 export function RailMachines({ button }: { button: El }) {
   const active = button["data-active"] === true || button["data-active"] === "true";
   const stroke = active ? "var(--fg-primary)" : "var(--goat2-muted, #5D5D5D)";
   return (
-    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
+    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: 'calc(var(--radius-control) - 2px)', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
         <rect width="20" height="8" x="2" y="2" rx="2" ry="2" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         <rect width="20" height="8" x="2" y="14" rx="2" ry="2" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -322,7 +312,7 @@ export function RailMachines({ button }: { button: El }) {
   );
 }
 
-// @paper-parts-segment 20
+// @paper-parts-segment 19
 /** 2R-1 0.0.1.0.12 */
 export function RailSearch({ button }: { button: El }) {
   return (
@@ -335,13 +325,13 @@ export function RailSearch({ button }: { button: El }) {
   );
 }
 
-// @paper-parts-segment 21
+// @paper-parts-segment 20
 /** 2R-1 0.0.1.0.13 */
 export function RailSettings({ button }: { button: El }) {
   const active = button["data-active"] === true || button["data-active"] === "true";
   const stroke = active ? "var(--fg-primary)" : "var(--goat2-muted, #5D5D5D)";
   return (
-    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
+    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: 'calc(var(--radius-control) - 2px)', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
         <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         <circle cx="12" cy="12" r="3" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -350,7 +340,7 @@ export function RailSettings({ button }: { button: El }) {
   );
 }
 
-// @paper-parts-segment 22
+// @paper-parts-segment 21
 /** 2R-1 0.0.1.1.0 */
 export function Sidebar({ children }: { children: ReactNode }) {
   return (
@@ -360,12 +350,12 @@ export function Sidebar({ children }: { children: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 23
+// @paper-parts-segment 22
 /** 2R-1 0.0.1.1.0.0 */
 export function SidebarSearch({ search, compose }: { search: El; compose: El }) {
   return (
     <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '2px', paddingBottom: '6px' }}>
-      <div {...search} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-input-bg, #EDEDED)', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', gap: '8px', height: '30px', paddingInline: '10px' }}>
+      <div {...search} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-input-bg, #EDEDED)', borderRadius: 'calc(var(--radius-control) - 2px)', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', gap: '8px', height: '30px', paddingInline: '10px' }}>
         <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
           <circle cx="11.5" cy="11.5" r="9.5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.75" strokeLinecap="round" />
           <path d="M18.217 18.218L22 22" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.75" strokeLinecap="round" />
@@ -374,7 +364,7 @@ export function SidebarSearch({ search, compose }: { search: El; compose: El }) 
           Search
         </div>
       </div>
-      <div {...compose} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
+      <div {...compose} style={{ alignItems: 'center', borderRadius: 'var(--radius-mark)', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
         <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
           <path d="M22 10.5V12C22 16.714 22 19.071 20.535 20.535C19.071 22 16.714 22 12 22C7.286 22 4.929 22 3.464 20.535C2 19.071 2 16.714 2 12C2 7.286 2 4.929 3.464 3.464C4.929 2 7.286 2 12 2H13.5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.75" strokeLinecap="round" />
           <path d="M16.652 3.455L17.301 2.806C18.376 1.731 20.119 1.731 21.194 2.806C22.269 3.881 22.269 5.624 21.194 6.699L20.545 7.348M16.652 3.455C16.652 3.455 16.733 4.834 17.95 6.05C19.166 7.267 20.545 7.348 20.545 7.348M16.652 3.455L10.687 9.42C10.283 9.824 10.081 10.026 9.907 10.249C9.702 10.511 9.527 10.796 9.383 11.097C9.262 11.351 9.172 11.623 8.991 12.165L8.412 13.9M8.412 13.9L8.038 15.023C7.949 15.29 8.019 15.584 8.217 15.783C8.416 15.981 8.71 16.051 8.977 15.962L10.1 15.588L11.835 15.009C12.377 14.828 12.649 14.738 12.903 14.617C13.204 14.473 13.489 14.297 13.751 14.093C13.974 13.919 14.176 13.717 14.58 13.313L20.545 7.348M10.1 15.588L8.412 13.9" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.75" strokeLinecap="round" />
@@ -384,7 +374,7 @@ export function SidebarSearch({ search, compose }: { search: El; compose: El }) 
   );
 }
 
-// @paper-parts-segment 24
+// @paper-parts-segment 23
 /** 2R-1 0.0.1.1.0.1 */
 export function PinnedGrid({ children, root }: { children: ReactNode; root: El }) {
   return (
@@ -394,33 +384,33 @@ export function PinnedGrid({ children, root }: { children: ReactNode; root: El }
   );
 }
 
-// @paper-parts-segment 25
+// @paper-parts-segment 24
 /** 2R-1 0.0.1.1.0.1.0 */
 export function PinnedTile({ face, dot, name, root }: { face: ReactNode; dot: ReactNode; name: ReactNode; root: El }) {
   return (
-    <div {...root} style={{ alignItems: 'center', borderRadius: '12px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '6px', height: '80px', justifyContent: 'center', width: '77px' }}>
+    <div {...root} style={{ alignItems: 'center', borderRadius: 'var(--radius-row)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '6px', height: '80px', justifyContent: 'center', width: '77px' }}>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '44px', justifyContent: 'center', position: 'relative', width: '44px' }}>
         <div style={{ boxSizing: 'border-box', flexShrink: '0', height: '44px', width: '44px' }}>
           {face}
         </div>
         {dot}
       </div>
-      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11px', lineHeight: '14px', whiteSpace: 'pre' }}>
+      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '14px', whiteSpace: 'pre' }}>
         {name}
       </div>
     </div>
   );
 }
 
-// @paper-parts-segment 26
+// @paper-parts-segment 25
 /** 2R-1 0.0.1.1.0.1.0.0.1 */
 export function TileDot() {
   return (
-    <div style={{ backgroundColor: 'var(--goat2-accent-blue, #0169CC)', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--goat2-sidebar, #F7F7F7) 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', position: 'absolute', right: '-1px', top: '-1px', width: '9px' }} />
+    <div style={{ backgroundColor: 'var(--signal-needs)', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--goat2-sidebar, #F7F7F7) 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', position: 'absolute', right: '-1px', top: '-1px', width: '9px' }} />
   );
 }
 
-// @paper-parts-segment 27
+// @paper-parts-segment 26
 /** 2R-1 0.0.1.1.0.2 */
 export function SectionHeaderCount({ label, count, root }: { label: ReactNode; count: ReactNode; root: El }) {
   return (
@@ -440,7 +430,7 @@ export function SectionHeaderCount({ label, count, root }: { label: ReactNode; c
   );
 }
 
-// @paper-parts-segment 28
+// @paper-parts-segment 27
 /** 2R-1 0.0.1.1.0.5 */
 export function SectionHeader({ label }: { label: ReactNode }) {
   return (
@@ -452,12 +442,12 @@ export function SectionHeader({ label }: { label: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 29
+// @paper-parts-segment 28
 /** 2R-1 0.0.1.1.0.4 */
 export function BotRowNeeds({ face, dot, name, line, root }: { face: ReactNode; dot: ReactNode; name: ReactNode; line: ReactNode; root: El }) {
   return (
     <div style={{ boxSizing: 'border-box', paddingBlock: '2px' }}>
-      <div {...root} style={{ alignItems: 'center', border: '1px solid transparent', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', gap: '10px', height: '54px', paddingInline: '10px' }}>
+      <div {...root} style={{ alignItems: 'center', border: '1px solid transparent', borderRadius: 'calc(var(--radius-control) - 2px)', boxSizing: 'border-box', display: 'flex', gap: '10px', height: '54px', paddingInline: '10px' }}>
         <div style={{ boxSizing: 'border-box', flexShrink: '0', height: '32px', overflow: 'visible', position: 'relative', width: '32px' }}>
           {face}
           {dot}
@@ -475,12 +465,12 @@ export function BotRowNeeds({ face, dot, name, line, root }: { face: ReactNode; 
   );
 }
 
-// @paper-parts-segment 30
+// @paper-parts-segment 29
 /** 2R-1 0.0.1.1.0.3 */
 export function BotRowNeedsSelected({ face, dot, name, line, root }: { face: ReactNode; dot: ReactNode; name: ReactNode; line: ReactNode; root: El }) {
   return (
     <div style={{ boxSizing: 'border-box', paddingBlock: '2px' }}>
-      <div {...root} style={{ alignItems: 'center', backgroundColor: 'var(--surface-row-active)', border: '1px solid var(--border-bevel-inner)', borderRadius: '8px', boxShadow: 'var(--goat2-selected-shadow, #ECECECB3 0px 0px 0px 1px inset, #0000000D 0px 1px 2px)', boxSizing: 'border-box', display: 'flex', gap: '10px', height: '54px', paddingInline: '10px' }}>
+      <div {...root} style={{ alignItems: 'center', backgroundColor: 'var(--surface-row-active)', border: '1px solid var(--border-bevel-inner)', borderRadius: 'calc(var(--radius-control) - 2px)', boxShadow: 'none', boxSizing: 'border-box', display: 'flex', gap: '10px', height: '54px', paddingInline: '10px' }}>
         <div style={{ boxSizing: 'border-box', flexShrink: '0', height: '32px', overflow: 'visible', position: 'relative', width: '32px' }}>
           {face}
           {dot}
@@ -498,12 +488,12 @@ export function BotRowNeedsSelected({ face, dot, name, line, root }: { face: Rea
   );
 }
 
-// @paper-parts-segment 31
+// @paper-parts-segment 30
 /** 2R-1 0.0.1.1.0.6 */
 export function BotRow({ face, name, line, time, root }: { face: ReactNode; name: ReactNode; line: ReactNode; time: ReactNode; root: El }) {
   return (
     <div style={{ boxSizing: 'border-box', paddingBlock: '2px' }}>
-      <div {...root} style={{ alignItems: 'center', border: '1px solid transparent', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', gap: '10px', height: '54px', paddingInline: '10px' }}>
+      <div {...root} style={{ alignItems: 'center', border: '1px solid transparent', borderRadius: 'calc(var(--radius-control) - 2px)', boxSizing: 'border-box', display: 'flex', gap: '10px', height: '54px', paddingInline: '10px' }}>
         <div style={{ boxSizing: 'border-box', flexShrink: '0', height: '32px', width: '32px' }}>
           {face}
         </div>
@@ -523,23 +513,23 @@ export function BotRow({ face, name, line, time, root }: { face: ReactNode; name
   );
 }
 
-// @paper-parts-segment 32
+// @paper-parts-segment 31
 /** 2R-1 0.0.1.1.0.4.0.0.1 */
 export function RowDot() {
   return (
-    <div style={{ backgroundColor: 'var(--goat2-accent-blue, #0169CC)', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--goat2-sidebar, #F7F7F7) 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', left: '24px', position: 'absolute', top: '-1px', width: '9px' }} />
+    <div style={{ backgroundColor: 'var(--signal-needs)', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--goat2-sidebar, #F7F7F7) 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', left: '24px', position: 'absolute', top: '-1px', width: '9px' }} />
+  );
+}
+
+// @paper-parts-segment 32
+/** 2R-1 0.0.1.1.0.3.0.0.1 */
+export function RowDotSelected() {
+  return (
+    <div style={{ backgroundColor: 'var(--signal-needs)', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--surface-row-active) 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', left: '24px', position: 'absolute', top: '-1px', width: '9px' }} />
   );
 }
 
 // @paper-parts-segment 33
-/** 2R-1 0.0.1.1.0.3.0.0.1 */
-export function RowDotSelected() {
-  return (
-    <div style={{ backgroundColor: 'var(--goat2-accent-blue, #0169CC)', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--surface-row-active) 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', left: '24px', position: 'absolute', top: '-1px', width: '9px' }} />
-  );
-}
-
-// @paper-parts-segment 34
 /** 2R-1 0.0.1.1.1.0.0 */
 export function ChatColumn({ transcript, composer }: { transcript: ReactNode; composer: ReactNode }) {
   // minHeight 0: in Workspace's column wrapper (data-bot-chat-column) overflow clip is no scroll container, so an auto
@@ -552,7 +542,7 @@ export function ChatColumn({ transcript, composer }: { transcript: ReactNode; co
   );
 }
 
-// @paper-parts-segment 35
+// @paper-parts-segment 34
 /** 2R-1 0.0.1.1.1.0.0.0 */
 export function Transcript({ children, root }: { children: ReactNode; root: El }) {
   return (
@@ -563,7 +553,7 @@ export function Transcript({ children, root }: { children: ReactNode; root: El }
   );
 }
 
-// @paper-parts-segment 36
+// @paper-parts-segment 35
 /** 2R-1 0.0.1.1.1.0.0.0.0 */
 export function RoutineLine({ text }: { text: ReactNode }) {
   return (
@@ -573,11 +563,11 @@ export function RoutineLine({ text }: { text: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 37
+// @paper-parts-segment 36
 /** 2R-1 0.0.1.1.1.0.0.0.1 */
 export function BotMessage({ text }: { text: ReactNode }) {
   return (
-    <div style={{ alignSelf: 'start', backgroundColor: 'var(--goat2-message-bot, #F0F0F0)', borderRadius: '18px', boxSizing: 'border-box', maxWidth: '560px', paddingBlock: '9px', paddingInline: '14px' }}>
+    <div style={{ alignSelf: 'start', backgroundColor: 'var(--goat2-message-bot, #F0F0F0)', borderRadius: 'var(--radius-bubble)', boxSizing: 'border-box', maxWidth: '560px', paddingBlock: '9px', paddingInline: '14px' }}>
       <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '15px', lineHeight: '23px' }}>
         {text}
       </div>
@@ -585,7 +575,7 @@ export function BotMessage({ text }: { text: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 38
+// @paper-parts-segment 37
 /** 2R-1 0.0.1.1.1.0.0.0.2 */
 export function ChildRow({ text, root }: { text: ReactNode; root: El }) {
   return (
@@ -602,7 +592,7 @@ export function ChildRow({ text, root }: { text: ReactNode; root: El }) {
   );
 }
 
-// @paper-parts-segment 39
+// @paper-parts-segment 38
 /** 2R-1 0.0.1.1.1.0.0.0.3 */
 export function AskedLine({ text, state }: { text: ReactNode; state: ReactNode }) {
   return (
@@ -617,19 +607,19 @@ export function AskedLine({ text, state }: { text: ReactNode; state: ReactNode }
   );
 }
 
-// @paper-parts-segment 40
+// @paper-parts-segment 39
 /** 2R-1 0.0.1.1.1.0.0.1 */
 export function Composer({ drawer, input, plus, picker, send }: { drawer: ReactNode; input: ReactNode; plus: El; picker: ReactNode; send: ReactNode }) {
   return (
     <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '8px', maxWidth: '700px', paddingBottom: '18px', paddingInline: '24px', paddingTop: '12px', width: '100%' }}>
-      <div style={{ backgroundColor: 'var(--goat2-composer, #FFFFFF)', borderRadius: '20px', boxShadow: 'var(--goat2-composer-shadow, #00000014 0px 0px 0px 1px inset, #0000000A 0px 1px 3px)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', width: '100%' }}>
+      <div style={{ backgroundColor: 'var(--goat2-composer, #FFFFFF)', borderRadius: 'var(--radius-composer)', boxShadow: 'var(--goat2-composer-shadow, #00000014 0px 0px 0px 1px inset, #0000000A 0px 1px 3px)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', width: '100%' }}>
         {drawer}
         {drawer ? <ComposerDockLine /> : null}
         <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '8px', minHeight: '48px', padding: '4px', width: '100%' }}>
           <div style={{ boxSizing: 'border-box', flexBasis: '0%', flexGrow: '1', minWidth: '0px', paddingBlock: '4px', paddingLeft: '12px', paddingRight: '8px' }}>
             {input}
           </div>
-          <div {...plus} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '28px', paddingInline: '5px' }}>
+          <div {...plus} style={{ alignItems: 'center', borderRadius: 'calc(var(--radius-control) - 2px)', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '28px', paddingInline: '5px' }}>
             <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
               <path d="M5 12h14" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
               <path d="M12 5v14" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -643,7 +633,7 @@ export function Composer({ drawer, input, plus, picker, send }: { drawer: ReactN
   );
 }
 
-// @paper-parts-segment 41
+// @paper-parts-segment 40
 /** 2R-1 0.0.1.1.1.0.0.1.0.1 */
 export function ComposerDockLine() {
   return (
@@ -651,11 +641,11 @@ export function ComposerDockLine() {
   );
 }
 
-// @paper-parts-segment 42
+// @paper-parts-segment 41
 /** 2R-1 0.0.1.1.1.0.0.1.0.2.2 */
 export function ModelChip({ glyph, model, button }: { glyph: ReactNode; model: ReactNode; button: El }) {
   return (
-    <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '28px', paddingInline: '5px' }}>
+    <div {...button} style={{ alignItems: 'center', borderRadius: 'calc(var(--radius-control) - 2px)', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '28px', paddingInline: '5px' }}>
       {glyph}
       <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink-soft, #0D0D0DCC)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '18px', whiteSpace: 'pre' }}>
         {model}
@@ -667,17 +657,17 @@ export function ModelChip({ glyph, model, button }: { glyph: ReactNode; model: R
   );
 }
 
-// @paper-parts-segment 44
+// @paper-parts-segment 43
 /** 2R-1 0.0.1.1.1.0.1 */
 export function Panel({ children }: { children: ReactNode }) {
   return (
-    <div style={{ borderLeftColor: 'var(--goat2-border, #ECECEC)', borderLeftStyle: 'solid', borderLeftWidth: '1px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '16px', minWidth: '0px', overflow: 'clip', paddingBlock: '18px', paddingInline: '16px', width: 'var(--goat2-bot-panel-width, 320px)' }}>
+    <div style={{ backgroundColor: 'var(--surface-page)', borderLeftColor: 'var(--goat2-border, #ECECEC)', borderLeftStyle: 'solid', borderLeftWidth: '1px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '16px', minWidth: '0px', overflow: 'clip', paddingBlock: '18px', paddingInline: '16px', width: 'var(--goat2-bot-panel-width, 320px)' }}>
       {children}
     </div>
   );
 }
 
-// @paper-parts-segment 45
+// @paper-parts-segment 44
 /** 2R-1 0.0.1.1.1.0.1.0 */
 export function PanelHeader({ face, name, purpose, edit, editIcon }: { face: ReactNode; name: ReactNode; purpose: ReactNode; edit: El; editIcon: ReactNode }) {
   return (
@@ -698,7 +688,7 @@ export function PanelHeader({ face, name, purpose, edit, editIcon }: { face: Rea
   );
 }
 
-// @paper-parts-segment 46
+// @paper-parts-segment 45
 /** 2R-1 0.0.1.1.1.0.1.0.2 */
 export function PanelEditIcon() {
   return (
@@ -709,7 +699,7 @@ export function PanelEditIcon() {
   );
 }
 
-// @paper-parts-segment 47
+// @paper-parts-segment 46
 /** 2R-1 0.0.1.1.1.0.1.1 */
 export function PanelTabs({ home, library }: { home: El; library: El }) {
   return (
@@ -728,7 +718,7 @@ export function PanelTabs({ home, library }: { home: El; library: El }) {
   );
 }
 
-// @paper-parts-segment 48
+// @paper-parts-segment 47
 /** 2R-1 0.0.1.1.1.0.1.2 */
 export function PanelSection({ label, extra, children }: { label: ReactNode; extra: ReactNode; children: ReactNode }) {
   return (
@@ -744,7 +734,7 @@ export function PanelSection({ label, extra, children }: { label: ReactNode; ext
   );
 }
 
-// @paper-parts-segment 49
+// @paper-parts-segment 48
 /** 2R-1 0.0.1.1.1.0.1.3 */
 export function PanelSectionCount({ label, count, children }: { label: ReactNode; count: ReactNode; children: ReactNode }) {
   return (
@@ -762,7 +752,7 @@ export function PanelSectionCount({ label, count, children }: { label: ReactNode
   );
 }
 
-// @paper-parts-segment 50
+// @paper-parts-segment 49
 /** 2R-1 0.0.1.1.1.0.1.3.2.0 */
 export function TaskDoneIcon() {
   return (
@@ -772,7 +762,7 @@ export function TaskDoneIcon() {
   );
 }
 
-// @paper-parts-segment 51
+// @paper-parts-segment 50
 /** 2R-1 0.0.1.1.1.0.1.3.1.0 */
 export function TaskRunningIcon() {
   return (
@@ -783,7 +773,7 @@ export function TaskRunningIcon() {
   );
 }
 
-// @paper-parts-segment 52
+// @paper-parts-segment 51
 /** 2R-1 0.0.1.1.1.0.1.4 */
 export function RoutinesSection({ extra }: { extra: ReactNode }) {
   return (
