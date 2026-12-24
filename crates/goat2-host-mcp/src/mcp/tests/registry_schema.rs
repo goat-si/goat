@@ -649,6 +649,7 @@ fn registry_schema_fields_match_structs() {
                 args["model"] = json!("gemini-nano-banana-3");
                 args["referenceImages"] = json!(["assets/ref.png"]);
                 args["resolution"] = json!("2K");
+                args["quality"] = json!("high");
                 args["outputFormat"] = json!("png");
                 fields_of::<goat2_contracts::MediaGenerateImageArgs>(e, args);
             }
@@ -658,6 +659,7 @@ fn registry_schema_fields_match_structs() {
                 args["model"] = json!("gemini-nano-banana-3");
                 args["aspectRatio"] = json!("1:1");
                 args["resolution"] = json!("2K");
+                args["quality"] = json!("high");
                 args["transparentBackground"] = json!(true);
                 args["outputFormat"] = json!("png");
                 fields_of::<goat2_contracts::MediaEditImageArgs>(e, args);
