@@ -631,13 +631,13 @@ test("new thread is v1's draft hero: no project, a chosen project as start_threa
   await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
   const hero = page.locator("[data-new-thread-hero]");
   // No projects from the host: v1's no-project draft.
-  await expect(hero.getByRole("heading")).toHaveText("What should we work on?");
+  await expect(hero.getByRole("heading")).toHaveText("What do you need done?");
   await page.getByLabel("Message", { exact: true }).fill("first");
   await page.getByLabel("Message", { exact: true }).press("Enter");
   await expect.poll(() => received(page, "start_thread")).toHaveLength(1);
   expect((await received(page, "start_thread"))[0]!.cwd).toBeUndefined();
   expect((await received(page, "start_thread"))[0]!.projectId).toBeUndefined();
-  // With projects: the newest is the default ("What should we build in <project>?"); choosing one makes its folder the
+  // With projects: the newest is the default ("What do you need done in <project>"); choosing one makes its folder the
   // thread's cwd and applies its default model.
   await page.evaluate(() => {
     const fake = (window as unknown as { __goat2Fake: { projectSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
@@ -646,7 +646,7 @@ test("new thread is v1's draft hero: no project, a chosen project as start_threa
     for (const subId of fake.projectSubs) fake.emit({ type: "projects", subId, projects: [p("api-server", "2026-11-29T01:00:00Z", { instanceId: "codex", model: "gpt-6.1-terra" }), p("web-dashboard", "2026-11-29T00:30:00Z", { instanceId: "codex", model: "gpt-6-luna" })] });
   });
   await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
-  await expect(hero.getByRole("heading")).toContainText("What should we build in");
+  await expect(hero.getByRole("heading")).toContainText("What do you need done in");
   await expect(hero.locator("[data-draft-project-trigger]")).toContainText("api-server");
   // The default project's own default model applies to the fresh draft (v1 useHandleNewThread.ts:507-513).
   await expect(page.getByRole("button", { name: "New thread model: gpt-6.1-terra" })).toBeVisible();
@@ -689,7 +689,7 @@ test("new thread is v1's draft hero: no project, a chosen project as start_threa
   // "or start without a project" returns to the no-project draft: no cwd.
   await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
   await hero.getByRole("button", { name: "or start without a project" }).click();
-  await expect(hero.getByRole("heading")).toHaveText("What should we work on?");
+  await expect(hero.getByRole("heading")).toHaveText("What do you need done?");
   await page.getByLabel("Message", { exact: true }).fill("third");
   await page.getByLabel("Message", { exact: true }).press("Enter");
   await expect.poll(() => received(page, "start_thread")).toHaveLength(3);

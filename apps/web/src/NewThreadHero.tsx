@@ -1,14 +1,14 @@
 // GOAT 2 seam (lane F, owner new-thread brief part 1, 2026-11-29): the new thread's hero is v1's draft hero
-// (components/chat/DraftHeroHeadline.tsx, lifted verbatim; DraftHeroHeadline.tsx:360-415 draws "What should we build in
-// <project>?" with the project picker, "What should we work on?" without a project, and "or start without a project"),
+// (components/chat/DraftHeroHeadline.tsx, lifted): the main bot's face (NewThreadFace.tsx), "What do you need done
+// in <project>" with the project picker, "What do you need done?" without a project, and "or start without a project",
 // for GOAT 2's one new-thread draft (newThreadDraft.ts). Thread mode reads the chosen project's folder for start_thread.
 // v1's "Add project" opens its command palette (commandPaletteBus); thread mode answers that request with GOAT 2's
 // Add project (seam goat2/addProject.ts, lane P5-U, gap G4).
 import { scopeProjectRef } from "@goat2/client/scoped-refs";
 import { DraftHeroProjectHeading } from "./components/chat/DraftHeroProjectHeading";
 import { DraftHeroHeadline } from "./components/chat/DraftHeroHeadline";
-import { GoatWordmark } from "./components/GoatWordmark";
 import type { DraftId } from "./composerDraftStore";
+import { NewThreadFace } from "./NewThreadFace";
 import { V1Boundary } from "./V1Boundary";
 import type { WorkspaceStrategy } from "@goat2/contracts-rs";
 import { InNewThreadHero } from "./inNewThreadHero";
@@ -20,15 +20,12 @@ export function NewThreadHero() {
   return (
     <V1Boundary data-new-thread-hero="">
       <InNewThreadHero value={true}>
-        <div className="flex flex-col items-center">
-          <GoatWordmark
-            aria-hidden
-            data-new-thread-logo=""
-            className="mb-3 size-7 text-foreground/90"
-          />
+        {/* The composer's own gutter (V1ThreadComposer), so a long project name never reaches the pane's edge. */}
+        <div className="flex flex-col items-center" style={{ paddingInline: "var(--goat2-chat-gutter, clamp(16px, 4.5cqi, 48px))" }}>
+          <NewThreadFace />
           {draft.namedWorkspace ? (
             <DraftHeroProjectHeading projectName={draft.namedWorkspace.name}>
-              <span className="break-words font-medium">{draft.namedWorkspace.name}</span>
+              <span className="min-w-0 break-words">{draft.namedWorkspace.name}</span>
             </DraftHeroProjectHeading>
           ) : <DraftHeroHeadline
             draftId={GOAT2_NEW_THREAD_DRAFT_ID as DraftId}
