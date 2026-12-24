@@ -1143,7 +1143,7 @@ function MachineNode(props: {
           y={-8}
           width={16}
           height={16}
-          className={quiet ? "text-muted-foreground/70" : "text-foreground"}
+          className={quiet ? "text-secondary-label" : "text-foreground"}
         />
       )}
       <g transform={"translate(" + STATUS_OFFSET + " " + STATUS_OFFSET + ")"}>

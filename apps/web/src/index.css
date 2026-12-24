@@ -2573,7 +2573,8 @@ code {
   --diff-addition: var(--success);
   --diff-deletion: var(--destructive);
   --diff-addition-foreground: light-dark(var(--color-emerald-700), var(--color-emerald-400));
-  --diff-deletion-foreground: light-dark(var(--color-red-700), var(--color-red-400));
+  /* The danger red reads on an open menu and on the floating details card, where red-400 has 4.0:1. */
+  --diff-deletion-foreground: light-dark(var(--color-red-700), var(--error-foreground));
 }
 
 /* Chat width setting. Comfortable keeps the default --chat-content-max-width,

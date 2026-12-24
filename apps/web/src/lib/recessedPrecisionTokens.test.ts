@@ -390,6 +390,21 @@ describe("Phase 02 Recessed Precision 6-palette & CSS token contracts", () => {
     }
   });
 
+  it("writes quiet text in an ink of the palette and never in a thinned one", () => {
+    // Below about 80 percent the muted ink falls under 4.5:1 on a code well or a page. --secondary-label is the quietest ink
+    // that reads on every surface (DESIGN.md 2.2). A thinned ink stays for icons.
+    const thin = /(?<![:\w-])text-(?:muted-foreground|secondary-label)\/(?:[1-6][0-9]|7[0-5])(?![0-9])/;
+    const text = /\btext-(?:base|sm|xs|2xs|3xs|work-log|\[)|\btruncate\b|\bfont-mono\b/;
+    const thinned: string[] = [];
+    for (const file of fs.readdirSync(SRC_ROOT, { recursive: true, encoding: "utf8" })) {
+      if (!file.endsWith(".tsx") || file.includes(".test.") || file.endsWith("LargePasteStrip.tsx")) continue; // Paste: a disabled button.
+      readWeb(file).split("\n").forEach((line, i) => {
+        if (thin.test(line) && text.test(line) && !/\bsize-[0-9]/.test(line)) thinned.push(file + ":" + (i + 1));
+      });
+    }
+    expect(thinned).toEqual([]);
+  });
+
   it("unifies sidebar tokens, defines 0.5px retina hairlines & Korean sans stack without bold-only Pretendard hijack or paper grain", () => {
     const appCss = readWeb("app.css");
     const indexCss = readWeb("index.css");

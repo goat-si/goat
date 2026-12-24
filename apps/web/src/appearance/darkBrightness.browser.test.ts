@@ -147,3 +147,40 @@ it("keeps the chosen option of an inbox card the most visible one at every dark 
     card.remove();
   }
 });
+
+it("keeps removed-line counts readable on the details card and an open menu, and the second line of a chosen row on its card", () => {
+  document.body.append(boundary);
+  const probe = document.createElement("span");
+  probe.className = "text-diff-deletion-foreground";
+  boundary.append(probe);
+  const ink = (over: number[]) => {
+    ctx.fillStyle = "rgb(" + over.join(" ") + ")";
+    ctx.fillRect(0, 0, 1, 1);
+    ctx.fillStyle = getComputedStyle(probe).color;
+    ctx.fillRect(0, 0, 1, 1);
+    return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3);
+  };
+  const contrast = (a: number[], b: number[]) => {
+    const [low, high] = [luminance(a), luminance(b)].sort((x, y) => x - y) as [number, number];
+    return (high + 0.05) / (low + 0.05);
+  };
+  const check = (at: string) => {
+    for (const floor of ["--popover", "--card", "--surface-raised", "--background"]) {
+      const surface = color(floor, boundary);
+      expect(contrast(ink(surface), surface), at + " on " + floor).toBeGreaterThanOrEqual(4.5);
+    }
+    const chosen = color("--raised-row-selected", root, color("--surface-card"));
+    expect(contrast(color("--fg-muted", root, chosen), chosen), at + " second line").toBeGreaterThanOrEqual(4.5);
+  };
+  localStorage.setItem("goat2:theme", "dark");
+  initializeAppearance();
+  check("dark");
+  for (const level of [1, 25, 50, 75, 100]) {
+    localStorage.setItem(key, String(level));
+    window.dispatchEvent(new StorageEvent("storage", { key, newValue: String(level) }));
+    check("dark at " + level);
+  }
+  setTheme("light");
+  check("light");
+  probe.remove();
+});

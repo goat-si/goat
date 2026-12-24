@@ -12,7 +12,7 @@ import { useTurnItemDetail } from "../../state/queries";
 import { resolveDiffPanelTurn } from "../DiffPanel.logic";
 
 const emptyStateClassName =
-  "flex flex-1 items-center justify-center px-5 text-center text-xs text-muted-foreground/70";
+  "flex flex-1 items-center justify-center px-5 text-center text-xs text-secondary-label";
 
 /**
  * The turn a diff panel selection shows, or the selected tool call's own patch. The patch comes

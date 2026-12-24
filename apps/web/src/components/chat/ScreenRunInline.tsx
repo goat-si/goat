@@ -192,7 +192,7 @@ export function ScreenRunInlineSummary({
           {activity.chips.map((chip, index) => (
             <Fragment key={`${chip.targetKind}:${chip.targetLabel}:${index}`}>
               {index > 0 ? (
-                <span aria-hidden="true" className="shrink-0 text-muted-foreground/60">
+                <span aria-hidden="true" className="shrink-0 text-secondary-label">
                   ,
                 </span>
               ) : null}
@@ -217,7 +217,7 @@ export function ScreenRunInlineSummary({
           ) : null}
           {primaryVerbLabel !== null ? (
             <>
-              <span aria-hidden="true" className="shrink-0 text-muted-foreground/60">
+              <span aria-hidden="true" className="shrink-0 text-secondary-label">
                 ·
               </span>
               <span
@@ -239,7 +239,7 @@ export function ScreenRunInlineSummary({
               >
                 {customTitle}
               </span>
-              <span aria-hidden="true" className="shrink-0 text-muted-foreground/60">
+              <span aria-hidden="true" className="shrink-0 text-secondary-label">
                 ·
               </span>
             </>
@@ -252,14 +252,14 @@ export function ScreenRunInlineSummary({
           </span>
         </span>
       ) : (
-        <span className="min-w-0 truncate text-secondary-label/85">
+        <span className="min-w-0 truncate text-secondary-label">
           {customTitle ?? fallbackTitle ?? t(surfaceActivityVerbKey("observing", running))}
         </span>
       )}
 
       {actionCount !== undefined ? (
         <>
-          <span aria-hidden="true" className="shrink-0 text-muted-foreground/50">
+          <span aria-hidden="true" className="shrink-0 text-secondary-label">
             ·
           </span>
           <span
@@ -275,7 +275,7 @@ export function ScreenRunInlineSummary({
 
       {duration !== undefined ? (
         <>
-          <span aria-hidden="true" className="shrink-0 text-muted-foreground/50">
+          <span aria-hidden="true" className="shrink-0 text-secondary-label">
             ·
           </span>
           <span

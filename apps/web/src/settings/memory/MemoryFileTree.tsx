@@ -215,7 +215,7 @@ export function MemoryFileTree({
               <span
                 data-memory-filing-tag=""
                 style={{
-                  ...text(12, FAINT),
+                  ...text(12, isSelected ? MUTED : FAINT),
                   whiteSpace: "nowrap",
                   flexShrink: 0,
                 }}
@@ -228,7 +228,7 @@ export function MemoryFileTree({
               <span
                 data-memory-file-secondary=""
                 style={{
-                  ...text(12, FAINT),
+                  ...text(12, isSelected ? MUTED : FAINT),
                   fontFamily: project ? "inherit" : "var(--font-mono, ui-monospace, monospace)",
                   overflow: "hidden",
                   textOverflow: "ellipsis",
@@ -256,7 +256,7 @@ export function MemoryFileTree({
             ) : null}
             <span
               style={{
-                ...text(12, FAINT),
+                ...text(12, isSelected ? MUTED : FAINT),
                 whiteSpace: "nowrap",
                 fontVariantNumeric: "tabular-nums",
               }}

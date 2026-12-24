@@ -96,7 +96,7 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
             </span>
           ) : null}
           {presentation.detail ? (
-            <span className="min-w-0 flex-1 truncate text-muted-foreground/65">
+            <span className="min-w-0 flex-1 truncate text-secondary-label">
               {presentation.detail}
             </span>
           ) : null}
@@ -121,7 +121,7 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
             </div>
           ) : null}
           {visibility === "inherited" ? (
-            <p className="mt-1 font-mono text-3xs text-muted-foreground/65">
+            <p className="mt-1 font-mono text-3xs text-secondary-label">
               From {sourceThreadId}
             </p>
           ) : null}
@@ -198,7 +198,7 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
             </div>
           ) : null}
           {visibility === "inherited" ? (
-            <p className="mt-1 font-mono text-3xs text-muted-foreground/65">
+            <p className="mt-1 font-mono text-3xs text-secondary-label">
               From {sourceThreadId}
             </p>
           ) : null}

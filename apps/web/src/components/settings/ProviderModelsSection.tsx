@@ -600,7 +600,7 @@ const ProviderModelRow = memo(function ProviderModelRow({
           >
             <span className={cn(nameClassName, "max-w-full shrink-0 truncate")}>{model.name}</span>
             {model.name !== model.slug ? (
-              <code className="truncate font-mono text-[max(12px,0.75rem)] text-muted-foreground/70">
+              <code className="truncate font-mono text-[max(12px,0.75rem)] text-secondary-label">
                 {model.slug}
               </code>
             ) : null}
@@ -613,10 +613,10 @@ const ProviderModelRow = memo(function ProviderModelRow({
           </TooltipPopup>
         </Tooltip>
         {model.isCustom ? (
-          <span className="shrink-0 text-[max(12px,0.75rem)] text-muted-foreground/70">{gt("custom")}</span>
+          <span className="shrink-0 text-[max(12px,0.75rem)] text-secondary-label">{gt("custom")}</span>
         ) : null}
       </span>
-      <span className="text-[max(12px,0.75rem)] text-muted-foreground/70">
+      <span className="text-[max(12px,0.75rem)] text-secondary-label">
         {capLabels.length > 0 ? (
           <span className="hidden sm:inline">{capLabels.join(" · ")}</span>
         ) : null}
