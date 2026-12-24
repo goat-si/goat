@@ -139,6 +139,36 @@ describe("text and icons stay visible", () => {
   });
 });
 
+describe("lengths stay in sight", () => {
+  it.each([
+    "border-width: var(--container-7xl)",
+    "border: var(--container-7xl) solid #fff",
+    "border: var(--container-7xl)",
+    "border: 1px var(--a) var(--b)",
+    "outline: var(--container-7xl) solid #fff",
+    "outline-width: var(--container-7xl)",
+    "letter-spacing: var(--container-7xl)",
+    "line-height: var(--container-7xl)",
+    "box-shadow: 0 0 0 var(--container-7xl) #fff",
+    "box-shadow: 0 0 0 1px red, 0 0 var(--container-7xl) #fff",
+    "text-shadow: 0 0 var(--container-7xl)",
+  ])("refuses %s", (declaration) => {
+    expect(findThemeCssProblem(`[data-goat2-composer] { ${declaration} }`)?.code).toBe("hidden");
+  });
+  it.each([
+    "border: 1px solid var(--border)",
+    "border: thin solid var(--border-subtle)",
+    "border-color: var(--border)",
+    "outline: 2px solid var(--ring)",
+    "box-shadow: 0 0 0 1px var(--border)",
+    "box-shadow: var(--shadow-xl)",
+    "text-shadow: 0 1px 2px var(--border)",
+    "line-height: 1.6",
+  ])("accepts %s", (declaration) => {
+    expect(findThemeCssProblem(`[data-goat2-composer] { ${declaration} }`)).toBeNull();
+  });
+});
+
 describe("a stylesheet's own color roles", () => {
   it.each([
     ":root { --app-theme-accent: transparent }",

@@ -174,10 +174,32 @@ const LENGTH_LIMITS: Readonly<Record<string, readonly [min: number, max: number]
 };
 const PIXELS: Readonly<Record<string, number>> = { px: 1, em: 16, rem: 16, pt: 4 / 3 };
 
+const isVariable = (node: CssNode) => node.type === "Function" && node.name.toLowerCase() === "var";
+const isLength = (node: CssNode) => node.type === "Dimension" || node.type === "Number";
+
+/** Whether a variable in a property with a length limit could be the length: the guard cannot see how long it is. */
+function hidesLength(name: string, parts: readonly CssNode[]): boolean {
+  if (!parts.some(isVariable)) return false;
+  // Next to a written width a variable is the style or the color, or the browser drops the declaration.
+  if (name === "border" || name === "outline")
+    return parts.filter(isVariable).length > 1 || !parts.some((part) => isLength(part) || (part.type === "Identifier" && /^(?:thin|medium|thick)$/i.test(part.name)));
+  if (name !== "box-shadow" && name !== "text-shadow") return true;
+  // One variable alone is a whole shadow. Otherwise each shadow has to write every length it can have.
+  if (parts.length === 1) return false;
+  const shadows: CssNode[][] = [[]];
+  for (const part of parts) {
+    if (part.type === "Operator" && part.value === ",") shadows.push([]);
+    else shadows.at(-1)?.push(part);
+  }
+  const lengths = name === "box-shadow" ? 4 : 3;
+  return shadows.some((shadow) => shadow.some(isVariable) && (shadow.filter(isLength).length < lengths || shadow.filter(isVariable).length > 1));
+}
+
 function checkValue(declaration: Declaration, colorsOnly: boolean): void {
   const { property, value } = declaration;
   const name = property.toLowerCase();
   if (value.type !== "Value") fail("value", declaration);
+  if ((name in LENGTH_LIMITS || name === "line-height") && hidesLength(name, value.children.toArray())) fail("hidden", declaration);
   let functionDepth = 0;
   walk(value, {
     enter(node: CssNode) {
@@ -208,7 +230,7 @@ function checkValue(declaration: Declaration, colorsOnly: boolean): void {
     const unfilled = name === "fill" && text.toLowerCase() === "none";
     if (!unfilled && (more.length > 0 || !only || text.toLowerCase() === "none" || !isVisibleInk(only))) fail("hidden", declaration);
   }
-  if (name === "line-height" && !/^(?:normal|(?:[12](?:\.\d+)?|3)|(?:1[2-9]|[2-5]\d|6[0-4])px|var\(.+\))$/.test(text))
+  if (name === "line-height" && !/^(?:normal|(?:[12](?:\.\d+)?|3)|(?:1[2-9]|[2-5]\d|6[0-4])px)$/.test(text))
     fail("hidden", declaration);
   const matched = lexer.matchProperty(colorsOnly ? "color" : name, value);
   // A value with var() is only known on the page.
