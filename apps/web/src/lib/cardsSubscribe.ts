@@ -4,7 +4,9 @@
 
 type Subscribe = (listener: () => void) => () => void;
 
-/** A client that has no subscribeCards (a test double) keeps its plain subscribe. */
-export function cardsSubscribeOf(client: { readonly subscribe: Subscribe; readonly subscribeCards?: Subscribe }): Subscribe {
-  return client.subscribeCards ?? client.subscribe;
+const NEVER_WAKES: Subscribe = () => () => {};
+
+/** Test doubles may lack subscribeCards, which keeps their plain subscribe, or both. */
+export function cardsSubscribeOf(client: { readonly subscribe?: Subscribe; readonly subscribeCards?: Subscribe }): Subscribe {
+  return client.subscribeCards ?? client.subscribe ?? NEVER_WAKES;
 }

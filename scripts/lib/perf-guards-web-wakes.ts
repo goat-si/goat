@@ -83,7 +83,7 @@ function meanings(raw: ts.Expression | undefined, seen = new Set<ts.Node>()): ts
 function reaches(raw: ts.Expression | undefined, predicate: (node: ts.Node) => boolean, index: LexicalFunctionIndex): boolean {
   return meanings(raw).some((expr) => {
     if (ts.isIdentifier(expr)) {
-      const target = index.resolve(expr.text, raw!);
+      const target = index.resolve(expr.text, expr);
       return target !== undefined && bodyReachesPredicate(target.body, predicate, index);
     }
     return bodyReachesPredicate(expr, predicate, index);
