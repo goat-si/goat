@@ -47,7 +47,7 @@ fn installer_path() -> Option<OsString> {
 }
 
 /// The first program called `name` an installer would start.
-fn on_path(name: &str) -> Option<PathBuf> {
+pub(super) fn on_path(name: &str) -> Option<PathBuf> {
     let path = installer_path()?;
     let names: &[&str] = if cfg!(windows) {
         &[".exe", ".cmd"]
@@ -66,7 +66,15 @@ fn on_path(name: &str) -> Option<PathBuf> {
 /// The first line `program` prints, None when it fails or takes too long. npm writes a log file for every run and
 /// looks for its own updates unless told not to.
 fn answer(program: &Path, args: &[&str]) -> Option<String> {
+    answer_from(program, args, None)
+}
+
+/// [answer] of a program started in `dir`.
+pub(super) fn answer_from(program: &Path, args: &[&str], dir: Option<&Path>) -> Option<String> {
     let mut cmd = std::process::Command::new(program);
+    if let Some(dir) = dir {
+        cmd.current_dir(dir);
+    }
     goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
     // As for an installer: Windows PowerShell cannot load its own cmdlets with PowerShell 7's module path.
     #[cfg(windows)]

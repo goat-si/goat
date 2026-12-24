@@ -648,6 +648,9 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 crate::cli::args::DoctorCommand::Check => {
                     super::domains::doctor_check::render_human(value)
                 }
+                crate::cli::args::DoctorCommand::Audit { .. } => {
+                    super::domains::doctor_check::audits::render_human(value)
+                }
                 crate::cli::args::DoctorCommand::ReindexThreads => {
                     super::domains::history_cmd::render_doctor_human(value)
                 }
