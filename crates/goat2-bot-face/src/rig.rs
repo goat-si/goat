@@ -92,6 +92,8 @@ impl Track {
 pub(crate) struct Cues(Span);
 
 impl Cues {
+    pub(crate) const NONE: Self = Self(Span { start: 0, count: 0 });
+
     pub(crate) fn list(self) -> &'static [Cue] {
         self.0.of(&CUES)
     }
@@ -115,7 +117,7 @@ pub(crate) type SpringShape = [f64; 2];
 /// One entry for each [FaceState], at `state as usize`.
 pub(crate) type ByState<T> = [T; 8];
 /// One entry for each [MoveName], at `name as usize`.
-pub(crate) type ByMove<T> = [T; 12];
+pub(crate) type ByMove<T> = [T; 13];
 
 #[derive(Debug)]
 pub(crate) struct Rig {
@@ -153,6 +155,7 @@ pub(crate) enum MoveName {
     Shake,
     Flick,
     Wake,
+    Bump,
     Shiver,
     WakeShiver,
     WakeLids,
@@ -204,6 +207,8 @@ pub(crate) struct Part {
 #[derive(Debug)]
 pub(crate) struct Member {
     pub(crate) face: Face,
+    /// Distances from the centre. An odd number of them is the right half of a mirrored outline, from the top to the
+    /// bottom.
     pub(crate) outline: Numbers,
 }
 
@@ -269,6 +274,8 @@ pub(crate) struct Gesture {
 pub(crate) struct Move {
     pub(crate) len: f64,
     pub(crate) full_turn: bool,
+    /// By itself a face never plays two of these with nothing small between them.
+    pub(crate) big: bool,
     pub(crate) yaw: Option<Track>,
     pub(crate) pitch: Option<Track>,
     pub(crate) roll: Option<Track>,
@@ -290,7 +297,8 @@ pub(crate) struct StateMotion {
     pub(crate) rest_pose: bool,
     pub(crate) bob: Option<Bob>,
     pub(crate) breath: Option<Breath>,
-    pub(crate) enter: Cues,
+    /// Where there are several lists the face picks another one each time.
+    pub(crate) enter: &'static [Cues],
     pub(crate) bag: Bag,
     pub(crate) order: Order,
     pub(crate) first: Range,
@@ -499,6 +507,7 @@ mod tests {
             "shake",
             "flick",
             "wake",
+            "bump",
             "shiver",
             "wakeShiver",
             "wakeLids",

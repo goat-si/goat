@@ -39,7 +39,7 @@ One engine turns a bot's state and the person's touch into a 3D face, for GOAT a
 ### 2.1 Head and Eyes
 
 - **The head turns.** It may spin, flip, nod and roll without a limit on the angle. GOAT's horns and ears are solid parts that pass in front of the head and behind it. A member shape is a puffed-up outline that narrows as it turns and shows its mirrored back.
-- **The eyes lie on a ball.** They move first and the head follows about 0.2 s later. Turned away they pass the edge and disappear, and they never leave the outline.
+- **The eyes lie on a ball.** They move first and the head follows about 0.2 s later. Turned away they pass the edge and disappear. They end 0.36 units inside the outline, so the head keeps a rim of its own colour all around them.
 - **Eye size.** A small glance keeps the eye's shape. In an inspect move long eyes become round, and only the eye on the side the bot looks toward grows, up to 1.4 times. Winking, sad, happy and sleeping eyes never change size.
 - **Outline.** The still face is one joined contour. The moving face is drawn as layers in the order back, body, eyes, front, near, and one fill joins them without a gap.
 - **Light.** The dome gradient and the lower sheen are placed once in face units and shared by the layers. The sheen is never painted over the eyes. `--g3d-near` tints a horn or ear that comes close.
@@ -50,16 +50,17 @@ State timings (`FACE_HOLD_MS = 1.2s`, `FINISHED_MS = 4s`, `SLEEP_AFTER_MS = 2h`)
 
 | State | When (`goatBotFace`) | What it does |
 |---|---|---|
-| `waiting` | Open ask or worker needs you | Hops once to call, then tilts and nods. Carries the `--signal-needs` dot, which stays in place while the head moves |
+| `waiting` | Open ask or worker needs you | Hops once to call, then tilts, nods and now and then nudges with a headbutt. Carries the `--signal-needs` dot, which stays in place while the head moves |
 | `failed` | Last run failed, nothing newer | Ears droop and the head goes down with one slow shake, then it is still |
 | `reading` | Person's message is newest | Reads a line in four steps and drops to the next |
-| `working` | Bot thread or worker running | Looks around, inspects, tilts. Now and then a flip or a spin |
+| `working` | Bot thread or worker running | Looks around, inspects, tilts, nods. Now and then a headbutt, a hop, a flip or a spin, each about as often |
 | `connecting` | Waiting on provider handshake | Half-closed eyes, still |
-| `finished` | Run just completed (`4s` window) | Hops, then spins once if it made no full turn in the last 15 s |
-| `idle` | Otherwise | Glances, looks up, inspects, flicks an ear. Completely still between moves |
+| `finished` | Run just completed (`4s` window) | Celebrates in one of five ways, never the same twice in a row: hop and spin, flip and nod, hop and headbutt, two hops, or nod and hop. Within 15 s of a full turn it picks one without a turn |
+| `idle` | Otherwise | Glances, looks up, inspects, flicks an ear. Now and then a nod, a head shake, a hop or a headbutt. Completely still between moves |
 | `sleeping` | Inactive for 2 hours | Closed lids that curve down, head tilted and lowered, ears hanging. It breathes twice, then rests and stirs about once a minute. No z mark |
 
-- Moves come from a shuffled bag, so no move repeats back to back. The native apps seed it with the bot id. On web a face starts anew when the page wakes, when it wins the slot back and when it scrolls into view, so every start takes another seed (`apps/web/src/face/startSeeds.ts`), one that brings a working bot no full turn in the first 8 s.
+- Moves come from a shuffled bag, so no move repeats back to back. Two big ones (spin, flip, headbutt, hop) never follow each other without a small one between them. The native apps seed it with the bot id. On web a face starts anew when the page wakes, when it wins the slot back and when it scrolls into view, so every start takes another seed (`apps/web/src/face/startSeeds.ts`), one that brings a working bot no full turn in the first 8 s.
+- A member bot has no horns. Its headbutt is a bump: the body draws back, lunges at the person and springs back.
 - By itself a face makes at most one full turn in 15 s. A new engine does not know of a turn before its start. After 60 s in one state pauses get three times longer, in `working` eight times.
 - A state change swaps the eyes inside a blink. There is no fade.
 
@@ -70,7 +71,7 @@ State timings (`FACE_HOLD_MS = 1.2s`, `FINISHED_MS = 4s`, `SLEEP_AFTER_MS = 2h`)
 | 28 to 55 px | Every state, no touch | 30 |
 | 56 px and up (hero) | Everything, with the ground shadow and touch | 60 |
 
-**Touch, hero size only.** A pointer nearby draws the bot's look, and over the face the eyes become round. A click plays a nod, hop, spin or headbutt, and four quick ones make it dizzy. A drag turns the head. Typing in the bot's composer makes it look at the text, and sending makes it nod if it is still on screen. A face inside a button or link keeps that control's click and cannot be dragged. An upward or downward swipe scrolls the page.
+**Touch, hero size only.** A pointer nearby draws the bot's look, and over the face the eyes become round. A click plays a random nod, hop, spin, flip, headbutt or head shake, never the last one again, and four quick ones make it dizzy. A drag turns the head. Typing in the bot's composer makes it look at the text, and sending makes it nod if it is still on screen. A face inside a button or link keeps that control's click and cannot be dragged. An upward or downward swipe scrolls the page.
 
 **First run.** In the welcome flow GOAT is the guide (`apps/web/src/onboarding/welcomeFace.ts`). It wakes up, looks at the field or list of the step, and nods or hops when something is done. A step never waits for a move, and buttons work from the first frame.
 

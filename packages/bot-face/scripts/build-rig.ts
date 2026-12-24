@@ -3,16 +3,17 @@
 //   node packages/bot-face/scripts/build-rig.ts --check   exit 1 when the file is not up to date
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import type {
-  FaceRig,
-  RigArt,
-  RigEye,
-  RigGesture,
-  RigGoat,
-  RigMember,
-  RigMouth,
-  RigMoveData,
-  RigState,
+import {
+  type FaceRig,
+  type RigArt,
+  type RigEye,
+  type RigGesture,
+  type RigGoat,
+  type RigMember,
+  type RigMouth,
+  type RigMoveData,
+  type RigState,
+  wholeOutline,
 } from "../src/engine/rig.ts";
 import { item } from "../src/engine/math.ts";
 import { FACE_SIZES, type RigMove } from "../src/engine/sizes.ts";
@@ -148,6 +149,13 @@ const goat: RigGoat = {
 
 // Member shapes ----------------------------------------------------------------------------------------------------
 
+/** An outline whose sides are the same is its right one, from the top to the bottom. The engines read both forms. */
+function halfWhereMirrored(whole: readonly number[]): readonly number[] {
+  const half = whole.length / 2;
+  const right = Array.from({ length: half + 1 }, (_, i) => item(whole, (i + 1.5 * half) % whole.length));
+  return wholeOutline(right).every((far, i) => far === whole[i]) ? right : whole;
+}
+
 /** Distance from the centre to the outline in one direction. */
 function reach(outline: readonly Point[], centre: Point, angle: number): number {
   const dx = Math.cos(angle);
@@ -196,7 +204,9 @@ function member(shape: BotShape): RigMember {
     rollCentre: centre,
     groundY: round(bottom),
     centre,
-    outline: Array.from({ length: OUTLINE_POINTS }, (_, i) => round(reach(outline, centre, (2 * Math.PI * i) / OUTLINE_POINTS))),
+    outline: halfWhereMirrored(
+      Array.from({ length: OUTLINE_POINTS }, (_, i) => round(reach(outline, centre, (2 * Math.PI * i) / OUTLINE_POINTS))),
+    ),
   };
 }
 
@@ -227,6 +237,7 @@ const moves: Record<RigMove, RigMoveData> = {
   spin: {
     len: 1.2,
     fullTurn: true,
+    big: true,
     yaw: [0, 0, 0.2, -20, 0.82, 374, 1.2, 360],
     ty: [0, 0, 0.2, 0.35, 0.5, -1.1, 0.85, 0.2, 1.1, 0],
     sq: [0, 1, 0.2, 0.95, 0.5, 1.03, 0.86, 0.96, 1.15, 1],
@@ -235,6 +246,7 @@ const moves: Record<RigMove, RigMoveData> = {
   flip: {
     len: 1.3,
     fullTurn: true,
+    big: true,
     pitch: [0, 0, 0.24, 12, 0.88, -368, 1.3, -360],
     ty: [0, 0, 0.24, 0.5, 0.56, -4.2, 0.88, 0.35, 1.1, 0],
     sq: [0, 1, 0.24, 0.9, 0.42, 1.06, 0.7, 1, 0.9, 0.9, 1.05, 1.03, 1.25, 1],
@@ -242,15 +254,27 @@ const moves: Record<RigMove, RigMoveData> = {
   headbutt: {
     len: 1.25,
     fullTurn: false,
+    big: true,
     pitch: [0, 0, 0.34, 14, 0.5, 15, 0.62, -33, 0.76, -29, 1.2, 0],
     zoom: [0, 1, 0.34, 0.9, 0.5, 0.88, 0.62, 1.2, 0.78, 1.13, 1.2, 1],
     ty: [0, 0, 0.34, -0.3, 0.62, 1, 1.15, 0],
     roll: [0, 0, 0.62, 0, 0.69, 3, 0.76, -2.5, 0.84, 1.5, 0.95, 0],
     round: [0, 0, 0.3, 1, 1, 1, 1.2, 0],
   },
+  bump: {
+    len: 1.15,
+    fullTurn: false,
+    big: true,
+    pitch: [0, 0, 0.32, 10, 0.46, 11, 0.58, -13, 0.74, -9, 1.1, 0],
+    zoom: [0, 1, 0.32, 0.88, 0.46, 0.86, 0.58, 1.2, 0.74, 1.12, 1.1, 1],
+    ty: [0, 0, 0.32, -0.5, 0.58, 0.7, 1.05, 0],
+    sq: [0, 1, 0.32, 1.04, 0.46, 1.05, 0.58, 0.92, 0.7, 1.04, 0.84, 0.98, 1, 1],
+    roll: [0, 0, 0.58, 0, 0.66, -4, 0.76, 3, 0.86, -1.5, 1, 0],
+  },
   hop: {
     len: 0.85,
     fullTurn: false,
+    big: true,
     ty: [0, 0, 0.13, 0.35, 0.36, -3.1, 0.58, 0.3, 0.85, 0],
     sq: [0, 1, 0.13, 0.89, 0.28, 1.07, 0.58, 0.89, 0.7, 1.03, 0.85, 1],
     pitch: [0, 0, 0.3, 9, 0.58, -7, 0.85, 0],
@@ -355,7 +379,7 @@ const states: Record<FaceState, RigState> = {
   idle: {
     ...STILL,
     blink: true,
-    bag: ["glance", "glance", "up", "inspect", "flick"],
+    bag: ["glance", "glance", "glance", "up", "up", "inspect", "inspect", "flick", "flick", "nod", "shake", "hop", "headbutt"],
     first: [0.9, 0.9],
     pause: [1.4, 2.6],
     calmPause: 3,
@@ -374,7 +398,10 @@ const states: Record<FaceState, RigState> = {
     blink: true,
     pose: { ...FRONT, ty: 0.1 },
     bob: { hz: 1.1, ty: 0.14, sq: -0.01 },
-    bag: ["dart", "dart", "inspect", "tilt", "flip", "spin"],
+    bag: [
+      ...["dart", "dart", "dart", "dart", "dart", "inspect", "inspect", "tilt", "tilt", "nod", "nod"],
+      ...["flip", "spin", "headbutt", "hop"],
+    ],
     first: [0.25, 0.25],
     pause: [0.25, 0.7],
     calmPause: 8,
@@ -383,8 +410,8 @@ const states: Record<FaceState, RigState> = {
   waiting: {
     ...STILL,
     blink: true,
-    enter: [{ at: 0.1, play: "hop" }],
-    bag: ["leanLeft", "leanRight", "nod"],
+    enter: [[{ at: 0.1, play: "hop" }]],
+    bag: ["leanLeft", "leanLeft", "leanLeft", "leanRight", "leanRight", "leanRight", "nod", "nod", "headbutt"],
     first: [1.1, 1.1],
     pause: [1.1, 1.1],
     calmPause: 3,
@@ -393,17 +420,23 @@ const states: Record<FaceState, RigState> = {
     ...STILL,
     pose: { gazePitch: -19, headPitch: -16.15, roll: 3, ty: 0.5, sq: 0.985, flap: -16 },
     enter: [
-      { at: 0, yaw: [0, 0], pitch: [-17, -17] },
-      { at: 0.5, yaw: [-13, -13], pitch: [-18, -18] },
-      { at: 0.8, yaw: [11, 11], pitch: [-18, -18] },
-      { at: 1.1, home: true },
+      [
+        { at: 0, yaw: [0, 0], pitch: [-17, -17] },
+        { at: 0.5, yaw: [-13, -13], pitch: [-18, -18] },
+        { at: 0.8, yaw: [11, 11], pitch: [-18, -18] },
+        { at: 1.1, home: true },
+      ],
     ],
   },
   finished: {
     ...STILL,
+    // Three of them do without a full turn, for a face that has just made one.
     enter: [
-      { at: 0.12, play: "hop" },
-      { at: 1.15, play: "spin" },
+      [{ at: 0.12, play: "hop" }, { at: 1.15, play: "spin" }],
+      [{ at: 0.12, play: "flip" }, { at: 1.6, play: "nod" }],
+      [{ at: 0.12, play: "hop" }, { at: 1.15, play: "headbutt" }],
+      [{ at: 0.12, play: "hop" }, { at: 1.05, play: "hop" }],
+      [{ at: 0.12, play: "nod" }, { at: 1.05, play: "hop" }],
     ],
   },
   sleeping: {
@@ -434,7 +467,7 @@ export function buildRig(): FaceRig {
     ) as Record<FaceState, RigArt>,
     memberArt: { sleeping: sleepingArt(0.89, 0.8, 3.102) },
     moves,
-    memberMoves: { headbutt: "nod", flick: "shiver", wake: "wakeShiver" },
+    memberMoves: { headbutt: "bump", flick: "shiver", wake: "wakeShiver" },
     gestures,
     states,
     calmAfter: 60,
@@ -474,7 +507,7 @@ export function buildRig(): FaceRig {
       dragStaleMs: 90,
       dragMaxSpeed: 1500,
       dragCoast: 0.22,
-      taps: ["nod", "hop", "spin", "headbutt"],
+      taps: ["nod", "hop", "spin", "flip", "headbutt", "shake"],
       tapGapMs: 450,
       dizzyTaps: 4,
       dizzy: [

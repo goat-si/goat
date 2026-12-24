@@ -35,7 +35,7 @@ pub(crate) struct Outline {
 
 impl MemberHead {
     pub(crate) fn new(member: &'static Member) -> Self {
-        let flat: Vec<f64> = member.outline.groups().map(|[far]| far).collect();
+        let flat = whole_outline(member.outline.groups().map(|[far]| far).collect());
         let count = flat.len();
         Self {
             member,
@@ -87,6 +87,19 @@ impl MemberHead {
         };
         draw_eyes(rig, face, &mut out.eyes, art, pose, place);
     }
+}
+
+/// Both sides of an outline that the file holds as its right half, from the top to the bottom. A whole one is even.
+fn whole_outline(stored: Vec<f64>) -> Vec<f64> {
+    if stored.len().is_multiple_of(2) {
+        return stored;
+    }
+    let count = 2 * (stored.len() - 1);
+    let side = |i: usize| {
+        let from_top = (i + count / 4) % count;
+        stored[from_top.min(count - from_top)]
+    };
+    (0..count).map(side).collect()
 }
 
 impl Outline {

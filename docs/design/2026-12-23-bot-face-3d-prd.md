@@ -32,7 +32,7 @@ Not in this work: `apps/mobile` (being removed), the app icon and brand mark (st
 
 ### 3.2 Head
 - At rest the face matches today's web art for every state (`goatBotSplitEyeArt` and `apps/web/src/face/faceArt.ts`). iOS and Android move to that art. The one exception is sleeping, see 3.4. Pixel difference against the current art is at most 0.5 percent of the filled area.
-- The eyes lie on a ball. Turned away, they pass the edge and disappear. The engine clips every eye contour to the body outline.
+- The eyes lie on a ball. Turned away, they pass the edge and disappear. The engine clips every eye contour 0.36 units inside the body outline, so a rim of the body colour stays around it.
 - GOAT's horns and ears are solid parts. They pass in front of and behind the head. Ears lag and flap when the head moves, jumps or lands.
 - Member shapes are treated as a puffed-up outline with a depth of 0.8 of their width. Turning narrows them, and the back shows the mirrored outline. Shapes without ears get no ear motion.
 
@@ -49,22 +49,22 @@ Not in this work: `apps/mobile` (being removed), the app icon and brand mark (st
 | Ear flick | 0.7 s | GOAT only |
 | Wake up | 1.4 s | Eyelids open halfway, close again, then open wide and round. Ears shake, the head comes up, eyes settle. Plays by itself whenever a face leaves sleeping |
 
-Member bots replace headbutt with nod and ear flick with a quick shiver.
+Member bots replace the headbutt with a bump of the whole body (1.15 s: draws back to 0.86 of its size, lunges to 1.2, flattens a little and springs back) and the ear flick with a quick shiver.
 
 ### 3.4 States
 
 | State | Motion |
 |---|---|
-| idle | Glances, looks up, inspects, flicks an ear. Completely still between moves, no breathing |
+| idle | Glances, looks up, inspects, flicks an ear. One move in 13 each is a nod, a head shake, a hop and a headbutt. Completely still between moves, no breathing |
 | reading | Reads a line in four steps and drops to the next line |
-| working | Looks around, inspects, tilts. Now and then a flip or spin |
-| waiting | Hops once to call, then tilts and nods while it waits |
-| finished | Hops, then spins once if no full turn happened in the last 15 s. Goes to idle after the current 4 s window |
+| working | Looks around, inspects, tilts, nods. Now and then a headbutt, hop, flip or spin |
+| waiting | Hops once to call, then tilts and nods while it waits. One move in nine is a headbutt toward the person |
+| finished | One of five celebrations: hop and spin, flip and nod, hop and headbutt, two hops, nod and hop. Never the same twice in a row, and none with a full turn within 15 s of the last one. Goes to idle after the current 4 s window |
 | failed | Ears droop, head goes down with one slow shake, then still |
 | sleeping | No z marks (owner decision, 2026-12-23). The face itself sleeps: eyelids closed in a downward curve, head tilted 6 degrees and lowered 9, body slightly settled, ears hanging. It breathes twice (about 10 s), then stays still. An ear flick or shiver about once a minute. At 56 px and up a small round mouth opens and closes with the breaths. Captures: `reference/sleep.png`, rows A and B |
 | connecting | Half-closed eyes, still |
 
-- Each state draws moves from a shuffled bag, so the same move never repeats back to back. The bot id seeds the order on iOS and Android, so two bots do not move together. On web a face starts anew more often, so each start takes the next of a short list of seeds that bring a working bot no full turn in the first 8 s. The seed is FNV-1a (32 bit) over the UTF-16 units of the id, and 1 when the result is 0.
+- Each state draws moves from a shuffled bag, so the same move never repeats back to back. Two big moves (spin, flip, headbutt, bump, hop) never follow each other without a small one between them, except inside a celebration. The bot id seeds the order on iOS and Android, so two bots do not move together. On web a face starts anew more often, so each start takes the next of a short list of seeds that bring a working bot no full turn in the first 8 s. The seed is FNV-1a (32 bit) over the UTF-16 units of the id, and 1 when the result is 0.
 - Only a run that the thread card calls completed (`latestRunOutcome`) leads to finished. A run that a person stopped, that was interrupted, or whose end is unknown leaves the face at rest, also when part of the answer has arrived. A stopped worker still counts as the newest end, so an older success is not celebrated in its place. Failed follows the card's status.
 - Full turns (spin, flip) happen at most once every 15 s by themselves, across state changes. A turn the person asks for by touch is not limited.
 - After 60 s in one state, pauses between moves become three times longer. In working they become eight times longer, and its small bob stops too.
@@ -75,7 +75,7 @@ Member bots replace headbutt with nod and ear flick with a quick shiver.
 |---|---|---|
 | Pointer nearby | Web, desktop, hero size | Looks toward it for 1.4 s |
 | Pointer over the face | Web, desktop, hero size | Eyes become round |
-| Click or tap | Hero size, only where a click does nothing today | Nod, hop, spin, headbutt in turn. Four quick clicks make it dizzy |
+| Click or tap | Hero size, only where a click does nothing today | A random nod, hop, spin, flip, headbutt or head shake, never the last one again. Four quick clicks make it dizzy |
 | Drag | Hero size | The head turns with the pointer, keeps its speed on release, then faces front |
 | Typing | Composer focused and a hero face on screen | Looks down toward the text |
 | Send | Same | Nods. A sleeping bot plays the wake move instead, without the nod |
@@ -267,7 +267,7 @@ Each lane opens one pull request, gets an independent review (two rounds at most
 1. Rest art: every state of GOAT and all 16 shapes is within 0.5 percent of today's art, except sleeping, which matches the new sleeping art.
 2. Golden: Rust and TypeScript replay every scripted case within 0.01 units and 0.1 degrees.
 3. Eyes: at a full look in the inspect move, the leading eye is taller than the other by at least 1.3 times, and the other eye's scale is exactly 1.
-4. Outline: over a full spin and flip of every shape, sampled at 60 frames per second, no eye point lies outside the body contour of the same frame by more than 0.05 units.
+4. Outline: over a full spin and flip of every shape, sampled at 60 frames per second, every eye point and the lines between them lie at least 0.25 units inside the body contour of the same frame.
 5. Two simulated minutes in every state for every shape give finite numbers, and full turns stay at least 15 s apart.
 6. `nextWakeMs()` is above 0 for at least 40 percent of two idle minutes and at least 95 percent of two sleeping minutes after the first 15 s. Skipping frames for the time it returns and advancing frame by frame give the same pose.
 7. Each client proves: one moving face per screen, stop when off screen, stop with reduced motion, no frames while the engine rests, light and dark captures at 24, 40 and 140 units, and a short recording of idle, working, finished and a drag.
