@@ -348,7 +348,7 @@ async fn a_linked_person_reads_the_answer_as_a_draft_while_it_is_written() {
     let expected =
         json!({"chat_id": "4455", "draft_id": id, "text": "<b>고쳤</b>어", "parse_mode": "HTML"});
     assert_eq!(first, expected);
-    turn.write("a", 7, "요");
+    turn.write("a", 7, ":mark[요]{rank=1}");
     let second = turn.draft().await;
     assert_eq!(
         (&second["draft_id"], &second["text"]),

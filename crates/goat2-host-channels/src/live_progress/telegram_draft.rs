@@ -115,6 +115,7 @@ impl Drafts {
     /// no more drafts.
     async fn show(&self, draft: &mut Draft, every: Duration) -> Option<Duration> {
         draft.text.due = None;
+        draft.text.settle();
         let text = &draft.text.text;
         if draft.text.broken || silence::could_be_no_reply_placeholder_prefix(text) {
             return Some(Duration::ZERO);
