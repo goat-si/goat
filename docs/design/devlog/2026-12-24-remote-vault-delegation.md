@@ -41,6 +41,8 @@ Names used here: the **owner** has the Vault item, the **asker** runs the task t
     the outcome.
 11. **A thread that may not use personal vaults is offered nothing and gets nothing**, the same rule as for saved items of
     its own machine (#7196). The asker checks it before it looks, and again before it opens a transferred value.
+12. **Item names are shown only on the person's own devices**, the window of a computer or a phone paired with it, as for
+    saved items (#7196). A temporary web session or a browser that the host cannot place gets a refusal.
 
 ## Wiring
 
@@ -94,8 +96,9 @@ Names used here: the **owner** has the Vault item, the **asker** runs the task t
   - The value is held under the answer lock, holds are counted, and two more ways a run can end wipe it.
   - The owner sends only to a full peer, and only when its Pen identity file matches the running Pen session.
 - B: built as planned. The logic is in `goat2-host-mesh/src/remote_vault` (`host.rs`, `peer.rs`, `send.rs`), and goat2-host-core
-  only implements the `VaultHost` trait (rows 7 and 8 of the table), so it stays under its line limit. The web banner and
-  its strings load only when a request names a site, to keep them out of the first frame.
+  only implements the `VaultHost` trait (rows 7 and 8 of the table), so it stays under its line limit. The whole web card
+  of a secret request is now a deferred surface, which takes about 12 kB (gzip) out of the first frame.
+  `runs_off_the_command_lock` and `secret_request_command_error` moved out of goat2-host-core unchanged, to make room.
 - C, on macOS:
   - Two hosts (`goat2-host --test remote_thread_view -- remote_vault sealed_answers`): 13 pass. On the loaded Mac
     (load 40 to 150) the 10 second limit in their shared setup often ran out before the tested code started. With that limit

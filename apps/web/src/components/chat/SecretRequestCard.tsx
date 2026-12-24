@@ -2,7 +2,7 @@
 // A secret, login, one-time code or payment card request. The header holds what GOAT checked, the note below it holds what the
 // agent wrote. A value goes from the masked input to the host (answer_secret_request) and is cleared once it was accepted.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import {
   type EnvironmentId,
   type OrchestrationV2ProjectedTurnItem,
@@ -54,6 +54,7 @@ import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { OnePasswordReferenceHelp } from "../../secrets/OnePasswordReferenceHelp.tsx";
 import { readReference, useOnePassword } from "../../secrets/onePasswordStore.ts";
+import { RemoteVaultLocationBanner } from "../../secrets/RemoteVaultLocationBanner.tsx";
 import { SecretBrowserPreviewFrame } from "../../secrets/SecretBrowserPreviewFrame.tsx";
 import { SecretReceipt, secretReceiptText } from "../../secrets/SecretReceipt.tsx";
 import { EMPTY_CARD, SecretCardFields, SecretLoginFields, SecretValueField } from "../../secrets/SecretRequestFields.tsx";
@@ -80,14 +81,6 @@ export interface SecretRequestCardProps {
   readonly onSubmit?: (answer: SecretRequestAnswer) => Promise<void> | void;
   readonly onDecline?: () => Promise<void> | void;
 }
-
-// Few requests need it, so it stays out of the first frame. The card works without it when its code cannot be loaded.
-const RemoteVaultLocationBanner = lazy(() =>
-  import("../../secrets/RemoteVaultLocationBanner.tsx").then(
-    (module) => ({ default: module.RemoteVaultLocationBanner }),
-    () => ({ default: () => null }),
-  ),
-);
 
 const SKIP_KEYS: Readonly<Record<VaultSkipReason, WebTranslationKey>> = {
   idp_blocked: "secret.skip.idpBlocked",
@@ -464,12 +457,8 @@ function SecretRequestCardContent({
         <SecretBrowserPreviewFrame origin={origin} imageDataUrl={extras.previewImageDataUrl} />
       ) : null}
 
-      {origin ? (
-        <Suspense fallback={null}>
-          <RemoteVaultLocationBanner {...{ client, kind, delivery: item.delivery, siteOrigin: origin, disabled: !canInteract }}
-            threadId={item.threadId} requestId={item.id} machine={actions.machine} machineName={machineInText} />
-        </Suspense>
-      ) : null}
+      <RemoteVaultLocationBanner {...{ client, kind, delivery: item.delivery, siteOrigin: origin, disabled: !canInteract }}
+        threadId={item.threadId} requestId={item.id} machine={actions.machine} machineName={machineInText} />
 
       <SecretVaultChoices
         choices={choices}
