@@ -161,6 +161,11 @@ fn a_status_that_may_belong_to_something_else_is_only_unproven() {
             ExitDoubt::Dropped,
         ),
         ("cargo test; { echo ok; exit 0; }; :", ExitDoubt::Dropped),
+        (
+            "cargo test > log; rc=$?; grep -q \"0 failed\" log && exit 0; exit $rc",
+            ExitDoubt::Dropped,
+        ),
+        ("grep -v old list | xargs cargo test", ExitDoubt::Dropped),
         ("exit &", ExitDoubt::Unread),
         ("{ exit; } &", ExitDoubt::Unread),
         ("exit 0; cargo test", ExitDoubt::Unread),

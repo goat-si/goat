@@ -60,6 +60,8 @@ struct Part {
     leaves: bool,
     /// Nothing after it runs: it always leaves the shell.
     last: bool,
+    /// It may leave the shell in between (`grep ok log && exit 0`).
+    may_leave: bool,
     /// A failure inside does not stop a shell with `set -e`.
     unwatched: bool,
     saved: Option<Saved>,
@@ -85,6 +87,7 @@ impl Part {
             kept_issue: None,
             leaves: false,
             last: false,
+            may_leave: false,
             unwatched: false,
             saved: None,
             sets: None,
@@ -264,7 +267,8 @@ impl Walk<'_> {
         // Each part of a pipeline runs in a shell of its own.
         *shell = before;
         // Text fed into the check needs no status of its own.
-        let mut hidden = part.check && !self.feeds_text(first_at);
+        let mut hidden = part.check && !part.aftercare;
+        let mut filtered = part.check && !self.feeds_text(first_at);
         let mut kept = part.issue;
         let mut issue = part.issue;
         let mut check = part.check;
@@ -281,11 +285,15 @@ impl Walk<'_> {
                 kept = worst(kept, Some(ExitProof::Unproven(ExitDoubt::Dropped)));
             }
             if self.op(end) == Some(Op::Pipe) {
-                hidden |= part.check;
+                hidden |= part.check && !part.aftercare;
+                filtered |= part.check;
             }
         }
         if hidden && !shell.pipefail {
             issue = worst(issue, Some(ExitProof::Masked(ExitMask::Pipe)));
+        } else if filtered && !shell.pipefail {
+            // `grep x list | check`: the last command may be the check.
+            issue = worst(issue, Some(ExitProof::Unproven(ExitDoubt::Dropped)));
         }
         let mut whole = Part::new(if shell.pipefail { Ends::Own } else { part.ends }, check);
         whole.issue = issue;
@@ -319,6 +327,7 @@ impl Walk<'_> {
                 if *subshell {
                     part.leaves = false;
                     part.last = false;
+                    part.may_leave = false;
                     part.loose = part.check;
                 } else {
                     // `set` in braces also holds after them.
@@ -369,6 +378,7 @@ fn both(left: Part, right: Part) -> Part {
     part.kept_issue = worst(worst(left_issue, left.kept_issue), right.kept_issue);
     part.loose = left.loose || right.loose;
     part.aftercare = left.harmless() && right.harmless();
+    part.may_leave = left.may_leave || right.may_leave;
     part.sets = right.sets.or(left.sets);
     part.unwatched = left.check || left.unwatched || right.unwatched;
     part
@@ -382,6 +392,7 @@ fn either(left: Part, right: Part) -> Part {
     let mut part = Part::new(left.ends, left.check || right.check);
     part.loose = left.loose;
     part.aftercare = left.harmless() && right.harmless();
+    part.may_leave = left.may_leave || right.may_leave;
     part.sets = right.sets.clone().or(left.sets);
     part.issue = left.issue;
     part.kept_issue = left.issue;
@@ -492,6 +503,10 @@ fn conclude(items: &[Item]) -> Result<Part, Unread> {
             Some((decisive, true)) if decisive == at => part.kept_issue,
             _ => part.issue,
         };
+        if kept.is_some() && at > decisive && at < last && part.may_leave {
+            issues.push(Some(ExitProof::Unproven(ExitDoubt::Dropped)));
+            continue;
+        }
         if kept.is_some() && at > decisive && part.harmless() {
             continue;
         }
@@ -520,6 +535,7 @@ fn conclude(items: &[Item]) -> Result<Part, Unread> {
     whole.kept_issue = whole.issue;
     whole.unwatched = items[last].part.unwatched;
     whole.last = items[last].part.last;
+    whole.may_leave = items.iter().any(|item| item.part.may_leave);
     whole.leaves = whole.last && items[last].part.leaves;
     Ok(whole)
 }
@@ -625,6 +641,7 @@ fn exit(run: &[String]) -> Part {
     };
     part.leaves = part.ends != Ends::Zero;
     part.last = true;
+    part.may_leave = true;
     let name = code.map_or("?", |code| variable(code).unwrap_or_default());
     part.exits_with = Some(name.to_owned());
     part

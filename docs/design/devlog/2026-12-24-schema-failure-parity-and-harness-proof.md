@@ -149,9 +149,18 @@ Round 1 was closed. The new judge refused two honest shapes, both fixed.
   now count as tidying up.
 - **P2 and P3, fixed.** `exit &` no longer panics. `bash --norc -o pipefail` is read. The text of a `$( )` that is stored in a variable is a doubt. A later
   plain assignment replaces a saved status. Pi's `agent_error` knows earlier work. The one-shot case of a named step before a generic error has a test.
-- The fuzz generator now also writes assignments, `set`, `cd` and `exit` in the middle of a command, which found five more contrived shapes, all fixed. Its
-  last run had 12,000 commands and about 3,900 `Direct` verdicts, none of which hid a failure. About 2% of the `Masked` verdicts did not
-  reproduce in `bash`. Those read so far were writes into a closed pipe, code that never runs and invalid arithmetic.
+- The fuzz generator now also writes assignments, `set`, `cd` and `exit` in the middle of a command, which found five more contrived shapes,
+  all fixed. About 2% of its `Masked` verdicts did not reproduce in `bash`. Those read so far were writes into a closed pipe, code that never
+  runs and invalid arithmetic.
+
+### Code review: confirmation PASS (0 P0, 0 P1), on `3bde8c2e95`
+
+- Both P1s of round 2 are closed, and the merge is correct.
+- **P2, fixed after the review:** `rc=$?; grep ok log && exit 0; exit $rc` was `Direct`. It is a doubt again.
+- **P3, fixed after the review:** `grep x list | check` was refused as a mask. It is a doubt now.
+- **Known limit.** The parser is not a shell. The reviewer's own generator found 38 `Direct` verdicts among 428 that `bash` does not support. All it read were
+  contrived, mostly a check that never runs, such as `true || check; other`. No production code acts on a `Direct` verdict today: only a mask
+  refuses evidence, and the verdict is stored in the host's private ledger. Anything that wants to rely on it has to close these shapes first.
 
 ### Merge of `goat2` (`2dabcb1fe3`)
 
