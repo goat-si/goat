@@ -21,13 +21,22 @@ Baseline: `goat2_artifacts_library_host` at `5d0cc0cbab6` merged with `goat2` at
 - A machine without the library is still listed, up to its newest 2,000. That covers a connected host without
   `artifactLibrary` and another machine that answers `remote_outdated`.
 - The viewer sends `artifact_mark_opened` once each time it shows an artifact. The quick actions menu archives and restores.
-- The page asks each machine for 40 artifacts at a time, or 12 with more than four machines, and shows one ordered list. While
-  a machine may still hold an earlier artifact than the ones after its last loaded one, those later ones wait.
+- The page asks this machine for 40 artifacts at a time and any other for 20, and shows one ordered list. While a machine may
+  still hold an earlier artifact than the ones after the end of its loaded range, those later ones wait.
+- After a reconnect or a resync a window reads back to where it was, at most 25 pages. Its old rows stay until the page that
+  covers them has arrived. When a machine joins or leaves, the others keep their pages.
+- A machine is asked for at most four counts at once, and again after 500 ms when it was busy.
+- A machine that answers `remote_outdated` is remembered as such until a reconnect, a resync or a retry, so every control that
+  needs the library knows it.
+- A search can look in contents (`in: content`). Only the host has the texts: a listed artifact stays while the other filters
+  fit, and one made or changed since appears with the next search. A machine without the library is named and left out,
+  because its title matches would pass for content matches.
 - The list draws only what is on screen. What arrives above while the person is further down waits behind a button, so
   nothing on screen moves.
 - Cards show the host's preview text. Previews are asked for in groups, 90 ms after the first new card appears.
 - Browsing, the sidebar holds the choices. With an artifact open it holds the same list, and going back ends at the same place.
-- A selection stays through a search and a filter, with its count shown, and ends with the view.
+- A selection stays through a search and a filter, with its count shown, and ends with the view. A bulk delete takes the
+  versions of the moment the question is asked.
 - A project the page cannot name is not offered as a choice.
 
 ## Changed behaviour
@@ -53,7 +62,7 @@ On the merge of the host branch at `07d44806cd6` and `goat2` at `bd6059e1644`:
 NOT RUN: 100,000 artifacts in a real host behind the page, two real machines, a packaged app, the browser test project.
 
 ## Open Gaps
-- Search covers titles. The host can search contents (`in: content`), but the page has no control for it.
+- A machine that joins while the person is far down shortens the list until its pages have caught up.
 - The page does not warn when a host nears its storage limit: no answer carries the usage. `artifactStorageLimitGiB` has no
   control in the web settings.
 - The chosen view and filters are kept while the app runs. They are not in the address.
