@@ -1,0 +1,258 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use goat2_contracts::ServerProviderState;
+
+use super::*;
+use crate::engine::fake::{FakeEngine, FakeScript};
+use crate::providers::status_only;
+
+const ID: &str = "codex";
+const EMAIL: &str = "person@example.com";
+
+fn open(dir: &Path) -> Providers {
+    let fake: Arc<dyn crate::engine::EngineFactory> =
+        Arc::new(FakeEngine::new(FakeScript::default()));
+    Providers::open(dir, BTreeMap::from([(ID.to_owned(), fake)]))
+}
+
+fn command(name: &str) -> ServerProviderSlashCommand {
+    ServerProviderSlashCommand {
+        name: name.into(),
+        description: None,
+        input: None,
+    }
+}
+
+fn skill(name: &str) -> ServerProviderSkill {
+    serde_json::from_value(serde_json::json!({"name": name, "path": name, "enabled": true}))
+        .unwrap()
+}
+
+fn signed_in(email: Option<&str>) -> ProviderProbeResult {
+    let mut probe = status_only(ServerProviderState::Ready, "");
+    probe.auth.status = ServerProviderAuthStatus::Authenticated;
+    probe.auth.auth_type = Some("oauth".into());
+    probe.auth.email = email.map(str::to_owned);
+    probe
+}
+
+fn land(providers: &Providers, probe: ProviderProbeResult) {
+    let mut state = providers.state.lock().unwrap();
+    state.probes.insert(ID.into(), probe);
+    probe_landed(&mut state, ID);
+}
+
+fn report(providers: &Providers, cwd: &str, name: &str) {
+    let mut state = providers.state.lock().unwrap();
+    state.session_catalogs.record(
+        ID,
+        cwd,
+        "2026-12-25T00:00:00Z",
+        &[command(name)],
+        &[skill("own")],
+    );
+}
+
+fn shown(providers: &Providers) -> Vec<String> {
+    let state = providers.state.lock().unwrap();
+    state
+        .workspaces
+        .get(ID)
+        .map(|rows| rows.iter().map(|row| row.snapshot.cwd.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// A data folder where the account saved one list for each of `cwds`.
+async fn saved(cwds: &[&str]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let providers = open(dir.path());
+    land(&providers, signed_in(Some(EMAIL)));
+    for cwd in cwds {
+        report(&providers, cwd, "review");
+    }
+    providers.save_session_catalogs().await;
+    dir
+}
+
+#[tokio::test]
+async fn the_file_is_private_and_names_no_account() {
+    let dir = saved(&["/work"]).await;
+    let path = dir.path().join(FILE);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("review") && text.contains("/work"), "{text}");
+    assert!(!text.contains("example.com"), "{text}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
+#[tokio::test]
+async fn a_confirmed_list_gets_the_machines_host_skills() {
+    let dir = saved(&["/work"]).await;
+    let providers = open(dir.path());
+    assert!(shown(&providers).is_empty(), "hidden until a check lands");
+    let mut state = providers.state.lock().unwrap();
+    state.host_skills.insert(ID.into(), vec![skill("machine")]);
+    state.probes.insert(ID.into(), signed_in(Some(EMAIL)));
+    probe_landed(&mut state, ID);
+    let row = &state.workspaces[ID][0];
+    assert_eq!(row.host_skills, vec![skill("machine")]);
+    assert_eq!(row.snapshot.skills, vec![skill("own")]);
+    assert_eq!(row.snapshot.checked_at, "2026-12-25T00:00:00Z");
+}
+
+#[tokio::test]
+async fn a_folder_with_a_newer_row_keeps_it() {
+    let dir = saved(&["/work", "/other"]).await;
+    let providers = open(dir.path());
+    let newer = WorkspaceInventory {
+        snapshot: ServerProviderWorkspaceSnapshot {
+            cwd: "/work".into(),
+            checked_at: "2026-12-26T00:00:00Z".into(),
+            slash_commands: vec![command("newer")],
+            slash_commands_pending: None,
+            skills: vec![],
+        },
+        commands_inherited: false,
+        skills_inherited: false,
+        host_skills: vec![],
+    };
+    let mut state = providers.state.lock().unwrap();
+    state.workspaces.insert(ID.into(), vec![newer]);
+    state.probes.insert(ID.into(), signed_in(Some(EMAIL)));
+    probe_landed(&mut state, ID);
+    let rows: Vec<_> = state.workspaces[ID]
+        .iter()
+        .map(|row| {
+            let name = row.snapshot.slash_commands[0].name.as_str();
+            (row.snapshot.cwd.as_str(), name)
+        })
+        .collect();
+    assert_eq!(rows, [("/other", "review"), ("/work", "newer")]);
+}
+
+#[tokio::test]
+async fn only_the_newest_folders_are_kept() {
+    let dirs: Vec<String> = (0..20).map(|n| format!("/dir{n}")).collect();
+    let dir = saved(&dirs.iter().map(String::as_str).collect::<Vec<_>>()).await;
+    let providers = open(dir.path());
+    land(&providers, signed_in(Some(EMAIL)));
+    assert_eq!(shown(&providers), dirs[20 - FOLDERS_PER_INSTANCE..]);
+}
+
+#[tokio::test]
+async fn a_check_that_only_lost_the_email_is_not_another_account() {
+    let dir = saved(&["/work"]).await;
+    let providers = open(dir.path());
+    land(&providers, signed_in(Some(EMAIL)));
+    let epoch = providers.workspace_epoch(ID);
+    land(&providers, signed_in(None));
+    land(&providers, signed_in(Some(" Person@Example.com ")));
+    assert_eq!(providers.workspace_epoch(ID), epoch);
+    assert_eq!(shown(&providers), ["/work"]);
+    land(&providers, signed_in(Some("other@example.com")));
+    assert_ne!(providers.workspace_epoch(ID), epoch);
+    assert!(shown(&providers).is_empty());
+}
+
+#[tokio::test]
+async fn signing_out_drops_the_lists_but_an_unfinished_check_does_not() {
+    let dir = saved(&["/work"]).await;
+    let providers = open(dir.path());
+    land(
+        &providers,
+        status_only(ServerProviderState::Warning, super::super::CHECKING),
+    );
+    land(&providers, signed_in(Some(EMAIL)));
+    land(
+        &providers,
+        status_only(ServerProviderState::Warning, super::super::CHECK_TIMED_OUT),
+    );
+    assert_eq!(shown(&providers), ["/work"]);
+    let mut out = status_only(ServerProviderState::Ready, "");
+    out.auth.status = ServerProviderAuthStatus::Unauthenticated;
+    land(&providers, out);
+    assert!(shown(&providers).is_empty());
+    providers.save_session_catalogs().await;
+    let providers = open(dir.path());
+    land(&providers, signed_in(Some(EMAIL)));
+    assert!(shown(&providers).is_empty());
+}
+
+#[tokio::test]
+async fn changed_settings_restore_nothing_but_a_new_name_does() {
+    let dir = saved(&["/work"]).await;
+    let instance = open(dir.path()).instance(ID).unwrap();
+    let count = |instance: ProviderInstance| {
+        let catalogs = SessionCatalogs::open(dir.path(), &[instance]);
+        catalogs.saved.values().map(Vec::len).sum::<usize>()
+    };
+    assert_eq!(count(instance.clone()), 1);
+    let mut renamed = instance.clone();
+    renamed.display_name = Some("Work".into());
+    renamed.enabled = !renamed.enabled;
+    assert_eq!(count(renamed), 1);
+    let mut moved = instance;
+    moved.config.insert("homePath".into(), "/elsewhere".into());
+    assert_eq!(count(moved), 0);
+}
+
+#[tokio::test]
+async fn an_unusable_file_restores_nothing() {
+    let dir = saved(&["/work"]).await;
+    let path = dir.path().join(FILE);
+    let good = std::fs::read_to_string(&path).unwrap();
+    let other = good.replacen("\"version\":1", "\"version\":2", 1);
+    assert_ne!(other, good);
+    let oversized = " ".repeat(MAX_FILE_BYTES as usize) + &good;
+    for text in [other.as_str(), "", "{", "[]", oversized.as_str()] {
+        std::fs::write(&path, text).unwrap();
+        let providers = open(dir.path());
+        land(&providers, signed_in(Some(EMAIL)));
+        assert!(shown(&providers).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_failed_write_is_tried_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    let providers = open(dir.path());
+    land(&providers, signed_in(Some(EMAIL)));
+    report(&providers, "/work", "review");
+    // A folder in the file's place refuses the rename.
+    std::fs::create_dir_all(path.join("in-the-way")).unwrap();
+    providers.save_session_catalogs().await;
+    std::fs::remove_dir_all(&path).unwrap();
+    providers.save_session_catalogs().await;
+    assert!(path.is_file());
+}
+
+#[test]
+fn an_older_write_never_lands_over_a_newer_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut catalogs = SessionCatalogs::open(dir.path(), &[]);
+    let mut change = || {
+        catalogs.revision += 1;
+        catalogs.pending(&[]).unwrap()
+    };
+    let (older, newer) = (change(), change());
+    newer.write().unwrap();
+    std::fs::remove_file(dir.path().join(FILE)).unwrap();
+    older.write().unwrap();
+    assert!(!dir.path().join(FILE).exists());
+}
+
+/// A report while the account is unknown is shown but not saved.
+#[tokio::test]
+async fn nothing_is_saved_for_an_unknown_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let providers = open(dir.path());
+    report(&providers, "/work", "review");
+    providers.save_session_catalogs().await;
+    assert!(!dir.path().join(FILE).exists());
+}

@@ -1,0 +1,360 @@
+#!/usr/bin/env node
+/**
+ * Promotes one already uploaded native iOS build to one TestFlight group (.github/workflows/native-ios-promote.yml,
+ * docs/operations/native-ios-promotion.md). It never builds, uploads or submits anything for review.
+ *
+ *   verify-source   The dispatched tag names the version and build of apps/mobile-ios/project.yml, its commit is on goat2,
+ *                   the full native iOS job passed on it, and the environment that holds the secrets is protected.
+ *   testflight      Finds the build and the group in App Store Connect and prints the plan; --execute adds the build.
+ */
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import NodeProcess from "node:process";
+import * as NodeURL from "node:url";
+
+export const PROMOTE_ENVIRONMENT = "goat2-ios-promote";
+export const PROMOTE_TAG_PATTERN = "goat2-ios-v*";
+export const NATIVE_IOS_CHECK = "Native iOS build and tests (opt-in)";
+const PROJECT_FILE = "apps/mobile-ios/project.yml";
+const BUNDLE_FILE = "apps/mobile-ios/Configs/Preview.xcconfig";
+const STORE_ORIGIN = "https://api.appstoreconnect.apple.com";
+const GITHUB_ORIGIN = "https://api.github.com";
+const REQUEST_TIMEOUT_MS = 30_000;
+
+/** A guard said no. Its message is safe to print. */
+export class PromotionRefused extends Error {
+  override readonly name = "PromotionRefused";
+}
+
+function refuse(message: string): never {
+  throw new PromotionRefused(message);
+}
+
+export interface IosRelease {
+  readonly version: string;
+  readonly build: string;
+}
+
+export function parseIosReleaseTag(tag: string): IosRelease {
+  const match = /^goat2-ios-v(\d+\.\d+\.\d+)-b([1-9]\d{0,8})$/u.exec(tag);
+  if (!match?.[1] || !match[2]) refuse("Run this workflow on a tag named goat2-ios-v<version>-b<build>, for example goat2-ios-v1.0.0-b31.");
+  return { version: match[1], build: match[2] };
+}
+
+function onlyMatch(text: string, pattern: RegExp, what: string): string {
+  const found = [...text.matchAll(pattern)].map((match) => match[1] ?? "");
+  if (found.length !== 1 || !found[0]) refuse(`Expected exactly one ${what}, found ${found.length}.`);
+  return found[0];
+}
+
+/** The version, build and bundle id the sources of this commit declare. */
+export function readDeclaredRelease(projectYml: string, previewXcconfig: string): IosRelease & { readonly bundleId: string } {
+  return {
+    version: onlyMatch(projectYml, /^\s+MARKETING_VERSION: "([^"]+)"\s*$/gmu, `MARKETING_VERSION in ${PROJECT_FILE}`),
+    build: onlyMatch(projectYml, /^\s+CURRENT_PROJECT_VERSION: "([^"]+)"\s*$/gmu, `CURRENT_PROJECT_VERSION in ${PROJECT_FILE}`),
+    bundleId: onlyMatch(previewXcconfig, /^PRODUCT_BUNDLE_IDENTIFIER = (\S+)\s*$/gmu, `PRODUCT_BUNDLE_IDENTIFIER in ${BUNDLE_FILE}`),
+  };
+}
+
+export function verifyDeclaredRelease(tag: string, declared: IosRelease): IosRelease {
+  const named = parseIosReleaseTag(tag);
+  if (named.version !== declared.version || named.build !== declared.build) {
+    refuse(`Tag ${tag} does not match ${PROJECT_FILE}, which declares ${declared.version} build ${declared.build}.`);
+  }
+  return named;
+}
+
+type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
+
+function field(value: Json | undefined, key: string): Json | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as { readonly [key: string]: Json })[key] : undefined;
+}
+function list(value: Json | undefined): readonly Json[] {
+  return Array.isArray(value) ? value : [];
+}
+function text(value: Json | undefined): string {
+  return typeof value === "string" ? value : "";
+}
+
+/**
+ * Why the environment does not protect the secrets, or null when it does. A workflow file is under the control of whoever
+ * can push a ref, so only these rules, which GitHub enforces, keep the secrets away from an edited copy of it.
+ */
+export function environmentProblem(environment: Json, policies: Json): string | null {
+  const policy = field(environment, "deployment_branch_policy");
+  if (field(policy, "custom_branch_policies") !== true) return "it does not limit which refs may deploy";
+  const allowed = list(field(policies, "branch_policies"));
+  if (allowed.length !== 1 || text(field(allowed[0], "type")) !== "tag" || text(field(allowed[0], "name")) !== PROMOTE_TAG_PATTERN) {
+    return `its only deployment rule must be the tag pattern ${PROMOTE_TAG_PATTERN}`;
+  }
+  const reviewed = list(field(environment, "protection_rules")).some(
+    (rule) => text(field(rule, "type")) === "required_reviewers" && list(field(rule, "reviewers")).length > 0,
+  );
+  return reviewed ? null : "it has no required reviewer";
+}
+
+/** GET a GitHub API path; null when it does not exist. */
+export type GitHubRead = (path: string) => Promise<Json>;
+
+export interface SourceInput {
+  readonly tag: string;
+  readonly sha: string;
+  readonly repository: string;
+  readonly declared: IosRelease;
+  readonly execute: boolean;
+  /** Repository variable GOAT2_IOS_PROMOTE. */
+  readonly promotionSwitch: string;
+}
+
+export interface SourceResult extends IosRelease {
+  /** Whether the TestFlight job may run: the environment exists and protects its secrets. */
+  readonly environmentReady: boolean;
+  readonly environmentProblem: string | null;
+}
+
+export async function verifySource(input: SourceInput, github: GitHubRead): Promise<SourceResult> {
+  const release = verifyDeclaredRelease(input.tag, input.declared);
+  if (!/^[0-9a-f]{40}$/u.test(input.sha)) refuse("The dispatched commit is not a full commit id.");
+  const repo = `/repos/${input.repository}`;
+  const status = text(field(await github(`${repo}/compare/goat2...${input.sha}`), "status"));
+  if (status !== "identical" && status !== "behind") refuse(`Commit ${input.sha} is not on goat2.`);
+  const runs = list(field(await github(`${repo}/commits/${input.sha}/check-runs?check_name=${encodeURIComponent(NATIVE_IOS_CHECK)}&filter=latest`), "check_runs"));
+  const passed = runs.some(
+    (run) => text(field(field(run, "app"), "slug")) === "github-actions" && text(field(run, "name")) === NATIVE_IOS_CHECK && text(field(run, "conclusion")) === "success",
+  );
+  if (!passed) refuse(`"${NATIVE_IOS_CHECK}" has not passed on ${input.sha}. Run native-ios.yml on this tag first.`);
+  const environment = await github(`${repo}/environments/${PROMOTE_ENVIRONMENT}`);
+  const problem = environment === null
+    ? "it does not exist"
+    : environmentProblem(environment, await github(`${repo}/environments/${PROMOTE_ENVIRONMENT}/deployment-branch-policies?per_page=100`));
+  if (input.execute) {
+    if (input.promotionSwitch !== "true") refuse("Promotion is off. An owner turns it on with the repository variable GOAT2_IOS_PROMOTE = true.");
+    if (problem !== null) refuse(`Environment ${PROMOTE_ENVIRONMENT} is not ready: ${problem}.`);
+  }
+  return { ...release, environmentReady: problem === null, environmentProblem: problem };
+}
+
+export interface StoreKey {
+  readonly keyId: string;
+  readonly issuerId: string;
+  readonly privateKeyPem: string;
+}
+
+/** A 10 minute App Store Connect token (ES256; Apple accepts at most 20 minutes). */
+export function storeToken(key: StoreKey, nowMs: number): string {
+  const part = (value: object): string => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const issued = Math.floor(nowMs / 1000);
+  const body = part({ alg: "ES256", kid: key.keyId, typ: "JWT" }) + "." +
+    part({ iss: key.issuerId, iat: issued, exp: issued + 600, aud: "appstoreconnect-v1" });
+  const signature = NodeCrypto.sign("sha256", Buffer.from(body), { key: key.privateKeyPem, dsaEncoding: "ieee-p1363" });
+  return body + "." + signature.toString("base64url");
+}
+
+/** One App Store Connect request; null for an answer without a body. */
+export type StoreRequest = (method: "GET" | "POST", path: string, body?: Json) => Promise<Json>;
+
+export interface TestFlightInput extends IosRelease {
+  readonly bundleId: string;
+  readonly group: string;
+  readonly execute: boolean;
+}
+
+export interface TestFlightPlan {
+  readonly buildId: string;
+  readonly uploadedAt: string;
+  readonly group: string;
+  readonly audience: "internal" | "external";
+  readonly testersNotified: boolean;
+  readonly outcome: "already_promoted" | "would_promote" | "promoted";
+}
+
+const INTERNAL_STATES = new Set(["READY_FOR_BETA_TESTING", "IN_BETA_TESTING"]);
+const EXTERNAL_STATES = new Set(["READY_FOR_BETA_TESTING", "IN_BETA_TESTING", "BETA_APPROVED"]);
+
+function query(path: string, params: Readonly<Record<string, string>>): string {
+  return path + "?" + new URLSearchParams(params).toString();
+}
+
+function onlyResource(answer: Json, what: string, matches: (attributes: Json | undefined) => boolean): Json {
+  const found = list(field(answer, "data")).filter((resource) => matches(field(resource, "attributes")));
+  if (found.length !== 1 || found[0] === undefined || text(field(found[0], "id")) === "") {
+    refuse(`Expected exactly one ${what} in App Store Connect, found ${found.length}.`);
+  }
+  return found[0];
+}
+
+export async function promoteToTestFlight(input: TestFlightInput, store: StoreRequest): Promise<TestFlightPlan> {
+  const app = onlyResource(
+    await store("GET", query("/v1/apps", { "filter[bundleId]": input.bundleId, limit: "200" })),
+    `app ${input.bundleId}`,
+    (attributes) => text(field(attributes, "bundleId")) === input.bundleId,
+  );
+  const appId = text(field(app, "id"));
+  const builds = await store("GET", query("/v1/builds", {
+    "filter[app]": appId,
+    "filter[version]": input.build,
+    "filter[preReleaseVersion.version]": input.version,
+    "filter[preReleaseVersion.platform]": "IOS",
+    include: "buildBetaDetail",
+    limit: "200",
+  }));
+  const label = `build ${input.version} (${input.build})`;
+  const build = onlyResource(builds, label, (attributes) => text(field(attributes, "version")) === input.build);
+  const buildId = text(field(build, "id"));
+  const attributes = field(build, "attributes");
+  const processing = text(field(attributes, "processingState"));
+  if (processing !== "VALID") refuse(`The ${label} is ${processing || "in an unknown state"} in App Store Connect, not VALID.`);
+  if (field(attributes, "expired") !== false) refuse(`The ${label} has expired.`);
+
+  const group = onlyResource(
+    await store("GET", query("/v1/betaGroups", { "filter[app]": appId, "filter[name]": input.group, limit: "200" })),
+    `TestFlight group "${input.group}"`,
+    (groupAttributes) => text(field(groupAttributes, "name")) === input.group,
+  );
+  const groupId = text(field(group, "id"));
+  const internal = field(field(group, "attributes"), "isInternalGroup") === true;
+  const detail = field(
+    list(field(builds, "included")).find(
+      (resource) => text(field(resource, "type")) === "buildBetaDetails" &&
+        text(field(resource, "id")) === text(field(field(field(field(build, "relationships"), "buildBetaDetail"), "data"), "id")),
+    ),
+    "attributes",
+  );
+  const state = text(field(detail, internal ? "internalBuildState" : "externalBuildState"));
+  if (!(internal ? INTERNAL_STATES : EXTERNAL_STATES).has(state)) {
+    refuse(`The ${label} is not ready for ${internal ? "internal" : "external"} testers: ${state || "no testing state"}. This workflow never submits a build for review.`);
+  }
+
+  const inGroup = async (): Promise<boolean> =>
+    list(field(await store("GET", query("/v1/builds", { "filter[id]": buildId, "filter[betaGroups]": groupId, limit: "1" })), "data"))
+      .some((resource) => text(field(resource, "id")) === buildId);
+  const plan = {
+    buildId,
+    uploadedAt: text(field(attributes, "uploadedDate")),
+    group: input.group,
+    audience: internal ? "internal" as const : "external" as const,
+    testersNotified: field(detail, "autoNotifyEnabled") === true,
+  };
+  // An internal group with access to every build already has this one.
+  if (field(field(group, "attributes"), "hasAccessToAllBuilds") === true || await inGroup()) return { ...plan, outcome: "already_promoted" };
+  if (!input.execute) return { ...plan, outcome: "would_promote" };
+  await store("POST", `/v1/betaGroups/${encodeURIComponent(groupId)}/relationships/builds`, { data: [{ type: "builds", id: buildId }] });
+  if (!(await inGroup())) refuse(`App Store Connect accepted the request but does not list the ${label} in "${input.group}". Check it there before running again.`);
+  return { ...plan, outcome: "promoted" };
+}
+
+export function describePlan(input: IosRelease & { readonly tag: string; readonly sha: string }, plan: TestFlightPlan): string {
+  const outcome = { already_promoted: "Already in the group. Nothing to do.", would_promote: "Dry run. Nothing was changed.", promoted: "Added to the group." }[plan.outcome];
+  return [
+    "### Native iOS promotion",
+    "",
+    "| | |",
+    "|---|---|",
+    `| Build | ${input.version} (${input.build}) |`,
+    `| App Store Connect build id | ${plan.buildId} |`,
+    `| Uploaded | ${plan.uploadedAt || "unknown"} |`,
+    `| Tag and commit | ${input.tag}, ${input.sha} |`,
+    `| Audience | ${plan.audience} testers |`,
+    `| Testers are notified | ${plan.testersNotified ? "yes" : "no"} |`,
+    `| Result | ${outcome} |`,
+    "",
+    "App Store Connect does not say which commit a build was archived from. The tag proves only the version and build number.",
+    "",
+  ].join("\n");
+}
+
+async function readJson(response: Response, what: string): Promise<Json> {
+  const body = await response.text();
+  if (body === "") return null;
+  try {
+    return JSON.parse(body) as Json;
+  } catch {
+    refuse(`${what} answered ${response.status} with something that is not JSON.`);
+  }
+}
+
+function githubReader(token: string): GitHubRead {
+  return async (path) => {
+    const response = await fetch(GITHUB_ORIGIN + path, {
+      headers: { accept: "application/vnd.github+json", authorization: "Bearer " + token, "x-github-api-version": "2022-11-28" },
+      redirect: "error",
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    if (response.status === 404) return null;
+    if (!response.ok) refuse(`GitHub answered ${response.status} for ${path}.`);
+    return readJson(response, "GitHub");
+  };
+}
+
+function storeClient(key: StoreKey): StoreRequest {
+  return async (method, path, body) => {
+    const response = await fetch(STORE_ORIGIN + path, {
+      method,
+      headers: { authorization: "Bearer " + storeToken(key, Date.now()), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      redirect: "error",
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    const answer = await readJson(response, "App Store Connect");
+    if (!response.ok) {
+      const reasons = list(field(answer, "errors")).map((error) => text(field(error, "code")) || text(field(error, "title"))).filter(Boolean);
+      refuse(`App Store Connect answered ${response.status}${reasons.length > 0 ? ": " + reasons.join(", ") : ""}.`);
+    }
+    return answer;
+  };
+}
+
+function required(name: string): string {
+  const value = NodeProcess.env[name]?.trim() ?? "";
+  if (value === "") refuse(`${name} is not set.`);
+  return value;
+}
+
+function publish(output: Readonly<Record<string, string>>, summary: string): void {
+  NodeProcess.stdout.write(summary);
+  const outputFile = NodeProcess.env["GITHUB_OUTPUT"];
+  if (outputFile) NodeFS.appendFileSync(outputFile, Object.entries(output).map(([name, value]) => `${name}=${value}\n`).join(""));
+  const summaryFile = NodeProcess.env["GITHUB_STEP_SUMMARY"];
+  if (summaryFile) NodeFS.appendFileSync(summaryFile, summary);
+}
+
+async function main(argv: readonly string[]): Promise<void> {
+  const [command, ...flags] = argv;
+  const unknown = flags.filter((flag) => flag !== "--execute");
+  if (unknown.length > 0) refuse(`Unknown argument ${unknown[0]}.`);
+  const execute = flags.includes("--execute");
+  const root = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "../..");
+  const declared = readDeclaredRelease(NodeFS.readFileSync(NodePath.join(root, PROJECT_FILE), "utf8"), NodeFS.readFileSync(NodePath.join(root, BUNDLE_FILE), "utf8"));
+  const tag = required("RELEASE_TAG");
+  const sha = required("RELEASE_SHA");
+  if (command === "verify-source") {
+    const result = await verifySource(
+      { tag, sha, repository: required("GITHUB_REPOSITORY"), declared, execute, promotionSwitch: NodeProcess.env["GOAT2_IOS_PROMOTE"] ?? "" },
+      githubReader(required("GH_TOKEN")),
+    );
+    const store = result.environmentReady
+      ? "App Store Connect is checked next, after a reviewer approves."
+      : `App Store Connect was not checked: environment ${PROMOTE_ENVIRONMENT} is not ready (${result.environmentProblem}).`;
+    publish({ environment_ready: String(result.environmentReady) }, `${tag} matches ${result.version} build ${result.build} at ${sha}. ${store}\n`);
+    return;
+  }
+  if (command === "testflight") {
+    const release = verifyDeclaredRelease(tag, declared);
+    const plan = await promoteToTestFlight(
+      { ...release, bundleId: declared.bundleId, group: required("BETA_GROUP"), execute },
+      storeClient({ keyId: required("ASC_KEY_ID"), issuerId: required("ASC_ISSUER_ID"), privateKeyPem: required("ASC_PRIVATE_KEY") }),
+    );
+    publish({ outcome: plan.outcome }, describePlan({ ...release, tag, sha }, plan));
+    return;
+  }
+  refuse("Use verify-source or testflight.");
+}
+
+if (NodeProcess.argv[1] && import.meta.url === NodeURL.pathToFileURL(NodeProcess.argv[1]).href) {
+  main(NodeProcess.argv.slice(2)).catch((error: unknown) => {
+    // Only a refusal's own words are printed: any other error could quote a request or a key.
+    NodeProcess.stderr.write(`::error::${error instanceof PromotionRefused ? error.message : `Promotion stopped: ${error instanceof Error ? error.name : "unknown error"}.`}\n`);
+    NodeProcess.exitCode = 1;
+  });
+}

@@ -34,8 +34,8 @@ use super::metrics::{
 };
 use super::world::{AnswerKind, SplitMix64, World, WorldConfig};
 
-/// The refusal text for feeds the fake host does not serve (goat2-host's own wording).
-pub const FEED_NOT_AVAILABLE: &str = "this feed is not available yet";
+/// The refusal text for feeds the fake host does not serve.
+pub const FEED_NOT_AVAILABLE: &str = "the mesh-30 fake host does not serve this feed";
 pub const NO_THREAD_LOGS: &str =
     "the mesh-30 fake host keeps no thread logs (it measures the card feed only)";
 pub const NO_COMMANDS: &str = "the mesh-30 fake host runs no engine and serves no commands";

@@ -80,7 +80,6 @@ pub use self::replay_fold::{THIN_ANSWER_CHARS, fold_settled_turns};
 use self::streams::*;
 pub use self::streams::{WIDGET_COALESCE_BYTES, WIDGET_COALESCE_EVERY, WIDGET_TRUNCATED_MARKER};
 use self::thread_feed::*;
-use goat2_host_ports::unshipped::Unshipped;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{

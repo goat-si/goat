@@ -31,10 +31,7 @@ impl EngineFactory for SignedIn {
     fn capabilities(&self) -> goat2_contracts::ProviderCapabilities {
         crate::engine::codex::codex_capabilities()
     }
-    async fn probe_instance(
-        &self,
-        _: &ProviderTarget,
-    ) -> Result<ProviderProbeResult, EngineError> {
+    async fn probe_instance(&self, _: &ProviderTarget) -> Result<ProviderProbeResult, EngineError> {
         let mut probe = status_only(ServerProviderState::Ready, "");
         if let Some(email) = *self.email.lock().unwrap() {
             probe.auth.status = ServerProviderAuthStatus::Authenticated;
@@ -202,7 +199,11 @@ async fn saved_commands_stay_hidden_while_the_account_is_unknown() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_damaged_file_restores_nothing_and_the_host_starts() {
     let dir = crate::server::test_support::private_tempdir();
-    std::fs::write(dir.path().join("session-catalog-cache.json"), b"{\"version\":").unwrap();
+    std::fs::write(
+        dir.path().join("session-catalog-cache.json"),
+        b"{\"version\":",
+    )
+    .unwrap();
     let (host, _) = open(dir.path(), Some("a@example.com")).await;
     assert_eq!(commands(&host, "/one"), None);
     report(&host, "one", "/one", "review");

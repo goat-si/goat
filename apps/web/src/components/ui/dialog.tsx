@@ -1,7 +1,7 @@
 import { useGT } from "gt-react";
-import { Dialog as DialogPrimitive } from "~/popup/base-ui/dialog.ts";
+import { Dialog as DialogPrimitive } from "~/lib/base-ui/dialog.ts";
 import { useRender } from "@base-ui/react/use-render";
-import { XIcon } from "~/components/solar";
+import { XIcon } from "~/lib/solar";
 import { type ComponentProps, createContext, type ReactNode, use, useRef, useState } from "react";
 import { cn } from "~/lib/utils";
 import { Button, type ButtonVariant } from "~/components/ui/button";

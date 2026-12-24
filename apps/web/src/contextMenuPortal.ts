@@ -4,7 +4,7 @@
 // root instead: only elements the fallback marks data-context-menu="true" are redirected, before it measures them
 // (clampMenuPosition), so they are measured with v1's styles; it removes them with menu.remove(), which works from the
 // root too. Installed once by V1Boundary, which every v1 surface renders inside.
-import { v1PortalRoot } from "./popup/base-ui/portalRoot";
+import { v1PortalRoot } from "./lib/base-ui/portalRoot";
 
 let installed = false;
 

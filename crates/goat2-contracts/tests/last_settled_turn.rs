@@ -20,10 +20,18 @@ fn the_fold_and_the_caught_up_frame_keep_the_last_settled_turn() {
 fn older_files_and_frames_read_without_it() {
     let file: CardFile =
         serde_json::from_str(include_str!("fixtures/card_file/example.json")).unwrap();
-    assert!(!serde_json::to_string(&file).unwrap().contains("lastSettledTurnId"));
+    assert!(
+        !serde_json::to_string(&file)
+            .unwrap()
+            .contains("lastSettledTurnId")
+    );
     let frame: HostFrame =
         serde_json::from_str(include_str!("fixtures/host_frame/thread_caught_up.json")).unwrap();
-    assert!(!serde_json::to_string(&frame).unwrap().contains("lastSettledTurnId"));
+    assert!(
+        !serde_json::to_string(&frame)
+            .unwrap()
+            .contains("lastSettledTurnId")
+    );
 }
 
 #[test]
