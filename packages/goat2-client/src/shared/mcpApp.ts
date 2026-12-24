@@ -140,6 +140,7 @@ export function mcpAppContentSecurityPolicy(csp: McpAppCsp | undefined): string 
   const resources = csp?.resourceDomains?.join(" ") ?? "";
   const list = (domains: ReadonlyArray<string> | undefined, fallback: string) =>
     domains === undefined || domains.length === 0 ? fallback : domains.join(" ");
+  const offline = (csp?.connectDomains?.length ?? 0) === 0;
   return [
     "default-src 'none'",
     `script-src 'unsafe-inline' ${resources}`.trim(),
@@ -152,6 +153,7 @@ export function mcpAppContentSecurityPolicy(csp: McpAppCsp | undefined): string 
     "object-src 'none'",
     `base-uri ${list(csp?.baseUriDomains, "'none'")}`,
     "form-action 'none'",
+    ...(offline ? ["webrtc 'block'"] : []),
   ].join("; ");
 }
 

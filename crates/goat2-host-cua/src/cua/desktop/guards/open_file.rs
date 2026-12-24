@@ -3,7 +3,9 @@
 //! Relative paths, `..` segments, NUL and other control bytes, and paths longer than 1024 bytes
 //! are refused before any filesystem access. A symlink whose target leaves the allowed
 //! roots is refused. Secret and private-key files are refused even when the path is otherwise
-//! legal, and a hard-blocked handler never receives the path.
+//! legal, and a hard-blocked handler never receives the path. A file whose content is a program or a
+//! script is refused whatever its name says; launching an application is a separate route
+//! ([refuse_launch_path]) that takes files marked executable.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -19,6 +21,24 @@ const SECRET_EXTENSIONS: &[&str] = &[
     "pem", "key", "p12", "pfx", "kdbx", "jks", "keystore", "age", "gpg",
 ];
 const BLOCKED_DOCUMENT_EXTENSIONS: &[&str] = &["command", "dmg", "iso", "pkg", "scpt", "terminal"];
+
+/// First bytes of a script or a native program.
+const EXECUTABLE_MAGIC: &[&[u8]] = &[
+    b"#!",
+    b"\x7fELF",
+    // DOS and Windows PE. Two bytes are the whole signature.
+    b"MZ",
+    // Mach-O, 32 and 64 bit, in either byte order.
+    &[0xFE, 0xED, 0xFA, 0xCE],
+    &[0xFE, 0xED, 0xFA, 0xCF],
+    &[0xCE, 0xFA, 0xED, 0xFE],
+    &[0xCF, 0xFA, 0xED, 0xFE],
+    // Mach-O with several architectures (Java class files start the same way).
+    &[0xCA, 0xFE, 0xBA, 0xBE],
+    &[0xCA, 0xFE, 0xBA, 0xBF],
+    &[0xBE, 0xBA, 0xFE, 0xCA],
+    &[0xBF, 0xBA, 0xFE, 0xCA],
+];
 
 const BLOCKED_HANDLER_IDS: &[&str] = &[
     "com.apple.archiveutility",
@@ -64,6 +84,7 @@ pub enum OpenFileDeny {
     SecretExtension,
     SecretLocation,
     PrivateKey,
+    Executable,
     BlockedHandler,
     Unreadable,
     MissingPath,
@@ -82,6 +103,7 @@ impl OpenFileDeny {
             | Self::SecretExtension
             | Self::SecretLocation
             | Self::PrivateKey
+            | Self::Executable
             | Self::BlockedHandler => "permission_denied",
         }
     }
@@ -97,6 +119,7 @@ impl OpenFileDeny {
             Self::SecretExtension => "open_file_secret_extension",
             Self::SecretLocation => "open_file_secret_location",
             Self::PrivateKey => "open_file_private_key",
+            Self::Executable => "open_file_executable",
             Self::BlockedHandler => "open_file_blocked_handler",
             Self::Unreadable => "open_file_unreadable",
         }
@@ -122,6 +145,7 @@ impl OpenFileDeny {
                 "open_file refuses a file that looks like a private key. Nothing was opened."
             }
             Self::BlockedHandler => "open_file refuses this handler. Nothing was opened.",
+            Self::Executable => "open_file refuses a program or script. Nothing was opened.",
             Self::Unreadable => "open_file could not verify the path. Nothing was opened.",
         }
     }
@@ -181,8 +205,13 @@ pub fn guard_open_file(request: &OpenFileRequest<'_>) -> Result<PathBuf, OpenFil
             OpenFileDeny::SecretLocation
         });
     }
-    if looks_like_private_key(&resolved)? {
-        return Err(OpenFileDeny::PrivateKey);
+    if let Some(sample) = read_sample(&resolved)? {
+        if sample_is_private_key(&sample) {
+            return Err(OpenFileDeny::PrivateKey);
+        }
+        if sample_is_executable(&sample) {
+            return Err(OpenFileDeny::Executable);
+        }
     }
     Ok(resolved)
 }
@@ -587,26 +616,38 @@ fn resolve_existing_links(path: &Path, roots: &[PathBuf]) -> Result<PathBuf, Ope
     Ok(acc)
 }
 
-fn looks_like_private_key(path: &Path) -> Result<bool, OpenFileDeny> {
+/// The first bytes of a regular file. None for a missing path and for anything that is not a file.
+fn read_sample(path: &Path) -> Result<Option<Vec<u8>>, OpenFileDeny> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(OpenFileDeny::Unreadable),
     };
     if !meta.file_type().is_file() {
-        return Ok(false);
+        return Ok(None);
     }
-    let mut file = std::fs::File::open(path).map_err(|_| OpenFileDeny::Unreadable)?;
+    let file = std::fs::File::open(path).map_err(|_| OpenFileDeny::Unreadable)?;
     use std::io::Read;
-    let mut buf = [0_u8; SNIFF_BYTES];
-    let n = file.read(&mut buf).map_err(|_| OpenFileDeny::Unreadable)?;
-    let sample = &buf[..n];
-    Ok(sample_is_private_key(sample))
+    let mut sample = Vec::with_capacity(SNIFF_BYTES);
+    file.take(SNIFF_BYTES as u64)
+        .read_to_end(&mut sample)
+        .map_err(|_| OpenFileDeny::Unreadable)?;
+    Ok(Some(sample))
+}
+
+fn sample_is_executable(sample: &[u8]) -> bool {
+    EXECUTABLE_MAGIC
+        .iter()
+        .any(|magic| sample.starts_with(magic))
 }
 
 fn contains_slice(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
+
+#[cfg(test)]
+#[path = "open_file_executable_tests.rs"]
+mod executable_tests;
 
 #[cfg(test)]
 mod tests {

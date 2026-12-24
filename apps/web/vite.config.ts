@@ -88,7 +88,7 @@ function devCspInlineScriptHashesPlugin(): Plugin {
 }
 
 const LIVE_VISUAL_SHELL_CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src blob: data:; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms";
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src blob: data:; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; webrtc 'block'; frame-ancestors 'self'; sandbox allow-scripts allow-forms";
 
 /**
  * Dev-only middleware: serves `/live-visual-shell.html` with its own zero-egress CSP header so

@@ -236,6 +236,8 @@ function createHttpMcpClient(endpoint: string, extraHeaders: Record<string, stri
     const id = nextId++;
     const response = await fetch(endpoint, {
       method: "POST",
+      // Bearer and key headers go to this endpoint only: a 3xx fails below as a not-ok answer.
+      redirect: "manual",
       headers: headers(),
       body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
       signal,
@@ -257,6 +259,7 @@ function createHttpMcpClient(endpoint: string, extraHeaders: Record<string, stri
   const notify = async (method: string, params?: unknown, signal?: AbortSignal) => {
     await fetch(endpoint, {
       method: "POST",
+      redirect: "manual",
       headers: headers(),
       body: JSON.stringify({ jsonrpc: "2.0", method, params }),
       signal,

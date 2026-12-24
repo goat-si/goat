@@ -27,6 +27,7 @@ fn html_csp_blocks_external_egress_and_forbids_allow_same_origin() {
         "object-src 'none'",
         "base-uri 'none'",
         "form-action 'none'",
+        "webrtc 'block'",
         "sandbox allow-scripts allow-forms",
     ] {
         assert!(
