@@ -72,6 +72,12 @@ describe("a Codex call on v2 by default", () => {
       Object.defineProperty(this, "onopen", { get: () => null, set: () => {} });
       queueMicrotask(() => this.onclose?.());
     }
+    /** A close by the page reaches its own close event, as in a browser. */
+    override close(code?: number) {
+      const open = this.readyState === 1;
+      super.close();
+      if (open && code === 4000) queueMicrotask(() => this.onclose?.());
+    }
   }
 
   beforeEach(() => {
@@ -279,11 +285,23 @@ describe("a Codex call on v2 by default", () => {
   });
 
   it("does not take a session up again whose audio connection died with the socket", async () => {
-    const socket = await call();
+    await call();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     host.down = true;
-    drop(socket);
+    drop(FakeSocket.instances.at(-1)!);
     failPeer();
+    await waitsForTheHost();
+  });
+
+  it("waits for the host too when the audio fails before the page knows its socket is dead", async () => {
+    await call();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    host.down = true;
+    failPeer();
+    await waitsForTheHost();
+  });
+
+  async function waitsForTheHost() {
     await vi.advanceTimersByTimeAsync(20_000);
     // Nothing to do while the host is away: the call waits for it.
     expect({ starts: host.starts, snapshot: getLiveVoiceSnapshot().reconnecting }).toEqual({ starts: 1, snapshot: true });
@@ -293,7 +311,7 @@ describe("a Codex call on v2 by default", () => {
     await flush();
     expect({ starts: host.starts, stops: host.stops }).toEqual({ starts: 2, stops: ["live-1"] });
     expect(getLiveVoiceSnapshot()).toMatchObject({ sessionId: "live-2", state: "listening", reconnecting: false });
-  });
+  }
 
   it("obeys the kill switch while the host is away, even if a ticket request hangs", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });

@@ -626,8 +626,8 @@ async function openWebRtc(gen: number): Promise<string | undefined> {
     onRemoteStream: (stream) => {
       if (typeof Audio !== "undefined") activeAudioElement = adoptAssistantAudioElement(new Audio(), stream);
     },
-    // While the event socket is away the host may be out of reach too: onReattach looks at the peer again.
-    onFailed: () => (activeSocket === null || activeSocket.readyState === WebSocket.OPEN) && handleSocketClosed(gen),
+    // The host may be out of reach too. A close that is not final waits for it, and onReattach looks at the peer again.
+    onFailed: () => (gen === activeGeneration && activeSocket ? activeSocket.close(4000) : handleSocketClosed(gen)),
   });
   if (gen !== activeGeneration) {
     stopMediaStream(created?.media ?? null);

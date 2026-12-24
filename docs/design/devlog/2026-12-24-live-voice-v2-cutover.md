@@ -139,6 +139,10 @@ text on the card. Each fix below has a regression test that failed first, except
 - R6 (P3, no test of its own): an action without words is left out of the card instead of shown as a raw code.
 - R7 (P3): a close that follows a sideband failure before the answer no longer cuts the wait for the answer.
 
+Round 2 at `3b24a51e197`: GO, no P0 or P1, all findings but R4 closed. One new P2, fixed after it with a test that failed first: when the audio failed while
+the page still believed its socket was open and the host was out of reach, the renewal failed at once and ended the call. The page now closes that socket with
+code 4000, which the host treats as a loss, and the call waits for the host like after any other loss. This last fix was not reviewed again.
+
 ## Visual change
 
 `LiveActivityCard.tsx` keeps its layout, sizes and styles, and no CSS changed. A host job that waits for the person now uses the approval form that client
