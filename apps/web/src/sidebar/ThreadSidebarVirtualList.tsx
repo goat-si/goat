@@ -182,6 +182,7 @@ export type SidebarVirtualItem =
       readonly parentKey: string;
       readonly depth: number;
       readonly hidden: number;
+      readonly page?: number | undefined;
     }
   | {
       readonly kind: "thread";
@@ -218,6 +219,7 @@ export interface BuildSidebarVirtualItemsInput {
     readonly remaining?: (key: string) => number;
     /** An external job can be open before any of its threads is here. */
     readonly isExpanded?: (key: string) => boolean;
+    readonly pageOf?: (key: string) => number | undefined;
     readonly sectionOf: (child: EnvironmentThreadShell) => SidebarSection;
   };
 }
@@ -248,7 +250,7 @@ export function buildSidebarVirtualItems(input: BuildSidebarVirtualItemsInput): 
     });
     orderedThreadIds.push(threadId);
     const hidden = (children?.length ?? 0) - (shown?.length ?? 0) + (launch?.remaining?.(key) ?? 0);
-    const more = () => { if (hidden > 0) items.push({ kind: "launch-more", key: "launch-more:" + key, parentKey: key, depth: depth + 1, hidden }); };
+    const more = () => { if (hidden > 0) items.push({ kind: "launch-more", key: "launch-more:" + key, parentKey: key, depth: depth + 1, hidden, page: launch?.pageOf?.(key) }); };
     if (!launch || !children || !shown?.length) {
       if (!children && launch?.isExpanded?.(key)) more();
       return;
@@ -579,7 +581,7 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
           if (item.kind === "launch-more") {
             return (
               <ul role="presentation" className="m-0 list-none p-0 pb-px" style={indent}>
-                <LaunchGroupMore parentKey={item.parentKey} hidden={item.hidden} onShowAll={props.onShowMore} />
+                <LaunchGroupMore parentKey={item.parentKey} hidden={item.hidden} page={item.page} onShowAll={props.onShowMore} />
               </ul>
             );
           }

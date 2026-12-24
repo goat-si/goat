@@ -68,11 +68,11 @@ function NeedsYouTile({ card, answering, onAnswer, onOpen }: { readonly card: Th
   const t = useWebT();
   const summary = card.needsYou?.summary || card.latestAnswerExcerpt;
   return (
-    <li data-job-needs-you={keyOf(card)} data-worker-frame="" className={answering ? ANSWERING : TILE}>
+    <li data-job-needs-you={keyOf(card)} className={answering ? ANSWERING : TILE}>
       <div className="flex min-w-0 items-center gap-2">
-        <span data-panel-title="" tabIndex={-1} dir="auto" className="min-w-0 flex-1 truncate font-medium text-foreground text-sm">{card.title}</span>
-        <Button variant="ghost-muted" size="compact" aria-expanded={answering} onClick={onAnswer}>{t(answering ? "externalJobs.closeAnswer" : "externalJobs.answer")}</Button>
-        <Button variant="ghost-muted" size="compact" onClick={onOpen}>{t("externalJobs.openThread")}</Button>
+        <span dir="auto" className="min-w-0 flex-1 truncate font-medium text-foreground text-sm">{card.title}</span>
+        <Button variant="ghost-muted" size="compact" aria-expanded={answering} aria-label={t(answering ? "externalJobs.closeAnswer" : "externalJobs.answer") + ": " + card.title} onClick={onAnswer}>{t(answering ? "externalJobs.closeAnswer" : "externalJobs.answer")}</Button>
+        <Button variant="ghost-muted" size="compact" aria-label={t("externalJobs.openThread") + ": " + card.title} onClick={onOpen}>{t("externalJobs.openThread")}</Button>
       </div>
       <Place card={card} />
       {answering ? <div className="pt-1"><AnswerDock card={card} onOpen={onOpen} /></div>
@@ -142,7 +142,7 @@ function Header({ client, job, projectName }: { readonly client: JobsHost; reado
   return (
     <header data-job-header="" className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-3">
       <div className="flex min-w-0 flex-1 basis-72 flex-col gap-1">
-        <h1 className="flex min-w-0 items-center gap-2 font-semibold text-base text-foreground"><JobClientIcon client={job.client} className="size-4 shrink-0" /><span dir="auto" className="min-w-0 truncate">{job.title}</span></h1>
+        <h1 data-panel-title="" tabIndex={-1} className="flex min-w-0 items-center gap-2 font-semibold text-base text-foreground"><JobClientIcon client={job.client} className="size-4 shrink-0" /><span dir="auto" className="min-w-0 truncate">{job.title}</span></h1>
         <p className="truncate text-muted-foreground text-xs">{[t("externalJobs.origin", { client: job.client.label }), projectName, job.branch].filter(Boolean).join(" · ")}</p>
         <p data-job-status="" role="status" className="text-foreground text-sm tabular-nums">{status}</p>
         {problem === null ? null : <p data-job-problem="" role="alert" className="text-foreground text-sm">{problem}</p>}
@@ -171,7 +171,7 @@ export function JobMissionControl({ client, jobId, projectName, onOpenThread, on
   const listed = useJobs(client).active.find((job) => job.id === jobId);
   const at = useJobThreads(client, jobId);
   const active = useLiveCards(at.detail?.active ?? NO_CARDS);
-  /** undefined: the first question is open. null: the person closed it. */
+  /** The question that is open. It stays open until it is answered, also when a newer one comes in. null: the person closed it. */
   const [answering, setAnswering] = useState<string | null | undefined>(undefined);
   const newChat = <Button variant="outline" size="compact" onClick={onNewChat}>{t("externalJobs.newChat")}</Button>;
   if (served === false) return <Notice state="unsupported" title={t("externalJobs.unsupported.title")} help={t("externalJobs.unsupported.help")}>{newChat}</Notice>;
@@ -184,9 +184,10 @@ export function JobMissionControl({ client, jobId, projectName, onOpenThread, on
   }
   const asking = active.filter(waits);
   const running = active.filter(works);
-  const open = answering === undefined ? (asking[0] ? keyOf(asking[0]) : null) : answering;
+  const open = answering === null || asking.some((card) => keyOf(card) === answering) ? answering : asking[0] ? keyOf(asking[0]) : undefined;
+  if (open !== answering) setAnswering(open);
   return (
-    <div data-job-mission-control={jobId} className="min-h-0 flex-1 overflow-y-auto">
+    <div data-job-mission-control={jobId} data-worker-frame="" className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-7 px-6 pt-6 pb-10">
         <Header client={client} job={job} projectName={projectName} />
         {asking.length > 0 ? (
@@ -204,12 +205,13 @@ export function JobMissionControl({ client, jobId, projectName, onOpenThread, on
         {at.detail.activeTruncated ? <p className="text-muted-foreground text-xs">{t("externalJobs.activeTruncated")}</p> : null}
         <Outputs jobId={jobId} pullRequests={at.detail.pullRequests} artifacts={at.detail.artifacts} />
         {at.completed.length > 0 ? (
-          <Section name="completed" label={t("externalJobs.completed")} count={job.counts.done}>
+          <Section name="completed" label={t("externalJobs.completed")} count={job.counts.done + job.counts.failed}>
             <ul className="-mx-2 flex flex-col gap-px">
               {at.completed.map((card) => (
                 <li key={keyOf(card)} className="list-none">
                   <button type="button" data-job-completed={keyOf(card)} onClick={() => onOpenThread(keyOf(card))} className={LINK + " flex h-8 w-full min-w-0 items-center gap-3 rounded-md px-2 text-left hover:bg-accent"}>
-                    <span dir="auto" className="min-w-0 flex-1 truncate text-foreground text-sm">{card.title}</span>
+                    <span dir="auto" className={"min-w-0 flex-1 truncate text-foreground text-sm" + (card.unread ? " font-semibold" : "")}>{card.title}</span>
+                    {card.status === "failed" ? <span data-job-failed="" className="shrink-0 text-error-foreground text-xs">{t("sidebar.sections.status.failed")}</span> : null}
                     {card.machine ? <span className="max-w-[30%] shrink-0 truncate text-muted-foreground text-xs">{card.machine.name}</span> : null}
                     <span className="shrink-0 text-muted-foreground text-xs tabular-nums"><RelativeTimeLabel timestamp={card.lastActivityAt ?? card.updatedAt} /></span>
                   </button>

@@ -20,19 +20,26 @@ function host() {
   let status: ((status: object | null) => void) | null = null;
   const commands: Array<{ type: string; jobId?: string; completedCursor?: string }> = [];
   const lookupProjectCards = vi.fn(async (_keys: readonly string[]) => true);
+  const cards$ = { settled: true, tell: () => {} };
+  /** The threads the host has as active, and a gate that holds its next answers. */
+  const world = { active: 1, gate: Promise.resolve() as Promise<void> };
   const client = {
     joinFeed: (make: (send: (f: ClientFrame) => void, next: (p: string) => string) => NonNullable<typeof feed>) => { feed = make((f) => sent.push(f), (p) => p + sent.length); feed.onOpen(); return feed; },
     watchHostStatus: (cb: NonNullable<typeof status>) => { status = cb; cb(null); return () => {}; },
     lookupProjectCards,
+    getSnapshot: () => ({ state: { cardsCaughtUp: cards$.settled } }),
+    subscribe: (tell: () => void) => { cards$.tell = tell; return () => {}; },
     command: async (frame: (typeof commands)[number]) => {
       commands.push(frame);
+      const active = world.active;
+      await world.gate;
       const page = frame.completedCursor ? { completedThreads: cards(25, 25), completedNextCursor: undefined } : { completedThreads: cards(0, 25), completedNextCursor: "c1" };
-      return { ok: true, value: { externalJobDetail: { job: wire("j1"), activeThreads: frame.completedCursor ? [] : cards(100, 1), pullRequests: [], artifacts: [], ...page } } };
+      return { ok: true, value: { externalJobDetail: { job: wire("j1"), activeThreads: frame.completedCursor ? [] : cards(100, active), pullRequests: [], artifacts: [], ...page } } };
     },
   };
   const jobs = (active: WireJob[], changedJobIds: string[] = []) =>
     feed!.onFrame({ type: "external_jobs", subId: (sent.at(-1) as { subId: string }).subId, active, activeTotal: active.length, pastTotal: 2, archivedTotal: 0, changedJobIds } as unknown as HostFrame);
-  return { client: client as never, sent, commands, lookupProjectCards, jobs, status: (value: object | null) => status!(value), reopen: () => { feed!.onClosed(); feed!.onOpen(); } };
+  return { client: client as never, sent, commands, lookupProjectCards, jobs, world, settle: (now: boolean) => { cards$.settled = now; cards$.tell(); }, status: (value: object | null) => status!(value), reopen: () => { feed!.onClosed(); feed!.onOpen(); } };
 }
 
 async function mount(h: ReturnType<typeof host>, jobId: string | null) {
@@ -86,5 +93,59 @@ test("jobs that are not on screen load no thread, and a reconnect reads the open
   expect(view.jobs().active).toHaveLength(1);
   await view.act(() => { h.status({ externalJobs: true }); h.jobs([wire("j1")]); });
   expect(h.commands).toHaveLength(2);
+  await view.end();
+});
+
+test("a job that changed while it was off screen is read again when it is opened, with the old threads shown meanwhile", async () => {
+  const h = host();
+  const first = await mount(h, "j1");
+  await first.act(() => { h.status({ externalJobs: true }); h.jobs([wire("j1")]); });
+  await first.end();
+  const elsewhere = await mount(h, null);
+  h.world.active = 2;
+  await elsewhere.act(() => h.jobs([wire("j1")], ["j1"]));
+  expect(h.commands).toHaveLength(1);
+  await elsewhere.end();
+  let open = () => {};
+  h.world.gate = new Promise((done) => { open = done; });
+  const back = await mount(h, "j1");
+  expect(back.shown().detail?.active).toHaveLength(1);
+  await back.act(() => open());
+  expect(back.shown().detail?.active).toHaveLength(2);
+  await back.end();
+});
+
+test("a change during a read, or during the next page, starts one more read", async () => {
+  const h = host();
+  const view = await mount(h, "j1");
+  for (const start of [() => { h.status({ externalJobs: true }); h.jobs([wire("j1")]); }, () => void loadMoreThreads(h.client, "j1")]) {
+    let open = () => {};
+    h.world.gate = new Promise((done) => { open = done; });
+    await view.act(start);
+    h.world.active += 1;
+    await view.act(() => { h.jobs([wire("j1")], ["j1"]); h.jobs([wire("j1")], ["j1"]); });
+    await view.act(() => open());
+    expect(view.shown()).toMatchObject({ loading: false });
+    expect(view.shown().detail?.active).toHaveLength(h.world.active);
+  }
+  expect(h.commands).toHaveLength(4);
+  expect(view.shown().completed).toHaveLength(50);
+  await view.end();
+});
+
+test("the cards are asked for once the client's own card read has ended, and a lookup that failed is tried again first", async () => {
+  const h = host();
+  const view = await mount(h, "j1");
+  h.settle(false);
+  await view.act(() => { h.status({ externalJobs: true }); h.jobs([wire("j1")]); });
+  expect(h.lookupProjectCards).not.toHaveBeenCalled();
+  h.lookupProjectCards.mockResolvedValueOnce(false);
+  await view.act(() => h.settle(true));
+  expect(h.lookupProjectCards.mock.calls[0]?.[0]).toHaveLength(26);
+  expect(view.shown()).toMatchObject({ again: true, next: "c1" });
+  expect(view.shown().error).not.toBeNull();
+  await view.act(() => loadMoreThreads(h.client, "j1"));
+  expect(h.commands.at(-1)).toEqual({ type: "external_job_detail", jobId: "j1" });
+  expect(view.shown()).toMatchObject({ again: false, error: null });
   await view.end();
 });

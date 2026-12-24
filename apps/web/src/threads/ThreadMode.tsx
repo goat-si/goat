@@ -645,7 +645,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       rowRef={setWorkspaceRow} panelInline={panelInline} chatAway={panelInline && rightPanel.maximized}
       rightPanel={<V1Boundary data-right-panel-column="" style={{ display: "flex", flex: panelInline && rightPanel.maximized ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
         <div data-sidebar-state={inlineSidebarOpen ? "expanded" : "collapsed"} style={{ display: "contents" }}>
-        <V1ThreadRightPanel threadId={ui.threadId} {...(jobId === null ? {} : { panelKey: panelKeyOf(ui) ?? undefined, pullRequestSource: (at: { repository: string; number: number }) => jobPullRequestSource(client, jobId, at) })} cwd={effectiveThreadCwd(selected)} container={workspaceRow} onOpenThread={openFromThread} onOpenThreadKey={openThreadKey}
+        <V1ThreadRightPanel threadId={ui.threadId} {...(jobId === null ? {} : { panelKey: panelKeyOf(ui) ?? undefined, pullRequestSource: (at: { host?: string | undefined; repository: string; number: number }) => jobPullRequestSource(client, jobId, at) })} cwd={effectiveThreadCwd(selected)} container={workspaceRow} onOpenThread={openFromThread} onOpenThreadKey={openThreadKey}
           agentsCount={panelAgents.total}
           {...(boardHere && selected ? {
             boardSurface: (visible: boolean) => <Suspense fallback={null}><LazyBoard part="panel" key={selectedKey} client={client} threadId={selected.id} machine={selected.machine} visible={visible} onOpenThread={openThreadKey} /></Suspense>,

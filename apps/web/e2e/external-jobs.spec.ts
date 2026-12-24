@@ -123,6 +123,10 @@ test("a stopped job leaves Priority, says what it could not stop, and lands in P
   const { page, done } = await open(browser);
   await row(page, "job-docs").locator("[data-sidebar-row]").first().click();
   const job = view(page, "job-docs");
+  // An open list of past jobs takes the finished one in by itself.
+  const openList = page.locator("[data-past-external-job]");
+  await page.locator("[data-past-external-jobs-toggle]").click();
+  await expect(openList).toHaveCount(2);
   await page.evaluate(() => { (window as unknown as { __goat2Fake: Fake }).__goat2Fake.externalJobs.unreachable.add("xj-docs"); });
   const stop = async () => { await job.locator("[data-job-stop]").click(); await page.getByRole("alertdialog").getByRole("button").last().click(); };
   await stop();
@@ -130,6 +134,8 @@ test("a stopped job leaves Priority, says what it could not stop, and lands in P
   await page.evaluate(() => { (window as unknown as { __goat2Fake: Fake }).__goat2Fake.externalJobs.unreachable.clear(); });
   await stop();
   await expect(row(page, "job-docs")).toHaveCount(0);
+  await expect(openList).toHaveCount(3);
+  await page.locator("[data-past-external-jobs-toggle]").click();
   // The open view stays and now lists the thread as completed.
   await expect(job.locator("[data-job-completed]")).toHaveCount(1);
   const past = page.locator("[data-past-external-jobs-toggle]");
@@ -160,5 +166,35 @@ test("the long list opens a job whose threads are not here yet", async ({ browse
   await expect(children(page).filter({ hasText: "Convert old invoices" })).toBeVisible();
   await expect(children(page).filter({ hasText: "Map old invoice fields" }).first()).toBeAttached();
   expect(await requests(page)).toEqual(["external_job_detail"]);
+  await done();
+});
+
+test("search finds a finished job's thread that the host holds back, and opens it", async ({ browser }) => {
+  const { page, done } = await open(browser);
+  await page.locator('input[aria-label="Search threads"]').fill("old feature flags");
+  const found = page.locator("[data-thread-sidebar-list]").getByText("Remove the old feature flags").first();
+  await expect(found).toBeVisible();
+  await found.click();
+  await expect(page.getByRole("heading", { name: "Remove the old feature flags" }).or(page.getByLabel("Remove the old feature flags", { exact: true })).first()).toBeVisible();
+  await done();
+});
+
+test("a second question does not close the one being answered, and a changed job is current when opened again", async ({ browser }) => {
+  const { page, done } = await open(browser);
+  await row(page, "job-billing").locator("[data-sidebar-row]").first().click();
+  const job = view(page, "job-billing");
+  await expect(job.getByText("US dollars")).toBeVisible();
+  const ask = (id: string) => page.evaluate((thread) => {
+    const fake = (window as unknown as { __goat2Fake: { touch: (t: object, patch: object) => void; world: { threads: Record<string, object> } } }).__goat2Fake;
+    fake.touch(fake.world.threads[thread]!, { status: "needs_you", needsYou: { kind: "question", summary: "Keep both filters?" } });
+  }, id);
+  await ask("xj-search");
+  await expect(job.locator("[data-job-needs-you]")).toHaveCount(2);
+  await expect(job.getByText("US dollars")).toBeVisible();
+  await row(page, "job-docs").locator("[data-sidebar-row]").first().click();
+  await expect(view(page, "job-docs")).toBeVisible();
+  await ask("xj-export");
+  await row(page, "job-billing").locator("[data-sidebar-row]").first().click();
+  await expect(job.locator("[data-job-needs-you]")).toHaveCount(3);
   await done();
 });

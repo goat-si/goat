@@ -1,6 +1,6 @@
 import { observeSidebarSpinner } from "./sidebarSpinner";
 import { useSidebarBranch, withoutRemovedCheckout } from "./useSidebarBranch";
-import { ROW_ACTIVE, ROW_CARD_BODY, ROW_DETAIL_LINE, ROW_FRAME, ROW_IDLE, ROW_LINE_1, ROW_LINE_2, ROW_SLIM, rowCardHeight } from "./sidebarRowFrame";
+import { ROW_ACTIVE, ROW_CARD_BODY, ROW_DETAIL_LINE, ROW_FRAME, ROW_IDLE, ROW_LINE_1, ROW_LINE_2, ROW_SLIM, rowCardHeight } from "../../sidebar/sidebarRowFrame.ts";
 import { JumpHintBadge } from "./SidebarJumpHintBadge";
 import { sidebarWorkingLabel } from "./sidebarWorkingLabel";
 import { ThreadHoverCard, ThreadHoverCardPopup } from "../ThreadHoverCard";

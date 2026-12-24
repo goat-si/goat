@@ -13,8 +13,8 @@ export const JobMissionControlSlot = deferredSurface<JobMissionControlProps>(
 );
 
 /** The thread a pull request tab of the job's panel reads from: its folder, on its machine. */
-export function jobPullRequestSource(client: HostClient, jobId: string, at: { readonly repository: string; readonly number: number }) {
-  const found = readJobThreads(client, jobId).detail?.pullRequests.find(({ pullRequest: pr }) => pr.number === at.number && pr.repository.toLowerCase() === at.repository.toLowerCase());
+export function jobPullRequestSource(client: HostClient, jobId: string, at: { readonly host?: string | undefined; readonly repository: string; readonly number: number }) {
+  const found = readJobThreads(client, jobId).detail?.pullRequests.find(({ pullRequest: pr }) => pr.number === at.number && pr.host.toLowerCase() === (at.host ?? "github.com").toLowerCase() && pr.repository.toLowerCase() === at.repository.toLowerCase());
   if (!found) return null;
   const threadId = threadKey(found.threadId, found.machine);
   const card = findThreadCard(client.getSnapshot().state.cards, threadId);

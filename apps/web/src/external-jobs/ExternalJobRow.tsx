@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { GitBranchIcon } from "../components/solar/index.tsx";
-import { ROW_ACTIVE, ROW_CARD_BODY, ROW_DETAIL_LINE, ROW_FRAME, ROW_IDLE, ROW_LINE_1, ROW_LINE_2, ROW_SLIM, rowCardHeight } from "../components/sidebar/sidebarRowFrame.ts";
+import { ROW_ACTIVE, ROW_CARD_BODY, ROW_DETAIL_LINE, ROW_FRAME, ROW_IDLE, ROW_LINE_1, ROW_LINE_2, ROW_SLIM, rowCardHeight } from "../sidebar/sidebarRowFrame.ts";
 import "../i18n/groups/externalJobs.ts";
 import { useWebT } from "../i18n/index.ts";
 import { cn } from "../lib/utils.ts";
@@ -12,7 +12,7 @@ import { TopSectionRowStatus } from "../sidebar/TopSectionRowStatus.tsx";
 import { textDirection } from "../textDirection.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { JobClientIcon } from "./JobClientIcon.tsx";
-import { useJobThreads, type JobsHost } from "./jobsStore.ts";
+import { loadJob, useJobThreads, type JobsHost } from "./jobsStore.ts";
 import type { ExternalJob } from "./model.ts";
 
 interface Props {
@@ -38,7 +38,13 @@ function FirstThreads({ client, jobId }: { readonly client: JobsHost; readonly j
   const t = useWebT();
   const { detail, loading, error } = useJobThreads(client, jobId);
   if (error === null && (detail || !loading)) return null;
-  return <p role="status" data-job-threads={error === null ? "loading" : "failed"} className="px-3 py-1 pl-7 text-sidebar-muted-foreground text-xs">{error ?? t("externalJobs.loading")}</p>;
+  const line = "px-3 py-1 pl-7 text-left text-sidebar-muted-foreground text-xs";
+  if (error === null) return <p role="status" data-job-threads="loading" className={line}>{t("externalJobs.loading")}</p>;
+  return (
+    <button type="button" data-job-threads="failed" onClick={() => void loadJob(client, jobId)} className={line + " w-full cursor-pointer rounded-md outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"}>
+      {error} {t("externalJobs.retry")}
+    </button>
+  );
 }
 
 export function ExternalJobRow(props: Props) {
@@ -52,7 +58,6 @@ export function ExternalJobRow(props: Props) {
     <li data-thread-item={props.rowKey} data-external-job={job.id} className={cn("list-none", !slim && "py-0.5")}>
       <div
         role="button" tabIndex={0} data-sidebar-row={props.rowKey} data-sidebar-parent={props.navigationParent} aria-current={active ? "page" : undefined}
-        aria-label={[job.title, t("externalJobs.badge"), origin].join(", ")}
         onClick={props.onOpen}
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget || isImeComposingEvent(event) || (event.key !== "Enter" && event.key !== " ")) return;

@@ -146,7 +146,7 @@ export interface V1ThreadRightPanelProps {
   readonly threadId: string | null;
   /** An open external job (no thread) keeps its tabs under its own key, and names the thread each pull request came from. */
   readonly panelKey?: string | undefined;
-  readonly pullRequestSource?: ((at: { readonly repository: string; readonly number: number }) => { readonly threadId: string; readonly cwd: string | null } | null) | undefined;
+  readonly pullRequestSource?: ((at: { readonly host?: string | undefined; readonly repository: string; readonly number: number }) => { readonly threadId: string; readonly cwd: string | null } | null) | undefined;
   /** The thread's workspace folder; v1 offers terminal and files only with an active project. */
   readonly cwd: string | null;
   /** The row the panel shares with the chat column (v1 workspaceLayoutElement): caps the panel's width. */

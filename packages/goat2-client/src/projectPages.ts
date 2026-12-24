@@ -140,7 +140,8 @@ export class ProjectCardPager {
     }
   }
 
-  get partial() { return this.all.some(page => page.remaining > 0); }
+  /** Whether the host holds threads this client does not. One that folds external jobs never counts their threads in a page. */
+  get partial() { return this.jobFold.foldExternalJobs === true || this.all.some(page => page.remaining > 0); }
 
   private publish(pages: readonly ProjectPageState[]) {
     if (!pages.length && !this.all.length) return;

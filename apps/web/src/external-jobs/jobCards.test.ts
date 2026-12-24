@@ -13,7 +13,7 @@ const card = (id: string, more: Partial<ThreadCard> & { externalJobId?: string }
   ({ ...blankCard(id, "user", id, AT, { botId: null, parent: null, model: "gpt-6", cwd: "/repo", projectId: "goat" }), ...more }) as ThreadCard;
 const map = (...cards: ThreadCard[]) => Object.fromEntries(cards.map((c) => [c.machine ? c.machine.nodeId + "/" + c.id : c.id, c]));
 const state = (active: ExternalJob[], more: Partial<JobsState> = {}): JobsState => ({ complete: true, active, pastCount: 0, ...more });
-const plain = { openThreadId: null, searching: false };
+const plain = { openThreadId: null, searching: false, sections: [] };
 
 test("a host without jobs keeps the same map", () => {
   const cards = map(card("a"), card("b", { externalJobId: "j1" }));
@@ -77,4 +77,10 @@ test("unchanged cards and jobs keep their identity, so the list derives only wha
   const second = project({ ...cards, b: card("b", { title: "Renamed" }) }, jobs, plain);
   expect(second["a"]).toBe(first["a"]);
   expect(second[jobCardId("j1")]).toBe(first[jobCardId("j1")]);
+});
+
+test("a finished job's thread stays where a person put it", () => {
+  const cards = map(card("mine", { externalJobId: "old" }), card("moved", { externalJobId: "old", organizedParentThreadId: null }), card("quiet", { externalJobId: "old" }));
+  const sections = [{ id: "s", title: "Mine", collapsed: false, members: ["mine"] }];
+  expect(Object.keys(createJobCards()(cards, state([]), { ...plain, sections })).sort()).toEqual(["mine", "moved"]);
 });

@@ -19,7 +19,7 @@ const keyOf = (thread: { environmentId: string; id: string }) => scopedThreadKey
 
 function partition(cards: ThreadCard[], jobs: ExternalJob[]) {
   const map = Object.fromEntries(cards.map((c) => [threadKey(c.id, c.machine), c]));
-  const rows = createJobCards()(map, { complete: true, active: jobs, pastCount: 0 }, { openThreadId: null, searching: false });
+  const rows = createJobCards()(map, { complete: true, active: jobs, pastCount: 0 }, { openThreadId: null, searching: false, sections: [] });
   return deriveSidebarPartition({
     previous: null, shellsData: deriveSidebarShells(rows, keyOf as never, { localNodeId: "this-node" }),
     scopedKeys: null, admittedThreadKeys: null, projectScopeKey: null, sidebarThreadSortOrder: "updated_at", releaseVersion: 0,

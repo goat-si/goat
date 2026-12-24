@@ -159,6 +159,11 @@ describe("desktop push and launch paging", () => {
     deliver({ type: "cards_caught_up", subId: cards().subId, cardSeq: 1 });
     void client.projectPages.next(client.projectPages.getSnapshot()[0]!);
     expect(cards().projectPage).toMatchObject({ kind: "next", projectId: "p", foldExternalJobs: true });
+    // Every page is here, and the host still holds job threads: search and an opened thread ask it.
+    client.projectPages.replace([]);
+    expect(client.projectPages.partial).toBe(true);
+    void client.projectPages.search("billing");
+    expect(cards().projectPage).toEqual({ kind: "search", query: "billing" });
     transition("closed");
     transition("open");
     deliver({ type: "host_status", subId: statusId(), launchPages: true });

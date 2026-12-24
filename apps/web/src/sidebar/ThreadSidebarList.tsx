@@ -235,7 +235,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const projectScopeKey = scopedKeys === null ? null : JSON.stringify([[...scopedKeys].sort(), admittedThreadKeys ? [...admittedThreadKeys].sort() : []]);
   const scopedProjectIds = widensScope ? undefined : scopedProjectIdsOf(projectGroups, search.scopeKeys);
   const memberPages = scopedKeys === null ? pages : pages.filter(page => scopedKeys.has(pageScope(page)));
-  const launchHeld = launchPages.some((page) => page.remaining > 0);
+  const launchHeld = pager?.jobFold.foldExternalJobs === true || launchPages.some((page) => page.remaining > 0);
   const threadSearch = usePagedThreadSearch(memberPages.some((page) => page.remaining > 0) || launchHeld ? pager : undefined,
     search.query, scopedProjectIds, memberPages, shellsData.shells, scopedKeys, launchHeld);
   useEffect(() => { if (widensScope) clearThreadSidebarScope(); }, [widensScope]);
@@ -380,7 +380,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         snoozedOpen: props.snoozedOpen,
         settledRows: shelf.rendered, settledControls: shelf.controls, settledOrder,
         settledCount: shelf.count, foldOpen: props.foldOpen, keyOf, openKey: openKeyOf,
-        launch: { layout: rowLayout, childrenByParentKey: fold.childrenByParentKey, shownChildren: shownChildrenOf, sectionOf: foldedSectionOf, remaining, isExpanded: groups.isExpanded },
+        launch: { layout: rowLayout, childrenByParentKey: fold.childrenByParentKey, shownChildren: shownChildrenOf, sectionOf: foldedSectionOf, remaining, isExpanded: groups.isExpanded, pageOf: (key) => summaries.get(key)?.page },
         isUnread: (key) => cardByKey.get(key)?.unread === true,
       })
     : null;

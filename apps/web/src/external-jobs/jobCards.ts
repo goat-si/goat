@@ -3,6 +3,7 @@
 // sees these cards (threads/thread-mode/sidebarCards.tsx): no command, search on the host or other reader does.
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { LOCAL_HOST_ENVIRONMENT_ID, resolveLauncherOwnerNode, threadKey } from "../host/threadIdentity.ts";
+import type { TopSections } from "../sidebar/topSections.ts";
 import { jobCardId, type ExternalJob, type JobsState } from "./model.ts";
 
 type Cards = Readonly<Record<string, ThreadCard>>;
@@ -11,6 +12,8 @@ export interface JobCardsView {
   readonly openThreadId: string | null;
   /** Search lists every thread, those of finished jobs too. */
   readonly searching: boolean;
+  /** Threads in a section that the person made. */
+  readonly sections: TopSections["sections"];
 }
 
 export const EXTERNAL_JOB_KIND = "external_job";
@@ -67,6 +70,7 @@ const isLive = (card: ThreadCard) => card.activeRunId != null || card.needsYou !
 
 function place(cards: Cards, jobs: JobsState, view: JobCardsView): Cards {
   const active = new Set(jobs.active.map((job) => job.id));
+  const placed = new Set(view.sections.flatMap((section) => section.members));
   const rows: Record<string, ThreadCard> = {};
   for (const job of jobs.active) rows[jobCardId(job.id)] = launcherCardOf(job);
   for (const key in cards) {
@@ -75,7 +79,7 @@ function place(cards: Cards, jobs: JobsState, view: JobCardsView): Cards {
     const jobId = jobIdOf(card);
     if (jobId !== null && active.has(jobId)) rows[key] = hasOwnPlace(card, cards) ? card : linked(card, jobId);
     // The host has named every active job, so this one has finished: "Past external jobs" holds its quiet threads.
-    else if (jobId === null || !jobs.complete || view.searching || key === view.openThreadId || card.pinnedAt != null || isLive(card)) rows[key] = card;
+    else if (jobId === null || !jobs.complete || view.searching || key === view.openThreadId || card.pinnedAt != null || card.organizedParentThreadId !== undefined || placed.has(key) || isLive(card)) rows[key] = card;
   }
   return rows;
 }
@@ -85,7 +89,7 @@ export function createJobCards() {
   let last: { readonly cards: Cards; readonly jobs: JobsState; readonly view: JobCardsView; readonly rows: Cards } | null = null;
   return (cards: Cards, jobs: JobsState, view: JobCardsView): Cards => {
     if (!jobs.complete && jobs.active.length === 0) return cards;
-    if (last?.cards === cards && last.jobs === jobs && last.view.openThreadId === view.openThreadId && last.view.searching === view.searching) return last.rows;
+    if (last?.cards === cards && last.jobs === jobs && last.view.openThreadId === view.openThreadId && last.view.searching === view.searching && last.view.sections === view.sections) return last.rows;
     const rows = place(cards, jobs, view);
     last = { cards, jobs, view, rows };
     return rows;

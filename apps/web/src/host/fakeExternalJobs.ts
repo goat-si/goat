@@ -25,7 +25,7 @@ export interface FakeJobsPort {
   readonly stop: (thread: FakeThread) => void;
   readonly read: (thread: FakeThread) => void;
 }
-type Seen = { readonly type: string; readonly jobId?: string; readonly completedCursor?: string; readonly state?: string; readonly cursor?: string; readonly projectPage?: { readonly kind: string; readonly threadIds?: readonly string[] } };
+type Seen = { readonly type: string; readonly jobId?: string; readonly completedCursor?: string; readonly state?: string; readonly cursor?: string; readonly projectPage?: { readonly kind: string; readonly query?: string; readonly threadIds?: readonly string[] } };
 type Incoming = Seen & { readonly subId?: string; readonly reqId?: string };
 
 export const jobOfCard = (card: ThreadCard) => (card as { readonly externalJobId?: string }).externalJobId;
@@ -37,9 +37,10 @@ export class FakeExternalJobs {
   readonly seen: Seen[] = [];
   /** Threads that a Stop does not reach, as on a machine that went offline. */
   readonly unreachable = new Set<string>();
-  /** Finished threads whose cards the client asked for: the host sends their changes from then on. */
   private readonly subs = new Set<string>();
   private queued = false;
+  /** Card reads: their answers are no change of a job. */
+  private readonly reads = new Set<string>();
   readonly jobs: ReadonlyArray<FakeJob>;
   private readonly port: FakeJobsPort;
 
@@ -47,7 +48,7 @@ export class FakeExternalJobs {
     this.port = port;
     this.jobs = jobs;
     port.onFrame((frame) => {
-      if (frame.type !== "card_changed" || jobOfCard(frame.card) === undefined || this.queued) return;
+      if (frame.type !== "card_changed" || jobOfCard(frame.card) === undefined || this.queued || this.reads.has(frame.subId)) return;
       this.queued = true;
       queueMicrotask(() => { this.queued = false; for (const subId of this.subs) this.emitJobs(subId, this.jobs.map((job) => job.id)); });
     });
@@ -90,10 +91,13 @@ export class FakeExternalJobs {
         return true;
       }
       if (frame.type === "unsubscribe") return this.subs.delete(subId);
-      if (frame.type !== "subscribe_cards" || frame.projectPage?.kind !== "lookup") return false;
+      if (frame.type !== "subscribe_cards" || (frame.projectPage?.kind !== "lookup" && frame.projectPage?.kind !== "search")) return false;
       this.seen.push(frame);
-      for (const id of frame.projectPage.threadIds ?? []) {
-        const card = this.port.world.threads[id]?.card;
+      const { threadIds = [], query } = frame.projectPage;
+      const found = query === undefined ? threadIds.map((id) => this.port.world.threads[id]?.card)
+        : Object.values(this.port.world.threads).map((thread) => thread.card).filter((card) => card.title.toLowerCase().includes(query.toLowerCase()));
+      this.reads.add(subId);
+      for (const card of found) {
         if (card) this.port.emit({ type: "card_changed", subId, card });
       }
       this.port.emit({ type: "card_page", subId, pages: [] } as unknown as HostFrame);
