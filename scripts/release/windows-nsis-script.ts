@@ -2,6 +2,8 @@
 // split out of package-platform-release.ts, which re-exports it.
 import { readdir } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
+import { desktopChannelIdentity } from "../../apps/desktop/src/app/desktopChannel.ts";
+import { desktopAppUserModelId, desktopToastActivatorClsid } from "../../apps/desktop/src/notifications/desktopPlatformIdentity.ts";
 import type { ReleaseChannel } from "./release-types.ts";
 
 function escapeNsisString(value: string): string {
@@ -160,7 +162,8 @@ export function buildWindowsNsisScript(params: {
   const stageDir = escapeNsisString(params.stageDir);
   const outputExePath = escapeNsisString(params.outputExePath);
   const regKey = params.channel === "nightly" ? "GOAT2Nightly" : "GOAT2";
-  const aumid = params.channel === "nightly" ? "si.goat.goat2.nightly" : "si.goat.goat2";
+  const identity = desktopChannelIdentity(params.channel);
+  const aumid = desktopAppUserModelId(identity);
   const deleteFileLines = params.uninstallInventory.files.flatMap((rel, index) => [
     `  IfFileExists "$INSTDIR\\${escapeNsisString(rel)}" 0 goat2_un_file_${index}_done`,
     "  ClearErrors",
@@ -550,6 +553,8 @@ export function buildWindowsNsisScript(params: {
     `  Delete "$SMPROGRAMS\\${appName}.lnk"`,
     `  DeleteRegKey HKCU "${uninstallKey}"`,
     `  DeleteRegKey HKCU "${aumidKey}"`,
+    // Written by Electron for notification clicks (windows_toast_activator.cc EnsureCLSIDRegistry).
+    `  DeleteRegKey HKCU "Software\\Classes\\CLSID\\${desktopToastActivatorClsid(identity)}"`,
     `  DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "${aumid}"`,
     `  DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run" "${aumid}"`,
     `  Delete "${protocolProof}"`,
