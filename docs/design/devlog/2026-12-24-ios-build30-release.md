@@ -38,6 +38,7 @@ merges and the integration.
 
 ## TestFlight
 
+- Pull request: https://github.com/goat-si/goat/pull/7244.
 - Archived and uploaded from 30385f7f1f before the pull request, by order of the owner. App Store Connect build
   6a3fdde5-9962-4866-9a0c-363320ab3681. VALID and in testing for Internal and GOAT 2 Native Beta since 2026-12-24 16:33 KST.
 - Signed IPA: Apple Distribution, 1.0.0 (30), name GOAT2, release Pen channel, signature verified, dSYM matches, no TestFlight link.
@@ -71,17 +72,23 @@ Release apps on the iOS 27.0 simulator, in Korean, driven through Phone Use:
   - Long thread, nothing running: after slow drags every row stayed where it was let go, and a fling rested where it stopped. On the way down
     the feed reached its end without a step back, and Latest went away.
   - The same thread while tools ran: the rows stood at the same points in five looks over 30 seconds.
-  - Composer during the run: "무엇이든 물어보세요", Hangul from the Korean keyboard, and Return for a new line. The messages above did not move.
-  - Approval in the Inbox: 취소, 거절, 항상 허용, 승인. A tap on 승인 reached the computer as "allow once".
+  - Composer during the run: "무엇이든 물어보세요", and Hangul from the Korean keyboard. The messages above did not move.
+  - Return for a new line, measured in the same thread with nothing running: the composer grew from 36 to 56 pt, and the seven rows still on
+    screen stood at the same points before and after. The draft with its new line was still there after leaving the thread.
+  - Approval in the Inbox: 취소, 거절, 항상 허용, 승인. A tap on 승인 reached the computer as "allow once". The card is readable in Dark too.
+  - Model picker: "Codex" and "work" as tabs of their own, and the picked account in the composer.
   - Library > Memory in Korean, and the 3D face in the Bots list.
 
 ## Open
 
 1. **P1, older than this build:** text that was not sent in a bot chat is lost when the chat is left. It is kept only in memory. Found by the
    live check of Build 29 (3 of 3 times). Threads keep their drafts. Planned for Build 31, and named in the notes for testers.
-2. P2: two bot chat tests of L2 fail now and then under load, on iOS 27.3 and by report always on iOS 26.0, also on L2 without the other lanes:
-   `testAReaderOfTheBotChatKeepsTheirPlace` and `testTheChatStaysAtTheEndOfAFastReply`. A reader of a bot chat can still lose their line while a
-   fast reply is written. The bot chat still has a lazy stack, the thread feed has none any more.
+2. **P2, probably worse through this merge, cause not found:** `testAReaderOfTheBotChatKeepsTheirPlace`. On iOS 27.3 it failed 11 of 29 runs
+   alone on this branch and 0 of 20 on L2 alone. The load of the Mac was not the same for both. In ten rounds that took turns it was 1 of 10
+   against 0 of 10, at a load of about 12. A reader who scrolled up in a bot chat can lose their line while a fast reply is written. Of the code
+   L4 changed, the bot chat uses the row marker, which now reports its layout, and the rule for a chat stuck past its end. Look there first.
+   `testTheChatStaysAtTheEndOfAFastReply` fails under load on both: 13 of 29 here, 3 of 20 on L2, and 0 of 10 on either when the Mac was
+   quieter. On iOS 26.0 both failed 3 of 3 on L2 alone, as reported by L4.
 3. P3: the row of the next reply that is being written can claim the remembered place of an earlier one, within five seconds and only when both
    have about the same height. Fix: leave the ID of the streamed row out of the rows that arrive.
 4. P3: a link that names a paused account opens another account of that provider without a notice.
@@ -89,5 +96,6 @@ Release apps on the iOS 27.0 simulator, in Korean, driven through Phone Use:
 6. Some work-log words and the VoiceOver labels "Scroll to end" and "Start live voice" are English in Korean.
 7. The Rust library has no debug symbols in App Store Connect, so its frames in crash reports have no names.
 
-NOT RUN: a physical phone, two real computers, VoiceOver, iPad, iOS 18 and 26 simulators, the simulator suites with the Rust core linked, the opt-in CI
-jobs, a check of the translations by native speakers.
+NOT RUN: Return while a turn runs on the live app, a physical phone, two real computers, VoiceOver, iPad, iOS 18 and 26 simulators, the
+simulator suites with the Rust core linked, the simulator suites on the branch merged with a newer goat2, the opt-in CI jobs, a check of the
+translations by native speakers.
