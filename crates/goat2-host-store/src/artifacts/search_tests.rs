@@ -256,3 +256,142 @@ fn an_update_during_the_backfill_keeps_the_newer_text() {
     assert_eq!(hits(&store, "removed"), Vec::<String>::new());
     assert!(!store.query(&query("newer")).unwrap().indexing);
 }
+
+/// Runs the sweep up to its merge of the content index and a few steps into it.
+fn sweep_into_the_merge(store: &ArtifactStore) -> Sweep {
+    let mut sweep = Sweep::default();
+    while !sweep.is_merging() {
+        store.sweep_step(&mut sweep).unwrap();
+    }
+    for _ in 0..3 {
+        store.sweep_step(&mut sweep).unwrap();
+    }
+    assert!(sweep.is_merging(), "the index is too small for this test");
+    sweep
+}
+
+#[test]
+fn a_word_deleted_during_the_merge_leaves_at_the_next_sweep() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let first = create(&store, "first", "removed before");
+    // The merge copies words in order, so this one is copied by its first step.
+    let second = create(&store, "second", "0000secret");
+    for part in 0..8 {
+        let mut conn = store.writer();
+        let tx = conn.transaction().unwrap();
+        for n in 0..12 {
+            let text: String = (0..6_000).map(|w| format!("w{part}x{n}x{w} ")).collect();
+            let digest = search::Digest::new(&ArtifactKind::Markdown, &text);
+            search::store_digest(&tx, &format!("filler-{part}-{n}"), "v", &digest).unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    delete(&store, &first);
+    let mut sweep = sweep_into_the_merge(&store);
+    delete(&store, &second);
+    while !sweep.is_done() {
+        store.sweep_step(&mut sweep).unwrap();
+    }
+    finish(&store, RecoveryReport::default());
+    assert!(!stored(&store, "0000secret"));
+}
+
+/// How the artifact is filed: its purpose and the rule that chose it.
+fn filed(store: &ArtifactStore, id: &ArtifactId) -> (String, Option<String>) {
+    store
+        .writer()
+        .query_row(
+            "SELECT purpose, purpose_rule FROM artifacts WHERE artifact_id = ?1",
+            [id.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+}
+
+const APP: &str = "<button>countme</button><script>let n = 0;</script>";
+
+#[test]
+fn a_text_that_cannot_be_read_now_is_filed_and_indexed_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, ids) = migrated(dir.path(), &[("Thing", APP)], None);
+    let id = &ids[0];
+    let try_now = || {
+        store.apply_rules(id);
+        finish(&store, RecoveryReport::default());
+    };
+    let assert_waiting = || {
+        assert_eq!(filed(&store, id), ("other".into(), None));
+        assert!(store.query(&query("countme")).unwrap().indexing);
+    };
+    // Every read is taken.
+    let permits: Vec<_> = (0..store.inner.limits.max_concurrent_reads)
+        .map(|_| store.inner.reads.try_acquire().unwrap())
+        .collect();
+    try_now();
+    drop(permits);
+    assert_waiting();
+    // The disk answers with an error: no system reads a folder as a file.
+    let blob = blobs::final_path(store.root(), &sha256_hex(APP.as_bytes()));
+    let aside = dir.path().join("aside");
+    std::fs::rename(&blob, &aside).unwrap();
+    std::fs::create_dir(&blob).unwrap();
+    try_now();
+    assert_waiting();
+    std::fs::remove_dir(&blob).unwrap();
+    std::fs::rename(&aside, &blob).unwrap();
+    finish(&store, RecoveryReport::default());
+    assert_eq!(filed(&store, id).0, "app");
+    assert_eq!(hits(&store, "countme"), ["Thing"]);
+}
+
+#[test]
+fn a_failed_step_does_not_keep_the_artifacts_after_it_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let texts: Vec<String> = (0..40).map(|n| format!("common text {n}")).collect();
+    let texts: Vec<(&str, &str)> = texts.iter().map(|text| ("t", text.as_str())).collect();
+    let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let once = failed.clone();
+    let hook: FailHook = Arc::new(move |at| {
+        if at == FailPoint::SweepBeforeFiling && !once.swap(true, Ordering::SeqCst) {
+            return FailAction::FailIo;
+        }
+        FailAction::Continue
+    });
+    let (store, _) = migrated(dir.path(), &texts, Some(hook));
+    let mut sweep = Sweep::default();
+    let mut errors = 0;
+    while !sweep.is_done() {
+        errors += usize::from(store.sweep_step(&mut sweep).is_err());
+    }
+    assert_eq!(errors, 1);
+    assert_eq!(hits(&store, "common").len(), 8, "the second batch of 32");
+    finish(&store, RecoveryReport::default());
+    assert_eq!(hits(&store, "common").len(), 40);
+}
+
+#[test]
+fn the_backfill_stops_at_the_free_space_floor() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(migrated(dir.path(), &[("a", "alpha")], None));
+    let mut cfg = config(dir.path());
+    cfg.limits.min_free_disk_bytes = u64::MAX;
+    let store = ArtifactStore::open(cfg).unwrap().0;
+    finish(&store, RecoveryReport::default());
+    let page = store.query(&query("alpha")).unwrap();
+    assert!(page.items.is_empty() && page.indexing);
+    drop(store);
+    let store = open(dir.path());
+    finish(&store, RecoveryReport::default());
+    assert_eq!(hits(&store, "alpha"), ["a"]);
+}
+
+#[test]
+fn a_very_long_search_uses_its_longest_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let short: String = (b'a'..=b't').map(|c| format!("{} ", c as char)).collect();
+    create(&store, "without", &short);
+    create(&store, "with", &format!("{short} zebra"));
+    assert_eq!(hits(&store, &format!("{short} zebra")), ["with"]);
+}

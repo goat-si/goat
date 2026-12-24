@@ -29,8 +29,8 @@ enum Stage {
     Totals,
     /// Artifacts after this id still need to be filed and indexed.
     Library(String),
-    /// Whether the next step starts the merge that drops deleted words.
-    Words(bool),
+    /// The merge that drops deleted words, with what [search::merge_step] continues from.
+    Words(Option<i64>),
     Done,
 }
 
@@ -54,6 +54,12 @@ impl Sweep {
     #[cfg(test)]
     pub(super) fn listed_storage(&self) -> bool {
         matches!(self.stage, Stage::Storage(Some(_)))
+    }
+
+    /// The merge of the content index began and is not finished.
+    #[cfg(test)]
+    pub(super) fn is_merging(&self) -> bool {
+        matches!(self.stage, Stage::Words(Some(_)))
     }
 
     pub fn is_done(&self) -> bool {
@@ -84,13 +90,16 @@ impl ArtifactStore {
     pub fn sweep_step(&self, sweep: &mut Sweep) -> Result<(), ArtifactStoreError> {
         let report = &mut sweep.report;
         let (next, result) = match std::mem::replace(&mut sweep.stage, Stage::Done) {
-            Stage::RefCounts(after) => match self.sweep_ref_counts(&after, report) {
-                Ok(Some(last)) => (Stage::RefCounts(last), Ok(())),
-                done => (
-                    Stage::BlobFiles([blobs::sha_dir(&self.inner.root)].into(), VecDeque::new()),
-                    done.map(|_| ()),
-                ),
-            },
+            Stage::RefCounts(after) => {
+                let mut last = after.clone();
+                let result = self.sweep_ref_counts(&mut last, report);
+                let next = if last == after {
+                    Stage::BlobFiles([blobs::sha_dir(&self.inner.root)].into(), VecDeque::new())
+                } else {
+                    Stage::RefCounts(last)
+                };
+                (next, result)
+            }
             Stage::BlobFiles(mut outer, mut inner) => {
                 let result = self.sweep_blob_files(&mut outer, &mut inner, report);
                 let done = outer.is_empty() && inner.is_empty();
@@ -122,12 +131,18 @@ impl ArtifactStore {
                 (next, result)
             }
             Stage::Totals => (Stage::Library(String::new()), self.sweep_totals()),
-            Stage::Library(after) => match self.sweep_library(&after) {
-                Ok(Some(last)) => (Stage::Library(last), Ok(())),
-                done => (Stage::Words(true), done.map(|_| ())),
-            },
-            Stage::Words(first) => match self.sweep_words(first) {
-                Ok(true) => (Stage::Words(false), Ok(())),
+            Stage::Library(after) => {
+                let mut last = after.clone();
+                let result = self.sweep_library(&mut last);
+                let next = if last == after {
+                    Stage::Words(None)
+                } else {
+                    Stage::Library(last)
+                };
+                (next, result)
+            }
+            Stage::Words(started) => match self.sweep_words(started) {
+                Ok(Some(started)) => (Stage::Words(Some(started)), Ok(())),
                 done => (Stage::Done, done.map(|_| ())),
             },
             Stage::Done => (Stage::Done, Ok(())),
@@ -136,14 +151,14 @@ impl ArtifactStore {
         result
     }
 
-    /// Repairs the reference counts of the next blob rows; answers the last hash it looked at. A
-    /// referenced row carries no grace stamp, and an unreferenced one without a stamp starts its
-    /// grace now.
+    /// Repairs the reference counts of the blob rows after `after` and moves it to the last one,
+    /// before the work, so a failure skips these rows only. At the end it stays. A referenced row
+    /// carries no grace stamp, and an unreferenced one without a stamp starts its grace now.
     fn sweep_ref_counts(
         &self,
-        after: &str,
+        after: &mut String,
         report: &mut RecoveryReport,
-    ) -> Result<Option<String>, ArtifactStoreError> {
+    ) -> Result<(), ArtifactStoreError> {
         const WRONG: &str =
             "(SELECT COUNT(*) FROM artifact_versions v WHERE v.blob_sha256 = blobs.blob_sha256)";
         let mut conn = self.writer();
@@ -153,11 +168,12 @@ impl ArtifactStore {
         let last: Option<String> = tx
             .query_row(
                 "SELECT MAX(blob_sha256) FROM (SELECT blob_sha256 FROM blobs WHERE blob_sha256 > ?1 ORDER BY blob_sha256 LIMIT ?2)",
-                params![after, BATCH as i64],
+                params![*after, BATCH as i64],
                 |r| r.get(0),
             )
             .map_err(sql)?;
-        let Some(last) = last else { return Ok(None) };
+        let Some(last) = last else { return Ok(()) };
+        let after = std::mem::replace(after, last.clone());
         let repaired = tx
             .execute(
                 &format!("UPDATE blobs SET ref_count = {WRONG} WHERE blob_sha256 > ?1 AND blob_sha256 <= ?2 AND ref_count != {WRONG}"),
@@ -172,7 +188,7 @@ impl ArtifactStore {
         stamp_unreferenced(&tx, self.now())?;
         tx.commit().map_err(sql)?;
         report.ref_counts_repaired += repaired as u64;
-        Ok(Some(last))
+        Ok(())
     }
 
     /// Looks into the next blob folders for files no row names.
@@ -275,14 +291,16 @@ impl ArtifactStore {
     }
 
     /// Files the next artifacts by the current purpose rules (after a migration or a rule change)
-    /// and indexes the ones whose document is missing or old; answers the last id it looked at.
-    fn sweep_library(&self, after: &str) -> Result<Option<String>, ArtifactStoreError> {
+    /// and indexes the ones whose document is missing or old. `after` moves as in
+    /// [Self::sweep_ref_counts]. An artifact whose text cannot be read now waits for the next
+    /// sweep, and on a nearly full disk so does every document.
+    fn sweep_library(&self, after: &mut String) -> Result<(), ArtifactStoreError> {
         let rows: Vec<(ArtifactId, u32, String, bool)> = {
             let conn = self.reader()?;
             let mut stmt = conn
                 .prepare_cached("SELECT a.artifact_id, a.latest_version, a.latest_version_id, d.version_id IS a.latest_version_id FROM artifacts a LEFT JOIN artifact_search_docs d ON d.artifact_id = a.artifact_id WHERE a.artifact_id > ?1 ORDER BY a.artifact_id LIMIT ?2")
                 .map_err(sql)?;
-            stmt.query_map(params![after, ARTIFACTS as i64], |r| {
+            stmt.query_map(params![*after, ARTIFACTS as i64], |r| {
                 Ok((
                     ArtifactId::new(r.get::<_, String>(0)?),
                     r.get(1)?,
@@ -294,9 +312,12 @@ impl ArtifactStore {
             .collect::<Result<_, _>>()
             .map_err(sql)?
         };
-        let Some(last) = rows.last().map(|row| row.0.as_str().to_owned()) else {
-            return Ok(None);
+        let Some(last) = rows.last() else {
+            return Ok(());
         };
+        *after = last.0.as_str().to_owned();
+        let has_room = disk::available_bytes(&self.inner.root)
+            .is_some_and(|free| free >= self.inner.limits.min_free_disk_bytes);
         let mut filed = Vec::new();
         let mut digests = Vec::new();
         for (id, version, version_id, indexed) in rows {
@@ -306,14 +327,14 @@ impl ArtifactStore {
                     .rule
                     .as_deref()
                     .is_some_and(|rule| rule.starts_with(purpose::VERSION))
+                && let Ok(interactive) = self.is_interactive(&input)
             {
-                let interactive = self.is_interactive(&input);
                 filed.push((input, interactive));
             }
-            if !indexed {
+            if !indexed && has_room {
                 let digest = match self.read(&id, Some(version)) {
                     Ok(content) => search::Digest::new(&content.artifact.kind, &content.text),
-                    Err(e) if matches!(e.code, Code::Busy | Code::NotFound) => continue,
+                    Err(e) if e.code != Code::Corrupt => continue,
                     // A damaged text gets an empty document, so the index still completes.
                     Err(_) => search::Digest::default(),
                 };
@@ -342,18 +363,18 @@ impl ArtifactStore {
             }
             tx.commit().map_err(sql)?;
         }
-        Ok(Some(last))
+        Ok(())
     }
 
     /// Takes the words of deleted and replaced texts out of the content index.
-    fn sweep_words(&self, first: bool) -> Result<bool, ArtifactStoreError> {
+    fn sweep_words(&self, started: Option<i64>) -> Result<Option<i64>, ArtifactStoreError> {
         let mut conn = self.writer();
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql)?;
-        let more = search::merge_step(&tx, first)?;
+        let next = search::merge_step(&tx, started)?;
         tx.commit().map_err(sql)?;
-        Ok(more)
+        Ok(next)
     }
 
     /// Compares the running totals with the rows they stand for.

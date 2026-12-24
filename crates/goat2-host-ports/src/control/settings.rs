@@ -495,7 +495,7 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 71] = [
         key: "artifactStorageLimitGiB",
         value_type: "number",
         agent_writable: false,
-        description: "How much this machine's artifacts may use, in GiB (1 to 1024, default 10).",
+        description: "How much compressed text this machine's artifacts may use, in GiB (1 to 1024, default 10). The search index comes on top.",
     },
     SettingDescriptor {
         key: "keepAwakeDisplay",

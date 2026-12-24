@@ -34,7 +34,7 @@ impl Digest {
     }
 }
 
-/// Most words one search uses.
+/// Most words one search uses; of more, the longest, which leave the fewest artifacts.
 const MAX_WORDS: usize = 16;
 
 /// The artifacts whose latest version holds every word of a [match_expression].
@@ -51,6 +51,7 @@ pub(super) fn match_expression(words: &[String]) -> Option<String> {
         .collect();
     parts.sort_unstable();
     parts.dedup();
+    parts.sort_by_key(|part| std::cmp::Reverse(part.len()));
     parts.truncate(MAX_WORDS);
     (!parts.is_empty()).then(|| parts.join(" AND "))
 }
@@ -113,27 +114,42 @@ pub(super) fn stored_summary(
 }
 
 /// One bounded step that rewrites index segments without the words of deleted and replaced
-/// documents. `first` starts a merge of every segment; the later steps continue it. Answers
-/// whether more steps are needed.
-pub(super) fn merge_step(tx: &Transaction<'_>, first: bool) -> Result<bool, ArtifactStoreError> {
-    let dirty: bool = tx
+/// documents. The first step (`started` is `None`) begins a merge of every segment. Answers what
+/// the next step takes, or `None` at the end.
+///
+/// A document deleted while the merge runs may have its words in the part already written, so the
+/// index counts as clean only when `search_dirty` still is what it was at the start. Otherwise the
+/// next sweep merges again.
+pub(super) fn merge_step(
+    tx: &Transaction<'_>,
+    started: Option<i64>,
+) -> Result<Option<i64>, ArtifactStoreError> {
+    let dirty: i64 = tx
         .query_row("SELECT search_dirty FROM store_totals", [], |r| r.get(0))
         .map_err(sql)?;
-    if !dirty {
-        return Ok(false);
+    if dirty == 0 {
+        return Ok(None);
     }
     let before = tx.total_changes();
-    let pages = if first { -MERGE_PAGES } else { MERGE_PAGES };
+    let pages = if started.is_none() {
+        -MERGE_PAGES
+    } else {
+        MERGE_PAGES
+    };
     tx.execute(
         "INSERT INTO artifact_fts (artifact_fts, rank) VALUES ('merge', ?1)",
         [pages],
     )
     .map_err(sql)?;
+    let started = started.unwrap_or(dirty);
     // SQLite's own test for a finished merge: the command itself counts as one change.
-    let more = tx.total_changes() - before >= 2;
-    if !more {
-        tx.execute("UPDATE store_totals SET search_dirty = 0", [])
-            .map_err(sql)?;
+    if tx.total_changes() - before >= 2 {
+        return Ok(Some(started));
     }
-    Ok(more)
+    tx.execute(
+        "UPDATE store_totals SET search_dirty = 0 WHERE search_dirty = ?1",
+        [started],
+    )
+    .map_err(sql)?;
+    Ok(None)
 }
