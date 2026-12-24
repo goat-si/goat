@@ -1,8 +1,8 @@
 // Work Peek: a worker thread in the bot home's right panel (UX-AGENT-ACTION-01, owner D3/D4 2026-12-04). The bot chat no
 // longer shows task cards, so this panel carries them: what the task is for (the brief the bot gave it), where it is (the
-// latest humanized step, a live elapsed time), a Stop that says what stays, the result first once it ends, and the
-// activity anchored to the bottom-most latest work with tool batches collapsed by default, plus "Open in Threads" for the
-// full log. Loading, out of reach, a missing task and a failed load each say so (UX-STATE-01).
+// latest humanized step, a live elapsed time), a Stop that says what stays, the answer controls while it waits on the
+// person (WorkerAnswerDock.tsx), the result first once it ends, and the activity anchored to the bottom-most latest work
+// with tool batches collapsed by default, plus "Open in Threads" for the full log. Loading, out of reach, a missing task and a failed load each say so (UX-STATE-01).
 import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
@@ -30,12 +30,12 @@ import {
 } from "./workerStepPresentation.ts";
 import "./botHome.css";
 import { GeneralWorkTimeline } from "./GeneralWorkTimeline.tsx";
+import { WorkerAnswerDock } from "./WorkerAnswerDock.tsx";
 
 type Outcome = { readonly label: string; readonly detail: string | null; readonly next: string | null };
 
 function outcomeOf(card: ThreadCard, ranBefore: boolean, copy: BotHomeCopy): Outcome | null {
   const excerpt = card.latestAnswerExcerpt || null;
-  if (card.status === "needs_you") return { label: copy.peekOutcomeNeedsYou, detail: card.needsYou?.summary ?? excerpt, next: null };
   if (card.status === "failed" || card.latestRunOutcome === "failed") return { label: copy.peekOutcomeFailed, detail: excerpt, next: copy.peekFailedNext };
   // goat2_p7_host_events S1: the bot's tools were narrowed; the host's run.finished reason says so (v1
   // channelBotToolRevocation.ts:31 "Stopped: <name>'s tools changed").
@@ -263,7 +263,12 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
   const brief = t.hasOlder ? undefined : t.entries.find((e): e is Extract<TranscriptEntry, { kind: "user" }> => e.kind === "user" && e.source !== "system");
   const activity = brief ? t.entries.filter((e) => e.key !== brief.key) : t.entries;
   const latestStep = isRunning ? (latestStepText(t.entries, rawByKey, runningTools) ?? copy.peekStarting) : null;
-  const outcome = card && !isRunning ? outcomeOf(card, run !== null, copy) : null;
+  // A request the log holds open shows even before the card says so. Once the log resolved the last one, a card still
+  // behind that line is old news: neither its question nor the way to the thread comes back for that moment (#7221).
+  const resolvedSeq = view?.lines.findLast((line) => line.type === "request.resolved")?.seq ?? 0;
+  const waiting = card?.status === "needs_you";
+  const asking = t.openRequests.some((request) => request.kind !== "usage_limit") || (waiting && card.appliedSeq >= resolvedSeq);
+  const outcome = card && !isRunning && !waiting ? outcomeOf(card, run !== null, copy) : null;
   const stopState = stops[threadId] ?? null;
 
   // Anchor the Activity scroll container to the bottom-most latest work on open and while pinned to bottom.
@@ -463,6 +468,12 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
     </div>
   );
 
+  const answer = asking ? (
+    <Section label={copy.peekOutcomeNeedsYou} data-worker-answer="">
+      <WorkerAnswerDock key={threadId} card={card} threadId={threadId} thread={t} loading={!t.caughtUp && load !== "offline" && !view?.subscriptionError} onOpen={onOpen} />
+    </Section>
+  ) : null;
+
   if (general) {
     const last = view?.lines.findLast(line => line.type === "run.finished");
     const finished = last && (!card.latestRunCompletedAt || Date.parse(last.at) === Date.parse(card.latestRunCompletedAt))
@@ -483,6 +494,7 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
         now={Date.parse(nowIso)}
         elapsed={took}
         notice={view?.subscriptionError ? activityBody : load === "offline" ? copy.peekOfflineActivity : null}
+        answer={answer}
         stop={isRunning ? stopControl : null}
         open={onOpen}
       />,
@@ -492,7 +504,7 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
   return frame(
     <>
       <div className="bh-worker-title-block">
-        <div data-panel-title="" className="bh-worker-title">
+        <div data-panel-title="" tabIndex={-1} className="bh-worker-title">
           {card.title}
         </div>
         <div data-worker-meta="" className="bh-worker-meta">
@@ -515,6 +527,7 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
           {stopControl}
         </div>
       ) : null}
+      {answer}
       {outcome ? (
         <Section label={copy.peekResult} data-worker-result="">
           <div data-worker-result-outcome="" className="bh-worker-body" style={{ fontVariationSettings: '"wght" 600', fontWeight: 600 }}>{outcome.label}</div>
