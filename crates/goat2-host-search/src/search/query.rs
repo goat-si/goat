@@ -2,7 +2,7 @@
 
 use super::sqlite::ProgressHandlerGuard;
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use goat2_contracts::{ProjectId, ThreadId, ThreadSearchSource};
 use rusqlite::types::Value;
@@ -18,6 +18,10 @@ use super::{
     kind_from, kind_text, lock, parse_ms, parse_us, rowid_base, status_from, status_text,
 };
 
+/// Pieces of documents one search reads. A piece holds up to 16,000 characters.
+const DOCUMENT_HIT_LIMIT: usize = 200;
+/// Most time the query over documents may take, inside the search's own limit.
+const DOCUMENT_QUERY_TIMEOUT: Duration = Duration::from_secs(1);
 /// The title with curly apostrophes straight, for matching (the shown title keeps them).
 const TITLE_STRAIGHT: &str = "replace(replace(t.title, '’', ''''), '‘', '''')";
 /// Maximum wall-clock time a single SQLite search query may hold `SearchIndex::read`.
@@ -87,7 +91,13 @@ impl SearchIndex {
         // Declared after `snapshot` so it drops (clearing the handler) BEFORE `snapshot` rolls back.
         let _deadline_guard = ProgressHandlerGuard::install(conn, timeout, progress_ops)?;
         let (mut found, message_rows_capped) = match rules::build_message_search(query, true) {
-            Some(messages) => word_matches(conn, query, req, &messages, &eligible)?,
+            Some(messages) => {
+                let budget = Budget {
+                    until: Instant::now() + timeout,
+                    progress_ops,
+                };
+                word_matches(conn, query, req, &messages, &eligible, &budget)?
+            }
             // v1 `matchThreads` (ThreadSearch.ts:703-771, 783): a query of at least two
             // characters with no word long enough for messages (two Latin letters such as
             // "CI") still finds titles holding it, ASCII case ignored. A message filter leaves
@@ -147,6 +157,19 @@ struct Found {
 /// takes its thread's last update on the same scale.
 type OrderKey = (i64, i64, String);
 
+#[cfg(test)]
+thread_local! {
+    /// The query over documents ends at once on this thread.
+    pub(super) static NO_TIME_FOR_DOCUMENTS: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// The time a search has left, for the query over documents.
+struct Budget {
+    until: Instant,
+    progress_ops: i32,
+}
+
 /// Message and title matches for a query with a long word (v1 `ThreadSearch.search` hit rules).
 fn word_matches(
     conn: &Connection,
@@ -154,6 +177,7 @@ fn word_matches(
     req: &SearchRequest,
     messages: &MessageSearch,
     eligible: &Eligibility,
+    budget: &Budget,
 ) -> SearchResult<Matches> {
     let titles = rules::build_message_search(query, false)
         .expect("a query with a long token also has one without the index");
@@ -161,14 +185,51 @@ fn word_matches(
     let (rows, scan_capped) = if req.titles_only {
         (Vec::new(), false)
     } else {
-        message_hits(conn, messages, eligible, req)?
+        message_hits(conn, &MESSAGES, messages, eligible, req)?
     };
-    let message_rows_capped = scan_capped || rows.len() >= MESSAGE_HIT_LIMIT;
+    let mut message_rows_capped = scan_capped || rows.len() >= MESSAGE_HIT_LIMIT;
+    // A time or role filter asks for messages: a title is neither.
+    let title_rows = if req.filters_messages() {
+        Vec::new()
+    } else {
+        title_hits(conn, &titles, eligible)?
+    };
+    // Last and with a time limit of its own, so documents never cost a match found above. The limit
+    // ends with the query: what follows are lookups of single rows.
+    let documents = if req.titles_only {
+        Vec::new()
+    } else {
+        let left = budget.until.saturating_duration_since(Instant::now());
+        let found = {
+            let (limit, ops) = (left.min(DOCUMENT_QUERY_TIMEOUT), budget.progress_ops);
+            #[cfg(test)]
+            let (limit, ops) = if NO_TIME_FOR_DOCUMENTS.get() {
+                (Duration::ZERO, 1)
+            } else {
+                (limit, ops)
+            };
+            let _limit = ProgressHandlerGuard::install(conn, limit, ops)?;
+            message_hits(conn, &DOCUMENTS, messages, eligible, req)
+        };
+        match found {
+            Ok((documents, capped)) => {
+                message_rows_capped |= capped || documents.len() >= DOCUMENT_HIT_LIMIT;
+                documents
+            }
+            Err(super::SearchError::Sql(why))
+                if why.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) =>
+            {
+                message_rows_capped = true;
+                Vec::new()
+            }
+            Err(why) => return Err(why),
+        }
+    };
     let per_thread = req.hits_per_thread.clamp(1, HITS_PER_THREAD_MAX);
     let several = per_thread > 1;
     // Each thread's best hits, best first; an equal hit seen first (the newer one) stays first.
     let mut best: HashMap<String, Vec<Hit>> = HashMap::new();
-    for row in rows {
+    for row in rows.into_iter().chain(documents) {
         if !within_times(req, &row.created_at) {
             continue;
         }
@@ -183,6 +244,17 @@ fn word_matches(
             row,
         };
         let kept = best.entry(hit.row.thread.thread_id.clone()).or_default();
+        // A message and the files it carries give one hit: the best of them.
+        if !hit.row.file.is_empty()
+            && let Some(same) = kept.iter().position(|h| {
+                h.row.message_id == hit.row.message_id && h.row.run_id == hit.row.run_id
+            })
+        {
+            if !hit.better_than(&kept[same]) {
+                continue;
+            }
+            kept.remove(same);
+        }
         let at = kept
             .iter()
             .position(|h| hit.better_than(h))
@@ -211,8 +283,15 @@ fn word_matches(
             } else {
                 ThreadSearchSource::Assistant
             };
-            let rowid = hit.row.rowid;
-            let snippet = rules::build_search_snippet(&hit.text, hit.offset);
+            let rowid = if hit.row.file.is_empty() {
+                hit.row.rowid
+            } else {
+                carrying_message(conn, &hit.row)?
+            };
+            let mut snippet = rules::build_search_snippet(&hit.text, hit.offset);
+            if !hit.row.file.is_empty() {
+                snippet = format!("{}: {snippet}", hit.row.file);
+            }
             let hit = hit.row.thread.into_match(
                 source,
                 snippet,
@@ -227,11 +306,7 @@ fn word_matches(
             });
         }
     }
-    // A time or role filter asks for messages: a title is neither.
-    if req.filters_messages() {
-        return Ok((found, message_rows_capped));
-    }
-    for thread in title_hits(conn, &titles, eligible)? {
+    for thread in title_rows {
         if seen.contains(&thread.thread_id) {
             continue;
         }
@@ -289,7 +364,24 @@ fn short_title_matches(
     Ok((found, false))
 }
 
-/// A best-match candidate: the best word match, then what the person wrote, then the newest
+/// The rowid of the message that carries a document, for its neighbours; the document's own (the same
+/// time) when the message has no text of its own.
+fn carrying_message(conn: &Connection, piece: &MessageRow) -> SearchResult<i64> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT rowid FROM messages
+             WHERE thread_id = ?1 AND message_id = ?2 AND run_id = ?3 AND indexed = 1",
+        )?
+        .query_row(
+            [&piece.thread.thread_id, &piece.message_id, &piece.run_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(piece.rowid))
+}
+
+/// A best-match candidate: the best word match, then the message's own text before a file it carries,
+/// then what the person wrote, then the newest
 /// (ThreadSearch.ts:621 `compareHits`).
 struct Hit {
     quality: f64,
@@ -302,6 +394,10 @@ impl Hit {
     fn better_than(&self, other: &Hit) -> bool {
         if self.quality != other.quality {
             return self.quality > other.quality;
+        }
+        let own = |h: &Hit| h.row.file.is_empty();
+        if own(self) != own(other) {
+            return own(self);
         }
         let user = |h: &Hit| h.row.role == "user";
         if user(self) != user(other) {
@@ -368,6 +464,8 @@ struct MessageRow {
     run_id: String,
     /// The message's rowid: its time (see [super::alloc_rowid]).
     rowid: i64,
+    /// The file the text comes from; '' for the message's own text.
+    file: String,
 }
 
 const THREAD_COLUMNS: &str = "t.thread_id, t.title, t.project_id, t.status, t.updated_at, \
@@ -584,44 +682,79 @@ fn narrowing(column: &str, search: &MessageSearch, params: &mut Vec<Value>) -> S
     sql
 }
 
-/// The newest message candidates through the trigram or pair index.
+/// One set of rows a query reads: messages, or pieces of the documents they carry. Both have the
+/// same columns, and each has its own limits, so a long document never hides an older message.
+struct Source {
+    rows: &'static str,
+    search: &'static str,
+    pairs: &'static str,
+    /// SQL for the file name.
+    name: &'static str,
+    hit_limit: usize,
+}
+
+const MESSAGES: Source = Source {
+    rows: "messages",
+    search: "message_search",
+    pairs: "pair_search",
+    name: "''",
+    hit_limit: MESSAGE_HIT_LIMIT,
+};
+
+const DOCUMENTS: Source = Source {
+    rows: "document_text",
+    search: "document_search",
+    pairs: "document_pairs",
+    name: "m.name",
+    hit_limit: DOCUMENT_HIT_LIMIT,
+};
+
+/// The newest candidates of one source through its trigram or pair index.
 fn message_hits(
     conn: &Connection,
+    source: &Source,
     search: &MessageSearch,
     eligible: &Eligibility,
     req: &SearchRequest,
 ) -> SearchResult<(Vec<MessageRow>, bool)> {
+    let Source {
+        rows,
+        search: fts_table,
+        pairs: pair_table,
+        name,
+        hit_limit,
+    } = source;
     let mut params: Vec<Value> = Vec::new();
     let mut scan_capped = false;
     let sql = if let Some((pairs, long)) = &search.pair_match {
         params.push(Value::Text(pairs.clone()));
-        let bounds = time_bounds(req, "pair_search.rowid", &mut params);
+        let bounds = time_bounds(req, &format!("{pair_table}.rowid"), &mut params);
         params.extend(eligible.params.iter().cloned());
         let roles = role_filter(req, &mut params);
         let intersection = if let Some(long) = long {
             params.push(Value::Text(long.clone()));
-            "INTERSECT SELECT rowid FROM message_search WHERE message_search MATCH ?"
+            format!("INTERSECT SELECT rowid FROM {fts_table} WHERE {fts_table} MATCH ?")
         } else {
-            ""
+            String::new()
         };
         let narrow = narrowing("m.text", search, &mut params);
         format!(
             "WITH candidates AS MATERIALIZED (
-            SELECT pair_search.rowid FROM pair_search WHERE pair_search MATCH ?{bounds}
-            AND EXISTS (SELECT 1 FROM messages AS m JOIN threads AS t ON t.thread_id = m.thread_id
-                        WHERE m.rowid = pair_search.rowid AND {}{roles})
+            SELECT {pair_table}.rowid FROM {pair_table} WHERE {pair_table} MATCH ?{bounds}
+            AND EXISTS (SELECT 1 FROM {rows} AS m JOIN threads AS t ON t.thread_id = m.thread_id
+                        WHERE m.rowid = {pair_table}.rowid AND {}{roles})
             {intersection} ORDER BY 1 DESC LIMIT {MESSAGE_CANDIDATE_LIMIT}
-        ) SELECT {THREAD_COLUMNS}, m.message_id, m.role, m.text, m.created_at, m.run_id, m.rowid
-        FROM candidates c JOIN messages m ON m.rowid = c.rowid
+        ) SELECT {THREAD_COLUMNS}, m.message_id, m.role, m.text, m.created_at, m.run_id, m.rowid, {name}
+        FROM candidates c JOIN {rows} m ON m.rowid = c.rowid
         JOIN threads t ON t.thread_id = m.thread_id
-        WHERE {narrow} ORDER BY c.rowid DESC LIMIT {MESSAGE_HIT_LIMIT}",
+        WHERE {narrow} ORDER BY c.rowid DESC LIMIT {hit_limit}",
             eligible.sql
         )
     } else {
         match &search.fts_match {
             Some(fts) => {
                 params.push(Value::Text(fts.clone()));
-                let bounds = time_bounds(req, "message_search.rowid", &mut params);
+                let bounds = time_bounds(req, &format!("{fts_table}.rowid"), &mut params);
                 // How many of the newest index hits the filters may pass over. A thread or subtree
                 // search reads every hit of its few threads instead, so an older thread's messages
                 // are not crowded out by newer hits elsewhere.
@@ -632,8 +765,8 @@ fn message_hits(
                     let inner = time_bounds(req, "rowid", &mut params);
                     params.push(Value::Integer(MESSAGE_CANDIDATE_LIMIT as i64 - 1));
                     format!(
-                        " AND message_search.rowid >= coalesce((
-                     SELECT rowid FROM message_search WHERE message_search MATCH ?{inner}
+                        " AND {fts_table}.rowid >= coalesce((
+                     SELECT rowid FROM {fts_table} WHERE {fts_table} MATCH ?{inner}
                      ORDER BY rowid DESC LIMIT 1 OFFSET ?), -9223372036854775808)"
                     )
                 };
@@ -642,14 +775,14 @@ fn message_hits(
                 let narrow = narrowing("m.text", search, &mut params);
                 format!(
                     "SELECT {THREAD_COLUMNS}, m.message_id, m.role, m.text, m.created_at, m.run_id,
-                   m.rowid
-                 FROM message_search
-                 JOIN messages AS m ON m.rowid = message_search.rowid
+                   m.rowid, {name}
+                 FROM {fts_table}
+                 JOIN {rows} AS m ON m.rowid = {fts_table}.rowid
                  JOIN threads AS t ON t.thread_id = m.thread_id
-                 WHERE message_search MATCH ?{bounds}{window}
+                 WHERE {fts_table} MATCH ?{bounds}{window}
                    AND {}{roles} AND {narrow}
-                 ORDER BY message_search.rowid DESC
-                 LIMIT {MESSAGE_HIT_LIMIT}",
+                 ORDER BY {fts_table}.rowid DESC
+                 LIMIT {hit_limit}",
                     eligible.sql
                 )
             }
@@ -661,7 +794,7 @@ fn message_hits(
                 params.extend(eligible.params.iter().cloned());
                 let roles = role_filter(req, &mut params);
                 let filtered = format!(
-                    "FROM messages AS m JOIN threads AS t ON t.thread_id = m.thread_id
+                    "FROM {rows} AS m JOIN threads AS t ON t.thread_id = m.thread_id
                      WHERE m.indexed = 1{bounds} AND {}{roles}",
                     eligible.sql
                 );
@@ -673,10 +806,10 @@ fn message_hits(
                 let narrow = narrowing("m.text", search, &mut params);
                 format!("WITH candidates AS MATERIALIZED (
                     SELECT m.rowid {filtered} ORDER BY m.rowid DESC LIMIT {MESSAGE_CANDIDATE_LIMIT}
-                ) SELECT {THREAD_COLUMNS}, m.message_id, m.role, m.text, m.created_at, m.run_id, m.rowid
-                FROM candidates c JOIN messages m ON m.rowid = c.rowid
+                ) SELECT {THREAD_COLUMNS}, m.message_id, m.role, m.text, m.created_at, m.run_id, m.rowid, {name}
+                FROM candidates c JOIN {rows} m ON m.rowid = c.rowid
                 JOIN threads t ON t.thread_id = m.thread_id
-                WHERE {narrow} ORDER BY c.rowid DESC LIMIT {MESSAGE_HIT_LIMIT}")
+                WHERE {narrow} ORDER BY c.rowid DESC LIMIT {hit_limit}")
             }
         }
     };
@@ -691,6 +824,7 @@ fn message_hits(
                 created_at: r.get(13)?,
                 run_id: r.get(14)?,
                 rowid: r.get(15)?,
+                file: r.get(16)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;

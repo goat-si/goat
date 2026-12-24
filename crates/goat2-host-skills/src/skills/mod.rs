@@ -7,10 +7,16 @@
 //! - `list`: reads up to 16 KiB head of `<root>/<folder>/SKILL.md` and parses frontmatter
 //! - `remove`: strict folder-name validation (no path traversal) + `symlink_metadata` (`lstat`) so
 //!   symlinks unlink cleanly without deleting external target directories
+//! - Listings keep what they read of each root and watch it for changes ([catalog]).
 //! - `read_for_turn`: builds bounded `<goat_skill>` blocks + truncation/omission notice
 
 pub mod budget;
 pub mod builtin;
+mod catalog;
+// Workspace roots are not watched on Windows, and these tests use one.
+#[cfg(all(test, unix))]
+mod catalog_tests;
+mod catalog_watch;
 pub mod cloud_agents;
 mod disk;
 pub mod frontmatter;
@@ -30,12 +36,14 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use goat2_contracts::{
     GOAT_SKILL_NAME_PREFIX, GOAT_SKILL_SCOPE, GlobalSkillEntry, GlobalSkillsInventory, SkillSource,
     is_goat_skill_name, is_valid_skill_folder_name,
 };
 
+use self::catalog::Catalog;
 use self::disk::{
     dedup_aliases, is_safe_skill_file, merge_duplicate_entry, read_skill_meta_nofollow,
 };
@@ -100,13 +108,22 @@ pub enum GlobalSkillError {
 #[derive(Debug, Clone)]
 pub struct GlobalSkills {
     root: PathBuf,
+    /// Shared by every clone.
+    catalog: Arc<Catalog>,
 }
 
 impl GlobalSkills {
     pub fn new(global_skills_dir: impl Into<PathBuf>) -> Self {
         Self {
             root: global_skills_dir.into(),
+            catalog: Arc::default(),
         }
+    }
+
+    /// Calls `listener` after a skill of a root listed before was added, edited or removed on disk,
+    /// once per burst of changes. It runs on the watcher's thread, so it should hand its work on.
+    pub fn on_change(&self, listener: impl Fn() + Send + Sync + 'static) {
+        self.catalog.listen(Arc::new(listener));
     }
 
     pub fn for_data_dir(data_dir: &Path) -> Self {
@@ -215,8 +232,10 @@ impl GlobalSkills {
             opts.cwd,
             opts.home_dir,
             active_source,
-            true,
+            // One that is not there yet is watched for.
+            false,
         );
+        let scanned = self.catalog.skills_of(&roots);
 
         let mut by_realpath: HashMap<String, usize> = HashMap::new();
         let mut by_source_slug: HashMap<(SkillSource, Option<String>, String), usize> =
@@ -225,51 +244,28 @@ impl GlobalSkills {
         let mut seen_disk_slugs: HashSet<String> = HashSet::new();
         let mut skills: Vec<GlobalSkillEntry> = Vec::new();
 
-        for DiscoveredSkillRoot {
-            path: root,
-            source,
-            plugin_name,
-            confinement_root,
-        } in roots
-        {
-            if let Some(ref boundary) = confinement_root {
-                let Ok(canon_boundary) = fs::canonicalize(boundary) else {
-                    continue;
-                };
-                let Ok(root_real) = fs::canonicalize(&root) else {
-                    continue;
-                };
-                if !root_real.starts_with(&canon_boundary) {
-                    continue;
-                }
-            }
-            let mut entries = read_entries_lenient(&root);
-            entries.sort();
-            for folder in entries {
-                if !is_valid_skill_folder_name(&folder) {
-                    continue;
-                }
-                let dir = root.join(&folder);
-                if dir.parent() != Some(root.as_path())
-                    || !is_safe_skill_file(&dir, confinement_root.as_deref())
-                {
-                    continue;
-                }
-                let Ok(meta) = read_skill_meta_nofollow(&dir, confinement_root.as_deref()) else {
-                    continue;
-                };
-                let fm = parse_skill_frontmatter(&meta.head_text);
-                let (display_name, description, user_invocation_only, user_invocable) = match fm {
-                    SkillFrontmatter::Parsed {
-                        name,
-                        description,
-                        user_invocation_only,
-                        user_invocable,
-                    } => (name, description, user_invocation_only, user_invocable),
-                    SkillFrontmatter::Missing | SkillFrontmatter::Malformed => {
-                        (None, None, None, None)
-                    }
-                };
+        for (root, found) in roots.iter().zip(&scanned) {
+            let source = root.source;
+            let plugin_name = &root.plugin_name;
+            for skill in found.iter() {
+                let folder = skill.folder.clone();
+                let (display_name, description, user_invocation_only, user_invocable) =
+                    match &skill.frontmatter {
+                        SkillFrontmatter::Parsed {
+                            name,
+                            description,
+                            user_invocation_only,
+                            user_invocable,
+                        } => (
+                            name.clone(),
+                            description.clone(),
+                            *user_invocation_only,
+                            *user_invocable,
+                        ),
+                        SkillFrontmatter::Missing | SkillFrontmatter::Malformed => {
+                            (None, None, None, None)
+                        }
+                    };
                 let (name, slug) = if source == SkillSource::Goat {
                     let goat_prefixed = format!("{GOAT_SKILL_NAME_PREFIX}{folder}");
                     (goat_prefixed.clone(), goat_prefixed)
@@ -285,7 +281,7 @@ impl GlobalSkills {
                 if source != SkillSource::Goat && folder != slug {
                     candidate_aliases.push(folder.clone());
                 }
-                if let Some(ref plugin) = plugin_name {
+                if let Some(plugin) = plugin_name {
                     candidate_aliases.push(format!("{plugin}:{slug}"));
                     if folder != slug {
                         candidate_aliases.push(format!("{plugin}:{folder}"));
@@ -298,7 +294,7 @@ impl GlobalSkills {
                 seen_disk_slugs.insert(folder.to_ascii_lowercase());
 
                 // 1. Physical duplicate (same canonical realpath of SKILL.md).
-                if let Some(&idx) = by_realpath.get(&meta.realpath) {
+                if let Some(&idx) = by_realpath.get(&skill.realpath) {
                     merge_duplicate_entry(&mut skills[idx], source, &slug, &candidate_aliases);
                     by_source_slug
                         .entry((source, plugin_name.clone(), slug_lower))
@@ -313,7 +309,7 @@ impl GlobalSkills {
 
                 // 3. Cross-harness identical content (same (slug.to_lowercase(), content_hash)).
                 if let Some(&idx) =
-                    by_slug_hash.get(&(slug_lower.clone(), meta.content_hash.clone()))
+                    by_slug_hash.get(&(slug_lower.clone(), skill.content_hash.clone()))
                 {
                     merge_duplicate_entry(&mut skills[idx], source, &slug, &candidate_aliases);
                     by_source_slug
@@ -335,13 +331,13 @@ impl GlobalSkills {
                     && !disabled_by_plugin;
 
                 let idx = skills.len();
-                by_realpath.insert(meta.realpath.clone(), idx);
+                by_realpath.insert(skill.realpath.clone(), idx);
                 by_source_slug.insert((source, plugin_name.clone(), slug_lower.clone()), idx);
-                by_slug_hash.insert((slug_lower, meta.content_hash.clone()), idx);
+                by_slug_hash.insert((slug_lower, skill.content_hash.clone()), idx);
 
                 skills.push(GlobalSkillEntry {
                     name,
-                    path: dir.to_string_lossy().into_owned(),
+                    path: skill.dir.to_string_lossy().into_owned(),
                     scope: source.as_str().to_owned(),
                     enabled,
                     display_name,
@@ -350,8 +346,8 @@ impl GlobalSkills {
                     user_invocable,
                     source: Some(source),
                     slug: Some(slug),
-                    realpath: Some(meta.realpath),
-                    content_hash: Some(meta.content_hash),
+                    realpath: Some(skill.realpath.clone()),
+                    content_hash: Some(skill.content_hash.clone()),
                     aliases: (!candidate_aliases.is_empty()).then_some(candidate_aliases),
                     plugin_name: plugin_name.clone(),
                     also_in: None,
