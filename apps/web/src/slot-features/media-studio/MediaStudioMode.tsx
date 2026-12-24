@@ -2,7 +2,7 @@
 // library filters and the create options, the well is the gallery edge to edge with the prompt bar floating over it,
 // and any item opens full size in the lightbox. Generations run without a chat thread and land in the host's library.
 // It renders in the workspace's thread.stage slot (slot-features/media-studio/manifest.ts), which hands it the frame.
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { MEDIA_LIBRARY_FILTERS, type MediaLibraryFilter, type MediaLibraryItem } from "@goat2/client";
 import * as P from "../../paper/parts.tsx";
 import { useWebT } from "../../i18n/index.ts";
@@ -11,8 +11,7 @@ import { SETTINGS_SECRETS_PATH } from "../../settings/SettingsMode.tsx";
 import { resolveMediaFileUrl } from "../../media-gen/api.ts";
 import { ensureMediaCapabilitiesLoaded } from "../../media-gen/capabilitiesStore.ts";
 import { AlertSmallIcon, GalleryIcon, KeyIcon, MediaImageIcon, MediaVideoIcon, StarIcon, CloseSmallIcon } from "../../media-gen/icons.tsx";
-import { MediaGallery, MediaGalleryEmpty, MediaGallerySkeleton } from "./MediaGallery.tsx";
-import { MediaLightbox } from "../../media-gen/MediaLightbox.tsx";
+import { MediaGallery, MediaGalleryEmpty, MediaGallerySkeleton, preloadMediaPendingTile } from "./MediaGallery.tsx";
 import { toastManager } from "../../components/ui/toast";
 import { MediaPromptBar } from "./MediaPromptBar.tsx";
 import {
@@ -37,6 +36,42 @@ const loadPainter = () => import("./MediaMaskPainter.tsx").then((m) => m.MediaMa
 // Opened on demand from the Providers button, so it stays out of the studio's first chunk (manifest chunkGzipMax).
 const MediaProvidersPanel = lazy(() => import("./MediaProvidersPanel.tsx").then((m) => ({ default: m.MediaProvidersPanel })));
 
+// The lightbox and its details panel are not needed when the page opens: they load on the first tile hover or focus (or
+// an open), so the first open does not wait, and stay out of the studio's first chunk (manifest chunkGzipMax).
+type LightboxComponent = typeof import("../../media-gen/MediaLightbox.tsx").MediaLightbox;
+let loadedLightbox: LightboxComponent | null = null;
+let lightboxLoad: Promise<LightboxComponent> | null = null;
+const lightboxListeners = new Set<() => void>();
+function loadLightbox(): Promise<LightboxComponent> {
+  lightboxLoad ??= import("../../media-gen/MediaLightbox.tsx").then(
+    (m) => {
+      loadedLightbox = m.MediaLightbox;
+      for (const listener of [...lightboxListeners]) listener();
+      return m.MediaLightbox;
+    },
+    (error: unknown) => {
+      // A failed chunk load can be tried again on the next open.
+      lightboxLoad = null;
+      throw error;
+    },
+  );
+  return lightboxLoad;
+}
+function subscribeLightbox(listener: () => void): () => void {
+  lightboxListeners.add(listener);
+  return () => {
+    lightboxListeners.delete(listener);
+  };
+}
+const preloadLightbox = () => {
+  if (loadedLightbox === null) void loadLightbox().catch(() => undefined);
+};
+/** A pointer or focus on the stage (a tile, the prompt): fetch the lightbox and the running-job cards before they are needed. */
+const preloadStage = () => {
+  preloadLightbox();
+  preloadMediaPendingTile();
+};
+
 const FILTER_LABEL = {
   all: "mediaGen.filter.all",
   images: "mediaGen.filter.images",
@@ -57,7 +92,12 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
   const state = useMediaStudioState();
   const studio = useMediaStudioController();
   const { draft, model } = studio;
-  const [viewId, setViewId] = useState<string | null>(() => takePendingMediaView());
+  const [viewId, setViewId] = useState<string | null>(() => {
+    const pending = takePendingMediaView();
+    if (pending !== null) preloadLightbox();
+    return pending;
+  });
+  const Lightbox = useSyncExternalStore(subscribeLightbox, () => loadedLightbox, () => null);
   const [picking, setPicking] = useState(false);
   const [mask, setMask] = useState<{ src: string; Painter: Awaited<ReturnType<typeof loadPainter>> } | null>(null);
   const [providersOpen, setProvidersOpen] = useState(false);
@@ -129,6 +169,14 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
   } : undefined;
   const noHost = studio.caps.error === "no_host";
   const readyProviderCount = studio.providers.filter((p) => p.ready).length;
+  const openItem = (item: MediaLibraryItem) => {
+    setViewId(item.id);
+    if (loadedLightbox !== null) return;
+    void loadLightbox().catch(() => {
+      setViewId((current) => (current === item.id ? null : current));
+      toastManager.add({ type: "error", title: t("app.chunkLoadFailed") });
+    });
+  };
   const openProviders = () => {
     if (studio.providers.length > 0) {
       setProvidersOpen(true);
@@ -266,7 +314,7 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
         onReachEnd={() => void store.loadMore()}
         actions={{
           ...itemActions,
-          onOpen: (item) => setViewId(item.id),
+          onOpen: openItem,
           onCancel: (id) => store.cancel(id),
           onRetry: (id) => void store.retry(id),
           onDismiss: (id) => store.dismiss(id),
@@ -278,7 +326,7 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
   const main = (
     <div className="ms-well" data-media-studio="" data-media-filter-active={state.filter}>
       <div className="ms-body">
-        <div className="ms-stage">
+        <div className="ms-stage" onPointerOver={preloadStage} onFocus={preloadStage}>
           <div className="ms-canvas">
             <div className="ms-canvas-bar">
               <div>
@@ -346,14 +394,16 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
           e.target.value = "";
         }}
       />
-      <MediaLightbox
-        items={state.items}
-        activeId={viewId}
-        onNavigate={setViewId}
-        onClose={() => setViewId(null)}
-        findItem={findItem}
-        actions={itemActions}
-      />
+      {Lightbox ? (
+        <Lightbox
+          items={state.items}
+          activeId={viewId}
+          onNavigate={setViewId}
+          onClose={() => setViewId(null)}
+          findItem={findItem}
+          actions={itemActions}
+        />
+      ) : null}
       {mask && mask.src === maskSrc ? (
         <mask.Painter
           src={maskSrc}
