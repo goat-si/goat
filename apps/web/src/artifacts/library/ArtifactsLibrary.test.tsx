@@ -107,6 +107,18 @@ describe("the Artifacts page", () => {
     expect(h.find("[data-library-empty]")?.textContent).toContain("The archive is empty.");
   });
 
+  it("keeps a selection through a search and drops it with the view, so no action reaches what another view showed", async () => {
+    const h = await open((store) => seedMany(store, 5));
+    act(() => h.find("[data-library-current] button")!.focus());
+    await h.key("x");
+    expect(h.find("[data-library-selected]")?.textContent).toBe("Selected: 1");
+    act(() => setLibraryState({ query: "004" }));
+    await h.flush();
+    expect(h.find("[data-library-selected]")?.textContent).toBe("Selected: 1");
+    await h.click('[data-library-choice="view:starred"]');
+    expect(h.find("[data-library-selected]")?.textContent ?? "Selected: 0").toBe("Selected: 0");
+  });
+
   it("changes a purpose from the item's menu, and back to automatic", async () => {
     const h = await open((store) => seedMany(store, 1));
     const choose = async (value: string) => {

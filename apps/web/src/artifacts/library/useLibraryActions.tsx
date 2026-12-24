@@ -53,6 +53,12 @@ export function useLibraryActions(client: HostClient, view: ArtifactLibraryView)
   const [archived, setArchived] = useState<{ readonly rows: readonly LibraryRow[]; readonly to: boolean } | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const confirming = useRef(false);
+  // A search or a filter keeps the selection; another view has other actions, so it starts with none.
+  const [shownView, setShownView] = useState(view);
+  if (view !== shownView) {
+    setShownView(view);
+    setSelected(new Map());
+  }
 
   const select = (row: LibraryRow, on: boolean) => setSelected((old) => {
     const next = new Map(old);

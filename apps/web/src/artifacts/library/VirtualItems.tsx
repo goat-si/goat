@@ -66,11 +66,14 @@ export function VirtualItems<T extends { readonly key: string }>(props: VirtualI
   const attach = useStableCallback((element: HTMLDivElement | null) => {
     scroller.current = element;
     if (!element) return;
+    let reading: ReturnType<typeof setTimeout> | undefined;
     const measure = () => {
       const width = element.firstElementChild?.clientWidth || UNMEASURED.width;
       const next = { width, height: element.clientHeight || UNMEASURED.height };
       setBox((old) => (old.width === next.width && old.height === next.height ? old : next));
-      readOn(element.scrollTop, next.height);
+      // After the resize is delivered: a page that arrives at once would resize the list again inside it.
+      clearTimeout(reading);
+      reading = setTimeout(() => readOn(element.scrollTop, next.height), 0);
     };
     measure();
     const at = props.reveal ? items.findIndex((item) => item.key === props.reveal) : -1;
@@ -78,7 +81,8 @@ export function VirtualItems<T extends { readonly key: string }>(props: VirtualI
       element.scrollTop = Math.max(0, itemPlace(itemsGeometry(layout, box.width), at).top - element.clientHeight / 2);
     } else element.scrollTop = position.scrollTop;
     // The space inside grows when a page arrives: the next one may be due without a scroll.
-    return observeResize(element.firstElementChild ? [element, element.firstElementChild] : element, measure);
+    const stop = observeResize(element.firstElementChild ? [element, element.firstElementChild] : element, measure);
+    return () => { stop(); clearTimeout(reading); };
   });
   const onScroll = (element: HTMLDivElement) => {
     const top = element.scrollTop;
