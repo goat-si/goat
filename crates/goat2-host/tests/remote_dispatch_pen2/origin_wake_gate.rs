@@ -71,6 +71,7 @@ fn launch_args(host: Option<&str>, key: &str) -> ThreadLaunchArgs {
         workspace_strategy: None,
         message: Some("Run the loop".into()),
         notify_on_completion: Some(true),
+        linked: None,
         report_delivery: None,
         client_request_id: Some(key.into()),
         bot_work_kind: None,

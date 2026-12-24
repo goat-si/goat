@@ -374,6 +374,21 @@ fn thread_capabilities(host: &Host, thread_id: &ThreadId) -> (BotSessionCapabili
     walk_capabilities(host, thread_id, false, None)
 }
 
+/// Whether `thread` hands limits down to what it starts: a bot's thread (its tools and memory
+/// isolation), or a lineage below personal access or across an external boundary. Such a thread's
+/// links are never cut or left out, or the limits would go with them (#7242).
+pub fn passes_limits_on(host: &Host, thread: &ThreadId) -> bool {
+    use crate::core::actor::{OwningBotResolution, resolve_owning_bot_status};
+    let personal = (BotSessionCapabilities::PERSONAL_CAPABILITIES, false);
+    thread_capabilities(host, thread) != personal
+        || !(host.inner.store.card(thread)).is_some_and(|card| {
+            matches!(
+                resolve_owning_bot_status(host, &card),
+                OwningBotResolution::NotABot
+            )
+        })
+}
+
 pub fn is_external_boundary(host: &Host, thread_id: &ThreadId) -> bool {
     thread_capabilities(host, thread_id).1
 }

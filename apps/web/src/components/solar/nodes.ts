@@ -120,6 +120,7 @@ export const CONTEXT_MENU_ICONS: Readonly<Record<string, IconNode>> = {
   "mail-open": solar.letterOpened,
   "message-square-plus": solar.chatRoundAdd,
   link: solar.link,
+  unlink: solar.unlink,
   "more-horizontal": solar.menuDots,
   pin: solar.pin,
   "pin-off": solar.pin,
