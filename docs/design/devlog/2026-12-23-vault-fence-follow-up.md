@@ -127,5 +127,29 @@ Unfinished code for the engine start, the agent listener and the crash dump prot
   host port and the hidden files. An earlier run at `55e680687c` failed the `lsof` test because the fence was too strict.
 - Linux: port, process and seccomp rules ran live.
 
-NOT RUN: a fenced start on Linux with its mounts. The machine used for this work blocks user namespaces
-(`kernel.apparmor_restrict_unprivileged_userns=1`).
+- Linux 6.12 x86_64 with Landlock 6, live at `797c599885`: fenced starts with their real mounts, 28 tests passed. The
+  tests for a second mount fail when that code is turned off.
+- macOS input, live at `8e1b8165a4` with the Accessibility permission (reported by the coordinator): 2 of 2 tests passed
+  with `cargo test --locked -p goat2-sandbox --test vault_fence_macos_input -- --include-ignored --test-threads=1`. Key
+  presses, button presses and text from a fenced program did not arrive. The same input without the fence did.
+- macOS at `8e1b8165a4`: Clippy for the changed crates, the fence tests of `goat2-sandbox`, `goat2-engine-api`,
+  `goat2-host-kit` and `goat2-host-projects`, the library tests of `goat2-host-core` and `goat2-host`, and two tests
+  with the real launcher passed.
+
+Failing tests that are not from this work:
+
+- Seven `stdio_pool` tests in `goat2-host-mcp` fail on macOS, also on `goat2` at `2634dfb309`. Their mock server uses
+  `\|` in a `sed` pattern. The `sed` of macOS does not know it, so the server never answers.
+
+Open:
+
+- [ ] Linux: a service that starts, or starts again, during a session is not hidden, because only what exists at the start
+  can be covered and a cover goes away with the name it lies on. The check before each turn, MCP call and automatic use
+  of a secret looked at display servers only. It has to look at every hidden name, and tmux's folder has to exist before
+  the session starts. macOS refuses the names themselves.
+- [ ] Linux, what stays after that: during a turn that already runs, an agent can reach a service other than tmux that
+  starts at that moment, until the next check. This needs a decision before a Linux session reports `Enforced`.
+- [ ] Three tests in `goat2-host-engines` failed once in a full run on a busy Mac, two in `binary_identity` and one in
+  `install_recipes`. A comparison with `goat2` is running.
+
+NOT RUN: the fence tests on Linux at `8e1b8165a4`.
