@@ -121,12 +121,14 @@ steps before `send` had no time budget. Of the P2, a clone without `git checkout
 
 ## Code review
 
-Independent, `claude-opus-5-6`, at `f3dc274ca1`: NEAR-PASS, no P0 or P1, eight P2, all fixed. The most important: a refusal counted anywhere in the output, so a start that went on after "Not logged in" could have lost its row.
+Independent, `claude-opus-5-6`, at `f3dc274ca1`: NEAR-PASS, no P0 or P1, eight P2, all fixed. A check of the fixes at `b01e0e8066`: PASS, two P2, fixed in `c10c6d6740`. The most important: a refusal counted anywhere in the output, so a start that went on after "Not logged in" could have lost its row.
 
 ## Verification Proofs
 
 - Red first: the two tests of the slot failed on the old `cloud_target` (no `GROK_HOME`).
 - Each guard of the driver was taken out once and its test failed, 21 in all. Three were not caught at first (dead push address, transcript limit, answer about another agent). Their tests were tightened and catch them now.
+- The tests with a scripted program passed 50 of 50 runs with every processor busy.
+- In the real page, Light and Dark (`apps/web/e2e/cloud-agents.spec.ts`): an account without either way names both, and a session of a signed-in account offers no message and no stop.
 - The clone sequence against a public repository on GitHub gave an empty folder, a clean status and the asked branch in under a second.
 - The results of the full check on the final commit are in the description of the pull request.
 - NOT RUN: `grok cloud send` with a signed-in account, because it starts a paid agent.
