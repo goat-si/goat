@@ -335,7 +335,7 @@ extension LiveGoatCoreClient {
         if snap.fleetHomeNodeID != nil || !snap.fleetPeers.isEmpty {
             choices.append(SettingsHostExecutionChoice(id: "hub", label: SettingsMachineCopy.hubBadge))
         }
-        choices.append(SettingsHostExecutionChoice(id: localChoiceID, label: SettingsMachineCopy.thisComputer(localName)))
+        choices.append(SettingsHostExecutionChoice(id: localChoiceID, label: localName))
 
         var localAliases: Set<String> = [localChoiceID, envID]
         if let catalogNode, !catalogNode.isEmpty { localAliases.insert(catalogNode) }

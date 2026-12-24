@@ -468,7 +468,9 @@ public final class SettingsMachineDetailViewModel {
     public func cancelRemove() { removePrompt = nil }
 
     /// Takes the prompt the alert showed: the alert clears `removePrompt` before its button's task runs.
-    public func confirmRemove(_ prompt: SettingsMachineRemovePrompt) async {
+    /// True once the machine is gone, so its page closes. A refusal keeps the page and says why.
+    @discardableResult
+    public func confirmRemove(_ prompt: SettingsMachineRemovePrompt) async -> Bool {
         let id = prompt.machineID
         removePrompt = nil
         do {
@@ -476,8 +478,10 @@ public final class SettingsMachineDetailViewModel {
             records.removeAll { $0.id == id }
             overridesStore?.forget(environmentID: id)
             onRemoved(id)
+            return true
         } catch {
             actionError = SettingsHostErrorText.message(error)
+            return false
         }
     }
 

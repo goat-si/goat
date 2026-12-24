@@ -322,6 +322,15 @@ public final class GoatNavigator {
         }
     }
 
+    /// Leaves the page of a computer that was just removed, with anything pushed above it. A page that was opened directly,
+    /// or that fills the iPad's detail column, has nothing under it, so the Machines list takes its place.
+    /// False when the page is not on this stack.
+    func closeMachinePage(environmentID: String) -> Bool {
+        guard let index = path.lastIndex(of: .settingsEnvironmentDetail(environmentId: environmentID)) else { return false }
+        path = index == 0 ? [.settingsPage(.settingsEnvironments, .none)] : Array(path[..<index])
+        return true
+    }
+
     public func popToWorkspace() {
         guard !removesGuardedRoute(path: [], presentations: [], from: path, presentations) else { return }
         presentations = []

@@ -148,6 +148,8 @@ struct LibrarySegmentContent: View {
                     connected: connected,
                     supported: supported,
                     searchQuery: model.searchQuery,
+                    knownRoot: model.memoryRoot(of: machine),
+                    onMemoryRoot: { [model] in model.noteMemoryRoot($0, machineID: machine.id) },
                     onBrowseFiles: { onSelectSegment(.files) },
                     onOpenNotes: onOpenNotes
                 )
@@ -205,6 +207,8 @@ struct LibraryMemoryHost: View {
     let connected: Bool
     let supported: Bool
     let searchQuery: String
+    let knownRoot: String?
+    let onMemoryRoot: (String?) -> Void
     let onBrowseFiles: () -> Void
     let onOpenNotes: (() -> Void)?
 
@@ -214,6 +218,8 @@ struct LibraryMemoryHost: View {
         connected: Bool,
         supported: Bool,
         searchQuery: String,
+        knownRoot: String?,
+        onMemoryRoot: @escaping (String?) -> Void,
         onBrowseFiles: @escaping () -> Void,
         onOpenNotes: (() -> Void)? = nil
     ) {
@@ -223,6 +229,8 @@ struct LibraryMemoryHost: View {
         self.connected = connected
         self.supported = supported
         self.searchQuery = searchQuery
+        self.knownRoot = knownRoot
+        self.onMemoryRoot = onMemoryRoot
         self.onBrowseFiles = onBrowseFiles
         self.onOpenNotes = onOpenNotes
     }
@@ -233,6 +241,7 @@ struct LibraryMemoryHost: View {
             connected: connected,
             supported: supported,
             searchQuery: searchQuery,
+            knownRoot: knownRoot,
             onBrowseFiles: onBrowseFiles
         ) {
             LibraryBotNotesFooterView(
@@ -242,6 +251,7 @@ struct LibraryMemoryHost: View {
                 onOpenNotes: onOpenNotes
             )
         }
+        .onChange(of: model.rootPath) { _, root in onMemoryRoot(root) }
     }
 }
 

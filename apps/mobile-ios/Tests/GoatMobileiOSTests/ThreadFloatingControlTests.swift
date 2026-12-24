@@ -15,7 +15,6 @@ final class ThreadFloatingControlTests: XCTestCase {
         input.canOpenDevicePreview = true
         input.canOpenBrowserPreview = true
         input.canOpenAgents = true
-        input.canOpenQueue = true
         return input
     }
 
@@ -25,9 +24,8 @@ final class ThreadFloatingControlTests: XCTestCase {
         input.devicePreviewCount = 2
         input.browserTabCount = 3
         input.agents = agents
-        input.queuedCount = 1
         XCTAssertEqual(ThreadFloatingControlLogic.state(input).visibleSegments, [
-            .devicePreview(2), .browserPreview(3), .agents(agents), .queued(1),
+            .devicePreview(2), .browserPreview(3), .agents(agents),
         ])
     }
 
@@ -37,7 +35,6 @@ final class ThreadFloatingControlTests: XCTestCase {
         input.devicePreviewCount = 2
         input.browserTabCount = 3
         input.agents = agents
-        input.queuedCount = 1
         XCTAssertEqual(ThreadFloatingControlLogic.state(input).visibleSegments, [], "no dead buttons")
         input.canOpenAgents = true
         XCTAssertEqual(ThreadFloatingControlLogic.state(input).visibleSegments, [.agents(agents)])
@@ -89,13 +86,11 @@ final class ThreadFloatingControlTests: XCTestCase {
         let nav = GoatNavigator(registry: registry, onUnregisteredRoute: { _ in })
         var floating = ThreadChromeDestinations.routed(through: nav, thread: ref).floating
         XCTAssertNil(floating.openAgents)
-        XCTAssertNil(floating.openQueue)
         XCTAssertNil(floating.openDevicePreview)
         XCTAssertNil(floating.openBrowserPreview)
 
         registry.register(.threadAgents) { _ in Text("Agents") }
         floating = ThreadChromeDestinations.routed(through: nav, thread: ref).floating
-        XCTAssertNil(floating.openQueue, "Queue waits for the composer lane's ThreadQueue screen")
         let openAgents = try? XCTUnwrap(floating.openAgents)
         openAgents?("")
         XCTAssertEqual(nav.presentations.last?.root, .threadAgents(ref))
@@ -129,14 +124,10 @@ final class ThreadFloatingControlTests: XCTestCase {
         XCTAssertTrue(ThreadFloatingControlLogic.reservesCoverage(FloatingControlState(devicePreviewCount: 1), hasStatus: false))
     }
 
-    /// P12A-08: a thread on a remote machine shows no queued count (RN ThreadDetailScreen.tsx:807, threadMachine.ts:6-21).
-    func testARemoteMachineThreadShowsNoQueue() {
+    /// RN threadMachine.ts:6-21.
+    func testARemoteMachineThreadIsKnownByItsID() {
         XCTAssertTrue(ThreadFloatingControlLogic.isRemoteMachineThread("goat2-remote:cc-05:thr-remote-1"))
         XCTAssertFalse(ThreadFloatingControlLogic.isRemoteMachineThread("thr-keychain"))
-        var input = everythingOpenable()
-        input.queuedCount = 2
-        input.isRemoteMachineThread = true
-        XCTAssertEqual(ThreadFloatingControlLogic.state(input).queuedCount, 0)
     }
 
     /// P12I-06: the Agents and Background work sheets open on the machine the thread resolved to, also when the route

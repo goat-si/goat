@@ -5,6 +5,8 @@ import SwiftUI
 public struct SettingsMachineDetailPage: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
+    @Environment(\.dismiss) private var dismiss
+    @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     @Bindable private var model: SettingsMachineDetailViewModel
     @State private var showPermissions = false
     @State private var showComputerUseAdvanced = false
@@ -187,7 +189,7 @@ public struct SettingsMachineDetailPage: View {
         .navigationTitle(model.title)
         .alert(model.removePrompt?.title ?? "", isPresented: promptPresented, presenting: model.removePrompt) { prompt in
             Button(prompt.cancelTitle, role: .cancel) { model.cancelRemove() }
-            Button(prompt.confirmTitle, role: .destructive) { Task { await model.confirmRemove(prompt) } }
+            Button(prompt.confirmTitle, role: .destructive) { Task { if await model.confirmRemove(prompt), navigator?.closeMachinePage(environmentID: prompt.machineID) != true { dismiss() } } }
         } message: { prompt in
             Text(prompt.message)
         }

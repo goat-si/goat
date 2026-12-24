@@ -261,7 +261,6 @@ public enum SettingsMachineCopy {
     /// Names the choice below it: which computer runs new work.
     public static var defaultComputer: String { GoatL10n.sourceText("Default computer") }
     public static var lastUsed: String { GoatL10n.sourceText("Last used") }
-    public static func thisComputer(_ name: String) -> String { GoatL10n.sourceText("\(name) (This computer)") }
     public static var resetLastUsed: String { GoatL10n.sourceText("Reset to Last used") }
     public static let lastUsedID = "last"
 }

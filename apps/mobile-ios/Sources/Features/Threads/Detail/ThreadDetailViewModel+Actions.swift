@@ -289,7 +289,6 @@ extension ThreadDetailViewModel {
                 locallyQueuedOutboxEntries.append(LocallyQueuedOutboxEntry(entry: queued, queuedAfter: snapshotRequestCounter))
                 outboxEntries.append(queued)
                 secretsHeldBack(secretIDs)
-                sendErrorMessage = ThreadDetailCopy.queuedOffline(openMachineName)
                 return true
             } catch {
                 restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, error: error)

@@ -322,8 +322,9 @@ extension LiveGoatCoreClient {
             localTime: isConnected ? .now : .sending,
             attachments: optimisticAttachments
         )
+        let canSteer = threadTurnControl(threadID: threadID, machineID: nil)?.canPromoteToSteer != false
         let runState: ComposerRunState = isConnected
-            ? ComposerRunState(phase: .running, canSteer: true, canStop: true, queueCount: dispatchMode == .queue ? 1 : 0)
+            ? ComposerRunState(phase: .running, canSteer: canSteer, canStop: true, queueCount: dispatchMode == .queue ? 1 : 0)
             : .idle
         return ComposerDispatchResult(message: message, runState: runState)
     }

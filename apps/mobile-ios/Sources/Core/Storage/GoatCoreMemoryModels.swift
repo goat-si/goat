@@ -114,9 +114,11 @@ public struct GoatCoreMemoryStatus: Codable, Equatable, Sendable {
     public let conflictCount: Int
     public let tombstoneCount: Int
     public let updatedAt: String
+    /// The memory folder on that computer. Older hosts leave it out or send it empty.
+    public let memoryRootPath: String?
 
     public init(enabled: Bool, syncEnabled: Bool, deviceId: String, fileCount: Int,
-                conflictCount: Int, tombstoneCount: Int, updatedAt: String) {
+                conflictCount: Int, tombstoneCount: Int, updatedAt: String, memoryRootPath: String? = nil) {
         self.enabled = enabled
         self.syncEnabled = syncEnabled
         self.deviceId = deviceId
@@ -124,6 +126,7 @@ public struct GoatCoreMemoryStatus: Codable, Equatable, Sendable {
         self.conflictCount = conflictCount
         self.tombstoneCount = tombstoneCount
         self.updatedAt = updatedAt
+        self.memoryRootPath = memoryRootPath
     }
 }
 

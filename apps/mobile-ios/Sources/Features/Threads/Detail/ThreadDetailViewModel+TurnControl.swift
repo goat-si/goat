@@ -59,10 +59,15 @@ extension ThreadDetailViewModel {
         if state.steerRefusals.keys.contains(where: { !queued.contains($0) }) {
             state.steerRefusals = state.steerRefusals.filter { queued.contains($0.key) }
         }
-        guard case .loaded(let detail) = loadState, detail.runState.phase == .running else { return }
+        guard case .loaded(let detail) = loadState, detail.runState.phase == .running else {
+            // A message just started the turn: the card can answer for it before its page loads.
+            if runState.phase == .running, let canSteer = state.control.canPromoteToSteer, runState.canSteer != canSteer { runState.canSteer = canSteer }
+            return
+        }
         var next = detail.runState
         // A provider that has not started yet has no turn to steer; the message waits in the queue.
-        if state.isProviderStarting || isCompactingContext || activeRunStopState != nil || isStoppingRun { next.canSteer = false }
+        if state.isProviderStarting || isCompactingContext || activeRunStopState != nil || isStoppingRun
+            || state.control.canPromoteToSteer == false { next.canSteer = false }
         if runState != next { runState = next }
     }
 
