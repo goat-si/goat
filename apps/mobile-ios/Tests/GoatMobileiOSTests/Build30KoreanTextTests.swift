@@ -164,7 +164,10 @@ final class Build30KoreanTextTests: XCTestCase {
                 XCTAssertFalse(constant.contains("sourceText("), "\(file.lastPathComponent): \(constant.prefix(160))")
             }
         }
-        XCTAssertEqual(Self.storedConstants(in: "    static let a = Alert(\n        title: b\n    )\n    let c = 1\n"), ["    static let a = Alert(\n        title: b\n    )"])
+        XCTAssertEqual(
+            Self.storedConstants(in: "static let a = Alert(\n  b\n)\n  let c = 1\nstatic let d =\n  e\n"),
+            ["static let a = Alert(\n  b\n)", "static let d =\n  e"]
+        )
     }
 
     private static func storedConstants(in code: String) -> [String] {
@@ -175,7 +178,7 @@ final class Build30KoreanTextTests: XCTestCase {
             }
             current.append(line)
             depth += line.reduce(0) { $0 + ("([{".contains($1) ? 1 : ")]}".contains($1) ? -1 : 0) }
-            if depth <= 0 { found.append(current.joined(separator: "\n")); current = []; depth = 0 }
+            if depth <= 0, line.last(where: { !$0.isWhitespace }) != "=" { found.append(current.joined(separator: "\n")); current = []; depth = 0 }
         }
         return found
     }

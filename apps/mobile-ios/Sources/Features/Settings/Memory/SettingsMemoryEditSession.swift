@@ -135,8 +135,9 @@ public struct SettingsMemoryEditStart: Equatable, Sendable {
 /// Port of apps/mobile/src/features/settings/useMemoryEditSession.ts:42-162.
 @Observable @MainActor
 public final class SettingsMemoryEditSession {
-    public static let editClosedMessage =
+    public static var editClosedMessage: String {
         GoatL10n.sourceText("Edit closed because this memory is no longer the version you started from. Your unsaved text was not kept.")
+    }
 
     public enum EditedState: Equatable { case no, differs, kept }
 

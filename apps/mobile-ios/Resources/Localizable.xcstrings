@@ -171945,7 +171945,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "아직 메모리 파일이 없어요"
+            "value" : "아직 메모리 파일이 없습니다"
           }
         },
         "pt-BR" : {
@@ -177765,7 +177765,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "메모리를 검색하지 못했어요. 다시 시도해 주세요."
+            "value" : "메모리를 검색하지 못했습니다. 다시 시도해 주세요."
           }
         },
         "pt-BR" : {
@@ -178785,7 +178785,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "세션 시작 시 로드되는 정확한 메모리 슬롯과 각각의 독립된 문자 수 제한이에요."
+            "value" : "세션을 시작할 때 불러오는 메모리 슬롯과 각 슬롯의 글자 수 한도입니다."
           }
         },
         "pt-BR" : {
@@ -179613,7 +179613,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Lancer le rêve"
+            "value" : "Lancer Dreaming"
           }
         },
         "ja" : {
@@ -179637,7 +179637,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Запустить «сон»"
+            "value" : "Запустить Dreaming"
           }
         },
         "zh" : {
@@ -180999,13 +180999,13 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このデバイスでのメモリ使用量とデイリーノートの保持期間です。"
+            "value" : "メモリの使用と、このデバイスでデイリーノートを保存する期間です。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이 기기에서 메모리를 사용하는 방식과 일일 노트 보관 기간이에요."
+            "value" : "메모리 사용 여부와 이 기기에 일일 노트를 보관하는 기간입니다."
           }
         },
         "pt-BR" : {
@@ -181023,7 +181023,7 @@
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "记忆占用情况以及每日笔记在此设备上的保留时长。"
+            "value" : "是否使用记忆，以及每日笔记在此设备上保留多久。"
           }
         }
       }
@@ -181053,7 +181053,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Consolidation (rêve)"
+            "value" : "Consolidation (Dreaming)"
           }
         },
         "ja" : {
@@ -181077,13 +181077,13 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Консолидация («Сон»)"
+            "value" : "Консолидация (Dreaming)"
           }
         },
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "整合（梦境整理）"
+            "value" : "整理 (Dreaming)"
           }
         }
       }
@@ -181605,7 +181605,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "공유 메모리를 신뢰하는 기기에 복사해요. 스레드 노트는 각 기기에만 남아요."
+            "value" : "공유 메모리를 신뢰하는 기기에 복사합니다. 스레드 노트는 각 기기에 남습니다."
           }
         },
         "pt-BR" : {
@@ -181905,7 +181905,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "저장된 메모리 파일, 최근 변경, 검색 색인, 동기화 대기열이 사용하는 공간이에요."
+            "value" : "저장된 메모리 파일, 최근 변경 사항, 검색 색인, 동기화 대기열이 사용하는 공간입니다."
           }
         },
         "pt-BR" : {
@@ -182985,7 +182985,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이 메모리 링크가 올바르지 않아요. 설정에서 메모리를 여세요."
+            "value" : "이 메모리 링크가 올바르지 않습니다. 설정에서 메모리를 여세요."
           }
         },
         "pt-BR" : {
@@ -183585,7 +183585,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이 기기에서 메모리 스냅샷을 제공하지 않았어요."
+            "value" : "이 기기가 메모리 정보를 제공하지 않았습니다."
           }
         },
         "pt-BR" : {
@@ -183825,7 +183825,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이 메모리 파일을 영구적으로 잊을까요?"
+            "value" : "이 메모리 파일을 영구적으로 삭제할까요?"
           }
         },
         "pt-BR" : {
@@ -184065,7 +184065,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "메모리 저장 공간이 가득 차 있어도 영구 잊기는 항상 동작해요."
+            "value" : "메모리 저장 공간이 가득 차도 영구 삭제는 항상 할 수 있습니다."
           }
         },
         "pt-BR" : {

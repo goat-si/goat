@@ -41,6 +41,8 @@ all nine languages (en, ko, ja, zh-Hans, de, es, fr, pt-BR, ru).
   The largest changed production file has 752 lines.
 - Independent review (Opus 5.6, high), round 1 on `8b93e9e004`: one P1 (token input was labelled "answer" in es, fr, pt-BR and ru),
   seven P2 and six P3. The P1, the P2 and four of the P3 are fixed. The other two are the terms and the decision history under Open.
+- Round 2 on `b9cd54ff1a`: PASS with 0 P0/P1, one P2 (one more stored constant, which the test did not see) and four P3. All five
+  are fixed after it, and those last edits had no further review.
 - Phone Use on the shared iPhone Simulator, iOS 27.3, Korean, preview data: Library > Memory, the Threads header, the thread toolbar
   labels, the composer placeholder, the attachment menu and the empty thread.
 
