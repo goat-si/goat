@@ -6,6 +6,7 @@ import type {
   ClientAppearanceSettings,
   CommandError,
   DecisionItem,
+  AppearanceLayoutSlots,
   AppearanceThemeAction,
   EnvironmentThemeRecord,
   FleetSnapshot,
@@ -105,6 +106,8 @@ export type AppearanceSettingsPatch = {
   readonly customThemes?: ReadonlyArray<EnvironmentThemeRecord>;
   /** Keep, undo, restore or reset (host_status.appearanceReview hosts only). */
   readonly themeAction?: AppearanceThemeAction;
+  /** The person's own layout slots (host_status.themeStudio hosts only). Slots left out stay as they are. */
+  readonly layout?: AppearanceLayoutSlots;
 };
 export type AppearanceReadAnswer =
   | { readonly ok: true; readonly value: ClientAppearanceSettings }

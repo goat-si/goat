@@ -65,7 +65,7 @@ describe("theme file import keeps and checks theme CSS", () => {
   });
 
   it("refuses a file whose CSS the strict sanitizer refuses", async () => {
-    for (const raw of [goat1File(UNSUPPORTED_CSS), nativeFile(UNSUPPORTED_CSS), nativeFile("@media screen{}")]) {
+    for (const raw of [goat1File(UNSUPPORTED_CSS), nativeFile(UNSUPPORTED_CSS), nativeFile("@keyframes spin{}")]) {
       const result = await importThemeJson(raw);
       expect(!result.ok && result.errorCode).toBe("css_invalid");
     }

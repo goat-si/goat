@@ -1,0 +1,16 @@
+{
+  "themeGuard.css.dismiss": "テーマ CSS の通知を閉じる",
+  "themeGuard.css.invalid": "このテーマの CSS はサポートされていないため、色だけを適用しています。",
+  "themeGuard.css.resource": "テーマの CSS では画像を読み込めないため、このテーマの色だけを適用しています。",
+  "themeGuard.exitSafe": "セーフモードを終了",
+  "themeGuard.keep": "保持",
+  "themeGuard.layoutChange": "レイアウトの変更",
+  "themeGuard.resetDefault": "既定に戻す",
+  "themeGuard.reviewDetail": "保持しない場合、{name} は {seconds} 秒後に元に戻ります。",
+  "themeGuard.reviewTitle": "この外観を保持しますか?",
+  "themeGuard.safeCrashLoop": "カスタム外観で 3 回起動を完了できなかったため、GOAT は既定の外観で起動しました。",
+  "themeGuard.safeRequested": "このセッションではカスタムテーマとレイアウトがオフです。",
+  "themeGuard.safeTitle": "セーフ外観モード",
+  "themeGuard.savePreset": "プリセットに保存",
+  "themeGuard.undo": "元に戻す"
+}

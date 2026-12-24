@@ -308,6 +308,7 @@
   "composer.sourceBuiltIn": "内置",
   "composer.sourcePersonal": "个人",
   "composer.sourceRepo": "仓库",
+  "composer.sourceSystem": "跟随系统",
   "composer.stash": "暂存",
   "composer.stashCloseOne": "隐藏提示：{count}。关闭储藏室。",
   "composer.stashCloseOther": "隐藏提示：{count}。关闭储藏室。",

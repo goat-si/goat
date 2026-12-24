@@ -6,6 +6,7 @@ import {
 } from "@goat2/shared/composerContextReferences";
 import type { Nodes } from "mdast";
 import { remarkCjkEmphasis } from "@goat2/shared/markdownCjkEmphasis";
+import { stripInlineMarks } from "@goat2/client/inline-mark-text";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
@@ -104,7 +105,7 @@ function markdownNodeText(node: Nodes, userMessage = false): string {
 
 /** Markdown as one line of the text it renders, without markup or link targets. */
 export function markdownPlainText(markdown: string): string {
-  return markdownNodeText(markdownPreviewParser.parse(markdown)).replace(/\s+/g, " ").trim();
+  return markdownNodeText(markdownPreviewParser.parse(stripInlineMarks(markdown))).replace(/\s+/g, " ").trim();
 }
 
 const MINIMAP_PREFIX_LENGTH = 1_500;
