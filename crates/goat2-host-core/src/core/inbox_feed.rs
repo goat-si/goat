@@ -7,7 +7,7 @@
 //! than once per [COALESCE] window: a change during a recompute marks the feed dirty and one more
 //! recompute follows it. It runs when routing changes ([crate::bot::decisions::watch]), when an
 //! appended line opens or closes a request or changes a queue ([touches_inbox], from
-//! [Host::publish]), and when a card changes a field the inbox can depend on ([Relevant]); card
+//! [Host::publish]), and when a card changes a field the inbox can depend on ([Seen::affects]); card
 //! churn from a streaming run (appliedSeq, excerpt, timestamps, usage) triggers nothing. A list
 //! equal to the last one published is not published again.
 //!
@@ -19,7 +19,6 @@
 //! publishes the next list it reads.
 
 use std::{
-    collections::HashMap,
     future::Future,
     pin::Pin,
     sync::{
@@ -29,10 +28,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use goat2_contracts::{
-    BotId, Epoch, LatestRunOutcome, LogEvent, NeedsYou, RunId, ThreadCard, ThreadId, ThreadStatus,
-    TurnItemBody,
-};
 use tokio::sync::{broadcast, watch};
 
 use super::Host;
@@ -53,6 +48,9 @@ pub const RETRY_EVERY: Duration = Duration::from_secs(5);
 // The published list types live in goat2-host-ports (PART_HOT Wave 2 W2-ports): the WebSocket router and
 // WsHost name them. This path keeps resolving them.
 pub use goat2_host_ports::core::inbox_feed::*;
+// Which lines and card updates can change the inbox: host free, in goat2-host-ports (host-core lines ratchet).
+pub(crate) use goat2_host_ports::core::inbox_changes::touches_inbox;
+use goat2_host_ports::core::inbox_changes::{Seen, card_seq};
 
 /// Host state of the feed: the published list once the feed started, how many times it
 /// recomputed the list (a test hook), the wake from appended lines and the recompute in flight.
@@ -170,176 +168,6 @@ impl InboxFeed {
     /// The recompute in flight, if any (shutdown, once the feed task has ended).
     pub(crate) fn take_job(&self) -> Option<tokio::task::AbortHandle> {
         self.job.lock().expect("inbox job").take()
-    }
-}
-
-/// Lines that can change the inbox while no card field the feed compares changes: a request
-/// opened or closed (a usage limit closing under a later open request leaves the card's counts,
-/// needsYou and needsYouAt as they were), a request's waiting item completed (an item's
-/// questions and approval prompt come from it, and it may follow its request.opened, v1
-/// DecisionFeed invalidates on these turn items too), and a queue change (a cancelled,
-/// delivered or steered input can be the wake that routes a worker's item to its parent,
-/// [crate::bot::routing]).
-pub(crate) fn touches_inbox(event: &LogEvent) -> bool {
-    match event {
-        LogEvent::RequestOpened(_)
-        | LogEvent::RequestResolved(_)
-        | LogEvent::InputChanged(_)
-        | LogEvent::InputDelivered(_)
-        | LogEvent::InputSteering(_)
-        | LogEvent::InputSteerRead(_) => true,
-        LogEvent::ItemCompleted(done) => matches!(
-            done.item.body,
-            TurnItemBody::UserInputRequest { .. } | TurnItemBody::ApprovalRequest { .. }
-        ),
-        _ => false,
-    }
-}
-
-/// The card fields the inbox can depend on. The inbox reads open requests (summarized on the
-/// card by status, needsYou, needsYouAt and the counts), the thread's title, bot and parent (an
-/// item's `from` and `botId`, also for the thread's children), and for a parent the run and
-/// archive state that route its workers' items to it or to the person
-/// ([crate::bot::routing::routed_to]). Fenced, settled and snoozed are kept too: they change
-/// rarely and the person's view of a thread changes with them.
-///
-/// What a card cannot show (a usage limit closing under a later open request, a parent's queued
-/// wake cancelled while its run goes on) comes from the appended lines instead ([touches_inbox]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Relevant {
-    epoch: Epoch,
-    title: String,
-    bot_id: Option<BotId>,
-    parent: Option<ThreadId>,
-    status: ThreadStatus,
-    needs_you: Option<NeedsYou>,
-    needs_you_at: Option<String>,
-    open_asks: u32,
-    open_resends: Option<u32>,
-    active_run_id: Option<RunId>,
-    latest_run_outcome: Option<LatestRunOutcome>,
-    fenced: bool,
-    archived_at: Option<String>,
-    settled_at: Option<String>,
-    snoozed_until: Option<String>,
-}
-
-impl Relevant {
-    fn of(card: &ThreadCard) -> Self {
-        Self {
-            epoch: card.epoch.clone(),
-            title: card.title.clone(),
-            bot_id: card.bot_id.clone(),
-            parent: card.parent.as_ref().map(|p| p.thread_id.clone()),
-            status: card.status.clone(),
-            needs_you: card.needs_you.clone(),
-            needs_you_at: card.needs_you_at.clone(),
-            open_asks: card.open_asks,
-            open_resends: card.open_resends,
-            active_run_id: card.active_run_id.clone(),
-            latest_run_outcome: card.latest_run_outcome.clone(),
-            fenced: card.fenced.is_some(),
-            archived_at: card.archived_at.clone(),
-            settled_at: card.settled_at.clone(),
-            snoozed_until: card.snoozed_until.clone(),
-        }
-    }
-
-    /// A card with an open request of any kind.
-    fn asks(&self) -> bool {
-        self.needs_you.is_some() || self.open_asks > 0 || self.open_resends.is_some()
-    }
-}
-
-/// What the feed last saw of each local thread: its cardSeq and inbox fields.
-#[derive(Debug, Default)]
-struct Seen {
-    by_thread: HashMap<ThreadId, (u64, Relevant)>,
-}
-
-impl Seen {
-    fn from_cards(cards: &[ThreadCard]) -> Self {
-        Self {
-            by_thread: cards
-                .iter()
-                .filter(|c| c.machine.is_none())
-                .map(|c| (c.id.clone(), (c.card_seq, Relevant::of(c))))
-                .collect(),
-        }
-    }
-
-    /// Whether this update can change the inbox; remembers the card.
-    fn affects(&mut self, update: &CardUpdate) -> bool {
-        match update {
-            // A refresh serves the same card again with UI state changed (unread): compared like
-            // a changed card (its cardSeq may be the one already seen).
-            CardUpdate::RefreshedMany(cards) => cards.iter().fold(false, |any, card| {
-                self.affects(&CardUpdate::Refreshed(card.clone())) || any
-            }),
-            CardUpdate::Changed(card) | CardUpdate::Refreshed(card) => {
-                // The inbox lists this host's threads only.
-                if card.machine.is_some() {
-                    return false;
-                }
-                let now = Relevant::of(card);
-                match self.by_thread.get(&card.id) {
-                    // Cards of one thread can arrive out of order; an older one changes nothing.
-                    Some((seq, _)) if *seq > card.card_seq => false,
-                    Some((_, was)) if *was == now => {
-                        self.by_thread.insert(card.id.clone(), (card.card_seq, now));
-                        false
-                    }
-                    Some(_) => {
-                        self.by_thread.insert(card.id.clone(), (card.card_seq, now));
-                        true
-                    }
-                    // A thread new since the feed last read every card: only an open request
-                    // puts it in the inbox (nothing routes to a thread younger than its worker).
-                    None => {
-                        let asks = now.asks();
-                        self.by_thread.insert(card.id.clone(), (card.card_seq, now));
-                        asks
-                    }
-                }
-            }
-            CardUpdate::Removed { thread_id, .. } => {
-                self.by_thread.remove(thread_id);
-                true
-            }
-            CardUpdate::BotChanged(_)
-            | CardUpdate::BotProposalChanged(_)
-            | CardUpdate::BotRemoved { .. }
-            | CardUpdate::BotWorkChanged { .. }
-            | CardUpdate::ProactiveChanged { .. } => false,
-            // The host's card relay missed cards (core::card_forward): the feed loop reads every
-            // card again, as after a lag.
-            CardUpdate::Reset(_) => true,
-        }
-    }
-
-    /// After a lag (card updates were lost), take every card read by the recompute, keeping what
-    /// this map learned since from newer updates, and forget threads that were deleted.
-    fn merge(&mut self, read: Seen) {
-        let newest_read = read
-            .by_thread
-            .values()
-            .map(|(seq, _)| *seq)
-            .max()
-            .unwrap_or(0);
-        let mut merged = read.by_thread;
-        for (id, (seq, relevant)) in self.by_thread.drain() {
-            match merged.get(&id) {
-                Some((read_seq, _)) if *read_seq > seq => {}
-                Some(_) => {
-                    merged.insert(id, (seq, relevant));
-                }
-                None if seq > newest_read => {
-                    merged.insert(id, (seq, relevant));
-                }
-                None => {}
-            }
-        }
-        self.by_thread = merged;
     }
 }
 
@@ -606,17 +434,6 @@ async fn run(
     }
 }
 
-/// The cardSeq of an update the store's ordered relay carries (core::card_forward, the only
-/// source of Changed and Removed): a Refreshed card comes straight from the host, out of that
-/// order, so it never moves the probe's watermark.
-fn card_seq(update: &CardUpdate) -> Option<u64> {
-    match update {
-        CardUpdate::Changed(card) if card.machine.is_none() => Some(card.card_seq),
-        CardUpdate::Removed { card_seq, .. } => Some(*card_seq),
-        _ => None,
-    }
-}
-
 /// Awaits the future in `slot` (a select branch that never fires while the slot is empty).
 async fn wait<F: Future + Unpin>(slot: &mut Option<F>) -> F::Output {
     match slot {
@@ -628,6 +445,7 @@ async fn wait<F: Future + Unpin>(slot: &mut Option<F>) -> F::Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use goat2_contracts::ThreadId;
 
     /// C5-31: sorted, each once, at most 64 ids, the total counting all; none for none.
     #[test]

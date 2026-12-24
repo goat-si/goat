@@ -5,7 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
 use crate::limits::MARK_READ_MANY_MAX;
-use crate::{ErrorCode, ThreadId};
+use crate::{AgentSurfaceErrorCode, ThreadId};
 
 /// One thread's read position, as mark_read carries it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -23,7 +23,7 @@ pub struct ReadMark {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReadMarkFailure {
     pub thread_id: ThreadId,
-    pub code: ErrorCode,
+    pub code: AgentSurfaceErrorCode,
     pub reason: String,
 }
 

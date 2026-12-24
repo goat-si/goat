@@ -4,6 +4,7 @@ import { cardProjectLabel } from "@goat2/contracts-rs";
 import { projectOf, pruneProjectCache } from "./sidebarProjectCache.ts";
 import { useProjectLaunchFold } from "./useProjectLaunchFold.ts";
 import { useListProps, type ShownProps } from "./useSidebarListProps.ts";
+import { runPriorityRead } from "./runPriorityRead.ts";
 import { useSidebarRowActions } from "./useSidebarRowActions.ts";
 export { VISIBLE_CARDS_INTERVAL_MS } from "./useSidebarListProps.ts";
 import { goat2PerfHook } from "../host/perfHook.ts";
@@ -23,7 +24,7 @@ import type { ScopedThreadRef } from "@goat2/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { foldedUnseenUnder, launchRootKey, liftedChildAttention } from "@goat2/client/runtime/state/launchFold";
-import { markPriorityRead, resolveThreadPriorityRank, selectPriorityClear, selectPriorityMarkReadTargets, withFoldedUnseen, type ThreadPriorityRank, type ThreadPriorityReadPlan } from "@goat2/client/runtime/state/threadListPriority";
+import { resolveThreadPriorityRank, selectPriorityClear, selectPriorityMarkReadTargets, withFoldedUnseen, type ThreadPriorityRank, type ThreadPriorityReadPlan } from "@goat2/client/runtime/state/threadListPriority";
 import { SidebarSearchResultRow, SortableThreadRow, ThreadRenameInput } from "../components/sidebar/SidebarThreadRow.tsx";
 import { SidebarOpenSubagent } from "../components/sidebar/SidebarOpenSubagent.tsx";
 import { createLaunchScrollAnchor } from "./launchScrollAnchor.ts";
@@ -123,8 +124,7 @@ export interface ThreadSidebarListProps {
   readonly onNewThreadInProject?: (projectId: string | null, logicalProjectKey: string) => void;
   readonly onAddProject?: () => void;
   readonly onError: (message: string) => void;
-  readonly onMarkRead: (threadId: string) => Promise<boolean>;
-  readonly onMarkManyRead?: (threadIds: readonly string[]) => Promise<readonly boolean[]>;
+  readonly onMarkThreadsRead: (threadIds: readonly string[]) => Promise<ReadonlySet<string>>;
   readonly onMarkUnread?: ((threadId: string) => void) | undefined;
   readonly providers: ReadonlyArray<Goat2SidebarProvider> | null;
   readonly projects?: ReadonlyArray<WireProject>;
@@ -702,33 +702,16 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   };
   const canMarkAllRead = priorityRows.some((row) => markable(row) || hasFoldedUnseen(row));
   const canClearRead = priorityRows.some((row) => clearable(row) || (hasFoldedUnseen(row) && ownRank(row) === null));
-  const readKey = (thread: EnvironmentThreadShell) => threadKey(thread.id as string, cardByKeyRef.current.get(keyOf(thread))?.machine);
-  const runRead = (plan: ThreadPriorityReadPlan<EnvironmentThreadShell>) => {
-    const counts = releasingKeys.current;
-    for (const key of plan.releaseKeys) counts.set(key, (counts.get(key) ?? 0) + 1);
-    void markPriorityRead({
-      plan,
-      release: (keys) => {
-        props.takePendingCards();
-        for (const key of keys) releasedKeys.current.add(key);
-        setReleaseVersion((v) => v + 1);
-      },
-      restore: (key) => {
-        props.takePendingCards();
-        releasedKeys.current.delete(key);
-        setReleaseVersion((v) => v + 1);
-      },
-      visit: async (thread) => ((await props.onMarkRead(readKey(thread))) ? "visited" : "failed"),
-      visitMany: props.onMarkManyRead && ((threads) => props.onMarkManyRead?.(threads.map(readKey)) ?? Promise.resolve([])),
-    }).finally(() => {
-      props.takePendingCards();
-      for (const key of plan.releaseKeys) {
-        const n = (counts.get(key) ?? 1) - 1;
-        if (n > 0) counts.set(key, n); else counts.delete(key);
-      }
-      setReleaseVersion((v) => v + 1);
-    });
-  };
+  const runRead = (plan: ThreadPriorityReadPlan<EnvironmentThreadShell>) => runPriorityRead(plan, {
+    releasingKeys: releasingKeys.current,
+    releasedKeys: releasedKeys.current,
+    ranks: () => partitionCacheRef.current?.rankOf,
+    keyOf,
+    storeKeyOf: (thread) => threadKey(thread.id as string, cardByKeyRef.current.get(keyOf(thread))?.machine),
+    takePendingCards: props.takePendingCards,
+    redraw: () => setReleaseVersion((v) => v + 1),
+    markThreadsRead: props.onMarkThreadsRead,
+  });
   // Unread is a bold title (structure/71 O-4); virtualized rows use data-goat2-unread in sidebar.css (O(1)),
   // grouped views emit bounded rules only for their windowed rows, and Activity non-virtualized mode checks only drawn rows.
   const unreadRules = (() => {

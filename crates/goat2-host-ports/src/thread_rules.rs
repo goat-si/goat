@@ -4,8 +4,9 @@
 //! open a thread's log (PRD part5/thread-actions.md section 6).
 
 use goat2_contracts::{
-    InputId, InputSource, PullRequestState, QueuedInput, RequestId, RequestKind, RequestOpened,
-    ThreadCard, ThreadCardPullRequest, ThreadKind, ThreadStatus,
+    InputAccepted, InputId, InputSource, LogEvent, LogLine, PullRequestState, QueuedInput,
+    RequestId, RequestKind, RequestOpened, ThreadCard, ThreadCardPullRequest, ThreadKind,
+    ThreadStatus,
 };
 
 /// v1 `DAY_MS` (ThreadSettlementService.ts:62).
@@ -369,6 +370,18 @@ pub fn is_board_wake(input: &QueuedInput) -> bool {
         && input.sender_thread_id.is_none()
         && input.creation_source == Some(goat2_contracts::CreationSource::Server)
         && (input.text).starts_with(goat2_board::wake::BOARD_WAKE_TEXT_PREFIX)
+}
+
+/// The first accepted input in a thread's log that `wanted` picks, such as the one a repeated client
+/// request id already has.
+pub fn accepted_input(
+    lines: Vec<LogLine>,
+    wanted: impl Fn(&InputAccepted) -> bool,
+) -> Option<InputAccepted> {
+    lines.into_iter().find_map(|line| match line.event {
+        LogEvent::InputAccepted(input) if wanted(&input) => Some(input),
+        _ => None,
+    })
 }
 
 /// Whether a board wake with `text` joins `queued`, a board wake still waiting for the same board

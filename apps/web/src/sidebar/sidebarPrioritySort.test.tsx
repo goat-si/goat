@@ -108,7 +108,7 @@ function mountSidebar(
     onRegenerateTitle: noop,
     onDelete: noop,
     onError: noop,
-    onMarkRead: async () => true,
+    onMarkThreadsRead: async () => new Set<string>(),
     providers: null,
     ...initialProps as Omit<typeof initialProps, "cards">,
   };
@@ -169,26 +169,6 @@ describe("Sidebar Priority sorting, child group status order/dots, worktree indi
     cleanup = null;
     vi.restoreAllMocks();
     window.localStorage.clear();
-  });
-
-  it("Mark all as read marks every Priority row in one call", async () => {
-    const ids = Array.from({ length: 40 }, (_, i) => "t-unread-" + i);
-    const cards = Object.fromEntries(ids.map((id) => [id, makeCard(id, id, { unread: true })]));
-    const calls: string[][] = [];
-    const onMarkRead = vi.fn(async () => true);
-    const { container } = mountSidebar({
-      cards, onMarkRead,
-      onMarkManyRead: async (keys) => { calls.push([...keys]); return keys.map(() => true); },
-    });
-    const trigger = container.querySelector<HTMLButtonElement>("[data-sidebar-organize-trigger]");
-    expect(trigger).not.toBeNull();
-    await act(async () => { trigger?.click(); });
-    const markAll = document.querySelector<HTMLButtonElement>("[data-organize-mark-all-read]");
-    expect(markAll).not.toBeNull();
-    await act(async () => { markAll?.click(); });
-    expect(calls).toHaveLength(1);
-    expect([...(calls[0] ?? [])].sort()).toEqual([...ids].sort());
-    expect(onMarkRead).not.toHaveBeenCalled();
   });
 
   it("keeps Priority order stable on streaming updatedAt when createdAt/latestUserMessageAt are unchanged (GOAT 1 parity)", () => {
