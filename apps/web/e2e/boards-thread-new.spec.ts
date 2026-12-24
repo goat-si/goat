@@ -543,7 +543,7 @@ test("Delete in the row menu asks v1's question, then the host deletes the threa
   await expect(question.getByRole("heading")).toHaveText('Delete thread "Update onboarding copy"?');
   await expect(question).toContainText("This permanently clears conversation history for this thread.");
   expect(await received(page, "delete_thread")).toEqual([]);
-  await question.getByRole("button", { name: "Confirm" }).click();
+  await question.getByRole("button", { name: "Delete" }).click();
   await expect.poll(() => received(page, "delete_thread")).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
   await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]')).toHaveCount(0);
 });
@@ -569,7 +569,7 @@ test("a delete answered late leaves whatever thread the person opened meanwhile"
   await expect(page.locator("[data-timeline]").first()).toHaveAttribute("data-timeline", "t-copy");
   await copy.click({ button: "right" });
   await page.getByRole("menuitem", { name: /^Delete/ }).click();
-  await page.getByRole("alertdialog").getByRole("button", { name: "Confirm" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
   // While the host has not answered yet, the person opens another thread.
   const other = page.locator('[data-sidebar-row="goat2-local:t-mem"]').first();
   await other.click();

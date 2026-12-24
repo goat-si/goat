@@ -185,8 +185,13 @@ test("a message the host has not logged yet is a v1 user row with the outbox sta
   await expect(tl.locator("[data-outbox]")).toContainText("Waiting for the host");
 });
 
+/** Bot home draws before it opens its bot's thread: a frame for that thread has nobody to reach until then. */
+const threadOpen = (page: Page, threadId: string) => expect.poll(() => page.evaluate((id) =>
+  [...(window as unknown as { __goat2Fake: { threadSubs: Map<string, string> } }).__goat2Fake.threadSubs.values()].includes(id), threadId)).toBe(true);
+
 test("bot chat shows a streaming answer growing with each delta (no new log line)", async ({ page }) => {
   await open(page, "2R-1");
+  await threadOpen(page, "t-reviewer");
   const emit = (offset: number, text: string) => page.evaluate(([o, t]) => {
     const fake = (window as unknown as { __goat2Fake: { threadSubs: Map<string, string>; emit: (f: unknown) => void } }).__goat2Fake;
     const subId = [...fake.threadSubs].find(([, id]) => id === "t-reviewer")![0];
@@ -200,6 +205,7 @@ test("bot chat shows a streaming answer growing with each delta (no new log line
 
 test("bot chat answers render v1 markdown in the bot timeline (gap G8): bold, list, inline code, table", async ({ page }) => {
   await open(page, "2R-1");
+  await threadOpen(page, "t-reviewer");
   const text = "- **확실한 것:** `goat2` 빌드는 통과\n- 남은 것: 리뷰\n\n| # | 항목 |\n|---|---|\n| 1 | 빌드 |\n";
   await page.evaluate((t) => {
     const fake = (window as unknown as { __goat2Fake: { threadSubs: Map<string, string>; emit: (f: unknown) => void } }).__goat2Fake;
@@ -398,7 +404,8 @@ test("without host read state, a thread that first appears already answered is u
 
 test("a thread that arrives answered while the person is in bot home is unread in thread mode", async ({ page }) => {
   await open(page, "2R-1");
-  await page.waitForTimeout(300); // first full sync done in bot home
+  // The app notes which answers are already seen when it first draws (useReadBaselines.ts). A thread from before that is read.
+  await expect(page.locator("[data-bot-row=reviewer]")).toBeVisible();
   await addChildCard(page, { id: "t-new", title: "Arrived while away", parent: null, status: "idle", latestAnswerExcerpt: "Here is the result." });
   await page.getByRole("button", { name: "Threads", exact: true }).click();
   const row = page.locator('[data-sidebar-row="goat2-local:t-new"]').and(page.getByTestId("sidebar-row-card"));
