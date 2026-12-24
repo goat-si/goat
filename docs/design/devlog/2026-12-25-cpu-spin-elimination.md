@@ -88,7 +88,7 @@ On the code head `18b66f36eea`, which has `goat2` at `15405f31be2` merged in:
 
 On `2767247119d`, which only marks waits in two test files: `check-discipline` reports 0 findings, and the tests of `goat2-mesh` and the OAuth records pass.
 
-The load runs of the two flaky tests were made before `goat2` was merged in, on the same engine and speech code.
+The "after" load runs of the two flaky tests were made on `2767247119d`, with 4 test threads.
 
 Independent code review of `f2d8787762e`: pass, with 0 P0, 0 P1, 1 P2 and 5 P3. The P2 (refills kept a link from counting as stable) and the P3s are
 fixed in `18b66f36eea` and this entry. The commits after the review were not reviewed again.
