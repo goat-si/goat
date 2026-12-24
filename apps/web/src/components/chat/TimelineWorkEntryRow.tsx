@@ -554,7 +554,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         ? "text-secondary-label"
         : "text-foreground/80";
   const threadLabel = isReasoning ? null : threadReadLabel(sharedLabel, threadTarget, locale);
-  const rowDuration = screenMeta ? null : formatWorkLogDuration(workEntryDurationMs(workEntry));
+  const rowDuration = screenMeta ? null : formatWorkLogDuration(workEntryDurationMs(workEntry), locale);
   const labelClassName = cn(
     commandDirectory || auditLabel || answerPreview || lineCounts || toolSummary ? "min-w-0" : "min-w-0 flex-1",
     "truncate",

@@ -1,5 +1,6 @@
 import { previewPrefix } from "@goat2/client/goat-bot-preview-text";
-import { useWebT } from "../../i18n/index.ts";
+import { useWebLocale, useWebT } from "../../i18n/index.ts";
+import { localizeDurationText } from "../../durationText.ts";
 // Seam (lane F / Wave 6-W5): replaces v1 apps/web/src/components/chat/V2LifecycleRow.tsx @916b5ccc1b2.
 // Restores v1-faithful lifecycle timeline rows (run_interrupt_request, run_interrupt_result, compaction,
 // handoff, fork, subagent, thread_created), EnvironmentSubagentAvatar, SubagentElapsed, and ModelSwitchRow
@@ -300,6 +301,7 @@ export function SubagentElapsed({
     readonly completedAt: string | null;
   };
 }) {
+  const locale = useWebLocale();
   const active = ACTIVE_SUBAGENT_STATUSES.has(agent.status) && agent.startedAt !== null;
   const nowMs = useSyncExternalStore(
     active ? secondTick.subscribe : NO_CLOCK_SUBSCRIBE,
@@ -309,7 +311,7 @@ export function SubagentElapsed({
 
   const elapsedMs = deriveSubagentElapsedMs(agent, active ? nowMs : Date.now());
   if (elapsedMs === null) return null;
-  return <span data-subagent-elapsed="">{formatDuration(elapsedMs)}</span>;
+  return <span data-subagent-elapsed="">{localizeDurationText(formatDuration(elapsedMs), locale)}</span>;
 }
 
 function SubagentAvatar({

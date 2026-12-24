@@ -79,6 +79,7 @@ import { formatWorkingTimerNow } from "./TimelineWorkGroupRows.logic";
 import type { WorkLogLineCounts } from "@goat2/client/line-counts";
 import "../../i18n/groups/threadView.ts";
 import { localizeWorkLabel } from "../../i18n/workLabels.ts";
+import { localizeDurationText } from "../../durationText.ts";
 
 export const WorkGroupSection = memo(function WorkGroupSection({
   anchorKey,
@@ -141,9 +142,10 @@ export const WorkGroupSection = memo(function WorkGroupSection({
 
 function WorkingTimer({ createdAt }: { createdAt: string }) {
   const { activeThreadEnvironmentId } = use(TimelineRowCtx);
+  const locale = useWebLocale();
   return (
     <span
-      ref={tickTextContent(() => formatWorkingTimerNow(createdAt, activeThreadEnvironmentId), true)}
+      ref={tickTextContent(() => localizeDurationText(formatWorkingTimerNow(createdAt, activeThreadEnvironmentId), locale), true)}
       className="tabular-nums"
     />
   );
@@ -777,8 +779,9 @@ function WorkGroupHeader(props: {
   onToggle: () => void;
 }) {
   const t = useWebT();
+  const locale = useWebLocale();
   const shimmerGranted = useWebWorkShimmerTurn(Boolean(props.active && !props.failed), 0);
-  const durationLabel = formatWorkLogDuration(props.durationMs);
+  const durationLabel = formatWorkLogDuration(props.durationMs, locale);
   const accessibleLabel = props.lineCounts
     ? `${props.label}, ${lineCountsAccessibleText(props.lineCounts)}`
     : props.label;
