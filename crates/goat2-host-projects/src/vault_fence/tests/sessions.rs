@@ -287,6 +287,7 @@ fn a_folder_made_again_with_its_old_inode_number_ends_the_session() {
     assert_eq!(ended_by(&state), None);
     let before = folder.metadata().unwrap().ino();
     // Longer than one step of the clock that the kernel stamps files with.
+    // discipline-allow: test-fixed-sleep no child is involved, only the clock that stamps files has to move on
     std::thread::sleep(Duration::from_millis(50));
     std::fs::remove_dir(&folder).unwrap();
     // The lowest free number goes first, so make folders until one gets the old number. Some file systems never give it
