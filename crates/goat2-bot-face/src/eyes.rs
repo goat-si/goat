@@ -106,10 +106,11 @@ impl TurnedBall<'_> {
         } else {
             (1.0, 1.0 - closing * (1.0 - pose.open))
         };
+        let middle_y = middle[1] + self.sin_pitch.min(0.0) * self.face.mouth_lift;
         trace(layer, mouth.points.groups::<2>().len(), |i| {
             let [x, y] = mouth.points.point(i);
             let x = middle[0] + px + (x - px) * wide;
-            let y = middle[1] + py + (y - py) * high;
+            let y = middle_y + py + (y - py) * high;
             self.lay(x, y)
         });
     }
