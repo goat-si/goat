@@ -315,12 +315,13 @@ describe("localizeWorkLabel", () => {
   it("reads naturally in Korean, German and Chinese", () => {
     const rows: ReadonlyArray<readonly [label: string, ko: string, de: string, zh: string]> = [
       ["Checked a GOAT thread's status", "GOAT 스레드 상태 확인", "Status eines GOAT-Threads prüfen", "查看 GOAT 线程状态"],
-      ["Failed to read a GOAT thread", "GOAT 스레드 읽기 실패", "GOAT-Thread lesen: fehlgeschlagen", "读取 GOAT 线程失败"],
-      ["Declined to delete a project", "프로젝트 삭제 거절됨", "Projekt löschen: abgelehnt", "删除项目被拒绝"],
-      ["Stopped sending a message", "메시지 보내기 중단됨", "Nachricht senden: gestoppt", "发送消息已停止"],
+      ["Failed to read a GOAT thread", "GOAT 스레드 읽기 실패", "GOAT-Thread lesen: fehlgeschlagen", "读取 GOAT 线程：失败"],
+      ["Declined to delete a project", "프로젝트 삭제 거절됨", "Projekt löschen: abgelehnt", "删除项目：已拒绝"],
+      ["Stopped sending a message", "메시지 보내기 중단됨", "Nachricht senden: gestoppt", "发送消息：已停止"],
       ["Linked PR #12", "PR #12 연결", "PR #12 verknüpfen", "关联 PR #12"],
       ["Read thread", "스레드 읽기", "Thread lesen", "读取线程"],
       ["Read a.ts +2 more", "a.ts 외 2개 읽음", "a.ts +2 weitere gelesen", "已读取 a.ts 及另外 2 项"],
+      ["Read file +2 more", "파일 3개 읽음", "Dateien gelesen: 3", "读取了 3 个文件"],
       ["Searched foo in src, read a.ts", "src에서 foo 검색, a.ts 읽음", "foo in src gesucht, a.ts gelesen", "已在 src 中搜索 foo，已读取 a.ts"],
       ["Changed 3 files", "파일 3개 변경", "3 Dateien geändert", "更改了 3 个文件"],
       ["503 Retrying in 5s.", "503 5초 후 다시 시도해요.", "503 In 5 Sek. folgt ein neuer Versuch.", "503 5 秒后重试。"],

@@ -1,5 +1,5 @@
 {
-  "workLabels.answeredBy": "Respondido por {responder}: {reason}",
+  "workLabels.answeredBy": "Respondeu {responder}: {reason}",
   "workLabels.answeredQuestions": "Perguntas respondidas",
   "workLabels.approvalRequested": "Aprovação solicitada",
   "workLabels.changed": "Alterado: {file}",

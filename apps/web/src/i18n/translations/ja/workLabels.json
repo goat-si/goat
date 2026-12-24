@@ -361,7 +361,7 @@
   "workLabels.listing": "{path} を一覧表示中",
   "workLabels.listingFiles": "ファイルを一覧表示中",
   "workLabels.mcpElicitation": "MCP の入力リクエスト",
-  "workLabels.more": "{item} ほか {count} 件",
+  "workLabels.more": "{item} ほか{count}件",
   "workLabels.moved": "{file} を移動",
   "workLabels.permission": "権限",
   "workLabels.projectThread": "プロジェクトスレッド",

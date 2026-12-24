@@ -295,6 +295,17 @@ const EDIT_COUNT_KEYS = {
   many: "ux.runtime.summary.edit.many",
   other: "ux.runtime.summary.edit.other",
 } as const;
+const READ_COUNT_KEYS = {
+  one: "ux.runtime.summary.read.one",
+  few: "ux.runtime.summary.read.few",
+  many: "ux.runtime.summary.read.many",
+  other: "ux.runtime.summary.read.other",
+} as const;
+
+function pluralOf(count: number, locale: WebLocale): keyof typeof EDIT_COUNT_KEYS {
+  const plural = new Intl.PluralRules(locale).select(count);
+  return plural === "one" || plural === "few" || plural === "many" ? plural : "other";
+}
 
 const PROVIDER_RETRIES: ReadonlyArray<readonly [pattern: RegExp, key: WebTranslationKey]> = [
   [/^Retrying provider \((\d+(?:\/\d+)?)\)$/u, "workLabels.providerRetrying"],
@@ -306,9 +317,12 @@ const PROVIDER_RETRIES: ReadonlyArray<readonly [pattern: RegExp, key: WebTransla
 
 function localizeProgress(label: string, t: Translate, locale: WebLocale): string | null {
   const [, edited] = /^Changed (\d+) files$/u.exec(label) ?? [];
-  if (edited !== undefined) {
-    const plural = new Intl.PluralRules(locale).select(Number(edited));
-    return t(EDIT_COUNT_KEYS[plural === "one" || plural === "few" || plural === "many" ? plural : "other"], { count: edited });
+  if (edited !== undefined) return t(EDIT_COUNT_KEYS[pluralOf(Number(edited), locale)], { count: edited });
+  // A read without a first path names no file, so its row says how many there were.
+  const [, others] = /^Read file \+([1-9]\d*) more$/u.exec(label) ?? [];
+  if (others !== undefined) {
+    const count = Number(others) + 1;
+    return t(READ_COUNT_KEYS[pluralOf(count, locale)], { count });
   }
   const [, before, after] = /^Context compacted (\S+) → (\S+) tokens$/u.exec(label) ?? [];
   if (before !== undefined && after !== undefined) return t("workLabels.compactedTokens", { before, after });
