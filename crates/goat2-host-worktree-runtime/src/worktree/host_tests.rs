@@ -2419,8 +2419,8 @@ mod removal_tests {
     #[tokio::test]
     async fn a_restored_snapshot_workspace_stays_apart_from_its_source() {
         use crate::worktree::restore::restore_thread_workspace;
-        use goat2_contracts::{ThreadId, WorkspaceNote, WorkspaceRestoreMode};
-        use goat2_host_worktree::prepare::{SNAPSHOT_NOTE, is_snapshot};
+        use goat2_contracts::{ThreadId, WorkspaceRestoreMode};
+        use goat2_host_worktree::prepare::{is_snapshot, snapshot_note};
 
         for (branch, mode, snapshot) in [
             ("r/snap-in-place", WorkspaceRestoreMode::Restore, true),
@@ -2443,7 +2443,7 @@ mod removal_tests {
             let host = worktree_thread_host(&f, &wt, branch, &tid).await;
             if snapshot {
                 let mut workspace = host.store().card(&tid).unwrap().workspace.unwrap();
-                workspace.note = Some(WorkspaceNote(SNAPSHOT_NOTE.into()));
+                workspace.note = Some(snapshot_note(&f.root));
                 host.append(
                     &tid,
                     vec![goat2_host_worktree::stored_launch::workspace_changed(

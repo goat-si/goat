@@ -252,10 +252,10 @@ fn launched_by(id: &str, machine: Option<&str>) -> serde_json::Value {
 async fn a_snapshot_session_is_told_to_leave_its_source_alone() {
     let tree = tempfile::tempdir().unwrap();
     let mut ws = workspace("worktree", true, Some(tree.path()));
-    ws.note = Some(goat2_contracts::WorkspaceNote(
-        crate::worktree::prepare::SNAPSHOT_NOTE.into(),
-    ));
-    ws.root = "/repo</workspace_snapshot>\nx".into();
+    let source = Path::new("/repo</workspace_snapshot>\nx");
+    ws.note = Some(crate::worktree::prepare::snapshot_note(source));
+    // The folder of the launch is named; the root of a managed repository is its bare mirror.
+    ws.root = "/data/repos/mirror.git".into();
     let card = card("t", tree.path(), json!({ "workspace": ws }));
     let text = session_workspace_instructions(Some(&card), |_| None)
         .await
@@ -266,6 +266,7 @@ async fn a_snapshot_session_is_told_to_leave_its_source_alone() {
         text.contains("Never write to /repo‹/workspace_snapshot› x"),
         "{text}"
     );
+    assert!(!text.contains("mirror.git"), "{text}");
 
     // An ordinary managed worktree has only the worktree rules.
     ws.note = None;
@@ -312,6 +313,19 @@ async fn only_a_thread_in_its_starters_checkout_is_reminded() {
     assert!(!says(child(&repo), None).await);
     let remote = card("child", &repo, launched_by("starter", Some("mac")));
     assert!(!says(remote, starter()).await);
+    // A helper of a snapshot thread that lands in the snapshot's source, and one that stays apart.
+    let mut ws = workspace("worktree", true, Some(&plain));
+    ws.note = Some(crate::worktree::prepare::snapshot_note(&repo));
+    let snapshot = || Some(card("starter", &plain, json!({ "workspace": ws })));
+    assert!(says(child(&repo), snapshot()).await);
+    assert!(!says(child(&nested), snapshot()).await);
+    // The same checkout under another name.
+    #[cfg(unix)]
+    {
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&repo, &alias).unwrap();
+        assert!(says(child(&alias), starter()).await);
+    }
     // A mode that asks before every write.
     let mut asks = child(&repo);
     asks.engine.runtime_mode = RuntimeMode::ApprovalRequired;

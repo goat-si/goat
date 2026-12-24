@@ -44,14 +44,16 @@ its folder never change the source checkout.
    caller in Plan mode (as for `worktree`), remote `task.create` with `isolation: "shared"`, remote `task.create`
    without `cwd` (`remote_target_folder_required`), local `task.create` (points to `thread.launch`), a forwarded
    `send_input` (the peer may not know the type, and a send has no capability answer to check).
-5. Pen 2: new capability `remote_dispatch.workspace_snapshot/1`. The origin refuses with `remote_outdated` before
-   sending to a peer without it, for agent launches and person starts.
+5. Pen 2: new capability `remote_dispatch.workspace_snapshot/1`. The origin refuses before sending to a peer without
+   it: an agent launch or task with `remote_outdated`, a person's start with `not_available`.
 6. Session text (`agent_rules.rs`, used by the existing `worktree_block`): a snapshot session is told its folder is a
-   private copy and that it must not write to the source folder. The card marks a snapshot through the existing
-   `ThreadWorkspace.note`, written by one constructor and read by one predicate next to it, so no card schema change.
-7. Reminder: a thread started by another local thread, not in a worktree of its own, in a mode that writes without
-   asking, whose folder is in the same checkout as its starter's folder, gets a two-sentence reminder. It refuses
-   nothing and changes no mode.
+   private copy and that it must not write to the source folder or another checkout of the repository. The card marks
+   a snapshot, and names the folder it was copied from, through the existing `ThreadWorkspace.note`, written by
+   `snapshot_note` and read by `snapshot_source` next to it, so there is no card schema change. The workspace `root`
+   cannot name the source: for a checkout of a managed repository it is the bare mirror.
+7. Reminder: a thread started by another local thread, in a mode that writes without asking, whose folder is in the
+   same checkout as its starter's folder (or as the source of its starter's snapshot), gets a two-sentence reminder.
+   It refuses nothing and changes no mode. Existing launches and local tasks in the starter's checkout get it too.
 8. Limit stated in the guide: a `full-access` child can still write to the source by absolute path. The snapshot
    removes the accidental path (its own folder), and a narrower `runtimeMode` adds the provider's sandbox. Git
    branches, stashes and config are shared with the source repository, a repository setup script gets
@@ -77,7 +79,9 @@ variant unseen), and tighter reminder conditions.
   `crates/goat2-host-peer/src/{peer.rs,client.rs,client/handshake.rs}`.
 - Dispatch: `crates/goat2-host-mcp-dispatch/src/mcp/remote_dispatch/{thread_launch,task_create,remote_launch}.rs`.
 - Core call sites only: `execute_0_1.rs`, `peer_launch.rs`, `ui_start.rs`, `actor/permit.rs`.
-- Catalog: `crates/goat2-host-mcp-catalog/src/catalog/remote_dispatch.json` (schema, guide, example).
+- Restore: `crates/goat2-host-worktree/src/worktree/restore_core/recreate.rs`,
+  `crates/goat2-host-worktree-runtime/src/worktree/restore/`.
+- Catalog: `crates/goat2-host-mcp-catalog/src/catalog/remote_dispatch.json` (schema, guide).
 - Web demo host: `apps/web/src/host/fake-host/helpers.ts` if the type needs it.
 
 ## Tests (red first)

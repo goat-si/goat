@@ -94,7 +94,7 @@ pub(super) async fn prepare_snapshot(
         snapshot.retain();
     }
     let mut prepared = result?;
-    prepared.workspace.note = Some(WorkspaceNote(SNAPSHOT_NOTE.to_owned()));
+    prepared.workspace.note = Some(snapshot_note(&req.project_root));
     Ok(prepared)
 }
 
@@ -115,10 +115,16 @@ async fn capture(git: &Git, req: &PrepareRequest) -> Result<Snapshot, String> {
     loop {
         match capture_snapshot(git, &req.project_root).await {
             Ok(snapshot) => return Ok(snapshot),
-            Err(e) if attempt == CAPTURE_ATTEMPTS => {
-                return Err(e.detail.replace(" Retry the fork.", ""));
+            // Only what can pass by itself: the source changed while it was read, or is being
+            // cleaned up. A submodule or an unfinished merge is reported at once.
+            Err(e)
+                if attempt < CAPTURE_ATTEMPTS
+                    && (e.reason == GitFailureReason::WorkspaceBusy
+                        || e.detail.contains("changed during snapshot")) =>
+            {
+                attempt += 1;
             }
-            Err(_) => attempt += 1,
+            Err(e) => return Err(e.detail.replace(" Retry the fork.", "")),
         }
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }

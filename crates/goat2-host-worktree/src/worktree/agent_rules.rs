@@ -143,12 +143,16 @@ fn path_text(path: &str) -> String {
         .replace(char::is_control, " ")
 }
 
+fn snapshot_source(card: &ThreadCard) -> Option<&str> {
+    (card.workspace.as_ref()).and_then(crate::worktree::prepare::snapshot_source)
+}
+
 /// What a snapshot thread is told about its folder and the one it was copied from.
-fn snapshot_instructions(workspace: &ThreadWorkspace) -> Option<String> {
-    crate::worktree::prepare::is_snapshot(workspace).then(|| {
-        let source = path_text(&workspace.root);
+fn snapshot_instructions(card: &ThreadCard) -> Option<String> {
+    snapshot_source(card).map(|source| {
+        let source = path_text(source);
         format!(
-            "<workspace_snapshot>\nThis worktree is a private snapshot of {source}: its HEAD plus the uncommitted changes when this thread started. Read, build and test here. Never write to {source} or run commands that change it or its Git branches; edits here do not reach it, so report findings or a patch instead.\n</workspace_snapshot>"
+            "<workspace_snapshot>\nThis worktree is a private snapshot of {source}: its HEAD plus the uncommitted changes when this thread started. Read, build and test here. Never write to {source} or any other checkout of this repository, or change its Git branches; edits here do not reach them, so report findings or a patch instead.\n</workspace_snapshot>"
         )
     })
 }
@@ -168,22 +172,28 @@ fn checkout_root(folder: &Path) -> Option<&Path> {
     folder.ancestors().find(|p| p.join(".git").exists())
 }
 
-/// The reminder for a thread that writes without asking in the checkout its starter works in. It
-/// only informs: the thread keeps its folder and its mode.
+/// The reminder for a thread that writes without asking in the checkout its starter works in, or in the
+/// one its starter is a snapshot of. It only informs: the thread keeps its folder and its mode.
 async fn shared_checkout_reminder(card: &ThreadCard, starter: &ThreadCard) -> Option<String> {
-    if card.engine.runtime_mode == RuntimeMode::ApprovalRequired || starter.archived_at.is_some() {
+    if card.engine.runtime_mode == RuntimeMode::ApprovalRequired {
         return None;
     }
     let folder = Path::new(card.resolved_cwd()).to_owned();
-    let theirs = Path::new(starter.resolved_cwd()).to_owned();
+    let mut theirs = vec![Path::new(starter.resolved_cwd()).to_owned()];
+    theirs.extend(snapshot_source(starter).map(|source| Path::new(source).to_owned()));
     let root = goat2_engine_api::fs_gate::probe(folder.clone(), move || {
+        let folder = folder.canonicalize().ok()?;
         let root = checkout_root(&folder)?;
-        (theirs.starts_with(root) && checkout_root(&theirs) == Some(root)).then(|| root.to_owned())
+        theirs
+            .iter()
+            .filter_map(|path| path.canonicalize().ok())
+            .any(|path| checkout_root(&path) == Some(root))
+            .then(|| root.to_owned())
     })
     .await
     .ok()??;
     Some(format!(
-        "<shared_workspace>\nYou share the checkout {} with the thread that started you, and it may hold uncommitted work. Unless your task is to change files here, only read them; never discard, stash, reset or overwrite changes you did not make.\n</shared_workspace>",
+        "<shared_workspace>\nOther threads work in this checkout too ({}), and it may hold their uncommitted work. Unless your task is to change files here, only read them; never discard, stash, reset or overwrite changes you did not make.\n</shared_workspace>",
         path_text(&root.to_string_lossy())
     ))
 }
@@ -195,12 +205,11 @@ pub async fn session_workspace_instructions(
     card_of: impl Fn(&ThreadId) -> Option<ThreadCard>,
 ) -> Option<String> {
     let card = card?;
-    let workspace = card.workspace.as_ref();
-    let mut blocks: Vec<String> = pinned_worktree_instructions(workspace)
+    let mut blocks: Vec<String> = pinned_worktree_instructions(card.workspace.as_ref())
         .await
         .into_iter()
         .collect();
-    blocks.extend(workspace.and_then(snapshot_instructions));
+    blocks.extend(snapshot_instructions(card));
     if let Some(starter) = starter_id(card).and_then(|id| card_of(&id)) {
         blocks.extend(shared_checkout_reminder(card, &starter).await);
     }

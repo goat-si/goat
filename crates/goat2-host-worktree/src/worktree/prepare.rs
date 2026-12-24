@@ -146,18 +146,28 @@ pub fn project_title_for_root(root: &Path, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_owned())
 }
 
-/// The card note of a snapshot workspace, and its mark ([is_snapshot]).
-pub const SNAPSHOT_NOTE: &str =
-    "Private snapshot of the project folder. Changes here do not reach it.";
+const SNAPSHOT_NOTE: (&str, &str) = ("Private snapshot of ", ". Changes here do not reach it.");
+
+/// The card note of a snapshot of `source`: shown to people, and read back by [snapshot_source].
+pub fn snapshot_note(source: &Path) -> WorkspaceNote {
+    let (before, after) = SNAPSHOT_NOTE;
+    // Within the note's limit of 2,000 also for a very long path.
+    let source = clip(&source.to_string_lossy(), 1900);
+    WorkspaceNote(format!("{before}{source}{after}"))
+}
+
+/// The folder a [WorkspaceStrategy::Snapshot] workspace was copied from; `None` for any other. It is
+/// the launch's folder, where `root` is the bare mirror for a checkout of a managed repository.
+pub fn snapshot_source(workspace: &ThreadWorkspace) -> Option<&str> {
+    let (before, after) = SNAPSHOT_NOTE;
+    let note = (workspace.note.as_ref())
+        .filter(|_| workspace.managed && workspace.mode == ThreadEnvMode::Worktree)?;
+    note.0.strip_prefix(before)?.strip_suffix(after)
+}
 
 /// Whether a workspace is a [WorkspaceStrategy::Snapshot] the host made.
 pub fn is_snapshot(workspace: &ThreadWorkspace) -> bool {
-    workspace.managed
-        && workspace.mode == ThreadEnvMode::Worktree
-        && workspace
-            .note
-            .as_ref()
-            .is_some_and(|n| n.0 == SNAPSHOT_NOTE)
+    snapshot_source(workspace).is_some()
 }
 
 /// The workspace a strategy starts with, written by `start_thread` before preparation runs.
@@ -211,8 +221,7 @@ pub fn initial_workspace(root: &Path, strategy: &WorkspaceStrategy) -> ThreadWor
         base_ref,
         managed: strategy.makes_worktree(),
         preparation,
-        note: matches!(strategy, WorkspaceStrategy::Snapshot {})
-            .then(|| WorkspaceNote(SNAPSHOT_NOTE.to_owned())),
+        note: matches!(strategy, WorkspaceStrategy::Snapshot {}).then(|| snapshot_note(root)),
         repository: None,
         same_repository: None,
     }

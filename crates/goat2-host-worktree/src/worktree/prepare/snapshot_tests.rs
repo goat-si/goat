@@ -101,6 +101,7 @@ async fn a_snapshot_has_the_source_changes_and_keeps_the_source_as_it_was() {
     assert!(ws.managed);
     assert_eq!(ws.preparation, Some(WorktreePreparation::Ready));
     assert_eq!(ws.root, root.to_string_lossy());
+    assert_eq!(snapshot_source(ws), Some(&*root.to_string_lossy()));
     assert_eq!(ws.base_ref.as_deref(), Some(before[0].as_str()));
     assert!(!prepared.started_from_origin);
     assert_ne!(child, root);
@@ -266,20 +267,69 @@ async fn sources_that_cannot_be_captured_are_refused() {
     );
 }
 
+/// Capture stops at a point where the source was read but not yet checked for later changes.
+fn pause_capture(root: &Path) -> Arc<crate::worktree::carry::capture::test_hooks::Pause> {
+    let pause = Arc::new(crate::worktree::carry::capture::test_hooks::Pause {
+        ready: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    crate::worktree::carry::capture::test_hooks::AFTER_ADD
+        .lock()
+        .unwrap()
+        .insert(root.canonicalize().unwrap(), pause.clone());
+    pause
+}
+
+async fn reached(pause: &crate::worktree::carry::capture::test_hooks::Pause) {
+    tokio::time::timeout(std::time::Duration::from_secs(30), pause.ready.notified())
+        .await
+        .expect("capture reached the pause");
+}
+
+/// Another thread saves a file in the source while it is read: the launch starts over by itself and
+/// has the new content.
 #[tokio::test]
-async fn a_stopped_launch_captures_nothing() {
+async fn a_source_that_changes_while_it_is_read_is_captured_again() {
     let dir = tempfile::tempdir().unwrap();
     let root = repo(dir.path());
+    dirty(&root);
+    let pause = pause_capture(&root);
+    let (git, req) = (Git::default(), request(dir.path(), &root));
+    let (prepared, ()) = tokio::join!(prepare(&git, &req), async {
+        reached(&pause).await;
+        std::fs::write(root.join("README.md"), "saved meanwhile\n").unwrap();
+        pause.release.notify_one();
+    });
+    let child = checkout(&prepared.unwrap());
+    assert_eq!(
+        std::fs::read_to_string(child.join("README.md")).unwrap(),
+        "saved meanwhile\n"
+    );
+    assert_eq!(snapshot_refs(&root), "");
+}
+
+/// A Stop before or during the capture ends the launch there: no branch is planned, no ref stays.
+#[tokio::test]
+async fn a_stopped_launch_goes_no_further_than_the_capture() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path());
+    dirty(&root);
+    let (git, req) = (Git::default(), request(dir.path(), &root));
+    let went_on = |step| -> std::io::Result<()> { panic!("went on after the stop: {step:?}") };
+
     let (_stop, stopped) = tokio::sync::watch::channel(true);
-    let failure = prepare_cancellable(
-        &Git::default(),
-        &request(dir.path(), &root),
-        &|_| Ok(()),
-        stopped,
-    )
-    .await
-    .unwrap_err();
+    let failure = prepare_cancellable(&git, &req, &went_on, stopped)
+        .await
+        .unwrap_err();
     assert!(failure.can_retry && failure.created.is_none());
+
+    let pause = pause_capture(&root);
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let (result, ()) = tokio::join!(prepare_cancellable(&git, &req, &went_on, stopped), async {
+        reached(&pause).await;
+        stop.send_replace(true);
+    });
+    assert!(result.unwrap_err().created.is_none());
     assert_eq!(snapshot_refs(&root), "");
 }
 
@@ -387,4 +437,12 @@ fn the_card_of_a_snapshot_stands_for_a_snapshot() {
     workspace.worktree_path = Some("/wt".into());
     workspace.branch = Some("goat/x".into());
     assert_eq!(strategy_of(&workspace), Some(strategy));
+    assert_eq!(snapshot_source(&workspace), Some("/repo"));
+
+    // The note stays within what a card can hold, and only a managed worktree counts.
+    let long = snapshot_note(Path::new(&"/é".repeat(3000)));
+    let read: WorkspaceNote = serde_json::from_value(serde_json::json!(long)).unwrap();
+    assert_eq!(read, long);
+    workspace.managed = false;
+    assert!(!is_snapshot(&workspace));
 }
