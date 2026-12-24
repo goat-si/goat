@@ -15,7 +15,7 @@ impl Actor {
             cwd,
             result,
             usage_epoch,
-            capabilities,
+            mut capabilities,
             approval_guards,
             frozen_l1,
             resumed_memory_state,
@@ -155,6 +155,8 @@ impl Actor {
                     );
                 }
                 self.host.engine_groups_changed();
+                let vault_fence = capabilities.vault_fence.take();
+                (self.host).runtime_update(&self.id, |rt| rt.vault_fence = vault_fence);
                 let (
                     provided_receipt_recorded,
                     recalled_chunks,

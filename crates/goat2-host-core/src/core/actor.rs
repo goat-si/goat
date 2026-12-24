@@ -400,6 +400,8 @@ pub struct StartedSessionCapabilities {
     mcp_servers_epoch: Option<u64>,
     /// Redacted MCP server configuration fingerprint read with that epoch.
     mcp_servers_fingerprint: Option<u64>,
+    /// Goes to [crate::core::Runtime::vault_fence] with the session.
+    vault_fence: Option<Box<crate::core::session_fence::StartedFence>>,
 }
 
 /// In-memory fingerprint of the redacted external MCP server settings snapshot. Secret bytes are

@@ -1418,6 +1418,10 @@ pub trait McpHost: Send + Sync + 'static {
     async fn caller_in_plan_mode(&self, _caller: &Caller) -> bool {
         false
     }
+    /// Whether this thread runs behind the Vault fence, or will when it starts.
+    async fn thread_runs_fenced(&self, _thread: &str) -> bool {
+        false
+    }
     /// The Pool brain fence of one non-read call (`GOAT2_POOL=1`): the MCP router asks it for every
     /// tool whose registry `effect` is not `read` (the `code.run` and `surface.call` containers
     /// excepted: each call inside them comes back through the router), after the Plan guard and

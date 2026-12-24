@@ -55,6 +55,10 @@ impl HostFence for Fence {
     fn decide(&self, _scope: FenceScope<'_>) -> FenceDecision {
         FenceDecision::Plain
     }
+    fn holds_back(&self) -> bool {
+        true
+    }
+
     fn folders(&self) -> FolderList {
         FolderList::default()
     }
@@ -69,7 +73,11 @@ impl HostFence for Fence {
         program: &Path,
         _arguments: &[PathBuf],
     ) -> Result<Option<UnfencedStart>, ProgramRefusal> {
-        self.answer(&program.to_string_lossy()).map(|()| None)
+        let name = program.to_string_lossy().into_owned();
+        if self.known.lock().unwrap().contains(&name) {
+            return Ok(None);
+        }
+        Err(ProgramRefusal::NotRecorded { name })
     }
     fn sign_in_check(
         &self,

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use goat2_contracts::ProviderInstanceId;
 use goat2_engine_api::ProviderTarget;
-use goat2_engine_api::vault_fence::{ProgramFence, VaultFenceSupport, installed};
+use goat2_engine_api::vault_fence::{ProgramFence, VaultFenceSupport, active};
 use serde_json::{Value, json};
 
 use super::account_files::{SYSTEM_FOLDER, account_files};
@@ -45,7 +45,7 @@ pub(crate) fn set(
     target: Option<&ProviderTarget>,
     purpose: Purpose,
 ) -> Result<(), String> {
-    if installed().is_none() {
+    if active().is_none() {
         return Ok(());
     }
     let default = ProviderTarget {
@@ -147,7 +147,7 @@ pub(super) async fn check_project_is_off(
     launch: &Launch,
     folder: &str,
 ) -> Result<(), (&'static str, String)> {
-    if !matches!(launch.fence, ProgramFence::Unfenced { .. }) || installed().is_none() {
+    if !matches!(launch.fence, ProgramFence::Unfenced { .. }) || active().is_none() {
         return Ok(());
     }
     const STAGE: &str = "config/read";

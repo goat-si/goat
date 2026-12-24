@@ -75,6 +75,9 @@ pub trait HostFence: Send + Sync {
     /// Whether this start is fenced. Every [FenceDecision::Fenced] carries a request no other start has.
     fn decide(&self, scope: FenceScope<'_>) -> FenceDecision;
 
+    /// Whether it holds any agent back. Not on a machine that cannot fence, where everything starts as without the setting.
+    fn holds_back(&self) -> bool;
+
     fn folders(&self) -> FolderList;
 
     /// The host's own ports. Nothing GOAT does for a fenced agent may connect to them.
@@ -254,6 +257,11 @@ pub fn installed() -> Option<Arc<dyn HostFence>> {
         return fence;
     }
     INSTALLED.get()
+}
+
+/// The installed fence when it holds agents back on this machine.
+pub fn active() -> Option<Arc<dyn HostFence>> {
+    installed().filter(|fence| fence.holds_back())
 }
 
 /// [HostFence::decide], and [FenceDecision::Plain] without a fence.

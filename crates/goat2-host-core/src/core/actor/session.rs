@@ -310,6 +310,7 @@ impl Actor {
         let mut refreshed = false;
         self.host.runtime_update(&self.id, |rt| {
             rt.session_alive = false;
+            rt.vault_fence = None;
             rt.start_hold_pending_run = None;
             rt.pending_start = None;
             if rt.start_hold.take().is_some() {

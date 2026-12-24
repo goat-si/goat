@@ -55,7 +55,7 @@ impl Reservation {
     ) -> Option<Arc<Self>> {
         // Behind a Vault fence, or beside one, each start waits for the host's answer.
         let is_fenced = spec.vault_fence.is_some();
-        if spec.resume.is_some() || is_fenced || vault_fence::installed().is_some() {
+        if spec.resume.is_some() || is_fenced || vault_fence::active().is_some() {
             return None;
         }
         let permit = CAPACITY.try_acquire().ok()?;

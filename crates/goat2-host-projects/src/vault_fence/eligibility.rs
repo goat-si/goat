@@ -135,6 +135,11 @@ pub fn session_status(state: &SessionFenceState, generation: u64) -> FenceStatus
     FenceStatus::Unavailable { reason }
 }
 
+/// Whether the fence of a session holds in full now. The same rules as for [session_status].
+pub fn is_enforced(state: &SessionFenceState, generation: u64) -> bool {
+    session_status(state, generation) == FenceStatus::Enforced
+}
+
 /// Why a fenced session has to end now: the setting went off, GOAT was updated under it, or a service started that its
 /// fence does not hide.
 /// Asked before every turn, every MCP call and every automatic use of a secret.

@@ -68,6 +68,7 @@ pub use goat2_host_ports::core::provider_wait;
 mod providers_host;
 pub(crate) use goat2_host_ports::core::queue_policy;
 mod queued_start;
+pub mod session_fence;
 pub use goat2_host_mcp::remote_mcp_tunnel;
 pub mod peer_exec;
 pub mod peer_tools;
@@ -205,6 +206,8 @@ pub struct Runtime {
     /// Bumped on every engine start or resume.
     pub process_generation: u64,
     pub session_alive: bool,
+    /// How the live session was started, while the Vault fence is turned on.
+    pub vault_fence: Option<Box<session_fence::StartedFence>>,
     pub active_run: Option<RunId>,
     /// Active run tainted by an agent-answered live engine request (`answered_by.is_some()`).
     pub agent_answered_run: Option<RunId>,

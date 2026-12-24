@@ -14,6 +14,8 @@ pub struct FixedFence {
     pub decision: FenceDecision,
     pub ports: Vec<u16>,
     pub writable: PathBuf,
+    /// False for a machine that cannot fence.
+    pub holds_back: bool,
     /// The programs GOAT said it updated.
     pub updated: Arc<Mutex<Vec<(String, PathBuf)>>>,
     /// Something runs behind it, so no install begins.
@@ -28,6 +30,7 @@ impl FixedFence {
             decision,
             ports: vec![4949],
             writable: "/nonexistent".into(),
+            holds_back: true,
             updated: Arc::default(),
             is_busy: false,
             held: Arc::default(),
@@ -42,6 +45,10 @@ impl FixedFence {
 impl HostFence for FixedFence {
     fn decide(&self, _scope: FenceScope<'_>) -> FenceDecision {
         self.decision.clone()
+    }
+
+    fn holds_back(&self) -> bool {
+        self.holds_back
     }
 
     fn folders(&self) -> FolderList {

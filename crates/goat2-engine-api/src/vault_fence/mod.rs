@@ -50,9 +50,9 @@ pub use links::leads_to;
 pub use own_device::{Sender, is_from_own_device, run_as_own_device};
 pub use registry::{
     FenceDecision, FenceScope, FolderList, HostFence, InstallHold, PrivateFolder, account_refusal,
-    agent_writable, begin_install, changes, clear, decide, denied_ports, folders, hold_for_install,
-    install, installed, is_fenced, on_install, program_installed, program_updated, sign_in_check,
-    unfenced_start,
+    active, agent_writable, begin_install, changes, clear, decide, denied_ports, folders,
+    hold_for_install, install, installed, is_fenced, on_install, program_installed,
+    program_updated, sign_in_check, unfenced_start,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use registry::{ThreadFence, fence_for_this_thread};

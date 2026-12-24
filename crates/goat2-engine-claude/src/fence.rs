@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
 
-use goat2_engine_api::vault_fence::{self, ProgramFence, installed};
+use goat2_engine_api::vault_fence::{self, ProgramFence, active};
 use tokio::process::Command;
 
 use crate::launch::LaunchOptions;
@@ -22,7 +22,7 @@ const NO_PROJECT: &str = "/";
 
 /// Whether a session or text generation has to leave out what the project says.
 pub(crate) fn is_on() -> bool {
-    installed().is_some()
+    active().is_some()
 }
 
 /// Leave out the settings of the project. Call it when nothing else is added to `args`.

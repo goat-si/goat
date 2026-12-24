@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use goat2_engine_api::vault_fence::{ProgramFence, installed};
+use goat2_engine_api::vault_fence::{ProgramFence, active};
 use goat2_engine_api::{EngineError, ProviderTarget, TextGenerationRequest};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -323,7 +323,7 @@ async fn run(
     }
     fence::set(&mut base, options, Some(target), Purpose::Text)
         .map_err(EngineError::StartFailed)?;
-    let own_folder = match installed() {
+    let own_folder = match active() {
         Some(fence) if matches!(base.fence, ProgramFence::Unfenced { .. }) => {
             // Agents write to the project folder, and the program would read its settings there.
             let made = tokio::task::spawn_blocking(move || fence.private_folder()).await;

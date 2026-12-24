@@ -132,7 +132,9 @@ pub(super) fn codex(
 }
 
 /// Starts a command as the leader of its own process group. The child is killed when it is dropped.
+/// While the Vault fence is on nothing starts here: the programs would run without it, with the person's sign-in.
 pub(in crate::drivers) fn spawn(command: Command) -> io::Result<Child> {
+    goat2_engine_api::vault_fence::refuse_unasked()?;
     let mut command = tokio::process::Command::from(command);
     command.kill_on_drop(true);
     #[cfg(unix)]
@@ -199,6 +201,9 @@ pub(in crate::drivers) async fn run_keeping(
         .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Err(refused) = goat2_engine_api::vault_fence::refuse_unasked() {
+        return Err(RunError::Fenced(refused.to_string()));
+    }
     let child = spawn(command).map_err(|_| RunError::NotStarted)?;
     finish(child, input, limit, most).await
 }

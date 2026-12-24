@@ -163,6 +163,10 @@ impl HostFence for FakeFence {
         }
     }
 
+    fn holds_back(&self) -> bool {
+        true
+    }
+
     fn folders(&self) -> FolderList {
         FolderList::default()
     }

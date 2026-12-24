@@ -335,8 +335,14 @@ impl Actor {
                 }
             }
         }
+        let runtime = self.host.runtime_of(&self.id).unwrap_or_default();
+        let fence_changed = crate::core::session_fence::StartedFence::is_outdated(
+            runtime.vault_fence.as_deref(),
+            &engine.runtime_mode,
+        ) && !next_input_is_continuation;
         if (rotate.is_some()
             || pending_handoff_fresh
+            || fence_changed
             || session_cwd_changed
             || memory_withdrawn
             || memory_forced_withdrawn
@@ -353,6 +359,7 @@ impl Actor {
                     MEMORY_WITHDRAWN_RESTART.to_owned()
                 }
                 None if mcp_servers_changed => "MCP server settings changed".to_owned(),
+                None if fence_changed => "the Vault fence changed".to_owned(),
                 None if stale_interrupt => STALE_INTERRUPT_RESTART.to_owned(),
                 None => "workspace changed".to_owned(),
             };
@@ -572,6 +579,13 @@ impl Actor {
                         &host.inner.opts.data_dir,
                     );
                     spec.instance = Some(target);
+                    let fence_refusal = match host.fence_session(&mut spec, &factory).await {
+                        Ok(fence) => {
+                            started_caps.vault_fence = fence;
+                            None
+                        }
+                        Err(reason) => Some(reason),
+                    };
                     let settings = host.inner.settings.get();
                     started_caps.mcp_servers_fingerprint =
                         Some(mcp_server_settings_fingerprint(&settings));
@@ -921,7 +935,7 @@ impl Actor {
                     if host.is_shutting_down() {
                         approval_guards.clear();
                         Err("the host is shutting down".to_owned())
-                    } else if let Some(reason) = refusal {
+                    } else if let Some(reason) = fence_refusal.or(refusal) {
                         approval_guards.clear();
                         Err(reason)
                     } else if current.is_none() {
@@ -1018,6 +1032,8 @@ impl Actor {
                                         ),
                                         first_message_preamble: None,
                                     });
+                                    // The first process used up its fence.
+                                    let fenced = host.fence_session(&mut spec, &factory).await;
                                     // Rebuild the external-server selection under the current
                                     // capability policy; never retry with the refused spec.
                                     spec.external_mcp_servers.clear();
@@ -1058,7 +1074,16 @@ impl Actor {
                                             &mut spec,
                                         );
                                     }
-                                    if host.new_run_pressure_held() {
+                                    let fence_refusal = match fenced {
+                                        Ok(fence) => {
+                                            started_caps.vault_fence = fence;
+                                            None
+                                        }
+                                        Err(reason) => Some(reason),
+                                    };
+                                    if let Some(reason) = fence_refusal {
+                                        Err(crate::engine::EngineError::StartFailed(reason))
+                                    } else if host.new_run_pressure_held() {
                                         let _ = tx.send(Msg::OverflowDuringStart { pgen });
                                         Err(crate::engine::EngineError::StartFailed(
                                             "resource pressure held this start".to_owned(),

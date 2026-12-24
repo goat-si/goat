@@ -16,6 +16,10 @@ impl HostFence for Fence {
     fn decide(&self, _scope: FenceScope<'_>) -> FenceDecision {
         FenceDecision::Fenced(self.0.attempt())
     }
+    fn holds_back(&self) -> bool {
+        true
+    }
+
     fn folders(&self) -> FolderList {
         FolderList::default()
     }

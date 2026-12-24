@@ -433,6 +433,10 @@ impl HostFence for VaultFence {
             .map_or_else(FenceDecision::Refuse, FenceDecision::Fenced)
     }
 
+    fn holds_back(&self) -> bool {
+        !self.holds_nobody_back()
+    }
+
     fn folders(&self) -> FolderList {
         if self.cannot() {
             return FolderList::default();

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use tokio::process::{Child, Command};
 
 use super::{
-    FenceRequest, FenceScope, FencedCommand, HostFence, UnfencedStart, installed,
+    FenceRequest, FenceScope, FencedCommand, HostFence, UnfencedStart, active, installed,
     is_loader_variable,
 };
 use crate::spawn_guard::ProcessTree;
@@ -225,15 +225,17 @@ fn forget_inherited(
     }
 }
 
-/// For a driver's start that cannot ask. An error while a fence is installed, so that a forgotten one starts nothing.
+/// For a start that nobody made ready for the fence. An error while the fence holds agents back, so that nothing starts which
+/// agents could have changed, and a forgotten one is noticed.
 pub fn refuse_unasked() -> io::Result<()> {
-    match installed() {
+    match active() {
         None => Ok(()),
-        Some(_) => Err(io::Error::other(
-            "this start does not know the Vault fence, so nothing was started",
-        )),
+        Some(_) => Err(io::Error::other(NOT_READY)),
     }
 }
+
+const NOT_READY: &str = "GOAT does not start this program while the Vault fence is on, because it cannot keep agents from changing what it \
+     runs or reads. Codex and Claude work with the fence";
 
 #[cfg(all(test, unix))]
 #[path = "launch_tests.rs"]

@@ -12,6 +12,10 @@ impl HostFence for Fence {
     fn decide(&self, _: FenceScope<'_>) -> FenceDecision {
         panic!("no process starts")
     }
+    fn holds_back(&self) -> bool {
+        true
+    }
+
     fn folders(&self) -> FolderList {
         FolderList {
             private: vec![self.0.clone()],

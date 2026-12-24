@@ -181,6 +181,10 @@ impl Service {
                 Err(err) => return err.into(),
             },
         };
+        if let Err(refused) = fence_rules::check(self.host.as_ref(), &caller, path, e, &args).await
+        {
+            return refused;
+        }
         // Two Plan detectors: the card-level one (`is_plan_mode`) also drives child Plan
         // inheritance, so the child-delegation paths (which refuse escalation with
         // `interaction_mode_escalation_denied`) pass only for it. Ask/report paths pass for

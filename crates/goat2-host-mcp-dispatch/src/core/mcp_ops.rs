@@ -648,6 +648,10 @@ impl McpHost for McpSurface {
         self.is_caller_in_plan_mode(caller)
     }
 
+    async fn thread_runs_fenced(&self, thread: &str) -> bool {
+        Host::thread_runs_fenced(self, &ThreadId::new(thread)).await
+    }
+
     async fn brain_fence(&self, caller: &Caller, _path: &str) -> Result<(), SurfaceResult> {
         // An outside MCP client has no bot thread; with the Pool off the gate is one atomic load.
         if caller.kind != ThreadKind::Bot || outside_client_for_caller(caller).is_some() {

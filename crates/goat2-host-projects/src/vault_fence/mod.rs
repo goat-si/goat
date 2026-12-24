@@ -40,7 +40,7 @@ mod tools;
 
 pub use eligibility::{
     SessionFence, SessionFenceState, SessionInput, SessionRefusal, ended_by, for_session,
-    needs_restart, session_status,
+    is_enforced, needs_restart, session_status,
 };
 pub use fence::AskChosen;
 pub use fence::VaultFence;

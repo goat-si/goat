@@ -311,3 +311,43 @@ fn without_a_fence_an_install_is_as_before() {
         assert!(machine.codex().exists());
     });
 }
+
+/// The login shell gives the installer folders in which agents work.
+#[test]
+fn an_installer_runs_no_program_that_agents_could_have_put_there() {
+    use goat2_engine_api::vault_fence::{FenceDecision, FixedFence};
+    let dir = tempfile::tempdir().unwrap();
+    let planted = dir.path().join("planted");
+    let recipe = &super::super::install_recipes::RECIPES[0];
+    let curl = |writable: &Path| {
+        let mut fence = FixedFence::new(FenceDecision::Plain);
+        fence.writable = writable.to_path_buf();
+        let _seen = fence_for_this_thread(fence.shared());
+        path_line()
+    };
+    let line = curl(&planted);
+    assert!(
+        line.starts_with("PATH='") && line.contains("/usr/bin"),
+        "{line}"
+    );
+    assert!(
+        line.ends_with(
+            "export PATH
+"
+        ),
+        "{line}"
+    );
+    let of_own = std::env::var_os("PATH").unwrap();
+    let first = std::env::split_paths(&of_own)
+        .find(|folder| folder.is_absolute())
+        .unwrap();
+    let without = curl(&first);
+    let folders = without.lines().next().unwrap().trim_start_matches("PATH='");
+    let folders: Vec<&str> = folders.trim_end_matches('\'').split(':').collect();
+    if !["/usr/bin", "/bin", "/usr/sbin", "/sbin"].contains(&first.to_str().unwrap()) {
+        assert!(!folders.contains(&first.to_str().unwrap()), "{without}");
+    }
+    let _none = fence_for_this_thread(None);
+    assert_eq!(path_line(), "");
+    assert!(super::super::install_recipes::script(recipe).starts_with("set -eu\n"));
+}

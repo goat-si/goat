@@ -69,6 +69,7 @@ goat2-host-testkit.workspace = true
 goat2-engine-acp.workspace = true
 goat2-engine-claude.workspace = true
 goat2-engine-sdk.workspace = true
+goat2-engine-api = { workspace = true, features = ["test-support"] }
 goat2-host-mcp-catalog = { workspace = true, features = ["test-support"] }
 # KeyStore::fail_with_db for the keyed-call tests.
 goat2-host-ports = { workspace = true, features = ["test-support"] }
