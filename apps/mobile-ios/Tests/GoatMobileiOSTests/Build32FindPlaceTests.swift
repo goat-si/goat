@@ -59,6 +59,17 @@ final class Build32FindPlaceTests: XCTestCase {
         XCTAssertEqual(locations, (0..<5).map { $0 * (part.count + 1) + 22 })
     }
 
+    /// Marks and emoji are no letters. One at the end of a text is still in that text.
+    func testAMarkAtTheEndOfATextIsFoundThere() {
+        let markdown = "Is it done?\n\n```\nlet a = 1\n```\n\nAll done 🎉"
+        let texts = [Drawn(text: "Is it done?", top: 0, bottom: 20), Drawn(text: "All done 🎉", top: 100, bottom: 120)]
+        for (query, text) in [("?", 0), ("🎉", 1)] {
+            let found = shown(place(matches(query, in: markdown)[0], of: markdown, in: texts, height: 120), in: texts)
+            XCTAssertEqual(found?.text, text, query)
+            XCTAssertEqual(found?.words, query)
+        }
+    }
+
     /// A reply that is only code, and one with a table, by their lines.
     func testCodeAndTablesGoByTheirLines() {
         let code = "```\n" + (0..<100).map { $0 == 80 ? "needle" : "line \($0)" }.joined(separator: "\n") + "\n```"

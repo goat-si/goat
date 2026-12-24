@@ -54,6 +54,15 @@ final class Build31BotRowsTests: XCTestCase {
         XCTAssertEqual(rows([old, marker, new], [new], from: 10, heldUpTo: 8), ["a"], "given up")
     }
 
+    /// The phone can have several stretches with holes between them. Each hole keeps its mark while one is open.
+    func testEveryHoleKeepsItsMark() {
+        let first = row("first", "First", seq: 2), second = row("second", "Second", seq: 20), new = row("a", "A", seq: 40)
+        let one = GoatBotChatRow.historyGap(after: first), two = GoatBotChatRow.historyGap(after: second)
+        XCTAssertEqual(rows([first, one, second], [new], from: 38, isGapClosing: true), ["first", one.id, "second", two.id, "a"])
+        XCTAssertEqual(rows([first, one, second, two, new], [new], from: 38, isGapClosing: true), ["first", one.id, "second", two.id, "a"])
+        XCTAssertEqual(rows([first, one, second, two, new], [second, new], from: 15, isGapClosing: true), ["first", one.id, "second", "a"], "one closed")
+    }
+
     /// The same words can be an older message. The one that waits must not vanish because of it.
     func testAnUnsentMessageIsNotTakenForAnOlderOne() {
         let waiting = row("local-1", .user, "ok", delivery: .waitingForConnection), reply = row("a", "Hi", seq: 100)

@@ -93,6 +93,21 @@ final class Build32ComposerGrowthTests: XCTestCase {
         }
     }
 
+    /// A short thread scrolls only while the keyboard is up. When it goes, the feed is at its top and not above it.
+    func testAShortThreadIsNotLeftAboveItsTop() async throws {
+        let (screen, _) = try await show(turns: 1)
+        let feed = try XCTUnwrap(screen.feed), root = try XCTUnwrap(screen.screen.window.rootViewController)
+        let top = feed.contentOffset.y
+        root.additionalSafeAreaInsets.bottom = 336
+        try await screen.settle(0.5)
+        XCTAssertGreaterThan(feed.contentSize.height, feed.bounds.height, "it scrolls now")
+        _ = try await screen.drag(by: -30, times: 1)
+        try await screen.settle(0.3)
+        root.additionalSafeAreaInsets.bottom = 0
+        try await screen.settle(0.5)
+        XCTAssertEqual(feed.contentOffset.y, top, accuracy: 0.5)
+    }
+
     /// Somebody who reads further up is not moved.
     func testANewLineLeavesAReaderFurtherUpAlone() async throws {
         let (screen, editor) = try await show()

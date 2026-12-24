@@ -76,9 +76,9 @@ final class ThreadFeedOffsetKeeper {
     /// Where the rows were in the feed when they were last laid out, from top to bottom.
     @ObservationIgnored private var frames: [ThreadFeedRowFrame] = []
     @ObservationIgnored private var target: (rowID: String, edge: Edge)?
-    /// The match the feed stands at, and the height its row had then. Pictures and folds in the row can still change that. Until the
-    /// reader or anything else moves the feed, the match stays where it is.
-    @ObservationIgnored private var held: (rowID: String, match: ThreadFeedMatchTarget, height: CGFloat)?
+    /// The match Find just brought to the screen, how far below the top edge its line stands, and the height its row had then. Pictures
+    /// in the row can still change that. For a few seconds the line stays where it is, unless the reader or anything else moves the feed.
+    @ObservationIgnored private var held: (rowID: String, match: ThreadFeedMatchTarget, y: CGFloat, height: CGFloat, until: ContinuousClock.Instant)?
     /// The reader moved the feed up since it was last at its end. Growth moves the end away and is no such move.
     @ObservationIgnored private(set) var readerWentUp = false
     @ObservationIgnored private var lastOffset: CGFloat = 0
@@ -158,8 +158,13 @@ final class ThreadFeedOffsetKeeper {
             stand(at: frame, target.edge)
         } else if follows() {
             settle()
-        } else if let held, !readerMoves, let frame = frames.first(where: { $0.rowID == held.rowID }), abs(frame.maxY - frame.minY - held.height) > 0.5 {
-            stand(at: frame, .match(held.match))
+        } else if let held, holdsMatch, !readerMoves, let frame = frames.first(where: { $0.rowID == held.rowID }) {
+            if abs(frame.maxY - frame.minY - held.height) > 0.5 {
+                self.held?.height = frame.maxY - frame.minY
+                move(to: max(-scroll.adjustedContentInset.top, min(end, line(of: held.match, in: frame, of: scroll) - held.y)))
+            } else {
+                holdRow(from: old)
+            }
         } else {
             holdRow(from: old)
         }
@@ -195,9 +200,9 @@ final class ThreadFeedOffsetKeeper {
         defer { lastEnd = (end, height) }
         if follows() {
             move(to: end)
-        } else if held == nil, target == nil, let lastEnd, abs(lastEnd.height - height) < 0.5, abs(lastEnd.offset - end) > 0.5,
+        } else if !holdsMatch, target == nil, let lastEnd, abs(lastEnd.height - height) < 0.5, abs(lastEnd.offset - end) > 0.5,
                   (0...ChatFeedTailPlacement.slack).contains(lastEnd.offset - offset) {
-            move(to: offset + end - lastEnd.offset)
+            move(to: max(-scroll.adjustedContentInset.top, offset + end - lastEnd.offset))
         } else if offset > end {
             move(to: end)
         }
@@ -241,9 +246,19 @@ final class ThreadFeedOffsetKeeper {
         windowRevision += 1
     }
 
+    private var holdsMatch: Bool { held.map { $0.until > .now } ?? false }
+
     private func stand(at frame: ThreadFeedRowFrame, _ edge: Edge) {
         move(to: offset(for: frame, edge))
-        if case .match(let match) = edge { held = (frame.rowID, match, frame.maxY - frame.minY) }
+        if case .match(let match) = edge, let scroll {
+            held = (frame.rowID, match, line(of: match, in: frame, of: scroll) - scroll.contentOffset.y, frame.maxY - frame.minY, .now.advanced(by: .seconds(5)))
+        }
+    }
+
+    /// The middle of the match's line.
+    private func line(of target: ThreadFeedMatchTarget, in frame: ThreadFeedRowFrame, of scroll: UIScrollView) -> CGFloat {
+        let line = ThreadFeedMatchPlace.line(of: target.match, markdown: target.markdown, in: frame, of: scroll)
+        return (line.lowerBound + line.upperBound) / 2
     }
 
     private func offset(for frame: ThreadFeedRowFrame, _ edge: Edge) -> CGFloat {

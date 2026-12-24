@@ -112,6 +112,7 @@ final class Build32FindRevealTests: XCTestCase {
         try await screen.settle(0.4)
         screen.chrome.findViewModel?.query = Self.needle
         try await screen.settle(1)
+        let start = try XCTUnwrap(needles(screen).last).midY
         for width: CGFloat in [330, 393] {
             let height = try XCTUnwrap(screen.feed).contentSize.height
             screen.screen.window.frame.size.width = width
@@ -119,6 +120,7 @@ final class Build32FindRevealTests: XCTestCase {
             XCTAssertNotEqual(try XCTUnwrap(screen.feed).contentSize.height, height, accuracy: 100)
             let match = try XCTUnwrap(needles(screen).last), visible = try visible(screen)
             XCTAssertTrue(match.minY >= visible.lowerBound && match.maxY <= visible.upperBound, "\(width): \(match), visible \(visible)")
+            XCTAssertEqual(match.midY, start, accuracy: 2, "\(width): it stays at its height on the screen")
         }
         _ = try await screen.drag(by: -30, times: 10)
         let left = screen.look()

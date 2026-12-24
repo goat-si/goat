@@ -34,10 +34,14 @@ enum ThreadFeedMatchPlace: Equatable {
     /// match is searched for it, so the same words in code, a table or a fold count for nothing. `markdown` is the message as written.
     static func find(_ match: ConversationFindMatch, of markdown: String, in texts: [DrawnText], row: ClosedRange<CGFloat>) -> Self {
         let plain = Letters(match.plain, isCode: codeLines(of: markdown)), wanted = plain.index(at: match.offset)
+        // A mark or an emoji has no letter of its own. After the last letter of a text it can still be in that text.
+        let hasLetters = plain.index(at: match.offset + match.length) > wanted
         var above = (letter: 0, y: row.lowerBound), below = (letter: plain.letters.count, y: row.upperBound)
         for (index, (text, source)) in zip(texts, sources(of: texts, in: plain)).enumerated() {
             guard let source else { continue }
-            if source.upperBound <= wanted {
+            if source.upperBound == wanted, !hasLetters, let range = occurrence(of: match, plain: plain, in: text.text, from: source.lowerBound, exactly: true) {
+                return .drawn(text: index, range: range)
+            } else if source.upperBound <= wanted {
                 above = (source.upperBound, text.bottom)
             } else if source.lowerBound > wanted {
                 below = (source.lowerBound, text.top)
@@ -93,8 +97,11 @@ enum ThreadFeedMatchPlace: Equatable {
         return sources
     }
 
-    /// The occurrence with the most of the same letters around it, then the one nearest to where the source has it.
-    private static func occurrence(of match: ConversationFindMatch, plain: Letters, in text: String, from source: Int) -> NSRange? {
+    /// The occurrence with the most of the same letters around it, then the one nearest to where the source has it. `exactly` takes only one
+    /// after the same number of letters.
+    private static func occurrence(
+        of match: ConversationFindMatch, plain: Letters, in text: String, from source: Int, exactly: Bool = false
+    ) -> NSRange? {
         let characters = Array(match.plain), from = min(max(0, match.offset), characters.count), to = min(characters.count, from + max(0, match.length))
         let start = plain.index(at: from), end = plain.index(at: to), drawn = Letters(text)
         func score(_ first: Int, _ last: Int) -> Int {
@@ -107,7 +114,7 @@ enum ThreadFeedMatchPlace: Equatable {
         let found = ConversationFindEngine.findOccurrences(in: text, query: String(characters[from..<to])).map { item in
             let first = drawn.index(at: item.offset)
             return (item: item, score: score(first, drawn.index(at: item.offset + item.length)), distance: abs(first - (start - source)))
-        }
+        }.filter { !exactly || $0.distance == 0 }
         guard let best = found.max(by: { ($0.score, -$0.distance) < ($1.score, -$1.distance) }) else { return nil }
         let lower = text.index(text.startIndex, offsetBy: best.item.offset), upper = text.index(lower, offsetBy: best.item.length)
         return NSRange(lower..<upper, in: text)
@@ -168,6 +175,8 @@ enum ThreadFeedMatchPlace: Equatable {
                 var length = head.count
                 while length < min(400, text.count), start + length < letters.count, letters[start + length] == text[length] { length += 1 }
                 if length > best?.length ?? 0 { best = (start, length) }
+                // Texts come in order, so the first one that agrees as a whole is it.
+                if length >= min(400, text.count) { break }
             }
             return best?.start
         }
