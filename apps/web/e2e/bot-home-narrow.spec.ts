@@ -33,6 +33,8 @@ for (const scheme of ["light", "dark"] as const) {
     expect(await page.locator("[data-split-main]").evaluate((el) => el.closest("[inert]") !== null)).toBe(true);
     expect(await toggle.evaluate((el) => el.closest("[inert]") !== null)).toBe(true);
     await page.screenshot({ path: test.info().outputPath(`bot-home-768-sheet-${scheme}.png`) });
+    // From a control without a tooltip: with one open, the first Escape closes the tooltip.
+    await sheet.locator('[data-inspector-tab="activity"]').focus();
     await page.keyboard.press("Escape");
     await expect(sheet).toBeHidden();
     await expect(toggle).toBeFocused();
