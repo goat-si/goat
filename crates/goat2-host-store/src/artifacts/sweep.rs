@@ -327,10 +327,9 @@ impl ArtifactStore {
                     .rule
                     .as_deref()
                     .is_some_and(|rule| rule.starts_with(purpose::VERSION))
+                && let Ok(interactive) = self.is_interactive(&input)
             {
-                if let Ok(interactive) = self.is_interactive(&input) {
-                    filed.push((input, interactive));
-                }
+                filed.push((input, interactive));
             }
             if !indexed && has_room {
                 let digest = match self.read(&id, Some(version)) {
