@@ -43,6 +43,7 @@ One engine turns a bot's state and the person's touch into a 3D face, for GOAT a
 - **Eye size.** A small glance keeps the eye's shape. In an inspect move long eyes become round, and only the eye on the side the bot looks toward grows, up to 1.4 times. Winking, sad, happy and sleeping eyes never change size.
 - **Outline.** The still face is one joined contour. The moving face is drawn as layers in the order back, body, eyes, front, near, and one fill joins them without a gap.
 - **Light.** The dome gradient and the lower sheen are placed once in face units and shared by the layers. The sheen is never painted over the eyes. `--g3d-near` tints a horn or ear that comes close.
+- **Nearly black bodies.** A body darker than about #303030 would lose its outline on a dark page. In dark it gets light on its edge (`--g3d-edge`), a gradient from the middle of its box, in the still face and on the canvas. The colour stays the person's, and in light nothing changes. There is no outline stroke.
 
 ### 2.2 States
 
@@ -66,7 +67,7 @@ State timings (`FACE_HOLD_MS = 1.2s`, `FINISHED_MS = 4s`, `SLEEP_AFTER_MS = 2h`)
 
 | Rendered size | Behaviour | Frames per second |
 |---|---|---|
-| Up to 20 px | Still, one flat colour | 0 |
+| Up to 20 px | Still, one flat colour, with the edge light on a nearly black body in dark | 0 |
 | 21 to 27 px | Eyes, blinks and small head turns. A full turn becomes a nod | 30 |
 | 28 to 55 px | Every state, no touch | 30 |
 | 56 px and up (hero) | Everything, with the ground shadow and touch | 60 |

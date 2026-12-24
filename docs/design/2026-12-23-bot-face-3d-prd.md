@@ -189,7 +189,7 @@ Painting, the same on every client:
 | Ground shadow (hero) | Ellipse at (12, 21.2). Does not follow the transform, shrinks and fades with `lift` | Same | As today |
 | Needs-you dot | Drawn by the client at today's place. Does not follow the transform | Same | Same |
 
-Up to 20 px stays one flat colour. Paint the sheen and the custom-colour highlight once over the joined outline, after front and near, and never over the eyes.
+A body darker than #303030 gets one more light in dark, painted last over back, body and front and under the eyes: white from 0 at 55 percent to 24 percent at the edge of its box, for GOAT from the middle and the radii of the head. Up to 20 px stays one flat colour, plus that light. Paint the sheen and the custom-colour highlight once over the joined outline, after front and near, and never over the eyes.
 
 ### 4.3 Clients
 
