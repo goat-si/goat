@@ -20,6 +20,8 @@ import {
   type PhysicalIosInputCommand,
   type PhysicalIosOrientation,
 } from "~/state/device";
+import "../../i18n/groups/surfaceView.ts";
+import { webT } from "../../i18n/index.ts";
 
 export interface DeviceStreamState {
   readonly status: DeviceStreamStatus;
@@ -189,23 +191,20 @@ function mapPhysicalIosKey(event: KeyboardEvent): PhysicalIosInputCommand | null
   return null;
 }
 
-const SNAPSHOT_UNAVAILABLE = {
-  code: "snapshot_unavailable",
-  message: "The device did not send a picture.",
-} as const;
+const SNAPSHOT_UNAVAILABLE = "snapshot_unavailable";
 
 /** The code and message of a refused screenshot; the host words both for people. */
 async function readRefusal(response: Response): Promise<{ readonly code: string; readonly message: string }> {
   try {
     const body: unknown = await response.json();
     if (typeof body === "object" && body !== null && "code" in body && typeof body.code === "string") {
-      const message = "message" in body && typeof body.message === "string" ? body.message : SNAPSHOT_UNAVAILABLE.message;
+      const message = "message" in body && typeof body.message === "string" ? body.message : webT("surfaceView.noPicture");
       return { code: body.code, message };
     }
   } catch {
     // Not JSON: the answer names no reason.
   }
-  return SNAPSHOT_UNAVAILABLE;
+  return { code: SNAPSHOT_UNAVAILABLE, message: webT("surfaceView.noPicture") };
 }
 
 function createPhysicalIosStreamClient(
@@ -345,7 +344,7 @@ function createPhysicalIosStreamClient(
     if (typeof fetch !== "function") {
       callbacks.onStreamError({
         code: "video_stream_unavailable",
-        message: "Live video stream is unavailable and screenshot fallback cannot run in this environment.",
+        message: webT("surfaceView.noVideoNoScreenshots"),
       });
       return;
     }
@@ -416,7 +415,7 @@ function createPhysicalIosStreamClient(
       const contentType = response.headers.get("content-type") ?? "";
       if (contentType && !contentType.toLowerCase().startsWith("image/")) {
         nextDelay = SNAPSHOT_FALLBACK_ERROR_BACKOFF_MS;
-        snapshotFailed(SNAPSHOT_UNAVAILABLE.code, SNAPSHOT_UNAVAILABLE.message);
+        snapshotFailed(SNAPSHOT_UNAVAILABLE, webT("surfaceView.noPicture"));
         return;
       }
       const blob = await response.blob();
@@ -431,13 +430,13 @@ function createPhysicalIosStreamClient(
           snapshotIdleStep = Math.min(snapshotIdleStep + 1, SNAPSHOT_FALLBACK_IDLE_BACKOFF_MS.length - 1);
         } else if (!stopped && snapshotFallbackActive && gen === snapshotGen) {
           nextDelay = SNAPSHOT_FALLBACK_ERROR_BACKOFF_MS;
-          snapshotFailed(SNAPSHOT_UNAVAILABLE.code, SNAPSHOT_UNAVAILABLE.message);
+          snapshotFailed(SNAPSHOT_UNAVAILABLE, webT("surfaceView.noPicture"));
         }
       }
     } catch {
       if (stopped || !snapshotFallbackActive || gen !== snapshotGen) return;
       nextDelay = SNAPSHOT_FALLBACK_ERROR_BACKOFF_MS;
-      snapshotFailed(SNAPSHOT_UNAVAILABLE.code, SNAPSHOT_UNAVAILABLE.message);
+      snapshotFailed(SNAPSHOT_UNAVAILABLE, webT("surfaceView.noPicture"));
     } finally {
       if (timeoutHandle !== null) clearTimeout(timeoutHandle);
       if (snapshotAbort === controller) snapshotAbort = null;
@@ -557,7 +556,7 @@ function createPhysicalIosStreamClient(
       document.addEventListener("visibilitychange", snapshotVisibilityHandler);
     }
     callbacks.onSnapshotFallback(true);
-    callbacks.onStatus("connecting", "Loading snapshot view…");
+    callbacks.onStatus("connecting", webT("surfaceView.loadingSnapshotView"));
     void pollSnapshotOnce(gen);
   };
 
@@ -679,7 +678,7 @@ function createPhysicalIosStreamClient(
                 ? record.message
                 : typeof record.error === "string" && record.error.trim().length > 0
                   ? record.error
-                  : "Physical device input failed.";
+                  : webT("surfaceView.physicalInputFailed");
             if (code === "control_disabled" || /control_disabled|control is disabled/iu.test(message)) {
               callbacks.onInputConnected(true, "control_disabled");
             } else if (PHYSICAL_TRANSIENT_WS_REFUSAL_CODES.has(code)) {
@@ -821,7 +820,7 @@ function createPhysicalIosStreamClient(
       const message =
         detail instanceof Error && detail.message
           ? detail.message
-          : "Reconnecting physical iOS video stream…";
+          : webT("surfaceView.reconnectingPhysicalIos");
       callbacks.onStatus("connecting", message);
     },
     // This browser cannot decode or draw the video: snapshots need neither.
@@ -858,7 +857,7 @@ function createPhysicalIosStreamClient(
       })
       .catch((cause: unknown) => {
         if (stopped) return;
-        const message = cause instanceof Error ? cause.message : "Physical device input failed.";
+        const message = cause instanceof Error ? cause.message : webT("surfaceView.physicalInputFailed");
         // The HTTP layer (seam/state/device.ts deviceHttpRequest) keeps only the server's message; the host words a
         // lock and a secure screen alike as "Device is locked" (goat2-host-device physical_ios DeviceLocked).
         const code =
@@ -1215,7 +1214,7 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
           );
           refreshDeviceHubAccess(key.environmentId);
           if (key.access.query.wsTicket) {
-            update({ status: "connecting", detail: "Refreshing stream ticket…" });
+            update({ status: "connecting", detail: webT("surfaceView.refreshingTicket") });
             return;
           }
         }

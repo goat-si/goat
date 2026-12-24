@@ -5,6 +5,7 @@ import "../motion/microMotion.css";
 import type { ButtonHTMLAttributes } from "react";
 import { HintTooltip } from "../HintTooltip.tsx";
 export { MediaRevealFrame, isDocumentReducedMotion } from "../motion/index.ts";
+export { MediaButton } from "./MediaButton.tsx";
 
 export function HintButton({ hint, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { readonly hint: string }) {
   return (

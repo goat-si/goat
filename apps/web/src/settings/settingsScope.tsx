@@ -577,7 +577,7 @@ export function SettingsScopeSentence({
           style={{
             backgroundColor: "var(--surface-popover, var(--goat2-surface, #FFFFFF))",
             border: "1px solid var(--border-bevel-inner, var(--goat2-border-strong, #DADADA))",
-            borderRadius: 8,
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             boxShadow: "0 8px 24px rgba(0, 0, 0, 0.14)",
             display: "flex",
             flexDirection: "column",

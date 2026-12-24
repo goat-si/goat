@@ -79,7 +79,7 @@
   min-width: 0;
   max-width: 100%;
 }
-:where([data-goat2-thread-list]) [data-sidebar-row] span[dir] {
+:where([data-goat2-thread-list]) :is([data-sidebar-row], [data-top-member]) span[dir] {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

@@ -11,6 +11,8 @@ import { buildPreCompactForkCommand } from "@goat2/client/pre-compaction";
 import type { HostClient } from "../host/client.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import type { ThreadCard } from "../host/wire.ts";
+import "../i18n/groups/composerView.ts";
+import { webT } from "../i18n/index.ts";
 
 type Command = Parameters<HostClient["command"]>[0];
 type Result = Awaited<ReturnType<HostClient["command"]>>;
@@ -139,7 +141,7 @@ export function usePreCompactForkControl(params: {
           )
             .then((result) => {
               if (!result.ok) {
-                setError(result.error?.message ?? "Pre-compaction fork failed.");
+                setError(result.error?.message ?? webT("composerView.preCompactForkFailed"));
                 return;
               }
               const forkId = result.value?.preCompactFork?.threadId ?? result.value?.threadId;

@@ -17,6 +17,7 @@ import { OlderHostBanner } from "./desktop/OlderHostBanner.tsx";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
 import { HostProvider, createHostFromLocation, useClient, type HostContextValue } from "./host/HostProvider.tsx";
 import { isHostedBrowserOrigin } from "./hosted/hostedRuntime.ts";
+import { preloadStartLanguage } from "./i18n/startLanguage.ts";
 import { isElectronRenderer } from "./electronEnv.ts";
 import { guardDomAgainstPageTranslation } from "./lib/pageTranslationGuard.ts";
 import {
@@ -51,8 +52,15 @@ const rootEl = rootElement();
 const scene = new URLSearchParams(location.search).get("fake");
 // P15: a desktop thread popout window (/popout/thread/<id>) draws one thread; its page is its own chunk.
 const ThreadPopoutRoute = lazy(() => import("./popout/ThreadPopoutRoute.tsx").then((m) => ({ default: m.ThreadPopoutRoute })));
-/** How long the first render waits for its start route chunks before it renders with their placeholders. */
+/** How long the first render waits for its language and start route chunks before it renders with what it has. */
 const FIRST_FRAME_WAIT_MS = 3_000;
+
+/** Runs `render` in this task when there is nothing to wait for, else once `loads` settled or FIRST_FRAME_WAIT_MS passed. */
+function afterLoads(loads: ReadonlyArray<Promise<unknown> | null>, render: () => void): void {
+  const pending = loads.filter((load) => load !== null).map((load) => load.catch(() => undefined));
+  if (pending.length === 0) render();
+  else void Promise.race([Promise.all(pending), new Promise((resolve) => setTimeout(resolve, FIRST_FRAME_WAIT_MS))]).then(render);
+}
 
 const sessionUi = (client: HostContextValue["client"], initial: Partial<UiState>) => sessionUiStore(client, initial, scene);
 
@@ -64,8 +72,10 @@ function SessionApp({ initial, ui }: { initial: HostContextValue["client"]; ui: 
 }
 
 function mount(host: HostContextValue, sceneState: Partial<UiState>) {
+  // The language comes first everywhere, so no frame shows English that then changes (i18n/startLanguage.ts).
+  const language = preloadStartLanguage();
   if (location.pathname.startsWith("/popout/thread/")) {
-    createRoot(rootEl).render(<StrictMode><RootErrorBoundary><HostProvider value={host} offline={<BootDisconnected />}><Suspense fallback={<BootScreen />}><ThreadPopoutRoute /></Suspense></HostProvider></RootErrorBoundary></StrictMode>);
+    afterLoads([language], () => createRoot(rootEl).render(<StrictMode><RootErrorBoundary><HostProvider value={host} offline={<BootDisconnected />}><Suspense fallback={<BootScreen />}><ThreadPopoutRoute /></Suspense></HostProvider></RootErrorBoundary></StrictMode>));
     requestAnimationFrame(() => scheduleMarkdownPrewarm());
     return;
   }
@@ -79,11 +89,9 @@ function mount(host: HostContextValue, sceneState: Partial<UiState>) {
   // first paint; a hosted ?fake= scene draws its view at once, so it waits for it. P14-4b: a terminal the threads start
   // draws (its thread's open drawer, a restored Space's pane) loads with the route (terminal/deferredThreadTerminals.tsx).
   const hostedOrigin = isHostedBrowserOrigin() && !scene;
-  const loads = [preloadWorkspaceRoute(ui.get()), preloadStartTerminals(ui.get()), hostedOrigin || scene?.startsWith("hosted") ? preloadHostedViews() : null]
-    .filter((load) => load !== null)
-    .map((load) => load.catch(() => undefined));
-  if (hostedOrigin || loads.length === 0) render(host, ui);
-  else void Promise.race([Promise.all(loads), new Promise((resolve) => setTimeout(resolve, FIRST_FRAME_WAIT_MS))]).then(() => render(host, ui));
+  const loads = [preloadWorkspaceRoute(ui.get()), preloadStartTerminals(ui.get()), hostedOrigin || scene?.startsWith("hosted") ? preloadHostedViews() : null];
+  if (hostedOrigin) for (const load of loads) load?.catch(() => undefined);
+  afterLoads(hostedOrigin ? [language] : [language, ...loads], () => render(host, ui));
 }
 
 function render(host: HostContextValue, ui: UiStore) {

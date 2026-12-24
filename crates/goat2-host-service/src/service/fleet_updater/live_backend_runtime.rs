@@ -119,8 +119,12 @@ impl LiveFleetBackend {
                 Ok(wait) => wait,
                 Err(why) => return Some(Err(why)),
             };
+            let script = match locked_program(install) {
+                Some(program) => under_cli_lock(&retry.script, program, wait),
+                None => retry.script,
+            };
             return Some(
-                self.run_update_script(target, &install.row, &retry.script, wait)
+                self.run_update_script(target, &install.row, &script, wait)
                     .await,
             );
         }
@@ -136,6 +140,13 @@ impl LiveFleetBackend {
             Ok(wait) => wait,
             Err(why) => return Some(Err(why)),
         };
+        let hold: Option<Box<dyn std::any::Any + Send>> = match locked_program(install) {
+            Some(program) => match self.local_cli_lock(program, wait).await {
+                Ok(held) => Some(Box::new(held)),
+                Err(why) => return Some(Err(why)),
+            },
+            None => None,
+        };
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos());
@@ -148,7 +159,7 @@ impl LiveFleetBackend {
             install, login_path, &config,
         )?;
         let result = self
-            .run_update_child(target, &install.row, Ok(native.command()), wait, None)
+            .run_update_child(target, &install.row, Ok(native.command()), wait, hold)
             .await;
         // Still running after the wait: the folder stays (in the system temp) for the update using it.
         if result.is_ok() {

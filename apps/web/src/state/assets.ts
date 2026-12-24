@@ -10,6 +10,7 @@ import { Atom, AsyncResult } from "effect/reactivity";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { activeTimelineThreadAtom, timelineHostAtom } from "../timeline/hostItems.ts";
 import { mintAssetResourceUrl } from "../timeline/assetUrl.ts";
+import { webT } from "../i18n/index.ts";
 
 interface AssetCreateTarget {
   readonly environmentId: EnvironmentId;
@@ -24,7 +25,7 @@ const createUrl = Atom.family((target: AssetCreateTarget) =>
   Atom.make((get): AsyncResult.AsyncResult<AssetCreateUrlResult, Error> => {
     const client = appAtomRegistry.get(timelineHostAtom);
     if (!client) {
-      return AsyncResult.failure(Cause.fail(new Error("Not connected to the host.")));
+      return AsyncResult.failure(Cause.fail(new Error(webT("context.offline"))));
     }
     const resource = target.input.resource;
     const activeScope = appAtomRegistry.get(activeTimelineThreadAtom);
@@ -44,7 +45,7 @@ const createUrl = Atom.family((target: AssetCreateTarget) =>
       (minted) => {
         if (cancelled) return;
         if (minted === null) {
-          get.setSelf(AsyncResult.failure(Cause.fail(new Error("Asset is unavailable."))));
+          get.setSelf(AsyncResult.failure(Cause.fail(new Error(webT("appError.assetUnavailable")))));
           return;
         }
         get.setSelf(

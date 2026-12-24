@@ -1,7 +1,7 @@
 // Presentation-layer Fleet error formatter: maps known host client messages, Fleet HTTP/runtime/MCP
 // error patterns, and raw snake_case wire slugs to localized copy across all 9 web locales.
 import { webT, type WebLocale } from "../i18n/index.ts";
-import { localizeHostError } from "../i18n/hostErrors.ts";
+import { localizeFixedMessage } from "../settings/fixedMessages.ts";
 
 const RUNTIME_STATUS_RE = /^runtime status failed \((\d+)\)$/i;
 const ROUTING_UPDATE_RE = /^routing update failed \((\d+)\)$/i;
@@ -15,7 +15,7 @@ export function formatFleetErrorMessage(raw: string, locale?: WebLocale): string
   const trimmed = raw.trim();
   if (!trimmed) return webT("fleet.analysis.requestFailed", undefined, locale);
 
-  const hostLocalized = localizeHostError(trimmed, locale);
+  const hostLocalized = localizeFixedMessage(trimmed, locale);
   if (hostLocalized !== trimmed) return hostLocalized;
 
   if (trimmed === "Host HTTP transport unavailable") {

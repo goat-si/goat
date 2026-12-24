@@ -108,7 +108,7 @@ const ICON_BADGE_STYLE: CSSProperties = {
   justifyContent: "center",
   width: 28,
   height: 28,
-  borderRadius: 8,
+  borderRadius: "calc(var(--radius-control) - 2px)",
   backgroundColor: "var(--surface-row-hover)",
   border: "1px solid transparent",
   color: "var(--goat2-ink, #0D0D0D)",

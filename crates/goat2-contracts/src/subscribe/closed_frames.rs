@@ -590,14 +590,15 @@ closed_frame!(closed_read_appearance, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String
 }, |r: Raw| (r.req_id, r.client_request_id));
-closed_frame!(closed_update_appearance, (String, String, Option<String>, Option<Option<String>>, Option<Vec<crate::EnvironmentThemeRecord>>, Option<crate::AppearanceThemeAction>), {
+closed_frame!(closed_update_appearance, (String, String, Option<String>, Option<Option<String>>, Option<Vec<crate::EnvironmentThemeRecord>>, Option<crate::AppearanceThemeAction>, Option<crate::AppearanceLayoutSlots>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] theme_mode: Option<String>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nullable")] theme_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] custom_themes: Option<Vec<crate::EnvironmentThemeRecord>>,
-    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] theme_action: Option<crate::AppearanceThemeAction>
-}, |r: Raw| (r.req_id, r.client_request_id, r.theme_mode, r.theme_id, r.custom_themes, r.theme_action));
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] theme_action: Option<crate::AppearanceThemeAction>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] layout: Option<crate::AppearanceLayoutSlots>
+}, |r: Raw| (r.req_id, r.client_request_id, r.theme_mode, r.theme_id, r.custom_themes, r.theme_action, r.layout));
 closed_frame!(closed_cancel_project_clone, (String, String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,

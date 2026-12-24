@@ -41,7 +41,7 @@ function Notice({ displaced, onDismiss }: { readonly displaced: CloudFleetResetD
         gap: 12,
         wordBreak: "keep-all",
         padding: "14px 16px",
-        borderRadius: 12,
+        borderRadius: "var(--radius-row)",
         border: "1px solid var(--goat2-danger-border)",
         backgroundColor: "var(--surface-popover, var(--goat2-surface))",
         color: "var(--fg-primary, var(--goat2-ink))",

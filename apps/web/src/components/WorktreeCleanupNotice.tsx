@@ -6,6 +6,7 @@ import { useEnvironment, useEnvironmentIdentities } from "../state/environments"
 import { serverEnvironment } from "../state/server";
 import { useAtomCommand } from "../state/use-atom-command";
 import { toastManager } from "./ui/toast";
+import { webT } from "../i18n/index.ts";
 
 export function WorktreeCleanupNotice() {
   const identities = useEnvironmentIdentities();
@@ -52,9 +53,11 @@ function PreviewNotice({
     if (seen.current.has(key)) return;
     seen.current.add(key);
     toastManager.add({
-      title: `GOAT will clean up ${preview.plannedCount === 1 ? "1 worktree" : `${preview.plannedCount} worktrees`}`,
+      title: preview.plannedCount === 1
+        ? webT("appError.cleanupPlannedOne")
+        : webT("appError.cleanupPlannedOther", { count: preview.plannedCount }),
       actionProps: {
-        children: "Review",
+        children: webT("dock.defer.review"),
         onClick: () =>
           void navigate({
             to: "/settings/storage",

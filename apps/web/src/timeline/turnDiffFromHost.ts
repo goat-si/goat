@@ -1,3 +1,5 @@
+import { visibleTimeout } from "../lib/visibleInterval.ts";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { findThreadCard } from "../host/threadIdentity.ts";
 import { useEffect, useState, useSyncExternalStore } from "react";
@@ -47,6 +49,8 @@ export function hostRevertedMark(
 const cache = new WeakMap<HostClient, Map<string, CacheEntry>>();
 const CACHE_LIMIT = 256;
 const trackedClients = new WeakSet<HostClient>();
+
+const NO_SUBSCRIBE = () => () => {};
 
 function clientCache(client: HostClient): Map<string, CacheEntry> {
   let entries = cache.get(client);
@@ -101,7 +105,7 @@ export function useTurnDiffFromHost(turnSummary: TurnDiffSummary, threadId: stri
   const hostCheckpoints = useCheckpointRollbackStore((s) => threadId ? s.checkpointsByThread[threadId] : undefined);
   const keepsRevertMarks = useHostStatusFlag(client, (c) => c.checkpointRevertMarkers?.());
   const cwd = useSyncExternalStore(
-    client?.subscribe ?? (() => () => {}),
+    client ? cardsSubscribeOf(client) : NO_SUBSCRIBE,
     () => {
       const cards = client?.getSnapshot()?.state?.cards;
       return effectiveThreadCwd(threadId && cards ? findThreadCard(cards, threadId) : undefined);
@@ -123,16 +127,17 @@ export function useTurnDiffFromHost(turnSummary: TurnDiffSummary, threadId: stri
     let pending = false;
     let retryAfterReconnect = false;
     let settled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancelRetry: (() => void) | undefined;
     const read = () => {
       if (!live || pending || settled || client.getSnapshot().connection !== "open") return;
-      if (timer) { clearTimeout(timer); timer = undefined; }
+      cancelRetry?.();
+      cancelRetry = undefined;
       pending = true;
       void readDiff(client, key, threadId, turnSummary.runId).then((list) => {
         pending = false;
         if (!live) return;
         if (retryAfterReconnect) { retryAfterReconnect = false; read(); return; }
-        if (list.state === "waiting_for_checkpoint") timer = setTimeout(read, 2000);
+        if (list.state === "waiting_for_checkpoint") cancelRetry = visibleTimeout(read, 2000);
         else { settled = true; setResult({ client, key, identity, list }); }
       }, (error: unknown) => {
         pending = false;
@@ -153,7 +158,7 @@ export function useTurnDiffFromHost(turnSummary: TurnDiffSummary, threadId: stri
       }
       connection = next;
     });
-    return () => { live = false; unsubscribe(); if (timer) clearTimeout(timer); };
+    return () => { live = false; unsubscribe(); cancelRetry?.(); };
   }, [client, threadId, turnSummary.runId, key, identity, isGitRepo]);
   const resolved = hostDiff ? turnDiffFromHost(turnSummary, hostDiff) : turnSummary;
   const hostTurns = hostCheckpoints?.loaded === true && !hostCheckpoints.error ? hostCheckpoints.turns : undefined;

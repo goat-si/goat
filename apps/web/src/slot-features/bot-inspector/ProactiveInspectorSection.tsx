@@ -85,7 +85,7 @@ export function ProactiveInspectorSection(): ReactNode {
     : pausedIndefinitely
       ? tr("botHome.proactive.inspectorPaused")
       : isPausedUntil
-        ? tr("botHome.proactive.inspectorPausedUntil", { time: formatProactiveTimestamp(pausedUntilMs) })
+        ? tr("botHome.proactive.inspectorPausedUntil", { time: formatProactiveTimestamp(pausedUntilMs, locale) })
         : effectiveStatus?.nextBriefingAtMs === undefined
           ? tr("botHome.proactive.inspectorActive")
           : compact
@@ -96,7 +96,7 @@ export function ProactiveInspectorSection(): ReactNode {
                 minute: "2-digit",
               })
             : tr("botHome.proactive.inspectorNextBriefing", {
-                time: formatProactiveDateTime(effectiveStatus.nextBriefingAtMs),
+                time: formatProactiveDateTime(effectiveStatus.nextBriefingAtMs, locale),
               });
 
   const handleRunNow = async () => {
@@ -360,7 +360,7 @@ export function ProactiveInspectorSection(): ReactNode {
                   lineHeight: "16px",
                 }}
               >
-                {formatProactiveTimestamp(briefing.createdAtMs)}
+                {formatProactiveTimestamp(briefing.createdAtMs, locale)}
               </span>
             </div>
             <div

@@ -173,7 +173,7 @@ export function CodexHookReviewModal(props: CodexHookReviewModalProps) {
           maxHeight: "82vh",
           display: "flex",
           flexDirection: "column",
-          borderRadius: 14,
+          borderRadius: "var(--radius-menu)",
           backgroundColor: "var(--surface-popover, var(--goat2-surface, #FFFFFF))",
           color: "var(--goat2-ink, #15171B)",
           border: "1px solid var(--border-subtle, var(--goat2-border-strong, #DFDFDF))",
@@ -227,7 +227,7 @@ export function CodexHookReviewModal(props: CodexHookReviewModalProps) {
             style={{
               margin: "12px 20px 0",
               padding: "10px 12px",
-              borderRadius: 8,
+              borderRadius: "calc(var(--radius-control) - 2px)",
               fontSize: 12,
               lineHeight: "17px",
               backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F5F6F8))",
@@ -281,7 +281,7 @@ export function CodexHookReviewModal(props: CodexHookReviewModalProps) {
         >
           <div
             style={{
-              borderRadius: 10,
+              borderRadius: "var(--radius-control)",
               border: "1px solid var(--border-subtle, var(--goat2-border-strong, #DFDFDF))",
               backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F5F6F8))",
               overflow: "hidden",
@@ -349,7 +349,7 @@ export function CodexHookReviewModal(props: CodexHookReviewModalProps) {
                               fontSize: 12,
                               fontWeight: 600,
                               padding: "1px 6px",
-                              borderRadius: 6,
+                              borderRadius: "var(--radius-mark)",
                               backgroundColor: "var(--surface-row-selected, #E0E4EB)",
                               color: "var(--goat2-ink, #15171B)",
                             }}
@@ -458,7 +458,7 @@ export function CodexHookReviewModal(props: CodexHookReviewModalProps) {
                           disabled={busy}
                           onClick={() => copyCommand(hook.hookId, fullHandler)}
                         >
-                          {isCopied ? t("settings.machines.detailsCopied") : t("settings.machines.detailsCopy")}
+                          {isCopied ? t("common.machinesDetailsCopied") : t("common.machinesDetailsCopy")}
                         </Button>
                       </div>
                     </div>

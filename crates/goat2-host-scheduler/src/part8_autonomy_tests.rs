@@ -529,6 +529,7 @@ prompt = "Nested answer only"
                         item,
                         engine_locator: None,
                         blob: None,
+                        full_item: None,
                     }))],
                 )
                 .unwrap();

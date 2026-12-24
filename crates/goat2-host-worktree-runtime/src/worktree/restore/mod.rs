@@ -55,6 +55,12 @@ struct LoadedThread {
     project_scripts: Vec<ProjectScript>,
 }
 
+impl LoadedThread {
+    fn is_snapshot(&self) -> bool {
+        (self.card.workspace.as_ref()).is_some_and(goat2_host_worktree::prepare::is_snapshot)
+    }
+}
+
 fn managed_roots(host: &crate::core::Host) -> Vec<PathBuf> {
     let default_dir = host.options().data_dir.join("worktrees");
     let home = goat2_engine_api::home::home_dir();

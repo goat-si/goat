@@ -93,7 +93,7 @@ export function BotRuntimeModeCard({ bot, editable }: { bot: BotProfile; editabl
 
 function Skeleton() {
   const tr = useWebT();
-  const block = (h: number) => <div style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 12, height: h }} />;
+  const block = (h: number) => <div style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: "var(--radius-row)", height: h }} />;
   return (
     <div aria-busy="true" aria-label={tr("settings.bot.loading")} data-bot-settings-loading="" style={{ display: "flex", flexWrap: "wrap", gap: 24 }}>
       <div style={{ flex: "0 0 240px" }}>{block(160)}</div>
@@ -143,7 +143,7 @@ function BotSettingsPage({ botId, onSelectBot, onOpenSettings, onBotDeleted }: B
           <Button primary label={tr("settings.bot.newBot")} disabled={!online} onClick={() => setCreating(true)}><Plus />{tr("settings.bot.newBot")}</Button>
         </header>
         {online ? null : (
-          <div role="status" data-offline-banner="" style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 12, padding: "10px 16px", ...text(13, INK) }}>
+          <div role="status" data-offline-banner="" style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: "var(--radius-row)", padding: "10px 16px", ...text(13, INK) }}>
             {tr("settings.bot.offline")}
           </div>
         )}

@@ -138,7 +138,7 @@ export function updateClientSettings(patch: ClientSettingsPatch): Promise<boolea
       JSON.stringify({ ...next, mathRenderingVersion: MATH_RENDERING_VERSION }),
     );
   } catch {
-    toastManager.add({ type: "error", title: webT("settings.general.toast.notSaved"), description: webT("toast.settingDeviceFailed") });
+    toastManager.add({ type: "error", title: webT("common.generalToastNotSaved"), description: webT("toast.settingDeviceFailed") });
     return Promise.resolve(false);
   }
   clientSettings = next;
@@ -212,7 +212,7 @@ function useSaveServerSettings() {
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: webT("settings.general.toast.notSaved"),
+        title: webT("common.generalToastNotSaved"),
         description: webT("toast.settingMacFailed", { error: error instanceof Error ? error.message : webT("toast.saveFailed") }),
       });
     }

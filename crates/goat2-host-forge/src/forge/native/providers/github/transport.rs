@@ -75,6 +75,8 @@ pub(crate) struct Shared {
     /// The socket probe's answer, read once per backend like the helper read it once per generation.
     socket_configured: tokio::sync::OnceCell<bool>,
     clients: Mutex<HashMap<String, Arc<ForgeHttpClient>>>,
+    /// Per host: its clock minus ours in ms, from the last answer's `Date`.
+    clock_offsets: Mutex<HashMap<String, i64>>,
     /// Feature state that must outlive one call (caches), one value per type.
     extensions: Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
 }
@@ -107,12 +109,37 @@ impl Shared {
             gh_socket,
             socket_configured: tokio::sync::OnceCell::new(),
             clients: Mutex::new(HashMap::new()),
+            clock_offsets: Mutex::new(HashMap::new()),
             extensions: Mutex::new(HashMap::new()),
         }
     }
 
     pub fn now(&self) -> u64 {
         (self.clock)()
+    }
+
+    /// Remember the host's time from an answer that just arrived. `Date` has whole seconds and was
+    /// written before the answer travelled, so the host never looks ahead of its real time.
+    fn note_clock(&self, host: &str, headers: &HeaderMap) {
+        let offset = super::policy::header(headers, "date")
+            .and_then(|date| chrono::DateTime::parse_from_rfc2822(date).ok())
+            .zip(i64::try_from(self.now()).ok())
+            .map(|(date, now)| date.timestamp_millis().saturating_sub(now));
+        if let Some(offset) = offset {
+            self.clock_offsets
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(host.to_owned(), offset);
+        }
+    }
+
+    /// The host's clock minus ours in ms, once an answer named its time.
+    pub fn clock_offset(&self, host: &str) -> Option<i64> {
+        self.clock_offsets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(host)
+            .copied()
     }
 
     /// The helper sent GitHub HTTP through gh's `http_unix_socket` when one is configured. The shared
@@ -633,7 +660,12 @@ impl Ctx {
         let client = self.shared.client(api, &self.urls.origin)?;
         let sent = tokio::time::timeout(timeout, client.send(request)).await;
         match sent {
-            Ok(Ok(response)) => Ok((response, leases)),
+            Ok(Ok(response)) => {
+                if !response.from_cache() {
+                    self.shared.note_clock(&self.host, response.headers());
+                }
+                Ok((response, leases))
+            }
             Ok(Err(error)) => {
                 self.shared.policy.unanswered(key, self.now());
                 Err(match error {

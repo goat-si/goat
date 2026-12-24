@@ -47,7 +47,7 @@ const STACK_4: CSSProperties = { display: "flex", flexDirection: "column", gap: 
 const DANGER_OUTLINE_BUTTON: CSSProperties = {
   backgroundColor: "var(--goat2-surface)",
   border: "1px solid var(--goat2-danger-border)",
-  borderRadius: 6,
+  borderRadius: "var(--radius-mark)",
   cursor: "pointer",
   padding: "6px 12px",
   flexShrink: 0,
@@ -65,7 +65,7 @@ const INLINE_ICON_BTN: CSSProperties = {
 const ERROR_BOX: CSSProperties = {
   backgroundColor: "var(--goat2-surface-subtle)",
   border: "1px solid var(--goat2-danger-border)",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   padding: "8px 12px",
   ...text(12, "var(--signal-danger, var(--goat2-danger))"),
 };

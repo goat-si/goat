@@ -14,7 +14,12 @@ export const PIERRE_TREE_UNSAFE_CSS = `
   button[data-type='item'], button[data-type='item']::before { border-radius: var(--radius-md); }
   svg[data-icon-name='goat-tree-icon-loading'] { opacity: 0.6; }
   @media (prefers-reduced-motion: no-preference) {
-    svg[data-icon-name='goat-tree-icon-loading'] { animation: goat-tree-spin 0.9s steps(8) infinite; }
+    /* The tree is a shadow root, so the app reaches it with inherited properties: its own Reduce motion switch (app.css) and
+       the pause at rest (motion.css). */
+    svg[data-icon-name='goat-tree-icon-loading'] {
+      animation: var(--goat-tree-loading, goat-tree-spin 0.9s steps(8) infinite);
+      animation-play-state: var(--goat-tree-loading-state, running);
+    }
   }
   @keyframes goat-tree-spin { to { transform: rotate(360deg); } }
 `;

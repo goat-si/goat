@@ -7,6 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
 use crate::InlineMarksThemeConfig;
+use crate::theme_customization::ThemeBackgroundImage;
 
 /// Semantic color role map (`canvas`, `surface`, `text`, `accent`, etc.).
 pub type AppearanceThemeColors = BTreeMap<String, String>;
@@ -84,6 +85,14 @@ pub struct EnvironmentThemeRecord {
     )]
     #[ts(optional)]
     pub marks: Option<InlineMarksThemeConfig>,
+    /// The theme's picture on this host. The host owns it; clients may set only its opacity.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::lenient_opt"
+    )]
+    #[ts(optional)]
+    pub background_image: Option<ThemeBackgroundImage>,
     pub updated_at: String,
 }
 

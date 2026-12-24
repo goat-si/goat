@@ -20,6 +20,8 @@ import { resolveModelPickerSelectedModel } from "./ProviderModelPicker.logic";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 import { runtimeModeConfig } from "./runtimeModeConfig";
 import { useComposerMenuState } from "./useComposerMenuState";
+import "../../i18n/groups/composerView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 export type RuntimeModeOption = { mode: RuntimeMode } & (typeof runtimeModeConfig)[RuntimeMode];
 const supervisedRuntimeModeOption = {
@@ -38,6 +40,7 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
   onToggleInteractionMode: () => void;
   onRuntimeModeChange: (mode: RuntimeMode) => void;
 }) {
+  const t = useWebT();
   const m = useMessages();
   const gt = useGT();
   const size = props.size ?? "sm";
@@ -49,8 +52,8 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
   const RuntimeModeIcon = runtimeModeOption.icon;
   const interactionModeTooltip =
     props.interactionMode === "plan"
-      ? "Plan mode. Click to return to normal build mode"
-      : "Default mode. Click to enter plan mode";
+      ? t("composerView.planTooltip")
+      : t("composerView.buildTooltip");
 
   const interactionModeToggle = props.showInteractionModeToggle ? (
     <Tooltip>
@@ -76,7 +79,7 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
           <ComposerControlIcon icon={CodeIcon} size={size} />
         )}
         <span data-composer-control-label className="sr-only sm:not-sr-only">
-          {props.interactionMode === "plan" ? "Plan" : "Build"}
+          {props.interactionMode === "plan" ? t("composerView.plan") : t("composerView.build")}
         </span>
       </TooltipTrigger>
       <TooltipPopup side="top">{interactionModeTooltip}</TooltipPopup>

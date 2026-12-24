@@ -85,7 +85,7 @@ export const DIALOG_NOTE = { margin: 0, fontSize: 12, lineHeight: "18px", color:
 export const DIALOG_ALERT = {
   margin: 0,
   padding: "10px 12px",
-  borderRadius: 8,
+  borderRadius: "calc(var(--radius-control) - 2px)",
   border: "1px solid var(--goat2-danger-border)",
   fontSize: 12,
   lineHeight: "18px",

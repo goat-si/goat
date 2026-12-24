@@ -86,7 +86,7 @@ export function surfaceTitle(
     case "agents":
       return webT(agentsCount === 1 ? "rightPanel.agentsOne" : "rightPanel.agentsOther", { count: agentsCount });
     case "diff":
-      return webT("settings.general.jump.diff");
+      return webT("common.generalJumpDiff");
     case "files":
       return webT("botSidebar.libraryFiles");
     case "file":
@@ -95,8 +95,7 @@ export function surfaceTitle(
       );
     case "terminal":
       const customLabel = terminalLabelsById.get(surface.activeTerminalId);
-      if (customLabel !== undefined) return customLabel;
-      const fallback = getTerminalLabel(surface.activeTerminalId);
+      const fallback = customLabel ?? getTerminalLabel(surface.activeTerminalId);
       const terminalNumber = /^Terminal (\d+)$/.exec(fallback)?.[1];
       return terminalNumber ? webT("rightPanel.terminalNumber", { number: terminalNumber }) : fallback;
     case "pull-request":
@@ -110,7 +109,7 @@ export function surfaceTitle(
       return number === null ? title : webT("sideChat.numbered", { number });
     }
     case "device":
-      return surface.title ?? surface.target?.name ?? webT("settings.memory.sync.columnDevice");
+      return surface.title ?? surface.target?.name ?? webT("common.memorySyncColumnDevice");
     case "media":
       return surface.title || webT("mediaGen.panel.title");
     case "artifact":

@@ -23,7 +23,6 @@
   "settings.about.licenses.sourceTitle": "Исходный код проекта",
   "settings.about.licenses.title": "Уведомления сторонних библиотек",
   "settings.about.licenses.unavailableTitle": "Уведомления об открытом ПО недоступны",
-  "settings.about.manualDownload": "Скачать v{version} с GitHub",
   "settings.about.noBuildStamp": "Сведения о сборке недоступны вне настольного приложения.",
   "settings.about.openSourceDescription": "Уведомления о лицензиях зависимостей, ресурсов и дополнительных инструментов GOAT.",
   "settings.about.openSourceTitle": "Лицензии открытого ПО",

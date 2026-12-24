@@ -1,3 +1,4 @@
+import "../i18n/groups/settings.ts";
 import { HostMachineConnection, MachineConnectionStatus } from "./MachineConnection.tsx";
 import { useState, type CSSProperties } from "react";
 import type { MachineDecommissionRecord, MachineStatus } from "@goat2/contracts-rs";
@@ -431,7 +432,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
             style={{
               all: "unset",
               alignItems: "center",
-              borderRadius: 6,
+              borderRadius: "var(--radius-mark)",
               boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
               boxSizing: "border-box",
               cursor: "pointer",
@@ -492,7 +493,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
                   style={{
                     background: "none",
                     border: "none",
-                    borderRadius: 4,
+                    borderRadius: "max(0px, calc(var(--radius-mark) - 2px))",
                     cursor: "pointer",
                     paddingBlock: 1,
                     paddingInline: 2,

@@ -9,6 +9,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ShellCommandBlock } from "./ShellCommandBlock";
 import { isSelectionClick } from "./selectionClick";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 export function ToolCallCard(props: {
   readonly title: string;
@@ -18,7 +19,7 @@ export function ToolCallCard(props: {
   return (
     <div
       data-tool-call-card
-      className="overflow-hidden rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) tabular-nums"
+      className="overflow-hidden rounded-lg border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) tabular-nums"
     >
       <div className="flex h-7 items-center ps-2.5 pe-1 font-sans text-xs text-muted-foreground">
         <span className="min-w-0 truncate">{props.title}</span>
@@ -42,6 +43,7 @@ export function CopyRegion(props: {
   readonly label: string;
   readonly children: ReactNode;
 }) {
+  const t = useWebT();
   const { copyToClipboard, isCopied } = useCopyToClipboard({ timeout: 1500, target: "text" });
   const text = props.text;
   return (
@@ -64,7 +66,7 @@ export function CopyRegion(props: {
             >
               {isCopied ? <CheckIcon className="size-3" /> : <CopyIcon className="size-3" />}
             </TooltipTrigger>
-            <TooltipPopup side="top">{isCopied ? "Copied" : props.label}</TooltipPopup>
+            <TooltipPopup side="top">{isCopied ? t("chat.tableCopied") : props.label}</TooltipPopup>
           </Tooltip>
         </span>
       ) : null}

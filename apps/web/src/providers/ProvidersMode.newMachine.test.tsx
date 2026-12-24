@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // #4258: what a newly joined machine's Providers screen shows. The host switches off built-ins that are not installed
 // there (probe status "disabled", installed: false, cli: "missing") and keeps the person's own choices; the screen
-// reads missing and signed-out providers as setup steps (blue "needs you"), never as red failures.
+// reads missing (blue) and signed-out providers (the amber of "needs you") as setup steps, never as red failures.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
@@ -68,7 +68,7 @@ describe("Providers on a newly joined machine (#4258)", () => {
 
     const claude = row(container, "claudeAgent");
     expect(claude?.textContent).toContain("Needs sign-in");
-    expect(dot(claude)).toBe("blue");
+    expect(dot(claude)).toBe("needs");
 
     expect(dot(row(container, "codex"))).toBe("green");
     expect(container.querySelector("[data-dot=\"red\"]")).toBeNull();

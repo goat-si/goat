@@ -231,7 +231,7 @@ export function ComposerQueuedMessages({
               {effectiveHeld ? (
                 <span
                   data-queue-held-badge=""
-                  className="inline-flex shrink-0 items-center whitespace-nowrap rounded border border-border px-1.5 py-0 text-xs leading-4 font-medium text-muted-foreground"
+                  className="inline-flex shrink-0 items-center whitespace-nowrap rounded-sm border border-border px-1.5 py-0 text-xs leading-4 font-medium text-muted-foreground"
                 >
                   {webT("composer.queued.heldBadge")}
                 </span>
@@ -275,7 +275,7 @@ export function ComposerQueuedMessages({
               aria-label={expanded ? webT("composer.queued.collapseAria") : webT("composer.queued.expandAria")}
               aria-expanded={expanded}
               aria-controls={queueListId}
-              className="inline-flex cursor-pointer items-center gap-1 rounded bg-transparent px-1 py-0.5 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-sm bg-transparent px-1 py-0.5 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               onPointerDown={(event) => event.preventDefault()}
               onClick={toggleExpanded}
             >

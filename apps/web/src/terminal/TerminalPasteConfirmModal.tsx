@@ -70,7 +70,7 @@ export function TerminalPasteConfirmModal({
           </ul>
           <pre
             aria-label={t("terminalPaste.preview")}
-            className="mt-2 max-h-48 min-h-0 select-text overflow-auto overscroll-contain whitespace-pre-wrap break-all rounded-[10px] border border-(--goat2-overlay-divider) bg-(--surface-code-well) px-3 py-2 font-mono text-foreground text-xs leading-relaxed [font-variant-ligatures:none]"
+            className="mt-2 max-h-48 min-h-0 select-text overflow-auto overscroll-contain whitespace-pre-wrap break-all rounded-lg border border-(--goat2-overlay-divider) bg-(--surface-code-well) px-3 py-2 font-mono text-foreground text-xs leading-relaxed [font-variant-ligatures:none]"
             dir="ltr"
             role="region"
             tabIndex={0}

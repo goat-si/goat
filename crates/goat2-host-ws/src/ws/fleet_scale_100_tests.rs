@@ -480,6 +480,7 @@ async fn host_status_and_phone_hello_advertise_fleet_thread_pages() {
     let status = read_until(&mut ws, |f| f["type"] == "host_status").await;
     assert_eq!(status["type"], "host_status");
     assert_eq!(status["fleetThreadPages"], true);
+    assert_eq!(status["archivedPages"], true);
     assert!(status.get("secretIntake").is_none());
 
     let hello = phone_hello_for(&PhoneServices::default(), true, false);
@@ -488,5 +489,11 @@ async fn host_status_and_phone_hello_advertise_fleet_thread_pages() {
             .capabilities
             .iter()
             .any(|c| c == goat2_contracts::FLEET_THREAD_PAGES_CAPABILITY)
+    );
+    assert!(
+        hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_contracts::ARCHIVED_PAGES_CAPABILITY)
     );
 }

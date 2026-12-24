@@ -454,6 +454,7 @@ async fn a_list_page_over_one_frame_is_trimmed_with_a_cursor_the_host_accepts() 
         involvement: PullRequestInvolvement::All,
         limit: 10,
         cursor: None,
+        refresh: false,
     };
     let read = backend
         .dispatch_list(

@@ -28,6 +28,8 @@ import {
   useComboboxFilter,
 } from "../ui/combobox";
 import { SidebarHeaderIconButton } from "./SidebarThreadHeader";
+import "../../i18n/groups/threadView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 const noProjectOrderSubscription = () => () => {};
 
@@ -47,6 +49,7 @@ export function SidebarProjectScope(props: {
     readonly getSnapshot: () => readonly SidebarProjectSnapshot[];
   };
 }) {
+  const t = useWebT();
   const {
     onAddProject,
     projectGroups: baseProjectGroups,
@@ -75,8 +78,8 @@ export function SidebarProjectScope(props: {
     projectGroups.map((project) => [project.projectKey, project] as const),
   );
   const projectScopeItems = [
-    { value: ADD_PROJECT_SCOPE_ITEM_VALUE, label: "Add project" },
-    { value: "all", label: "All projects" },
+    { value: ADD_PROJECT_SCOPE_ITEM_VALUE, label: t("pulls.addProject") },
+    { value: "all", label: t("artifacts.filters.allProjects") },
     ...pickableProjectGroups(projectGroups).map((project) => ({
       value: project.projectKey,
       label: project.displayName,
@@ -149,8 +152,8 @@ export function SidebarProjectScope(props: {
           <SidebarHeaderIconButton
             label={
               scopedProjectGroups.length
-                ? `Filter threads by project: ${scopedProjectGroups.map((project) => project.displayName).join(", ")}`
-                : "Filter threads by project"
+                ? t("threadView.filterByProjectNamed", { names: scopedProjectGroups.map((project) => project.displayName).join(", ") })
+                : t("threadView.filterByProject")
             }
           />
         }
@@ -178,8 +181,8 @@ export function SidebarProjectScope(props: {
         className="w-[min(18rem,var(--available-width))] overflow-hidden"
       >
         <ComboboxSearchInput
-          aria-label="Search projects"
-          placeholder="Search projects..."
+          aria-label={t("threadView.searchProjectsAria")}
+          placeholder={t("threadView.searchProjects")}
           value={projectScopeMenuState.query}
           onKeyDown={(event) => {
             if (
@@ -213,7 +216,7 @@ export function SidebarProjectScope(props: {
             })
           }
         />
-        <ComboboxEmpty>No matching projects.</ComboboxEmpty>
+        <ComboboxEmpty>{t("threadView.noMatchingProjects")}</ComboboxEmpty>
         <ComboboxList aria-multiselectable>
           {(item: (typeof projectScopeItems)[number]) => {
             if (item.value === ADD_PROJECT_SCOPE_ITEM_VALUE) {
@@ -262,7 +265,7 @@ export function SidebarProjectScope(props: {
                     variant="ghost-muted"
                     tabIndex={-1}
                     aria-hidden="true"
-                    title={`Project settings for ${project.displayName}`}
+                    title={t("threadView.projectSettingsFor", { name: project.displayName })}
                     className="ml-auto"
                     onPointerDown={(event) => event.stopPropagation()}
                     onClick={(event) => {

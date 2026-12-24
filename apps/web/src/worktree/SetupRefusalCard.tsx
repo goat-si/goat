@@ -42,9 +42,9 @@ export function SetupRefusalCard({ name, command, digest, kind = "setup_script",
       {onCancel && branch ? <p className="mt-1 text-muted-foreground">{t("worktree.setupRefusal.branchKept", { branch })}</p> : null}
       {error ? <p role="alert" className="mt-2 text-destructive"><HostErrorText message={error} /></p> : null}
       <div className="mt-3 flex flex-wrap gap-2">
-        {onApprove ? <button type="button" className="rounded border border-border px-3 py-1 font-medium" disabled={busy} onClick={onApprove}>{t("worktree.setupRefusal.approve")}</button> : null}
-        {onSkip && !hook ? <button type="button" className="rounded border border-border px-3 py-1" disabled={busy} onClick={onSkip}>{t("worktree.setupRefusal.skip")}</button> : null}
-        {onCancel ? <button type="button" className="rounded border border-border px-3 py-1" disabled={busy} onClick={onCancel}>{t("worktree.setupRefusal.cancel")}</button> : null}
+        {onApprove ? <button type="button" className="rounded-sm border border-border px-3 py-1 font-medium" disabled={busy} onClick={onApprove}>{t("worktree.setupRefusal.approve")}</button> : null}
+        {onSkip && !hook ? <button type="button" className="rounded-sm border border-border px-3 py-1" disabled={busy} onClick={onSkip}>{t("worktree.setupRefusal.skip")}</button> : null}
+        {onCancel ? <button type="button" className="rounded-sm border border-border px-3 py-1" disabled={busy} onClick={onCancel}>{t("worktree.setupRefusal.cancel")}</button> : null}
       </div>
     </section>
   );

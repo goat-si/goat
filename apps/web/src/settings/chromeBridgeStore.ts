@@ -5,6 +5,8 @@ import { useSyncExternalStore } from "react";
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { hostedHttp } from "../hosted/hostedHttp.ts";
+import "../i18n/groups/providerSetup.ts";
+import { webT } from "../i18n/index.ts";
 
 export interface ChromeBridgeBrowserItem {
   readonly browserId: string;
@@ -209,7 +211,7 @@ export async function refreshChromeBridge(
         ...entry.snapshot,
         status: "error",
         errorCode: err?.code ?? `http_${response.status}`,
-        errorMessage: err?.message ?? `Request failed (${response.status})`,
+        errorMessage: err?.message ?? webT("providerSetup.requestFailed", { status: response.status }),
       });
       return;
     }
@@ -227,7 +229,7 @@ export async function refreshChromeBridge(
       ...entry.snapshot,
       status: "error",
       errorCode: "network_error",
-      errorMessage: caught instanceof Error ? caught.message : "Could not reach GOAT host.",
+      errorMessage: caught instanceof Error ? caught.message : webT("providerSetup.hostUnreachable"),
     });
   }
 }
@@ -293,7 +295,7 @@ export async function installChromeBridge(
         ...entry.snapshot,
         busyAction: null,
         errorCode: code,
-        errorMessage: err?.message ?? `Install failed (${response.status})`,
+        errorMessage: err?.message ?? webT("providerSetup.bridgeInstallFailed", { status: response.status }),
         conflictBrowsers: null,
       });
       return { ok: false, code };
@@ -313,7 +315,7 @@ export async function installChromeBridge(
       ...entry.snapshot,
       busyAction: null,
       errorCode: "network_error",
-      errorMessage: caught instanceof Error ? caught.message : "Could not reach GOAT host.",
+      errorMessage: caught instanceof Error ? caught.message : webT("providerSetup.hostUnreachable"),
       conflictBrowsers: null,
     });
     return { ok: false, code: "network_error" };
@@ -364,7 +366,7 @@ export async function uninstallChromeBridge(
         ...entry.snapshot,
         busyAction: null,
         errorCode: code,
-        errorMessage: err?.message ?? `Uninstall failed (${response.status})`,
+        errorMessage: err?.message ?? webT("providerSetup.bridgeUninstallFailed", { status: response.status }),
       });
       return { ok: false, code };
     }
@@ -383,7 +385,7 @@ export async function uninstallChromeBridge(
       ...entry.snapshot,
       busyAction: null,
       errorCode: "network_error",
-      errorMessage: caught instanceof Error ? caught.message : "Could not reach GOAT host.",
+      errorMessage: caught instanceof Error ? caught.message : webT("providerSetup.hostUnreachable"),
     });
     return { ok: false, code: "network_error" };
   }
