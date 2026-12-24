@@ -77,16 +77,17 @@ Each of the first three items had a Simulator test that failed on the base first
 2,800 pt above the screen. Two later tests are guards only, because they pass without their fix too: `testAShortThreadIsNotLeftAboveItsTop` and
 `testTheMatchStaysWhileItsMessageChangesItsHeight`.
 
-On 70d2cb9745, with other lanes building on the same Mac (load 130 to 340):
+On 70d2cb9745, with other lanes building on the same Mac (load 39 to 340):
 
 - `swift build --build-tests -Xswiftc -warnings-as-errors`: complete.
 - `node scripts/check-native-mobile-ratchets.ts --ios` and `node scripts/check-discipline.ts`: 0 findings.
 - Simulator, `Build30ScrollPhysicsTests`, `Build31BotRowsTests` and all `Build32*`: 43 tests, 0 failures.
-- macOS `swift test`: 6,835 XCTest, **2 failures**. 904 Swift Testing tests, 0 failures.
+- macOS `swift test`, last run, started at load 39: 6,835 XCTest and 904 Swift Testing tests, 0 failures.
+- The macOS run before it, under heavy load: **2 failures** in XCTest.
   - `Build31BotHistoryTests.testNothingIsMissingAfterALongTimeAway` fails when the Mac is slow. Alone and repeated: 5 of 20 on the base, 6 of 20 here.
   - `Build23StorageMediaCacheTests.testMachinePurgeEmptiesTheURLCaches` failed once and passed 5 of 5 alone. This branch does not touch that code. It was
     not repeated on the base.
-- In the two full macOS runs before, `SettingsProviderDraftRaceTests.olderResponsePreservesNewInteractionDraft` failed as well (it waits two seconds). It
+- In two earlier full macOS runs, `SettingsProviderDraftRaceTests.olderResponsePreservesNewInteractionDraft` failed as well (it waits two seconds). It
   passed in all 40 repeats, 20 on the base and 20 here.
 
 On 427cc702ea, which differs from the final code only by one removed test assertion, the wide Simulator run (`Build30*`, `Build31*`, `Build32*`,
