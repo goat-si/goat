@@ -123,8 +123,6 @@
   "surfaceView.startNamed": "启动 {name}",
   "surfaceView.startingDevice": "正在启动设备…",
   "surfaceView.startingDevices": "正在启动 {names}… 可能需要一分钟。",
-  "surfaceView.stepOpen": "第 1 步，共 2 步：打开设备",
-  "surfaceView.stepVideo": "第 2 步，共 2 步：连接视频",
   "surfaceView.stopRecording": "停止录制",
   "surfaceView.streamBadAnswer": "设备视频流返回了无效响应。正在重试…",
   "surfaceView.streamConnectionFailed": "设备视频流连接失败。正在重新连接…",

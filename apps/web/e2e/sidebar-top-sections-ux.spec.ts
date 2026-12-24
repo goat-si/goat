@@ -39,8 +39,10 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(member(page, "t-billing").locator("[data-top-project]")).toHaveText("api-server");
     await page.screenshot({ path: test.info().outputPath("sections-" + scheme + ".png"), clip: sidebar });
     const first = (await member(page, "t-billing").boundingBox())!.height;
-    await page.locator("[data-top-compact]").click();
-    await expect(page.locator("[data-top-compact]")).toHaveAttribute("aria-pressed", "true");
+    // A compact row carries data-top-compact too, for its style. The button is the one that is no row.
+    const compact = page.locator("[data-top-compact]:not([data-top-member])");
+    await compact.click();
+    await expect(compact).toHaveAttribute("aria-pressed", "true");
     await expect(member(page, "t-billing").locator("[data-top-project]")).toHaveCount(0);
     expect((await member(page, "t-billing").boundingBox())!.height).toBeLessThan(first);
     await member(page, "t-billing").hover();

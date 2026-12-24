@@ -17,6 +17,9 @@ async function coldPage(language: "en" | "ko") {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
+  vi.doUnmock("gt-react");
+  vi.doUnmock("./initializeI18n");
   document.documentElement.lang = "en";
   localStorage.clear();
 });
@@ -46,4 +49,45 @@ it("has the words of every page and the sentence readers when the wait for Korea
     page.webT("drawerView.closeTerminal"),
     page.localizeWorkLabel("Provider error"),
   ]) expect(text).toMatch(/[가-힣]/);
+});
+
+it("ends the wait when the words do not load, opens in English, and turns Korean when they arrive", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const page = await coldPage("ko");
+  vi.useFakeTimers();
+  let tries = 0;
+  page.setWebLocaleLoaderForTest("ko", async () => {
+    if (++tries === 1) throw new Error("chunk missing");
+    return import("./translations/ko.ts");
+  });
+  await page.preloadStartLanguage();
+  expect(page.webT("settings.section.computerUse")).toBe(page.englishWebText("settings.section.computerUse"));
+  await vi.advanceTimersByTimeAsync(1_000);
+  vi.useRealTimers();
+  await vi.waitFor(() => expect(page.getWebLocale()).toBe("ko"));
+  expect(tries).toBe(2);
+  expect(page.webT("settings.section.computerUse")).toMatch(/[가-힣]/);
+});
+
+it("asks for the lifted words again on its own when they did not load", async () => {
+  vi.resetModules();
+  let tries = 0;
+  // GT answers a failed load with an empty catalog.
+  vi.doMock("gt-react", () => ({ getTranslationsSnapshot: async () => ({ ko: ++tries === 1 ? {} : { hash: "설정" } }) }));
+  vi.doMock("./initializeI18n", () => ({ initializeI18n: () => {} }));
+  const settings = await import("../hooks/useSettings.ts");
+  settings.__setClientSettingsForTests({ ...settings.getClientSettings(), language: "ko" });
+  const runtime = await import("./runtime.ts");
+  vi.useFakeTimers();
+  runtime.startI18n();
+  await runtime.whenLocaleReady();
+  expect(runtime.getI18nSnapshot().translations.ko).toBeUndefined();
+  let changes = 0;
+  runtime.subscribeI18n(() => { changes++; });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(tries).toBe(2);
+  expect(changes).toBe(1);
+  expect(runtime.getI18nSnapshot().translations.ko).toEqual({ hash: "설정" });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(tries).toBe(2);
 });

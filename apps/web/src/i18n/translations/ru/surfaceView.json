@@ -123,8 +123,6 @@
   "surfaceView.startNamed": "Запустить {name}",
   "surfaceView.startingDevice": "Запуск устройства…",
   "surfaceView.startingDevices": "Запуск: {names}… Это может занять около минуты.",
-  "surfaceView.stepOpen": "Шаг 1 из 2: открыть устройство",
-  "surfaceView.stepVideo": "Шаг 2 из 2: подключить видео",
   "surfaceView.stopRecording": "Остановить запись",
   "surfaceView.streamBadAnswer": "Поток устройства вернул неверный ответ. Повторная попытка…",
   "surfaceView.streamConnectionFailed": "Не удалось подключиться к потоку устройства. Переподключение…",

@@ -118,7 +118,6 @@
   "threadView.jumpTo": "跳转到消息：{text}",
   "threadView.linkPrFailed": "无法关联拉取请求",
   "threadView.linkToThread": "关联到线程",
-  "threadView.loadingHistory": "正在加载工作历史",
   "threadView.loadingOutput": "正在加载输出…",
   "threadView.mainAnswerFirst": "请先回答主线程的问题。",
   "threadView.mainApprovalOffline": "未连接：暂时无法拒绝主线程的审批。",

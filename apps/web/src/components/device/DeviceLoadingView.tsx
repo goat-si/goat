@@ -2,8 +2,6 @@ import type { ReactNode } from "react";
 import { SmartphoneIcon as Smartphone } from "~/components/solar";
 
 import { Spinner } from "~/components/ui/spinner";
-import "../../i18n/groups/surfaceView.ts";
-import { useWebT } from "../../i18n/index.ts";
 
 /** The centered phone tile that stands in for a device picture. */
 export function DeviceLoadingFrame(props: { readonly role: "alert" | "status"; readonly children: ReactNode }) {
@@ -27,7 +25,6 @@ export function DeviceLoadingView(props: {
   readonly error?: boolean;
   readonly children?: ReactNode;
 }) {
-  const t = useWebT();
   return (
     <DeviceLoadingFrame role={props.error ? "alert" : "status"}>
       <div className="space-y-1">
@@ -37,17 +34,13 @@ export function DeviceLoadingView(props: {
         ) : null}
       </div>
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        {!props.error ? <Spinner size="xs" /> : null}
+        {!props.error ? <Spinner size="xs" aria-hidden="true" /> : null}
         <span>{props.message}</span>
       </div>
       {props.children}
       {!props.error ? (
-        <div
-          className="flex w-24 gap-1"
-          aria-label={
-            props.stage === "opening" ? t("surfaceView.stepOpen") : t("surfaceView.stepVideo")
-          }
-        >
+        // Two steps, opening the device and connecting its video. The message above says which one, so the bar is decor.
+        <div className="flex w-24 gap-1" aria-hidden="true">
           <span className="h-1 flex-1 rounded-full bg-foreground/60" />
           <span
             className={`h-1 flex-1 rounded-full ${props.stage === "stream" ? "bg-foreground/60" : "bg-muted"}`}

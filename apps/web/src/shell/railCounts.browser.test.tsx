@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { afterEach, describe, expect, it } from "vitest";
 import * as P from "../paper/parts.tsx";
+import { RailBadge } from "./RailBadge.tsx";
 
 let cleanup = () => {};
 afterEach(() => {
@@ -21,10 +22,10 @@ function mountRail(count: number) {
     root.unmount();
     host.remove();
   };
-  const inbox = <div data-item="inbox" style={{ position: "relative" }}><P.RailInbox button={{}} /><P.RailBadge count={count} /></div>;
+  const inbox = <div data-item="inbox" style={{ position: "relative" }}><P.RailInbox button={{}} /><RailBadge count={count} /></div>;
   flushSync(() => root.render(
     <P.Rail home={null} more={null} bottom={null} extra={null}
-      main={<div data-item="main"><P.RailMainBot button={{}} badge={<P.RailBadge count={count} />} face={createElement("svg", { width: 17, height: 17 })} /></div>}
+      main={<div data-item="main"><P.RailMainBot button={{}} badge={<RailBadge count={count} />} face={createElement("svg", { width: 17, height: 17 })} /></div>}
       nav={<div data-rail-nav-scroll="">{inbox}</div>} />,
   ));
   return host;

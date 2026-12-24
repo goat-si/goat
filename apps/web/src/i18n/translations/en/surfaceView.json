@@ -123,8 +123,6 @@
   "surfaceView.startNamed": "Start {name}",
   "surfaceView.startingDevice": "Starting device…",
   "surfaceView.startingDevices": "Starting {names}… This can take a minute.",
-  "surfaceView.stepOpen": "Step 1 of 2: open device",
-  "surfaceView.stepVideo": "Step 2 of 2: connect video",
   "surfaceView.stopRecording": "Stop recording",
   "surfaceView.streamBadAnswer": "Device stream returned an invalid answer. Retrying…",
   "surfaceView.streamConnectionFailed": "Device stream connection failed. Reconnecting…",

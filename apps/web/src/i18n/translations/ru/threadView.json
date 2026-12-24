@@ -118,7 +118,6 @@
   "threadView.jumpTo": "Перейти к сообщению: {text}",
   "threadView.linkPrFailed": "Не удалось связать pull request",
   "threadView.linkToThread": "Связать с тредом",
-  "threadView.loadingHistory": "Загрузка истории работы",
   "threadView.loadingOutput": "Загрузка вывода…",
   "threadView.mainAnswerFirst": "Сначала ответьте на вопрос в основном треде.",
   "threadView.mainApprovalOffline": "Нет подключения: отклонить запрос в основном треде пока нельзя.",

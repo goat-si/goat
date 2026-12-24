@@ -118,7 +118,6 @@
   "threadView.jumpTo": "Aller au message : {text}",
   "threadView.linkPrFailed": "Impossible de lier la pull request",
   "threadView.linkToThread": "Lier au fil",
-  "threadView.loadingHistory": "Chargement de l’historique de travail",
   "threadView.loadingOutput": "Chargement de la sortie…",
   "threadView.mainAnswerFirst": "Répondez d’abord à la question du fil principal.",
   "threadView.mainApprovalOffline": "Non connecté : l’approbation du fil principal ne peut pas encore être refusée.",

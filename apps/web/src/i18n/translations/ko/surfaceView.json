@@ -123,8 +123,6 @@
   "surfaceView.startNamed": "{name} 시작",
   "surfaceView.startingDevice": "기기 시작 중…",
   "surfaceView.startingDevices": "{names} 시작 중… 1분 정도 걸릴 수 있어요.",
-  "surfaceView.stepOpen": "2단계 중 1단계: 기기 열기",
-  "surfaceView.stepVideo": "2단계 중 2단계: 영상 연결",
   "surfaceView.stopRecording": "녹화 중지",
   "surfaceView.streamBadAnswer": "기기 스트림의 응답이 올바르지 않아요. 다시 시도하는 중…",
   "surfaceView.streamConnectionFailed": "기기 스트림에 연결하지 못했어요. 다시 연결하는 중…",

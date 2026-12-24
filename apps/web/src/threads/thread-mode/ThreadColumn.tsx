@@ -893,7 +893,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         // An open thread whose card has not arrived yet: a status above its composer until the cards catch up, never
         // the new-thread hero; once caught up a thread id with no card is a new thread (ThreadMode).
         <div data-thread-opening="" role="status" style={{ alignItems: "center", color: "var(--goat2-faint)", display: "flex", flex: 1, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, justifyContent: "center", minHeight: 0 }}>
-          {webT(snap.connection === "closed" ? "thread.opening.notConnected" : "thread.opening.updating", undefined, locale)}
+          <span {...(snap.connection === "closed" ? {} : { "data-goat-skeleton-delay": "" })}>{webT(snap.connection === "closed" ? "thread.opening.notConnected" : "thread.opening.updating", undefined, locale)}</span>
         </div>
       ) : (
         // A new thread: v1's draft hero above the composer, the pair centred in the pane (v1 draft view; pb-4 under it).

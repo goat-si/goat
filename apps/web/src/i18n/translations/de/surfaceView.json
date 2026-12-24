@@ -123,8 +123,6 @@
   "surfaceView.startNamed": "{name} starten",
   "surfaceView.startingDevice": "Gerät wird gestartet…",
   "surfaceView.startingDevices": "{names} wird gestartet… Das kann eine Minute dauern.",
-  "surfaceView.stepOpen": "Schritt 1 von 2: Gerät öffnen",
-  "surfaceView.stepVideo": "Schritt 2 von 2: Video verbinden",
   "surfaceView.stopRecording": "Aufnahme beenden",
   "surfaceView.streamBadAnswer": "Der Gerätestream hat eine ungültige Antwort gesendet. Neuer Versuch…",
   "surfaceView.streamConnectionFailed": "Verbindung zum Gerätestream fehlgeschlagen. Verbindung wird wiederhergestellt…",

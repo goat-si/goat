@@ -118,7 +118,6 @@
   "threadView.jumpTo": "메시지로 이동: {text}",
   "threadView.linkPrFailed": "풀 리퀘스트를 연결하지 못했어요",
   "threadView.linkToThread": "스레드에 연결",
-  "threadView.loadingHistory": "작업 기록 불러오는 중",
   "threadView.loadingOutput": "출력 불러오는 중…",
   "threadView.mainAnswerFirst": "먼저 메인 스레드의 질문에 답하세요.",
   "threadView.mainApprovalOffline": "연결되지 않아 메인 스레드의 승인을 아직 거절할 수 없어요.",

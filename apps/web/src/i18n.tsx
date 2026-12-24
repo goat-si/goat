@@ -8,7 +8,7 @@ import type { ReactNode } from "react";
 
 import { I18nProvider } from "./i18n/I18nProvider";
 import { DEFAULT_LOCALE } from "./i18n/locales";
-import { startI18n, whenLocaleReady } from "./i18n/runtime";
+import { startI18n } from "./i18n/runtime";
 
 export { DEFAULT_LOCALE };
 
@@ -17,7 +17,8 @@ export { DEFAULT_LOCALE };
 declare const process: { readonly versions?: { readonly node?: string } } | undefined;
 
 let started = false;
-function ensureStarted() {
+/** Reads the person's language and loads its words, once per page. The boot screen needs it before any V1I18n is there. */
+export function startWebLanguage(): void {
   if (started) return;
   started = true;
   if (typeof process !== "undefined" && Boolean(process.versions?.node)) {
@@ -29,13 +30,7 @@ function ensureStarted() {
   startI18n();
 }
 
-/** Starts GOAT 1's texts in the language of the settings; resolves once that catalog is there (i18n/startLanguage.ts). */
-export function startV1I18n(): Promise<void> {
-  ensureStarted();
-  return whenLocaleReady();
-}
-
 export function V1I18n({ children }: { children: ReactNode }) {
-  ensureStarted();
+  startWebLanguage();
   return <I18nProvider>{children}</I18nProvider>;
 }

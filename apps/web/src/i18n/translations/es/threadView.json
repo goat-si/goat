@@ -118,7 +118,6 @@
   "threadView.jumpTo": "Ir al mensaje: {text}",
   "threadView.linkPrFailed": "No se pudo vincular la pull request",
   "threadView.linkToThread": "Vincular al hilo",
-  "threadView.loadingHistory": "Cargando historial de trabajo",
   "threadView.loadingOutput": "Cargando salida…",
   "threadView.mainAnswerFirst": "Responde primero a la pregunta del hilo principal.",
   "threadView.mainApprovalOffline": "Sin conexión: aún no se puede rechazar la aprobación del hilo principal.",

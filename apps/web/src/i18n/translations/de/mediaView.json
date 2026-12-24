@@ -43,7 +43,6 @@
   "mediaView.media.unavailable": "Diese Mediendatei ist nicht verfügbar. Öffne die Vorschau erneut.",
   "mediaView.media.urlCopied": "URL kopiert",
   "mediaView.media.webPage": "Dieser Link führt zu einer Webseite statt zu einer Mediendatei. Öffne die Original-URL.",
-  "mediaView.preview.loadingFile": "Datei wird geladen",
   "mediaView.video.download": "Video herunterladen",
   "mediaView.video.loading": "Video wird geladen",
   "mediaView.video.play": "Video abspielen",

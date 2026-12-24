@@ -43,7 +43,6 @@
   "mediaView.media.unavailable": "This media is unavailable. Try reopening the preview.",
   "mediaView.media.urlCopied": "URL copied",
   "mediaView.media.webPage": "This link returned a web page instead of media. Open the original URL.",
-  "mediaView.preview.loadingFile": "Loading file",
   "mediaView.video.download": "Download video",
   "mediaView.video.loading": "Loading video",
   "mediaView.video.play": "Play video",

@@ -43,7 +43,6 @@
   "mediaView.media.unavailable": "此媒体不可用。请重新打开预览。",
   "mediaView.media.urlCopied": "已复制 URL",
   "mediaView.media.webPage": "此链接返回的是网页，而不是媒体文件。请打开原始 URL。",
-  "mediaView.preview.loadingFile": "正在加载文件",
   "mediaView.video.download": "下载视频",
   "mediaView.video.loading": "正在加载视频",
   "mediaView.video.play": "播放视频",

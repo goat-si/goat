@@ -118,7 +118,6 @@
   "threadView.jumpTo": "Jump to message: {text}",
   "threadView.linkPrFailed": "Unable to link pull request",
   "threadView.linkToThread": "Link to thread",
-  "threadView.loadingHistory": "Loading work history",
   "threadView.loadingOutput": "Loading output…",
   "threadView.mainAnswerFirst": "Answer the main thread's question first.",
   "threadView.mainApprovalOffline": "Not connected: the main thread's approval cannot be declined yet.",

@@ -43,7 +43,6 @@
   "mediaView.media.unavailable": "このメディアを利用できません。プレビューを開き直してください。",
   "mediaView.media.urlCopied": "URL をコピーしました",
   "mediaView.media.webPage": "このリンクからはメディアではなくウェブページが返されました。元の URL を開いてください。",
-  "mediaView.preview.loadingFile": "ファイルを読み込み中",
   "mediaView.video.download": "動画をダウンロード",
   "mediaView.video.loading": "動画を読み込み中",
   "mediaView.video.play": "動画を再生",

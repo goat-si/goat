@@ -123,8 +123,6 @@
   "surfaceView.startNamed": "Démarrer {name}",
   "surfaceView.startingDevice": "Démarrage de l’appareil…",
   "surfaceView.startingDevices": "Démarrage de {names}… Cela peut prendre une minute.",
-  "surfaceView.stepOpen": "Étape 1 sur 2 : ouvrir l’appareil",
-  "surfaceView.stepVideo": "Étape 2 sur 2 : connecter la vidéo",
   "surfaceView.stopRecording": "Arrêter l’enregistrement",
   "surfaceView.streamBadAnswer": "Le flux de l’appareil a renvoyé une réponse non valide. Nouvelle tentative…",
   "surfaceView.streamConnectionFailed": "Échec de la connexion au flux de l’appareil. Reconnexion…",

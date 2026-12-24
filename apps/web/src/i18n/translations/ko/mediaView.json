@@ -43,7 +43,6 @@
   "mediaView.media.unavailable": "이 미디어를 사용할 수 없어요. 미리 보기를 다시 열어 보세요.",
   "mediaView.media.urlCopied": "URL을 복사했어요",
   "mediaView.media.webPage": "이 링크는 미디어가 아니라 웹 페이지예요. 원본 URL을 열어 보세요.",
-  "mediaView.preview.loadingFile": "파일 불러오는 중",
   "mediaView.video.download": "동영상 다운로드",
   "mediaView.video.loading": "동영상 불러오는 중",
   "mediaView.video.play": "동영상 재생",

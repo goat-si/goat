@@ -118,7 +118,6 @@
   "threadView.jumpTo": "Zur Nachricht springen: {text}",
   "threadView.linkPrFailed": "Pull Request konnte nicht verknüpft werden",
   "threadView.linkToThread": "Mit Thread verknüpfen",
-  "threadView.loadingHistory": "Arbeitsverlauf wird geladen",
   "threadView.loadingOutput": "Ausgabe wird geladen…",
   "threadView.mainAnswerFirst": "Beantworte zuerst die Frage im Hauptthread.",
   "threadView.mainApprovalOffline": "Nicht verbunden: Die Freigabe im Hauptthread kann noch nicht abgelehnt werden.",

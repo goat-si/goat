@@ -1,13 +1,14 @@
 import type { ReactNode } from "react";
 
+import { useWebT } from "~/i18n/index";
+import "~/motion/microMotion.css";
+
 import { Spinner } from "~/components/ui/spinner";
 import { Button } from "~/components/ui/button";
 import { Toggle } from "~/components/ui/toggle";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { DIFF_SURFACE_THEME_UNSAFE_CSS } from "~/lib/diffRendering";
 import { cn } from "~/lib/utils";
-import "../../i18n/groups/mediaView.ts";
-import { useWebT } from "../../i18n/index.ts";
 
 export const FILE_SURFACE_SUBHEADER_CLASS =
   "flex h-10 min-h-10 shrink-0 items-center gap-2 border-b border-border/60 bg-background px-3 in-data-[preview-panel-mode=inline]:mb-3 in-data-[preview-panel-mode=inline]:h-7 in-data-[preview-panel-mode=inline]:min-h-7 in-data-[preview-panel-mode=inline]:border-b-transparent";
@@ -120,13 +121,16 @@ export function FileSurfaceLoading(props: { readonly className?: string; readonl
   return (
     <div
       role="status"
-      aria-label={t("mediaView.preview.loadingFile")}
+      aria-busy="true"
+      aria-label={t("popout.surface.loading.file")}
       className={cn(
         "flex min-h-0 flex-1 items-center justify-center text-muted-foreground",
         props.className,
       )}
     >
-      <Spinner size="lg" />
+      <span data-goat-skeleton-delay="">
+        <Spinner size="lg" aria-hidden="true" />
+      </span>
       {props.action}
     </div>
   );

@@ -43,7 +43,6 @@
   "mediaView.media.unavailable": "Этот медиафайл недоступен. Откройте предпросмотр ещё раз.",
   "mediaView.media.urlCopied": "URL скопирован",
   "mediaView.media.webPage": "Эта ссылка ведёт на веб-страницу, а не на медиафайл. Откройте исходный URL.",
-  "mediaView.preview.loadingFile": "Загрузка файла",
   "mediaView.video.download": "Скачать видео",
   "mediaView.video.loading": "Загрузка видео",
   "mediaView.video.play": "Воспроизвести видео",

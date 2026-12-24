@@ -123,8 +123,6 @@
   "surfaceView.startNamed": "{name} を起動",
   "surfaceView.startingDevice": "デバイスを起動しています…",
   "surfaceView.startingDevices": "{names} を起動中… 1分ほどかかることがあります。",
-  "surfaceView.stepOpen": "ステップ 1/2: デバイスを開く",
-  "surfaceView.stepVideo": "ステップ 2/2: 映像を接続",
   "surfaceView.stopRecording": "録画を停止",
   "surfaceView.streamBadAnswer": "デバイスのストリームから無効な応答が返されました。再試行中…",
   "surfaceView.streamConnectionFailed": "デバイスのストリームに接続できませんでした。再接続中…",

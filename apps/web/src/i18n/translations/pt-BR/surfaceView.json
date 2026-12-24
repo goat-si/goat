@@ -123,8 +123,6 @@
   "surfaceView.startNamed": "Iniciar {name}",
   "surfaceView.startingDevice": "Iniciando dispositivo…",
   "surfaceView.startingDevices": "Iniciando {names}… Isso pode levar um minuto.",
-  "surfaceView.stepOpen": "Etapa 1 de 2: abrir o dispositivo",
-  "surfaceView.stepVideo": "Etapa 2 de 2: conectar o vídeo",
   "surfaceView.stopRecording": "Parar gravação",
   "surfaceView.streamBadAnswer": "A transmissão do dispositivo retornou uma resposta inválida. Tentando novamente…",
   "surfaceView.streamConnectionFailed": "Falha na conexão com a transmissão do dispositivo. Reconectando…",
