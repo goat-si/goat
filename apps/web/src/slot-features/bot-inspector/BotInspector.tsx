@@ -52,7 +52,7 @@ import "../../bot-home/botHome.css";
 import { HintTooltip } from "../../HintTooltip.tsx";
 import { useStableCallback } from "../../hooks/useStableCallback.ts";
 import { useHostStatusFlag } from "../../host/hostStatusFlag.ts";
-import { runBotTabCommand } from "../../ui-state/botTabCommands.ts";
+import { renameShownBotChat } from "../../bot-home/botChatTabs.ts";
 
 const TAB_ORDER: readonly InspectorTab[] = ["activity", "library", "settings"];
 
@@ -572,7 +572,7 @@ export function BotInspector({
                   </button>
                   {/* A lone chat draws no tab to double-click, so its name is edited from here too. */}
                   {canRenameChat ? (
-                    <button type="button" className="bh-group-row" data-divider="true" data-settings-row="rename-chat" onClick={() => runBotTabCommand("rename")}>
+                    <button type="button" className="bh-group-row" data-divider="true" data-settings-row="rename-chat" onClick={renameShownBotChat}>
                       <span className="bh-settings-icon"><EditChromeIcon size={14} /></span>
                       <span className="bh-settings-row-label">{webT("app.botChatTabs.rename")}</span>
                     </button>

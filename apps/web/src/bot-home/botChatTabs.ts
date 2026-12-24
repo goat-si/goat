@@ -3,6 +3,7 @@
 // tab per bot, kept in localStorage so a reload opens the same chat. Contract: BotProfile.chatTabs, bot_chat_tab.
 import { threadKey } from "../host/threadIdentity.ts";
 import { useSyncExternalStore } from "react";
+import { runBotTabCommand } from "../ui-state/botTabCommands.ts";
 import type { BotProfile, ThreadCard } from "@goat2/contracts-rs";
 
 export interface BotChatTabRow {
@@ -18,6 +19,11 @@ type TabsOf = Pick<BotProfile, "sessionThreadId" | "name"> & { readonly chatTabs
 /** The open chats in tab order: the session thread first, then the open chat tabs. */
 export function openBotChats(bot: TabsOf): string[] {
   return [bot.sessionThreadId, ...(bot.chatTabs ?? []).filter((t) => !t.closedAt).map((t) => t.threadId)];
+}
+
+/** Opens the name of the chat on screen for editing, in its tab (F2 does the same). */
+export function renameShownBotChat(): void {
+  runBotTabCommand("rename");
 }
 
 /** Whether the bot has a closed chat tab to reopen. */
