@@ -1545,6 +1545,7 @@
   "src/fleet/FleetScreen.connection.test.tsx",
   "src/fleet/FleetScreen.test.tsx",
   "src/fleet/FleetScreen.tsx",
+  "src/fleet/FleetScreenPending.tsx",
   "src/fleet/FleetScreen.versions.test.tsx",
   "src/fleet/FleetSessionsUX.browser.test.tsx",
   "src/fleet/FleetSummaryStrip.tsx",
