@@ -124,6 +124,13 @@ describe("dispatchDailyShortcut -> sidebar.toggleSections (#7001)", () => {
     }
     const clicked = mountButton();
     expect(dispatchDailyShortcut(press({ repeat: true }), makeDeps("threads"))).toBe(false);
+    // A custom key without a when clause still stays with a focused terminal.
+    const bound = { ...makeDeps("threads"), lookup: { resolveCommand: () => "sidebar.toggleSections" } };
+    document.body.insertAdjacentHTML("beforeend", '<div class="xterm"><textarea></textarea></div>');
+    const target = document.querySelector("textarea")!;
+    target.focus();
+    expect(dispatchDailyShortcut(press({ target }), bound)).toBe(false);
+    target.blur();
     document.body.insertAdjacentHTML("beforeend", '<div role="dialog"></div>');
     expect(dispatchDailyShortcut(press(), makeDeps("threads"))).toBe(false);
     expect(clicked).not.toHaveBeenCalled();

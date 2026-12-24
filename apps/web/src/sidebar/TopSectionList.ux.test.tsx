@@ -171,7 +171,7 @@ it("collapses every section while any is open and expands them once all are fold
   show(true, false, true);
   expect(button()!.getAttribute("aria-label")).toBe("Collapse all sections");
   expect(button()!.getAttribute("data-top-toggle-all")).toBe("collapse");
-  expect([...button()!.parentElement!.querySelectorAll("button")].at(-1), "existing controls keep their order").toBe(button());
+  expect([...button()!.parentElement!.querySelectorAll("button")].indexOf(button()!), "existing controls keep their place at the edge").toBe(0);
   button()!.focus();
   act(() => button()!.click());
   refresh();

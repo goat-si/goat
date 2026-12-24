@@ -24,14 +24,15 @@ Made by the lane; the issue leaves the placement open.
 
 1. Store: `changeTopSections({ type: "collapseAll", collapsed })` sets every section's fold in one write and touches
    nothing else (order, members, compact, hidden threads, project folds). It writes nothing when no fold changes.
-2. Button: last in the sections header's right cluster, so existing controls keep their order and it lines up with the
-   Projects row's own toggle. Shown from two sections up. With any section open it collapses all; once all are folded it
-   expands all.
+2. Button: first in the sections header's right cluster, shown from two sections up. The compact and visibility buttons
+   keep their order and their place at the edge when it appears. With any section open it collapses all; once all are
+   folded it expands all.
 3. Keyboard: one command, `sidebar.toggleSections`, default `mod+alt+g`, not in a terminal or behind an overlay. The
    dispatcher presses the visible button, as it does for rail jumps and composer controls. The first frame therefore
    never imports the sections store, and the key does nothing where the sections are not on screen. In a narrow
    window the open overlay sidebar counts as an overlay, so the key rests there as `sidebar.toggleActivity` does.
-   Folding while a section row has focus moves focus to that section's header.
+   Pressing the key while a section row has focus moves focus to that section's header. The palette leaves focus to its
+   own close handling.
 4. Command palette: Collapse all sections while any is open, Expand all sections while any is folded, so a partly folded
    list offers both. Offered only while the button is on screen. The shortcut shows on the one the key would run.
 5. Copy: the strings go in the lazy `orchestration` catalog group in all nine languages, so the entry carries none.

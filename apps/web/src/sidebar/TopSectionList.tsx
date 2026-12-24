@@ -160,6 +160,17 @@ export function TopSectionList({ state, threads, keyOf, cardByKey, actions, acti
           <PlusIcon className="size-3.5 shrink-0" /><span className="truncate">{t("sidebar.sections.new")}</span>
         </button>
         {state.sections.length > 0 ? <span className="flex items-center">
+          {/* First, so the two buttons after it stay where they are when a second section brings this one in. */}
+          {state.sections.length > 1 ? <Tooltip>
+            <TooltipTrigger render={<button type="button" data-top-toggle-all={allCollapsed ? "expand" : "collapse"} aria-label={toggleAll}
+              className={iconButton} onClick={foldAll}>
+              {allCollapsed ? <ChevronsUpDownIcon className="size-3.5" /> : <ChevronsDownUpIcon className="size-3.5" />}
+            </button>} />
+            <TooltipPopup side="right">
+              <span className="inline-flex items-center gap-2">{toggleAll}{toggleAllShortcut
+                ? <Kbd className="h-4 min-w-4 px-1 text-2xs tabular-nums">{toggleAllShortcut}</Kbd> : null}</span>
+            </TooltipPopup>
+          </Tooltip> : null}
           <Tooltip>
             <TooltipTrigger render={<button type="button" data-top-compact="" aria-label={compact}
               className={iconButton} aria-pressed={state.compact} onClick={() => changeTopSections({ type: "compact" })}>
@@ -174,16 +185,6 @@ export function TopSectionList({ state, threads, keyOf, cardByKey, actions, acti
             </button>} />
             <TooltipPopup side="right">{visibility}</TooltipPopup>
           </Tooltip>
-          {state.sections.length > 1 ? <Tooltip>
-            <TooltipTrigger render={<button type="button" data-top-toggle-all={allCollapsed ? "expand" : "collapse"} aria-label={toggleAll}
-              className={iconButton} onClick={foldAll}>
-              {allCollapsed ? <ChevronsUpDownIcon className="size-3.5" /> : <ChevronsDownUpIcon className="size-3.5" />}
-            </button>} />
-            <TooltipPopup side="right">
-              <span className="inline-flex items-center gap-2">{toggleAll}{toggleAllShortcut
-                ? <Kbd className="h-4 min-w-4 px-1 text-2xs tabular-nums">{toggleAllShortcut}</Kbd> : null}</span>
-            </TooltipPopup>
-          </Tooltip> : null}
         </span> : null}
       </li>
       {state.sections.map((section, index) => {
