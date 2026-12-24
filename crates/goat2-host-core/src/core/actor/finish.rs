@@ -498,7 +498,8 @@ impl Actor {
         // it starts a stream again (on_engine's turn check). Nothing is awaited from here to the
         // append.
         self.host.stream_clear(&self.id);
-        let private_output = self.settle_private_output();
+        let private_output =
+            self.settle_private_output() || self.host.may_hold_workspace_data(&self.id);
         if let Some(usage) = run.usage.as_deref()
             && let Some(card) = self.host.inner.store.card(&self.id)
         {
@@ -600,8 +601,7 @@ impl Actor {
                                 .unwrap_or(u.used_tokens)
                         }),
                     };
-                    // Memory reaches later chats on any provider and names no source.
-                    if memory_enabled && !self.host.may_hold_workspace_data(&self.id) {
+                    if memory_enabled {
                         self.host
                             .inner
                             .secrets

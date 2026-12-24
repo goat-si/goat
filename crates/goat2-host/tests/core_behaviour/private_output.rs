@@ -9,6 +9,27 @@ use goat2_host::mcp::circuit_breaker::{CircuitBreakerConfig, McpCircuitBreaker};
 
 const CALENDAR: &str = "mcp__google-calendar__list_events";
 
+/// Signs the test provider in and agrees that it may get calendar content, as a person would.
+async fn agree(t: &T) {
+    let mut probe = ready_probe("1");
+    probe.auth.auth_type = Some("apiKey".into());
+    probe.auth.email = Some("person@example.com".into());
+    t.fake.set_probe(Ok(probe));
+    t.host.command(refresh("agree", None)).await.unwrap();
+    let print = || {
+        let state = t.host.google_ai_transfer_state("codex", None)?;
+        state.fingerprint
+    };
+    eventually("signed in", || print().is_some()).await;
+    goat2_host::api::WsHost::set_google_ai_transfer_consent(
+        &t.host,
+        "google-calendar",
+        &print().unwrap(),
+        true,
+    )
+    .unwrap();
+}
+
 /// Everything long-term memory holds on disk.
 fn memory(dir: &std::path::Path) -> String {
     let mut text = String::new();
@@ -160,6 +181,7 @@ async fn a_connector_is_known_by_the_name_engines_see() {
 #[tokio::test]
 async fn content_moved_between_threads_moves_the_mark() {
     let t = setup(manual()).await;
+    agree(&t).await;
     let list = serde_json::json!({"allProjects": true});
     assert!(!marked_by(&t, "before", "thread.list", list.clone()).await);
 
@@ -211,6 +233,7 @@ async fn content_moved_between_threads_moves_the_mark() {
 async fn an_answer_that_repeats_calendar_content_is_never_extracted() {
     let keep = tempfile::tempdir().unwrap();
     let t = open_at(keep.path(), None, FakeEngine::new(manual()), 1).await;
+    agree(&t).await;
 
     let plain = start_user_thread(&t, "plain", Some("Always use metric units.")).await;
     eventually("running", || running(&t, &plain)).await;
@@ -240,6 +263,7 @@ fn the_mark_holds_after_a_restart() {
     let path = keep.path().to_path_buf();
     let id = first_generation(path.clone(), move |t| {
         Box::pin(async move {
+            agree(&t).await;
             let id = start_user_thread(&t, "private", None).await;
             send(&t, &id, "first", "What is on today?", InputMode::Followup).await;
             eventually("running", || running(&t, &id)).await;
@@ -253,6 +277,7 @@ fn the_mark_holds_after_a_restart() {
         .unwrap()
         .block_on(async move {
             let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+            agree(&t).await;
             follow_up(&t, &id, "again", "Always use bullet points.").await;
             let answer = "We decided to move the Falcon review: EVENT_CANARY.";
             finish(&t, &path, &id, answer, "bullet points").await;
@@ -302,6 +327,7 @@ async fn content_a_child_or_a_read_brought_in_counts_too() {
 async fn child_and_side_chat_first_turn_thread_send_carries_mark_to_recipient() {
     let keep = tempfile::tempdir().unwrap();
     let t = open_at(keep.path(), None, FakeEngine::new(manual()), 1).await;
+    agree(&t).await;
 
     // Parent reads private Google Workspace output.
     let parent = start_user_thread(&t, "parent", Some("Check calendar.")).await;
@@ -521,6 +547,7 @@ async fn transient_unreadable_mark_file_skips_memory_without_polluting_clean_thr
 async fn child_and_side_chat_first_turn_status_and_list_reads_mark_reader() {
     let keep = tempfile::tempdir().unwrap();
     let t = open_at(keep.path(), None, FakeEngine::new(manual()), 1).await;
+    agree(&t).await;
 
     // Parent reads private Google Workspace output, then finishes so only child/side remain running.
     let parent = start_user_thread(&t, "parent-read", Some("Check calendar.")).await;
@@ -696,6 +723,7 @@ fn unreadable_mark_file_propagates_send_and_read_edges_after_recovery() {
     // Generation 1: mark `source` on disk via Google Calendar.
     let source = first_generation(path.clone(), move |t| {
         Box::pin(async move {
+            agree(&t).await;
             let id = start_user_thread(&t, "disk-source", None).await;
             send(&t, &id, "first", "Check calendar", InputMode::Followup).await;
             eventually("source running", || running(&t, &id)).await;
@@ -716,6 +744,7 @@ fn unreadable_mark_file_propagates_send_and_read_edges_after_recovery() {
         .unwrap()
         .block_on(async move {
             let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+            agree(&t).await;
 
             // Start source, mid, target, reader, and an unrelated clean thread while unreadable.
             follow_up(&t, &source, "src-2", "Forward Falcon review").await;
