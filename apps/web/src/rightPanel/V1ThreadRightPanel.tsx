@@ -282,8 +282,10 @@ function PresentRightPanel(
       ? worktreeNotReadyReason(findThreadCard(client.getSnapshot().state.cards, props.threadId))
       : null;
   // A tab another thread opened reads that thread's folder: an agent can run in its own worktree.
-  const sourceCwd = (threadId: string | undefined) =>
-    (threadId !== undefined && client ? effectiveThreadCwd(findThreadCard(client.getSnapshot().state.cards, threadId)) : null) ?? props.cwd;
+  const sourceCwd = (threadId: string | undefined) => {
+    const source = threadId !== undefined && client ? findThreadCard(client.getSnapshot().state.cards, threadId) : null;
+    return source ? effectiveThreadCwd(source) : props.cwd;
+  };
   const { port: forgePort, enabled: forgeEnabled, reconnecting, version: forgeVersion } = useForgePort(client);
   const showForge = forgeEnabled || reconnecting;
   const linkedPrScope = `${props.threadId ?? ""}\u0000${props.cwd ?? ""}`;

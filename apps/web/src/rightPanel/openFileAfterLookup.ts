@@ -17,11 +17,10 @@ export async function openFileAfterLookup(input: {
   readonly isLatest: () => boolean;
 }): Promise<void> {
   const { panelRef, written, line, lookup, isLatest } = input;
-  const revision = () => useRightPanelStore.getState().getUserActionRevision(panelRef);
-  // Another tab the person opens, picks or closes while the search runs is where they want to be.
-  const clickedAt = revision();
-  const stillHere = () => isLatest() && revision() === clickedAt;
   const panel = () => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, panelRef);
+  // Another tab the person opens or picks while the search runs, or a panel they close, is where they want to be.
+  const clicked = panel();
+  const stillHere = () => isLatest() && panel().activeSurfaceId === clicked.activeSurfaceId && panel().isOpen === clicked.isOpen;
   let early: { readonly surfaceId: string | null; readonly added: boolean } | null = null;
   const timer = setTimeout(() => {
     if (!stillHere()) return;
