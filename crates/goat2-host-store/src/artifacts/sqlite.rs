@@ -309,7 +309,7 @@ pub(super) fn backup_if_migrating(conn: &Connection, db_path: &Path) {
     let tmp = parent.join("artifacts.sqlite.pre-migration.tmp");
     let _ = std::fs::remove_file(&tmp);
     let _ = std::fs::remove_file(&dest);
-    if goat2_thread_store::sqlite_space::clone_or_copy(db_path, &tmp).is_err() {
+    if goat2_thread_store::sqlite_space::clone_or_copy(db_path, &tmp, || true).is_err() {
         tracing::warn!("artifact migration backup failed; migration continues");
         let _ = std::fs::remove_file(&tmp);
         return;

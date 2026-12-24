@@ -21,6 +21,7 @@ import {
   moduleGroup,
   START_MODE_ROUTES,
   workerAssetProblems,
+  verifyAsciiBundle,
 } from "./check-entry-bundle.mjs";
 
 const chunk = (fileName, extra = {}) => ({ type: "chunk", fileName, code: "", modules: {}, imports: [], dynamicImports: [], facadeModuleId: null, ...extra });
@@ -179,4 +180,15 @@ test("workers use the main grammar catalog and ship only the full spreadsheet en
     "unexpected lean spreadsheet engine",
   ]);
   assert.deepEqual(workerAssetProblems([]), ["expected one shared TypeScript grammar", "expected the full spreadsheet engine"]);
+});
+
+test("a script with a character outside ASCII is named with its place", () => {
+  const korean = "const a = 1;\nconst b = \"\ud55c\";";
+  const script = (code) => ({ type: "chunk", code });
+  assert.deepEqual(verifyAsciiBundle({ "assets/a.js": script("const a = \"\\ud55c\";") }), []);
+  assert.deepEqual(verifyAsciiBundle({ "assets/a.js": script(korean), "assets/style.css": { type: "asset", source: "\u2026" } }), [
+    "assets/a.js holds U+D55C at 2:12: emitted scripts must be ASCII (build.rolldownOptions.output.charset in vite.config.ts)",
+  ]);
+  const worker = { type: "asset", source: new TextEncoder().encode("\u2026") };
+  assert.equal(verifyAsciiBundle({ "assets/worker.js": worker }).length, 1);
 });

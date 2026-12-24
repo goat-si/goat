@@ -6,6 +6,8 @@ import {
   ghosttyUnshiftedCodepoint,
   loadGhosttyKeyboardLayoutMap,
 } from "./keyCodes";
+import { KittyImages } from "./kittyImages";
+import { colorOf, isPlainCode, PlainCells } from "./plainCells";
 import { GhosttyRuntime } from "./runtime";
 import { RENDER_DATA } from "./renderData";
 
@@ -161,6 +163,14 @@ function sameColor(left: GhosttyColor, right: GhosttyColor): boolean {
   return left.r === right.r && left.g === right.g && left.b === right.b;
 }
 
+function rgbOf(color: GhosttyColor): number {
+  return (color.r << 16) | (color.g << 8) | color.b;
+}
+
+function readRgb(view: DataView, pointer: number): number {
+  return (view.getUint8(pointer) << 16) | (view.getUint8(pointer + 1) << 8) | view.getUint8(pointer + 2);
+}
+
 /** Bounds String.fromCodePoint arguments for cells with enormous combining-mark sequences. */
 export function ghosttyCellText(
   codepointView: DataView,
@@ -221,6 +231,8 @@ export class GhosttyTerminalCore {
   private scrollbar = 0;
   private rows: GhosttyRow[] = [];
   private readonly rowTextParts: string[] = [];
+  private readonly plainCells = new PlainCells();
+  private kittyImages: KittyImages | null = null;
   private disposed = false;
   private keyboardLayoutMap: GhosttyKeyboardLayoutMap | undefined;
 
@@ -360,60 +372,27 @@ export class GhosttyTerminalCore {
       queryView.setUint32(this.cellQuery + CELL_QUERY.values + index * 4, pointer, true);
     }
     this.scrollbar = this.runtime.alloc(this.runtime.layout("GhosttyTerminalScrollbar").size);
+    this.kittyImages = new KittyImages(this.runtime, this.terminal);
     this.applyDefaultCursorBlink();
     this.setTheme(theme);
     this.resize(cols, rows, cellWidth, cellHeight);
   }
 
+  /**
+   * Everything goes through the scratch buffer, a piece at a time, so output never needs an allocation from an instance
+   * whose memory is used up. A reply that writes again meanwhile gets a buffer of its own.
+   */
   write(data: string | Uint8Array, onSynchronizedOutputEnd?: () => void): void {
     this.ensureActive();
-    let pointer = 0;
-    let byteLength = 0;
-    let usingScratch = false;
-    if (typeof data === "string") {
-      if (data.length === 0) return;
-      if (!this.writeScratchInUse && data.length * 3 <= WRITE_SCRATCH_BYTES) {
-        usingScratch = true;
-        this.writeScratchInUse = true;
-        pointer = this.writeScratch;
-        byteLength = encoder.encodeInto(
-          data,
-          this.runtime.memoryBytes().subarray(pointer, pointer + WRITE_SCRATCH_BYTES),
-        ).written;
-      } else {
-        const bytes = encoder.encode(data);
-        byteLength = bytes.length;
-        if (byteLength === 0) return;
-        if (!this.writeScratchInUse && byteLength <= WRITE_SCRATCH_BYTES) {
-          usingScratch = true;
-          this.writeScratchInUse = true;
-          pointer = this.writeScratch;
-        } else {
-          pointer = this.runtime.allocUninitialized(byteLength);
-        }
-        this.runtime.memoryBytes().set(bytes, pointer);
-      }
-    } else {
-      byteLength = data.length;
-      if (byteLength === 0) return;
-      if (!this.writeScratchInUse && byteLength <= WRITE_SCRATCH_BYTES) {
-        usingScratch = true;
-        this.writeScratchInUse = true;
-        pointer = this.writeScratch;
-      } else {
-        pointer = this.runtime.allocUninitialized(byteLength);
-      }
-      this.runtime.memoryBytes().set(data, pointer);
-    }
-    if (byteLength === 0) {
-      if (usingScratch) this.writeScratchInUse = false;
-      return;
-    }
+    if (data.length === 0) return;
+    const nested = this.writeScratchInUse;
+    const pointer = nested ? this.runtime.allocUninitialized(WRITE_SCRATCH_BYTES) : this.writeScratch;
+    this.writeScratchInUse = true;
     // An existing render deadline belongs to one group. Observe Ghostty before
     // the next escape can reopen it; Ghostty still parses OSC/DCS and split VT
     // sequences itself. Once that group ends, the remaining bytes can be batched.
     let synchronized = onSynchronizedOutputEnd !== undefined && this.isSynchronizedOutput();
-    try {
+    const send = (byteLength: number) => {
       for (let start = 0; start < byteLength;) {
         let end = byteLength;
         if (synchronized && start + 1 < byteLength) {
@@ -430,9 +409,25 @@ export class GhosttyTerminalCore {
           onSynchronizedOutputEnd?.();
         }
       }
+    };
+    try {
+      let rest = data;
+      while (rest.length > 0) {
+        const target = this.runtime.memoryBytes().subarray(pointer, pointer + WRITE_SCRATCH_BYTES);
+        if (typeof rest === "string") {
+          const { read, written } = encoder.encodeInto(rest, target);
+          rest = rest.slice(read);
+          send(written);
+        } else {
+          const piece = rest.subarray(0, WRITE_SCRATCH_BYTES);
+          target.set(piece);
+          rest = rest.subarray(piece.length);
+          send(piece.length);
+        }
+      }
     } finally {
-      if (usingScratch) this.writeScratchInUse = false;
-      else this.runtime.free(pointer, byteLength);
+      if (nested) this.runtime.free(pointer, WRITE_SCRATCH_BYTES);
+      else this.writeScratchInUse = false;
     }
   }
 
@@ -1034,6 +1029,26 @@ export class GhosttyTerminalCore {
     };
   }
 
+  /** How many cells the terminal gives one character: 0, 1 or 2. */
+  graphemeWidth(grapheme: string): number {
+    this.ensureActive();
+    let width = 0;
+    let joined = false;
+    for (const character of grapheme) {
+      const code = character.codePointAt(0) ?? 0;
+      if (code === 0xfe0f) joined = true;
+      width = Math.max(width, this.runtime.call("ghostty_unicode_codepoint_width", code));
+    }
+    return joined && width === 1 ? 2 : width;
+  }
+
+  /** The images the program placed (Kitty graphics). */
+  images(): KittyImages {
+    this.ensureActive();
+    if (!this.kittyImages) throw new Error("libghostty-vt terminal is not initialized");
+    return this.kittyImages;
+  }
+
   selectionText(): string {
     this.ensureActive();
     return this.encodeOutput((output, outputSize) =>
@@ -1082,6 +1097,7 @@ export class GhosttyTerminalCore {
       const iterator = this.runtime.readPointer(this.rowIteratorSlot);
       if (iterator) this.runtime.call("ghostty_render_state_row_iterator_free", iterator);
     }
+    this.kittyImages?.dispose();
     if (this.renderState) this.runtime.call("ghostty_render_state_free", this.renderState);
     if (this.terminal) {
       if (this.ptyWriterId) this.runtime.detachPtyWriter(this.terminal, this.ptyWriterId);
@@ -1210,6 +1226,12 @@ export class GhosttyTerminalCore {
     const { size: styleSize, fields: styleFields } = this.runtime.layout("GhosttyStyle");
     const cellsNext = this.runtime.fn("ghostty_render_state_row_cells_next");
     const cellsGetMulti = this.runtime.fn("ghostty_render_state_row_cells_get_multi");
+    const flag = (name: string) => this.style + (styleFields[name]?.offset ?? 0);
+    const [inverseAt, faintAt, boldAt] = [flag("inverse"), flag("faint"), flag("bold")];
+    const [italicAt, invisibleAt, strikeAt] = [flag("italic"), flag("invisible"), flag("strikethrough")];
+    const [overlineAt, underlineAt] = [flag("overline"), flag("underline")];
+    const plainForeground = rgbOf(defaultForeground);
+    const plainBackground = rgbOf(defaultBackground);
     const cells: GhosttyCell[] = [];
     this.rowTextParts.length = 0;
     while (cells.length < cols && cellsNext(cellsIterator) !== 0) {
@@ -1228,13 +1250,14 @@ export class GhosttyTerminalCore {
       const graphemeLength = queryView.getUint32(this.cellQuery + CELL_QUERY.graphemesLength, true);
       const selected = queryView.getUint8(this.cellQuery + CELL_QUERY.selected) !== 0;
       let background =
-        written >= 4 ? this.readColor(this.cellQuery + CELL_QUERY.background) : defaultBackground;
+        written >= 4 ? readRgb(queryView, this.cellQuery + CELL_QUERY.background) : plainBackground;
       let foreground =
         written === 5
-          ? this.readColor(this.cellQuery + CELL_QUERY.foreground)
+          ? readRgb(queryView, this.cellQuery + CELL_QUERY.foreground)
           : written === 3
-            ? this.getCellColor(cellsIterator, CELL_DATA.foreground, defaultForeground)
-            : defaultForeground;
+            ? this.getCellColor(cellsIterator, CELL_DATA.foreground, plainForeground)
+            : plainForeground;
+      let code = 0;
       let text = "";
       if (graphemeLength > 0) {
         const bufferSize = graphemeLength * 4;
@@ -1254,12 +1277,14 @@ export class GhosttyTerminalCore {
           ) === GHOSTTY_SUCCESS
         ) {
           // Byte allocations need not be 4-byte aligned; use DataView instead of Uint32Array.
-          text = ghosttyCellText(this.runtime.memoryDataView(), graphemeLength, this.graphemes);
+          const view = this.runtime.memoryDataView();
+          code = graphemeLength === 1 ? view.getUint32(this.graphemes, true) : -1;
+          if (!isPlainCode(code)) text = ghosttyCellText(view, graphemeLength, this.graphemes);
         }
       }
       let wide = 0;
       // A wrap spacer in the final column can follow a spacer tail.
-      if (text.length === 0 && (cells.at(-1)?.text.length || cells.length === cols - 1)) {
+      if (code === 0 && (cells.at(-1)?.text.length || cells.length === cols - 1)) {
         this.assertSuccess(
           "ghostty_render_state_row_cells_get(raw)",
           this.runtime.call(
@@ -1279,27 +1304,37 @@ export class GhosttyTerminalCore {
       }
       // Read the style after allocation and ABI calls, which can grow WASM memory.
       const styleView = this.runtime.memoryDataView();
-      if (styleView.getUint8(this.style + (styleFields.inverse?.offset ?? 0)) !== 0) {
-        [foreground, background] = [background, foreground];
+      if (styleView.getUint8(inverseAt) !== 0) [foreground, background] = [background, foreground];
+      const faint = styleView.getUint8(faintAt) !== 0;
+      const bold = styleView.getUint8(boldAt) !== 0;
+      const italic = styleView.getUint8(italicAt) !== 0;
+      const invisible = styleView.getUint8(invisibleAt) !== 0;
+      const strikethrough = styleView.getUint8(strikeAt) !== 0;
+      const overline = styleView.getUint8(overlineAt) !== 0;
+      const underline = styleView.getInt32(underlineAt, true) !== 0;
+      const plain = isPlainCode(code) ? this.plainCells.cell(code, foreground, background) : null;
+      const styled =
+        selected || wide !== 0 || faint || bold || italic || invisible || strikethrough || overline || underline;
+      if (plain && !styled) {
+        cells.push(plain);
+      } else {
+        const backgroundColor = colorOf(background);
+        const foregroundColor = colorOf(foreground);
+        cells.push({
+          text: plain?.text ?? text,
+          wide,
+          foreground: faint ? blend(foregroundColor, backgroundColor) : foregroundColor,
+          background: backgroundColor,
+          bold,
+          italic,
+          invisible,
+          strikethrough,
+          overline,
+          underline,
+          selected,
+        });
       }
-      if (styleView.getUint8(this.style + (styleFields.faint?.offset ?? 0)) !== 0) {
-        foreground = blend(foreground, background);
-      }
-      cells.push({
-        text,
-        wide,
-        foreground,
-        background,
-        bold: styleView.getUint8(this.style + (styleFields.bold?.offset ?? 0)) !== 0,
-        italic: styleView.getUint8(this.style + (styleFields.italic?.offset ?? 0)) !== 0,
-        invisible: styleView.getUint8(this.style + (styleFields.invisible?.offset ?? 0)) !== 0,
-        strikethrough:
-          styleView.getUint8(this.style + (styleFields.strikethrough?.offset ?? 0)) !== 0,
-        overline: styleView.getUint8(this.style + (styleFields.overline?.offset ?? 0)) !== 0,
-        underline: styleView.getInt32(this.style + (styleFields.underline?.offset ?? 0), true) !== 0,
-        selected,
-      });
-      this.rowTextParts.push(text || " ");
+      this.rowTextParts.push((plain?.text ?? text) || " ");
     }
     while (cells.length < cols) {
       cells.push(this.emptyCell(defaultForeground, defaultBackground));
@@ -1456,7 +1491,7 @@ export class GhosttyTerminalCore {
     );
   }
 
-  private getCellColor(iterator: number, data: number, fallback: GhosttyColor): GhosttyColor {
+  private getCellColor(iterator: number, data: number, fallback: number): number {
     this.runtime.memoryBytes().fill(0, this.scratch, this.scratch + 3);
     const result = this.runtime.call(
       "ghostty_render_state_row_cells_get",
@@ -1464,7 +1499,7 @@ export class GhosttyTerminalCore {
       data,
       this.scratch,
     );
-    return result === GHOSTTY_SUCCESS ? this.readColor(this.scratch) : fallback;
+    return result === GHOSTTY_SUCCESS ? readRgb(this.runtime.memoryDataView(), this.scratch) : fallback;
   }
 
   private readColor(pointer: number): GhosttyColor {
@@ -1490,19 +1525,7 @@ export class GhosttyTerminalCore {
   }
 
   private emptyCell(foreground: GhosttyColor, background: GhosttyColor): GhosttyCell {
-    return {
-      text: "",
-      wide: 0,
-      foreground,
-      background,
-      bold: false,
-      italic: false,
-      invisible: false,
-      strikethrough: false,
-      overline: false,
-      underline: false,
-      selected: false,
-    };
+    return this.plainCells.cell(0, rgbOf(foreground), rgbOf(background));
   }
 
   private assertSuccess(operation: string, result: number): void {

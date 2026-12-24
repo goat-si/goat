@@ -3,7 +3,9 @@ import { TerminalPredictiveEcho } from "@goat2/client";
 
 export { GhosttyTerminalCore } from "./core";
 export { CursorOverlay } from "./cursorOverlay";
+export { ImageLayer } from "./imageLayer";
 export { OutputPacer } from "./outputPacer";
+export { composePreedit } from "./preeditRow";
 export { measureGhosttyCell, terminalGridSize } from "./renderer";
 export { ResizeVeil } from "./resizeVeil";
 export { isSameTerminalLink, terminalLinkAtCell } from "./surfaceLinks";

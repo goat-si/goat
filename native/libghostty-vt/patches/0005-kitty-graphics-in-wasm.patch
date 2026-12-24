@@ -1,0 +1,432 @@
+diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
+index b217960..e8998a2 100644
+--- a/src/terminal/Screen.zig
++++ b/src/terminal/Screen.zig
+@@ -395,8 +395,15 @@ pub fn reset(self: *Screen) void {
+ 
+     if (comptime build_options.kitty_graphics) {
+         // Reset kitty graphics storage
++        // but keep the limits the embedder set.
++        const limit = self.kitty_images.total_limit;
++        const image_limits = self.kitty_images.image_limits;
+         self.kitty_images.deinit(self.alloc, self);
+-        self.kitty_images = .{ .dirty = true };
++        self.kitty_images = .{
++            .dirty = true,
++            .total_limit = limit,
++            .image_limits = image_limits,
++        };
+     }
+ 
+     // Reset our basic state
+diff --git a/src/terminal/build_options.zig b/src/terminal/build_options.zig
+index 136e0f1..315b8b0 100644
+--- a/src/terminal/build_options.zig
++++ b/src/terminal/build_options.zig
+@@ -61,15 +61,9 @@ pub const Options = struct {
+         // etc. So its safe to always enable it and just have the
+         // implementation deal with unsupported features as needed.
+         //
+-        // We disable it on wasm32-freestanding because we at the least
+-        // require the ability to get timestamps and there is no way to
+-        // do that with freestanding targets.
+-        const target = m.resolved_target.?.result;
+-        opts.addOption(
+-            bool,
+-            "kitty_graphics",
+-            !(target.cpu.arch == .wasm32 and target.os.tag == .freestanding),
+-        );
++        // On wasm32-freestanding only the direct medium exists: there is no
++        // file system and no shared memory (see graphics_image.zig).
++        opts.addOption(bool, "kitty_graphics", true);
+ 
+         // These are synthesized based on other options.
+         opts.addOption(bool, "tmux_control_mode", self.oniguruma);
+diff --git a/src/terminal/kitty/graphics_exec.zig b/src/terminal/kitty/graphics_exec.zig
+index 6c72ec4..4d96048 100644
+--- a/src/terminal/kitty/graphics_exec.zig
++++ b/src/terminal/kitty/graphics_exec.zig
+@@ -249,6 +249,7 @@ fn display(
+         .rows = d.rows,
+         .z = d.z,
+     };
++    storage.removePlacement(terminal.screens.active, img.id, result.placement_id);
+     storage.addPlacement(
+         alloc,
+         img.id,
+@@ -313,7 +314,12 @@ fn loadAndAddImage(
+     var loading: LoadingImage = if (storage.loading) |loading| loading: {
+         // Note: we do NOT want to call "cmd.toOwnedData" here because
+         // we're _copying_ the data. We want the command data to be freed.
+-        try loading.addData(alloc, cmd.data);
++        // Refused data ends the image, or every later one would be read as its chunk.
++        loading.addData(alloc, cmd.data) catch |err| {
++            loading.destroy(alloc);
++            storage.loading = null;
++            return err;
++        };
+ 
+         // If we have more then we're done
+         if (t.more_chunks) return .{ .image = loading.image, .more = true };
+@@ -362,6 +368,7 @@ fn loadAndAddImage(
+     // Validate and store our image
+     var img = try loading.complete(alloc);
+     errdefer img.deinit(alloc);
++    try storage.makeRoom(alloc, terminal.screens.active, img.data.len);
+     try storage.addImage(alloc, img);
+ 
+     // Get our display settings
+@@ -393,6 +400,59 @@ fn encodeError(r: *Response, err: EncodeableError) void {
+     }
+ }
+ 
++test "kittygfx a huge size moves the cursor a bounded distance" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++    for ([_][]const u8{
++        "a=T,f=24,i=1,s=1,v=1,c=1,r=4294967295;AAAA",
++        "a=T,f=24,i=1,s=1,v=1,c=4294967295;AAAA",
++        "a=T,f=24,i=1,s=1,v=1,r=4294967295,Y=4294967295;AAAA",
++    }) |raw| {
++        var t = try Terminal.init(alloc, .{ .rows = 5, .cols = 5 });
++        defer t.deinit(alloc);
++        t.width_px = 40;
++        t.height_px = 80;
++        const cmd = try command.Parser.parseString(alloc, raw);
++        defer cmd.deinit(alloc);
++        try testing.expect(execute(alloc, &t, &cmd).?.ok());
++        try testing.expectEqual(@as(usize, 3), t.screens.active.cursor.y);
++    }
++}
++
++test "kittygfx replaced and evicted placements release their pins" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++    var t = try Terminal.init(alloc, .{ .rows = 5, .cols = 5 });
++    defer t.deinit(alloc);
++    const s = t.screens.active;
++    const run = struct {
++        fn run(a: Allocator, term: *Terminal, raw: []const u8) !void {
++            const cmd = try command.Parser.parseString(a, raw);
++            defer cmd.deinit(a);
++            _ = execute(a, term, &cmd);
++        }
++    }.run;
++    const before = s.pages.countTrackedPins();
++    try run(alloc, &t, "a=t,f=24,i=1,s=1,v=1;AAAA");
++    for (0..10) |_| try run(alloc, &t, "a=p,i=1,p=1;");
++    try testing.expectEqual(before + 1, s.pages.countTrackedPins());
++    try s.kitty_images.setLimit(alloc, s, 3);
++    try run(alloc, &t, "a=T,f=24,i=2,s=1,v=1,p=1;AAAA");
++    try testing.expectEqual(@as(usize, 1), s.kitty_images.images.count());
++    try testing.expectEqual(before + 1, s.pages.countTrackedPins());
++}
++
++test "kittygfx reset keeps the storage limit" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++    var t = try Terminal.init(alloc, .{ .rows = 5, .cols = 5 });
++    defer t.deinit(alloc);
++    const limit = 12345;
++    try t.screens.active.kitty_images.setLimit(alloc, t.screens.active, limit);
++    t.fullReset();
++    try testing.expectEqual(@as(usize, limit), t.screens.active.kitty_images.total_limit);
++}
++
+ test "kittygfx more chunks with q=1" {
+     const testing = std.testing;
+     const alloc = testing.allocator;
+diff --git a/src/terminal/kitty/graphics_image.zig b/src/terminal/kitty/graphics_image.zig
+index b6f44fa..e9f6895 100644
+--- a/src/terminal/kitty/graphics_image.zig
++++ b/src/terminal/kitty/graphics_image.zig
+@@ -22,7 +22,13 @@ const log = std.log.scoped(.kitty_gfx);
+ const max_dimension = 10000;
+ 
+ /// Maximum size in bytes, taken from Kitty.
+-const max_size = 400 * 1024 * 1024; // 400MB
++///
++/// A freestanding WASM instance has 64 MiB for the whole terminal. There one
++/// image is at most what fits an 8 MiB allocation, which holds 1920x1080 RGBA.
++const max_size = if (freestanding) 8 * 1024 * 1024 - 64 else 400 * 1024 * 1024; // 400MB
++
++/// No file system and no shared memory: only the direct medium works.
++const freestanding = builtin.os.tag == .freestanding;
+ 
+ /// An image that is still being loaded. The image should be initialized
+ /// using init on the first chunk and then addData for each subsequent
+@@ -96,6 +102,8 @@ pub const LoadingImage = struct {
+ 
+         // Special case for the direct medium, we just add the chunk directly.
+         if (t.medium == .direct) {
++            errdefer result.data.deinit(alloc);
++            try result.reserve(alloc);
+             try result.addData(alloc, cmd.data);
+             return result;
+         }
+@@ -120,6 +128,9 @@ pub const LoadingImage = struct {
+             }
+         }
+ 
++        // Every other medium is a path of the machine this runs on.
++        if (comptime freestanding) return error.UnsupportedMedium;
++
+         // Otherwise, the payload data is guaranteed to be a path.
+ 
+         if (comptime builtin.os.tag != .windows) {
+@@ -354,6 +365,20 @@ pub const LoadingImage = struct {
+         alloc.destroy(self);
+     }
+ 
++    /// The size of uncompressed pixels is known from the first chunk. Reserve it,
++    /// so the chunks never move the data to a larger allocation, and refuse an
++    /// image that is too large before its data arrives. The later chunks of a
++    /// refused image name no size and are refused here too.
++    fn reserve(self: *LoadingImage, alloc: Allocator) !void {
++        const img = &self.image;
++        if (img.compression != .none or img.format == .png) return;
++        if (img.width == 0 or img.height == 0) return error.DimensionsRequired;
++        const pixels = @as(u64, img.width) * img.height;
++        const size = pixels *| command.Transmission.formatBpp(img.format);
++        if (size > max_size) return error.DimensionsTooLarge;
++        try self.data.ensureTotalCapacityPrecise(alloc, @intCast(size));
++    }
++
+     /// Adds a chunk of data to the image. Use this if the image
+     /// is coming in chunks (the "m" parameter in the protocol).
+     pub fn addData(self: *LoadingImage, alloc: Allocator, data: []const u8) !void {
+@@ -562,6 +587,36 @@ pub const Rect = struct {
+ 
+ // This specifically tests we ALLOW invalid RGB data because Kitty
+ // documents that this should work.
++test "raw image data is reserved once from its first chunk" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++    var cmd: command.Command = .{
++        .control = .{ .transmit = .{ .format = .rgba, .width = 100, .height = 100, .image_id = 31, .more_chunks = true } },
++        .data = try alloc.dupe(u8, "AAAA"),
++    };
++    defer cmd.deinit(alloc);
++    var loading = try LoadingImage.init(alloc, &cmd, .direct);
++    defer loading.deinit(alloc);
++    try testing.expectEqual(@as(usize, 40_000), loading.data.capacity);
++    const before = loading.data.items.ptr;
++    try loading.addData(alloc, &([_]u8{1} ** 30_000));
++    try testing.expectEqual(before, loading.data.items.ptr);
++
++    var large: command.Command = .{
++        .control = .{ .transmit = .{ .format = .rgba, .width = 100_000, .height = 100_000, .image_id = 32 } },
++        .data = try alloc.dupe(u8, "AAAA"),
++    };
++    defer large.deinit(alloc);
++    try testing.expectError(error.DimensionsTooLarge, LoadingImage.init(alloc, &large, .direct));
++
++    var orphan: command.Command = .{
++        .control = .{ .transmit = .{ .format = .rgba, .more_chunks = true } },
++        .data = try alloc.dupe(u8, "AAAA"),
++    };
++    defer orphan.deinit(alloc);
++    try testing.expectError(error.DimensionsRequired, LoadingImage.init(alloc, &orphan, .direct));
++}
++
+ test "image load with invalid RGB data" {
+     const testing = std.testing;
+     const alloc = testing.allocator;
+diff --git a/src/terminal/kitty/graphics_storage.zig b/src/terminal/kitty/graphics_storage.zig
+index 76a4b94..801f4bc 100644
+--- a/src/terminal/kitty/graphics_storage.zig
++++ b/src/terminal/kitty/graphics_storage.zig
+@@ -152,6 +152,11 @@ pub const ImageStorage = struct {
+     pub const max_images = 4096;
+     pub const max_placements = 4096;
+ 
++    /// The most columns or rows, and pixels per side, one placement covers. A
++    /// program names any 32-bit size, and the cursor moves down row by row.
++    pub const max_cells = 1000;
++    pub const max_pixels = 1 << 24;
++
+     /// The highest byte limit an embedder of the library can set.
+     pub const max_total_limit: usize = switch (build_options.artifact) {
+         .ghostty => std.math.maxInt(usize),
+@@ -200,7 +205,7 @@ pub const ImageStorage = struct {
+         if (limit < self.total_bytes) {
+             const req_bytes = self.total_bytes - limit;
+             log.info("evicting images to lower limit, evicting={}", .{req_bytes});
+-            if (!try self.evictImage(alloc, req_bytes)) {
++            if (!try self.evictImage(alloc, s, req_bytes)) {
+                 log.warn("failed to evict enough images for required bytes", .{});
+             }
+         }
+@@ -208,6 +213,29 @@ pub const ImageStorage = struct {
+         self.total_limit = limit;
+     }
+ 
++    /// Evict until an image of len bytes fits, releasing the pins of the
++    /// placements that go. addImage evicts too but has no screen for that.
++    pub fn makeRoom(self: *ImageStorage, alloc: Allocator, s: *terminal.Screen, len: usize) Allocator.Error!void {
++        if (len > self.total_limit) return error.OutOfMemory;
++        const total_bytes = self.total_bytes + len;
++        if (total_bytes <= self.total_limit) return;
++        if (!try self.evictImage(alloc, s, total_bytes - self.total_limit)) {
++            log.warn("failed to evict enough images for required bytes", .{});
++        }
++    }
++
++    /// Remove the placement a new one with the same external id replaces, and
++    /// release its pin.
++    pub fn removePlacement(self: *ImageStorage, s: *terminal.Screen, image_id: u32, placement_id: u32) void {
++        if (placement_id == 0) return;
++        const old = self.placements.fetchRemove(.{
++            .image_id = image_id,
++            .placement_id = .{ .tag = .external, .id = placement_id },
++        }) orelse return;
++        old.value.deinit(s);
++        self.markMutated();
++    }
++
+     /// Add an already-loaded image to the storage. This will automatically
+     /// free any existing image with the same ID.
+     pub fn addImage(self: *ImageStorage, alloc: Allocator, img: Image) Allocator.Error!void {
+@@ -229,7 +257,7 @@ pub const ImageStorage = struct {
+         if (total_bytes > self.total_limit) {
+             const req_bytes = total_bytes - self.total_limit;
+             log.info("evicting images to make space for {} bytes", .{req_bytes});
+-            if (!try self.evictImage(alloc, req_bytes)) {
++            if (!try self.evictImage(alloc, null, req_bytes)) {
+                 log.warn("failed to evict enough images for required bytes", .{});
+                 return error.OutOfMemory;
+             }
+@@ -663,7 +691,10 @@ pub const ImageStorage = struct {
+     ///
+     /// This will evict as many images as necessary to make space for
+     /// req bytes.
+-    fn evictImage(self: *ImageStorage, alloc: Allocator, req: usize) !bool {
++    ///
++    /// The pins of evicted placements are released on s. Without a screen
++    /// they stay tracked.
++    fn evictImage(self: *ImageStorage, alloc: Allocator, s: ?*terminal.Screen, req: usize) !bool {
+         assert(req <= self.total_limit);
+ 
+         // Ironically we allocate to evict. We should probably redesign the
+@@ -744,6 +775,7 @@ pub const ImageStorage = struct {
+             var p_it = self.placements.iterator();
+             while (p_it.next()) |entry| {
+                 if (entry.key_ptr.image_id == c.id) {
++                    if (s) |screen| entry.value_ptr.deinit(screen);
+                     self.placements.removeByPtr(entry.key_ptr);
+                     any_evicted = true;
+                 }
+@@ -854,47 +886,38 @@ pub const ImageStorage = struct {
+             // the width and height from them directly, we don't need
+             // to adjust for aspect ratio.
+             if (self.columns > 0 and self.rows > 0) {
+-                const calc_width = cell_width * self.columns;
+-                const calc_height = cell_height * self.rows;
+-
+                 return .{
+-                    .width = calc_width,
+-                    .height = calc_height,
++                    .width = @min(cell_width *| self.columns, max_pixels),
++                    .height = @min(cell_height *| self.rows, max_pixels),
+                 };
+             }
+ 
+             // Either the columns or the rows were specified, but not both,
+             // so we need to calculate the other one based on the aspect ratio.
++            const scaled = struct {
++                fn scaled(px: u32, aspect: f64) u32 {
++                    const v = @round(@as(f64, @floatFromInt(px)) * aspect);
++                    return @intFromFloat(@min(v, max_pixels));
++                }
++            }.scaled;
+ 
+             // If only the columns were specified, we determine
+             // the height of the image based on the aspect ratio.
+             if (self.columns > 0) {
+-                const aspect = height_f64 / width_f64;
+-                const calc_width: u32 = cell_width * self.columns;
+-                const calc_height: u32 = @intFromFloat(@round(
+-                    @as(f64, @floatFromInt(calc_width)) * aspect,
+-                ));
+-
++                const calc_width = @min(cell_width *| self.columns, max_pixels);
+                 return .{
+                     .width = calc_width,
+-                    .height = calc_height,
++                    .height = scaled(calc_width, height_f64 / width_f64),
+                 };
+             }
+ 
+             // Otherwise, only the rows were specified, so we
+             // determine the width based on the aspect ratio.
+-            {
+-                const aspect = width_f64 / height_f64;
+-                const calc_height: u32 = cell_height * self.rows;
+-                const calc_width: u32 = @intFromFloat(@round(
+-                    @as(f64, @floatFromInt(calc_height)) * aspect,
+-                ));
+-
+-                return .{
+-                    .width = calc_width,
+-                    .height = calc_height,
+-                };
+-            }
++            const calc_height = @min(cell_height *| self.rows, max_pixels);
++            return .{
++                .width = scaled(calc_height, width_f64 / height_f64),
++                .height = calc_height,
++            };
+         }
+ 
+         /// Returns the size in grid cells that this placement takes up.
+@@ -908,24 +931,24 @@ pub const ImageStorage = struct {
+         } {
+             // If we have a specified columns and rows then this is trivial.
+             if (self.columns > 0 and self.rows > 0) return .{
+-                .cols = self.columns,
+-                .rows = self.rows,
++                .cols = @min(self.columns, max_cells),
++                .rows = @min(self.rows, max_cells),
+             };
+ 
+             // Otherwise we calculate the pixel size, divide by
+             // cell size, and round up to the nearest integer.
+             const calc_size = self.pixelSize(image, t);
+             return .{
+-                .cols = std.math.divCeil(
++                .cols = @min(max_cells, std.math.divCeil(
+                     u32,
+-                    calc_size.width + self.x_offset,
++                    calc_size.width +| self.x_offset,
+                     t.width_px / t.cols,
+-                ) catch 0,
+-                .rows = std.math.divCeil(
++                ) catch 0),
++                .rows = @min(max_cells, std.math.divCeil(
+                     u32,
+-                    calc_size.height + self.y_offset,
++                    calc_size.height +| self.y_offset,
+                     t.height_px / t.rows,
+-                ) catch 0,
++                ) catch 0),
+             };
+             // NOTE: Above `divCeil`s can only fail if the cell size is 0,
+             //       in such a case it seems safe to return 0 for this.
+@@ -945,7 +968,7 @@ pub const ImageStorage = struct {
+                 .virtual => return null,
+             };
+ 
+-            var br = switch (pin.downOverflow(grid_size.rows - 1)) {
++            var br = switch (pin.downOverflow(grid_size.rows -| 1)) {
+                 .offset => |v| v,
+                 .overflow => |v| v.end,
+             };
+@@ -953,7 +976,7 @@ pub const ImageStorage = struct {
+                 // We need to sub one here because the x value is
+                 // one width already. So if the image is width "1"
+                 // then we add zero to X because X itself is width 1.
+-                pin.x + (grid_size.cols - 1),
++                pin.x + (grid_size.cols -| 1),
+                 t.cols - 1,
+             );
+ 
