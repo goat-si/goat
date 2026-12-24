@@ -284,7 +284,7 @@
   height: 6px;
   border-radius: 9999px;
   flex-shrink: 0;
-  background-color: var(--goat2-accent-blue, #0169CC);
+  background-color: var(--signal-needs);
 }
 
 .goat2-inbox-dot[data-routed="parent"] {
@@ -492,8 +492,8 @@
 
 .goat2-inbox-textarea:focus {
   background-color: var(--surface-well);
-  border-color: var(--goat2-focus-ring, var(--signal-needs));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--signal-needs) 18%, transparent);
+  border-color: var(--goat2-focus-ring);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--goat2-focus-ring) 18%, transparent);
 }
 
 .goat2-inbox-code-well {

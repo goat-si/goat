@@ -4,6 +4,9 @@
 // (--background, --card, ...) from the scoped v1 stylesheet, so values set on <html> alone stop at the first boundary.
 // The stylesheet exists only while a palette is active; the default look and safe mode never create it.
 
+import type { ThemeAppearance } from "@goat2/client/theme-palettes";
+import { parseColorToRgba } from "./appearanceColorParse.ts";
+
 const SCOPE_STYLE_ID = "goat2-palette-scope";
 
 type Rgb = readonly [number, number, number];
@@ -63,8 +66,54 @@ export function pickReadableForeground(background: string | undefined, preferred
   return srgbContrast(bg, lightInk) >= srgbContrast(bg, darkInk) ? "#ffffff" : "#15171b";
 }
 
+/** An opaque theme colour in any notation a theme may use, as 0..255 channels. */
+function opaqueRgb(value: string | undefined): Rgb | null {
+  const parsed = value ? parseColorToRgba(value) : null;
+  return parsed && parsed.a >= 1 ? [parsed.r * 255, parsed.g * 255, parsed.b * 255] : null;
+}
+
+/**
+ * Keeps a signal or link colour readable on every surface it is drawn on (WCAG AA, or as readable as the theme's own
+ * text where that is less). A colour that is too weak moves toward the text colour in steps and keeps its hue as long
+ * as it can. The built-in palettes pass unchanged; this is for imported themes.
+ */
+export function readableSignal(
+  preferred: string | undefined,
+  text: string | undefined,
+  surfaces: ReadonlyArray<string | undefined>,
+): string | undefined {
+  const signal = opaqueRgb(preferred);
+  const ink = opaqueRgb(text);
+  if (!signal || !ink) return preferred;
+  const floors = surfaces
+    .map(opaqueRgb)
+    .filter((rgb): rgb is Rgb => rgb !== null)
+    .map((rgb) => ({ rgb, min: Math.min(4.5, srgbContrast(ink, rgb)) }));
+  const readable = (color: Rgb) => floors.every(({ rgb, min }) => srgbContrast(color, rgb) >= min);
+  if (readable(signal)) return preferred;
+  for (let step = 1; step < 20; step += 1) {
+    const channel = (i: 0 | 1 | 2) => Math.round(signal[i] + (ink[i] - signal[i]) * (step / 20));
+    const mixed: Rgb = [channel(0), channel(1), channel(2)];
+    if (readable(mixed)) return "rgb(" + mixed.join(" ") + ")";
+  }
+  return text;
+}
+
+/** The first candidate that is visibly lighter than its floor, else the first that differs from it, else the first. */
+function stepAbove(floor: string | undefined, candidates: ReadonlyArray<string | undefined>): string | undefined {
+  const base = opaqueRgb(floor);
+  if (!base) return candidates[0];
+  const steps = candidates.map((value) => ({ value, rgb: opaqueRgb(value) }));
+  const distinct = steps.filter(({ rgb }) => rgb !== null && srgbContrast(rgb, base) >= 1.05);
+  const lighter = distinct.find(({ rgb }) => rgb !== null && srgbLuminance(rgb) > srgbLuminance(base));
+  return (lighter ?? distinct[0] ?? steps[0])?.value;
+}
+
 /** The DESIGN.md surface, ink and border tokens for a palette's resolved colors. */
-export function semanticShellTokens(colors: Readonly<Record<string, string>>): ReadonlyArray<readonly [string, string | undefined]> {
+export function semanticShellTokens(
+  colors: Readonly<Record<string, string>>,
+  appearance: ThemeAppearance,
+): ReadonlyArray<readonly [string, string | undefined]> {
   const canvas = colors["canvas"];
   const surface = colors["surface"] ?? canvas;
   const raised = colors["surfaceRaised"] ?? colors["muted"] ?? surface;
@@ -83,8 +132,18 @@ export function semanticShellTokens(colors: Readonly<Record<string, string>>): R
       ? (colors["messageActionForeground"] ?? canvas)
       : (canvas ?? colors["messageActionForeground"] ?? colors["accentForeground"]);
   const onPrimary = pickReadableForeground(text, preferredOnPrimary);
+  const page = colors["chrome"] ?? sidebar;
+  const overlay = colors["surfaceOverlay"] ?? surface;
+  const dark = appearance === "dark";
+  // Cards sit lighter than their page in both themes, and a segmented thumb lighter than its track (DESIGN.md 2.1, 2.3).
+  const card = stepAbove(page, dark ? [surface, raised, overlay] : [raised, canvas, overlay]);
+  const segmentTrack = dark ? rowHover : selected;
+  const segmentThumb = stepAbove(segmentTrack, dark ? [overlay, raised, surface] : [raised, canvas, overlay]);
+  const signalSurfaces = [canvas, page, sidebar, card, overlay, selected];
+  const signal = (value: string | undefined) => readableSignal(value, text, signalSurfaces);
+  const accent = signal(colors["accent"]);
   return [
-    ["--surface-shell", colors["chrome"] ?? sidebar],
+    ["--surface-shell", page],
     ["--surface-sidebar", sidebar],
     ["--surface-well", canvas],
     ["--surface-code-well", colors["codeBackground"] ?? raised],
@@ -94,7 +153,11 @@ export function semanticShellTokens(colors: Readonly<Record<string, string>>): R
     ["--surface-row-hover", rowHover],
     ["--surface-row-active", rowActive],
     ["--surface-row-selected", selected],
-    ["--surface-popover", colors["surfaceOverlay"] ?? surface],
+    ["--surface-popover", overlay],
+    ["--surface-page", page],
+    ["--surface-card", card],
+    ["--segment-track", segmentTrack],
+    ["--segment-thumb", segmentThumb],
     ["--border-subtle", border],
     ["--border-bevel-outer", border],
     ["--border-bevel-inner", border],
@@ -104,11 +167,13 @@ export function semanticShellTokens(colors: Readonly<Record<string, string>>): R
     ["--fg-secondary", colors["secondaryForeground"] ?? text],
     ["--fg-muted", muted],
     ["--fg-faint", faint],
-    ["--signal-needs", colors["accent"]],
+    ["--signal-needs", signal(colors["warningForeground"] ?? colors["warning"])],
+    ["--signal-unread", accent],
+    ["--fg-link", accent],
     ["--signal-danger", colors["errorForeground"] ?? colors["error"]],
     ["--signal-warning", colors["warningForeground"] ?? colors["warning"]],
     ["--goat-composer-fill", raised],
-    ["--app-chrome-background", colors["chrome"] ?? sidebar],
+    ["--app-chrome-background", page],
   ];
 }
 

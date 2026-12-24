@@ -228,9 +228,9 @@ export function RailMorePopover({
                 {dest.badgeCount && dest.badgeCount > 0 ? (
                   <span
                     style={{
-                      backgroundColor: "var(--goat2-ink)",
+                      backgroundColor: "var(--signal-needs)",
                       borderRadius: 9999,
-                      color: "var(--goat2-primary-ink)",
+                      color: "var(--surface-well)",
                       fontSize: 12,
                       fontVariantNumeric: "tabular-nums",
                       fontWeight: 600,

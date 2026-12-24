@@ -43,7 +43,7 @@ export type {
 
 const SCOPED_STYLES = `
 [data-settings-page="slack"] :is(button, input, select, a, pre, [role="switch"], [role="radio"]):focus-visible {
-  outline: 2px solid var(--goat2-focus-ring, var(--signal-needs, #0169CC)) !important; outline-offset: 2px !important;
+  outline: 2px solid var(--goat2-focus-ring) !important; outline-offset: 2px !important;
 }
 [data-settings-page="slack"] button:hover:not(:disabled):not([data-danger-button]) {
   background-color: var(--surface-row-hover, rgba(0, 0, 0, 0.038));

@@ -1,5 +1,5 @@
 /* Thread board (Cycle 06+). Recessed Precision / Layered Neutral: semantic tokens only, crisp 1px rims,
-   monochrome ink primaries, color reserved strictly for live signals (--goat2-accent-blue, --goat2-danger)
+   monochrome ink primaries, color reserved strictly for live signals (--signal-needs, --signal-unread, --goat2-danger)
    and focus rings, no side-accent bars, no gradients, feedback-only motion (0ms enter / 90ms leave). */
 
 /* Needs-you count: on the right panel's Board tab (after its title) and pinned to the header's panel toggle. */
@@ -62,7 +62,7 @@
   color: var(--fg-primary);
 }
 .board-count-chip:focus-visible {
-  outline: 2px solid var(--goat2-accent-blue);
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 1px;
 }
 
@@ -137,9 +137,9 @@
   font-variant-numeric: tabular-nums;
 }
 .board-section__pill[data-signal="needs"] {
-  color: var(--goat2-accent-blue);
-  border-color: color-mix(in srgb, var(--goat2-accent-blue) 28%, var(--border-subtle));
-  background: color-mix(in srgb, var(--goat2-accent-blue) 8%, var(--surface-well));
+  color: var(--signal-needs);
+  border-color: color-mix(in srgb, var(--signal-needs) 28%, var(--border-subtle));
+  background: color-mix(in srgb, var(--signal-needs) 8%, var(--surface-well));
 }
 .board-section__count {
   color: var(--fg-faint);
@@ -188,7 +188,7 @@
   height: 6px;
 }
 .board-dot[data-signal="needs"] {
-  background: var(--goat2-accent-blue);
+  background: var(--signal-needs);
 }
 .board-dot[data-signal="danger"] {
   background: var(--goat2-danger);
@@ -251,7 +251,7 @@
   color: var(--fg-muted);
 }
 .board-summary-chip[data-signal="needs"] {
-  color: var(--goat2-accent-blue);
+  color: var(--signal-needs);
 }
 .board-summary-chip[data-signal="danger"] {
   color: var(--goat2-danger);
@@ -330,8 +330,8 @@
   color: var(--goat2-danger);
 }
 .board-attention__pill[data-signal="needs"] {
-  background: color-mix(in srgb, var(--goat2-accent-blue) 10%, var(--surface-well));
-  color: var(--goat2-accent-blue);
+  background: color-mix(in srgb, var(--signal-needs) 10%, var(--surface-well));
+  color: var(--signal-needs);
 }
 .board-attention__reason,
 .board-event__kind {
@@ -340,7 +340,7 @@
   color: var(--fg-secondary);
 }
 [data-signal="needs"] {
-  color: var(--goat2-accent-blue);
+  color: var(--signal-needs);
 }
 [data-signal="danger"] {
   color: var(--goat2-danger);
@@ -453,7 +453,7 @@
   color: var(--fg-primary);
 }
 .board-attention__stale-toggle:focus-visible {
-  outline: 2px solid var(--goat2-accent-blue);
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: -2px;
 }
 .board-attention__more {
@@ -479,7 +479,7 @@
   color: var(--fg-primary);
 }
 .board-attention__more:focus-visible {
-  outline: 2px solid var(--goat2-accent-blue);
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: -2px;
 }
 
@@ -613,8 +613,8 @@
   background: var(--border-strong);
 }
 .board-member__dot--live {
-  background: var(--goat2-accent-blue);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--goat2-accent-blue) 18%, transparent);
+  background: var(--goat2-status-info);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--goat2-status-info) 18%, transparent);
 }
 .board-member__name {
   min-width: 0;
@@ -643,8 +643,8 @@
   flex-shrink: 0;
 }
 .board-member__live {
-  background: color-mix(in srgb, var(--goat2-accent-blue) 10%, var(--surface-well));
-  color: var(--goat2-accent-blue);
+  background: color-mix(in srgb, var(--goat2-status-info) 10%, var(--surface-well));
+  color: var(--goat2-status-info);
 }
 .board-member__role {
   background: var(--surface-code-well);
@@ -721,7 +721,7 @@
 .board-seq__link:focus-visible,
 .board-section__toggle:focus-visible,
 .board-input:focus-visible {
-  outline: 2px solid var(--goat2-accent-blue);
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 1px;
 }
 
@@ -960,7 +960,7 @@
   align-items: center;
   gap: 8px;
   margin: 4px 0;
-  color: var(--goat2-accent-blue);
+  color: var(--signal-unread);
   font-size: 12px;
   font-weight: 600;
 }

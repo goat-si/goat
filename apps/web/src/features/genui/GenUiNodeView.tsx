@@ -37,7 +37,7 @@ function toneColor(tone: GenUiTone | null | undefined): string {
     case "muted":
       return "var(--fg-muted)";
     case "info":
-      return "var(--signal-needs)";
+      return "var(--goat2-status-info)";
     case "danger":
       return "var(--signal-danger-text, var(--signal-danger))";
     default:

@@ -1,5 +1,5 @@
 /* W5 S5a + Neon Web Chrome (PRD v3 A1-A4, D3/D4): bot sidebar, Connect Hub, bot inspector, Library and return banner.
-   Neutral ink controls on the canvas and sidebar tokens; color only in bot faces, the needs-you dot (#0169CC) and the
+   Neutral ink controls on the canvas and sidebar tokens; color only in bot faces, the needs-you dot (--signal-needs) and the
    focus ring (FE-COLOR-RESTRAINT-01); full 1px outlines or none, never a one-sided bar (FE-SIDE-ACCENT-01); no gradients
    (FE-GRADIENT-02). Hover reveals use opacity/background only and stop moving under reduced motion. */
 
@@ -203,7 +203,7 @@
 .bh-tile-main[data-selected="true"] .bh-tile-name { color: var(--goat2-ink, #0D0D0D); font-weight: 600; }
 
 .bh-dot {
-  background: var(--goat2-accent-blue, #0169CC);
+  background: var(--signal-needs);
   border-radius: 999px;
   box-shadow: 0 0 0 2px var(--goat2-sidebar, #F7F7F7);
   display: inline-block;
@@ -630,7 +630,7 @@ button.bh-group-row:hover { background: var(--goat2-surface-muted, #F3F3F4); }
   background: transparent;
   border: none;
   border-radius: 6px;
-  color: var(--goat2-accent-blue, #0169CC);
+  color: var(--fg-link);
   cursor: pointer;
   display: inline-flex;
   flex-shrink: 0;
@@ -1266,7 +1266,7 @@ button.bh-group-row:focus-visible,
 }
 .bh-activity-bucket:hover { background: var(--surface-row-hover); transition-duration: 0ms; }
 .bh-activity-bucket:focus-visible { outline: 2px solid var(--goat2-focus-ring, #0169CC); outline-offset: 2px; }
-.bh-activity-bucket[data-attention="true"] { border-color: var(--goat2-accent-blue, #0169CC); color: var(--goat2-accent-blue, #0169CC); }
+.bh-activity-bucket[data-attention="true"] { border-color: var(--signal-needs); color: var(--signal-needs); }
 .bh-activity-bucket[aria-pressed="true"] { background: var(--surface-row-selected); border-color: currentColor; }
 /* Nothing to filter to: plain muted text without the pill's edge. */
 .bh-activity-bucket:disabled { background: transparent; border-color: transparent; color: var(--goat2-faint, #555E6B); cursor: default; }
@@ -1289,8 +1289,8 @@ button.bh-group-row:focus-visible,
   padding: 0 5px;
 }
 .bh-tab-badge[data-attention="true"] {
-  background: var(--goat2-accent-blue, #0169CC);
-  color: var(--goat2-primary-ink, #FFFFFF);
+  background: var(--signal-needs);
+  color: var(--surface-well);
 }
 
 /* Clickable Inspector Hero Face + Unified BotFacePicker ($dev-design neutral restraint) --------------------- */

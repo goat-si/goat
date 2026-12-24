@@ -73,7 +73,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background-color: var(--goat2-accent-blue, #0169CC);
+  background-color: var(--goat2-status-info);
 }
 
 .goat2-bot-coding-fold__list {

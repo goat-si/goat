@@ -212,7 +212,7 @@ html.dark {
 }
 
 .ms-tile:focus-visible {
-  outline: 2px solid var(--goat2-accent-blue);
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 2px;
 }
 
@@ -332,7 +332,7 @@ html.dark {
 }
 
 .ms-chip-btn:focus-visible {
-  outline: 2px solid var(--goat2-accent-blue);
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 1px;
 }
 
@@ -540,7 +540,7 @@ html.dark {
 .ms-row:focus-visible,
 .ms-ratio:focus-visible,
 .ms-seg-btn:focus-visible {
-  outline: 2px solid var(--goat2-accent-blue);
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 1px;
 }
 
@@ -1150,7 +1150,7 @@ video.ms-lb-media {
 }
 
 .ms-lb-round:focus-visible {
-  outline: 2px solid var(--goat2-accent-blue);
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 2px;
 }
 
@@ -1664,7 +1664,7 @@ html.wco .ms-lb-side {
 }
 
 .ms-switch:focus-visible {
-  outline: 2px solid var(--goat2-accent-blue);
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 2px;
 }
 
@@ -1707,7 +1707,7 @@ html.wco .ms-lb-side {
 
 .ms-key-input:focus-visible {
   border-color: var(--border-strong);
-  outline: 2px solid var(--goat2-accent-blue);
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: -1px;
 }
 

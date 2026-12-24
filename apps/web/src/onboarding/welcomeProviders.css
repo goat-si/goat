@@ -312,7 +312,7 @@
 
 .welcome-provider-inline-link {
   align-self: flex-start;
-  color: var(--signal-needs, var(--goat2-accent-blue));
+  color: var(--fg-link);
   font-size: 12px;
   text-decoration: underline;
   text-underline-offset: 2px;

@@ -38,7 +38,7 @@ export const CHANNEL_STATUS_META: Readonly<Record<ChannelConnectionStatus, { rea
 
 export const CHANNEL_PAGE_SCOPED_STYLES = `
 [data-channel-settings-surface] :is(button, input, select, a):focus-visible {
-  outline: 2px solid var(--signal-needs, var(--goat2-focus-ring, #0169CC));
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 2px;
 }
 [data-channel-settings-surface] button:hover:not(:disabled) { filter: brightness(0.97); }

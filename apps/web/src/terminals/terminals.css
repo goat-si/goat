@@ -121,7 +121,7 @@
 /* The waiting count is a live Needs-you signal, so it is the one pill text in hue. */
 .goat-terminals-filter-count {
   flex-shrink: 0;
-  color: var(--signal-needs, var(--goat2-accent-blue));
+  color: var(--signal-needs);
   font-variant-numeric: tabular-nums;
 }
 
@@ -267,13 +267,13 @@
 }
 
 .goat-terminals-dot[data-status="needs_you"] {
-  border-color: var(--signal-needs, var(--goat2-accent-blue));
-  background-color: var(--signal-needs, var(--goat2-accent-blue));
-  box-shadow: 0 0 0 2px var(--surface-sidebar), 0 0 0 3.5px var(--signal-needs, var(--goat2-accent-blue));
+  border-color: var(--signal-needs);
+  background-color: var(--signal-needs);
+  box-shadow: 0 0 0 2px var(--surface-sidebar), 0 0 0 3.5px var(--signal-needs);
 }
 
 .goat-terminals-pane .goat-terminals-dot[data-status="needs_you"] {
-  box-shadow: 0 0 0 2px var(--surface-well), 0 0 0 3.5px var(--signal-needs, var(--goat2-accent-blue));
+  box-shadow: 0 0 0 2px var(--surface-well), 0 0 0 3.5px var(--signal-needs);
 }
 
 .goat-terminals-dot[data-status="error"] {

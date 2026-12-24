@@ -576,7 +576,7 @@ export function ActiveWaitsPanel({
         {pending.length > 0 ? (
           <>
             <div data-pending-wakes="" className="bh-group-status-bar" style={{ ...MUTED_TEXT, alignItems: "center", display: "flex", gap: 6 }}>
-              <span aria-hidden="true" style={{ backgroundColor: "var(--signal-needs)", borderRadius: 999, flexShrink: 0, height: 6, width: 6 }} />
+              <span aria-hidden="true" style={{ backgroundColor: "var(--goat2-status-info)", borderRadius: 999, flexShrink: 0, height: 6, width: 6 }} />
               {tr("botHome.waits.pendingWakesHeading", { count: pending.length })}
             </div>
             <ul data-pending-wakes-list="" className="bh-group-list">

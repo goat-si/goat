@@ -20,7 +20,7 @@ import { useFaceSeat, useGoatBotFaceState } from "./useBotFace.ts";
 import { botFaceInput } from "./faceShell.ts";
 import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
 
-const NEEDS_YOU = "var(--signal-needs, var(--goat2-accent-blue, #115EA6))";
+const NEEDS_YOU = "var(--signal-needs)";
 const noSubscribe = () => () => {};
 
 function cropBorderRadius(crop: string | null | undefined): string {

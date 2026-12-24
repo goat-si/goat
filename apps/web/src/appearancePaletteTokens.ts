@@ -124,7 +124,7 @@ export function paletteDeclarations(
     ["--goat2-palette-accent", accent],
     ["--goat2-palette-sidebar", sidebar],
 
-    ...semanticShellTokens(colors),
+    ...semanticShellTokens(colors, appearance),
   ];
 }
 

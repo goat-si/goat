@@ -60,7 +60,7 @@ function healthLabel(
   return webT("settings.machines.home.healthHealthy");
 }
 
-/** Outside the Fleet panel: blue-only for attention, grey when away/unreported, none when healthy. */
+/** Outside the Fleet panel: amber only for attention, grey when away/unreported, none when healthy. */
 function healthDotColor(health: "healthy" | "attention" | "reconnecting" | "unknown"): string | null {
   if (health === "attention") return NEEDS_YOU;
   if (health === "reconnecting" || health === "unknown") return "var(--goat2-disabled-icon, #BDBDBD)";

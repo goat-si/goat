@@ -218,7 +218,7 @@
 }
 
 .add-machine-help-link {
-  color: var(--signal-needs);
+  color: var(--fg-link);
   text-decoration: underline;
 }
 
@@ -461,7 +461,7 @@
 }
 
 .add-machine-dialog :is(button, input, summary):focus-visible {
-  outline: 2px solid var(--signal-needs, var(--goat2-focus-ring));
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 2px;
 }
 

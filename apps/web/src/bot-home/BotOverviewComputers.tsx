@@ -64,7 +64,7 @@ function stateText(kind: StateKind, live: boolean, copy: BotHomeCopy): string {
 function dotColor(kind: StateKind, live: boolean): string {
   if (!live) return GREY_DOT;
   if (kind === "online") return "var(--goat2-fleet-online, #34C759)";
-  if (kind === "update_needed" || kind === "blocked") return "var(--goat2-accent-blue, #0169CC)";
+  if (kind === "update_needed" || kind === "blocked") return "var(--signal-needs)";
   return GREY_DOT;
 }
 

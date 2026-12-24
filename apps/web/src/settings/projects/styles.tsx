@@ -125,7 +125,7 @@ function toneDotColor(tone: PillTone): string {
     case "ready":
       return "var(--goat2-status-ready, #1F9D55)";
     case "info":
-      return "var(--signal-needs, var(--goat2-status-info, #0169CC))";
+      return "var(--goat2-status-info)";
     case "warn":
       return "var(--goat2-status-warn, #C27A0E)";
     case "danger":

@@ -31,7 +31,7 @@ const INLINE_LINK_BUTTON: CSSProperties = {
   border: "none",
   padding: 0,
   cursor: "pointer",
-  ...text(12, "var(--signal-needs, #0169CC)", 500),
+  ...text(12, "var(--fg-link)", 500),
 };
 
 export interface RoutineCreationCardProps {

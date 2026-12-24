@@ -17,7 +17,7 @@ export const FONT = "var(--font-sans, system-ui, -apple-system, sans-serif)";
 export const INK = "var(--goat2-ink, #0D0D0D)";
 export const MUTED = "var(--goat2-muted, #5D5D5D)";
 export const FAINT = "var(--goat2-faint, #8F8F8F)";
-export const NEEDS_YOU = "var(--goat2-accent-blue, #0169CC)";
+export const NEEDS_YOU = "var(--signal-needs)";
 export const MONO = "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)";
 
 export const mText = (size: number, line: number, color: string, weight?: number): CSSProperties => ({

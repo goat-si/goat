@@ -266,7 +266,7 @@ export function DockDeferredCap({ count, activeTypeLabel, onReview, t }: DockDef
         <span
           aria-hidden="true"
           className="size-1.5 shrink-0 rounded-full"
-          style={{ backgroundColor: "var(--goat2-accent-blue, #0169CC)" }}
+          style={{ backgroundColor: "var(--signal-needs)" }}
         />
         <span className="truncate font-medium text-foreground/90">{label}</span>
       </span>

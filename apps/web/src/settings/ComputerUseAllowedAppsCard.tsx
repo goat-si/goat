@@ -302,7 +302,7 @@ export function ComputerUseAllowedAppsCard({
                         style={{
                           all: "unset",
                           cursor: "pointer",
-                          ...text(12, "var(--goat2-accent-blue, #0169CC)", 500),
+                          ...text(12, "var(--fg-link)", 500),
                           flexShrink: 0,
                         }}
                       >

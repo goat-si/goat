@@ -5,7 +5,7 @@
 .goat2-live-panel,
 .goat2-live-pill,
 .goat2-live-preview {
-  --live-needs: var(--signal-needs, var(--goat2-accent-blue));
+  --live-needs: var(--signal-needs);
   --live-danger: var(--signal-danger, var(--goat2-danger));
   --live-danger-text: var(--signal-danger-text, var(--goat2-danger-text));
   font-family: var(--font-sans, inherit);

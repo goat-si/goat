@@ -814,7 +814,7 @@ export function ThreadSidebarProjectsView({
                         style={{
                           backgroundColor:
                             needsYouCount > 0
-                              ? "var(--goat2-accent-blue, #0169CC)"
+                              ? "var(--signal-needs)"
                               : "var(--goat2-muted, #8C8C8C)",
                         }}
                       />

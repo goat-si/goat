@@ -318,7 +318,7 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
           {pairedStatus?.kind === "android-enabled" && <p role="status" className="flex items-center gap-2"><CircleAlertIcon aria-hidden="true" className="size-4 shrink-0" />{t("deviceAuth.pairedAndroidAgentOn")}</p>}
           {error && !invalidField && <p role="alert" className="flex items-center gap-2 text-xs text-[var(--goat2-danger-text)]"><CircleAlertIcon aria-hidden="true" className="size-4 shrink-0" />{error}</p>}
         </div>
-      </DialogPanel><DialogFooter className="items-center sm:justify-between"><a href={guideUrl} target="_blank" rel="noopener noreferrer" className="rounded-sm text-xs text-[var(--goat2-accent-blue)] underline decoration-current/40 underline-offset-2 hover:decoration-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t("deviceAuth.setupGuide")}</a><Button variant="outline" size="sm" onClick={() => close(false)}>{t("deviceAuth.close")}</Button></DialogFooter>
+      </DialogPanel><DialogFooter className="items-center sm:justify-between"><a href={guideUrl} target="_blank" rel="noopener noreferrer" className="rounded-sm text-xs text-[var(--fg-link)] underline decoration-current/40 underline-offset-2 hover:decoration-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t("deviceAuth.setupGuide")}</a><Button variant="outline" size="sm" onClick={() => close(false)}>{t("deviceAuth.close")}</Button></DialogFooter>
     </DialogPopup>
   </Dialog>;
 }

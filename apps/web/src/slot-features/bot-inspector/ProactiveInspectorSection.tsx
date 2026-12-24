@@ -335,7 +335,7 @@ export function ProactiveInspectorSection(): ReactNode {
                   <span
                     aria-hidden="true"
                     style={{
-                      backgroundColor: "var(--blue, var(--goat2-accent-blue, #0169CC))",
+                      backgroundColor: "var(--signal-unread)",
                       borderRadius: 999,
                       flexShrink: 0,
                       height: 6,

@@ -209,7 +209,7 @@ const MARKDOWN_COMPONENTS: Components = {
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      style={{ color: "var(--goat2-accent-blue, #0169CC)", textDecoration: "underline" }}
+      style={{ color: "var(--fg-link)", textDecoration: "underline" }}
     >
       {children}
     </a>

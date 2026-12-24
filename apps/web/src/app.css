@@ -429,6 +429,10 @@ html.dark[data-dark-brightness] {
   --surface-row-selected: color-mix(in srgb, #23262D, #3E414A var(--dark-lift));
   --surface-row-active: color-mix(in srgb, #2C3038, #484C56 var(--dark-lift));
   --surface-popover: color-mix(in srgb, #363940, #50545D var(--dark-lift));
+  --surface-page: var(--surface-shell);
+  --surface-card: var(--surface-bevel-outer);
+  --segment-track: var(--surface-row-hover);
+  --segment-thumb: var(--surface-popover);
   --goat2-bot-bubble-user: color-mix(in srgb, #3C3E44, #575A63 var(--dark-lift));
   --fg-muted: color-mix(in srgb, #BCC2CF, #DCE0E8 var(--dark-lift));
   --fg-faint: color-mix(in srgb, #9BA3B3, #C6CBD6 var(--dark-lift));

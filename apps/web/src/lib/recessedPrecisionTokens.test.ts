@@ -153,6 +153,13 @@ describe("Phase 02 Recessed Precision 6-palette & CSS token contracts", () => {
       expect(decls.get("--surface-row-hover")).toBe(colors.sidebarRowHover);
       expect(decls.get("--surface-row-active")).toBe(colors.sidebarRowActive);
       expect(decls.get("--surface-row-selected")).toBe(colors.sidebarRowSelected);
+      expect(decls.get("--surface-page")).toBe(colors.chrome);
+      expect(decls.get("--surface-card")).toBe(appearance === "dark" ? colors.surface : colors.surfaceRaised);
+      expect(decls.get("--segment-track")).toBe(appearance === "dark" ? colors.sidebarRowHover : colors.sidebarRowSelected);
+      expect(decls.get("--segment-thumb")).toBe(appearance === "dark" ? colors.surfaceOverlay : colors.surfaceRaised);
+      expect(decls.get("--signal-needs")).toBe(colors.warningForeground);
+      expect(decls.get("--signal-unread")).toBe(colors.accent);
+      expect(decls.get("--fg-link")).toBe(colors.accent);
       for (const prop of decls.keys()) {
         expect(appliedSet.has(prop), `${prop} must be listed in APPLIED_CSS_PROPERTIES`).toBe(true);
       }
@@ -206,6 +213,50 @@ describe("Phase 02 Recessed Precision 6-palette & CSS token contracts", () => {
     );
     expect(alphaCanvasDecls.get("--fg-on-primary")).toBe("#ffffff");
     expect(alphaCanvasDecls.get("--goat2-primary-ink")).toBe("#ffffff");
+  });
+
+  it("keeps needs-you, unread and link colours readable on every surface of the built-in palettes and of imported themes", () => {
+    const surfaces = ["--surface-well", "--surface-page", "--surface-sidebar", "--surface-card", "--surface-popover", "--surface-row-selected"];
+    const signals = ["--signal-needs", "--signal-unread", "--fg-link"];
+    const hex = (value: string) =>
+      value.startsWith("rgb(")
+        ? "#" + value.slice(4, -1).split(" ").map((c) => Number(c).toString(16).padStart(2, "0")).join("")
+        : value;
+    const themes = [
+      { id: "stock", light: GOAT_LIGHT_THEME_COLORS, dark: GOAT_DARK_THEME_COLORS },
+      ...BUILT_IN_THEMES.map((theme) => ({
+        id: theme.id,
+        light: getThemeColorsForAppearance(theme, "light")!,
+        dark: getThemeColorsForAppearance(theme, "dark")!,
+      })),
+      // An import that names only a pale accent and a pale warning on white, and dim ones on a mid grey.
+      {
+        id: "weak import",
+        light: { ...GOAT_LIGHT_THEME_COLORS, accent: "#9fd0ff", warningForeground: "#ffe08a" },
+        dark: { ...GOAT_DARK_THEME_COLORS, canvas: "#30343c", accent: "#2a4a80", warningForeground: "#6b4a00" },
+      },
+    ];
+    for (const theme of themes) {
+      for (const appearance of ["light", "dark"] as const) {
+        const decls = new Map(paletteDeclarations(theme[appearance], appearance));
+        for (const signal of signals) {
+          for (const surface of surfaces) {
+            expect(
+              contrast(hex(decls.get(signal)!), decls.get(surface)!),
+              theme.id + "." + appearance + ": " + signal + " on " + surface,
+            ).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+        // Labels on both parts of a segmented control, and a card that is lighter than its page.
+        for (const surface of ["--segment-track", "--segment-thumb", "--surface-card", "--surface-page"]) {
+          for (const ink of ["--fg-primary", "--fg-muted"]) {
+            expect(contrast(decls.get(ink)!, decls.get(surface)!), ink + " on " + surface).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+        expect(luminance(decls.get("--surface-card")!)).toBeGreaterThan(luminance(decls.get("--surface-page")!));
+        expect(luminance(decls.get("--segment-thumb")!)).toBeGreaterThan(luminance(decls.get("--segment-track")!));
+      }
+    }
   });
 
   it("unifies sidebar tokens, defines 0.5px retina hairlines & Korean sans stack without bold-only Pretendard hijack or paper grain", () => {

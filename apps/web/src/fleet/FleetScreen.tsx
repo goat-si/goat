@@ -47,7 +47,7 @@ const FAINT = "var(--goat2-faint, #8F8F8F)";
  * Status dots. Inside the Fleet table, machine health uses semantic telemetry tokens; anything asking for the user
  * (an update or blocked state) uses the needs-you blue accent.
  */
-const NEEDS_YOU = "var(--goat2-accent-blue, #0169CC)";
+const NEEDS_YOU = "var(--signal-needs)";
 const DOT = {
   online: "var(--goat2-fleet-online, #34C759)",
   off: "var(--goat2-disabled-icon, #BDBDBD)",
@@ -63,7 +63,7 @@ export function dotOf(view: Goat2FleetView, id: string, live: boolean): string {
   return DOT.off;
 }
 
-/** The sidebar sits outside the Fleet panel: blue for needs-you, grey when away, none when healthy. */
+/** The sidebar sits outside the Fleet panel: amber for needs-you, grey when away, none when healthy. */
 function sidebarDotOf(view: Goat2FleetView, id: string, live: boolean): string | null {
   const state = fleetMachineState(view.records.get(id)?.status);
   if (!live) return DOT.waiting;

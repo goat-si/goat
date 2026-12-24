@@ -180,8 +180,8 @@ export function RailMainBot({ face, badge, button }: { face: ReactNode; badge: R
 /** 2R-1 0.0.1.0.0.1 */
 export function RailBadge({ count }: { count: ReactNode }) {
   return (
-    <div style={{ backgroundColor: 'var(--goat2-ink, #0D0D0D)', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', height: '13px', minWidth: '13px', paddingInline: '3px', position: 'absolute', right: '-4px', textAlign: 'center', top: '-3px' }}>
-      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-primary-ink, #FFFFFF)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '8.5px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '13px', textAlign: 'center' }}>
+    <div style={{ backgroundColor: 'var(--signal-needs)', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', height: '13px', minWidth: '13px', paddingInline: '3px', position: 'absolute', right: '-4px', textAlign: 'center', top: '-3px' }}>
+      <div style={{ boxSizing: 'border-box', color: 'var(--surface-well)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '8.5px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '13px', textAlign: 'center' }}>
         {count}
       </div>
     </div>
@@ -416,7 +416,7 @@ export function PinnedTile({ face, dot, name, root }: { face: ReactNode; dot: Re
 /** 2R-1 0.0.1.1.0.1.0.0.1 */
 export function TileDot() {
   return (
-    <div style={{ backgroundColor: 'var(--goat2-accent-blue, #0169CC)', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--goat2-sidebar, #F7F7F7) 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', position: 'absolute', right: '-1px', top: '-1px', width: '9px' }} />
+    <div style={{ backgroundColor: 'var(--signal-needs)', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--goat2-sidebar, #F7F7F7) 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', position: 'absolute', right: '-1px', top: '-1px', width: '9px' }} />
   );
 }
 
@@ -527,7 +527,7 @@ export function BotRow({ face, name, line, time, root }: { face: ReactNode; name
 /** 2R-1 0.0.1.1.0.4.0.0.1 */
 export function RowDot() {
   return (
-    <div style={{ backgroundColor: 'var(--goat2-accent-blue, #0169CC)', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--goat2-sidebar, #F7F7F7) 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', left: '24px', position: 'absolute', top: '-1px', width: '9px' }} />
+    <div style={{ backgroundColor: 'var(--signal-needs)', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--goat2-sidebar, #F7F7F7) 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', left: '24px', position: 'absolute', top: '-1px', width: '9px' }} />
   );
 }
 
@@ -535,7 +535,7 @@ export function RowDot() {
 /** 2R-1 0.0.1.1.0.3.0.0.1 */
 export function RowDotSelected() {
   return (
-    <div style={{ backgroundColor: 'var(--goat2-accent-blue, #0169CC)', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--surface-row-active) 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', left: '24px', position: 'absolute', top: '-1px', width: '9px' }} />
+    <div style={{ backgroundColor: 'var(--signal-needs)', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--surface-row-active) 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', left: '24px', position: 'absolute', top: '-1px', width: '9px' }} />
   );
 }
 

@@ -174,7 +174,7 @@ html[data-reduced-motion="true"] [data-settings-toggle-thumb] {
 [data-settings-page] select:focus-visible,
 [data-settings-page] textarea:not([data-slot="textarea"]):focus-visible,
 [data-settings-control-hub] button:not([data-slot="button"]):not([data-settings-disclosure]):focus-visible {
-  outline: 2px solid var(--goat2-focus-ring, var(--signal-needs, #0169CC)) !important;
+  outline: 2px solid var(--goat2-focus-ring) !important;
   outline-offset: 1px !important;
 }
 
@@ -255,7 +255,7 @@ html[data-reduced-motion="true"] [data-settings-toggle-thumb] {
 
 /* The return button leaves with its bar, so a keyboard return lands here. Drawn inside, because the well clips. */
 [data-settings-scope-frame]:focus-visible {
-  outline: 2px solid var(--goat2-focus-ring, var(--signal-needs));
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: -2px;
 }
 

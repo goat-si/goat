@@ -33,7 +33,7 @@ interface Draft {
 type Editor = { mode: "closed" } | { mode: "new" } | { mode: "edit"; slotId: string };
 type PendingConfirm = { slotId: string; action: "stop" | "remove" } | null;
 
-const SECTION_CSS = "[data-channels-section='sidecars'] :is(button, input, select):focus-visible { outline: 2px solid var(--signal-needs); outline-offset: 2px; }";
+const SECTION_CSS = "[data-channels-section='sidecars'] :is(button, input, select):focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: 2px; }";
 
 const fieldStyle: CSSProperties = {
   background: "var(--surface-well)",

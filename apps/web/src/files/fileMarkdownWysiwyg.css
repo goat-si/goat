@@ -68,7 +68,7 @@
 }
 
 .goat2-md-toolbar-btn:focus-visible {
-  outline: 2px solid var(--signal-needs, var(--goat2-focus-ring));
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 1px;
 }
 
@@ -182,7 +182,7 @@
 }
 
 .goat2-md-wysiwyg-canvas a {
-  color: var(--signal-needs, var(--goat2-accent-blue));
+  color: var(--fg-link);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -399,7 +399,7 @@
 }
 
 .goat2-md-mode-btn:focus-visible {
-  outline: 2px solid var(--signal-needs, var(--goat2-focus-ring));
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 1px;
 }
 

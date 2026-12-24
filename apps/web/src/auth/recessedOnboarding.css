@@ -23,7 +23,7 @@
   --onb-fg-secondary: var(--fg-secondary, #383B42);
   --onb-fg-muted: var(--fg-muted, #595D66);
   --onb-fg-faint: var(--fg-faint, #6B707A);
-  --onb-signal-needs: var(--signal-needs, #0169CC);
+  --onb-focus-ring: var(--goat2-focus-ring, #0169CC);
   --onb-keycap-hi: rgb(255 255 255 / 16%);
   --onb-keycap-hover: #24262C;
 }
@@ -50,7 +50,7 @@ html.dark [data-hosted-mobile-lite] {
   --onb-fg-secondary: var(--fg-secondary, #CFD2DA);
   --onb-fg-muted: var(--fg-muted, #9EA3B0);
   --onb-fg-faint: var(--fg-faint, #8E919C);
-  --onb-signal-needs: var(--signal-needs, #3B9EFF);
+  --onb-focus-ring: var(--goat2-focus-ring, #3B9EFF);
   --onb-keycap-hi: rgb(255 255 255 / 35%);
   --onb-keycap-hover: #FFFFFF;
 }
@@ -163,7 +163,7 @@ html[lang^="ko"] .goat2-onb-heading {
   [data-hosted-mobile-handoff],
   [data-hosted-mobile-lite]
 ) :is(button, a, input):focus-visible {
-  outline: 2px solid var(--onb-signal-needs);
+  outline: 2px solid var(--onb-focus-ring);
   outline-offset: 2px;
 }
 
