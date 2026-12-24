@@ -140,7 +140,7 @@ public struct ComposerRailPhrase: Sendable, Equatable {
         "Model " + spokenWords
     }
 
-    /// The button shows only the account's mark, so its words name the provider as well.
+    /// The button never writes the provider or the account, so its words name them.
     var spokenWords: String {
         var parts = [modelLabel]
         if let account { parts.append(accountName == nil ? account.name : account.fullLabel) }
