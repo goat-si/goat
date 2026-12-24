@@ -92,3 +92,5 @@
   .bct-tab { transition: none; }
 }
 .bct-error { color: var(--fg-muted); font-size: 12px; padding: 2px 16px 0; }
+/* Without a strip the buttons stand at this corner; the reason starts beside them. */
+.bct-bar[data-solo] + .bct-error { padding-inline-start: 44px; }

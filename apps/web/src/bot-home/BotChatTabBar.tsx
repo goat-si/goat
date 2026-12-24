@@ -149,7 +149,7 @@ export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, s
     }
   };
   return (
-    <div ref={registerCommands} className="bct-bar" role={solo ? "group" : "tablist"} aria-label={labels.tabs} data-bot-chat-tabs="" data-solo={solo ? "" : undefined}>
+    <div ref={registerCommands} className="bct-bar" role={solo ? "group" : "tablist"} aria-label={labels.tabs} data-bot-chat-tabs={activeThreadId} data-solo={solo ? "" : undefined}>
       {solo ? null : tabs.map((tab) => {
         const active = tab.threadId === activeThreadId;
         return (

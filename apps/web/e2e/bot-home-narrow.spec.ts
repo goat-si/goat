@@ -119,3 +119,22 @@ test("Shift+Tab from the sheet's first tab stop wraps to its last, also after pi
   await page.keyboard.press("Tab");
   expect(await focusInSheet(page)).toBe(true);
 });
+
+test("at 768 px Rename chat closes the sheet and puts the keyboard in the name of the only chat", async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 900 });
+  await page.goto("/?fake=2R-1");
+  await expect(page.locator("[data-bot-chat-tabs][data-solo]")).toBeAttached();
+  await page.getByRole("button", { name: "Toggle right panel" }).click();
+  const sheet = page.getByRole("dialog", { name: "Reviewer" });
+  await sheet.locator('[data-inspector-tab="settings"]').click();
+  await sheet.locator('[data-settings-row="rename-chat"]').click();
+  await expect(sheet).toBeHidden();
+  const name = page.locator('[data-bot-chat-tab="t-reviewer"] input');
+  await expect(name).toBeFocused();
+  // It stays: the focus the closing sheet gives back must not end the rename.
+  await page.waitForTimeout(400);
+  await expect(name).toBeFocused();
+  await page.keyboard.type("Release review");
+  await page.keyboard.press("Enter");
+  await expect(page.locator('[data-bot-chat-tab="t-reviewer"]')).toHaveText("Release review");
+});

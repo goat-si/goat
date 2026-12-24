@@ -59,8 +59,8 @@ export function BotChatTabs({ bot, activeThreadId, target, split = false }: {
           // Never steal focus if the user moved focus outside the bot chat column (e.g. split pane, modal, another view).
           if (active && active !== document.body && !active.closest("[data-bot-chat-column]")) return;
           const find = (selector: string) => document.querySelector<HTMLElement>("[data-bot-chat-column] " + selector);
-          const shown = find("[data-bot-chat-tab][aria-selected='true']");
-          if (!shown || shown.dataset.botChatTab === openedThreadId) find('[data-testid="composer-editor"]')?.focus();
+          // Only once the new chat is on screen: a Hub's roster can arrive later, and words typed now would go to the old one.
+          if (find("[data-bot-chat-tabs]")?.dataset.botChatTabs === openedThreadId) find('[data-testid="composer-editor"]')?.focus();
         });
       }
     }

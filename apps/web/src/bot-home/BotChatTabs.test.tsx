@@ -35,6 +35,23 @@ describe("bot chat tab bar", () => {
     expect(rememberedBotChat("reviewer")).toBe("local-chat");
   });
 
+  it("leaves the keyboard alone while the Hub's new chat is not on screen yet", async () => {
+    const hub = { nodeId: "home", name: "Hub" };
+    const { container, client } = await mountBotHome({ botId: "standup" }, undefined, hub);
+    const add = await waitFor(() => container.querySelector<HTMLButtonElement>("[data-bot-chat-tabs][data-solo] [data-bot-chat-new]"), "the lone Hub chat");
+    const reader = poolMainReaderFor(client);
+    const refresh = reader.refresh.bind(reader);
+    const held = vi.spyOn(reader, "refresh").mockImplementation(() => undefined as never);
+    await click(add, "New chat on Hub");
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 120)); });
+    // Still the old chat: words typed now would go to it.
+    expect(tabs(container)).toHaveLength(0);
+    expect((document.activeElement as HTMLElement | null)?.dataset.testid).not.toBe("composer-editor");
+    held.mockRestore();
+    await act(async () => void refresh());
+    await waitFor(() => tabs(container).length === 2, "the new Hub chat");
+  });
+
   it("pins a cold Hub tab and keeps the session composer out until its card arrives", async () => {
     const hub = { nodeId: "remote", name: "Hub" };
     const { container, host, client } = await mountBotHome({ botId: "reviewer" }, undefined, hub);

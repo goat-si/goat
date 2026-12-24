@@ -319,7 +319,7 @@
   column-gap: 6px;
   display: grid;
   grid-template-columns: fit-content(min(calc(100% - 144px), 84%, 38rem)) auto;
-  /* v1's answer wrapper (py-0.5) would add 2px above and below every bubble on top of the 4px / 16px rhythm. */
+  /* v1's answer wrapper (py-0.5) would add 2px above and below every answer on top of the 24px / 28px rhythm. */
   padding-block: 0;
   position: relative;
 }

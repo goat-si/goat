@@ -121,6 +121,21 @@ it.each([["en", 860], ["de", 420], ["ru", 420], ["ko", 860]] as const)("keeps an
   await shot("question-" + locale);
 });
 
+it.each([860, 420])("shows why a new chat was refused beside the buttons, not under them, at %ipx", async (width) => {
+  await open({ width });
+  const error = document.createElement("div");
+  error.className = "bct-error";
+  error.textContent = "This bot has too many open chats.";
+  document.querySelector("[data-bot-chat-tabs]")!.after(error);
+  const words = document.createRange();
+  words.selectNodeContents(error);
+  const text = words.getBoundingClientRect();
+  for (const button of document.querySelectorAll("[data-bot-chat-new], [data-bot-chat-reopen]")) {
+    const b = box(button);
+    expect(b.right <= text.left || b.bottom <= text.top || b.top >= text.bottom).toBe(true);
+  }
+});
+
 it.each([1000, 860, 780, 740, 420])("keeps New chat and Reopen off the messages at %ipx", async (width) => {
   await open({ width });
   const buttons = [...document.querySelectorAll<HTMLElement>("[data-bot-chat-new], [data-bot-chat-reopen]")];
