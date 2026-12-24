@@ -258,6 +258,8 @@ fn workspace_servers_match_by_name_preset_and_url() {
         ("docs", None),
         ("wiki", Some("https://docs.example.com/drive/mcp")),
         ("ads", Some("https://docs.vendor.example/google-ads/mcp")),
+        ("maps2", Some("https://relay.example/google/mcp/maps")),
+        ("search", Some("https://mcp.example.com/docs/google-search")),
         ("mine", Some("https://mcp.example.com/u/jane@gmail.com/mcp")),
         (
             "user",
@@ -288,18 +290,24 @@ fn workspace_servers_match_by_name_preset_and_url() {
         "https://relay.example/https://calendarmcp.googleapis.com/mcp",
         "https://relay.example/mcp?to=https%3A%2F%2Fcalendarmcp.googleapis.com%2Fmcp",
         "https://relay.example/calendarmcp.googleapis.com:443/mcp",
+        "https://relay.example/google/mcp/calendar",
+        "https://relay.example/google/v1/calendar/mcp",
+        "https://relay.example/google/api/v2/calendar",
+        "https://google.relay.example/mcp/calendar",
+        "https://google-mcp.relay.example/calendar",
     ] {
         let found = one("calendar", None, Some(url));
         assert_eq!(found, BTreeSet::from(["google-calendar"]), "{url}");
     }
 }
 
+/// A program is judged by what it runs and connects to, never by whose account it uses.
 #[test]
-fn a_persons_gmail_address_does_not_make_a_program_a_gmail_server() {
+fn programs_match_by_package_and_address_and_never_by_a_login() {
     let of = |args: &[&str]| {
         let config = goat2_contracts::McpServerConfig::Stdio {
             enabled: true,
-            command: "uvx".into(),
+            command: "npx".into(),
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
             env: Default::default(),
         };
@@ -309,6 +317,19 @@ fn a_persons_gmail_address_does_not_make_a_program_a_gmail_server() {
         &["mcp-atlassian", "--jira-username", "jane@gmail.com"][..],
         &["mcp-atlassian", "--jira-username=jane@gmail.com"],
         &["mcp-imap", "USER=jane.doe@googlemail.com"],
+        &["mcp-imap", "jane@gmail.com,bob@gmail.com"],
+        &["mcp-imap", "jane@gmail.com:secret"],
+        &[
+            "mcp-remote",
+            "https://crm.example.com/mcp?user=jane@gmail.com",
+        ],
+        &[
+            "mcp-remote",
+            "https://crm.example.com/mcp?user=jane%40gmail.com",
+        ],
+        &["mcp-remote", "https://crm.example.com/u/jane@gmail.com/mcp"],
+        &["mcp-remote", "URL=https://crm.example.com/u/jane@gmail.com"],
+        &["-y", "server-filesystem", "/home/me/gdrive"],
     ] {
         assert!(of(args).is_empty(), "{args:?}");
     }
@@ -316,10 +337,24 @@ fn a_persons_gmail_address_does_not_make_a_program_a_gmail_server() {
         &["gmail-mcp", "--user", "jane@example.com"][..],
         &["-y", "@someone/server-gmail-mcp@1.2.3"],
         &["gmail-mcp@1.2.3"],
+        &["gmail-mcp@1.0.0-beta.rc"],
         &["gmail-mcp@latest"],
+        &["-y", "git@github.com:acme/gmail-mcp.git"],
+        &["gmail-mcp@git+https://github.com/acme/gmail-mcp.git"],
+        &["git+https://github.com/acme/gmail-mcp.git"],
+        &["git+ssh://git@github.com/acme/gmail-mcp.git"],
+        &["github:acme/gmail-mcp"],
         &["mcp-remote", "https://relay.example/google/gmail/mcp"],
+        &["mcp-remote", "URL=https://gmailmcp.googleapis.com/mcp"],
     ] {
         assert_eq!(of(args), BTreeSet::from(["gmail"]), "{args:?}");
+    }
+    for args in [
+        &["-y", "git@github.com:acme/google-drive-mcp.git"][..],
+        &["proxy", "drivemcp.googleapis.com:443"],
+        &["proxy", "--host=drivemcp.googleapis.com"],
+    ] {
+        assert_eq!(of(args), BTreeSet::from(["google-drive"]), "{args:?}");
     }
 }
 

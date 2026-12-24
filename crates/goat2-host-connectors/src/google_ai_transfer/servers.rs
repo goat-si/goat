@@ -38,9 +38,9 @@ fn match_address(url: &url::Url, found: &mut BTreeSet<&'static str>) {
         return;
     };
     match_google_host(host, found);
-    match_name(host, found);
+    match_in_address(host, found);
     let labels: Vec<&str> = host.rsplit('.').collect();
-    match_name(&labels.join("."), found);
+    match_in_address(&labels.join("."), found);
 
     let mut words = Vec::new();
     for segment in url.path_segments().into_iter().flatten() {
@@ -50,17 +50,13 @@ fn match_address(url: &url::Url, found: &mut BTreeSet<&'static str>) {
         }
     }
     words.extend(url.query_pairs().map(|(_, value)| value.into_owned()));
-    let words: Vec<&str> = words
-        .iter()
-        .flat_map(|word| word.split(['/', '?', '&', '=']))
-        .filter(|word| !word.is_empty() && !is_email(word))
-        .collect();
+    let words: Vec<&str> = words.iter().flat_map(|text| words_in(text)).collect();
     for word in &words {
-        match_google_host(word.split(':').next().unwrap_or(word), found);
+        match_google_host(word, found);
     }
     // The first label belongs to the path too: google.relay.example/calendar.
     let first = labels.last().copied().unwrap_or_default();
-    match_name(&format!("{first}/{}", words.join("/")), found);
+    match_in_address(&format!("{first}/{}", words.join("/")), found);
 }
 
 fn match_google_host(host: &str, found: &mut BTreeSet<&'static str>) {
@@ -82,16 +78,28 @@ fn match_google_host(host: &str, found: &mut BTreeSet<&'static str>) {
     }
 }
 
-/// A person's address says who they are, not what the server reaches. A package with a version
-/// (`gmail-mcp@1.2.3`) is no address.
+/// The words of an argument or address, without the logins in it: a person's address says who they
+/// are, not what the server reaches.
+fn words_in(text: &str) -> impl Iterator<Item = &str> {
+    text.split(['/', '?', '&', '=', ':', ',', ';', ' '])
+        .filter(|word| !word.is_empty() && !is_email(word))
+}
+
+/// Strict, so that a package with a version (gmail-mcp@1.2.3) or a repository is no address.
 fn is_email(word: &str) -> bool {
     word.split_once('@').is_some_and(|(name, domain)| {
-        let last = domain.rsplit_once('.').map_or("", |(_, last)| last);
+        let labels: Vec<&str> = domain.split('.').collect();
+        let plain = |label: &&str| {
+            !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        };
+        let letters = |label: &str| label.chars().all(|c| c.is_ascii_alphabetic());
         !name.is_empty()
-            && !name.contains('/')
-            && !domain.contains('@')
-            && last.len() >= 2
-            && last.chars().all(|c| c.is_ascii_alphabetic())
+            && labels.len() >= 2
+            && labels.iter().all(plain)
+            && domain.starts_with(|c: char| c.is_ascii_alphabetic())
+            && labels
+                .last()
+                .is_some_and(|last| last.len() >= 2 && letters(last) && *last != "git")
     })
 }
 
@@ -106,17 +114,29 @@ fn workspace_connectors_of_program(
     let mut found = workspace_connectors_of(name, preset, None);
     let program = command.rsplit(['/', '\\']).next().unwrap_or(command);
     match_name(program, &mut found);
-    // Any argument can hold the address the program connects to, also as `--url=<address>`.
-    for arg in args {
-        let value = arg.split_once('=').map_or(arg.as_str(), |(_, value)| value);
-        for address in [arg.as_str(), value] {
-            found.extend(workspace_connectors_of("", None, Some(address)));
-        }
-    }
     let is_path = |arg: &str| arg.starts_with(['/', '.', '~']) || arg.contains(":\\");
-    for (at, arg) in args.iter().filter(|arg| !arg.starts_with('-')).enumerate() {
-        if !is_email(arg) && (at == 0 || !is_path(arg)) {
-            match_name(arg, &mut found);
+    let address = |text: &str| url::Url::parse(text).ok().filter(url::Url::has_host);
+    let mut position = 0;
+    for arg in args {
+        // Any argument can hold the address the program connects to, also as URL=<address>.
+        let (name, value) = arg.split_once('=').unwrap_or(("", arg));
+        let (text, url) = match (address(arg), address(value)) {
+            (Some(url), _) => ("", Some(url)),
+            (None, Some(url)) => (name, Some(url)),
+            (None, None) => (arg.as_str(), None),
+        };
+        if let Some(url) = url {
+            match_address(&url, &mut found);
+        }
+        for word in words_in(text) {
+            match_google_host(word, &mut found);
+        }
+        if arg.starts_with('-') {
+            continue;
+        }
+        position += 1;
+        if position == 1 || !is_path(arg) {
+            match_name(&words_in(text).collect::<Vec<_>>().join("/"), &mut found);
         }
     }
     found
@@ -195,7 +215,22 @@ fn parts(label: &str) -> Vec<String> {
 /// Matches whole parts of a name, so `golang-docs` and `Pending calls` are no Google servers. The
 /// long names are also found inside one part (`workgmail`), where they mean nothing else.
 fn match_name(label: &str, found: &mut BTreeSet<&'static str>) {
-    let parts = parts(label);
+    match_parts(label, &["mcp", "server"], found);
+}
+
+/// [match_name] for a part of an address, where more words say nothing about the app.
+fn match_in_address(label: &str, found: &mut BTreeSet<&'static str>) {
+    match_parts(
+        label,
+        &["mcp", "server", "servers", "api", "v", "sse"],
+        found,
+    );
+}
+
+/// Without the filler words, so google/mcp/calendar reads as google/calendar.
+fn match_parts(label: &str, filler: &[&str], found: &mut BTreeSet<&'static str>) {
+    let mut parts = parts(label);
+    parts.retain(|part| !filler.contains(&part.as_str()));
     let names = |long: &[&str], short: &[&str]| {
         parts
             .iter()

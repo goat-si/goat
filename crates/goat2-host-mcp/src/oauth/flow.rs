@@ -936,7 +936,7 @@ impl McpOAuthBroker {
         };
         let server = {
             let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-            let waiting = pending.iter().find(|p| p.state == state);
+            let waiting = pending.iter().find(|p| token_eq(&p.state, state));
             waiting.map(|p| p.server.clone())
         };
         if !server.is_some_and(|server| refused(&server)) {

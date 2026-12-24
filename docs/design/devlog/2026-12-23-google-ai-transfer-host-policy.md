@@ -205,7 +205,8 @@ so the marker would change nothing for them and was not built.
 - After a disconnect the mark stays on every chat that held the app's data, also when that data was
   removed. Such a chat needs a new consent, or a local model, before it continues.
 - An HTTP server that relays to Google is recognised when its name, preset, host, path or query names
-  the app. A relay whose name and address both say nothing about Google cannot be told apart.
+  the app. A relay whose name and address both say nothing about Google cannot be told apart, nor one
+  that puts the app before `google` in its path.
 - A relay that is recognised but is neither a GOAT connector nor signed in through GOAT stays out of
   sessions, also after consent.
 - A chat that starts before the first check of its provider has ended gets no Google data in that turn.
@@ -272,6 +273,10 @@ Merged with `goat2` at `6e566d5b856a2eff1b0b6cdc97b5883adae3a36e`. New here:
 
 ## Audit log
 
+- Continuation, closure check of round 2 (2026-12-24, same reviewer, at `9ea50c97a2`): FAIL, three P1 in
+  the matcher. The email rule skipped packages installed over `git@`, a program's URL was still read as a
+  plain name, and `mcp` or a version between `google` and the app hid the relay. Arguments and addresses
+  now go through one splitter, and a table test covers these forms.
 - Continuation, round 2 (2026-12-24, another new reviewer, read only, at `5d3f8a6b28`): FAIL, no P0 and
   two P1, both in the server matcher. A relay with `google` and the app in separate path segments was
   missed, and a program started with a person's Gmail address counted as Gmail and left every session.
