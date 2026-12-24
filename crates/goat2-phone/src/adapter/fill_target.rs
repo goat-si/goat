@@ -1,7 +1,7 @@
 //! What the host knows about a `phone.type` target before anything is sent.
 
 use super::*;
-use crate::cover::{FieldIdentity, RefoundField};
+use crate::cover::{FieldIdentity, KeyboardView, RefoundField};
 
 const SAFARI: &str = "com.apple.mobilesafari";
 
@@ -12,14 +12,10 @@ pub enum FillPlan {
     Direct,
     /// The target takes no text.
     NotEditable,
-    /// Tap `(x, y)` first and find `field` again. The iOS Simulator driver pastes text that has no
+    /// Tap the target first and find `field` again. The iOS Simulator driver pastes text that has no
     /// key, and may hold the place where the field was before the keyboard moved it: there is a
     /// language key by then, and holding it opens its menu.
-    FocusFirst {
-        x: f64,
-        y: f64,
-        field: FieldIdentity,
-    },
+    FocusFirst { field: FieldIdentity },
 }
 
 impl Goat2PhoneAdapter {
@@ -64,10 +60,15 @@ impl Goat2PhoneAdapter {
         if simulator
             && !text.is_ascii()
             && !observed.keyboard_visible
-            && let Some(field) = crate::cover::unfocused_field(elements, ref_id)
-            && let Some((x, y)) = crate::cover::find_safe_fill_focus_point(elements, ref_id)
+            // After an input the driver knows best whether the ref still stands.
+            && !observed.mutated_since_observe
+            && let Some(field) = crate::cover::unfocused_field(
+                elements,
+                ref_id,
+                observed.foreground_bundle.as_deref(),
+            )
         {
-            return FillPlan::FocusFirst { x, y, field };
+            return FillPlan::FocusFirst { field };
         }
         FillPlan::Direct
     }
@@ -86,10 +87,21 @@ impl Goat2PhoneAdapter {
         else {
             return RefoundField::Missing;
         };
+        let same_app = match (&field.app, &seen.foreground_bundle) {
+            (Some(before), Some(now)) => before.eq_ignore_ascii_case(now),
+            _ => false,
+        };
+        if !same_app {
+            return RefoundField::OtherApp;
+        }
+        let keyboard = KeyboardView {
+            visible: seen.keyboard_visible,
+            complete: seen.keyboard_keys_complete,
+        };
         seen.cover_elements
             .as_deref()
             .map_or(RefoundField::Missing, |elements| {
-                crate::cover::refind_field(elements, seen.keyboard_visible, field)
+                crate::cover::refind_field(elements, keyboard, field)
             })
     }
 }

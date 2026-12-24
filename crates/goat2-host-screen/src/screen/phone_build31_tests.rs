@@ -240,19 +240,56 @@ async fn korean_text_goes_to_the_field_where_the_keyboard_left_it() {
         .type_into("@e3", "배포 상태를 정리해서")
         .await
         .unwrap();
-    assert_eq!(
-        phone.order(),
-        ["observe", "tap", "observe", "observe", "fill"]
+    let looks = ["observe", "observe", "observe"];
+    assert_eq!(phone.order()[..2], ["observe", "tap"]);
+    assert_eq!(phone.order()[2..5], looks);
+    assert_eq!(phone.order()[5..], ["fill"]);
+    // The tap goes by ref, so the driver checks that the element is still there.
+    let tapped = phone.last("tap").to_string();
+    assert!(
+        tapped.contains("@e3") && tapped.contains("snap_1"),
+        "{tapped}"
     );
-    let tapped = phone.last("tap");
-    assert!(tapped["y"].as_f64().unwrap() >= 790.0, "{tapped}");
     let filled = phone.last("fill").to_string();
     assert!(
-        filled.contains("@e7") && filled.contains("snap_3"),
+        filled.contains("@e7") && filled.contains("snap_4"),
         "{filled}"
     );
-    assert_eq!(typed.value["snapshotId"], "snap_3");
-    assert_eq!(typed.value["refId"], "@e7");
+    // A top-level snapshotId would become the one that plain refs belong to.
+    assert!(typed.value.get("snapshotId").is_none(), "{}", typed.value);
+    let into = json!({ "refId": "@e7", "snapshotId": "snap_4" });
+    assert_eq!(typed.value["typedInto"], into);
+}
+
+/// The agent numbers elements by the last screen it was shown. GOAT's own looks must not change that.
+#[tokio::test]
+async fn a_plain_ref_after_typing_never_means_an_element_the_agent_did_not_see() {
+    let phone = phone(vec![chat(), chat_with_keyboard(432.0)]);
+    phone.observe().await.unwrap();
+    phone.type_into("@e3", "안녕").await.unwrap();
+    let sent = phone.order().len();
+    let args = json!({ "ref": "@e7" });
+    let refused = phone.call(PhoneMethod::PhoneTap, args).await.unwrap_err();
+    assert_eq!(refused.code(), "stale_reference");
+    assert_eq!(refused.effect(), Effect::NotSent);
+    assert!(phone.type_into("@e7", "hello").await.is_err());
+    assert_eq!(phone.order().len(), sent);
+
+    phone.observe().await.unwrap();
+    phone.type_into("@e7", "hello").await.unwrap();
+}
+
+/// After an input the screen may be another one: the driver judges the old ref, and GOAT taps nothing.
+#[tokio::test]
+async fn korean_text_after_another_input_leaves_the_old_ref_to_the_driver() {
+    let phone = phone(vec![chat()]);
+    phone.observe().await.unwrap();
+    let args = json!({ "ref": "@e4" });
+    phone.call(PhoneMethod::PhoneTap, args).await.unwrap();
+    phone.type_into("@e3", "안녕").await.unwrap();
+    assert_eq!(phone.order(), ["observe", "tap", "fill"]);
+    let filled = phone.last("fill").to_string();
+    assert!(filled.contains("snap_1"), "{filled}");
 }
 
 #[tokio::test]
@@ -271,13 +308,51 @@ async fn korean_text_is_not_typed_while_the_keyboard_covers_the_field_or_it_is_g
     }
 }
 
-/// With a hardware keyboard nothing opens and nothing moves.
+/// Another allowed app with the same field came to the front after the tap.
 #[tokio::test]
-async fn korean_text_is_typed_when_no_keyboard_opens() {
-    let phone = phone(vec![chat()]);
+async fn korean_text_never_goes_to_an_app_that_came_to_the_front() {
+    let mut other = chat_with_keyboard(432.0);
+    other["foregroundBundle"] = json!("com.example.chat");
+    let phone = phone(vec![chat(), other]);
     phone.observe().await.unwrap();
-    phone.type_into("@e3", "안녕").await.unwrap();
-    assert_eq!(phone.order(), ["observe", "tap", "observe", "fill"]);
+    let stopped = phone.type_into("@e3", "안녕").await.unwrap_err();
+    assert_eq!(stopped.code(), "foreground_changed");
+    assert_eq!(stopped.effect(), Effect::Started);
+    assert!(!stopped.message().contains("nothing was sent"));
+    assert_eq!(phone.order(), ["observe", "tap", "observe"]);
+}
+
+/// The screen locks, or the phone cannot be checked, between the tap and the text.
+#[tokio::test]
+async fn korean_text_stops_when_the_next_look_is_refused() {
+    for (key, value) in [("locked", true), ("secureScreenDetected", true)] {
+        let mut after = chat_with_keyboard(432.0);
+        after[key] = json!(value);
+        let phone = phone(vec![chat(), after]);
+        phone.observe().await.unwrap();
+        let stopped = phone.type_into("@e3", "안녕").await.unwrap_err();
+        assert_ne!(stopped.effect(), Effect::NotSent, "{key}");
+        assert!(!phone.order().contains(&"fill".to_owned()), "{key}");
+    }
+}
+
+/// With a hardware keyboard nothing opens and nothing moves. A slow keyboard looks the same at first,
+/// so one look is not enough.
+#[tokio::test]
+async fn korean_text_waits_for_a_second_look_when_no_keyboard_shows() {
+    let hardware = phone(vec![chat()]);
+    hardware.observe().await.unwrap();
+    hardware.type_into("@e3", "안녕").await.unwrap();
+    assert_eq!(
+        hardware.order(),
+        ["observe", "tap", "observe", "observe", "fill"]
+    );
+
+    let slow = phone(vec![chat(), chat(), chat_with_keyboard(432.0)]);
+    slow.observe().await.unwrap();
+    slow.type_into("@e3", "안녕").await.unwrap();
+    let filled = slow.last("fill").to_string();
+    assert!(filled.contains("@e7"), "{filled}");
 }
 
 #[tokio::test]

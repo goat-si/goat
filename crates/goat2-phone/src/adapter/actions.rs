@@ -260,12 +260,7 @@ impl Goat2PhoneAdapter {
                     }),
                 };
             }
-            let cached_snapshot = self
-                .last_observed
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&device_id)
-                .and_then(|o| o.snapshot_id.clone());
+            let cached_snapshot = self.shown_snapshot_id(&device_id);
             if let Some(provider) = secret_override {
                 return self
                     .execute_sidecar_secret_fill(&target, command, provider, cached_snapshot)

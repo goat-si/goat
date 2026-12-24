@@ -525,15 +525,71 @@ fn a_recorded_bubble_takes_no_text_and_the_recorded_composer_does() {
         assert!(takes_no_text(&elements, bubble, false, false), "{bubble}");
         // A tap that opened the keyboard is the evidence that text can go there after all.
         assert!(!takes_no_text(&elements, bubble, false, true), "{bubble}");
-        assert_eq!(unfocused_field(&elements, bubble), None);
+        assert_eq!(unfocused_field(&elements, bubble, None), None);
     }
     assert!(!takes_no_text(&elements, "@e27", false, false));
-    let field = unfocused_field(&elements, "@e27").unwrap();
-    let ref_id = "@e27".to_owned();
+    let field = unfocused_field(&elements, "@e27", Some("app")).unwrap();
+    let closed = KeyboardView {
+        visible: false,
+        complete: false,
+    };
+    // Without a word about focus, the one field with this role and name is the field.
+    assert!(matches!(
+        refind_field(&elements, closed, &field),
+        RefoundField::LookAgain { ref_id, .. } if ref_id == "@e27"
+    ));
+}
+
+#[test]
+fn a_tapped_field_is_taken_only_where_no_key_can_be() {
+    let page = el("@e0", "other", 0.0, 0.0, 400.0, 874.0);
+    let at = |y: f64| el("@e3", "text_view", 26.0, y, 350.0, 56.0);
+    let key = |y: f64| el("@e9", "keyboard_key", 8.0, y, 30.0, 42.0);
+    let field = unfocused_field(&[page.clone(), at(790.0)], "@e3", None).unwrap();
+    let look = |elements: &[CoverElement], visible: bool, complete: bool| {
+        refind_field(elements, KeyboardView { visible, complete }, &field)
+    };
+    let (moved, stayed) = (at(432.0), at(790.0));
+    let ref_id = "@e3".to_owned();
     assert_eq!(
-        refind_field(&elements, false, &field),
+        look(&[page.clone(), moved.clone(), key(560.0)], true, true),
         RefoundField::Clear { ref_id }
     );
+    // A list without every key does not show where the keyboard begins.
+    for elements in [
+        vec![page.clone(), moved.clone(), key(800.0)],
+        vec![page.clone(), moved.clone()],
+    ] {
+        let place = look(&elements, true, false);
+        assert!(matches!(place, RefoundField::LookAgain { .. }), "{place:?}");
+    }
+    for elements in [
+        vec![page.clone(), stayed.clone(), key(560.0)],
+        vec![page.clone(), stayed.clone(), key(860.0)],
+        vec![page.clone(), stayed.clone()],
+    ] {
+        assert_eq!(look(&elements, true, false), RefoundField::UnderKeyboard);
+    }
+    // Another field has the focus, two fields fit, or none does.
+    let mut other = el("@e4", "text_field", 0.0, 0.0, 100.0, 40.0);
+    other.focused = true;
+    assert_eq!(
+        look(&[moved.clone(), other], true, true),
+        RefoundField::Missing
+    );
+    assert_eq!(
+        look(&[moved.clone(), at(100.0)], true, true),
+        RefoundField::Missing
+    );
+    assert_eq!(
+        look(std::slice::from_ref(&page), true, true),
+        RefoundField::Missing
+    );
+    let mut secure = moved.clone();
+    secure.is_secure = true;
+    assert_eq!(look(&[secure], true, true), RefoundField::Missing);
+    // A field that shares its role and name with another cannot be found again.
+    assert_eq!(unfocused_field(&[stayed, moved], "@e3", None), None);
 }
 
 /// Two editors in one place are no bubble unless one's text is the other's name.
@@ -564,7 +620,12 @@ fn only_clear_cases_are_refused_as_not_editable() {
     let field = el("@e2", "text_field", 0.0, 0.0, 300.0, 60.0);
     let mut secure = field.clone();
     secure.is_secure = true;
-    assert!(takes_no_text(&[label.clone()], "@e1", false, false));
+    assert!(takes_no_text(
+        std::slice::from_ref(&label),
+        "@e1",
+        false,
+        false
+    ));
     assert!(!takes_no_text(&[label.clone(), field], "@e1", false, false));
     assert!(!takes_no_text(
         &[label.clone(), secure.clone()],

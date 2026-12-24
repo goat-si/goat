@@ -17,9 +17,9 @@ use goat2_contracts::{
 use serde_json::{Value, json};
 
 use crate::api::{self, ActiveCodeCellCall, ErrorCode, McpGrant, SurfaceResult};
+use crate::mcp::code_cell_images::CellImages;
 use crate::mcp::code_mode::{CodeModeTelemetry, emit_code_mode_telemetry};
 use crate::mcp::{Service, describe_with_proposals, entry};
-use crate::screen::app_port::AppImage;
 use crate::screen::child::{CellRequest, ChildError};
 use crate::screen::goat_port::{
     CellMode, CodeCellCallMeta, CodeCellRunContext, GoatCallOutcome, GoatCallPort,
@@ -53,9 +53,6 @@ pub(crate) fn current_mcp_progress() -> Option<ActiveMcpProgress> {
 
 const MAX_ECHOED_NOTIFICATIONS: usize = 8;
 const MAX_ECHOED_NOTIFICATION_BYTES: usize = 2048;
-/// The pictures one cell attaches at most. Its answer names the refs of those left out.
-const MAX_CELL_IMAGES: usize = 6;
-const MAX_CELL_IMAGE_BYTES: usize = 24 * 1024 * 1024;
 const PROGRESS_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Single ordered FIFO progress queue per cell. Preserves strictly increasing MCP `progress`
@@ -163,55 +160,6 @@ fn echo_notification_tail(notifications: &[String]) -> (Vec<String>, bool) {
     let trimmed = kept_rev.len() < notifications.len();
     kept_rev.reverse();
     (kept_rev, trimmed)
-}
-
-/// The pictures of a cell's tool calls. Direct calls attach theirs, so a cell does too.
-#[derive(Default)]
-struct CellImages {
-    kept: Vec<AppImage>,
-    bytes: usize,
-    dropped: Vec<String>,
-}
-
-impl CellImages {
-    fn add(&mut self, image: AppImage) {
-        let bytes = self.bytes.saturating_add(image.bytes.len());
-        if self.kept.len() >= MAX_CELL_IMAGES || bytes > MAX_CELL_IMAGE_BYTES {
-            self.dropped.push(image.image_ref);
-            return;
-        }
-        self.bytes = bytes;
-        self.kept.push(image);
-    }
-
-    /// The pictures to attach. `value` names every one that is missing: `replayed` counts screenshots
-    /// that a resumed cell answered from its journal, which keeps no pictures.
-    fn attach(self, completed: bool, replayed: usize, value: &mut Value) -> Vec<AppImage> {
-        let (kept, mut dropped) = if completed {
-            (self.kept, self.dropped)
-        } else {
-            let refs = self.kept.into_iter().map(|image| image.image_ref);
-            (Vec::new(), refs.chain(self.dropped).collect())
-        };
-        if !dropped.is_empty() {
-            dropped.truncate(MAX_CELL_IMAGES);
-            value["imagesOmitted"] = json!({
-                "imageRefs": dropped,
-                "reason": if completed {
-                    "too many or too large for one cell; take them in separate cells"
-                } else {
-                    "only a completed cell attaches pictures"
-                },
-            });
-        }
-        if replayed > 0 {
-            value["imagesNotReplayed"] = json!({
-                "count": replayed,
-                "reason": "screenshots taken before the approval are not kept; call device.screenshot again",
-            });
-        }
-        kept
-    }
 }
 
 struct ReadInflightGuard<'a>(&'a AtomicU32);

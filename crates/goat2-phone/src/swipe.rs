@@ -31,6 +31,10 @@ pub(crate) struct CachedObservationGuard {
     pub cover_elements: Option<Arc<Vec<CoverElement>>>,
     /// The driver reported an open on-screen keyboard.
     pub keyboard_visible: bool,
+    /// The driver said that `elements` lists every key of that keyboard.
+    pub keyboard_keys_complete: bool,
+    /// Only GOAT saw this observation, for a step of its own.
+    pub unshown: bool,
     /// True only when this observation passed host multi-surface leak screening
     /// (`detect_sensitive_surface_leak`) with no sensitive secondary surfaces present.
     pub surface_screened: bool,
@@ -60,6 +64,8 @@ impl CachedObservationGuard {
             os_version: None,
             cover_elements: None,
             keyboard_visible: false,
+            keyboard_keys_complete: false,
+            unshown: false,
             surface_screened: false,
             observed_at: None,
             mutated_since_observe: false,
@@ -133,6 +139,9 @@ pub(crate) fn parse_cached_observation(receipt: &CommandReceipt) -> CachedObserv
         .get("platform")
         .and_then(|v| serde_json::from_value::<Platform>(v.clone()).ok());
     let os_version = extract_reported_os_version(&receipt.detail);
+    let keyboard = ["keyboardSummary", "keyboard_summary"]
+        .iter()
+        .find_map(|key| receipt.detail.get(*key));
     CachedObservationGuard {
         generation: 0,
         snapshot_id: receipt.snapshot_id.clone(),
@@ -145,10 +154,15 @@ pub(crate) fn parse_cached_observation(receipt: &CommandReceipt) -> CachedObserv
         orientation,
         os_version,
         cover_elements: parse_cover_elements(&receipt.detail).map(Arc::new),
-        keyboard_visible: ["keyboardSummary", "keyboard_summary"]
-            .iter()
-            .filter_map(|key| receipt.detail.get(*key)?.get("visible")?.as_bool())
-            .any(|visible| visible),
+        keyboard_visible: keyboard
+            .and_then(|summary| summary.get("visible"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        keyboard_keys_complete: keyboard
+            .and_then(|summary| summary.get("omittedKeyCount"))
+            .and_then(Value::as_u64)
+            == Some(0),
+        unshown: false,
         surface_screened: false,
         observed_at: None,
         mutated_since_observe: false,

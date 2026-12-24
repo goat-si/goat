@@ -511,89 +511,117 @@ fn center(b: &BoundingBox) -> (f64, f64) {
 /// What names a text field again after the keyboard moved it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldIdentity {
+    pub(crate) app: Option<String>,
     role: String,
     label: String,
+    bounds: BoundingBox,
 }
 
-/// The field `target_ref` when it is a plain text field without focus.
+impl FieldIdentity {
+    fn fits(&self, element: &CoverElement) -> bool {
+        norm(&element.role) == self.role && element.label == self.label
+    }
+}
+
+fn is_open_field(element: &CoverElement) -> bool {
+    element.enabled
+        && !element.mirrored_text
+        && positive(&element.bounds)
+        && is_editable_text_role(&norm(&element.role))
+}
+
+/// The field `target_ref` in `app`, when it is a plain text field without focus and no other field
+/// has its role and label.
 pub(crate) fn unfocused_field(
     elements: &[CoverElement],
     target_ref: &str,
+    app: Option<&str>,
 ) -> Option<FieldIdentity> {
     let mut matches = elements.iter().filter(|e| e.ref_id == target_ref);
     let (Some(target), None) = (matches.next(), matches.next()) else {
         return None;
     };
-    let role = norm(&target.role);
-    (!is_secure_element(target)
-        && target.enabled
-        && !target.focused
-        && !target.mirrored_text
-        && is_editable_text_role(&role))
-    .then(|| FieldIdentity {
-        role,
+    if is_secure_element(target) || target.focused || !is_open_field(target) {
+        return None;
+    }
+    let field = FieldIdentity {
+        app: app.map(str::to_owned),
+        role: norm(&target.role),
         label: target.label.clone(),
-    })
+        bounds: target.bounds,
+    };
+    (elements.iter().filter(|e| field.fits(e)).count() == 1).then_some(field)
 }
 
 /// Where a field is after it was tapped.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RefoundField {
-    /// Safe to type into: the on-screen keyboard is closed, or its keys are below the field.
+    /// Every key is listed and lies below the field.
     Clear { ref_id: String },
-    /// The keyboard is open, but the driver listed none of its keys. The bounds tell whether the
-    /// field still moves.
-    KeysUnknown { ref_id: String, bounds: BoundingBox },
-    /// The keyboard covers the place the driver reports for the field.
+    /// Nothing speaks against the field, but the keyboard may still open or move it. A second look
+    /// with the same bounds settles that.
+    LookAgain { ref_id: String, bounds: BoundingBox },
+    /// The keyboard covers the place the driver reports for the field, or probably does.
     UnderKeyboard,
+    /// Another app is in front.
+    OtherApp,
     /// No field, or more than one, fits.
     Missing,
 }
 
-/// Finds the tapped field in a newer frame: the one focused text field, or else the one field with
-/// the same role and label.
+/// The on-screen keyboard of one frame.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct KeyboardView {
+    pub visible: bool,
+    /// `elements` lists every key.
+    pub complete: bool,
+}
+
+/// Lowest place, as a part of the screen height, that no iOS keyboard reaches.
+const ABOVE_ANY_KEYBOARD: f64 = 0.5;
+
+/// Finds the tapped field in a newer frame of the same app: the one field with its role and label,
+/// and with the focus if the driver reports any.
 pub(crate) fn refind_field(
     elements: &[CoverElement],
-    keyboard_visible: bool,
+    keyboard: KeyboardView,
     field: &FieldIdentity,
 ) -> RefoundField {
-    let fields: Vec<&CoverElement> = elements
-        .iter()
-        .filter(|e| {
-            e.enabled
-                && !e.mirrored_text
-                && positive(&e.bounds)
-                && is_editable_text_role(&norm(&e.role))
-        })
-        .collect();
-    let focused: Vec<&CoverElement> = fields.iter().copied().filter(|e| e.focused).collect();
-    let candidates = if focused.is_empty() {
-        fields
-            .into_iter()
-            .filter(|e| norm(&e.role) == field.role && e.label == field.label)
-            .collect()
-    } else {
-        focused
-    };
-    let [found] = candidates.as_slice() else {
+    let focus_reported = elements.iter().any(|e| e.focused);
+    let mut fitting = elements.iter().filter(|e| field.fits(e));
+    let (Some(found), None) = (fitting.next(), fitting.next()) else {
         return RefoundField::Missing;
     };
-    if is_secure_element(found) {
+    if is_secure_element(found) || !is_open_field(found) || (focus_reported && !found.focused) {
         return RefoundField::Missing;
     }
-    let ref_id = found.ref_id.clone();
+    let y = center(&found.bounds).1;
     let keys_top = elements
         .iter()
         .filter(|e| norm(&e.role) == "keyboardkey" && positive(&e.bounds))
         .map(|e| e.bounds.y)
         .reduce(f64::min);
-    match keys_top {
-        Some(top) if center(&found.bounds).1 >= top => RefoundField::UnderKeyboard,
-        None if keyboard_visible => RefoundField::KeysUnknown {
-            ref_id,
-            bounds: found.bounds.clone(),
-        },
-        _ => RefoundField::Clear { ref_id },
+    if keys_top.is_some_and(|top| y >= top) {
+        return RefoundField::UnderKeyboard;
+    }
+    let ref_id = found.ref_id.clone();
+    if keyboard.visible && keyboard.complete && keys_top.is_some() {
+        return RefoundField::Clear { ref_id };
+    }
+    // Keys are missing from the list, so they say little about a low field that never moved.
+    let screen_bottom = elements
+        .iter()
+        .filter(|e| positive(&e.bounds))
+        .map(|e| e.bounds.y + e.bounds.height)
+        .fold(0.0, f64::max);
+    let moved = (found.bounds.y - field.bounds.y).abs() > EPS;
+    if (keyboard.visible || keys_top.is_some()) && !moved && y > screen_bottom * ABOVE_ANY_KEYBOARD
+    {
+        return RefoundField::UnderKeyboard;
+    }
+    RefoundField::LookAgain {
+        ref_id,
+        bounds: found.bounds,
     }
 }
 

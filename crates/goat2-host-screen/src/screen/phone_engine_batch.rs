@@ -394,10 +394,10 @@ impl Goat2PhoneEngine {
                     step_receipt.insert("value".into(), reply.value.clone());
                     receipts.push(Value::Object(step_receipt));
 
-                    if let Some(img) = reply.image.take() {
-                        if let Some(old) = last_image.replace(img) {
-                            forget_picture(&mut receipts, &old.image_ref);
-                        }
+                    if let Some(img) = reply.image.take()
+                        && let Some(old) = last_image.replace(img)
+                    {
+                        forget_picture(&mut receipts, &old.image_ref);
                     }
 
                     // Update snapshot/foreground tracking.

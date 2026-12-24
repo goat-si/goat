@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::api::{Caller, ErrorCode, SurfaceResult};
 use crate::core::Host;
+use crate::device::operations::png_dimensions;
 use crate::device::{
     AgentDeviceTargetInfo, DeviceCloseInput, DeviceError, DeviceHostStatus, DeviceHostSummary,
     DeviceOpenInput, DevicePlatform, DeviceScreenshot, DeviceServiceState, DeviceSession,
@@ -407,20 +408,6 @@ pub(crate) fn screenshot_failure_text(err: &DeviceError) -> String {
     } else {
         err.message.clone()
     }
-}
-
-/// Extract `(width, height)` from a PNG IHDR header (GOAT 1 `handlers.ts:339-349`).
-pub(crate) fn png_dimensions(png: &[u8]) -> (u32, u32) {
-    if png.len() < 24
-        || png[0..8] != [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
-        || &png[12..16] != b"IHDR"
-    {
-        return (0, 0);
-    }
-    (
-        u32::from_be_bytes([png[16], png[17], png[18], png[19]]),
-        u32::from_be_bytes([png[20], png[21], png[22], png[23]]),
-    )
 }
 
 fn resolve_host_id(
@@ -950,7 +937,7 @@ async fn handle_screenshot<B: DeviceBackend + ?Sized>(
                 err.retryable,
             ))
         })?;
-    let (pw, ph) = png_dimensions(&shot.bytes);
+    let (pw, ph) = png_dimensions(&shot.bytes).unwrap_or_default();
     let device_json = state
         .devices
         .iter()
