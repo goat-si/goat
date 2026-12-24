@@ -1,6 +1,7 @@
 // The workspace rail: its button props helpers and the destination table (labels, icons, badges, rail items).
 import { type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
+import { RailBadge } from "../shell/RailBadge.tsx";
 import { RailArtifacts } from "../artifacts/RailArtifacts.tsx";
 import { ArtifactsIcon } from "../artifacts/ArtifactIcons.tsx";
 import { RailMedia } from "../media-gen/RailMedia.tsx";
@@ -101,7 +102,7 @@ export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setU
               ...(uiMode === "inbox" ? { "aria-current": "page" as const } : {}),
             },
           ), trigger)} />
-          {inbox.count > 0 ? <P.RailBadge count={inbox.count} /> : null}
+          {inbox.count > 0 ? <RailBadge count={inbox.count} /> : null}
         </div>
       ),
     },
