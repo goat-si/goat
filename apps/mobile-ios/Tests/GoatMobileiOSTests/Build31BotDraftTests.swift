@@ -221,6 +221,20 @@ final class Build31BotDraftTests: XCTestCase {
         XCTAssertNil(store.draft(for: try XCTUnwrap(model.draftKey)))
     }
 
+    func testADraftForTheOnlyOtherBotIsRefusedWhenThatBotIsGone() async throws {
+        let model = await open()
+        try pick("Ops", in: model)
+        model.composerText = "Night build failed"
+        let service = ScriptedGoatBotService(bots: [bot("main", "GOAT")])
+        let again = await open(service)
+        let before = again.composerText
+        again.sendWithComposerTriggers()
+        XCTAssertEqual(again.unknownBotHandle, "@Ops")
+        XCTAssertEqual(again.composerText, before)
+        let sent = await service.sent
+        XCTAssertTrue(sent.isEmpty)
+    }
+
     // MARK: A queued message being changed
 
     private func editing() async -> GoatBotFullViewModel {

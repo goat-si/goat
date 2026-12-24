@@ -60,8 +60,9 @@ Read from the code at the baseline:
 
 - A search hit or a link to a message in a bot's conversation opens the chat and does not scroll to the message.
 - A secret of a bot in the Inbox takes two taps, one to the chat and one to the thread.
-- A closed chat tab opens its bot, on the chat it shows. A bot card without `botId`, from an older host or a search, opens the only bot of its
-  computer.
+- A chat tab known to be closed and a channel's conversation open as a thread since the release build (`2026-12-24-ios-build31-ship.md`). A closed
+  tab of a bot that several computers share still opens its bot, because a relayed roster leaves closed tabs out. A bot card without
+  `botId`, from an older host or a search, opens the only bot of its computer.
 - A thread's Files page opened by a link on iPad still shows the thread beside it, also for a bot.
 - A chat opened without a computer (`goatBot()`, from the dock) is not recognised as already open when several computers have a main bot. A
   link then opens the named chat above it.

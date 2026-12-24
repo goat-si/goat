@@ -131,7 +131,8 @@ struct GoatBotLinkedPromptNotice: View {
     var notices = ThreadLinkedPromptNotices.shared
 
     var body: some View {
-        if let key = viewModel.chatDraftKey, notices.byDraftKey[key] != nil {
+        // Replace would overwrite a queued message that is being edited.
+        if viewModel.queuedEdit == nil, let key = viewModel.chatDraftKey, notices.byDraftKey[key] != nil {
             ThreadLinkedPromptNoticeView(
                 key: key, isKorean: GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), notices: notices
             ) { prompt in
