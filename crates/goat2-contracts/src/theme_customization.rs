@@ -636,14 +636,14 @@ impl AppearanceRestylingGuide {
             review: "Each appearance.theme_set shows for 15 seconds. Unless the person presses Keep, GOAT goes back to the look before it. Tell them so.".into(),
             color_roles: THEME_COLOR_ROLES.iter().map(|r| (*r).to_owned()).collect(),
             colors: "Set roles in colors, or in variants.light and variants.dark so the theme follows the person's mode. Roles left out keep the default look. Text needs 4.5:1 contrast on its surface, accentForeground 3:1 on accent.".into(),
-            css: "Use the selectors in cssHooks. Allowed: color, background, border, outline, shadow, radius, font family, weight and style, letter spacing, line height. Refused: anything that hides, moves or resizes controls, @import, @font-face, image-set(), src(), backslashes in a url, and every url() except data: and #id.".into(),
+            css: "Name a selector of cssHooks in every rule. Allowed: color, background, border up to 4px, outline up to 16px, shadow up to 32px, radius, font family, weight and style, letter spacing, line height (a number or px). A variable may be a color, never a length, and text and icon colors must be visible. Refused: anything that hides, moves or resizes controls, @import, @font-face, image-set(), src(), backslashes in a url, and every url() except data: and #id.".into(),
             css_max_bytes: crate::appearance::THEME_CSS_MAX_BYTES as u32,
             css_hooks: THEME_CSS_HOOKS
                 .iter()
                 .map(|h| (h.selector.to_owned(), h.styles.to_owned()))
                 .collect(),
             background_image: "A picture of up to 16 MB (JPEG, PNG or WebP) belongs to one theme and is added by the person in Settings > Appearance. You cannot upload one: ask the person. It shows as environmentTheme.backgroundImage and stays when you set the same themeId again. For a small pattern use background-image with a data: url in css. Keep the message and sidebar surfaces opaque enough to read.".into(),
-            sidebar_row_slots: "layout.sidebarRowSlots arranges thread rows: top, middle, bottom and hidden list items left to right. Items: projectIcon, projectName, title (title:truncate, title:wrap), environment and branch (add :wide or :compact), terminals, subagents, pullRequest, issues, agents, time, spacer. Use each once, spacer up to 6 times. Items on no line are not drawn; title cannot be hidden. keep may name middle and bottom, lines that stay even when empty. {} is the default row. A person can set this too, and theme_set layout replaces the whole layout, so send back the slots you want to keep.".into(),
+            sidebar_row_slots: "layout.sidebarRowSlots arranges thread rows: top, middle, bottom and hidden list items left to right. Items: projectIcon, projectName, title (title:truncate, title:wrap), environment and branch (add :wide or :compact), terminals, subagents, pullRequest, issues, agents, time, spacer. Use each once, spacer up to 6 times. Items on no line are not drawn, except title: it cannot be hidden and goes on the middle line. keep may name middle and bottom, lines that stay even when empty. {} is the default row. A person can set this too, and theme_set layout replaces the whole layout, so send back the slots you want to keep.".into(),
         }
     }
 }

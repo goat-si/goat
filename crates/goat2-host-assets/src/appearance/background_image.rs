@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
 use goat2_contracts::{
     ClientAppearanceSettings, EnvironmentThemeRecord, THEME_BACKGROUND_MAX_BYTES,
@@ -219,9 +219,14 @@ impl AppearanceStore {
         Some((image.clone(), std::fs::read(&path).ok()?))
     }
 
-    /// Deletes pictures nothing in the settings mentions. Best effort: a file left behind goes next time.
+    /// Deletes pictures nothing in the settings mentions. Best effort: a file left behind goes next time. Never waits
+    /// for an upload being written, which cleans up itself: this also runs where a window's commands are answered.
     pub(super) fn sweep_backgrounds(&self) {
-        let _guard = self.backgrounds.lock();
+        let _guard = match self.backgrounds.lock.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
         self.sweep_locked();
     }
 

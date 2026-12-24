@@ -377,7 +377,7 @@ pub fn apply_person_patch(
         }
     }
     if custom_themes_changed {
-        check_total_size(&next)?;
+        check_total_size(&next, settings)?;
     }
     *settings = next;
     Ok(())
@@ -432,14 +432,28 @@ fn apply_person_layout(settings: &mut ClientAppearanceSettings, change: &Appeara
     }
 }
 
-fn check_total_size(settings: &ClientAppearanceSettings) -> Result<(), String> {
-    let css: usize = settings
+/// Bytes of the saved themes' CSS, and of all settings as JSON.
+fn sizes(settings: &ClientAppearanceSettings) -> (usize, usize) {
+    let css = settings
         .custom_themes
         .iter()
         .filter_map(|t| t.css.as_ref().map(String::len))
         .sum();
     let json = serde_json::to_vec(settings).map_or(usize::MAX, |bytes| bytes.len());
+    (css, json)
+}
+
+/// Refuses a save above the limits, unless it makes the themes of someone already above them smaller.
+fn check_total_size(
+    next: &ClientAppearanceSettings,
+    current: &ClientAppearanceSettings,
+) -> Result<(), String> {
+    let (css, json) = sizes(next);
     if css > CUSTOM_THEMES_CSS_MAX_BYTES || json > MAX_SETTINGS_JSON_BYTES {
+        let (css_now, json_now) = sizes(current);
+        if css <= css_now && json < json_now {
+            return Ok(());
+        }
         return Err(
             "customThemes: the saved themes are too large together; remove one first".into(),
         );

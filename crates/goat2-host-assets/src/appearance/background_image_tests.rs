@@ -355,5 +355,14 @@ fn uploads_and_saves_at_once_never_lose_a_picture() {
                 }
             });
         }
+        // A client that does not know pictures saves its whole list meanwhile; each save also cleans up.
+        scope.spawn(|| {
+            for _ in 0..80 {
+                save_themes(&store, ["a", "b", "c", "d"].map(theme).to_vec());
+            }
+        });
     });
+    for id in ["a", "b", "c", "d"] {
+        assert!(store.read_background(id, None).is_some(), "{id}");
+    }
 }

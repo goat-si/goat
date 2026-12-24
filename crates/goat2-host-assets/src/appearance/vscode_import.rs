@@ -506,7 +506,8 @@ fn parse_color_function(raw: &str) -> Option<(Rgb, f64)> {
             Some(percent) => percent.parse::<f64>().ok()? / 100.0,
             None => s.parse::<f64>().ok()?,
         };
-        v.is_finite().then_some(v)
+        // Far beyond any color; larger numbers would overflow in the math below.
+        (v.abs() <= 1_000.0).then_some(v)
     };
     let (channels, alpha) = match rest.split_once('/') {
         Some((channels, alpha)) => (channels, number(alpha.trim())?.clamp(0.0, 1.0)),

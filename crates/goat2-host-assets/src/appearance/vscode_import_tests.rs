@@ -120,6 +120,8 @@ fn what_is_not_a_theme_is_refused() {
     for bad in [
         r#"{"tokenColors": []}"#,
         r#"{"colors": {"editor.background": "red"}}"#,
+        // Too large for any color: the math on it would overflow into black on black.
+        r#"{"colors": {"editor.background": "color(srgb 1e308 1e308 1e308)"}}"#,
     ] {
         assert_eq!(import(bad), ThemeImportError::NoBackground, "{bad}");
     }
