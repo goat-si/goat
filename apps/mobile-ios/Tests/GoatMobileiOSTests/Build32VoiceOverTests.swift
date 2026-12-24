@@ -28,6 +28,45 @@ final class Build32VoiceOverTests: XCTestCase {
         assertReads(["diff 불러오는 중"], not: ["Loading"], in: labels(ThreadInlineDiffLoadingView()))
     }
 
+    /// These rows keep the English in their state, so what they draw is what counts.
+    func testTheRowsDrawTheirEnglishStatesInKorean() async {
+        assertReads(["출력을 더 이상 볼 수 없습니다."], not: ["no longer"], in: labels(
+            ThreadInlineDiffNoteView(message: "Output is no longer available.", onRetry: nil, onOpenFullDiff: nil)
+        ))
+
+        let model = ThreadDetailViewModel(threadID: "b32", client: PreviewGoatCoreClient(
+            snapshot: TestGoatCoreClient.sampleSnapshot, page2Threads: [], messagesByThreadID: [:]
+        ))
+        let live = labels(VStack {
+            ForEach(["Thinking", "Waiting on 2 subagents"], id: \.self) { label in
+                ThreadFeedRowView(
+                    row: .thinking(id: label, label: label), viewModel: model, disclose: { $0() }, onOpenThread: nil, onOpenTurnDiff: nil
+                )
+            }
+        })
+        assertReads(["생각 중", "서브에이전트 2개를 기다리는 중"], not: ["Thinking", "Waiting"], in: live)
+
+        struct Refused: LocalizedError { var errorDescription: String? { "HTTP 500" } }
+        let command = ThreadFeedActivity(
+            id: "b32-output", createdAt: Date(timeIntervalSince1970: 1_800_000_000), runID: "r1", kind: .commandExecution, lifecycle: .completed,
+            callText: "ls", outputOmitted: true
+        )
+        let screen = Build25Screen(
+            ThreadWorkActivityRowView(
+                row: ThreadWorkActivityRow(activity: command, isLive: false, standInGroupID: nil, standInLabel: nil),
+                isExpanded: true, isCopied: false, onToggle: {}, onCopied: {}, onOpenThread: nil,
+                turnItemDetailLoader: { _, _ in throw Refused() }, currentThreadID: "b32"
+            ).environment(\.locale, Self.ko),
+            size: CGSize(width: 393, height: 400)
+        )
+        defer { screen.close() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !screen.labels.contains(where: { $0.contains("HTTP 500") }), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        assertReads(["출력을 불러오지 못했습니다: HTTP 500"], not: ["Couldn't load"], in: screen.settled().labels)
+    }
+
     func testTheVoiceButtonReadsKorean() {
         assertReads(["라이브 음성 시작"], not: ["live voice"], in: labels(ThreadLiveVoiceEntryButton(enabled: true, isSessionActive: false, action: {})))
         assertReads(["라이브 음성 열기"], not: ["live voice"], in: labels(ThreadLiveVoiceEntryButton(enabled: true, isSessionActive: true, action: {})))

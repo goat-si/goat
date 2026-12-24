@@ -51,20 +51,30 @@ Plan audit by `gpt-6.1-terra` at xhigh: 2 High and 3 Medium findings, all taken 
 restoring of the window, the saved bot name, error sorting, more users of the shared error helper). No architect consultation ran:
 the work follows an existing pattern.
 
-Code review round 1 by \`claude-opus-5-6\` at high on \`4dd01bb3a0\`: 0 P0, 1 P1 (the live "Thinking" row was still English), 3 P2 and
-4 P3. All are fixed except the changed VoiceOver name above, which stays on purpose.
+Code review round 1 by `claude-opus-5-6` at high on `4dd01bb3a0`: 0 P0, 1 P1 (the live "Thinking" row was still English), 3 P2 and
+4 P3. All are fixed except the changed VoiceOver name above, which stays on purpose. Round 2 on 37fe1cbb12: GO, 0 P0 and 0 P1, 3 P3 (devlog formatting, no test of the drawn rows, two Korean
+forms of "starting"). All three are fixed after the review, in tests, one Korean value and this file.
 
 ## Proofs
 
 - New tests before the change: 18 of 18 failed. The appearance page test failed for a wrong reason (an empty tree) and was rewritten.
-- VoiceOver's reach on real iOS windows: \`Build32VoiceOverWindowTests\` and \`testPillsStayAboveSheetsAndLetOtherTouchesThrough\` pass on
+- VoiceOver's reach on real iOS windows: `Build32VoiceOverWindowTests` and `testPillsStayAboveSheetsAndLetOtherTouchesThrough` pass on
   the shared iPhone simulator inside a scratch host app. Without the cover call both fail, and without the calls on detach and teardown
   the first one fails. In the package's own runner both are skipped, because it has no window scene.
-- FINAL_GATES
+- Drawn rows: `testTheRowsDrawTheirEnglishStatesInKorean` fails when the three translation calls in the views are taken out.
+- Final code: `swift build --build-tests` with 0 warnings. `swift test` with 6,791 XCTest (92 skipped) and 904 Swift Testing tests, 0
+  failures, without the three link tests named under Baseline.
+- Two earlier full runs were not clean. The first had 1 failure (`testStalledBotHydrationRPCDoesNotBlockWorkspaceSnapshotBeyondGraceWindow`).
+  The second, at a load above 100, had 3 (`testALocalPictureIsReadOffTheMainThreadAndKept`, `testTimeGrowsWithTheTextOnly`,
+  `testBug4_EnqueueBotHydrationPrioritizesActiveMachineFirstBehindCap3Queue`). None covers code of this lane. The first passed 5 of 5
+  runs alone and the others 3 of 3.
+- `check-native-mobile-ratchets.ts --ios` passes and `check-discipline.ts` has 0 findings. The largest touched Swift file has 785 lines.
+- Catalog against the base: 0 keys dropped, 0 existing values changed, 0 empty values, placeholders equal in all nine languages.
 
 ## Not covered
 
-- NOT RUN: the app itself on a simulator or phone, paired with a computer, and VoiceOver by hand.
+- NOT RUN: the app itself on a simulator or phone, paired with a computer, VoiceOver by hand, and a check of the translations by native
+  speakers.
 - Still English outside Korean or in every language, and not part of the findings: the words of the call itself in seven languages
   (`LiveVoiceL10n`), the chrome of the pull request label, reviewer, edit and file screens, the bot profile form, and the
   verbs of screen steps (`ThreadScreenCellParser`).
