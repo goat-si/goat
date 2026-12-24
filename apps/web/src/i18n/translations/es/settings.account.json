@@ -145,6 +145,7 @@
   "settings.account.recovery.guardApprover": "Un ordenador nuevo solo puede conectarse si uno de los tuyos lo aprueba. Si cierras sesión aquí primero, ninguno de los que están encendidos ahora podrá aprobarlo.",
   "settings.account.recovery.guardHub": "Este ordenador es tu Hub principal y guarda tus bots y sus chats. Si cierras sesión primero, el Hub no podrá trasladarse al ordenador nuevo.",
   "settings.account.recovery.guardRecord": "La configuración compartida de tus ordenadores aún depende de este. Si cierras sesión ahora, el Hub podría detenerse hasta que haya suficientes encendidos.",
+  "settings.account.recovery.guardRecordUnhealthy": "La configuración compartida de tus ordenadores no se puede actualizar ahora mismo. Si cierras sesión antes de que vuelva a funcionar, recuperar el Hub puede ser más difícil.",
   "settings.account.recovery.guardTitle": "Antes de cerrar sesión",
   "settings.account.recovery.guardUnknown": "GOAT no puede ver tus otros ordenadores ahora mismo, así que no sabe si alguno podría aprobar uno nuevo después de cerrar sesión aquí.",
   "settings.account.recovery.guideAlready": "{machine} ya está conectado. Si no es el ordenador nuevo, conecta ahora el nuevo.",

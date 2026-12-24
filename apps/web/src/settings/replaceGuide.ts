@@ -19,8 +19,8 @@ export interface SignOutRisk {
   readonly hub: "here" | "moving" | "unconfirmed" | "elsewhere" | "none";
   /** last: no other computer is on to approve a new one. unknown: the fleet is not here, so GOAT cannot tell. */
   readonly approver: "other" | "last" | "unknown";
-  /** The shared control record would lose its majority without this computer, or is not healthy now. */
-  readonly recordNeedsThis: boolean;
+  /** The shared control record. needs_this: without this computer's vote it loses its majority. unhealthy: it does not work now. */
+  readonly record: "fine" | "needs_this" | "unhealthy";
 }
 
 const idOf = (m: FleetMachine): string => m.status.machine.nodeId;
@@ -28,12 +28,13 @@ const otherOnline = ({ fleet, localNodeId }: FleetView): FleetMachine[] =>
   (fleet?.machines ?? []).filter((m) => idOf(m) !== localNodeId && machineOnline(m.status));
 
 /** Votes of computers that are on, so this is stricter than the host's rule for removing one (account_replace_http.rs). */
-function recordNeedsThis(view: FleetView): boolean {
+function recordRisk(view: FleetView): SignOutRisk["record"] {
   const record = view.fleet?.controlPlane;
-  if (!record) return false;
-  if (record.state !== "healthy" || record.superseded === true || record.hasQuorum === false) return true;
+  if (!record) return "fine";
+  if (record.state !== "healthy" || record.superseded === true || record.hasQuorum === false) return "unhealthy";
+  if (!record.voterNodeIds.some((id) => id === view.localNodeId)) return "fine";
   const on = new Set(otherOnline(view).map(idOf));
-  return record.voterNodeIds.filter((id) => on.has(id)).length <= Math.floor(record.voterNodeIds.length / 2);
+  return record.voterNodeIds.filter((id) => on.has(id)).length > Math.floor(record.voterNodeIds.length / 2) ? "fine" : "needs_this";
 }
 
 export function signOutRisk(view: FleetView): SignOutRisk {
@@ -47,11 +48,11 @@ export function signOutRisk(view: FleetView): SignOutRisk {
     : hubId === null ? "none"
     : "elsewhere";
   const approver = fleet === null || localNodeId === undefined ? "unknown" : otherOnline(view).length > 0 ? "other" : "last";
-  return { hub, approver, recordNeedsThis: recordNeedsThis(view) };
+  return { hub, approver, record: recordRisk(view) };
 }
 
 export const needsSignOutWarning = (risk: SignOutRisk): boolean =>
-  risk.approver !== "other" || risk.recordNeedsThis || risk.hub === "here" || risk.hub === "moving" || risk.hub === "unconfirmed";
+  risk.approver !== "other" || risk.record !== "fine" || risk.hub === "here" || risk.hub === "moving" || risk.hub === "unconfirmed";
 
 export const fleetNodeIds = (fleet: FleetSnapshot): ReadonlySet<string> => new Set(fleet.machines.map(idOf));
 
@@ -103,6 +104,6 @@ export function replaceGuide(view: FleetView, known: ReadonlySet<string> | null,
     away: chosen !== null && target === null ? chosen.status.machine.name : null,
     hub,
     hubName: others.find((m) => idOf(m) === hubId)?.status.machine.name ?? null,
-    canSignOut: target !== null && (hub === "target" || hub === "third" || hub === "none") && !risk.recordNeedsThis,
+    canSignOut: target !== null && (hub === "target" || hub === "third" || hub === "none") && risk.record === "fine",
   };
 }

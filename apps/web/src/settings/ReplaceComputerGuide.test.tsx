@@ -106,6 +106,15 @@ it("goes on with a computer that was connected before the guide opened", async (
   expect(ui.find("[data-replace-wizard-token]"), "another one can still be connected").not.toBeNull();
 });
 
+it("ticks off a computer that was connected before once the Hub is moved to it", async () => {
+  const { report } = await openGuide(fleetOf("old", ["old"], HERE, NEW), hubStatus("old"));
+  expect(step("connect")).toBe("current");
+  await ui.click("[data-guide-move-hub]");
+  expect([step("connect"), step("hub")]).toEqual(["done", "current"]);
+  await report(fleetOf("new", ["new"], HERE, NEW), hubStatus("new"));
+  expect([step("connect"), step("hub"), step("sign-out")]).toEqual(["done", "done", "current"]);
+});
+
 it("asks which computer it is when several are on, and keeps the answer over a close", async () => {
   await openGuide(fleetOf("old", ["old"], HERE, NEW, THIRD), hubStatus("old"));
   expect(ui.find("[data-guide-target]")).toBeNull();
@@ -199,4 +208,15 @@ it("closes with Escape from inside a request", async () => {
   await tick();
   expect(ui.find("[data-recovery-dialog]")).toBeNull();
   expect(ui.find("[data-admission-request-id]"), "back in its corner").not.toBeNull();
+});
+
+it.each<[string, FleetSnapshot, string]>([
+  ["this computer's vote is needed", fleetOf("new", ["new", "old"], HERE, NEW), "record"],
+  ["the record is not healthy and this computer has no vote", { ...fleetOf("new", ["new"], HERE, NEW), controlPlane: { ...fleetOf("new", ["new"], HERE, NEW).controlPlane, state: "reconnecting" } } as FleetSnapshot, "record-unhealthy"],
+])("names the right reason before signing out when %s", async (_why, fleet, reason) => {
+  await openGuide(fleet, hubStatus("new"));
+  expect(signOut()).toBeNull();
+  await ui.click("[data-replace-wizard-done]");
+  await ui.click("[data-account-sign-out]");
+  expect([...ui.container.querySelectorAll<HTMLElement>("[data-sign-out-reason]")].map((p) => p.dataset.signOutReason)).toEqual([reason]);
 });

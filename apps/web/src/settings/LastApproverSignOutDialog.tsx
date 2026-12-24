@@ -34,7 +34,8 @@ export function LastApproverSignOutDialog({ risk, onReplace, onSignOut, onClose 
       {risk.hub === "here" ? <p data-sign-out-reason="hub" style={DIALOG_TEXT}>{webT("settings.account.recovery.guardHub")}</p> : null}
       {risk.hub === "moving" ? <p data-sign-out-reason="moving" style={DIALOG_TEXT}>{webT("settings.account.recovery.guideMoving")}</p> : null}
       {risk.hub === "unconfirmed" ? <p data-sign-out-reason="unconfirmed" style={DIALOG_TEXT}>{webT("settings.account.recovery.guideHubUnseen")}</p> : null}
-      {risk.recordNeedsThis && risk.hub !== "here" ? <p data-sign-out-reason="record" style={DIALOG_TEXT}>{webT("settings.account.recovery.guardRecord")}</p> : null}
+      {risk.record === "needs_this" && risk.hub !== "here" ? <p data-sign-out-reason="record" style={DIALOG_TEXT}>{webT("settings.account.recovery.guardRecord")}</p> : null}
+      {risk.record === "unhealthy" && (risk.hub === "elsewhere" || risk.hub === "none") ? <p data-sign-out-reason="record-unhealthy" style={DIALOG_TEXT}>{webT("settings.account.recovery.guardRecordUnhealthy")}</p> : null}
       <p style={DIALOG_TEXT}>{webT("settings.account.recovery.guardAdvice", { action: webT("settings.account.recovery.replaceAction") })}</p>
     </RecoveryDialog>
   );

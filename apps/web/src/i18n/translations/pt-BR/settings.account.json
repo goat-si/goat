@@ -145,6 +145,7 @@
   "settings.account.recovery.guardApprover": "Um computador novo só se conecta quando um dos seus computadores aprova. Se você sair daqui primeiro, nenhum dos computadores ligados agora poderá aprovar o novo.",
   "settings.account.recovery.guardHub": "Este computador é seu Hub principal e guarda seus bots e as conversas deles. Se você sair primeiro, o Hub não poderá ir para o computador novo.",
   "settings.account.recovery.guardRecord": "As configurações compartilhadas dos seus computadores ainda dependem deste. Se você sair agora, o Hub pode parar até que outros suficientes estejam ligados.",
+  "settings.account.recovery.guardRecordUnhealthy": "As configurações compartilhadas dos seus computadores não podem ser atualizadas agora. Se você sair antes que isso volte a funcionar, pode ser mais difícil recuperar o Hub.",
   "settings.account.recovery.guardTitle": "Antes de sair",
   "settings.account.recovery.guardUnknown": "O GOAT não consegue ver seus outros computadores agora, então não sabe se algum deles poderia aprovar um computador novo depois que você sair daqui.",
   "settings.account.recovery.guideAlready": "{machine} já está conectado. Se não for o computador novo, conecte o novo agora.",

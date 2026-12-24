@@ -106,6 +106,7 @@ it("checks again from the row when the check could not tell", async () => {
 it("says when a reinstall failed, not only what was wrong before", async () => {
   const { row } = await show(provider({ status: "error", auth: { status: "unknown" }, message: "codex exited with code 1" }, { install: { driver: "codex", operationId: "op", phase: "failed", downloadedBytes: 0, totalBytes: null, version: null, installedVersion: null, canRemove: false, message: "The download stopped." } }));
   expect(row.textContent).toContain("The download stopped.");
+  expect(row.textContent, "a later check can find another fault").toContain("codex exited with code 1");
 });
 
 it("keeps the details within reach where neither a command nor a guide is known", async () => {

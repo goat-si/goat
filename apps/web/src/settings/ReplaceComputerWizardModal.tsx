@@ -71,7 +71,7 @@ function Guide({ wizard, view, onSignOut }: ReplaceComputerWizardModalProps) {
           {guide.joinedNow ? null : <ConnectHelp wizard={wizard} />}
         </Step>
         <Step id="hub" number={2} done={moved && confirmed} current={confirmed && !moved} title={webT("settings.account.recovery.guideHub")}>
-          <HubStep guide={guide} view={view} />
+          <HubStep guide={guide} view={view} onChoose={wizard.pick} />
         </Step>
         <Step id="sign-out" number={3} done={false} current={guide.canSignOut && confirmed} title={webT("settings.account.recovery.guideSignOut")}>
           <p style={DIALOG_NOTE}>{guide.canSignOut && target !== null ? webT("settings.account.recovery.guideSignOutReady", { machine: nameOf(target) }) : webT("settings.account.recovery.guideSignOutWait")}</p>
@@ -108,7 +108,7 @@ function Step({ id, number, done, current, title, children }: { readonly id: str
 }
 
 /** Moving the Hub from here, with the fleet's own confirmed switch and its own reasons when it cannot. */
-function HubStep({ guide, view }: { readonly guide: ReplaceGuide; readonly view: FleetView }) {
+function HubStep({ guide, view, onChoose }: { readonly guide: ReplaceGuide; readonly view: FleetView; readonly onChoose: (nodeId: string) => void }) {
   const webT = useWebT();
   const [busy, setBusy] = useState(false);
   const [asked, setAsked] = useState(false);
@@ -132,6 +132,8 @@ function HubStep({ guide, view }: { readonly guide: ReplaceGuide; readonly view:
   const reason = hubDisabledReasonText(check.disabledReason, webT);
   const run = async () => {
     if (move === undefined) return;
+    // Moving the Hub to it says that this is the one, also when it was connected before the guide opened.
+    onChoose(target.status.machine.nodeId);
     setBusy(true);
     setError(null);
     setAsked(false);

@@ -145,6 +145,7 @@
   "settings.account.recovery.guardApprover": "Ein neuer Computer kann sich nur verbinden, wenn einer deiner Computer ihn freigibt. Wenn du dich hier zuerst abmeldest, kann keiner der gerade eingeschalteten Computer den neuen freigeben.",
   "settings.account.recovery.guardHub": "Dieser Computer ist dein Haupt-Hub mit deinen Bots und ihren Chats. Wenn du dich zuerst abmeldest, kann der Hub nicht auf deinen neuen Computer umziehen.",
   "settings.account.recovery.guardRecord": "Die gemeinsamen Einstellungen deiner Computer hängen noch von diesem ab. Wenn du dich jetzt abmeldest, bleibt der Hub eventuell stehen, bis genug andere eingeschaltet sind.",
+  "settings.account.recovery.guardRecordUnhealthy": "Die gemeinsamen Einstellungen deiner Computer lassen sich gerade nicht aktualisieren. Wenn du dich abmeldest, bevor das wieder geht, lässt sich der Hub eventuell schwerer wiederherstellen.",
   "settings.account.recovery.guardTitle": "Bevor du dich abmeldest",
   "settings.account.recovery.guardUnknown": "GOAT sieht deine anderen Computer gerade nicht und kann nicht sagen, ob einer davon nach deiner Abmeldung einen neuen Computer freigeben könnte.",
   "settings.account.recovery.guideAlready": "{machine} ist bereits verbunden. Falls das nicht der neue Computer ist, verbinde jetzt den neuen.",

@@ -145,6 +145,7 @@
   "settings.account.recovery.guardApprover": "新しいコンピューターは、お使いのコンピューターのいずれかが承認すると接続できます。先にここでサインアウトすると、現在起動中のコンピューターの中に承認できるものがなくなります。",
   "settings.account.recovery.guardHub": "このコンピューターは、ボットと会話を保管するメインHubです。先にサインアウトすると、Hubを新しいコンピューターに移せません。",
   "settings.account.recovery.guardRecord": "共有設定の維持に、まだこのコンピューターが必要です。今サインアウトすると、ほかのコンピューターが十分に起動するまでHubが止まることがあります。",
+  "settings.account.recovery.guardRecordUnhealthy": "コンピューター間の共有設定を現在更新できません。元に戻る前にサインアウトすると、Hubの復旧が難しくなることがあります。",
   "settings.account.recovery.guardTitle": "サインアウトする前に",
   "settings.account.recovery.guardUnknown": "現在、ほかのコンピューターの状態を確認できません。ここでサインアウトした後に、新しいコンピューターを承認できるものがあるか分かりません。",
   "settings.account.recovery.guideAlready": "{machine}はすでに接続されています。新しいコンピューターでない場合は、ここで新しいほうを接続してください。",

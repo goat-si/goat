@@ -145,6 +145,7 @@
   "settings.account.recovery.guardApprover": "新电脑需要您的一台电脑批准后才能连接。如果先在这里退出登录，当前开机的电脑中就没有可以批准新电脑的了。",
   "settings.account.recovery.guardHub": "此电脑是您的主 Hub，保存着机器人及其对话。如果先退出登录，Hub 将无法移到新电脑。",
   "settings.account.recovery.guardRecord": "您的电脑之间的共享设置仍依赖此电脑。如果现在退出登录，在足够多的其他电脑开机之前，Hub 可能会停止运行。",
+  "settings.account.recovery.guardRecordUnhealthy": "您的电脑之间的共享设置目前无法更新。如果在恢复正常之前退出登录，Hub 可能会更难恢复。",
   "settings.account.recovery.guardTitle": "退出登录之前",
   "settings.account.recovery.guardUnknown": "GOAT 目前看不到您的其他电脑，因此无法判断您在此退出后是否还有电脑可以批准新电脑。",
   "settings.account.recovery.guideAlready": "{machine} 已经连接。如果它不是新电脑，请现在连接新电脑。",

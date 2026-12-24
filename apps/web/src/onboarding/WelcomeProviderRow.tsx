@@ -288,6 +288,8 @@ function StepHelp({ driver, entry, error, step, failed, installMessage, label, o
   const reinstall = step === "repair" && entry?.install?.phase === "failed" ? entry.install.message ?? tr("providers.install.failed", { name: label }) : null;
   const told = reinstall ?? (broken || byHand || step === "attention" || step === "recheck" || step === "sign_in_check" ? reason : null);
   const why = error ?? (failed ? installMessage : told) ?? (entry ? null : tr("welcome.providers.notListed", { name: label }));
+  // The last reinstall can have failed for another reason than the one the check gives now.
+  const alsoTold = reinstall !== null && error === null && reason !== null && reason !== reinstall ? reason : null;
   const command =
     step === "sign_in_manual" ? signInCommand : failed || step === "install_manual" || (step === "repair_manual" && !NO_REINSTALL.has(driver)) || !entry ? installCommand : null;
   const recheck = step === "install_manual" || step === "repair_manual" || step === "sign_in_manual" || step === "sign_in_check" || step === "recheck" || step === "no_models";
@@ -306,6 +308,7 @@ function StepHelp({ driver, entry, error, step, failed, installMessage, label, o
       ) : failed ? (
         <p className="welcome-provider-error-text" role="alert">{tr("providers.install.failed", { name: label })}</p>
       ) : null}
+      {alsoTold !== null ? <p className="welcome-provider-error-text"><HostErrorText message={alsoTold} /></p> : null}
       {command !== null ? <span className="welcome-provider-fallback-hint">{tr("welcome.providers.manualInstallHint")}</span> : null}
       {byHand && guide !== null ? <span className="welcome-provider-fallback-hint">{tr("welcome.providers.manualGuide")}</span> : null}
       {command !== null ? <CommandLine command={command} /> : null}
