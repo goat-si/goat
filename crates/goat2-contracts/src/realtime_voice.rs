@@ -175,6 +175,19 @@ pub struct LiveVoiceTtsRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub model: Option<String>,
+    /// The Live Voice session this is spoken in. Its barge-in stops the synthesis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub session_id: Option<String>,
+    /// The turn the text answers. Text of a turn that is over is not spoken.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_opt"
+    )]
+    #[ts(optional, as = "Option<u64>")]
+    #[schemars(with = "Option<u64>")]
+    pub turn_id: Option<u64>,
 }
 
 /// Non-negotiable authentication boundary enforced per transport.

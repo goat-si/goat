@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { LiveV2Payload, LiveV2Work, LiveV2Caption } from "@goat2/contracts-rs";
+import { liveTranscriptFixtures } from "./fixtures.ts";
 import {
-  liveTranscriptFixtures,
   createLiveTimeline,
   reduceLiveTimeline,
   normalizeDisplay,

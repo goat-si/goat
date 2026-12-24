@@ -5,6 +5,9 @@ use super::*;
 use receipts::{Receipt, Record, digest};
 
 pub(super) struct Proposal {
+    approval: LiveV2Approval,
+    request: Id,
+    selected: Id,
     text: String,
     mode: InputMode,
     pub(super) deadline: Instant,
@@ -31,6 +34,55 @@ fn route(goal: &str) -> (&str, Activity, InputMode, bool) {
         }
     };
     (path, activity, InputMode::Followup, true)
+}
+
+/// The exact thing a person approves: this request, on this target, by this action, with this text.
+fn seal(
+    request: &Id,
+    selected: &Id,
+    action: &str,
+    mode: &InputMode,
+    text: &str,
+) -> LiveResult<LiveV2Approval> {
+    let mode = match mode {
+        InputMode::Steer => "steer",
+        _ => "queue",
+    };
+    let digest = digest(&[
+        "live-approval-v1",
+        request.as_str(),
+        selected.as_str(),
+        action,
+        mode,
+        text,
+    ]);
+    Ok(LiveV2Approval {
+        action: Id::new(action).ok_or(Code::InvalidFrame)?,
+        text: input(text)?,
+        digest: Id::new(digest).ok_or(Code::Limit)?,
+    })
+}
+
+impl Proposal {
+    /// Seal what is about to be sent again. It must be what the person approved.
+    fn unchanged(&self) -> bool {
+        seal(
+            &self.request,
+            &self.selected,
+            self.approval.action.as_str(),
+            &self.mode,
+            &self.text,
+        )
+        .is_ok_and(|now| now == self.approval)
+    }
+}
+
+/// Characters that make shown text differ from sent text: controls, direction overrides and
+/// invisible separators. Joiners stay, because emoji and several scripts need them.
+fn deceptive(c: char) -> bool {
+    (c.is_control() && c != '\n' && c != '\t')
+        || matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
 }
 
 impl Call {
@@ -115,7 +167,7 @@ impl Bridge {
         if goal.chars().count() > 240
             || goal.lines().count() > 5
             || goat2_secret_redaction::redact_text(goal) != goal
-            || goal.contains('\r')
+            || goal.chars().any(deceptive)
         {
             return Err(Code::InvalidFrame);
         }
@@ -163,10 +215,16 @@ impl Bridge {
             let mut j = Job::new(s, title, activity)?;
             let job = j.work.job_id.clone();
             j.transition(State::NeedsConfirmation, text);
-            j.work.request_id = Some(fresh()?);
+            let request = fresh()?;
+            let approval = seal(&request, &s.selected, title, &mode, text)?;
+            j.work.request_id = Some(request.clone());
+            j.work.approval = Some(Box::new(approval.clone()));
             j.work.actions = vec![Action::Approve, Action::Decline];
             j.work.links.push(label);
             j.pending = Some(Proposal {
+                approval,
+                request,
+                selected: s.selected.clone(),
                 text: text.to_owned(),
                 mode,
                 deadline: Instant::now() + Duration::from_secs(90),
@@ -191,12 +249,17 @@ impl Bridge {
         s: &LiveScope,
         event: &Id,
         request: &Id,
-        approve: bool,
+        decision: LiveDecision,
     ) -> LiveResult<Work> {
+        let (approve, shown) = match &decision {
+            LiveDecision::Decline => (false, None),
+            LiveDecision::Approve(digest) => (true, digest.as_ref()),
+        };
         let fingerprint = digest(&[
             "decision",
             request.as_str(),
             if approve { "yes" } else { "no" },
+            shown.map_or("", Id::as_str),
         ]);
         let (work, proposal) = self.with_call(s, |c| {
             if let Some(w) = c.prior(event, &fingerprint)? {
@@ -207,6 +270,14 @@ impl Bridge {
                 .values_mut()
                 .find(|j| j.work.request_id.as_ref() == Some(request))
                 .ok_or(Code::NotAllowed)?;
+            // Check before consuming: an approval of anything else leaves the request open.
+            if approve
+                && j.pending
+                    .as_ref()
+                    .is_some_and(|p| shown != Some(&p.approval.digest))
+            {
+                return Err(Code::NotAllowed);
+            }
             let p = j.pending.take().ok_or(Code::NotAllowed)?;
             let next = if p.deadline <= Instant::now() {
                 j.transition(State::Expired, "Confirmation expired");
@@ -249,6 +320,9 @@ impl Bridge {
     }
 
     async fn enqueue(&self, s: &LiveScope, p: Proposal) -> LiveResult<Work> {
+        if s.selected != p.selected || !p.unchanged() {
+            return Err(Code::NotAllowed);
+        }
         let mut r = p.record;
         r.after = self
             .host

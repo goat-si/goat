@@ -78,7 +78,7 @@ async fn live_authority_revokes_queued_work_and_proposals() {
     assert_eq!(w.activity, Some(Activity::ThreadDispatch));
     alive.store(false, Ordering::Release);
     assert!(
-        b.decide(&s, &fresh(), &w.request_id.unwrap(), true)
+        b.decide(&s, &fresh(), w.request_id.as_ref().unwrap(), yes(&w))
             .await
             .is_err()
     );
@@ -96,7 +96,7 @@ async fn expire_decline_and_cancel_are_single_use() {
         .propose(&s, &fresh(), &input("screen.tab observe"))
         .await
         .unwrap();
-    let request = w.request_id.unwrap();
+    let request = w.request_id.clone().unwrap();
     assert_eq!(w.activity, Some(Activity::Browser));
     b.with_call(&s, |c| {
         c.jobs
@@ -110,21 +110,27 @@ async fn expire_decline_and_cancel_are_single_use() {
     })
     .unwrap();
     assert_eq!(
-        b.decide(&s, &fresh(), &request, true).await.unwrap().state,
+        b.decide(&s, &fresh(), &request, yes(&w))
+            .await
+            .unwrap()
+            .state,
         State::Expired
     );
-    assert!(b.decide(&s, &fresh(), &request, true).await.is_err());
+    assert!(b.decide(&s, &fresh(), &request, yes(&w)).await.is_err());
     let w = b
         .propose(&s, &fresh(), &input("screen.phone observe"))
         .await
         .unwrap();
     let key = fresh();
-    let req = w.request_id.unwrap();
+    let req = w.request_id.clone().unwrap();
     assert_eq!(
-        b.decide(&s, &key, &req, false).await.unwrap().state,
+        b.decide(&s, &key, &req, LiveDecision::Decline)
+            .await
+            .unwrap()
+            .state,
         State::Declined
     );
-    assert!(b.decide(&s, &key, &req, true).await.is_err());
+    assert!(b.decide(&s, &key, &req, yes(&w)).await.is_err());
     let w = b
         .propose(&s, &fresh(), &input("task.create inspect"))
         .await
@@ -134,7 +140,7 @@ async fn expire_decline_and_cancel_are_single_use() {
         State::Cancelled
     );
     assert!(
-        b.decide(&s, &fresh(), &w.request_id.unwrap(), true)
+        b.decide(&s, &fresh(), w.request_id.as_ref().unwrap(), yes(&w))
             .await
             .is_err()
     );
@@ -156,7 +162,7 @@ async fn tool_delegation_cannot_claim_success_from_the_turn_alone() {
         .propose(&s, &fresh(), &input("goat_describe task.create"))
         .await
         .unwrap();
-    b.decide(&s, &fresh(), &w.request_id.unwrap(), true)
+    b.decide(&s, &fresh(), w.request_id.as_ref().unwrap(), yes(&w))
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(8), async {
@@ -244,16 +250,16 @@ async fn confirmation_is_not_transferable_or_reusable() {
         .propose(&s, &fresh(), &input("thread.send:queue first"))
         .await
         .unwrap();
-    let request = proposal.request_id.unwrap();
+    let request = proposal.request_id.clone().unwrap();
     assert!(
-        b.decide(&other_scope, &fresh(), &request, true)
+        b.decide(&other_scope, &fresh(), &request, yes(&proposal))
             .await
             .is_err()
     );
     let (a_key, c_key) = (fresh(), fresh());
     let (a, c) = tokio::join!(
-        b.decide(&s, &a_key, &request, true),
-        b.decide(&s, &c_key, &request, true)
+        b.decide(&s, &a_key, &request, yes(&proposal)),
+        b.decide(&s, &c_key, &request, yes(&proposal))
     );
     assert_ne!(a.is_ok(), c.is_ok());
     assert_eq!(
@@ -453,9 +459,14 @@ async fn active_bot_negotiates_delivery_with_its_own_session() {
         .await
         .unwrap();
     let start = b.propose(&s, &fresh(), &input("first")).await.unwrap();
-    b.decide(&s, &fresh(), &start.request_id.unwrap(), true)
-        .await
-        .unwrap();
+    b.decide(
+        &s,
+        &fresh(),
+        start.request_id.as_ref().unwrap(),
+        yes(&start),
+    )
+    .await
+    .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while fake.active_turn(&bot.session_thread_id).is_none() {
             tokio::task::yield_now().await
@@ -469,7 +480,7 @@ async fn active_bot_negotiates_delivery_with_its_own_session() {
             .is_err()
     );
     let send = b.propose(&s, &fresh(), &input("second")).await.unwrap();
-    b.decide(&s, &fresh(), &send.request_id.unwrap(), true)
+    b.decide(&s, &fresh(), send.request_id.as_ref().unwrap(), yes(&send))
         .await
         .unwrap();
     let status = b.read(&s, LiveRead::CheckWork(send.job_id)).await.unwrap();
@@ -485,7 +496,12 @@ async fn replay_for_a_newer_input_does_not_skip_an_older_receipt() {
     let s = b.resolve(&p, 1, &t).await.unwrap();
     let proposed = b.propose(&s, &fresh(), &input("test")).await.unwrap();
     let accepted = b
-        .decide(&s, &fresh(), &proposed.request_id.unwrap(), true)
+        .decide(
+            &s,
+            &fresh(),
+            proposed.request_id.as_ref().unwrap(),
+            yes(&proposed),
+        )
         .await
         .unwrap();
     b.with_call(&s,|c|{
@@ -560,9 +576,14 @@ async fn canonical_identity_and_revisions_fail_closed() {
     assert_eq!(bot_scope.selected, tab);
     assert!(sub.recv().await.is_none());
     assert!(
-        b.decide(&bot_scope, &fresh(), &w.request_id.unwrap(), true)
-            .await
-            .is_err()
+        b.decide(
+            &bot_scope,
+            &fresh(),
+            w.request_id.as_ref().unwrap(),
+            yes(&w)
+        )
+        .await
+        .is_err()
     );
     b.disconnect(&p).await;
     b.host.shutdown().await;
@@ -862,9 +883,14 @@ async fn startup_context_is_limited_to_the_selected_bot_chat() {
     for (scope, message) in [(scope, "first chat"), (tab_scope, "second chat")] {
         let thread = ThreadId::new(scope.target.as_str());
         let proposal = b.propose(&scope, &fresh(), &input(message)).await.unwrap();
-        b.decide(&scope, &fresh(), &proposal.request_id.unwrap(), true)
-            .await
-            .unwrap();
+        b.decide(
+            &scope,
+            &fresh(),
+            proposal.request_id.as_ref().unwrap(),
+            yes(&proposal),
+        )
+        .await
+        .unwrap();
         tokio::time::timeout(Duration::from_secs(10), async {
             while fake.active_turn(&thread).is_none() {
                 tokio::task::yield_now().await;
@@ -897,6 +923,68 @@ async fn startup_context_is_limited_to_the_selected_bot_chat() {
         assert_eq!(items[2].role, LiveV2Role::Assistant);
         assert!(items[2].text.contains(message));
         assert!(subscription.initial_context().await.unwrap().is_empty());
+    }
+    b.host.shutdown().await;
+}
+
+fn yes(work: &Work) -> LiveDecision {
+    LiveDecision::Approve(work.approval.as_ref().map(|a| a.digest.clone()))
+}
+
+#[tokio::test]
+async fn an_approval_runs_only_the_payload_that_was_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let (b, p, t) = bridge(dir.path()).await;
+    let s = b.resolve(&p, 1, &t).await.unwrap();
+    let long = format!("thread.send:queue {}", "word ".repeat(40));
+    let shown = b.propose(&s, &fresh(), &input(&long)).await.unwrap();
+    let other = b
+        .propose(&s, &fresh(), &input("thread.send:queue something else"))
+        .await
+        .unwrap();
+    let approval = shown.approval.clone().expect("the exact payload");
+    assert_eq!(approval.action.as_str(), "thread.send:queue");
+    assert_eq!(approval.text.as_str(), "word ".repeat(40).trim());
+    assert_ne!(approval.digest, other.approval.as_ref().unwrap().digest);
+    // Queue and steer send the same words with a different effect.
+    let steer = b
+        .propose(&s, &fresh(), &input("thread.send:steer something else"))
+        .await
+        .unwrap();
+    assert_ne!(
+        steer.approval.unwrap().digest,
+        other.approval.as_ref().unwrap().digest
+    );
+
+    let request = shown.request_id.as_ref().unwrap();
+    let key = fresh();
+    for wrong in [LiveDecision::Approve(None), yes(&other)] {
+        assert_eq!(
+            b.decide(&s, &key, request, wrong).await,
+            Err(Code::NotAllowed)
+        );
+    }
+    // A refused approval leaves the request open for the right one, and the payload leaves with it.
+    let accepted = b.decide(&s, &key, request, yes(&shown)).await.unwrap();
+    assert!(accepted.approval.is_none() && accepted.request_id.is_none());
+    // The same event with another payload is not a retry.
+    assert!(b.decide(&s, &key, request, yes(&other)).await.is_err());
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn text_that_can_look_different_from_what_is_sent_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (b, p, t) = bridge(dir.path()).await;
+    let s = b.resolve(&p, 1, &t).await.unwrap();
+    for text in ["run \u{202e}gnp.exe", "a\u{200b}b", "a\u{0007}b", "a\rb"] {
+        assert_eq!(
+            b.propose(&s, &fresh(), &input(text)).await,
+            Err(Code::InvalidFrame)
+        );
+    }
+    for text in ["two\nlines", "👩\u{200d}💻 배포해 줘"] {
+        assert!(b.propose(&s, &fresh(), &input(text)).await.is_ok());
     }
     b.host.shutdown().await;
 }
