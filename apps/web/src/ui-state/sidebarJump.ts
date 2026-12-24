@@ -41,6 +41,17 @@ export function visibleSpaceRows(doc: QueryDoc | null | undefined): HTMLElement[
   return usable(doc, SPACE_ROW_SELECTOR);
 }
 
+/**
+ * The top-level sections' Collapse all / Expand all button, or null when the sections are not on screen (#7001).
+ * An aria-hidden ancestor still counts: the open command palette puts that on the whole app while it lists its items,
+ * and the keyboard path already rests behind an overlay.
+ */
+export function topSectionsToggle(doc: QueryDoc | null | undefined): HTMLElement | null {
+  const shown = (el: HTMLElement) => el.closest("[hidden], [inert]") === null
+    && (typeof el.checkVisibility !== "function" || el.checkVisibility({ visibilityProperty: true }));
+  return Array.from(doc?.querySelectorAll<HTMLElement>("[data-top-toggle-all]") ?? []).find(shown) ?? null;
+}
+
 /** The inner sidebar's list items in modes other than Threads and Bots. */
 export function innerSidebarJumpItems(doc: QueryDoc | null | undefined): HTMLElement[] {
   return usable(doc, INNER_SIDEBAR_JUMP_SELECTOR);

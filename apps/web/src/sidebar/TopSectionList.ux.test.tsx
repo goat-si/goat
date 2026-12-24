@@ -182,4 +182,10 @@ it("collapses every section while any is open and expands them once all are fold
   refresh();
   expect(expanded()).toEqual(["true", "true", "true"]);
   expect(host.querySelector('[data-top-member="a"]')).not.toBeNull();
+
+  // The shortcut presses the button while a section row has focus: the fold hands focus to that section's header.
+  host.querySelector<HTMLElement>('[data-top-member="a"]')!.focus();
+  act(() => button()!.click());
+  refresh();
+  expect(document.activeElement).toBe(host.querySelector('[data-top-section="s0"] [data-top-toggle]'));
 });

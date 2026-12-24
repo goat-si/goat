@@ -117,7 +117,7 @@ describe("dispatchDailyShortcut -> sidebar.toggleSections (#7001)", () => {
     const absent = press();
     expect(dispatchDailyShortcut(absent, makeDeps("threads"))).toBe(false);
     expect(absent.prevented()).toBe(false);
-    for (const wrapper of ["inert", "hidden", 'aria-hidden="true"']) {
+    for (const wrapper of ["inert", "hidden"]) {
       const clicked = mountButton(wrapper);
       expect(dispatchDailyShortcut(press(), makeDeps("threads")), wrapper).toBe(false);
       expect(clicked).not.toHaveBeenCalled();

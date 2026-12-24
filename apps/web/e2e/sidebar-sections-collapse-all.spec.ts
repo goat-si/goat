@@ -15,7 +15,8 @@ async function open(page: Page, scheme: "light" | "dark") {
   await page.goto("/?fake=sidebar-sections");
   await page.evaluate(([key, value]) => localStorage.setItem(key!, value!), [storageKey, stored]);
   await page.reload();
-  await page.locator("[data-sidebar-row]").first().waitFor();
+  // The first page of a run waits for Vite to compile the app.
+  await page.locator("[data-sidebar-row]").first().waitFor({ timeout: 30_000 });
   if (!await page.locator('[data-sidebar-view="projects"]').count()) {
     await page.locator("[data-sidebar-organize-trigger]").first().click();
     await page.locator('[data-organize-section="group-by"]').click();
@@ -35,7 +36,7 @@ async function settle(page: Page) {
 const folds = (page: Page) => page.locator("[data-top-toggle]").evaluateAll(rows => rows.map(row => row.getAttribute("aria-expanded") !== "true"));
 const projectFolds = (page: Page) => page.locator("[data-project-group-toggle]").evaluateAll(rows => rows.map(row => row.getAttribute("aria-expanded")));
 const toggle = (page: Page) => page.locator("[data-top-toggle-all]");
-const shot = (page: Page, name: string) => page.screenshot({ path: test.info().outputPath(name + ".png"), clip: { x: 0, y: 0, width: 340, height: 560 } });
+const shot = (page: Page, name: string, width = 340) => page.screenshot({ path: test.info().outputPath(name + ".png"), clip: { x: 0, y: 0, width, height: 560 } });
 const ALL = [true, true, true];
 const NONE = [false, false, false];
 
@@ -47,7 +48,7 @@ for (const scheme of ["light", "dark"] as const) {
     await shot(page, "sections-partly-folded-" + scheme);
     await toggle(page).hover();
     await expect(page.locator('[data-slot="tooltip-popup"]')).toContainText("Collapse all sections");
-    await shot(page, "sections-tooltip-" + scheme);
+    await shot(page, "sections-tooltip-" + scheme, 600);
     await toggle(page).click();
     await expect.poll(() => folds(page)).toEqual(ALL);
     await expect(page.locator("[data-top-member]")).toHaveCount(0);
@@ -76,6 +77,8 @@ test("the shortcut toggles from the composer and rests while the sidebar is clos
   await expect.poll(() => folds(page)).toEqual(NONE);
   const saved = () => page.evaluate(key => localStorage.getItem(key), storageKey);
   const before = await saved();
+  // Ctrl+B is bold while the composer has focus.
+  await settle(page);
   await page.keyboard.press("ControlOrMeta+KeyB");
   await expect(toggle(page)).toBeHidden();
   await page.keyboard.press("ControlOrMeta+Alt+KeyG");

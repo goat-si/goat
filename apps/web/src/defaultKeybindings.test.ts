@@ -54,6 +54,7 @@ describe("GOAT 2 default keybindings", () => {
     expect(keyOf("commandPalette.toggle")).toEqual(["mod+k"]);
     expect(keyOf("filePicker.toggle")).toEqual(["mod+p"]);
     expect(keyOf("sidebar.toggle")).toEqual(["mod+b"]);
+    expect(keyOf("sidebar.toggleSections")).toEqual(["mod+alt+g"]);
     expect(keyOf("terminal.toggle")).toEqual(["mod+j"]);
     expect(keyOf("sideChat.toggle")).toEqual(["mod+/"]);
     expect(keyOf("usage.open")).toEqual(["mod+u"]);

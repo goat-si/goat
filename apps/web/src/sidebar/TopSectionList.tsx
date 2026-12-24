@@ -6,12 +6,17 @@ import type { SidebarThreadSortOrder } from "@goat2/contracts/settings";
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon.tsx";
 import type { SidebarProviderEntry, ThreadRenameInput } from "../components/sidebar/SidebarThreadRow.tsx";
 import type { SidebarChildAttention } from "../components/Sidebar.logic.ts";
-import { ChevronRightIcon, EllipsisIcon, EyeIcon, EyeOffIcon, PlusIcon, Rows3Icon } from "../components/solar/index.tsx";
+import {
+  ChevronRightIcon, ChevronsDownUpIcon, ChevronsUpDownIcon, EllipsisIcon, EyeIcon, EyeOffIcon, PlusIcon, Rows3Icon,
+} from "../components/solar/index.tsx";
 import { Button } from "../components/ui/button.tsx";
 import { Dialog, DialogAction, DialogFooter, DialogHeader, DialogPopup, DialogTitle } from "../components/ui/dialog.tsx";
 import { Input } from "../components/ui/input.tsx";
+import { Kbd } from "../components/ui/kbd.tsx";
 import { confirmWithDialogFallback } from "../confirmDialog.ts";
 import { showContextMenuFallback } from "../contextMenuFallback.ts";
+import { shortcutLabelForCommand } from "../keybindings.ts";
+import { useResolvedKeybindings } from "../keybindingsStore.ts";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip.tsx";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import { threadKey } from "../host/threadIdentity.ts";
@@ -137,6 +142,16 @@ export function TopSectionList({ state, threads, keyOf, cardByKey, actions, acti
   }
   const visibility = t("sidebar.sections.hide");
   const compact = t("sidebar.sections.compact");
+  // #7001: the Projects row's rule. One open section is enough to offer Collapse all; once all are folded it is Expand all.
+  const allCollapsed = state.sections.every(section => section.collapsed);
+  const toggleAll = t(allCollapsed ? "orchestration.sections.expandAll" : "orchestration.sections.collapseAll");
+  const toggleAllShortcut = shortcutLabelForCommand(useResolvedKeybindings(), "sidebar.toggleSections");
+  function foldAll() {
+    // The shortcut can press this while a section row has focus. The row goes away, so its section's header takes focus.
+    const rows = allCollapsed ? null : document.activeElement?.closest("[data-top-section] > ul");
+    rows?.parentElement?.querySelector<HTMLElement>("[data-top-toggle]")?.focus({ preventScroll: true });
+    changeTopSections({ type: "collapseAll", collapsed: !allCollapsed });
+  }
   return (
     <>
       <li className="mx-0.5 flex h-8 list-none items-center justify-between pr-1">
@@ -159,6 +174,16 @@ export function TopSectionList({ state, threads, keyOf, cardByKey, actions, acti
             </button>} />
             <TooltipPopup side="right">{visibility}</TooltipPopup>
           </Tooltip>
+          {state.sections.length > 1 ? <Tooltip>
+            <TooltipTrigger render={<button type="button" data-top-toggle-all={allCollapsed ? "expand" : "collapse"} aria-label={toggleAll}
+              className={iconButton} onClick={foldAll}>
+              {allCollapsed ? <ChevronsUpDownIcon className="size-3.5" /> : <ChevronsDownUpIcon className="size-3.5" />}
+            </button>} />
+            <TooltipPopup side="right">
+              <span className="inline-flex items-center gap-2">{toggleAll}{toggleAllShortcut
+                ? <Kbd className="h-4 min-w-4 px-1 text-2xs tabular-nums">{toggleAllShortcut}</Kbd> : null}</span>
+            </TooltipPopup>
+          </Tooltip> : null}
         </span> : null}
       </li>
       {state.sections.map((section, index) => {

@@ -7,6 +7,7 @@ import { stagePaletteItems } from "../stagePaletteItems";
 import { persistencePaletteItems } from "../persistencePaletteItems";
 import { diffPaletteItems } from "../diffPaletteItems";
 import { snapShotPaletteItems } from "../snapShotPaletteItems";
+import { topSectionPaletteItems } from "../topSectionPaletteItems";
 import { isCssHighlightSupported } from "../../privacy/privacyMaskController.ts";
 import { privacyMaskPaletteItem } from "../../privacy/privacyMaskPaletteItem.tsx";
 import { usePrivacyMaskEnabled } from "../../privacy/privacyMaskStore.ts";
@@ -242,6 +243,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
       run: toggleActivity,
     });
   }
+  actionItems.push(...topSectionPaletteItems());
   if (projects.length > 0) {
     const activeProjectTitle =
       projectPickerEntries.find((entry) => entry.isPreferred)?.group.displayName ??
