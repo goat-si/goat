@@ -46,6 +46,7 @@ mod observe;
 mod secret_fill;
 pub(crate) mod uds;
 pub mod winpipe;
+pub(crate) use control_rpc::refused_by_stored_stop;
 pub use envelope::{UdsError, UdsRequest, UdsResponse};
 pub use ios_handle::PhysicalIosSidecarHandle;
 pub use lifecycle::{GRACEFUL_SHUTDOWN_GRACE, SIDECAR_STDERR_RING_BYTES, StderrRingBuffer};
