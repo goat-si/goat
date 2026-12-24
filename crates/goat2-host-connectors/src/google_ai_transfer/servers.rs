@@ -49,9 +49,9 @@ fn match_address(url: &url::Url, found: &mut BTreeSet<&'static str>) {
             words.extend([name.into_owned(), value.into_owned()]);
         }
     }
-    for (name, value) in url.query_pairs() {
-        words.extend([name.into_owned(), value.into_owned()]);
-    }
+    // Names first, so the values stay next to each other: vendor=google&app=calendar.
+    words.extend(url.query_pairs().map(|(name, _)| name.into_owned()));
+    words.extend(url.query_pairs().map(|(_, value)| value.into_owned()));
     // A repository of several servers names the one to run here: #subdirectory=src/gmail.
     words.extend(url.fragment().map(str::to_owned));
     let words: Vec<&str> = words.iter().flat_map(|text| words_in(text)).collect();
