@@ -39,7 +39,7 @@ pub(super) async fn history(
             .features
             .observations
             .contains(&LiveV2Observation::Thread)
-        && port.may_send_to_vendor(binding.scope.target.as_str(), vendor(kind))
+        && port.may_send_to_vendor(binding.scope.selected.as_str(), vendor(kind))
         && let Some(subscription) = &mut binding.subscription
     {
         port.authorize(&binding.scope, LivePermission::Read).await?;

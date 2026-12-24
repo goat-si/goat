@@ -223,6 +223,9 @@ fn store_err(e: impl std::fmt::Display) -> SearchError {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchRequest {
     pub query: String,
+    /// A person reads the answer. Otherwise another machine leaves out chats that hold Google
+    /// Workspace data.
+    pub for_person: bool,
     /// Only threads in these projects (v1 `projectIds`); None searches every project.
     pub project_ids: Option<Vec<ProjectId>>,
     pub include_archived: bool,

@@ -611,6 +611,27 @@ async fn a_restart_never_starts_a_thread_the_person_took_back() {
     assert!(!archived(&source) && !saved.pack().exists());
 }
 
+/// The other machine would start a chat that nobody marked.
+#[tokio::test]
+async fn a_chat_with_google_workspace_data_stays_here() {
+    let source = source().await;
+    let gmail = ["gmail".to_owned()].into();
+    source
+        .host
+        .note_workspace_data(&source.thread, &gmail)
+        .unwrap();
+    let asked = WsHost::command(&source.host, ask(&source, "req-1", "here", None)).await;
+    let refused = asked.unwrap_err().message;
+    assert!(refused.contains("Google Workspace"), "{refused}");
+    // Also when the data arrives after the move was asked for.
+    let (saved, record) = fresh(&source);
+    let target = Target::new(&source);
+    drive(&source.host, &saved, record, &target, claim(&saved)).await;
+    assert!(target.starts.lock().unwrap().is_empty());
+    let record = saved.load().unwrap().unwrap();
+    assert_eq!(record.phase, ThreadOffloadPhase::Failed);
+}
+
 #[tokio::test]
 async fn a_message_waiting_to_be_sent_refuses_the_move_and_the_run_goes_on() {
     let source = source().await;

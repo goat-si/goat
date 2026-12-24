@@ -103,6 +103,62 @@ pub fn can_return_content(payload: Option<&Value>, resumes_stream: bool) -> bool
     }
 }
 
+/// Both directions of each link.
+pub fn adjacency(links: Vec<(String, String)>) -> std::collections::HashMap<String, Vec<String>> {
+    let mut near: std::collections::HashMap<String, Vec<String>> = Default::default();
+    for (a, b) in links {
+        near.entry(a.clone()).or_default().push(b.clone());
+        near.entry(b).or_default().push(a);
+    }
+    near
+}
+
+/// Every other thread reachable from `seed`.
+pub fn connected_component(
+    seed: &str,
+    near: &std::collections::HashMap<String, Vec<String>>,
+) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::from([seed.to_owned()]);
+    let mut open = vec![seed.to_owned()];
+    let mut others = Vec::new();
+    while let Some(current) = open.pop() {
+        if let Some(neighbors) = near.get(&current) {
+            for next in neighbors {
+                if seen.insert(next.clone()) {
+                    others.push(next.clone());
+                    open.push(next.clone());
+                }
+            }
+        }
+    }
+    others
+}
+
+/// The ids of `known` threads that `value` names.
+pub fn collect_known_thread_ids(
+    value: &serde_json::Value,
+    except: &str,
+    known: &std::collections::BTreeSet<String>,
+    out: &mut std::collections::BTreeSet<String>,
+) {
+    match value {
+        serde_json::Value::String(text) if text != except && known.contains(text) => {
+            out.insert(text.clone());
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_known_thread_ids(item, except, known, out);
+            }
+        }
+        serde_json::Value::Object(fields) => {
+            for item in fields.values() {
+                collect_known_thread_ids(item, except, known, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Outcome of checking whether a thread holds private connector output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrivateOutputStatus {

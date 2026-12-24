@@ -215,7 +215,8 @@ impl LiveActionPort for TestPort {
             principal: p.clone(),
             revision,
             selected: target.clone(),
-            target: target.clone(),
+            // As the host's port does: the thread's own id, without the prefix.
+            target: LiveV2Id::new(target.as_str().rsplit(':').next().unwrap()).unwrap(),
             host: self
                 .host
                 .clone()

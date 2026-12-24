@@ -59,6 +59,13 @@ fn workspace_connectors_of_program(
     let mut found = workspace_connectors_of(name, preset, None);
     let program = command.rsplit(['/', '\\']).next().unwrap_or(command);
     match_name(program, &mut found);
+    // Any argument can hold the address the program connects to, also as `--url=<address>`.
+    for arg in args {
+        let value = arg.split_once('=').map_or(arg.as_str(), |(_, value)| value);
+        for address in [arg.as_str(), value] {
+            found.extend(workspace_connectors_of("", None, Some(address)));
+        }
+    }
     let is_path = |arg: &str| arg.starts_with(['/', '.', '~']) || arg.contains(":\\");
     for (at, arg) in args.iter().filter(|arg| !arg.starts_with('-')).enumerate() {
         if at == 0 || !is_path(arg) {
@@ -82,28 +89,74 @@ pub fn workspace_connectors_of_config(
     }
 }
 
+/// The parts of a name: split at separators and at a capital after a small letter, without version
+/// digits and without the words people put around a server's name.
+fn parts(label: &str) -> Vec<String> {
+    let mut parts = vec![String::new()];
+    let mut before = ' ';
+    for c in label.chars() {
+        let starts =
+            c.is_ascii_uppercase() && (before.is_ascii_lowercase() || before.is_ascii_digit());
+        if !c.is_ascii_alphanumeric() || starts {
+            parts.push(String::new());
+        }
+        if c.is_ascii_alphanumeric()
+            && let Some(part) = parts.last_mut()
+        {
+            part.push(c.to_ascii_lowercase());
+        }
+        before = c;
+    }
+    let bare = |part: String| {
+        let mut part = part.trim_end_matches(|c: char| c.is_ascii_digit());
+        for word in ["mcp", "server"] {
+            part = [part.strip_suffix(word), part.strip_prefix(word)]
+                .into_iter()
+                .flatten()
+                .find(|rest| !rest.is_empty())
+                .unwrap_or(part);
+        }
+        part.to_owned()
+    };
+    parts
+        .into_iter()
+        .map(bare)
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+/// Matches whole parts of a name, so `golang-docs` and `Pending calls` are no Google servers. The
+/// long names are also found inside one part (`workgmail`), where they mean nothing else.
 fn match_name(label: &str, found: &mut BTreeSet<&'static str>) {
-    let flat: String = label
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .collect::<String>()
-        .to_ascii_lowercase();
-    for (needles, connector) in [
-        (&["gmail", "googlemail"][..], "gmail"),
-        (&["googlecalendar", "gcalendar", "gcal"], "google-calendar"),
-        (&["googledrive", "gdrive"], "google-drive"),
-        (&["googledocs", "gdocs"], "google-docs"),
-        (&["googlesheets", "gsheets"], "google-sheets"),
-        (&["googleslides", "gslides"], "google-slides"),
+    let parts = parts(label);
+    let names = |long: &[&str], short: &[&str]| {
+        parts
+            .iter()
+            .any(|part| long.iter().any(|name| part.contains(name)))
+            || (0..parts.len()).any(|from| {
+                (from + 1..=parts.len().min(from + 3)).any(|to| {
+                    let joined = parts[from..to].concat();
+                    long.contains(&joined.as_str()) || short.contains(&joined.as_str())
+                })
+            })
+    };
+    for (long, short, connector) in [
+        (&["gmail", "googlemail"][..], &[][..], "gmail"),
+        (
+            &["googlecalendar"],
+            &["gcalendar", "gcal"],
+            "google-calendar",
+        ),
+        (&["googledrive"], &["gdrive"], "google-drive"),
+        (&["googledocs"], &["gdocs"], "google-docs"),
+        (&["googlesheets"], &["gsheets"], "google-sheets"),
+        (&["googleslides"], &["gslides"], "google-slides"),
     ] {
-        if needles.iter().any(|n| flat.contains(n)) {
+        if names(long, short) {
             found.insert(connector);
         }
     }
-    if ["googleworkspace", "gsuite", "gworkspace"]
-        .iter()
-        .any(|n| flat.contains(n))
-    {
+    if names(&["googleworkspace"], &["gsuite", "gworkspace"]) {
         found.extend(WORKSPACE_CONNECTORS);
     }
 }

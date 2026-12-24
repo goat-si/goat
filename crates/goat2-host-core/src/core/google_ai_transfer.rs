@@ -158,6 +158,38 @@ impl Host {
             .fingerprint
     }
 
+    /// After a stricter answer was saved: ends the runs whose thread holds data that the model they
+    /// run on may no longer get. A new turn is refused by its own check.
+    fn stop_refused_runs(&self) {
+        let host = self.clone();
+        self.track(&tokio::spawn(async move {
+            let live = host
+                .inner
+                .sessions
+                .lock()
+                .expect("sessions")
+                .keys()
+                .cloned()
+                .collect();
+            let live: Vec<ThreadId> = live;
+            for id in live {
+                let running = host.runtime_of(&id).filter(|rt| rt.active_run.is_some());
+                let refused = running
+                    .and_then(|rt| rt.transfer_receiver)
+                    .is_some_and(|to| {
+                        goat2_thread_store::off_async_workers(|| {
+                            host.workspace_data_of(&id).map_or(true, |data| {
+                                host.transfer_refusal_for(&data, &to.selection).is_some()
+                            })
+                        })
+                    });
+                if refused {
+                    let _ = host.stop_thread(&id, false).await;
+                }
+            }
+        }));
+    }
+
     pub(super) fn google_ai_transfer_consent(
         &self,
         connector_id: &str,
@@ -165,7 +197,9 @@ impl Host {
         consented: bool,
     ) -> Result<(), TransferCommandError> {
         self.with_transfer_policy(|policy| policy.consent(connector_id, fingerprint, consented))
-            .unwrap_or(Err(TransferCommandError::Unavailable))
+            .unwrap_or(Err(TransferCommandError::Unavailable))?;
+        self.stop_refused_runs();
+        Ok(())
     }
 
     pub(super) fn google_ai_transfer_paid_key(
@@ -175,6 +209,8 @@ impl Host {
         attested: bool,
     ) -> Result<(), TransferCommandError> {
         self.with_transfer_policy(|p| p.attest_paid_key(instance_id, fingerprint, attested))
-            .unwrap_or(Err(TransferCommandError::Unavailable))
+            .unwrap_or(Err(TransferCommandError::Unavailable))?;
+        self.stop_refused_runs();
+        Ok(())
     }
 }

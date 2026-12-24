@@ -268,6 +268,8 @@ fn has_waiting_input(host: &Host, id: &ThreadId) -> bool {
 }
 
 /// Whether the thread may move to that machine now. Changes nothing.
+const HOLDS_DATA: &str = "it holds Google Workspace data, which stays on this machine";
+
 async fn check(
     host: &Host,
     card: &ThreadCard,
@@ -280,6 +282,9 @@ async fn check(
         return Err(refused(
             "This thread cannot move: it has messages waiting to be sent.",
         ));
+    }
+    if host.may_hold_workspace_data(&card.id) {
+        return Err(refused(format!("This thread cannot move: {HOLDS_DATA}.")));
     }
     let devices = host.devices().sessions_for_thread(card.id.as_str()).await;
     if !devices.is_empty() {
@@ -595,6 +600,12 @@ async fn run(
         unused(host, record)?;
         record.phase = ThreadOffloadPhase::Starting;
         saved.save(record)?;
+    }
+    // Its text is the first message there, and that machine would not know what it holds.
+    if host.may_hold_workspace_data(&record.thread_id) {
+        return Err(Stopped::Failed(format!(
+            "The conversation was not sent: {HOLDS_DATA}."
+        )));
     }
     let frame: ClientFrame = serde_json::from_value(work.start)
         .map_err(|e| format!("The saved start is unreadable: {e}"))?;

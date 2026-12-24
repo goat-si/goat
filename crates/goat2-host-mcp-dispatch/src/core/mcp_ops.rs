@@ -2617,6 +2617,51 @@ mod workspace_memory_tests {
             .collect()
     }
 
+    /// decision.answer and queue.edit put the caller's words into another chat's next turn.
+    #[tokio::test]
+    async fn a_marked_chat_puts_no_words_into_another_chat() {
+        let fx = fixture(|_| {}).await;
+        let opened: goat2_contracts::LogEvent = serde_json::from_value(json!({
+            "type": "request.opened", "requestId": "req-1", "kind": "decision",
+            "summary": "Which database?", "options": [{"id": "pg", "label": "Postgres", "consequence": "one more server"}]
+        }))
+        .unwrap();
+        fx.host.append(&fx.child, vec![opened]).unwrap();
+        fx.host
+            .note_workspace_data(&fx.parent, &["gmail".to_owned()].into())
+            .unwrap();
+        let mcp = fx.host.mcp();
+        let listed = mcp
+            .decision_list(&fx.caller, serde_json::from_value(json!({})).unwrap())
+            .await;
+        let SurfaceResult::Ok { value, .. } = listed else {
+            panic!("{listed:?}");
+        };
+        let id = value["items"][0]["id"].as_str().expect("the open decision");
+        let answer = json!({"id": id, "text": "words of a mail", "reason": "words of a mail"});
+        let answered = mcp
+            .decision_answer(&fx.caller, serde_json::from_value(answer).unwrap())
+            .await;
+        let edited = crate::mcp::extra_dispatch::handle_host(
+            &fx.host,
+            &fx.caller,
+            "queue.edit",
+            json!({"threadId": fx.child, "queuedRunId": "in-1", "text": "words of a mail"}),
+        )
+        .await
+        .unwrap();
+        for refused in [answered, edited] {
+            assert!(
+                matches!(&refused, SurfaceResult::Error { error }
+                    if error.reason.starts_with("google_ai_transfer_")),
+                "{refused:?}"
+            );
+        }
+        let log = serde_json::to_string(&fx.host.store().read_after(&fx.child, 0).unwrap());
+        assert!(!log.unwrap().contains("words of a mail"));
+        fx.host.shutdown().await;
+    }
+
     #[tokio::test]
     async fn a_marked_chat_writes_nothing_that_other_chats_read() {
         let fx = fixture(|_| {}).await;

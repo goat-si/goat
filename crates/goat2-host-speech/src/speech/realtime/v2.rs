@@ -782,7 +782,7 @@ impl Call {
             if binding.features != self.features {
                 return Err(Code::Revoked);
             }
-            *lock(&self.target) = binding.scope.target.as_str().to_owned();
+            *lock(&self.target) = binding.scope.selected.as_str().to_owned();
             self.binding = Some(binding);
             self.revision = done.revision;
             self.switching = false;

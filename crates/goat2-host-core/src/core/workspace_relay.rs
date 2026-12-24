@@ -122,6 +122,30 @@ impl Host {
         }
     }
 
+    /// Admits what a child reports at its end. Refused, the parent still learns that it ended, and how.
+    pub(crate) fn admit_child_outcome(&self, id: &ThreadId, end: &mut super::ChildOutcome) -> bool {
+        let admitted = self.admit_into_thread(id, [&end.child_thread_id]).is_ok();
+        if !admitted {
+            end.summary = WITHHELD.to_owned();
+        }
+        admitted
+    }
+
+    /// Says that the host wrote the next input with this id without its child's words.
+    pub(crate) fn note_withheld(&self, receiver: &ThreadId, client_request_id: &str) {
+        self.runtime_update(receiver, |rt| {
+            rt.withheld_inputs.insert(client_request_id.to_owned());
+        });
+    }
+
+    fn take_withheld(&self, receiver: &ThreadId, client_request_id: &str) -> bool {
+        let mut noted = false;
+        self.runtime_update(receiver, |rt| {
+            noted = rt.withheld_inputs.remove(client_request_id);
+        });
+        noted
+    }
+
     /// Admits a message from another thread before any of it is written.
     pub(crate) fn admit_input(
         &self,
@@ -129,8 +153,8 @@ impl Host {
         input: &NewInput,
     ) -> Result<(), TransferRefusal> {
         let child = match &input.from {
-            // The text was checked when it was put together.
-            InputSource::Child { .. } if input.text.contains(WITHHELD) => None,
+            // The host itself left the child's words out of this input.
+            InputSource::Child { .. } if self.take_withheld(id, &input.client_request_id) => None,
             InputSource::Child { thread_id } => Some(thread_id),
             _ => None,
         };

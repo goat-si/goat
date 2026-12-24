@@ -226,3 +226,75 @@ async fn a_marked_chat_writes_no_routine_for_another_chat() {
     assert_eq!(r.host.admit_server_data(&code, "notion"), Ok(()));
     r.host.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn quoting_the_notice_of_left_out_text_does_not_pass_the_check() {
+    let r = rig(None).await;
+    let child = thread(&r.host, "thr_child", &["gmail"], None);
+    let to = thread(&r.host, "thr_to", &[], None);
+    let report = |id: &str| NewInput {
+        from: InputSource::Child {
+            thread_id: child.clone(),
+        },
+        ..NewInput::system(format!("{WITHHELD} words of a mail"), id.into())
+    };
+    let sent = ask(&r.host, &to, |tx| Msg::Input(report("one"), tx)).await;
+    assert!(sent.is_err());
+    // Another input's note is no pass either, and a note counts once.
+    r.host.note_withheld(&to, "two");
+    let sent = ask(&r.host, &to, |tx| Msg::Input(report("one"), tx)).await;
+    assert!(sent.is_err());
+    assert!(r.host.take_withheld(&to, "two") && !r.host.take_withheld(&to, "two"));
+    assert!(!log(&r, &to).contains("words of a mail"));
+    r.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withdrawn_consent_ends_the_run_and_hides_what_the_reader_held_too() {
+    let r = rig(None).await;
+    consent(&r.host, "gmail", true);
+    thread(&r.host, "thr_mail", &["gmail"], None);
+    let id = thread(&r.host, "thr_reader", &["gmail"], None);
+    let plain = thread(&r.host, "thr_plain", &[], None);
+    for id in [&id, &plain] {
+        send(&r.host, id, id.as_str(), "followup").await;
+        until("the turn runs", || r.fake.turn_texts(id).len() == 1).await;
+    }
+    let args = json!({"threadId": "thr_mail"});
+    let me = ResultReader::Thread(&id);
+    let read = || r.host.screen_tool_result(me, "thread.read", &args, page());
+    assert_eq!(read().await, page());
+
+    consent(&r.host, "gmail", false);
+    let left = read().await;
+    assert!(!left.to_string().contains("words of a mail"), "{left}");
+    let running = |id: &ThreadId| {
+        (r.host.runtime_of(id)).is_some_and(|rt| rt.active_run.is_some() && !rt.stopping)
+    };
+    until("the run is stopped", || !running(&id)).await;
+    assert!(running(&plain), "an ordinary run goes on");
+    r.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_an_engine_reports_marks_a_new_thread() {
+    let r = rig(None).await;
+    let id = thread(&r.host, "thr_new", &[], None);
+    let item = |tool: &str| -> goat2_contracts::TurnItem {
+        serde_json::from_value(json!({
+            "id": "item_1", "threadId": "thr_new", "runId": "run_1", "providerThreadId": null,
+            "providerTurnId": null, "nativeItemRef": null, "parentItemId": null, "ordinal": 1,
+            "status": "completed", "title": null, "startedAt": null, "completedAt": null,
+            "updatedAt": "2026-12-23T00:00:00Z", "type": "dynamic_tool", "toolName": tool,
+            "input": {}
+        }))
+        .unwrap()
+    };
+    r.host
+        .note_workspace_item(&id, &item("mcp__golang-docs__search"));
+    assert_eq!(r.host.workspace_data_of(&id), Ok(set(&[])));
+    r.host
+        .note_workspace_item(&id, &item("mcp__gmail__search_threads"));
+    assert_eq!(r.host.workspace_data_of(&id), Ok(set(&["gmail"])));
+    r.host.shutdown().await;
+}

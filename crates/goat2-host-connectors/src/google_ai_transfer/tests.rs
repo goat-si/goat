@@ -501,3 +501,60 @@ fn a_custom_named_server_is_found_under_its_mounted_name() {
         assert!(of(tool).is_empty(), "{tool}");
     }
 }
+
+#[test]
+fn only_whole_parts_of_a_name_match() {
+    let one = |name: &str| workspace_connectors_of(name, None, None);
+    for ordinary in [
+        "golang-docs",
+        "spring-docs",
+        "Pending calls",
+        "bigcalc",
+        "logging-sheets",
+        "mcp__golang-docs_goat__search",
+    ] {
+        assert!(one(ordinary).is_empty(), "{ordinary}");
+    }
+    for (name, id) in [
+        ("workgmail", "gmail"),
+        ("gmail2", "gmail"),
+        ("GoogleCalendarMCP", "google-calendar"),
+        ("server-gcal", "google-calendar"),
+        ("@modelcontextprotocol/server-gdrive", "google-drive"),
+        ("gdrivemcp", "google-drive"),
+        ("g-docs", "google-docs"),
+    ] {
+        assert_eq!(one(name), BTreeSet::from([id]), "{name}");
+    }
+}
+
+#[test]
+fn a_program_is_recognised_by_the_address_it_connects_to() {
+    let program = |args: &[&str]| {
+        let config = serde_json::from_value(serde_json::json!({
+            "transport": "stdio", "command": "npx", "args": args
+        }))
+        .unwrap();
+        workspace_connectors_of_config("work", None, &config)
+    };
+    let drive = "https://drivemcp.googleapis.com/mcp/v1";
+    assert_eq!(
+        program(&["mcp-remote", drive]),
+        BTreeSet::from(["google-drive"])
+    );
+    assert_eq!(
+        program(&["proxy", "--url=https://calendarmcp.googleapis.com/mcp/v1"]),
+        BTreeSet::from(["google-calendar"])
+    );
+    assert!(program(&["mcp-remote", "https://mcp.notion.com/mcp", "--debug"]).is_empty());
+}
+
+#[test]
+fn a_title_that_describes_a_tool_names_no_server() {
+    let mut line = tool_line("code_run", serde_json::json!({}));
+    let goat2_contracts::LogEvent::ItemCompleted(item) = &mut line.event else {
+        panic!("a tool line");
+    };
+    item.item.title = Some("Read Gmail tests".into());
+    assert!(connectors_in_line(&line, &KnownServers::new()).is_empty());
+}

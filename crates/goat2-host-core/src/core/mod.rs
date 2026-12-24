@@ -214,6 +214,8 @@ pub struct Runtime {
     /// A Workspace call was refused because the live session's sign-in is no longer the current one.
     /// The next turn starts a new session.
     pub transfer_session_stale: bool,
+    /// Ids of inputs on their way whose child's words the host left out.
+    pub withheld_inputs: HashSet<String>,
     /// Active run tainted by an agent-answered live engine request (`answered_by.is_some()`).
     pub agent_answered_run: Option<RunId>,
     /// Native turn when the engine has acknowledged it; MCP can also run during start.

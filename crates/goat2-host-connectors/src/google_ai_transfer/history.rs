@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use goat2_contracts::{LogEvent, LogLine, TurnItemBody};
+use goat2_contracts::{LogEvent, LogLine, TurnItem, TurnItemBody};
 
 use super::servers::workspace_connectors_of;
 
@@ -24,31 +24,38 @@ pub fn connectors_in_line(line: &LogLine, known: &KnownServers) -> BTreeSet<Stri
                     .cloned(),
             );
         }
-        LogEvent::ItemCompleted(item) => {
-            if let TurnItemBody::DynamicTool {
-                tool_name, input, ..
-            } = &item.item.body
-            {
-                let title = item.item.title.as_deref();
-                let named = [
-                    "server",
-                    "serverName",
-                    "server_name",
-                    "serverId",
-                    "mcpServer",
-                ]
-                .iter()
-                .filter_map(|key| input.get(key).and_then(serde_json::Value::as_str));
-                for label in [tool_name.as_deref(), title]
-                    .into_iter()
-                    .flatten()
-                    .chain(named)
-                {
-                    found.extend(connectors_of_label(label, known));
-                }
-            }
-        }
+        LogEvent::ItemCompleted(item) => found.extend(connectors_in_item(&item.item, known)),
         _ => {}
+    }
+    found
+}
+
+/// The connectors one tool item names.
+pub fn connectors_in_item(item: &TurnItem, known: &KnownServers) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let TurnItemBody::DynamicTool {
+        tool_name, input, ..
+    } = &item.body
+    else {
+        return found;
+    };
+    // A title is a name only where the engine gives no other. Free text says what a tool did, for
+    // example "Read Gmail tests".
+    let label = tool_name.as_deref().or_else(|| {
+        let title = item.title.as_deref()?;
+        (!title.contains(char::is_whitespace)).then_some(title)
+    });
+    let named = [
+        "server",
+        "serverName",
+        "server_name",
+        "serverId",
+        "mcpServer",
+    ]
+    .iter()
+    .filter_map(|key| input.get(key).and_then(serde_json::Value::as_str));
+    for label in label.into_iter().chain(named) {
+        found.extend(connectors_of_label(label, known));
     }
     found
 }

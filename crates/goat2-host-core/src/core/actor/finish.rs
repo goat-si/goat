@@ -866,14 +866,7 @@ impl Actor {
     ) {
         let child = self.host.inner.store.card(&outcome.child_thread_id);
         let as_sent = outcome.clone();
-        let admitted = self
-            .host
-            .admit_into_thread(&self.id, [&outcome.child_thread_id])
-            .is_ok();
-        if !admitted {
-            // The parent still learns that the child ended, and how.
-            outcome.summary = crate::core::workspace_relay::WITHHELD.to_owned();
-        }
+        let admitted = self.host.admit_child_outcome(&self.id, &mut outcome);
         // A channel conversation (a Slack thread) wakes the model only for an escalation.
         let wakes = goat2_contracts::child_result_wakes_parent(
             &outcome.child_thread_id,
@@ -938,9 +931,13 @@ impl Actor {
             let _ = self.append(vec![LogEvent::ChildReported(reported)]);
             return;
         }
+        let wake = wake_input(&outcome, &child_title);
+        if !admitted {
+            self.host.note_withheld(&self.id, &wake.client_request_id);
+        }
         let _ = self
             .accept_with_ceiling(
-                wake_input(&outcome, &child_title),
+                wake,
                 vec![LogEvent::ChildReported(reported)],
                 false,
                 None,

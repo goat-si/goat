@@ -1,8 +1,8 @@
 //! Which Google Workspace connectors' data a thread holds. The set lives in the thread's own log, only
 //! grows, and is written before the data arrives.
 
-use goat2_contracts::ThreadId;
-use goat2_host_ports::connectors::google_ai_transfer::KnownServers;
+use goat2_contracts::{ThreadId, TurnItem};
+use goat2_host_ports::connectors::google_ai_transfer::{KnownServers, connectors_in_item};
 pub use goat2_host_ports::core::google_ai_transfer::{TaintUnavailable, WorkspaceSet};
 use goat2_host_ports::core::google_ai_transfer::{
     known_workspace_servers, scan_workspace_data, workspace_data_event,
@@ -40,6 +40,18 @@ impl Host {
         self.append(id, vec![workspace_data_event(incoming, false)])
             .map(|_| ())
             .map_err(|_| TaintUnavailable)
+    }
+
+    /// Marks the thread when an engine reports a Google Workspace tool, its own servers included.
+    /// The answer may already be in the session, so this only protects what follows.
+    pub(crate) fn note_workspace_item(&self, id: &ThreadId, item: &TurnItem) {
+        let found = connectors_in_item(item, &self.known_workspace_servers());
+        if !found.is_empty()
+            && goat2_thread_store::off_async_workers(|| self.note_workspace_data(id, &found))
+                .is_err()
+        {
+            tracing::warn!(thread = %id, "Google Workspace data of a tool call was not recorded");
+        }
     }
 
     /// The starting set of a thread made from these threads. Empty for a thread made from none.

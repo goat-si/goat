@@ -344,6 +344,7 @@ fn carries_no_data(item: &Value) -> bool {
             "initialize"
                 | "ping"
                 | "tools/list"
+                | "prompts/list"
                 | "logging/setLevel"
                 | "notifications/initialized"
                 | "notifications/cancelled"

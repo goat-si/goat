@@ -156,6 +156,11 @@ impl SealedSender {
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
+    /// Whether a thread here may hold Google Workspace data.
+    fn may_hold_workspace_data(&self, thread: &goat2_contracts::ThreadId) -> bool {
+        let _ = thread;
+        true
+    }
     /// Only an eligible desktop with a running automatic control record can negotiate enrollment.
     fn fleet_hub_enabled(&self) -> bool {
         false

@@ -72,6 +72,17 @@ pub struct TransferReceiver {
     pub fingerprint: Option<String>,
 }
 
+impl From<TransferRefusal> for crate::api::SurfaceResult {
+    fn from(refusal: TransferRefusal) -> Self {
+        let code = match refusal {
+            TransferRefusal::Unavailable => crate::api::ErrorCode::Unavailable,
+            _ => crate::api::ErrorCode::PermissionDenied,
+        };
+        let retry = refusal == TransferRefusal::Unavailable;
+        Self::err(code, refusal.code(), refusal.message(), retry)
+    }
+}
+
 /// Turns facts into a keyed digest; None when the host has no durable private key store.
 pub type Digest<'a> = &'a dyn Fn(&Value) -> Option<String>;
 
@@ -408,6 +419,31 @@ pub fn connectors_of_server(known: &KnownServers, server: &str) -> WorkspaceSet 
         .cloned()
         .unwrap_or_else(|| workspace_connectors_of(server, None, None));
     connectors.into_iter().map(str::to_owned).collect()
+}
+
+/// Matches Codex (`<server>.<tool>`), Claude (`mcp__<server>__<tool>`), Gemini
+/// (`mcp_<server>_<tool>`), and OpenCode (`<server>_<tool>`, including hyphen-to-underscore
+/// server sanitization).
+pub fn names_configured_server(tool_name: &str, server: &str) -> bool {
+    if server.is_empty() {
+        return false;
+    }
+    let opencode_matches = |prefix: &str| {
+        tool_name
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_prefix('_'))
+            .is_some_and(|tool| !tool.is_empty())
+    };
+    if goat2_host_diagnostics::mcp_telemetry::names_server(tool_name, server)
+        || opencode_matches(server)
+    {
+        return true;
+    }
+    if server.contains('-') {
+        let underscored = server.replace('-', "_");
+        return opencode_matches(&underscored);
+    }
+    false
 }
 
 #[cfg(test)]

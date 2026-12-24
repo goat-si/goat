@@ -7,35 +7,12 @@
 
 use goat2_contracts::McpServerConfig;
 use goat2_host_ports::connectors::provenance::private_output::{
-    PrivateOutputStatus, is_google_workspace_source, names_google_workspace_tool,
+    PrivateOutputStatus, adjacency, collect_known_thread_ids, connected_component,
+    is_google_workspace_source, names_google_workspace_tool,
 };
+use goat2_host_ports::core::google_ai_transfer::names_configured_server;
 
 use super::*;
-
-/// Matches Codex (`<server>.<tool>`), Claude (`mcp__<server>__<tool>`), Gemini
-/// (`mcp_<server>_<tool>`), and OpenCode (`<server>_<tool>`, including hyphen-to-underscore
-/// server sanitization).
-fn names_configured_server(tool_name: &str, server: &str) -> bool {
-    if server.is_empty() {
-        return false;
-    }
-    let opencode_matches = |prefix: &str| {
-        tool_name
-            .strip_prefix(prefix)
-            .and_then(|rest| rest.strip_prefix('_'))
-            .is_some_and(|tool| !tool.is_empty())
-    };
-    if crate::diagnostics::mcp_telemetry::names_server(tool_name, server)
-        || opencode_matches(server)
-    {
-        return true;
-    }
-    if server.contains('-') {
-        let underscored = server.replace('-', "_");
-        return opencode_matches(&underscored);
-    }
-    false
-}
 
 impl Host {
     fn thread_links(&self) -> Vec<(String, String)> {
@@ -125,62 +102,10 @@ impl Host {
     }
 }
 
-fn adjacency(links: Vec<(String, String)>) -> std::collections::HashMap<String, Vec<String>> {
-    let mut near: std::collections::HashMap<String, Vec<String>> = Default::default();
-    for (a, b) in links {
-        near.entry(a.clone()).or_default().push(b.clone());
-        near.entry(b).or_default().push(a);
-    }
-    near
-}
-
-fn connected_component(
-    seed: &str,
-    near: &std::collections::HashMap<String, Vec<String>>,
-) -> Vec<String> {
-    let mut seen = std::collections::BTreeSet::from([seed.to_owned()]);
-    let mut open = vec![seed.to_owned()];
-    let mut others = Vec::new();
-    while let Some(current) = open.pop() {
-        if let Some(neighbors) = near.get(&current) {
-            for next in neighbors {
-                if seen.insert(next.clone()) {
-                    others.push(next.clone());
-                    open.push(next.clone());
-                }
-            }
-        }
-    }
-    others
-}
-
-fn collect_known_thread_ids(
-    value: &serde_json::Value,
-    except: &str,
-    known: &std::collections::BTreeSet<String>,
-    out: &mut std::collections::BTreeSet<String>,
-) {
-    match value {
-        serde_json::Value::String(text) if text != except && known.contains(text) => {
-            out.insert(text.clone());
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                collect_known_thread_ids(item, except, known, out);
-            }
-        }
-        serde_json::Value::Object(fields) => {
-            for item in fields.values() {
-                collect_known_thread_ids(item, except, known, out);
-            }
-        }
-        _ => {}
-    }
-}
-
 impl Actor {
     /// Marks the thread when an engine reports a Google Workspace tool, GOAT's or the engine's own.
     pub(super) fn note_private_tool(&self, item: &TurnItem) {
+        self.host.note_workspace_item(&self.id, item);
         let TurnItemBody::DynamicTool {
             tool_name: Some(tool),
             ..

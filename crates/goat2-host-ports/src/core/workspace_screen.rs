@@ -173,6 +173,7 @@ pub fn screen_result(
         ResultReader::Thread(id) => host.held(id).and_then(Result::ok).unwrap_or_default(),
         ResultReader::OtherMachine => WorkspaceSet::new(),
     };
+    let mut still_allowed = None;
     let mut seen = BTreeMap::<String, bool>::new();
     // None: could not be read, so it stays hidden whatever the reader may get.
     let mut incoming = Some(WorkspaceSet::new());
@@ -185,7 +186,17 @@ pub fn screen_result(
         let hidden = !own
             && match host.held(&thread) {
                 None => false,
-                Some(Ok(data)) if data.is_subset(&held) => false,
+                Some(Ok(data)) if data.is_empty() => false,
+                // The reader has such data already, but its account may no longer be allowed more.
+                Some(Ok(data))
+                    if data.is_subset(&held)
+                        && *still_allowed.get_or_insert_with(|| match reader {
+                            ResultReader::Thread(id) => host.admit_running(id, &held).is_none(),
+                            ResultReader::OtherMachine => false,
+                        }) =>
+                {
+                    false
+                }
                 Some(Ok(data)) => {
                     if let Some(incoming) = &mut incoming {
                         incoming.extend(data);

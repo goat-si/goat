@@ -71,6 +71,9 @@ impl WsHost for Host {
     fn google_ai_transfer_states(&self) -> goat2_host_ports::api::TransferStates {
         self.google_ai_transfer_all()
     }
+    fn may_hold_workspace_data(&self, thread: &ThreadId) -> bool {
+        Host::may_hold_workspace_data(self, thread)
+    }
     fn set_google_ai_transfer_consent(
         &self,
         connector_id: &str,

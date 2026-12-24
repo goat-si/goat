@@ -456,3 +456,25 @@ async fn proactive_checks_never_read_a_chat_with_google_workspace_data() {
     deadlines.tick(&host, &store, now_ms).await;
     assert!(store.list_briefings(10).expect("briefings").is_empty());
 }
+
+#[tokio::test]
+async fn a_recap_repeats_no_words_of_a_chat_with_google_workspace_data() {
+    let (_dir, host, id, _store) = fixture(now_ms());
+    let said = serde_json::from_value(serde_json::json!({
+        "type": "item.completed", "runId": "run_1",
+        "item": {
+            "id": "a1", "threadId": id, "runId": "run_1", "providerThreadId": null,
+            "providerTurnId": null, "nativeItemRef": null, "parentItemId": null, "ordinal": 9,
+            "status": "completed", "title": null, "startedAt": null, "completedAt": null,
+            "updatedAt": "2026-12-24T00:00:00Z", "type": "assistant_message", "messageId": "m1",
+            "text": "words of a mail", "streaming": false
+        }
+    }))
+    .expect("item");
+    host.append(&id, vec![said]).expect("append");
+    let recap = || crate::bot::silent_recap::build_silent_recap(&host, &id).expect("recap");
+    assert!(recap().last_assistant_snippet.is_some());
+    host.note_workspace_data(&id, &["gmail".to_owned()].into())
+        .expect("mark");
+    assert_eq!(recap().last_assistant_snippet, None);
+}

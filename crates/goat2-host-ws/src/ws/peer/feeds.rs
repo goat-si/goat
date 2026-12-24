@@ -386,7 +386,9 @@ pub(super) async fn search_connection(
         };
 
         let response = match serde_json::from_str::<PeerSearchRequest>(&req_text) {
-            Ok(wire_req) => match wire_req.into_local_request() {
+            Ok(wire_req) => {
+ let for_person = wire_req.for_person;
+ match wire_req.into_local_request() {
                 Ok(local_req) => {
                     // Anti-loop invariant: peer search ALWAYS queries the local index only,
                     // never fanning out to other peers, and is bounded by the shared search
@@ -402,6 +404,9 @@ pub(super) async fn search_connection(
                                         // A subtree cut at its thread cap may miss older matches.
                                         Ok(mut results) => {
                                             results.truncated |= subtree_cut;
+                                            if !for_person {
+                                                leave_out_workspace_chats(&app, &mut results);
+                                            }
                                             PeerSearchResponse::ok(machine.clone(), results)
                                         }
                                         Err(err) => {
@@ -481,4 +486,16 @@ async fn resolve_peer_scope(
     })
     .await
     .unwrap_or(Err("peer search unavailable"))
+}
+
+/// The other machine cannot say which model reads the answer, so an agent there gets no title or
+/// text of a chat that holds Google Workspace data.
+fn leave_out_workspace_chats(app: &PeerApp, results: &mut crate::search::SearchResults) {
+    let found = results.matches.len();
+    goat2_thread_store::off_async_workers(|| {
+        results
+            .matches
+            .retain(|hit| !app.host.may_hold_workspace_data(&hit.thread_id));
+    });
+    results.total = (results.total).saturating_sub(found - results.matches.len());
 }

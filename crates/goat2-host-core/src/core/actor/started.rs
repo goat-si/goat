@@ -418,6 +418,12 @@ impl Actor {
                 && let Some(refusal) = self
                     .host
                     .thread_transfer_refusal(&self.id, &card.engine.model_selection)
+                    .or_else(|| {
+                        // The goal goes on in the live session, which has the old sign-in.
+                        self.transfer_account_changed().then_some(
+                            crate::core::google_ai_transfer::TransferRefusal::Unavailable,
+                        )
+                    })
             {
                 let had_permit = permit.is_some();
                 drop(permit);
