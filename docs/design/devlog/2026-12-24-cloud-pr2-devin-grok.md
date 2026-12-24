@@ -45,12 +45,13 @@ Grok, from its Cloud Agents API v1 reference:
    with the pending session, Grok takes one from GOAT. A driver answers `Refused`, `AccessRefused` or `RateLimited` only when nothing can run, and only then the row
    goes. Every other failure is `Unconfirmed` and keeps the row with its id, so a person can read and stop the session.
 3. **Devin start.** Pending session, options, each answer compared with what was asked, then `started`, then the message. Any difference refuses the start before the
-   message. The start counts once Devin answers the message or `session/list` shows the session.
+   message. The repositories are compared again in the last answer, because a later choice could drop one. The start counts once Devin answers the message or `session/list` shows the session.
 4. **Devin cost limit.** Whole dollars, rounded down, never up. Below one dollar is refused. An account that is not clearly self-serve is refused, because its limit
    would count ACUs. This check and the rounding run for a start and for every raise. For a start:
    - The message is sent only while at least 10 seconds of the request are left. Otherwise nothing is started.
    - Setting the limit, and stopping the session when that fails, run in a task of their own that outlives the request and has 30 seconds.
    - The row shows a limit only after Devin accepted it. It no longer starts with the asked one.
+   - When the connection ends or stops answering, the task connects once more before it gives up.
    - When the stop fails too, the row keeps the id, shows no limit and says that the session may run without one.
 5. **Devin raise** checks the account, sets the limit and sends the message only after Devin accepted the limit.
 6. **Devin wake** reads the state first and does nothing for a session that works. Otherwise it sends a short fixed message that asks Devin to wait, the documented way to
@@ -59,10 +60,14 @@ Grok, from its Cloud Agents API v1 reference:
    a refusal only with a code of a message that was not taken, while Devin reported no work and `session/list` shows no change. After any other error the limit is
    still set and the outcome is unknown. For a session that
    did not work, a changed state in `session/list` is the proof, and without it the answer is `Unconfirmed`. For a session that worked already there is no proof to read, so
-   the answer succeeds with the text that Devin has not confirmed the message.
+   the answer succeeds with the text that Devin has not confirmed the message. An error is never a success: its text is shown and the outcome is unknown. A row whose
+   session may be waking up says so and no longer says that it sleeps.
+   A stop or sleep is sent whatever `session/list` shows, unless the session ended for good, because the list can lag behind a message that just woke the session. A
+   session that was not seen at work counts as stopped once the list shows it at rest for 4 seconds after the stop.
 8. **One control at a time per session.** The dispatcher holds a lock per session for every control and reads the row again once it has it. A control waits at most
    8 seconds for it and is then refused as busy, before anything is sent. A start holds the turn too, and its task keeps it until the limit is settled. A stop or sleep
-   that arrives is seen by the step before it, also when it gives up waiting: that step sends no more messages, and the task of a limit ends the session. Reads take no lock.
+   that arrives is seen by the step before it, also when it gives up waiting: that step sends no more messages, and the task of a limit ends the session. A sleep the provider does not offer is
+   refused before that and ends nothing. Reads take no lock.
 9. **Reads use `session/list` only**, at most ten pages. `session/load` is never called, because it is not known whether it wakes a machine. A session that is not found
    is an unread answer and changes nothing.
 10. **A message without `allowWake` reads the state first**, also when the stored state says that the session works. Devin takes it while the machine is on, so a person can
@@ -119,12 +124,14 @@ Grok, from its Cloud Agents API v1 reference:
 4. Devin against a scripted program: dropped repository, unknown size, limit rounding, ACU account at start and at raise, raise order, wake of a working session, message to a
    sleeping one, refused program requests, environment and path of the program, a registry account.
 5. Devin states, including an unknown one, a session on the second page and one that is not listed.
-6. Grok against a local server: start body, lost answer found and not found, environments, idle agent without `allowWake`, `queued` steer, run that ends before the
-   cancel, a new run after the cancel, key never in an error, no key.
+6. Grok against a scripted API in the place of its HTTP client: start body, lost answer found and not found, environments, idle agent without `allowWake`, `queued` steer, run that ends before the
+   cancel, a new run after the cancel, key never in an error, no key. A separate test
+   covers the address, key header, body and time limit of a real request. No test covers the client's reading of a real response.
 7. Grok stream: resume, expired position, an event split over chunks, `Bearer` and a private key split over two reads.
 8. Addresses: Grok API host and page, no other host, Cursor unchanged.
-9. A terminal of a local Devin session does not get the account's `XDG_DATA_HOME`.
-10. Skill: listed, loadable, can be turned off, under the size cap.
+9. A terminal of a local Devin session does not get the account's `XDG_DATA_HOME`, through the real engine factory and the mock agent.
+10. Devin faults: a list that lags behind a wake, a connection that ends after the first message, a program that stops reading, a repository dropped by a later choice.
+11. Skill: listed, loadable, can be turned off, under the size cap.
 
 No test starts a driver of `drivers::all`, because a real one could start a paid session.
 
@@ -137,8 +144,14 @@ Cloud-PR-4. The wrong claim about where the key goes is corrected, and an accoun
 Round 2 (last): NEAR-PASS, no P0, two P1, nine P2. Both P1 accepted before the code: an error answer to a Devin message is no proof that nothing runs (decision 7), and
 the start belongs under the session's turn (decision 8). P2 open: see Open Gaps.
 
+## Code Review
+
+Round 1 (independent, `claude-opus-5-6`, 2026-12-24, at `5124cd2b953`): NEAR-PASS, no P0, one P1, seven P2. All eight accepted. The P1 was a stop of a Devin session that was
+not sent while the list still showed the state before a wake.
+
 ## Open Gaps
 
+- Whether a stop or sleep that reaches a sleeping Devin session has any effect on its machine was not checked, because that needs a paid session.
 - Devin has no known call to keep a session awake, and shows no machine size or GPU option on the tested account. Grok's API has no sleep, wake, cost limit or load.
 - A Grok steer that was accepted while a run worked starts the next run when that run ends first. The API has no way to prevent it.
 - A Grok account whose browser sign-in ended is refused for a start although its key may work (`check_signed_in`, `goat2-host-engines`).

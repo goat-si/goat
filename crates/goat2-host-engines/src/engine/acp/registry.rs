@@ -607,10 +607,13 @@ impl crate::providers::RegistryAgents for RegistrySource {
                 .resolve(&settings, &source.data_dir, None, &options)
                 .await
                 .map_err(|error| error.to_operation_error().message)?;
+            // Only what the agent's distribution adds to the host's own variables.
+            let host = &source.catalog.installer().host_environment;
+            let added = |(name, value): &(String, String)| host.get(name) != Some(value);
             Ok(crate::engine::LaunchSpec {
-                binary: Some(resolved.spawn.command.into()),
+                binary: Some(resolved.spawn.command),
                 args: resolved.spawn.args,
-                env: BTreeMap::new(),
+                env: resolved.spawn.env.into_iter().filter(added).collect(),
             })
         })
     }

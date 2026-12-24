@@ -90,6 +90,11 @@ impl Listed {
         !matches!(self.status.as_str(), "suspended" | "exit" | "error")
     }
 
+    /// Whether it ended for good. No message wakes it.
+    pub(super) fn over(&self) -> bool {
+        self.status == "exit"
+    }
+
     /// Whether anything happened between two looks at the session.
     pub(super) fn moved_since(&self, before: &Self) -> bool {
         self.updated_at != before.updated_at || (self.works() && !before.works())

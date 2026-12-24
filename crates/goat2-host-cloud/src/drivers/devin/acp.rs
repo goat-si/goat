@@ -81,11 +81,15 @@ pub(super) struct Acp {
     input: Box<dyn AsyncBufRead + Send + Unpin>,
     output: Box<dyn AsyncWrite + Send + Unpin>,
     line: Vec<u8>,
+    /// Written, but not taken by the program yet.
+    unsent: Vec<u8>,
     last_id: u64,
     answers: HashMap<u64, Answer>,
     /// Sessions that reported work on this connection.
     heard: HashSet<String>,
     closed: bool,
+    /// A request had no answer in time.
+    stuck: bool,
     _program: Option<Program>,
 }
 
@@ -99,10 +103,12 @@ impl Acp {
             input: Box::new(BufReader::with_capacity(64 * 1024, input)),
             output: Box::new(output),
             line: Vec::new(),
+            unsent: Vec::new(),
             last_id: 0,
             answers: HashMap::new(),
             heard: HashSet::new(),
             closed: false,
+            stuck: false,
             _program: program,
         }
     }
@@ -126,21 +132,36 @@ impl Acp {
     }
 
     async fn write(&mut self, message: &Value) -> Result<(), Failure> {
-        let mut line = message.to_string().into_bytes();
-        line.push(b'\n');
-        let written = async {
-            self.output.write_all(&line).await?;
-            self.output.flush().await
-        };
-        written.await.map_err(|_| Failure::Lost)
+        self.unsent.extend(message.to_string().into_bytes());
+        self.unsent.push(b'\n');
+        // A write that is cut off by a time limit goes on where it stopped, so messages never mix.
+        while !self.unsent.is_empty() {
+            match self.output.write(&self.unsent).await {
+                Ok(taken) if taken > 0 => drop(self.unsent.drain(..taken)),
+                _ => {
+                    self.closed = true;
+                    return Err(Failure::Lost);
+                }
+            }
+        }
+        self.output.flush().await.map_err(|_| Failure::Lost)
     }
 
     /// Sends a request and does not wait for its answer.
-    pub(super) async fn send(&mut self, method: &str, params: Value) -> Result<u64, Failure> {
+    pub(super) async fn send(
+        &mut self,
+        method: &str,
+        params: Value,
+        until: Instant,
+    ) -> Result<u64, Failure> {
         self.last_id += 1;
         let id = self.last_id;
         let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        self.write(&message).await?;
+        let sent = tokio::time::timeout_at(until, self.write(&message)).await;
+        sent.unwrap_or_else(|_| {
+            self.stuck = true;
+            Err(Failure::Lost)
+        })?;
         Ok(id)
     }
 
@@ -158,9 +179,16 @@ impl Acp {
     }
 
     pub(super) async fn call(&mut self, method: &str, params: Value, until: Instant) -> Answer {
-        let sent = tokio::time::timeout_at(until, self.send(method, params)).await;
-        let id = sent.map_err(|_| Failure::Lost)??;
-        self.answer(id, until).await.unwrap_or(Err(Failure::Lost))
+        let id = self.send(method, params, until).await?;
+        self.answer(id, until).await.unwrap_or_else(|| {
+            self.stuck = true;
+            Err(Failure::Lost)
+        })
+    }
+
+    /// Whether another connection is worth a try.
+    pub(super) fn broken(&self) -> bool {
+        self.closed || self.stuck
     }
 
     pub(super) fn heard(&self, session: &str) -> bool {
@@ -230,9 +258,15 @@ impl Acp {
 /// How the driver reaches Devin. Tests put a scripted Devin here.
 #[async_trait]
 pub(super) trait Connect: Send + Sync {
-    async fn open(&self, call: &DriverCall<'_>) -> Result<Acp, DriverError>;
+    /// Everything a connection needs, so a task that outlives the request can connect again.
+    async fn line(&self, call: &DriverCall<'_>) -> Result<Box<dyn Line>, DriverError>;
     /// Whether the account's limits count dollars. Enterprise accounts count ACUs.
     async fn counts_dollars(&self, call: &DriverCall<'_>) -> Result<bool, DriverError>;
+}
+
+#[async_trait]
+pub(super) trait Line: Send + Sync {
+    async fn open(&self, until: Instant) -> Result<Acp, DriverError>;
 }
 
 /// The account's own program.
@@ -251,8 +285,9 @@ impl Cli {
         launch.args = (own.map(Into::into))
             .chain(command.iter().map(Into::into))
             .collect();
+        // What the installed agent needs, then what a person set for the account.
         let variables = call.target.launch.iter().flat_map(|launch| &launch.env);
-        launch.env_set = variables
+        launch.env_set = (agent.env.iter().chain(variables))
             .map(|(name, value)| (name.into(), value.into()))
             .collect();
         Ok(launch)
@@ -263,11 +298,13 @@ fn not_started() -> DriverError {
     DriverError::Refused("Devin's program could not be started.".into())
 }
 
+/// The program as the relay to Devin's cloud.
+struct Relay(Launch);
+
 #[async_trait]
-impl Connect for Cli {
-    async fn open(&self, call: &DriverCall<'_>) -> Result<Acp, DriverError> {
-        let mut launch =
-            Self::launch(call, &["acp", "--cloud", "--process-model=in-process"]).await?;
+impl Line for Relay {
+    async fn open(&self, until: Instant) -> Result<Acp, DriverError> {
+        let mut launch = self.0.clone();
         let folder = EmptyFolder::create().map_err(|_| not_started())?;
         launch.cwd = Some(folder.0.clone());
         let mut child = ChildProcess::spawn(&launch).map_err(|error| {
@@ -282,8 +319,16 @@ impl Connect for Cli {
             _folder: folder,
         };
         let mut acp = Acp::new(input, output, Some(program));
-        acp.initialize(call.deadline).await?;
+        acp.initialize(until).await?;
         Ok(acp)
+    }
+}
+
+#[async_trait]
+impl Connect for Cli {
+    async fn line(&self, call: &DriverCall<'_>) -> Result<Box<dyn Line>, DriverError> {
+        let relay = ["acp", "--cloud", "--process-model=in-process"];
+        Ok(Box::new(Relay(Self::launch(call, &relay).await?)))
     }
 
     async fn counts_dollars(&self, call: &DriverCall<'_>) -> Result<bool, DriverError> {

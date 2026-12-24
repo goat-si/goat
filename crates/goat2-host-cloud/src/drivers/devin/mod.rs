@@ -15,9 +15,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    CloudAgentCapabilities, CloudAgentControl, CloudAgentGithubAccess, CloudAgentModel,
-    CloudAgentProviderIdKnown, CloudAgentRepoAccess, CloudAgentRepoVisibility,
-    CloudAgentSpawnRequest,
+    CloudAgentCapabilities, CloudAgentControl, CloudAgentGithubAccess,
+    CloudAgentLifecycle as Lifecycle, CloudAgentModel, CloudAgentProviderIdKnown,
+    CloudAgentRepoAccess, CloudAgentRepoVisibility, CloudAgentSpawnRequest,
 };
 use goat2_engine_acp::registry::agents::AgentKind;
 use goat2_host_engines::providers::ACP_REGISTRY;
@@ -40,6 +40,9 @@ const MAX_PAGES: usize = 10;
 const MARGIN: Duration = Duration::from_millis(500);
 /// How long a message to a session that already works is watched for a refusal.
 const REFUSAL_TIME: Duration = Duration::from_secs(3);
+/// How long a session that the list shows at rest is still watched after it was told to end. The list can lag behind a message that just
+/// woke the session.
+const SETTLE: Duration = Duration::from_secs(4);
 /// Error codes of a message that was not taken. The last one is Devin's own, for a model the session may not use.
 const REFUSAL_CODES: [i64; 4] = [-32600, -32601, -32602, -32001];
 
@@ -90,8 +93,8 @@ enum Fate {
     Taken(Option<Listed>),
     /// Devin did not take it, and nothing runs because of it.
     Refused(String),
-    /// It may have been taken.
-    Open,
+    /// It may have been taken. With what Devin said, if anything.
+    Open(Option<String>),
 }
 
 /// Sends a message and watches until Devin shows that it took it. before: the session as it was, None for a new one.
@@ -100,8 +103,8 @@ enum Fate {
 /// only when it is one of a message that was not taken, nothing was heard of work, and the session list shows no change.
 async fn say(acp: &mut Acp, id: &str, text: &str, before: Option<&Listed>, until: Instant) -> Fate {
     let params = json!({ "sessionId": id, "prompt": [{ "type": "text", "text": text }] });
-    let Ok(request) = acp.send("session/prompt", params).await else {
-        return Fate::Open;
+    let Ok(request) = acp.send("session/prompt", params, until).await else {
+        return Fate::Open(None);
     };
     let mut error = None;
     loop {
@@ -109,7 +112,7 @@ async fn say(acp: &mut Acp, id: &str, text: &str, before: Option<&Listed>, until
         match acp.answer(request, next).await {
             Some(Ok(_)) => return Fate::Taken(find(acp, id, until).await.ok().flatten()),
             Some(Err(Failure::Said { code, message })) => error = Some((code, message)),
-            Some(Err(Failure::Lost)) => return Fate::Open,
+            Some(Err(Failure::Lost)) => return Fate::Open(None),
             None => {}
         }
         let looked = find(acp, id, until).await;
@@ -121,29 +124,42 @@ async fn say(acp: &mut Acp, id: &str, text: &str, before: Option<&Listed>, until
         if acp.heard(id) || changed {
             return match error {
                 None => Fate::Taken(looked.ok().flatten()),
-                Some(_) => Fate::Open,
+                Some((_, message)) => Fate::Open(Some(message)),
             };
         }
         if let Some((code, message)) = error {
             return if looked.is_ok() && REFUSAL_CODES.contains(&code) {
                 Fate::Refused(message)
             } else {
-                Fate::Open
+                Fate::Open(Some(message))
             };
         }
         if Instant::now() >= until {
-            return Fate::Open;
+            return Fate::Open(None);
         }
     }
 }
 
-/// Ends a session's work and looks until its machine is off. None when that could not be seen.
-async fn end(acp: &mut Acp, id: &str, method: &str, until: Instant) -> Option<Listed> {
+/// Ends a session's work and looks until its machine is off. awake: it was seen at work before. None when the end could not be seen.
+async fn end(
+    acp: &mut Acp,
+    id: &str,
+    method: &str,
+    mut awake: bool,
+    until: Instant,
+) -> Option<Listed> {
     let _ = (acp.call(method, json!({ "sessionId": id }), until)).await;
+    let told = Instant::now();
     while Instant::now() < until {
         match find(acp, id, until).await {
-            Ok(Some(now)) if !now.awake() => return Some(now),
-            Ok(_) => tokio::time::sleep_until(until.min(Instant::now() + PAUSE)).await,
+            Ok(Some(now)) if now.over() => return Some(now),
+            Ok(Some(now)) if !now.awake() && (awake || told.elapsed() >= SETTLE) => {
+                return Some(now);
+            }
+            Ok(now) => {
+                awake |= now.is_some_and(|now| now.awake());
+                tokio::time::sleep_until(until.min(Instant::now() + PAUSE)).await;
+            }
             Err(_) => return None,
         }
     }
@@ -151,11 +167,11 @@ async fn end(acp: &mut Acp, id: &str, method: &str, until: Instant) -> Option<Li
 }
 
 /// Stops a session. One that goes on is put to sleep, which also ends its cost.
-async fn stop(acp: &mut Acp, id: &str, until: Instant) -> Option<Listed> {
+async fn stop(acp: &mut Acp, id: &str, awake: bool, until: Instant) -> Option<Listed> {
     let half = Instant::now() + (until.saturating_duration_since(Instant::now())) / 2;
-    match end(acp, id, "_cognition.ai/session/stop", half).await {
+    match end(acp, id, "_cognition.ai/session/stop", awake, half).await {
         Some(now) => Some(now),
-        None => end(acp, id, "_cognition.ai/session/sleep", until).await,
+        None => end(acp, id, "_cognition.ai/session/sleep", awake, until).await,
     }
 }
 
@@ -166,6 +182,10 @@ async fn set_limit(acp: &mut Acp, id: &str, dollars: u32, until: Instant) -> Res
 }
 
 impl DevinCloud {
+    async fn open(&self, call: &DriverCall<'_>) -> Result<Acp, DriverError> {
+        self.connect.line(call).await?.open(call.deadline).await
+    }
+
     async fn check_unit(&self, call: &DriverCall<'_>) -> Result<(), DriverError> {
         if self.connect.counts_dollars(call).await? {
             return Ok(());
@@ -195,18 +215,31 @@ impl DevinCloud {
                 let mut update = now.as_ref().unwrap_or(before).update();
                 // The list can lag behind a message that was just taken.
                 if now.is_none_or(|now| !now.awake()) {
-                    update.lifecycle = Some(goat2_contracts::CloudAgentLifecycle::Running);
+                    update.lifecycle = Some(Lifecycle::Running);
                 }
                 Ok(update)
             }
             // There is nothing to see when a session that works gets one more message.
-            Fate::Open if before.works() => Ok(SessionUpdate {
+            Fate::Open(None) if before.works() => Ok(SessionUpdate {
                 message: Some("Devin has not confirmed your message yet.".into()),
                 ..before.update()
             }),
-            Fate::Open => Err(DriverError::Unconfirmed(
-                "Devin has not confirmed your message.".into(),
-            )),
+            Fate::Open(said) => {
+                let text = said.map_or_else(
+                    || "Devin has not confirmed your message.".to_owned(),
+                    |said| format!("Devin did not confirm your message: {said}"),
+                );
+                // The session may be waking up now, so its row does not go on saying that it rests.
+                if let Some(record) = &call.record {
+                    let unknown = SessionUpdate {
+                        lifecycle: Some(Lifecycle::Unconfirmed),
+                        message: Some(text.clone()),
+                        ..SessionUpdate::default()
+                    };
+                    record.settle(unknown).await;
+                }
+                Err(DriverError::Unconfirmed(text))
+            }
         }
     }
 }
@@ -259,7 +292,7 @@ impl CloudAgentDriver for DevinCloud {
         call: &DriverCall<'_>,
         repos: &[Repository],
     ) -> Result<Vec<ProbedRepo>, DriverError> {
-        let mut acp = self.connect.open(call).await?;
+        let mut acp = self.open(call).await?;
         let (_, options) = start::pending(&mut acp, call.deadline).await?;
         // The organization a start would use.
         let organization = (options.current("org_id"))
@@ -299,8 +332,9 @@ impl CloudAgentDriver for DevinCloud {
         if limit.is_some() {
             self.check_unit(call).await?;
         }
-        let acp = self.connect.open(call).await?;
-        start::start(call, acp, input, repos, limit).await
+        let line = self.connect.line(call).await?;
+        let acp = line.open(call.deadline).await?;
+        start::start(call, line, acp, input, repos, limit).await
     }
 
     async fn read_session(
@@ -309,7 +343,7 @@ impl CloudAgentDriver for DevinCloud {
         known: &SessionRow,
     ) -> Result<SessionUpdate, DriverError> {
         let id = known.state.session_id.as_deref().unwrap_or_default();
-        let mut acp = self.connect.open(call).await?;
+        let mut acp = self.open(call).await?;
         let found = find(&mut acp, id, call.deadline).await;
         let found = found.map_err(Failure::unconfirmed)?;
         (found.map(|found| found.update()))
@@ -332,18 +366,19 @@ impl CloudAgentDriver for DevinCloud {
         if limit.is_some() {
             self.check_unit(call).await?;
         }
-        let mut acp = self.connect.open(call).await?;
+        let mut acp = self.open(call).await?;
         let now = find(&mut acp, id, until).await;
         if matches!(control, C::Stop {} | C::Sleep {}) {
-            // Tried also when the session cannot be seen.
+            // Sent whatever the list shows, because it can lag behind a message that just woke the session.
             if let Ok(Some(now)) = &now
-                && !now.awake()
+                && now.over()
             {
                 return Ok(now.update());
             }
+            let awake = matches!(&now, Ok(Some(now)) if now.awake());
             let ended = match control {
-                C::Stop {} => stop(&mut acp, id, until).await,
-                _ => end(&mut acp, id, "_cognition.ai/session/sleep", until).await,
+                C::Stop {} => stop(&mut acp, id, awake, until).await,
+                _ => end(&mut acp, id, "_cognition.ai/session/sleep", awake, until).await,
             };
             return (ended.map(|now| now.update())).ok_or_else(|| {
                 DriverError::Unconfirmed("Devin does not show that the session ended.".into())

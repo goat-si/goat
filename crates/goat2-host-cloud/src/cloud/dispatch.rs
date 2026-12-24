@@ -675,6 +675,15 @@ impl CloudRuntimeDispatch {
     ) -> Answer<SessionRow> {
         let deadline = Instant::now() + REQUEST_TIME;
         let (book, mut known) = self.known(id).await?;
+        let provider = Option::<CloudAgentProviderIdKnown>::from(known.state.provider_id.clone())
+            .ok_or_else(not_available)?;
+        let (driver, can) = self.driver(provider)?;
+        // Refused before its turn, so a step the provider does not know ends no other step.
+        if let Some(refusal) =
+            (control.filter(|c| ends_work(c))).and_then(|c| control_refusal(&can, &known.state, c))
+        {
+            return Err(refusal);
+        }
         let turn = match control {
             None => None,
             Some(control) => {
@@ -683,9 +692,6 @@ impl CloudRuntimeDispatch {
                 Some(turn.ok_or_else(busy)?)
             }
         };
-        let provider = Option::<CloudAgentProviderIdKnown>::from(known.state.provider_id.clone())
-            .ok_or_else(not_available)?;
-        let (driver, can) = self.driver(provider)?;
         if known.state.session_id.is_none() {
             return match control {
                 None => Ok(known),

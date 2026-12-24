@@ -8,7 +8,7 @@ use goat2_contracts::{CloudAgentLifecycle as Lifecycle, CloudAgentSpawnRequest};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::acp::{Acp, Failure};
+use super::acp::{Acp, Failure, Line};
 use super::{Fate, MARGIN, Options, PAUSE, say, set_limit, stop};
 use crate::cloud::record::SessionRecord;
 use crate::cloud::repos::Repository;
@@ -21,6 +21,8 @@ const LIMITED_START_TIME: Duration = Duration::from_secs(10);
 /// For the limit, and for the stop when it fails. Goes on after the request.
 const LIMIT_TIME: Duration = Duration::from_secs(15);
 const STOP_TIME: Duration = Duration::from_secs(15);
+/// One try to set the limit.
+const LIMIT_TRY: Duration = Duration::from_secs(5);
 
 /// Options with a meaning of their own. Any other one can be a machine size.
 const NAMED: [&str; 5] = [
@@ -76,13 +78,30 @@ async fn choose(
     option: &str,
     value: &str,
     until: Instant,
-) -> Result<(), DriverError> {
+) -> Result<Options, DriverError> {
     let now = set(acp, session, option, value, until).await?;
     if now.current(option).as_deref() == Some(value) {
-        return Ok(());
+        return Ok(now);
     }
     Err(DriverError::Refused(format!(
         "Devin did not take {value}, so nothing was started."
+    )))
+}
+
+/// Refuses when Devin left out a repository. It does that without a word when it cannot reach one.
+fn all_taken(options: &Options, names: &[String]) -> Result<(), DriverError> {
+    let taken = options.current("repos").unwrap_or_default().to_lowercase();
+    let taken: BTreeSet<&str> = taken.split(',').map(str::trim).collect();
+    let missing: Vec<_> = (names.iter())
+        .filter(|name| !taken.contains(name.to_lowercase().as_str()))
+        .map(String::as_str)
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(DriverError::AccessRefused(format!(
+        "Devin cannot reach {}, so nothing was started.",
+        missing.join(", ")
     )))
 }
 
@@ -178,6 +197,7 @@ fn message(input: &CloudAgentSpawnRequest, repos: &[Repository]) -> String {
 
 pub(super) async fn start(
     call: &DriverCall<'_>,
+    line: Box<dyn Line>,
     mut acp: Acp,
     input: &CloudAgentSpawnRequest,
     repos: &[Repository],
@@ -185,36 +205,29 @@ pub(super) async fn start(
 ) -> Result<SessionUpdate, DriverError> {
     let until = call.deadline;
     let (id, options) = pending(&mut acp, until).await?;
-    if !repos.is_empty() {
-        let names: Vec<String> = repos.iter().map(full_name).collect();
-        let now = set(&mut acp, &id, "repos", &names.join(","), until).await?;
-        let taken = now.current("repos").unwrap_or_default().to_lowercase();
-        let taken: BTreeSet<&str> = taken.split(',').map(str::trim).collect();
-        // Devin leaves out what it cannot reach and says nothing.
-        let missing: Vec<_> = (names.iter())
-            .filter(|name| !taken.contains(name.to_lowercase().as_str()))
-            .map(String::as_str)
-            .collect();
-        if !missing.is_empty() {
-            return Err(DriverError::AccessRefused(format!(
-                "Devin cannot reach {}, so nothing was started.",
-                missing.join(", ")
-            )));
-        }
+    let names: Vec<String> = repos.iter().map(full_name).collect();
+    // What Devin says after the last choice.
+    let mut now = None;
+    if !names.is_empty() {
+        let taken = set(&mut acp, &id, "repos", &names.join(","), until).await?;
+        all_taken(&taken, &names)?;
     }
     let model = match &input.effort {
         Some(effort) => Some(with_effort(&options, input.model.as_deref(), effort)?),
         None => input.model.clone(),
     };
     if let Some(model) = &model {
-        choose(&mut acp, &id, "devin_version", model, until).await?;
+        now = Some(choose(&mut acp, &id, "devin_version", model, until).await?);
     }
     if let Some(system) = &input.operating_system {
-        choose(&mut acp, &id, "platform", system, until).await?;
+        now = Some(choose(&mut acp, &id, "platform", system, until).await?);
     }
     if let Some(size) = &input.vm_preset {
         let (option, value) = machine(&options, size)?;
-        choose(&mut acp, &id, option, value, until).await?;
+        now = Some(choose(&mut acp, &id, option, value, until).await?);
+    }
+    if let Some(now) = &now {
+        all_taken(now, &names)?;
     }
     let needed = if limit.is_some() {
         LIMITED_START_TIME
@@ -229,6 +242,8 @@ pub(super) async fn start(
     call.started(&id).await;
     call.may_send()?;
     let work = Work {
+        line,
+        reconnected: false,
         acp,
         id,
         text: message(input, repos),
@@ -243,6 +258,8 @@ pub(super) async fn start(
 
 /// What happens from the first message on. Holds the session's turn until the limit is settled.
 struct Work {
+    line: Box<dyn Line>,
+    reconnected: bool,
     acp: Acp,
     id: String,
     text: String,
@@ -270,7 +287,10 @@ impl Work {
                 }
                 true
             }
-            Fate::Open => false,
+            Fate::Open(said) => {
+                update.message = said;
+                false
+            }
         };
         if let Some(dollars) = self.limit {
             self.settle_limit(dollars, &mut update).await;
@@ -288,11 +308,27 @@ impl Work {
         }
     }
 
+    /// Connects once more. The program can end while the session goes on.
+    async fn reconnect(&mut self, until: Instant) -> bool {
+        if self.reconnected {
+            return false;
+        }
+        self.reconnected = true;
+        match self.line.open(until).await {
+            Ok(acp) => {
+                self.acp = acp;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
     /// Sets the limit, or ends the session when that fails.
     async fn settle_limit(&mut self, dollars: u32, update: &mut SessionUpdate) {
         let until = Instant::now() + LIMIT_TIME;
         while !self.halted() {
-            match set_limit(&mut self.acp, &self.id, dollars, until).await {
+            let by = until.min(Instant::now() + LIMIT_TRY);
+            match set_limit(&mut self.acp, &self.id, dollars, by).await {
                 Ok(()) => {
                     update.max_cost_cents = Some(dollars * 100);
                     return;
@@ -301,11 +337,16 @@ impl Work {
                 Err(Failure::Said { .. }) if Instant::now() + PAUSE < until => {
                     tokio::time::sleep(PAUSE).await;
                 }
+                Err(Failure::Lost) if self.reconnect(until).await => {}
                 Err(_) => break,
             }
         }
         let halted = self.halted();
-        let ended = stop(&mut self.acp, &self.id, Instant::now() + STOP_TIME).await;
+        let until = Instant::now() + STOP_TIME;
+        if self.acp.broken() {
+            self.reconnect(until).await;
+        }
+        let ended = stop(&mut self.acp, &self.id, false, until).await;
         let text = match (&ended, halted) {
             (Some(_), true) => "The session was stopped.",
             (Some(_), false) => "Devin did not take the cost limit, so the session was stopped.",

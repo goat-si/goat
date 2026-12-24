@@ -562,6 +562,33 @@ async fn a_working_run_is_followed_from_where_the_last_look_ended() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_private_key_that_is_said_over_two_looks_is_never_stored() {
+    const HEAD: &str = concat!(
+        "id: 1\nevent: assistant\ndata: {\"text\":\"Found -----BEGIN ",
+        "PRIVATE KEY-----\\nMC4CAQAwBQYDK2VwBCIE\"}\n\n"
+    );
+    const TAIL: &str = concat!(
+        "id: 2\nevent: assistant\ndata: {\"text\":\"IGZha2VmYWtlZmFrZQ==\\n-----END ",
+        "PRIVATE KEY----- there\"}\n\nid: 3\nevent: tool_call\ndata: {}\n\n"
+    );
+    let lab = lab(World::default());
+    let id = lab.started().await;
+    lab.grok
+        .world()
+        .streams
+        .extend([Ok(vec![HEAD]), Ok(vec![HEAD, TAIL])]);
+    assert_eq!(lab.read(&id).await.unwrap().message, None);
+    let message = lab.read(&id).await.unwrap().message.unwrap();
+    assert!(message.starts_with("Found"), "{message}");
+    let file = std::fs::read_to_string(lab.dir.path().join("cloud/sessions.json")).unwrap();
+    for part in ["MC4CAQAwBQYDK2VwBCIE", "IGZha2VmYWtlZmFrZQ"] {
+        assert!(!message.contains(part) && !file.contains(part), "{message}");
+    }
+    // The second look began again, because no whole message had ended.
+    assert_eq!(lab.grok.world().stream_from, [None, None]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_empty_list_of_repositories_says_nothing() {
     let ask = json!({ "kind": "preflight", "input": { "providerId": "grokCloud", "repos": [
         { "remoteUrl": "https://github.com/Acme/App" }, { "remoteUrl": "https://github.com/acme/other" }] } });

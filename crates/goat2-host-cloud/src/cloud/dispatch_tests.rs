@@ -127,6 +127,8 @@ struct Scripted {
     variable: Option<&'static str>,
     /// It keeps sessions awake and takes a cost limit.
     full: bool,
+    /// Its machines do not sleep.
+    sleepless: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -202,7 +204,7 @@ impl CloudAgentDriver for Scripted {
             models: Vec::new(),
             github_access: CloudAgentGithubAccess::ProviderApp,
             steer: true,
-            sleep: true,
+            sleep: !self.sleepless,
             keep_awake: self.full,
             spending_limit: self.full,
             resource_samples: false,
@@ -911,4 +913,24 @@ async fn an_account_without_the_drivers_key_is_never_used() {
     assert_eq!(states, [missing, "ready", missing, missing]);
     let chosen = providers[0].selected_instance_id.as_ref().unwrap();
     assert_eq!(chosen.as_str(), "two");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_step_the_provider_does_not_know_ends_no_other_step() {
+    let lab = lab_with(Scripted {
+        sleepless: true,
+        ..Scripted::default()
+    });
+    let id = lab.started(Lifecycle::Running).await;
+    *lab.driver.acts.lock().unwrap() = Some(Act::NamesThenSends);
+    *lab.driver.takes.lock().unwrap() = Duration::from_secs(5);
+    let send = lab.session(control(&id, json!({ "kind": "send", "text": "hi" })));
+    let sleep = async {
+        // discipline-allow: test-fixed-sleep paused test clock, no real wait
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        lab.session(control(&id, json!({ "kind": "sleep" }))).await
+    };
+    let (sent, slept) = tokio::join!(send, sleep);
+    assert_eq!(slept.unwrap_err().reason, "not_supported");
+    sent.unwrap();
 }

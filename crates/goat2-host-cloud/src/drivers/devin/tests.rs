@@ -12,7 +12,7 @@ use goat2_host_ports::cloud::{CloudAccounts, CloudCall, CloudRuntimePort};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use super::acp::{Acp, Connect, says_self_serve};
+use super::acp::{Acp, Connect, Line, says_self_serve};
 use super::*;
 use crate::cloud::CloudRuntimeDispatch;
 
@@ -47,6 +47,15 @@ struct World {
     /// Sends the client a request of its own and keeps the answer.
     asks_client: bool,
     client_answers: Vec<Value>,
+    /// The connection ends after the next message.
+    hangs_up: bool,
+    /// The next program stops reading once the session exists.
+    deaf: bool,
+    /// Choosing a system drops the repositories.
+    system_drops_repos: bool,
+    /// Looks at the list that still show the old state after a message.
+    lag: usize,
+    old: Option<Vec<Value>>,
 }
 
 const ID: &str = "devin-0123456789abcdef0123456789abcdef";
@@ -118,6 +127,9 @@ impl World {
                 if value == "beos" {
                     return Some(Err((-32602, "Invalid platform: 'beos'.")));
                 }
+                if option == "platform" && self.system_drops_repos {
+                    set.push(("repos".into(), String::new()));
+                }
                 set.push((option.to_owned(), value));
                 Ok(json!({ "configOptions": self.options(set) }))
             }
@@ -126,7 +138,12 @@ impl World {
                     .as_str()
                     .map_or(0, |at| at.parse().unwrap());
                 let others = (0..self.others).map(|n| row(&format!("devin-{n}"), json!({})));
-                let all: Vec<_> = others.chain(self.sessions.iter().cloned()).collect();
+                let shown = match &self.old {
+                    Some(old) if self.lag > 0 => old.clone(),
+                    _ => self.sessions.clone(),
+                };
+                self.lag = self.lag.saturating_sub(1);
+                let all: Vec<_> = others.chain(shown).collect();
                 let page: Vec<_> = all.iter().skip(from).take(50).cloned().collect();
                 let next = (from + 50 < all.len()).then(|| (from + 50).to_string());
                 Ok(json!({ "sessions": page, "nextCursor": next }))
@@ -135,6 +152,7 @@ impl World {
                 Prompt::Silent => return None,
                 Prompt::Refuses(code) => Err((code, "This model is not for you.")),
                 works => {
+                    self.old = Some(self.sessions.clone());
                     if self.sessions.is_empty() {
                         self.sessions.push(status("running"));
                     }
@@ -206,8 +224,18 @@ impl Devin {
 
 #[async_trait]
 impl Connect for Devin {
-    async fn open(&self, call: &DriverCall<'_>) -> Result<Acp, DriverError> {
-        let (ours, theirs) = tokio::io::duplex(1 << 20);
+    async fn line(&self, _: &DriverCall<'_>) -> Result<Box<dyn Line>, DriverError> {
+        Ok(Box::new(self.clone()))
+    }
+    async fn counts_dollars(&self, _: &DriverCall<'_>) -> Result<bool, DriverError> {
+        Ok(!self.world().enterprise)
+    }
+}
+
+#[async_trait]
+impl Line for Devin {
+    async fn open(&self, until: Instant) -> Result<Acp, DriverError> {
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
         let world = Arc::clone(&self.0);
         tokio::spawn(async move {
             let (input, mut output) = tokio::io::split(theirs);
@@ -240,21 +268,31 @@ impl Connect for Devin {
                             "error": { "code": code, "message": text } })),
                     }
                 }
+                let (hangs_up, deaf) = {
+                    let mut world = world.lock().unwrap();
+                    let hangs_up =
+                        method == "session/prompt" && std::mem::take(&mut world.hangs_up);
+                    let deaf = method == "session/new" && std::mem::take(&mut world.deaf);
+                    (hangs_up, deaf)
+                };
+                if hangs_up {
+                    return;
+                }
                 for message in say {
                     let line = format!("{message}\n");
                     if output.write_all(line.as_bytes()).await.is_err() {
                         return;
                     }
                 }
+                if deaf {
+                    std::future::pending::<()>().await;
+                }
             }
         });
         let (input, output) = tokio::io::split(ours);
         let mut acp = Acp::new(input, output, None);
-        acp.initialize(call.deadline).await?;
+        acp.initialize(until).await?;
         Ok(acp)
-    }
-    async fn counts_dollars(&self, _: &DriverCall<'_>) -> Result<bool, DriverError> {
-        Ok(!self.world().enterprise)
     }
 }
 
@@ -360,6 +398,7 @@ impl Lab {
     async fn at(&self, status: &str) -> String {
         let id = self.spawn(json!({})).await.unwrap().id;
         self.devin.world().set_status(status);
+        self.devin.world().old = None;
         self.devin.steps();
         id
     }
@@ -646,9 +685,9 @@ async fn a_stop_that_devin_ignores_puts_the_session_to_sleep_or_says_so() {
     let stopped = lab.control(&id, json!({ "kind": "stop" })).await.unwrap();
     assert_eq!(stopped.lifecycle, Lifecycle::Sleeping);
     assert_eq!(lab.devin.steps(), ["stop", "sleep"]);
-    // A session that sleeps is left alone.
+    // The list can lag, so a stop is sent also when it shows a session at rest.
     lab.control(&id, json!({ "kind": "stop" })).await.unwrap();
-    assert!(lab.devin.steps().is_empty());
+    assert_eq!(lab.devin.steps(), ["stop"]);
     lab.devin.world().set_status("running");
     lab.devin.world().sleep_fails = true;
     let lost = lab.control(&id, json!({ "kind": "stop" })).await;
@@ -705,6 +744,87 @@ async fn repositories_are_checked_with_the_organization_of_a_start() {
         &json!({ "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false })
     );
     assert_eq!(world.log[0].1["protocolVersion"], 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_right_after_a_wake_is_sent_although_the_list_lags() {
+    // Accepted, and with an outcome nobody knows.
+    for (kind, text) in [("wake", None), ("send", Some("hi"))] {
+        let lab = lab(World::default());
+        let id = lab.at("suspended").await;
+        lab.devin.world().lag = 100;
+        let mut step = json!({ "kind": kind });
+        if let Some(text) = text {
+            step["text"] = json!(text);
+            step["allowWake"] = json!(true);
+        }
+        let lost = lab.control(&id, step).await.unwrap_err();
+        assert_eq!(lost.reason, "unknown_outcome");
+        assert_eq!(lab.rows().await[0].lifecycle, Lifecycle::Unconfirmed);
+        // A look in between shows the old state.
+        let read = json!({ "kind": "session", "id": id, "refresh": true });
+        assert_eq!(
+            lab.session(read).await.unwrap().lifecycle,
+            Lifecycle::Sleeping
+        );
+        lab.devin.steps();
+        lab.devin.world().lag = 3;
+        let stopped = lab.control(&id, json!({ "kind": "stop" })).await.unwrap();
+        assert_eq!(lab.devin.steps(), ["stop"], "{kind}");
+        assert_eq!(stopped.lifecycle, Lifecycle::Expired);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_limit_is_set_over_a_new_connection_when_the_first_one_ends() {
+    let lab = lab(World {
+        hangs_up: true,
+        ..World::default()
+    });
+    let _ = lab.spawn(json!({ "maxCostCents": 500 })).await;
+    // discipline-allow: test-fixed-sleep paused test clock, no real wait
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(lab.rows().await[0].max_cost_cents, Some(500));
+    assert_eq!(lab.devin.steps(), ["prompt", "set"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_program_that_stops_reading_does_not_keep_the_session_busy() {
+    let lab = lab(World {
+        deaf: true,
+        ..World::default()
+    });
+    let long = "a".repeat(100_000);
+    let lost = lab.spawn(json!({ "prompt": long })).await.unwrap_err();
+    assert_eq!(lost.reason, "unknown_outcome");
+    let id = lab.rows().await.remove(0).id;
+    lab.devin.world().sessions.push(status("running"));
+    let stopped = lab.control(&id, json!({ "kind": "stop" })).await.unwrap();
+    assert_eq!(stopped.lifecycle, Lifecycle::Expired);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_error_to_a_message_is_never_a_success() {
+    let lab = lab(World::default());
+    let id = lab.at("running").await;
+    lab.devin.world().prompt = Prompt::BreaksAfterStart(-32603);
+    let lost = lab
+        .control(&id, json!({ "kind": "send", "text": "hi" }))
+        .await
+        .unwrap_err();
+    assert_eq!(lost.reason, "unknown_outcome");
+    assert!(lost.message.contains("The turn was aborted"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn repositories_that_a_later_choice_drops_refuse_the_start() {
+    let lab = lab(World {
+        system_drops_repos: true,
+        ..World::default()
+    });
+    let start = json!({ "repos": app(), "operatingSystem": "macos" });
+    assert_eq!(lab.spawn(start).await.unwrap_err().reason, "access_refused");
+    assert!(lab.devin.steps().is_empty());
 }
 
 #[test]
@@ -796,7 +916,8 @@ async fn the_accounts_own_program_runs_in_an_empty_folder_with_the_accounts_vari
         CloudWakePolicy::ReadOnlyCached,
         Instant::now() + Duration::from_secs(20),
     );
-    let acp = Cli.open(&call).await.expect("the program answers");
+    let line = Cli.line(&call).await.unwrap();
+    let acp = line.open(call.deadline).await.expect("the program answers");
     let notes = std::fs::read_to_string(&notes).unwrap();
     let [args, data, files, folder] = notes.lines().collect::<Vec<_>>()[..] else {
         panic!("{notes}")

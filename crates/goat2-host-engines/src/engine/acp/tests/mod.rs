@@ -678,6 +678,7 @@ async fn the_command_of_an_account_is_its_own_and_nothing_is_installed() {
     let command = source.installed_command(&own).await.unwrap();
     assert_eq!(command.binary.as_deref(), Some(program.as_path()));
     assert_eq!(command.args, ["acp"]);
+    assert!(command.env.is_empty());
     let missing = account(&[]);
     let refused = source.installed_command(&missing).await.unwrap_err();
     // A download would have answered "offline".
