@@ -62,6 +62,13 @@ public struct ThreadSecretRequestCard: Sendable, Equatable, Hashable {
         return "Stored securely, never shown to the agent"
     }
 
+    func with(vault: SecretVaultDetails?) -> ThreadSecretRequestCard {
+        ThreadSecretRequestCard(
+            decisionID: decisionID, label: label, reason: reason, placeholder: placeholder, requestKind: requestKind, delivery: delivery,
+            siteOrigin: siteOrigin, canRespond: canRespond, resolutionLabel: resolutionLabel, vault: vault
+        )
+    }
+
     public func resolved(_ outcomeLabel: String) -> ThreadSecretRequestCard {
         ThreadSecretRequestCard(
             decisionID: decisionID,

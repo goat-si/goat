@@ -135,6 +135,7 @@ extension SettingsPageDestinations {
             .settingsClientStorage: { _, _ in AnyView(SettingsStatefulPage(SettingsClientStorageViewModel(
                 service: LibraryClientStorageService(client: context.client, identity: context.identity)
             )) { SettingsClientStoragePage(model: $0) }) },
+            .settingsSecretProviders: secretProvidersBuilder(context),
             .settingsArchive: { _, _ in AnyView(SettingsStatefulPage(SettingsArchivedThreadsViewModel(
                 source: GoatClientArchivedThreadsSource(client: context.client), machines: context.machines()
             )) { SettingsArchivedThreadsPage(model: $0) }) },

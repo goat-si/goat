@@ -39,6 +39,8 @@ export interface HostState {
   readonly owner: HostOwner | null;
   /** The attached host runs another version than the one this app ships. */
   readonly updateNeeded: boolean;
+  /** Set while the attached host is an older release than the one this app ships. */
+  readonly stale?: { readonly running: string; readonly shipped: string } | null;
   /** "Restart GOAT host" waits for the attached host's running work to finish, then replaces it. */
   readonly replaceQueued: boolean;
   /** Why the app is waiting instead of starting a host (phase "blocked"); null otherwise. */
@@ -50,6 +52,13 @@ export interface HostState {
   /** True during an intentional clean stop() shutdown; suppresses false desktop-host-stopped alerts. */
   readonly intentionalStop?: boolean;
 }
+
+/** The host's part of a full desktop update. none: no host runs, or an idle one this app may not stop. */
+export type HostStopResult =
+  | { readonly kind: "stopped" }
+  | { readonly kind: "none" }
+  | { readonly kind: "busy"; readonly busyThreads: number }
+  | { readonly kind: "refused"; readonly reason: string };
 
 /** What "Restart GOAT host" did with an attached host. */
 export type ReplaceOutcome = ReplaceProof | { readonly kind: "replaced"; readonly previousPid: number };

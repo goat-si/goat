@@ -1040,6 +1040,13 @@ impl PhoneSession {
                     return !c.account_verified
                         && roster::hub_relay_admitted(frame, trust_level, &scopes);
                 }
+                if matches!(
+                    frame,
+                    ClientFrame::MachineCheck { .. } | ClientFrame::SecretProviders { .. }
+                ) && c.account_verified
+                {
+                    return false;
+                }
                 if !self.mobile_live_view.admits(frame) {
                     return false;
                 }
@@ -1098,6 +1105,18 @@ impl PhoneSession {
                 noise_pub: c.noise_pub.clone(),
             },
             PhoneDeliveryClient::TemporaryWeb(_) => crate::api::SealedSender::WebSession,
+        }
+    }
+
+    /// This session as the sender of a plain secret answer. None for a browser: it is in no list, so nobody can remove it.
+    pub(super) fn plain_sender(
+        &self,
+    ) -> Option<goat2_host_mesh::secret_intake::plain::PlainSender> {
+        match self.client.as_ref() {
+            PhoneDeliveryClient::Client(c) if !c.account_verified => Some(
+                goat2_host_mesh::secret_intake::plain::PlainSender::Phone(c.id.clone()),
+            ),
+            _ => None,
         }
     }
 

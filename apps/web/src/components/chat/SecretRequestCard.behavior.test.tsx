@@ -706,3 +706,42 @@ describe("a child thread's request on its parent", () => {
     expect(banner([child("a", true), child("b", false)])?.title).toBe("2 subagents need approval");
   });
 });
+
+describe("1Password references", () => {
+  const WORK = { id: "work", label: "Work", account: "team.1password.com", vault: "Dev" };
+  const HOME = { id: "home", account: "my.1password.com" };
+  const serving = (accounts: readonly unknown[]) =>
+    makeHost({ secretProviders: true }, { secret_providers: () => ({ ok: true, value: { secretProviders: { revision: "r", accounts } } }) });
+
+  it("start with the account's vault and name its entry", async () => {
+    const host = serving([WORK]);
+    await mount(host);
+    expect(find("[data-one-password-help]")?.textContent).toBe("Start with op://Dev/");
+    await click("[data-one-password-help] button");
+    expect(find<HTMLInputElement>("[data-secret-request-card] input")?.value).toBe("op://Dev/");
+    type("op://item/field");
+    await submit();
+    expect(answers(host)).toEqual([{ type: "reference", reference: { provider: "work", reference: "op://Dev/item/field" } }]);
+  });
+
+  it("ask the machine that wants the value, and offer a choice between several accounts", async () => {
+    const host = serving([HOME, WORK]);
+    await mount(host, entry(), STUDIO);
+    expect(host.of("secret_providers")[0]).toMatchObject({ machine: STUDIO, request: { op: "list" } });
+    expect(find('[data-one-password-help] [aria-label="1Password account"]')?.textContent).toContain("home");
+  });
+
+  it("keep the old provider name on a host without accounts, and stay away from logins", async () => {
+    const host = makeHost({});
+    await mount(host);
+    expect(host.of("secret_providers")).toEqual([]);
+    expect(find("[data-one-password-help]")).toBeNull();
+    type("op://vault/item/field");
+    await submit();
+    expect(answers(host)).toEqual([{ type: "reference", reference: { provider: "1password", reference: "op://vault/item/field" } }]);
+    cleanup?.();
+    const login = serving([WORK]);
+    await mount(login, entry({ kind: "login" }));
+    expect(login.of("secret_providers")).toEqual([]);
+  });
+});

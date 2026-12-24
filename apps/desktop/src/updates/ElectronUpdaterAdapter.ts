@@ -929,7 +929,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         if (verifiedSha256 === null) throw new UpdateDiagnostic("updateDiagnostic43");
         const outcome = await this.options.installUpdate(downloaded.file, downloaded.info, request, verifiedSha256);
         // The first handoff wins: a later request only joins it, its helper still reads the first artifact.
-        if (outcome !== "deferred" && this.handedOffFile === null) this.handedOffFile = downloaded.file;
+        if (outcome === undefined && this.handedOffFile === null) this.handedOffFile = downloaded.file;
         return outcome;
       } else if (this.options.nativeAutoUpdater !== undefined) {
         if (this.options.verifyDownloadedArtifact !== undefined) {

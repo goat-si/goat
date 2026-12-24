@@ -12,11 +12,20 @@ enum SecretFlowNotice: Sendable, Equatable {
     case saveUncertain
     /// The vault holds an earlier value of this form, and the form changed since.
     case savedEarlierValue(name: String)
+    /// The Face ID or passcode prompt was closed. Nothing was sent.
+    case approvalCancelled
+    case ownerNotConfirmed
+    case notSealed
+    /// A saved item or an op:// reference cannot go through a hub. Nothing was sent.
+    case referenceRefused
+    /// A sealed answer went out without a clear reply. It is never sent again.
+    case sealedUnclear
 }
 
 struct SecretRouteCheck {
     let state: SecretRouteState
     var pin: SecretRoutePin?
+    var ticket: SealedAnswerTicket?
 }
 
 /// The host calls of one request, bound to its thread and request when the sheet opens. A call with a pin goes over the
@@ -30,6 +39,9 @@ struct SecretRequestActions {
     var find: (_ marker: String, _ pin: SecretRoutePin?) async throws -> (id: String, name: String)?
     /// The request still waits for an answer, and the screen still shows its thread.
     var isStillOpen: () -> Bool
+    /// Sends one envelope. The last argument runs right before it leaves the phone.
+    var answerSealed: (InboxSecretSubmission, SealedAnswerTicket, SecretRoutePin, @escaping @MainActor @Sendable () -> Void) async throws -> Void
+        = { _, _, _, _ in throw SealedAnswerError.notSealed }
 }
 
 /// The vault save of each request. It outlives the sheet, so closing and opening it again cannot save twice.
@@ -39,6 +51,11 @@ final class SecretSaveLedger {
     static let shared = SecretSaveLedger()
     private var states: [String: SecretRequestFlow.SaveState] = [:]
     @ObservationIgnored private var values: [String: SecretFingerprint] = [:]
+    /// Requests whose one sealed answer left this phone.
+    @ObservationIgnored private var sealedSent: Set<String> = []
+
+    func wasSealedSent(_ key: String) -> Bool { sealedSent.contains(key) }
+    func setSealedSent(_ isSent: Bool, for key: String) { if isSent { sealedSent.insert(key) } else { sealedSent.remove(key) } }
 
     subscript(key: String) -> SecretRequestFlow.SaveState {
         get { states[key] ?? .idle }
@@ -88,7 +105,9 @@ final class SecretRequestFlow {
     func close() { isClosed = true }
 
     func send(_ submission: InboxSecretSubmission, saveAs name: String?, seen route: SecretRouteState) async -> Bool {
-        await run(seen: route) { pin in
+        if route.isSealed { return await sendSealed(submission, seen: route) }
+        return await run(seen: route) { check in
+            let pin = check.pin
             if let name, route.allowsPhoneVaultSave, let value = submission.value {
                 guard await self.save(name: name, value: value, pin: pin) else { return false }
             }
@@ -97,7 +116,29 @@ final class SecretRequestFlow {
     }
 
     func send(_ choice: VaultChoiceItem, seen route: SecretRouteState) async -> Bool {
-        await run(seen: route) { pin in await self.deliver { try await self.actions.answerChoice(choice, pin) } }
+        // A machine refuses a reference that came through another one, and only after the request is used up.
+        guard !route.isSealed else {
+            notice = .referenceRefused
+            return false
+        }
+        return await run(seen: route) { check in await self.deliver { try await self.actions.answerChoice(choice, check.pin) } }
+    }
+
+    private func sendSealed(_ submission: InboxSecretSubmission, seen route: SecretRouteState) async -> Bool {
+        guard !OnePasswordReference.looksLikeOne(submission.value ?? "") else {
+            notice = .referenceRefused
+            return false
+        }
+        return await run(seen: route) { check in
+            guard let ticket = check.ticket, let pin = check.pin else {
+                self.notice = .notSealed
+                return false
+            }
+            let (ledger, key) = (self.ledger, self.key)
+            return await self.deliver {
+                try await self.actions.answerSealed(submission, ticket, pin) { ledger.setSealedSent(true, for: key) }
+            }
+        }
     }
 
     /// Declining sends no secret, so a locked route does not stop it.
@@ -108,8 +149,13 @@ final class SecretRequestFlow {
         return await deliver { try await self.actions.answer(InboxSecretSubmission(declined: true), nil) }
     }
 
-    private func run(seen route: SecretRouteState, _ work: (SecretRoutePin?) async -> Bool) async -> Bool {
+    private func run(seen route: SecretRouteState, _ work: (SecretRouteCheck) async -> Bool) async -> Bool {
         guard !isSending else { return false }
+        // Also for a plain answer: the request may already have its one answer.
+        guard !ledger.wasSealedSent(key) else {
+            notice = .sealedUnclear
+            return false
+        }
         guard !route.locksInput else {
             notice = .routeLocked
             return false
@@ -123,7 +169,7 @@ final class SecretRequestFlow {
             notice = .routeChanged
             return false
         }
-        return await work(current.pin)
+        return await work(current)
     }
 
     private func mayContinue() -> Bool {
@@ -143,7 +189,12 @@ final class SecretRequestFlow {
             saveState = .idle
             return true
         } catch is SecretRouteMoved {
+            // Nothing left the phone.
+            ledger.setSealedSent(false, for: key)
             notice = .routeChanged
+            return false
+        } catch let error as SealedAnswerError {
+            notice = actions.isStillOpen() ? Self.notice(for: error) : .answeredElsewhere
             return false
         } catch {
             notice = actions.isStillOpen() && !Self.isClosedRequest(error) ? .sendFailed : .answeredElsewhere
@@ -151,9 +202,19 @@ final class SecretRequestFlow {
         }
     }
 
-    private static func isClosedRequest(_ error: any Error) -> Bool {
+    private static func notice(for error: SealedAnswerError) -> SecretFlowNotice {
+        switch error {
+        case .cancelled: .approvalCancelled
+        case .ownerNotConfirmed: .ownerNotConfirmed
+        case .notSealed: .notSealed
+        case .referenceRefused: .referenceRefused
+        case .unclear: .sealedUnclear
+        }
+    }
+
+    static func isClosedRequest(_ error: any Error) -> Bool {
         let reason = (error as? LiveStructuredRPCError)?.reason ?? ""
-        return ["already_answered", "not_found", "request_not_found", "agent_stopped"].contains(reason)
+        return ["already_answered", "not_found", "request_not_found", "agent_stopped", "secret_request_closed", "secret_request_not_open"].contains(reason)
     }
 
     /// True when the answer may follow: the value is in the vault.

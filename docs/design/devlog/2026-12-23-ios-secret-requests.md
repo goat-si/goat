@@ -69,3 +69,7 @@ value goes, and keeps a key pasted into a message out of the conversation. This 
   read is kept as it is, so it may still hold a key.
 - A test for a message with only a chip was added after the Android review: the button showed Stop during a run.
 - Results, reviews and checks that were not run are in the pull request.
+
+## Note of 2026-12-24
+
+The app seals answers for checked machines now, and the six-digit check has a source. See [the mobile sealing entry](2026-12-24-secret-vault-mobile-sealing.md).

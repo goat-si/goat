@@ -81,6 +81,15 @@ enum SecretVaultL10n {
                 detail: pick("이 요청에 서로 다른 사이트 주소가 들어 있어 입력칸을 잠갔어요. 거절하고 다시 요청하게 하세요.",
                              "This request names two different sites, so entry is locked. Decline it and have the agent ask again.", locale)
             )
+        case .sealed(let sealed):
+            // Every name here is this phone's own.
+            route(.hubForwardedSealed, machine: sealed.name, hub: sealed.hub, locale: locale)
+        case .offerRefused:
+            RouteCopy(
+                badge: pick("다른 컴퓨터의 응답일 수 있어요", "This may come from another computer", locale),
+                detail: pick("확인해 둔 \(machine)의 키와 맞지 않아 입력칸을 잠갔어요. 화면의 코드를 스캔해 다시 확인하세요.",
+                             "It does not match the key of \(machine) that you checked, so entry is locked. Scan the code on its screen to check again.", locale)
+            )
         case .reported(let intake):
             // The names in a report are the host's own words, so they are not shown.
             route(intake.route.tier, machine: machine, hub: nil, locale: locale)
@@ -97,6 +106,32 @@ enum SecretVaultL10n {
     static func cardHoldsKey(_ locale: Locale = GoatL10n.activeLocale) -> String {
         pick("카드에 적은 글에 키가 들어 있어 보내지 않았어요. 필요하면 메시지로 직접 보내 주세요.",
              "The text in the card contains a key, so it was not sent. Send it as a message if you need to.", locale)
+    }
+
+    static func way(_ way: SecretPrivateWay, locale: Locale = GoatL10n.activeLocale) -> String {
+        switch way {
+        case .checkCode: pick("이 컴퓨터 확인하기", "Check this computer", locale)
+        case .scan: pick("컴퓨터 화면의 코드 스캔", "Scan the computer's code", locale)
+        case .setUp: pick("비공개 전송 설정", "Set up private sending", locale)
+        }
+    }
+
+    static func machineCheck(_ problem: MachineCheckProblem, machine: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        switch problem {
+        case .offline: pick("\(machine)에 직접 연결되어 있지 않아요. 연결된 뒤 다시 시도하거나 화면의 코드를 스캔하세요.",
+                            "This phone has no direct connection to \(machine). Try again once connected, or scan its code.", locale)
+        case .windowNotOpen: pick("\(machine)에서 GOAT 창을 연 뒤 다시 시도해 주세요. 번호는 그 창에 보여요.",
+                                  "Open the GOAT window on \(machine) and try again. The number shows there.", locale)
+        case .busy: pick("\(machine)에서 다른 폰을 확인하는 중이에요. 잠시 뒤 다시 시도해 주세요.", "\(machine) is checking another phone. Try again in a moment.", locale)
+        case .tooMany: pick("확인을 너무 여러 번 시도했어요. 몇 분 뒤 다시 시도해 주세요.", "Too many checks were started. Try again in a few minutes.", locale)
+        case .notSupported: pick("\(machine)에서는 번호로 확인할 수 없어요. 화면의 코드를 스캔해 확인하세요.",
+                                 "\(machine) cannot be checked with a number. Scan the code on its screen instead.", locale)
+        case .otherMachine: pick("저장된 \(machine)의 키와 달라요. 아무것도 입력하지 말고 화면의 코드를 스캔해 확인하세요.",
+                                 "The keys differ from the saved ones of \(machine). Enter nothing, and scan the code on its screen to check.", locale)
+        case .expired: pick("시간이 지나 번호를 지웠어요. 다시 시도하면 새 번호가 나와요.", "Time ran out, so the number is gone. Try again for a new one.", locale)
+        case .notSaved: pick("확인을 저장하지 못했어요. 폰 잠금을 풀고 다시 시도해 주세요.", "The check could not be saved. Unlock the phone and try again.", locale)
+        case .failed: pick("확인하지 못했어요. 다시 시도해 주세요.", "The check did not work. Try again.", locale)
+        }
     }
 
     static func trustHub(_ locale: Locale = GoatL10n.activeLocale) -> String { pick("허브를 신뢰하고 잠금 풀기", "Trust hub and unlock", locale) }
@@ -153,6 +188,14 @@ enum SecretVaultL10n {
         case .savedEarlierValue(let name):
             pick("금고의 '\(name)'에는 앞서 입력한 값이 저장돼 있어요. 지금 값은 저장 없이 한 번만 보내고, 금고의 항목은 따로 고쳐 주세요.",
                  "'\(name)' in the vault holds the value you entered before. Send this one once without saving, then correct the vault entry.", locale)
+        case .approvalCancelled: pick("확인을 취소해서 보내지 않았어요. 입력한 값은 그대로 있어요.", "You cancelled, so nothing was sent. Your entry is still here.", locale)
+        case .ownerNotConfirmed: pick("Face ID, Touch ID나 암호로 확인하지 못해 보내지 않았어요. 폰 설정에서 암호를 켰는지 확인해 주세요.",
+                                      "Nothing was sent, because Face ID, Touch ID or the passcode did not confirm you. Check that a passcode is on in the phone's settings.", locale)
+        case .notSealed: pick("값을 잠그지 못해 보내지 않았어요. 다시 시도해 주세요.", "The value could not be locked, so nothing was sent. Try again.", locale)
+        case .referenceRefused: pick("1Password 참조와 저장된 항목은 다른 컴퓨터를 거쳐 보낼 수 없어요. 값을 직접 입력해 주세요.",
+                                     "A 1Password reference or saved item cannot be sent through another computer. Enter the value itself.", locale)
+        case .sealedUnclear: pick("보냈지만 도착했는지 확인하지 못했어요. 같은 값을 두 번 보내지 않아요. 요청이 남아 있으면 거절하고 에이전트가 다시 요청하게 하세요.",
+                                  "It was sent, and its arrival could not be confirmed. GOAT does not send it twice. If the request stays open, decline it and have the agent ask again.", locale)
         case .saveUncertain: pick("금고에 저장됐는지 확인하지 못했어요. 다시 확인하거나 저장 없이 한 번만 보내세요.", "The vault save could not be confirmed. Check again, or send it once without saving.", locale)
         }
     }

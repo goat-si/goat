@@ -57,6 +57,7 @@ export {
   type PhonePairing,
   type PhonePairingEnd,
   type PhoneInviteEnd,
+  type PhoneMachineCheck,
   type PhonesFeed,
 } from "../phonesFeed.ts";
 export {

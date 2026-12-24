@@ -57,7 +57,8 @@ class GoatRouteTableTest {
 
     @Test
     fun namesAreTheRnRootRoutesWithoutRnMachinery() {
-        assertEquals(103, GoatRouteName.entries.size)
+        // The 103 names of RN, and the 1Password accounts page that only the native apps have.
+        assertEquals(103 + 1, GoatRouteName.entries.size)
         assertNull(GoatRouteName.fromRnName("Home"))
         assertNull(GoatRouteName.fromRnName("NotFound"))
         assertNull(GoatRouteName.fromRnName("ComponentCatalog"))

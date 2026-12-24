@@ -119,6 +119,7 @@ import ns_settings_lead from "./en/settings.lead.json";
 import ns_settings_machines from "./en/settings.machines.json";
 import ns_settings_memory from "./en/settings.memory.json";
 import ns_settings_notifications from "./en/settings.notifications.json";
+import ns_settings_onePassword from "./en/settings.onePassword.json";
 import ns_settings_permissions from "./en/settings.permissions.json";
 import ns_settings_projects from "./en/settings.projects.json";
 import ns_settings_routines from "./en/settings.routines.json";
@@ -282,6 +283,7 @@ const catalog = {
   ...ns_settings_machines,
   ...ns_settings_memory,
   ...ns_settings_notifications,
+  ...ns_settings_onePassword,
   ...ns_settings_permissions,
   ...ns_settings_projects,
   ...ns_settings_routines,

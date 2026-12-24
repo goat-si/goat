@@ -102,6 +102,12 @@ impl ClientFrame {
             | Self::AnswerSecretEnvelope {
                 client_request_id, ..
             }
+            | Self::MachineCheck {
+                client_request_id, ..
+            }
+            | Self::SecretProviders {
+                client_request_id, ..
+            }
             | Self::ListSecrets {
                 client_request_id, ..
             }

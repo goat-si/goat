@@ -35,6 +35,20 @@ pub(super) fn box_managed_secret_command<'a>(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
     Box::pin(async move {
         let person = secrets::NotFromRun::check(caller_run.as_ref())?;
+        if let Command::SecretProviders {
+            machine: None,
+            request,
+            ..
+        } = frame
+        {
+            let users = crate::projects::secret_providers::Users {
+                projects: host.inner.forge.projects().as_deref().ok(),
+                settings: &host.settings_store().get(),
+                reader: &**host.secret_reader(),
+            };
+            let accounts = host.inner.secrets.provider_accounts();
+            return crate::projects::secret_providers::answer(accounts, users, request).await;
+        }
         handle_managed_secret_command(host, person, frame).await
     })
 }
@@ -451,6 +465,7 @@ pub(super) fn is_managed_secret_command(frame: &Command) -> bool {
             | Command::CreateSecret { .. }
             | Command::RotateSecret { .. }
             | Command::RevokeSecret { .. }
+            | Command::SecretProviders { .. }
     )
 }
 

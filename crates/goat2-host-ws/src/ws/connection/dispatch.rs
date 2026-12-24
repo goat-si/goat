@@ -9,7 +9,7 @@ use super::*;
     reason = "the arms keep the text they had in the connection loop, where tx and the other locals were owned"
 )]
 pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
-    let FrameCx { app, tx, subs, push_policy, preview_sub_counts, live_view_queue, vcs_slots, find_slots, find_cancels, relay_seq, providers_subs, dismiss_forwarder, conn_alive, conn_id, phone } = cx;
+    let FrameCx { app, tx, subs, push_policy, preview_sub_counts, live_view_queue, vcs_slots, find_slots, find_cancels, relay_seq, providers_subs, dismiss_forwarder, conn_alive, conn_id, phone, local_window } = cx;
     match frame {
         ClientFrame::ScreenTabReply { id, outcome } => {
             match (app.host.screen_relay(), relay_seq) {
@@ -686,6 +686,6 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 ),
             );
         }
-        frame => super::dispatch_rest::dispatch_rest(frame, FrameCx { app, tx, subs, push_policy, preview_sub_counts, live_view_queue, vcs_slots, find_slots, find_cancels, relay_seq, providers_subs, dismiss_forwarder, conn_alive, conn_id, phone }).await,
+        frame => super::dispatch_rest::dispatch_rest(frame, FrameCx { app, tx, subs, push_policy, preview_sub_counts, live_view_queue, vcs_slots, find_slots, find_cancels, relay_seq, providers_subs, dismiss_forwarder, conn_alive, conn_id, phone, local_window }).await,
     }
 }

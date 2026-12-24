@@ -382,6 +382,7 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         this.phoneSubs.add(frame.subId);
         this.emit({ type: "phones", subId: frame.subId, phones: [...this.phoneList] });
         for (const [pairingId, pairing] of this.phonePairings) this.emit({ type: "phone_pairing", subId: frame.subId, pairingId, ...pairing });
+        if (this.machineCheck !== null) this.emit({ type: "machine_check_code", subId: frame.subId, ...this.machineCheck });
         return;
       case "subscribe_pull_request":
       case "subscribe_pull_request_refreshes":

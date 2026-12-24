@@ -138,6 +138,14 @@ final class Build25Screen {
         return found
     }
 
+    /// What the sheet over this screen says. Empty without one.
+    var sheetLabels: [String] {
+        guard let sheet = window.attachedSheet?.contentView else { return [] }
+        var found: [String] = []
+        collect(sheet, into: &found, depth: 0)
+        return found
+    }
+
     /// SwiftUI answers accessibility questions only while an assistive technology is on.
     private static let assistiveTechnology: Void = {
         NSApplication.shared.perform(

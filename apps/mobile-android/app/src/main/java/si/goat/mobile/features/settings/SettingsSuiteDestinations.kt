@@ -43,6 +43,7 @@ import si.goat.mobile.features.settings.pages.page
 import si.goat.mobile.features.settings.pages.settingsAppThemeStore
 import si.goat.mobile.features.settings.notifications.settingsLockScreenStore
 import si.goat.mobile.features.settings.pages.threads
+import si.goat.mobile.features.settings.secretproviders.SecretProvidersScreen
 
 /**
  * Registers the Settings list and its pages (RN Stack.tsx:288-516). The account menu and the rail open them
@@ -115,6 +116,9 @@ fun GoatDestinationRegistry.registerSettingsSuite(coreClient: GoatCoreClient) {
             coreClient = coreClient,
             actions = rememberSettingsActions(),
         )
+    }
+    register(GoatRouteName.SettingsSecretProviders) { route ->
+        SecretProvidersScreen(SettingsSuiteRoutes.environmentIdOf(route).orEmpty(), coreClient, rememberSettingsActions())
     }
     register(GoatRouteName.SettingsScheduledTaskNew) { route ->
         SettingsScheduledTaskNewScreen(
