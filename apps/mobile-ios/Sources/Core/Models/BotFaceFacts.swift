@@ -22,11 +22,21 @@ public struct BotFaceFacts: Sendable, Equatable, Hashable {
         /// How it counts for the bot it works for. A worker that could not start is a question there.
         public var asWorker: Worker?
 
-        public enum Worker: Sendable { case waiting, active, failed, completed }
+        public enum Worker: Sendable { case waiting, active, failed, completed, stopped }
 
         public init() {}
 
         var hasFailed: Bool { status == "failed" }
+
+        /// What the end of a run means for the face, on a card as in an open chat. Only a run that completed is one to be
+        /// happy about. One that a person or the computer stopped, or whose end is not known, leaves the face at rest.
+        static func status(afterRunThat outcome: String?) -> String {
+            switch outcome?.lowercased() {
+            case "completed": "completed"
+            case "failed": "failed"
+            default: "idle"
+            }
+        }
     }
 
     /// The bot's workers, counted as apps/web/src/face/faceShell.ts counts their cards.
@@ -34,6 +44,8 @@ public struct BotFaceFacts: Sendable, Equatable, Hashable {
         public struct End: Sendable, Equatable, Hashable {
             public var didFail: Bool
             public var at: Int64
+            /// Neither done nor failed. The bot does not celebrate it.
+            public var wasStopped = false
         }
 
         /// Whether any does. How many would redraw the row and say nothing new.
@@ -74,10 +86,13 @@ extension BotFaceFacts.Conversation {
         let status = isFenced || hasFailedStart || hasNoWorkspace ? "failed" : (card["status"] as? String ?? "idle").lowercased()
         let hasAnswered = !(card["latestAnswerExcerpt"] as? String ?? "").isEmpty || card["unread"] as? Bool == true
         let isLive = ["queued", "running", "needs_you"].contains(status)
-        let hasRun = isLive || status == "failed" || hasAnswered
+        let outcome = card["latestRunOutcome"] as? String ?? ""
+        // A run can be stopped before it wrote anything.
+        let hasRun = isLive || status == "failed" || hasAnswered || !outcome.isEmpty
+        let hasCompleted = hasAnswered && Self.status(afterRunThat: outcome) == "completed"
 
         self.init()
-        self.status = isLive || status == "failed" ? status : hasAnswered ? "completed" : "idle"
+        self.status = isLive || status == "failed" ? status : hasCompleted ? "completed" : "idle"
         runStatus = status == "running" ? "running" : status == "needs_you" ? "waiting" : nil
         isAsking = !isFenced && !hasFailedStart && ask?["kind"] is String
         self.completedAt = isLive || !hasRun ? nil : completedAt ?? updatedAt
@@ -88,7 +103,7 @@ extension BotFaceFacts.Conversation {
         case "needs_you": .waiting
         case "queued", "running": .active
         case "failed": .failed
-        default: hasAnswered ? .completed : nil
+        default: hasCompleted ? .completed : hasRun ? .stopped : nil
         }
     }
 }
@@ -102,11 +117,13 @@ extension BotFaceFacts.Work {
             switch worker.asWorker {
             case .waiting: isWaiting = true
             case .active: isActive = true
-            case .failed, .completed:
+            case .failed, .completed, .stopped:
                 guard let at = worker.completedAt else { continue }
                 let didFail = worker.asWorker == .failed
                 // Of two that ended together the failed one counts, whatever order they come in.
-                if ended.map({ at > $0.at || at == $0.at && didFail }) ?? true { ended = End(didFail: didFail, at: at) }
+                if ended.map({ at > $0.at || at == $0.at && didFail }) ?? true {
+                    ended = End(didFail: didFail, at: at, wasStopped: worker.asWorker == .stopped)
+                }
             case nil: continue
             }
         }

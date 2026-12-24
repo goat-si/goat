@@ -17,9 +17,13 @@ use tokio::time::Instant;
 use super::godec::unmarshal;
 use super::types::{LinkAnswer, Start, Token};
 use super::{
-    Account, Client, ClientError, Ctx, POLL_ANSWER_TIMEOUT, Sentinel, parse_conflict_error, proof,
+    Account, Client, ClientError, Ctx, INTENT_FLEET_RESET, INTENT_LOGIN, POLL_ANSWER_TIMEOUT,
+    Sentinel, parse_conflict_error, proof, valid_intent,
 };
-use super::{errors::HTTPError, http::Answer};
+use super::{
+    errors::{HTTPError, service_error},
+    http::Answer,
+};
 
 /// A JSON object written in Go's map order (sorted keys), whatever serde_json's map type is.
 pub(crate) fn obj(mut pairs: Vec<(&str, Json)>) -> Json {
@@ -63,7 +67,8 @@ impl Client {
         id: Option<&PenIdentity>,
         name: &str,
     ) -> Result<Start, ClientError> {
-        self.start_device_flow(ctx, id, name, "").await
+        self.start_device_flow(ctx, id, name, "", INTENT_LOGIN)
+            .await
     }
 
     /// `StartWithProvider`: begins a device flow for `provider` ("google" or "github"; "" is Google). Apple Sign-In has
@@ -75,6 +80,26 @@ impl Client {
         name: &str,
         provider: &str,
     ) -> Result<Start, ClientError> {
+        self.start_with_intent(ctx, id, name, provider, INTENT_LOGIN)
+            .await
+    }
+
+    /// `StartWithIntent`: [`Client::start_with_provider`] for a sign-in with `intent`. The service is told only of
+    /// [`INTENT_FLEET_RESET`]: one that does not know the member may refuse a request that carries it.
+    pub async fn start_with_intent(
+        &self,
+        ctx: &Ctx,
+        id: Option<&PenIdentity>,
+        name: &str,
+        provider: &str,
+        intent: &str,
+    ) -> Result<Start, ClientError> {
+        if !valid_intent(intent) {
+            return Err(ClientError::other(format!(
+                "login: unknown sign-in intent {}",
+                go_quote(intent.as_bytes())
+            )));
+        }
         let provider = if provider.is_empty() {
             PROVIDER_GOOGLE
         } else {
@@ -91,7 +116,8 @@ impl Client {
                 go_quote(provider.as_bytes())
             )));
         }
-        self.start_device_flow(ctx, id, name, provider).await
+        self.start_device_flow(ctx, id, name, provider, intent)
+            .await
     }
 
     /// `StartGitHub`.
@@ -111,6 +137,7 @@ impl Client {
         id: Option<&PenIdentity>,
         name: &str,
         provider: &str,
+        intent: &str,
     ) -> Result<Start, ClientError> {
         let id = id.ok_or_else(|| ClientError::other(IDENTITY_REQUIRED))?;
         let p = proof(id, &start_message(id.sign_pub(), id.noise_pub(), name))?;
@@ -122,6 +149,9 @@ impl Client {
         ];
         if !provider.is_empty() {
             body.push(("provider", s(provider)));
+        }
+        if intent == INTENT_FLEET_RESET {
+            body.push(("intent", s(intent)));
         }
         let a = self.post(ctx, "/v1/device/start", obj(body)).await?;
         match a.status {
@@ -287,6 +317,9 @@ impl Client {
             }
             428 => Ok((None, false)),
             429 => Ok((None, true)),
+            410 if service_error(&a.body) == "fleet_reset_superseded" => {
+                Err(Sentinel::FleetResetSuperseded.into())
+            }
             410 => Err(Sentinel::Expired.into()),
             403 => Err(Sentinel::Denied.into()),
             409 => Err(ClientError::from(parse_conflict_error(

@@ -18,6 +18,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let mut files = Files::new();
     for root in [
+        "cloud_agent_request",
+        "cloud_agent_result",
         "mesh_cache",
         "mesh_cache_entry",
         "thread_start_mcp_input",

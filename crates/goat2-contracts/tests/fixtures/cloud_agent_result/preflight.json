@@ -1,0 +1,39 @@
+{
+  "kind": "preflight",
+  "preflight": {
+    "providerId": "claudeCloud",
+    "providerInstanceId": "claudeAgent",
+    "holderHost": {
+      "nodeId": "dev-b",
+      "name": "Mac Studio"
+    },
+    "repoVisibility": "private",
+    "targetRemote": "github.com/acme/app",
+    "repoResults": [
+      {
+        "repository": "github.com/acme/app",
+        "branch": "main",
+        "access": "reauth_or_install_needed",
+        "visibility": "private",
+        "actionUrl": "https://github.com/apps/claude/installations/new"
+      },
+      {
+        "access": "scratch_only",
+        "visibility": "unknown"
+      }
+    ],
+    "suggestedAlternatives": [
+      {
+        "providerId": "claudeCloud",
+        "providerInstanceId": "work",
+        "coversAll": false,
+        "missingRepos": [
+          "github.com/acme/app"
+        ]
+      }
+    ],
+    "checkedAt": "2026-12-24T00:00:00Z",
+    "cached": false,
+    "retryAt": "2026-12-24T00:01:00Z"
+  }
+}

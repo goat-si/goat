@@ -61,7 +61,8 @@ pub struct AccountJoinApprovalRequest {
 pub enum AccountJoinAnswerState {
     /// Request approved; the joining machine was admitted to the Pen 2 mesh.
     Approved,
-    /// Request denied; the joining machine's signing key is blocked for 24 hours.
+    /// Request denied; the joining machine's signing key is blocked for 15 minutes, then 2 hours and then 24 hours for
+    /// further denials within a day.
     Denied,
     /// No matching pending request remains (already answered or expired).
     Absent,
@@ -75,6 +76,58 @@ pub struct AccountJoinAnswer {
     #[schemars(length(min = 8, max = 64), regex(pattern = r"^[0-9A-Fa-f ]{8,64}$"))]
     pub id: String,
     pub state: AccountJoinAnswerState,
+}
+
+/// Why an account join ended refused (`meshJoin.refusalCode`). For display only: a member's own text is behind some of
+/// them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountJoinRefusalCode {
+    /// A machine of the account denied this one; `meshJoin.deniedUntilMs` says until when.
+    DeniedByMember,
+    /// This machine's key was revoked in the account's mesh.
+    Revoked,
+    /// No listed machine that answered is a member of the account's mesh.
+    NotMember,
+    /// The account, its login service or its mesh are not the ones the answering machine belongs to.
+    BindingMismatch,
+    /// The account is being deleted.
+    AccountDeleting,
+    /// Anything else, a code of a newer Pen included.
+    #[serde(other)]
+    Other,
+}
+
+/// One denial in force on this machine (`GET /api/account/denied`). It carries no key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AccountJoinDenial {
+    /// Short fingerprint ID ("XXXX XXXX"), accepted by `POST /api/account/denied/clear`.
+    #[serde(deserialize_with = "approval_subject")]
+    #[schemars(length(min = 8, max = 64), regex(pattern = r"^[0-9A-Fa-f ]{8,64}$"))]
+    pub id: String,
+    /// The denied machine's or phone's full fingerprint.
+    #[serde(deserialize_with = "approval_subject")]
+    #[schemars(length(min = 8, max = 64), regex(pattern = r"^[0-9A-Fa-f ]{8,64}$"))]
+    pub fingerprint: String,
+    /// Its name; empty for a denial an older Pen made.
+    pub name: String,
+    /// When the denial ends (Unix ms).
+    #[ts(type = "number")]
+    pub denied_until_ms: i64,
+    /// Which denial within a day it is: 1 lasts 15 minutes, 2 lasts 2 hours, more last 24 hours.
+    pub strikes: u32,
+}
+
+/// A fleet reset on another machine took this one off its account (`fleetResetDisplaced` of the account status).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FleetResetDisplaced {
+    /// When (Unix ms).
+    #[ts(type = "number")]
+    pub displaced_at_ms: i64,
+    /// The machine that did it, as text.
+    pub actor_node_name: String,
 }
 
 pub(crate) fn valid_approval_subject(s: &str) -> bool {

@@ -106,7 +106,12 @@ pub fn node_id(sign_pub: &[u8; 32]) -> String {
 
 /// Fingerprint: first 20 bytes of `SHA-256(noise_pub)` as 10 uppercase 4-hex-digit groups.
 pub fn fingerprint(noise_pub: &[u8; 32]) -> String {
-    let sum = Sha256::digest(noise_pub);
+    fingerprint_of(noise_pub)
+}
+
+/// [`fingerprint`] of any bytes, as Go's `Fingerprint` takes them.
+pub fn fingerprint_of(raw: &[u8]) -> String {
+    let sum = Sha256::digest(raw);
     let mut out = String::with_capacity(49);
     for (idx, chunk) in sum[..20].chunks_exact(2).enumerate() {
         if idx > 0 {

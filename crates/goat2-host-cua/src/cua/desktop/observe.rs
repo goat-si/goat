@@ -66,7 +66,7 @@ use within::*;
 pub const CELL_RESERVE_MS: i64 = 1_500;
 pub const MIN_CALL_MS: i64 = 250;
 /// v1 DesktopEvidence.ts SETTLE_MS: the wait after an input nothing else is known about.
-const SETTLE_MS: i64 = 60;
+pub(crate) const SETTLE_MS: i64 = 60;
 /// Quiet shown by the window's own events that stands in for that wait.
 const EVENT_QUIET_MS: u64 = 80;
 

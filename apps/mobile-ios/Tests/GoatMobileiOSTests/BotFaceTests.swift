@@ -109,7 +109,7 @@ final class BotFaceTests: XCTestCase {
     func testWorkersCountAsTheyDoOnTheWeb() {
         let ended = [
             conversation(["status": "failed", "done": Int64(3)]),
-            conversation(["status": "idle", "latestAnswerExcerpt": "Done", "done": Int64(4)]),
+            conversation(["status": "idle", "latestAnswerExcerpt": "Done", "latestRunOutcome": "completed", "done": Int64(4)]),
             conversation(["status": "idle", "latestAnswerExcerpt": ""]),
         ]
         XCTAssertNil(BotFaceFacts.Work([]))
@@ -157,6 +157,29 @@ final class BotFaceTests: XCTestCase {
         XCTAssertEqual(dome?.radii.height ?? 0, 11.2, accuracy: 0.15)
     }
 
+    #if canImport(AppKit)
+    /// The shape buttons of a new bot and every row with a face depend on it.
+    func testAButtonWorksWhereItsStillFaceIs() throws {
+        var clicks = 0
+        let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 100, height: 100), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Button { clicks += 1 } label: {
+            BotDrawnFace(drawing: .preset(BotFacePresets.shapes[13], colorHex: "#3E9DA0"), size: 40)
+        }.buttonStyle(.plain).frame(width: 100, height: 100))
+        window.orderBack(nil)
+        defer { window.close() }
+        for point in [NSPoint(x: 50, y: 50), NSPoint(x: 33, y: 67)] {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                )))
+            }
+        }
+        XCTAssertEqual(clicks, 2)
+    }
+    #endif
+
     // MARK: - The first connection screen
 
     private func pairing(camera: Bool = true) -> PairingViewModel {
@@ -180,6 +203,20 @@ final class BotFaceTests: XCTestCase {
         XCTAssertFalse(model.isFirstConnection, "The page opened again looks as it always did")
     }
 
+    /// iOS can take many seconds to answer after a restart.
+    func testPairingDoesNotWaitForTheNotificationPermission() async {
+        let model = PairingViewModel(
+            client: SpyPairingClient(), identity: .from(infoDictionary: nil, bundleIdentifier: nil), route: .init(intent: .hub),
+            services: PairingServices(
+                pen: UnattachedPenPairingService(), approvalScan: PairingApprovalScan.notWired, camera: SpyCameraAccess(isCameraAvailable: true),
+                clipboard: SpyClipboard(), hubStore: SpyHubStore(), isNetworkOffline: { false }, notifications: SilentNotifications()
+            )
+        )
+        let load = Task { await model.load() }
+        await waitUntilPolled("the buttons work") { model.pairingReady && model.isFirstConnection }
+        load.cancel()
+    }
+
     func testTheGuideFollowsThePairing() async {
         let model = pairing()
         await model.load()
@@ -201,26 +238,73 @@ final class BotFaceTests: XCTestCase {
         XCTAssertFalse(PairingGuideFace.looksDown(model), "It looks at the person when it worked")
     }
 
+    func testQuestionsWaitWhileTheFirstPairingRunsAndTheFaceIsHappy() async {
+        let model = pairing()
+        await model.load()
+        func holds(_ hasCelebrated: Bool = false, still: Bool = false) -> Bool {
+            PairingGuideFace.holdsQuestions(model, hasCelebrated: hasCelebrated, reduceMotion: still)
+        }
+        XCTAssertFalse(holds())
+        model.penView = .checking
+        XCTAssertTrue(holds(), "The computer may connect before the page knows it")
+        model.penView = .paired(machineNodeId: nil)
+        XCTAssertTrue(holds())
+        XCTAssertFalse(holds(true), "The hop is over")
+        XCTAssertFalse(holds(still: true), "Nothing moves")
+        model.penView = nil
+        XCTAssertFalse(holds(), "The person cancelled")
+    }
+
     func testTheGuideLeavesTheScanCardOnTheScreen() {
         func face(_ card: CGFloat, _ text: DynamicTypeSize = .large) -> CGFloat? {
             var room = PairingGuideFace.Room(screen: 700)
-            room.measure(cardEnd: card, width: 360, text: text, isDecided: false)
+            room.measure(.init(end: card, width: 360, text: text), isDecided: false)
             return room.face
         }
-        XCTAssertNil(face(0), "Not measured yet")
+        XCTAssertNil(PairingGuideFace.Room(screen: 700).face, "Not measured yet")
         XCTAssertEqual(face(596), 96)
         XCTAssertEqual(face(597), 72)
         XCTAssertEqual(face(622), 72)
-        XCTAssertNil(face(623))
+        XCTAssertEqual(face(623), 56)
+        XCTAssertEqual(face(639), 56)
+        XCTAssertNil(face(640))
         XCTAssertNil(face(300, .accessibility1), "Large text needs the room")
     }
 
     func testTheGuideStaysWhileTheSignInCardGrows() {
         var room = PairingGuideFace.Room(screen: 700)
-        room.measure(cardEnd: 590, width: 360, text: .large, isDecided: false)
-        room.measure(cardEnd: 680, width: 360, text: .large, isDecided: true)
+        func measure(_ end: CGFloat, width: CGFloat = 360, _ text: DynamicTypeSize = .large) {
+            room.measure(.init(end: end, width: width, text: text), isDecided: room.place != nil)
+        }
+        measure(590)
+        measure(680)
         XCTAssertEqual(room.face, 96, "The sign-in card shows an error")
-        room.measure(cardEnd: 680, width: 360, text: .xxxLarge, isDecided: true)
+        measure(680, .xxxLarge)
         XCTAssertNil(room.face, "The person picked larger text")
+        measure(610, width: 400, .xxxLarge)
+        XCTAssertEqual(room.face, 72, "The page got wider")
     }
+
+    func testTypingIsKeptForEachField() {
+        let model = pairing()
+        model.setTyping(true, in: .link)
+        model.setTyping(false, in: .code)
+        XCTAssertTrue(model.isTyping, "The code field went away")
+        model.setTyping(false, in: .link)
+        XCTAssertFalse(model.isTyping)
+    }
+}
+
+/// iOS that does not answer.
+private final class SilentNotifications: LocalNotificationControlling {
+    private let answers = AsyncStream.makeStream(of: SettingsNotificationPermission.self)
+
+    /// Ends only when the test cancels its task.
+    func currentPermission() async -> SettingsNotificationPermission {
+        for await answer in answers.stream { return answer }
+        return .undetermined
+    }
+
+    func requestPermission() async -> LocalNotificationRequestOutcome { .granted }
+    func sendTestNotification() async -> Bool { false }
 }

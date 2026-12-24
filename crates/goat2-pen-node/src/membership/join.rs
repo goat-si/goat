@@ -33,6 +33,7 @@ use goat2_pen_store::offers::OFFERS_FILE;
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
+use super::account::TakenJoin;
 use super::book::InviteBook;
 use super::lines::{Lines, MeshLink, SessionError};
 use super::node::{JoinOutcome, MESH_SESSION_TIMEOUT, Membership};
@@ -44,7 +45,14 @@ pub const NOT_MEMBER_REASON: &str = "this machine is not a member of the mesh";
 /// How a join failed: the inviter's refusal, or the session's error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JoinError {
-    Refused { reason: String, not_member: bool },
+    Refused {
+        reason: String,
+        not_member: bool,
+        /// When a member's denial of this machine ends (Unix ms), 0 when the member did not say.
+        denied_until_ms: i64,
+    },
+    /// `*mesh.MismatchError`: an answer that breaks the join protocol or names another mesh. Asking again cannot help.
+    Mismatch(String),
     Session(SessionError),
 }
 
@@ -59,6 +67,7 @@ pub fn join_error(e: &JoinError) -> String {
     match e {
         JoinError::Refused { not_member: true, .. } => "the inviting machine is no longer a member of its mesh, so it cannot add this one; the invite was not used. Ask a current member for a new invite".into(),
         JoinError::Refused { reason, .. } => format!("join refused: {reason}"),
+        JoinError::Mismatch(why) => format!("account join: {why}"),
         JoinError::Session(s) => match s.code {
             close_code::OFFLINE => "the inviting node is offline (4404)".into(),
             close_code::NOT_ADMITTED => "the invite is unknown, expired or already used (4401)".into(),
@@ -91,6 +100,7 @@ pub(crate) async fn join_session(
         return Err(JoinError::Refused {
             reason: m.reason,
             not_member: m.not_member,
+            denied_until_ms: 0,
         });
     }
     if m.t != "offer" || m.mesh.is_empty() || !valid_node_id(&m.inviter) {
@@ -121,6 +131,7 @@ pub(crate) async fn join_session(
                 return Err(JoinError::Refused {
                     reason: m.reason,
                     not_member: m.not_member,
+                    denied_until_ms: 0,
                 });
             }
             "records" => {
@@ -403,7 +414,24 @@ impl Membership {
     /// [`super::ACCOUNT_DELETING`] while an account deletion runs (`ops.go:191-193`), checked first and again after the
     /// wait for account admissions and after the wait for the admission lock, and by the replacement's fence against
     /// the deletion count read first, so nothing is replaced once one began (even when it ended meanwhile).
-    pub(crate) async fn join(self: &Arc<Self>, token: &str, name: &str) -> Result<(), String> {
+    ///
+    /// It ends an account join that waits on this node and finishes its sign-in when that is for the joined mesh's
+    /// account; whether the person still has to sign in here.
+    pub(crate) async fn join(self: &Arc<Self>, token: &str, name: &str) -> Result<bool, String> {
+        let taken = self.join_invite(token, name).await?;
+        // The locks and the outgoing-join mark are gone here: what follows talks to the login service.
+        match self.account_hooks() {
+            Some(h) => Ok(h.finish_invite_join(taken).await),
+            None => Ok(false),
+        }
+    }
+
+    /// [`Membership::join`] up to the adopted mesh; the sign-in the account join held.
+    async fn join_invite(
+        self: &Arc<Self>,
+        token: &str,
+        name: &str,
+    ) -> Result<Option<TakenJoin>, String> {
         let since = self.deletion_epoch();
         self.not_deleting()?;
         let tok = InviteToken::parse(self.core.channel(), token).map_err(|e| e.to_string())?;
@@ -487,7 +515,11 @@ impl Membership {
                     .into(),
             );
         }
-        self.replace(joined, Some(tok.relays.clone()), &name, since)
+        let hooks = self.account_hooks();
+        let mut taken = None;
+        let take = || taken = hooks.as_ref().and_then(|h| h.take_account_join());
+        self.replace_with(joined, Some(tok.relays.clone()), &name, since, take)?;
+        Ok(taken)
     }
 
     /// The `adopt` op: replaces a solo mesh with the set `goat2-pen login` joined (`joined.json`). Refused with
@@ -541,6 +573,23 @@ impl Membership {
         name: &str,
         since: u64,
     ) -> Result<(), String> {
+        let hooks = self.account_hooks();
+        self.replace_with(store, relays, name, since, || {
+            if let Some(h) = &hooks {
+                h.mesh_swapping();
+            }
+        })
+    }
+
+    /// [`Membership::replace`] with `on_swap` run inside the account fence, right before the saved mesh is published.
+    fn replace_with(
+        &self,
+        store: MeshFile,
+        relays: Option<Vec<String>>,
+        name: &str,
+        since: u64,
+        on_swap: impl FnOnce(),
+    ) -> Result<(), String> {
         // The old mesh's invites go before the new mesh is saved, so no restart can find them beside it. The old book
         // is fenced first (it writes nothing more, and a placeholder that holds none serves the lookups); if the
         // invites cannot be removed nothing is replaced, and if the replacement fails they are written back. All of it
@@ -568,11 +617,14 @@ impl Membership {
                 )));
             }
             self.core
-                .replace_mesh(move |m| {
-                    *m = store;
-                    m.adopt();
-                    Ok(())
-                })
+                .replace_mesh_with(
+                    move |m| {
+                        *m = store;
+                        m.adopt();
+                        Ok(())
+                    },
+                    on_swap,
+                )
                 .map(|_| ())
                 .map_err(|e| restore(e.to_string()))
         });

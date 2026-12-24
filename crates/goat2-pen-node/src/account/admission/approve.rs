@@ -17,6 +17,7 @@ use goat2_pen_store::pending::Pending;
 
 use super::assertion::binding;
 use super::desk::Counted;
+use super::pending::DenySubject;
 use super::protocol::{AdmitError, Claim, admit_account};
 use super::qr::same_pending_binding;
 use super::store::{AccountStore, CoreStore};
@@ -162,7 +163,7 @@ impl Account {
         Arc::new(CoreStore(Arc::clone(&self.core)))
     }
 
-    /// `deny`: drops a queued request and refuses its key for 24 hours.
+    /// `deny`: drops a queued request and refuses its key for a while, longer each time within a day.
     pub(crate) fn deny(&self, arg: &str) -> Result<Pending, String> {
         let now = self.core.now_ms();
         let p = self.admission.pending.find(arg, now)?;
@@ -364,12 +365,24 @@ impl Account {
         self.admission.pending.clear_qr_challenges()
     }
 
-    /// `d.pending.denyKey(signPub, d.now())`: the 24-hour denial of a key with no pending entry. Lane P2-H's phone
-    /// account admissions call it (`phone_account_admit.go:380`).
-    pub fn pending_deny_key(&self, sign_pub: &str) -> Result<(), String> {
+    /// `d.pending.denyKey(signPub, denySubject, d.now())`: the denial of a phone, which has no pending entry
+    /// (`phone_account_admit.go`). It is listed under the id its fingerprint gives, like a machine's.
+    pub fn pending_deny_key(
+        &self,
+        sign_pub: &str,
+        fingerprint: &str,
+        name: &str,
+        noise_pub: &str,
+    ) -> Result<(), String> {
+        let who = DenySubject {
+            id: fingerprint.get(..9).unwrap_or(fingerprint).to_owned(),
+            fingerprint: fingerprint.to_owned(),
+            name: name.to_owned(),
+            noise_pub: noise_pub.to_owned(),
+        };
         self.admission
             .pending
-            .deny_key(sign_pub, self.core.now_ms())
+            .deny_key(sign_pub, who, self.core.now_ms())
     }
 
     /// `d.pending.isDenied(signPub, d.now())`: lane P2-H's phone account admissions and client checks call it

@@ -9,7 +9,7 @@ usage: goat2-pen <command> [flags]
   logout                                  forget this node at the login service (it stays in its mesh)
   lock on|off                             make machines that sign in wait for goat2-pen approve
   approve [<id>|'<fingerprint>']          list pending requests, or admit one
-  deny <id>|'<fingerprint>'               refuse a pending request for 24 hours
+  deny <id>|'<fingerprint>'               refuse a pending request for a while
   account [unbind]                        show or remove the mesh's Google account binding
   ls [--json] [--watch [--until-revoked <member>]]   list members
   revoke <member> [--compromised]         remove a member

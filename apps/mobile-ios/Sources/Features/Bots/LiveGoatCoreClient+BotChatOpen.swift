@@ -22,7 +22,8 @@ extension LiveGoatCoreClient {
         guard !projected.rows.isEmpty else { return nil }
         return GoatBotChatSnapshot(
             botID: botID, chatID: chatID, rows: projected.rows,
-            hasMoreHistory: projected.hasMoreHistory, oldestSeq: projected.oldestSeq, activityPlacement: projected.activityPlacement
+            hasMoreHistory: projected.hasMoreHistory, oldestSeq: projected.oldestSeq, activityPlacement: projected.activityPlacement,
+            lastRunEnd: projected.lastRunEnd
         )
     }
 

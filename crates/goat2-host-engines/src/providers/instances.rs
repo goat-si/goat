@@ -145,8 +145,13 @@ impl Providers {
             let (_, existing_env) = existing_secrets
                 .map(partition_instance_secrets)
                 .unwrap_or_default();
-            let env_values = settings::apply_environment(&existing_env, environment)
+            let env_values = settings::apply_environment(&next, &existing_env, environment)
                 .map_err(ProviderRefusal::Invalid)?;
+            next.own_data_home = match instances.iter().find(|i| i.instance_id == next.instance_id)
+            {
+                Some(existing) => existing.own_data_home,
+                None => cloud_accounts::needs_own_data_home(&next, &instances),
+            };
             // Fail closed when `sensitive` is omitted (`None`): every environment variable is
             // persisted in provider-secrets.json unless explicitly marked `sensitive: Some(false)`.
             for change in environment {
@@ -447,7 +452,12 @@ impl Providers {
             return Ok(None);
         }
         let imported_count = u32::try_from(imported.len()).unwrap_or(u32::MAX);
-        let mut next_instances = imported;
+        let mut next_instances: Vec<ProviderInstance> = Vec::with_capacity(imported.len());
+        for mut instance in imported {
+            instance.own_data_home =
+                cloud_accounts::needs_own_data_home(&instance, &next_instances);
+            next_instances.push(instance);
+        }
         // Keep a default instance for every built-in factory not explicitly listed in Dev.
         for driver in self.factories.keys() {
             if !next_instances.iter().any(|i| &i.instance_id == driver) {

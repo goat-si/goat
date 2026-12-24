@@ -23,14 +23,14 @@ use zeroize::Zeroizing;
 use super::Options;
 use super::dial::{AccountDialer, DialCtx};
 use super::seams::{LoginErr, Seams, StateGuard};
-use crate::account::admission::AccountOutcome;
+use crate::account::admission::{AccountOutcome, PendingStatus};
 use crate::account::client::{
-    Account as TokenAccount, EntitlementRefreshResult, RegisterResult, Sentinel, Start, Token,
-    VouchResult,
+    Account as TokenAccount, EntitlementRefreshResult, FleetResetResult, RegisterResult, Sentinel,
+    Start, Token, VouchResult,
 };
 use crate::account::local::{DeleteIntent, LocalAccountState};
 use crate::account::{Account, AccountLane, AccountOptions};
-use crate::membership::{JoinError, MeshLink, SessionError};
+use crate::membership::{JoinError, MembershipLane, MembershipOptions, MeshLink, SessionError};
 use crate::runtime::{Daemon, Options as RtOptions};
 use goat2_pen_proto::control::answers::AccountStatus;
 
@@ -50,6 +50,8 @@ pub(crate) struct Fake {
     pub wait_results: Mutex<VecDeque<Result<Token, LoginErr>>>,
     /// The poll is answered only once released (`true`).
     pub release: Option<watch::Sender<bool>>,
+    /// Only this device code waits for the release (none: every code).
+    pub gated_code: Mutex<Option<String>>,
     /// The poll already left: its answer is read even after the deadline.
     pub poll_in_flight: AtomicBool,
     pub registers: AtomicUsize,
@@ -68,6 +70,11 @@ pub(crate) struct Fake {
     pub forgets: Mutex<Vec<PendingForget>>,
     pub join_outcome: Mutex<Option<Result<AccountOutcome, JoinError>>>,
     pub qr_outcome: Mutex<Option<Result<AccountOutcome, JoinError>>>,
+    pub fleet_resets: AtomicUsize,
+    /// Runs while a fleet reset waits for the service's answer.
+    pub reset_hook: Mutex<Option<super::Hook>>,
+    pub pending_asks: AtomicUsize,
+    pub pending_status: Mutex<Option<Result<PendingStatus, JoinError>>>,
     pub vouches: Mutex<Vec<String>>,
     pub vouch_results: Mutex<VecDeque<Result<VouchResult, LoginErr>>>,
     pub vouch_gate: Option<watch::Sender<bool>>,
@@ -152,12 +159,13 @@ impl Seams for Fake {
     fn node_name(&self, _a: &Account) -> String {
         "node-a".into()
     }
-    fn start_with_provider<'a>(
+    fn start_with_intent<'a>(
         &'a self,
         _a: &'a Account,
         _u: &'a str,
         _n: &'a str,
         provider: &'a str,
+        _intent: &'a str,
     ) -> BoxFuture<'a, Result<Start, LoginErr>> {
         Box::pin(async move {
             self.starts.fetch_add(1, Ordering::SeqCst);
@@ -180,12 +188,15 @@ impl Seams for Fake {
         &'a self,
         _a: &'a Account,
         _u: &'a str,
-        _st: &'a Start,
+        st: &'a Start,
         deadline: Instant,
     ) -> BoxFuture<'a, Result<Token, LoginErr>> {
         Box::pin(async move {
             self.waits.fetch_add(1, Ordering::SeqCst);
-            if let Some(r) = &self.release {
+            let gated = lock(&self.gated_code)
+                .as_ref()
+                .is_none_or(|c| *c == *st.device_code);
+            if let Some(r) = self.release.as_ref().filter(|_| gated) {
                 let mut rx = r.subscribe();
                 let released = rx.wait_for(|v| *v);
                 if self.poll_in_flight.load(Ordering::SeqCst) {
@@ -229,6 +240,44 @@ impl Seams for Fake {
         _id: &'a str,
     ) -> BoxFuture<'a, Result<EntitlementRefreshResult, LoginErr>> {
         Box::pin(async { Ok(EntitlementRefreshResult::default()) })
+    }
+    fn fleet_reset<'a>(
+        &'a self,
+        _a: &'a Account,
+        _u: &'a str,
+        _as: &'a Assertion,
+        _old: &'a str,
+        new: &'a str,
+        _n: &'a str,
+        _code: &'a str,
+    ) -> BoxFuture<'a, Result<FleetResetResult, LoginErr>> {
+        Box::pin(async move {
+            self.fleet_resets.fetch_add(1, Ordering::SeqCst);
+            let hook = lock(&self.reset_hook).clone();
+            if let Some(h) = hook {
+                h();
+            }
+            Ok(FleetResetResult {
+                ok: true,
+                mesh_id: new.into(),
+                ..FleetResetResult::default()
+            })
+        })
+    }
+    fn check_pending<'a>(
+        &'a self,
+        _a: &'a Account,
+        _l: MeshLink,
+        _d: Instant,
+    ) -> BoxFuture<'a, Result<PendingStatus, JoinError>> {
+        Box::pin(async move {
+            self.pending_asks.fetch_add(1, Ordering::SeqCst);
+            lock(&self.pending_status)
+                .clone()
+                .unwrap_or(Err(JoinError::Session(SessionError::other(
+                    "no answer set",
+                ))))
+        })
     }
     fn delete_account<'a>(
         &'a self,
@@ -440,6 +489,8 @@ pub(crate) struct PipeDialer {
     pub offline: AtomicBool,
     pub dials: AtomicUsize,
     pub mesh_code: u16,
+    /// The close code of an account dial that reaches a member which then goes away (0: the dial opens).
+    pub account_code: std::sync::atomic::AtomicU16,
 }
 
 impl PipeDialer {
@@ -448,6 +499,7 @@ impl PipeDialer {
             offline: AtomicBool::new(false),
             dials: AtomicUsize::new(0),
             mesh_code: goat2_pen_proto::wire::close_code::OFFLINE,
+            account_code: Default::default(),
         }
     }
 }
@@ -470,6 +522,11 @@ impl AccountDialer for PipeDialer {
                 return Err(SessionError::closed(
                     goat2_pen_proto::wire::close_code::OFFLINE,
                 ));
+            }
+            match self.account_code.load(Ordering::SeqCst) {
+                0 => {}
+                1 => return Err(SessionError::other("unexpected EOF")),
+                code => return Err(SessionError::closed(code)),
             }
             let (a, _b) = pipe();
             Ok(a as MeshLink)
@@ -508,12 +565,36 @@ pub(crate) fn node(
     node_with(fake, dialer, tune, &[])
 }
 
+/// [`node`] that may be bound to an account: it keeps account records and has a membership.
+pub(crate) fn bindable_node(fake: Fake) -> Node {
+    bindable_node_with(fake, |_| {})
+}
+
+pub(crate) fn bindable_node_with(fake: Fake, tune: impl FnOnce(&mut Options)) -> Node {
+    let ml = MembershipLane::new(MembershipOptions::default());
+    let n = build(fake, None, tune, &[&ml], true);
+    let m = ml.node().unwrap();
+    m.set_account_hooks(n.acct.membership_hooks()).unwrap();
+    n.acct.hooks.set_membership(m).unwrap();
+    n
+}
+
 /// [`node`] with `extra` lanes installed before the account lane (test drivers for the runtime's ports).
 pub(crate) fn node_with(
     fake: Fake,
     dialer: Option<Arc<dyn AccountDialer>>,
     tune: impl FnOnce(&mut Options),
     extra: &[&dyn crate::runtime::Lane],
+) -> Node {
+    build(fake, dialer, tune, extra, false)
+}
+
+fn build(
+    fake: Fake,
+    dialer: Option<Arc<dyn AccountDialer>>,
+    tune: impl FnOnce(&mut Options),
+    extra: &[&dyn crate::runtime::Lane],
+    honour_accounts: bool,
 ) -> Node {
     let dir = tempfile::Builder::new().prefix("p2g-").tempdir().unwrap();
     let home = Home::open_dir_with(
@@ -539,6 +620,7 @@ pub(crate) fn node_with(
     .unwrap();
     let mut o = RtOptions::new(home.clone());
     o.log = Arc::new(|_| {});
+    o.honour_accounts = honour_accounts;
     let mut d = Daemon::new(o).unwrap();
     for l in extra {
         d.install(*l).unwrap();

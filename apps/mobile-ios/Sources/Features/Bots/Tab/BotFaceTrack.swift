@@ -97,7 +97,7 @@ private extension FfiBotFaceTasks {
     init(_ work: BotFaceFacts.Work) {
         self.init(
             waiting: work.isWaiting ? 1 : 0, active: work.isActive ? 1 : 0,
-            ended: work.ended.map { FfiBotFaceTaskEnd(status: $0.didFail ? .failed : .completed, at: $0.at) }
+            ended: work.ended.map { FfiBotFaceTaskEnd(status: $0.didFail ? .failed : $0.wasStopped ? .cancelled : .completed, at: $0.at) }
         )
     }
 }

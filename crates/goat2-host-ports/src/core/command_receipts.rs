@@ -24,8 +24,19 @@ impl KeyDomain for Domain {
     }
 }
 
+/// A cloud agent start or control. It may cost money at the provider, so a repeat never sends it again.
+pub fn is_cloud_agent_write(command: &Command) -> bool {
+    matches!(command, Command::CloudAgent { request, .. } if request.is_write())
+}
+
+/// Writes that may have happened outside this host when their caller goes away before the answer.
+pub fn is_unknown_on_drop(command: &Command) -> bool {
+    is_pr_write(command) || is_cloud_agent_write(command)
+}
+
 pub fn is_durable_receipt_command(command: &Command) -> bool {
-    matches!(command, Command::IssueWrite { input, .. } if input.is_mutation())
+    is_cloud_agent_write(command)
+        || matches!(command, Command::IssueWrite { input, .. } if input.is_mutation())
         || matches!(
             command,
             Command::ClientSettingsUpdate { .. }
@@ -78,11 +89,11 @@ pub fn is_pr_write(command: &Command) -> bool {
         )
 }
 
-/// Writes whose outcome is reserved durably before they run ([reserve_pr_write]): forge writes and New folder, so a
+/// Writes whose outcome is reserved durably before they run ([reserve_pr_write]): forge writes, cloud agent starts and controls, and New folder, so a
 /// late repeat after a crash, or after the folder was moved away, never runs again (it replays the first answer or
 /// an unknown outcome).
 pub fn is_reserved_write(command: &Command) -> bool {
-    is_pr_write(command)
+    is_unknown_on_drop(command)
         || matches!(
             command,
             Command::WorkspaceCreateDirectory { .. } | Command::CreateDirectory { .. }
@@ -92,11 +103,17 @@ pub fn is_reserved_write(command: &Command) -> bool {
 /// What a reserved write answers while its outcome is unknown.
 pub fn unknown_write_message(args: &Value) -> &'static str {
     match args.get("type").and_then(Value::as_str) {
+        Some("clean_worktree_build_artifacts") => {
+            "Build output may have been removed. Refresh the worktree list before trying again."
+        }
         Some("issue_write") => {
             "The change may have been applied. Check the issue before trying again."
         }
         Some("workspace_create_directory" | "create_directory") => {
             "The folder may have been made. Check the folder before trying again."
+        }
+        Some("cloud_agent") => {
+            "The provider may have done it. Look at the session at the provider before trying again."
         }
         _ => "The change may have been applied. Check the pull request before trying again.",
     }
@@ -1032,5 +1049,28 @@ mod git_pull_receipt_classification_tests {
     fn git_pull_requires_durable_reservation() {
         let frame: Command = serde_json::from_value(serde_json::json!({"type":"git_pull","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t"})).unwrap();
         assert!(is_durable_receipt_command(&frame));
+    }
+
+    #[test]
+    fn a_cloud_agent_start_keeps_its_outcome_and_a_read_does_not() {
+        let step = |request: Value| -> Command {
+            serde_json::from_value(serde_json::json!({
+                "type": "cloud_agent", "reqId": "r", "clientRequestId": "c", "request": request,
+            }))
+            .unwrap()
+        };
+        let input = serde_json::json!({ "providerId": "devinCloud", "prompt": "Fix it" });
+        let spawn = step(serde_json::json!({ "kind": "spawn", "input": input }));
+        let stop = serde_json::json!({ "kind": "stop" });
+        let stop = step(serde_json::json!({ "kind": "control", "id": "s", "control": stop }));
+        for write in [spawn, stop] {
+            assert!(is_durable_receipt_command(&write));
+            assert!(is_reserved_write(&write) && is_unknown_on_drop(&write));
+        }
+        for kind in ["overview", "sessions"] {
+            let read = step(serde_json::json!({ "kind": kind }));
+            assert!(!is_durable_receipt_command(&read));
+            assert!(!is_reserved_write(&read) && !is_unknown_on_drop(&read));
+        }
     }
 }

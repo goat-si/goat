@@ -161,6 +161,9 @@ impl WsHost for Host {
     fn soft_delete_receipts(&self) -> Option<bool> {
         Some(Host::soft_delete_receipts_enabled(self))
     }
+    fn cloud_agents(&self) -> bool {
+        (self.inner.opts.cloud_runtime.as_ref()).is_some_and(|runtime| runtime.ready())
+    }
     fn bot_model_policy(&self) -> bool {
         crate::bot::model_policy::enabled(self)
     }

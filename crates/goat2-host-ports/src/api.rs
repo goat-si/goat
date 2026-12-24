@@ -525,6 +525,10 @@ pub trait WsHost: Send + Sync + 'static {
     fn soft_delete_receipts(&self) -> Option<bool> {
         None
     }
+    /// Whether this build can start at least one provider's cloud agents: sent as `host_status.cloudAgents`.
+    fn cloud_agents(&self) -> bool {
+        false
+    }
     /// Whether this host runs the bot model policy: sent as `host_status.botModelPolicy` and
     /// advertised in the mesh hello ([goat2_contracts::BOT_MODEL_POLICY_CAPABILITY]).
     fn bot_model_policy(&self) -> bool {

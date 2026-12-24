@@ -108,6 +108,8 @@ pub struct PeerRpcClient {
     pub supports_ui_remote_phone_relay: bool,
     /// Peer advertises [crate::peer::MESH_CAP_UI_REMOTE_FLEET_ROUTING].
     pub supports_ui_remote_fleet_routing: bool,
+    /// Peer advertises [crate::peer::MESH_CAP_CLOUD_AGENTS].
+    pub supports_cloud_agents: bool,
     /// Peer advertises [crate::peer::MESH_CAP_UI_REMOTE_MEMORY].
     pub supports_ui_remote_memory: bool,
     /// Peer advertises [crate::peer::MESH_CAP_UI_REMOTE_BOTS].

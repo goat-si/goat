@@ -446,7 +446,7 @@ async fn complete_handoff(
 fn pen_error_kind(err: &super::PenAccountError) -> &'static str {
     match err {
         super::PenAccountError::Unavailable(_) => "pen_unavailable",
-        super::PenAccountError::Refused(_) => "pen_refused",
+        super::PenAccountError::Refused(_) | super::PenAccountError::Coded { .. } => "pen_refused",
         super::PenAccountError::Protocol(_) => "pen_protocol",
     }
 }

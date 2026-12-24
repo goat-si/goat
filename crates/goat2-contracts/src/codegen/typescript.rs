@@ -8,6 +8,9 @@ pub fn render_typescript() -> Result<Files, String> {
     let cfg = ts_config(&dir);
     let result = (|| {
         export::<MemberRole>(&cfg)?;
+        export::<AccountJoinDenial>(&cfg)?;
+        export::<AccountJoinRefusalCode>(&cfg)?;
+        export::<FleetResetDisplaced>(&cfg)?;
         export::<ArtifactRecord>(&cfg)?;
         export::<ArtifactVersionRecord>(&cfg)?;
         export::<ArtifactReference>(&cfg)?;
@@ -104,6 +107,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<DecisionItem>(&cfg)?;
         export::<DecisionRequestInput>(&cfg)?;
         export::<DeviceSettings>(&cfg)?;
+        export::<CloudAgentRequest>(&cfg)?;
+        export::<CloudAgentResult>(&cfg)?;
         export::<PhoneRelayFrame>(&cfg)?;
         export::<ProviderProbeResult>(&cfg)?;
         export::<ServerProviderEntry>(&cfg)?;
