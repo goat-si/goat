@@ -149,3 +149,25 @@ code 4000, which the host treats as a loss, and the call waits for the host like
 tools already used: the thread's name in the title, the exact text, and "Don't send" and "Send" where "Open thread" and "Don't send" were. The existing
 meta line says when the text arrives (after the current work, or into it), in all nine languages. Before and after pictures come from
 `apps/web/src/voice/LiveActivityCard.browser.test.tsx` and the same test against the card of the base commit.
+
+## Proofs
+
+Code head `f8e8b62bc51395e2c3008b26a80b865380c60e97`, with `origin/goat2` at `2dabcb1fe3808ad71290d168550a25a6adcbeb5c` merged in. Linux, one build job, two test
+threads. The Rust runs were made at `3b24a51e197ed2aecc5c3c421351f065df3eebcc`. Only web files and this entry changed after it.
+
+- Rust tests: goat2-contracts `generated` and `live_voice_v2` 14, goat2-engine-codex `realtime` 17, goat2-host-speech 219, goat2-client-core `live_voice` 12,
+  goat2-host-mcp-dispatch `live_actions` 24, goat2-host-ws lib 711 (1 ignored), goat2-host `live_action_bridge` 10. All passed.
+- Clippy with warnings denied on contracts, engine-codex, host-speech, client-core, host-mcp-dispatch and host-ws (all targets), and `cargo fmt --all --check`: clean.
+- Web unit tests of `src/voice` 184, `@goat2/client` 4169, Live browser tests in Chrome 22: all passed. Web and client typecheck and oxlint: clean.
+- Production web build: live-voice-session 20,920 of 21,000 B gzip, limits unchanged.
+- `check:ratchets` (no cap changed, host-core source untouched), `check:parity`, `check-discipline`, `check:frontend` and `check-layers`: passed.
+
+## NOT RUN
+
+- NOT RUN: a real Codex, OpenAI or speech provider call. The sideband failure is reproduced with a fake child process.
+- NOT RUN: a real sleep, network change or audio connection failure in a browser. Tests use fake sockets and peers.
+- NOT RUN: this page against an older host (see R4).
+- NOT RUN: compressed dictation from a phone. No shipped client sends M4A or Opus yet.
+- NOT RUN: fuzzing of the audio decoders.
+- NOT RUN: macOS and Windows builds, the whole workspace test suite, and `apps/mobile-*` (unchanged).
+- NOT RUN: repeated runs of the new tests under CPU load.
