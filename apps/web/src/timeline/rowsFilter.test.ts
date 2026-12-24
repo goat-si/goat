@@ -36,6 +36,11 @@ function withoutAdaptation(source: string): string {
   let s = cut(source, "  useLayoutEffect,\n  useMemo,\n", "  useLayoutEffect,\n");
   // Audit of the desktop parity work (2026-12-24): the turn fold's ink is not thinned, so it reads above 4.5:1.
   s = cut(s, "text-work-log text-secondary-label tabular-nums", "text-work-log text-secondary-label/85 tabular-nums");
+  // The app's own reduced motion setting (hooks/usePrefersReducedMotion.ts) decides with the system's.
+  s = cut(s, 'import { usePrefersReducedMotion } from "~/hooks/usePrefersReducedMotion.ts";\nimport { prefersReducedMotion } from "~/lib/reducedMotion.ts";\n', 'import { useMediaQuery } from "~/hooks/useMediaQuery";\n');
+  s = cut(s, "  const reducedMotion = usePrefersReducedMotion();\n", '  const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");\n');
+  s = cut(s, "    reducedMotion,\n", "    reducedMotion: prefersReducedMotion,\n");
+  s = cut(s, "animated: !prefersReducedMotion(),", 'animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,');
   // Stage 3 PR-3 (2026-12-11): verbatimModuleSyntax, so the type-only import says so.
   s = cut(s, 'import type { ExpandedImagePreview } from "./ExpandedImagePreview";\n', 'import { ExpandedImagePreview } from "./ExpandedImagePreview";\n');
   // Part 5 (2026-12-10): the changed-files card of a run that ended before any assistant text, under its end row.
