@@ -6,7 +6,7 @@ struct BotConversation: Equatable, Sendable {
     let machineID: String
     /// The thread's own ID, without a computer in front.
     let threadID: String
-    /// The roster lists it now. False for a card of a chat that was closed.
+    /// The roster lists it now. False for a card of a chat the roster does not have yet.
     var isOpenChat = true
 
     var route: GoatRoute { .goatBot(botId: botID, rosterEnvironmentId: machineID.isEmpty ? nil : machineID) }
@@ -63,6 +63,14 @@ struct BotThreadResolver {
         if let bot = holders.first {
             return .bot(BotConversation(botID: bot.id, machineID: bot.machineID, threadID: place.raw))
         }
+        // Bot Chat has no tab for a closed chat and would show another one. Its thread can still be read.
+        let isClosed = bots.contains { bot in
+            bot.closedChatThreadIDs.contains { id in
+                let home = Self.place(of: id, on: bot.machineID)
+                return home.raw == place.raw && (named.isEmpty || canonical(home.machine) == named)
+            }
+        }
+        if isClosed { return .thread }
         if let bot = cards.first(where: Self.isBotCard).flatMap(owner) {
             return .bot(BotConversation(botID: bot.id, machineID: bot.machineID, threadID: place.raw, isOpenChat: false))
         }
@@ -94,12 +102,20 @@ struct BotThreadResolver {
         return (node ?? parsed.scopedEnvironmentID ?? environmentID, parsed.rawThreadID)
     }
 
-    /// A side chat of a bot's conversation has its own page.
+    /// A side chat of a bot's conversation has its own page. A channel's conversation, for example in Slack, is a bot thread too, but Bot
+    /// Chat has no tab for it. The host puts it below the bot's session, and the bot's own chats below nothing.
     private static func isBotCard(_ card: ThreadSummary) -> Bool {
         card.botSession == true && card.sideChatOfThreadID?.isEmpty != false
+            && card.parentThreadID?.isEmpty != false && !isChannelConversation(card.id)
     }
 
-    /// The bot of a card no roster entry holds, such as a chat tab that was closed.
+    /// `is_external_channel_thread_id` in `goat2-contracts`. A card from a search has no parent, so the ID is read too.
+    private static func isChannelConversation(_ threadID: String) -> Bool {
+        let raw = HostScopedThreadID.rawThreadID(from: threadID)
+        return ["thr_slack_", "thr_discord_", "thr_telegram_", "thr_sidecar_"].contains(where: raw.hasPrefix)
+    }
+
+    /// The bot of a card no roster entry holds, such as a chat tab the roster does not have yet.
     private func owner(of card: ThreadSummary) -> BotRosterItem? {
         let machine = canonical(Self.place(of: card.id, on: card.machineID).machine)
         let local = bots.filter { canonical($0.machineID) == machine }

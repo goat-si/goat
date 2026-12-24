@@ -59,13 +59,15 @@ extension GoatBotFullViewModel {
     }
 
     func releaseRequestedChat(in store: BotChatTabSelectionStore = .shared) {
-        if let request = requestedChat(in: store) { store.finish(request.id) }
+        // Also while photos are prepared or a queued message is edited, when the screen does not answer requests.
+        if let bot, let request = store.request(forBot: bot.id, on: bot.machineID, screen: self) { store.finish(request.id) }
     }
 
     /// After the open chat changed: its text from before, whether a link left it or the start of the screen emptied the box.
     func bringBackText(from store: BotChatTabSelectionStore = .shared) {
         restoreHeldDraft(from: store)
-        guard composerText.isEmpty, let request = requestedChat(in: store), request.isShown, isShowing(request) else { return }
+        // The draft store has the words already, with the bot they are for.
+        guard draftStore == nil, composerText.isEmpty, let request = requestedChat(in: store), request.isShown, isShowing(request) else { return }
         composerText = request.typed
     }
 
@@ -82,16 +84,18 @@ extension GoatBotFullViewModel {
         chatID.map(HostScopedThreadID.rawThreadID(from:)) == request.conversation.threadID
     }
 
-    /// Puts back what was typed in this chat before a link left it.
+    /// Puts back what was typed in this chat before a link left it. The draft store brings the words back by itself.
     func restoreHeldDraft(from store: BotChatTabSelectionStore = .shared) {
-        guard let key = chatDraftKey, composerText.isEmpty, attachments.isEmpty, let draft = store.takeDraft(for: key) else { return }
-        composerText = draft.text
+        guard let key = chatDraftKey, draftStore != nil || composerText.isEmpty, attachments.isEmpty, let draft = store.takeDraft(for: key) else { return }
+        if draftStore == nil { composerText = draft.text }
         attachments = draft.attachments
     }
 
     private func holdDraft(in store: BotChatTabSelectionStore) {
-        guard let key = chatDraftKey, !composerText.isEmpty || !attachments.isEmpty else { return }
-        store.hold(.init(text: composerText, attachments: attachments), for: key)
+        // A second copy of words the draft store keeps would come back after they were sent.
+        let text = draftStore == nil ? composerText : ""
+        guard let key = chatDraftKey, !text.isEmpty || !attachments.isEmpty else { return }
+        store.hold(.init(text: text, attachments: attachments), for: key)
         // The change of chat deletes the files of attachments that are still listed.
         attachments = []
     }

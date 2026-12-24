@@ -9,6 +9,8 @@ struct ParsedBotProfile: Sendable, Equatable {
     let isMain: Bool
     let sessionThreadRaw: String?
     let openRawThreadIDs: [String]
+    /// Its chat tabs that were closed. The host stops listing them after a while.
+    var closedRawThreadIDs: [String] = []
     let fallbackState: BotActivityState
     let fallbackUnreadCount: Int
     let isOwnedAgent: Bool
@@ -236,18 +238,19 @@ enum LiveGoatCoreClientProjections {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         ).flatMap { $0.isEmpty ? nil : $0 }
         var openRawThreadIDs: [String] = []
+        var closedRawThreadIDs: [String] = []
         if let raw = sessionThreadRaw {
             openRawThreadIDs.append(raw)
         }
         if let chatTabs = dict["chatTabs"] as? [[String: Any]] {
             for tab in chatTabs {
+                let tabThread = (tab["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 if let closedAt = tab["closedAt"] as? String,
                    !closedAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if !tabThread.isEmpty { closedRawThreadIDs.append(tabThread) }
                     continue
                 }
-                if let tabThread = (tab["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !tabThread.isEmpty,
-                   !openRawThreadIDs.contains(tabThread) {
+                if !tabThread.isEmpty, !openRawThreadIDs.contains(tabThread) {
                     openRawThreadIDs.append(tabThread)
                 }
             }
@@ -273,6 +276,7 @@ enum LiveGoatCoreClientProjections {
             isMain: isMain,
             sessionThreadRaw: sessionThreadRaw,
             openRawThreadIDs: openRawThreadIDs,
+            closedRawThreadIDs: closedRawThreadIDs,
             fallbackState: fallbackState,
             fallbackUnreadCount: fallbackUnreadCount,
             isOwnedAgent: (dict["owned"] as? Bool) ?? true,
@@ -394,6 +398,7 @@ enum LiveGoatCoreClientProjections {
             )
             item.isMain = profile.isMain
             item.chatThreadIDs = profile.openRawThreadIDs
+            item.closedChatThreadIDs = profile.closedRawThreadIDs
             return item
         }
     }
