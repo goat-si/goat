@@ -69,9 +69,9 @@ private final class ThreadCardSends {
 extension ThreadDetailViewModel {
     private static let cardSends = ThreadDetailSideStates { ThreadCardSends() }
 
-    /// Puts the message as a quote above what is already written, as the bot chat does.
-    func quoteReply(_ text: String) {
-        let merged = GoatBotMessageActionsResolver.mergeQuotedReplyIntoDraft(existingDraft: draftText, messageText: text)
+    /// Puts the message, or the words selected in it, as a quote above what is already written, as the bot chat does.
+    func quoteReply(_ text: String, limit: Int? = GoatBotMessageActionsResolver.maxQuoteChars) {
+        let merged = GoatBotMessageActionsResolver.mergeQuotedReplyIntoDraft(existingDraft: draftText, messageText: text, limit: limit)
         if merged != draftText { draftText = merged }
         requestComposerFocus()
     }

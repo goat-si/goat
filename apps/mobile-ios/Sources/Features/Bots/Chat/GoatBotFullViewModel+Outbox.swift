@@ -193,19 +193,11 @@ extension GoatBotFullViewModel {
 
     /// Not while a queued message is being changed: the box holds one message at a time.
     public func canEdit(rowID: String) -> Bool {
-        rows.first { $0.id == rowID }.map { canEdit($0) } ?? false
+        rows.first { $0.id == rowID }.map(canEdit) ?? false
     }
 
     func canEdit(_ row: GoatBotChatRow) -> Bool {
         queuedEdit == nil && !row.text.isEmpty && (sentAttachmentsByKey[row.id] ?? []).isEmpty
-    }
-
-    /// What `canEditMessageAction(rowID:)` says, for a row on screen. That one looks through all rows, so each piece of a reply had every
-    /// message of the person built again.
-    func canEditMessageAction(_ row: GoatBotChatRow) -> Bool {
-        guard !row.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        guard row.delivery == .queued else { return canEdit(row) }
-        return row.id.hasPrefix("local-") ? (sentAttachmentsByKey[row.id] ?? []).isEmpty : chatCanSend && row.showsText
     }
 
     public func discard(rowID: String) {

@@ -42,4 +42,16 @@ final class Build32IntegrationTests: XCTestCase {
         XCTAssertTrue(phrase.accessibilityLabel.hasSuffix("추론 강도 높음"), phrase.accessibilityLabel)
         XCTAssertEqual("모델 " + phrase.spokenWords, phrase.accessibilityLabel)
     }
+
+    /// A whole message is quoted without its marks. Selected words are quoted as they were read.
+    func testAQuoteLeavesTheMarksOut() async {
+        let model = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
+        defer { model.cancelAllTasks() }
+        model.composerText = ""
+        model.quoteReply(text: "The build is :mark[ready]{rank=1 tone=good}.")
+        XCTAssertTrue(model.composerText.hasPrefix("> The build is ready."), model.composerText)
+        model.composerText = ""
+        model.quoteReply(text: ":mark[x]{rank=1}", limit: nil)
+        XCTAssertTrue(model.composerText.hasPrefix("> :mark[x]{rank=1}"), model.composerText)
+    }
 }
