@@ -17,6 +17,7 @@ fn plan_round(
         role,
         home,
         children_busy: Some(0),
+        interrupt: false,
     };
     super::plan_round(switches, &context, candidates, memory, now_ms)
 }
@@ -299,6 +300,7 @@ fn a_home_restarts_opencodex_only_while_every_child_is_idle() {
         role: Some(Role::Home),
         home: None,
         children_busy,
+        interrupt: false,
     };
     for children_busy in [Some(2), None] {
         let plan = super::plan_round(ON, &home(children_busy), &rows, &memory, 0);
@@ -320,6 +322,7 @@ fn a_machine_with_opencodex_but_no_readable_role_still_updates_its_server() {
         role: None,
         home: None,
         children_busy: Some(0),
+        interrupt: false,
     };
     let unknown = super::plan_round(ON, &context, &rows, &Memory::default(), 0);
     // The server follows this machine's own switch whatever its OpenCodex role.
@@ -479,4 +482,82 @@ fn a_target_given_up_at_once_is_held_until_a_newer_release() {
         later,
     );
     assert_eq!(ids(&plan), ["local:cursor"]);
+}
+
+/// #7237: inside the update window its owner opted into, a machine that is never idle updates too.
+#[test]
+fn inside_the_update_window_running_work_no_longer_holds_updates() {
+    let rows = [
+        candidate("local:codex", ItemKind::ProviderCli, "0.172.0", "0.174.0"),
+        candidate("local:server", ItemKind::Server, "0.4.0", "0.5.0"),
+    ];
+    let memory = Memory::default();
+    let mut context = Context {
+        busy_threads: Some(3),
+        children_busy: Some(0),
+        ..Context::default()
+    };
+    let outside = super::plan_round(ON, &context, &rows, &memory, 0);
+    assert_eq!(outside.wait, Some(Wait::Busy { threads: 3 }));
+
+    context.interrupt = true;
+    let inside = super::plan_round(ON, &context, &rows, &memory, 0);
+    assert_eq!(inside.wait, None);
+    assert_eq!(ids(&inside), ["local:codex", "local:server"]);
+
+    // Activity that cannot be read is no permission to stop work nobody can name.
+    context.busy_threads = None;
+    let unknown = super::plan_round(ON, &context, &rows, &memory, 0);
+    assert_eq!(unknown.wait, Some(Wait::ActivityUnknown));
+    assert!(unknown.apply.is_empty());
+}
+
+/// A bad release must not stop work again and again: a target that failed waits for idle.
+#[test]
+fn a_target_that_failed_once_never_interrupts_work_again() {
+    let rows = [
+        candidate("local:codex", ItemKind::ProviderCli, "0.172.0", "0.174.0"),
+        candidate("local:server", ItemKind::Server, "0.4.0", "0.5.0"),
+    ];
+    let mut memory = Memory::default();
+    memory.failures.insert(target_key(&rows[1]), 1);
+    let mut context = Context {
+        busy_threads: Some(1),
+        children_busy: Some(0),
+        interrupt: true,
+        ..Context::default()
+    };
+    let plan = super::plan_round(ON, &context, &rows, &memory, 0);
+    assert_eq!(plan.wait, None);
+    assert_eq!(ids(&plan), ["local:codex"]);
+
+    let only_failed = super::plan_round(ON, &context, &rows[1..], &memory, 0);
+    assert_eq!(only_failed.wait, Some(Wait::Busy { threads: 1 }));
+    assert!(only_failed.apply.is_empty());
+
+    context.busy_threads = Some(0);
+    let idle = super::plan_round(ON, &context, &rows[1..], &memory, 0);
+    assert_eq!(ids(&idle), ["local:server"]);
+}
+
+#[test]
+fn the_update_window_covers_its_start_but_not_its_end_and_may_cross_midnight() {
+    let night = UpdateWindow {
+        start_minute: 4 * 60,
+        end_minute: 5 * 60,
+    };
+    assert!(!night.contains(4 * 60 - 1));
+    assert!(night.contains(4 * 60));
+    assert!(night.contains(5 * 60 - 1));
+    assert!(!night.contains(5 * 60));
+
+    let midnight = UpdateWindow {
+        start_minute: 23 * 60 + 30,
+        end_minute: 30,
+    };
+    assert!(midnight.contains(23 * 60 + 30));
+    assert!(midnight.contains(0));
+    assert!(midnight.contains(29));
+    assert!(!midnight.contains(30));
+    assert!(!midnight.contains(12 * 60));
 }

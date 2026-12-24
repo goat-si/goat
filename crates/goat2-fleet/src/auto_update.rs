@@ -117,6 +117,8 @@ pub enum Held {
     /// This target failed recently and waits until then before it is tried again; other targets
     /// of the same machine go on.
     BackingOff { until_ms: u64 },
+    /// It failed before, so it does not stop running threads again and waits until none works.
+    WaitingForIdle,
 }
 
 /// Why nothing runs this round.
@@ -171,6 +173,29 @@ pub struct Context<'a> {
     /// For a Home: threads working on all its Children together; None when any Child's activity
     /// is unknown.
     pub children_busy: Option<u32>,
+    /// This machine is inside the update window its owner opted into ([UpdateWindow]): running
+    /// threads no longer hold an update back (#7237). A target that failed before still waits.
+    pub interrupt: bool,
+}
+
+/// The daily time, in this machine's local time, at which updates stop waiting for running threads.
+/// The end is not part of it; an end at or before the start is on the next day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpdateWindow {
+    pub start_minute: u16,
+    pub end_minute: u16,
+}
+
+impl UpdateWindow {
+    /// Whether `minute` of the day (0 to 1439) is inside.
+    #[must_use]
+    pub fn contains(self, minute: u16) -> bool {
+        if self.start_minute < self.end_minute {
+            (self.start_minute..self.end_minute).contains(&minute)
+        } else {
+            minute >= self.start_minute || minute < self.end_minute
+        }
+    }
 }
 
 /// Decides one round for this machine.
@@ -187,6 +212,7 @@ pub fn plan_round(
         role,
         home,
         children_busy,
+        interrupt,
     } = *context;
     let mut plan = Plan {
         apply: Vec::new(),
@@ -239,6 +265,20 @@ pub fn plan_round(
     }
     if plan.apply.is_empty() && backing_off.is_empty() {
         return plan;
+    }
+    if interrupt && busy_threads.is_some_and(|threads| threads > 0) {
+        // Each target may stop running work once; after a failure it waits for idle again.
+        let (first, failed): (Vec<_>, Vec<_>) = std::mem::take(&mut plan.apply)
+            .into_iter()
+            .partition(|c| !memory.failures.contains_key(&target_key(c)));
+        if !first.is_empty() {
+            plan.apply = first;
+            plan.held.extend(backing_off);
+            plan.held
+                .extend(failed.into_iter().map(|c| (c, Held::WaitingForIdle)));
+            return plan;
+        }
+        plan.apply = failed;
     }
     let only_backing_off = plan.apply.is_empty();
     plan.held.extend(backing_off);
