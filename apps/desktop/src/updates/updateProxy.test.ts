@@ -42,7 +42,9 @@ test("proxy values: schemes, default ports, IPv6 and credentials", () => {
   const server = parseProxyServer("http://user%40corp:p%3Aw%2F1@proxy.corp:8080");
   assert.deepEqual(server?.credentials, { username: "user@corp", password: "p:w/1" });
   assert.equal(server?.rules, "http://proxy.corp:8080");
-  assert.deepEqual(parseProxyServer("http://u:100%@proxy.corp")?.credentials, { username: "u", password: "100%" });
+  for (const [written, password] of [["100%", "100%"], ["a%^b", "a%^b"], ["a%b%40c", "a%b@c"], ["%zz%25", "%zz%"], ["%ff", "%ff"]] as const) {
+    assert.equal(parseProxyServer(`http://u:${written}@proxy.corp`)?.credentials?.password, password, written);
+  }
 });
 
 test("a value that names no proxy never becomes a direct request", () => {

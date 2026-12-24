@@ -31,7 +31,7 @@ class FakeRequest extends EventEmitter {
 
 interface FakeSession extends UpdateSession { readonly partition: string; readonly calls: string[] }
 
-function client(env: UpdateProxyEnv, act: (request: FakeRequest) => void, options: { resolved?: string; readonly ready?: () => Promise<unknown> } = {}) {
+function client(env: UpdateProxyEnv, act: (request: FakeRequest) => void, options: { resolved?: string; readonly pacNeverArrives?: boolean; readonly ready?: () => Promise<unknown> } = {}) {
   const requests: FakeRequest[] = [];
   const sessions: FakeSession[] = [];
   const log: string[] = [];
@@ -49,7 +49,7 @@ function client(env: UpdateProxyEnv, act: (request: FakeRequest) => void, option
         setSpellCheckerEnabled: (enabled) => void calls.push(`spellcheck ${enabled}`),
         setProxy: async (next) => { config = next; calls.push(`proxy ${next.proxyRules ?? next.mode}`); },
         forceReloadProxyConfig: async () => void calls.push("reload"),
-        resolveProxy: async () => options.resolved ??
+        resolveProxy: async () => options.pacNeverArrives === true ? new Promise<string>(() => undefined) : options.resolved ??
           (config.mode === "fixed_servers" ? config.proxyRules!.replace("http://", "PROXY ") : "DIRECT"),
       };
       sessions.push(session);
@@ -167,6 +167,7 @@ test("blames the proxy only for what a proxy causes", async () => {
     [{ HTTPS_PROXY: PROXY, NO_PROXY: "*" }, "ERR_CONNECTION_REFUSED"],
     [{ HTTPS_PROXY: PROXY }, "ERR_INTERNET_DISCONNECTED"],
     [{ HTTPS_PROXY: PROXY }, "ERR_INVALID_REDIRECT"],
+    [{ HTTPS_PROXY: PROXY }, "ERR_CERT_AUTHORITY_INVALID"],
   ] as const) {
     const error = await failing(env, code);
     assert.ok(!(error instanceof UpdateProxyError), code);
@@ -184,6 +185,21 @@ test("the timeout ends a request that gets no answer, and the login shell cannot
   const waiting = client({}, ok, { ready: () => new Promise(() => undefined) });
   assert.equal((await caught(waiting.get(URL_, AbortSignal.timeout(20)))).name, "TimeoutError");
   assert.equal(waiting.requests.length, 0);
+});
+
+test("a PAC file that never arrives is a proxy problem, and does not hold the timeout up", async () => {
+  const started = Date.now();
+  const error = await caught(client({}, () => undefined, { pacNeverArrives: true }).get(URL_, AbortSignal.timeout(20)));
+  assert.ok(error instanceof UpdateProxyError);
+  assert.equal(error.code, "ERR_TIMED_OUT");
+  assert.ok(Date.now() - started < 4_000);
+});
+
+test("a response header beyond Latin-1 reads as Node's fetch reads it", async () => {
+  const { get } = client({}, (request) => request.answer(200, { "x-note": "업데이트", "x-latin": "café" }, Readable.from([])));
+  const { headers } = await get();
+  assert.equal(Buffer.from(headers.get("x-note") ?? "", "latin1").toString("utf8"), "업데이트");
+  assert.equal(headers.get("x-latin"), "café");
 });
 
 test("the environment is read after the login shell answered", async () => {

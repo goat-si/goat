@@ -191,7 +191,7 @@ describe("the updater behind a proxy (real Electron)", { skip, timeout: 120_000 
     routes.set(`${HIDDEN}/plain/latest.json`, redirect("http://updates.goat.test/first/latest.json"));
     routes.set(`${HIDDEN}/loop/latest.json`, redirect(`${HIDDEN}/loop/latest.json`));
     routes.set(`${HIDDEN}/slow`, (request, response) => {
-      request.socket.on("close", () => { slowClosed = true; });
+      request.socket.on("close", () => { slowClosed = !output.includes('"name":"silent"'); });
       response.writeHead(200, { "content-type": "application/octet-stream", "content-length": 1_000_000 });
       response.write(Buffer.alloc(16_384));
     });
@@ -212,6 +212,8 @@ describe("the updater behind a proxy (real Electron)", { skip, timeout: 120_000 
       { ...check("NO_PROXY", { HTTPS_PROXY: proxies.forbidden.url, NO_PROXY: "other.test,.goat.test" }) },
       check("forbidden", { HTTPS_PROXY: proxies.forbidden.url }),
       check("drops", { HTTPS_PROXY: proxies.drops.url }),
+      // Before "silent", so the connection has to close while Electron still runs.
+      { ...check("cancel", { HTTPS_PROXY: proxies.open.url }), cancel: `${HIDDEN}/slow` },
       { ...check("silent", { HTTPS_PROXY: proxies.silent.url }), timeoutMs: 1_500 },
       check("not running", { HTTPS_PROXY: "http://127.0.0.1:1" }),
       check("no credentials", { HTTPS_PROXY: proxies["sign-in"].url }),
@@ -219,7 +221,6 @@ describe("the updater behind a proxy (real Electron)", { skip, timeout: 120_000 
       check("unusable value", { HTTPS_PROXY: `ftp://${CREDENTIALS}@proxy.goat.test` }),
       check("redirect to http", { HTTPS_PROXY: proxies.open.url }, `${HIDDEN}/plain`),
       check("redirect loop", { HTTPS_PROXY: proxies.open.url }, `${HIDDEN}/loop`),
-      { ...check("cancel", { HTTPS_PROXY: proxies.open.url }), cancel: `${HIDDEN}/slow` },
     ];
     const fingerprint = `sha256/${createHash("sha256").update(new X509Certificate(tls.cert).raw).digest("base64")}`;
     const plan: UpdateProxyPlan = {
@@ -263,12 +264,11 @@ describe("the updater behind a proxy (real Electron)", { skip, timeout: 120_000 
       ...args,
     ], { env: cleanHostTestEnv({ ...cleared, ...systemProxy, UPDATE_PROXY_PLAN: join(scratch, "plan.json") }), stdio: ["ignore", "pipe", "pipe"] });
     let printed = "";
-    child.stdout.on("data", (chunk: Buffer) => { printed += chunk.toString(); });
-    child.stderr.on("data", (chunk: Buffer) => { printed += chunk.toString(); });
+    child.stdout.on("data", (chunk: Buffer) => { printed += chunk.toString(); output += chunk.toString(); });
+    child.stderr.on("data", (chunk: Buffer) => { output += chunk.toString(); });
     const kill = setTimeout(() => child.kill("SIGKILL"), 60_000);
     await new Promise((resolve) => child.on("close", resolve));
     clearTimeout(kill);
-    output += printed;
     for (const line of printed.split("\n")) {
       if (!line.startsWith("UPDATE_PROXY_RESULT ")) continue;
       const parsed = JSON.parse(line.slice("UPDATE_PROXY_RESULT ".length)) as UpdateProxyResult;
@@ -343,7 +343,7 @@ describe("the updater behind a proxy (real Electron)", { skip, timeout: 120_000 
 
   it("closes the connection of a download it cancels", () => {
     assert.equal(result("cancel").error, null);
-    assert.equal(slowClosed, true);
+    assert.equal(slowClosed, true, "the connection stayed open until Electron exited");
   });
 
   it("asks a proxy for nothing but the update, and signs in once per request", () => {

@@ -42,8 +42,13 @@ class UpdateNetworkError extends Error {
 
 /** Failures only a proxy, or the setup of one, causes. */
 const PROXY_CODES = /PROXY|_PROXIES|TUNNEL|SOCKS|PAC_/u;
-/** Failures to reach a server, which are the proxy's when the request went through one. */
-const REACH_CODES = /^ERR_(?:EMPTY_RESPONSE$|TIMED_OUT$|CONNECTION_|ADDRESS_|NAME_|SSL_|CERT_)/u;
+/**
+ * Failures to reach a server, which are the proxy's when the request went through one. A TLS failure is not: the tunnel
+ * worked, and the proxy setting can be right.
+ */
+const REACH_CODES = /^ERR_(?:EMPTY_RESPONSE$|TIMED_OUT$|CONNECTION_|ADDRESS_|NAME_)/u;
+/** How long a failed request waits to learn whether this computer's settings name a proxy. */
+const ROUTE_ANSWER_MS = 1_000;
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([204, 205, 304]);
 
 const ROUTE_LOG: Readonly<Record<UpdateProxyRoute["kind"], string>> = {
@@ -62,6 +67,11 @@ function toNetworkError(error: unknown): unknown {
   return code === undefined ? error : new UpdateNetworkError(code);
 }
 
+/** Chromium decodes a header as UTF-8, while Headers takes one character per byte, as Node's fetch hands them over. */
+function headerText(value: string): string {
+  return /[^\u0000-\u00ff]/u.test(value) ? Buffer.from(value, "utf8").toString("latin1") : value;
+}
+
 /** Settles like `work`, or rejects with the signal's reason as soon as it aborts. */
 function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -70,6 +80,15 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
     else signal.addEventListener("abort", abort, { once: true });
     work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
   });
+}
+
+/** Whether this computer's settings send `target` through a proxy. A PAC file that never arrives is a proxy problem too. */
+async function systemUsesProxy(session: UpdateSession, target: string): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ROUTE_ANSWER_MS); });
+  const answer = await Promise.race([session.resolveProxy(target).catch(() => "DIRECT"), late]);
+  clearTimeout(timer);
+  return answer !== "DIRECT";
 }
 
 export function createUpdateFetch(deps: UpdateFetchDeps): UpdateFetch {
@@ -126,7 +145,7 @@ export function createUpdateFetch(deps: UpdateFetchDeps): UpdateFetch {
     if (PROXY_CODES.test(code)) return proxyError(code, route);
     if (!REACH_CODES.test(code)) return error;
     const proxied = route.kind === "proxy" ||
-      (route.kind === "system" && session !== null && (await session.resolveProxy(target).catch(() => "DIRECT")) !== "DIRECT");
+      (route.kind === "system" && session !== null && (await systemUsesProxy(session, target)));
     return proxied ? proxyError(code, route) : error;
   }
 
@@ -205,7 +224,7 @@ function sendOnce(
         // A proxy that refuses the sign-in answers in the server's place, for https too.
         if (message.statusCode === 407 && route.kind !== "direct") throw proxyError("ERR_PROXY_AUTH_REQUESTED", route);
         const headers = new Headers();
-        for (const [name, value] of Object.entries(message.headers)) headers.set(name, Array.isArray(value) ? value.join(", ") : value);
+        for (const [name, value] of Object.entries(message.headers)) headers.set(name, headerText(Array.isArray(value) ? value.join(", ") : value));
         const empty = NULL_BODY_STATUSES.has(message.statusCode);
         respond(empty ? null : bodyOf(message, request, init.signal), message.statusCode, headers);
         if (!empty) return;

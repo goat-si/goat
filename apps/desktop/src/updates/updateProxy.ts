@@ -60,7 +60,8 @@ function readEnv(env: UpdateProxyEnv, name: string): { readonly variable: string
 
 function decode(value: string): string {
   try {
-    return decodeURIComponent(value);
+    // A "%" that starts no escape is one the person typed as it is.
+    return decodeURIComponent(value.replace(/%(?![0-9a-f]{2})/giu, "%25"));
   } catch {
     return value;
   }

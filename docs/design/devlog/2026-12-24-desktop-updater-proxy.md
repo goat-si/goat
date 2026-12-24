@@ -61,10 +61,15 @@ Taken: the error names the variable (P2-2), a dropped tunnel during a download i
 sent stay, a failed session setup is not kept, a test covers the `hostEnv` wiring (P3). The boot chunk stays in its budget
 (`bootBundle.test.ts`). Recorded as gaps below: P2-1, P2-3, P2-4.
 
+### Code review of `6dfa5cd92f` (independent, Claude Opus 5.6 high): approved, 0 P0, 0 P1, 1 P2, 4 P3
+All five taken before the pull request: the proxy lookup after a timeout is bounded to 1 s (a PAC server that never answers held
+it for 30 s), a stray `%` in a password, response headers beyond Latin-1, TLS failures no longer blamed on the proxy setting,
+and a cancel test that has to see the connection close while Electron runs.
+
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/5fbc7977` | updater proxy lane | the whole fix | see the pull request |
+| `fix/desktop-updater-proxy` | updater proxy lane | the whole fix | see the pull request |
 
 ## Verification Proofs
 Node 26.12.1, Electron 45.7.0, Linux x64.
@@ -75,10 +80,10 @@ Node 26.12.1, Electron 45.7.0, Linux x64.
   that asks for a sign-in, redirects to a second host, variables in any case, `ALL_PROXY`, `NO_PROXY`, the system's proxy, seven
   ways a proxy fails, redirect rules, cancel, and no credential in any output. A host that Electron can also reach directly
   shows that no request went around its proxy, ten fresh sessions included.
-- `pnpm --filter @goat2/desktop test` -> 2457 tests, 2446 passed, 8 skipped, 3 failed. The three are in
-  `runtime/compileCache.test.ts`, fail the same on the baseline, and pass (29 of 29) without the
-  `NODE_DISABLE_COMPILE_CACHE` this session inherited.
-- `pnpm typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets`, `pnpm check:i18n` (9 languages, 0 problems) -> exit 0.
+- `pnpm --filter @goat2/desktop test` -> 2459 tests, 2451 passed, 0 failed, 8 skipped (run without the
+  `NODE_DISABLE_COMPILE_CACHE` this session inherited, which breaks three `compileCache.test.ts` tests on the baseline too).
+- `pnpm typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets`, `pnpm check:i18n` (9 languages, 0 problems),
+  `pnpm check:regex-linear` -> exit 0.
 - NOT RUN: macOS and Windows, a real corporate proxy, PAC files, NTLM/Negotiate.
 
 ## Open Gaps
