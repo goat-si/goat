@@ -135,6 +135,7 @@ async fn harness_with_ceiling(
                     },
                     engine_locator: None,
                     blob: None,
+                    full_item: None,
                 })),
                 LogEvent::RunFinished(RunFinished {
                     run_id: RunId::new("run"),

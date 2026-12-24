@@ -78,6 +78,7 @@ fn make_answer_line(seq: u64, text: &str) -> LogLine {
             },
             engine_locator: None,
             blob: None,
+            full_item: None,
         })),
     )
 }

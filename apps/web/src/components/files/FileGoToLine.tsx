@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 
 import { InputGroup, InputGroupInput } from "~/components/ui/input-group";
 import { isImeComposingEvent } from "~/ui-state/ime";
+import "../../i18n/groups/fileView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 function lineCountOf(contents: string): number {
   return contents.split(/\r\n|\r|\n/).length;
@@ -20,6 +22,7 @@ export function FileGoToLine(props: {
   onSubmit: (line: number) => void;
   onClose: () => void;
 }) {
+  const t = useWebT();
   const lineCount = lineCountOf(props.contents);
   const [value, setValue] = useState("");
   const [invalid, setInvalid] = useState(false);
@@ -32,9 +35,13 @@ export function FileGoToLine(props: {
         type="text"
         inputMode="numeric"
         size="sm"
-        aria-label="Go to line"
+        aria-label={t("fileView.goToLine.label")}
         aria-invalid={invalid || undefined}
-        placeholder={`Line 1–${lineCount}${props.shortcut ? ` (${props.shortcut})` : ""}`}
+        placeholder={
+          props.shortcut
+            ? t("fileView.goToLine.rangeShortcut", { count: lineCount, shortcut: props.shortcut })
+            : t("fileView.goToLine.range", { count: lineCount })
+        }
         value={value}
         onChange={(event) => {
           setValue(event.target.value);

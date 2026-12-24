@@ -157,7 +157,7 @@ crates/goat2-host-core/src is not touched.
 
 | Branch | Scope | Tip |
 |---|---|---|
-| goat/4f192cf0 (PR 7293) | archived paging | 567a100100, then a merge of goat2 at 3cf5ebd1fd |
+| goat/4f192cf0 (PR 7293) | archived paging | 567a100100, then merges of goat2 at 3cf5ebd1fd and 2dabcb1fe3 |
 
 ## Verification Proofs
 
@@ -177,6 +177,13 @@ Run on 2026-12-24 on Linux, on the merged tree.
   cargo fmt --check and check-layers: clean.
 - NOT RUN: the web app against a real host after this merge, the other goat2-contracts tests, and an independent review of
   the merge.
+
+### After the desktop look (merge of goat2 at 2dabcb1fe3)
+
+One conflict, in the test fixture of useThreadMux.test.tsx, which keeps both sides. Thread mode, sidebar, host and archived
+settings tests: 1120 passed, 1 failed. The failure is in failedMarks.test.tsx, which looks for a line of
+crates/goat2-host-core/src/core/actor/support.rs that goat2 itself no longer has. The entry bundle check passes. The merge
+changed no card paging code in Rust. NOT RUN after it: Rust tests and Clippy.
 
 ### Archived paging alone (e7168acd8a)
 

@@ -694,7 +694,7 @@ export function ThreadSidebarProjectsView({
       role="presentation"
       data-goat2-thread-list=""
       data-sidebar-view="projects"
-      className="relative flex flex-1 flex-col gap-px"
+      className="relative flex min-w-0 flex-1 flex-col gap-px px-1"
     >
       {unreadStyleCss ? <style data-goat2-unread-rows="">{unreadStyleCss}</style> : null}
       {effectivePinnedRows.length > 0 ? (

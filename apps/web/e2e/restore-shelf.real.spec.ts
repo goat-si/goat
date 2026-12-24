@@ -249,7 +249,7 @@ test("real host: delete+undo restores history, restore from Recently deleted wor
     const undoDialog = page.getByRole("alertdialog");
     await expect(undoDialog.getByRole("heading")).toHaveText('Delete thread "N2_UNDO_THREAD"?');
     await expect(undoDialog).toContainText("This permanently clears conversation history for this thread.");
-    await undoDialog.getByRole("button", { name: "Confirm", exact: true }).click();
+    await undoDialog.getByRole("button", { name: "Delete", exact: true }).click();
     await expect(undoDialog).toHaveCount(0);
 
     await expect(page.locator(`[data-sidebar-row="goat2-local:${undoThreadId}"]`)).toHaveCount(0);
@@ -270,7 +270,7 @@ test("real host: delete+undo restores history, restore from Recently deleted wor
     await page.getByRole("menuitem", { name: /^Delete/ }).click();
     const shelfDialog = page.getByRole("alertdialog");
     await expect(shelfDialog.getByRole("heading")).toHaveText('Delete thread "N2_SHELF_THREAD"?');
-    await shelfDialog.getByRole("button", { name: "Confirm", exact: true }).click();
+    await shelfDialog.getByRole("button", { name: "Delete", exact: true }).click();
     await expect(shelfDialog).toHaveCount(0);
     await expect(page.locator(`[data-sidebar-row="goat2-local:${shelfThreadId}"]`)).toHaveCount(0);
 

@@ -310,12 +310,9 @@ pub fn prepared_events(
                     setup_script_approval: failure.setup_script_approval.map(|details| *details),
                 },
             };
-            let mut events = vec![LogEvent::ItemCompleted(Box::new(ItemCompleted {
-                run_id,
-                item,
-                engine_locator: None,
-                blob: None,
-            }))];
+            let mut events = vec![LogEvent::ItemCompleted(Box::new(ItemCompleted::new(
+                run_id, item, None,
+            )))];
             if let Some(mut workspace) = previous {
                 if let Some(created) = &failure_created {
                     workspace = with_created(workspace, created);

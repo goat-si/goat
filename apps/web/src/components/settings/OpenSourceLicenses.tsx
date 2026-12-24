@@ -1,3 +1,4 @@
+import "../../i18n/groups/settings.ts";
 import { ChevronRightIcon, ExternalLinkIcon, SearchIcon } from "~/components/solar";
 import { useState } from "react";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";

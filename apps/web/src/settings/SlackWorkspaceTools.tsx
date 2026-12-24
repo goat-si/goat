@@ -38,16 +38,16 @@ export function SlackWorkspaceTools({ workspace, port, disabled, onSaving, onUpd
         latest.connectionId !== connectionId || latest.externalScopeId !== teamId ||
         !latest.slackToolOptIns || !sameOptIns(latest.slackToolOptIns, toolOptIns) ||
         latest.hasUserToken !== hasUserToken) {
-      throw new Error(t("settings.channels.host.unexpectedReply"));
+      throw new Error(t("common.channelsHostUnexpectedReply"));
     }
     if ("tools" in edit) {
       if (!config.toolOptIns || !sameOptIns(config.toolOptIns, edit.tools)) {
-        throw new Error(t("settings.channels.host.unexpectedReply"));
+        throw new Error(t("common.channelsHostUnexpectedReply"));
       }
       onUpdated({ ...latest, slackToolOptIns: config.toolOptIns });
     } else {
       if (config.hasUserToken !== (edit.token !== null)) {
-        throw new Error(t("settings.channels.host.unexpectedReply"));
+        throw new Error(t("common.channelsHostUnexpectedReply"));
       }
       onUpdated({ ...latest, hasUserToken: config.hasUserToken });
     }

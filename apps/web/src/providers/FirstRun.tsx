@@ -42,7 +42,7 @@ export function FirstRun({ entries, keptOff, hidden, onAdded, onBrowse }: { entr
         {tr(found.length > 0 ? "providers.firstRun.introFound" : notChecked ? "providers.firstRun.introUnchecked" : "providers.firstRun.introNone")}
       </div>
       {found.length > 0 ? (
-        <div style={{ marginTop: 24, width: "100%", maxWidth: 556, borderRadius: 10, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column" }}>
+        <div style={{ marginTop: 24, width: "100%", maxWidth: 556, borderRadius: "var(--radius-control)", boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column" }}>
           {found.map((e, n) => (
             <div key={e.instanceId} style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 12, padding: "14px 16px", ...(n > 0 ? { borderTop: "1px solid var(--goat2-line, #F0F0F0)" } : {}) }}>
               <Logo icon={iconOf(e)} tile={32} />

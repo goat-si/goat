@@ -235,10 +235,10 @@ impl Goat2PhoneEngine {
         } else {
             None
         };
-        let receipt = self
+        let read = self
             .adapter
-            .observe_with_options(Self::command_target(binding), &options)
-            .await;
+            .observe_with_options(Self::command_target(binding), &options);
+        let receipt = super::budget::with_read_budget(ctx, read).await;
         let curtain_after = self.adapter.privacy_curtain().snapshot(&binding.device_id);
         if receipt.verdict != CommandVerdict::Confirmed
             && matches!(
@@ -552,7 +552,7 @@ impl Goat2PhoneEngine {
         // The snapshot the ref resolves against: the one named, else the one the adapter fills in.
         let resolved_snapshot = snapshot_id
             .clone()
-            .or_else(|| self.adapter.cached_snapshot_id(&binding.device_id));
+            .or_else(|| self.adapter.shown_snapshot_id(&binding.device_id));
         let receipt = self
             .adapter
             .act(
@@ -755,19 +755,49 @@ impl Goat2PhoneEngine {
         let (ref_id, snapshot_id) = parse_phone_ref_and_snapshot(args)?;
         let resolved_snapshot = snapshot_id
             .clone()
-            .or_else(|| self.adapter.cached_snapshot_id(&binding.device_id));
+            .or_else(|| self.adapter.shown_snapshot_id(&binding.device_id));
         let text = args
             .get("text")
             .and_then(Value::as_str)
             .ok_or_else(|| invalid_arg("phone.type requires a text string."))?
             .to_owned();
+        match self.adapter.plan_fill(
+            &binding.device_id,
+            &ref_id,
+            resolved_snapshot.as_ref(),
+            &text,
+        ) {
+            goat2_phone::FillPlan::NotEditable => return Err(refusal("not_editable")),
+            goat2_phone::FillPlan::FocusFirst { field } if binding.control_epoch.is_some() => {
+                let snapshot = resolved_snapshot.as_ref();
+                let typed = self.type_after_focus(binding, &ref_id, snapshot, &field, &text);
+                if let Some(reply) = Box::pin(typed).await? {
+                    return Ok(reply);
+                }
+            }
+            _ => {}
+        }
+        self.fill_ref(binding, &ref_id, snapshot_id, &text).await
+    }
+
+    /// Hands `text` for one field to the driver.
+    pub(super) async fn fill_ref(
+        &self,
+        binding: &PhoneBinding,
+        ref_id: &str,
+        snapshot_id: Option<SnapshotId>,
+        text: &str,
+    ) -> Result<PhoneReply, PhoneError> {
+        let resolved_snapshot = snapshot_id
+            .clone()
+            .or_else(|| self.adapter.shown_snapshot_id(&binding.device_id));
         let receipt = self
             .adapter
             .act(
                 Self::command_target(binding),
                 PhoneCommand::Fill {
-                    ref_id: ref_id.clone(),
-                    text: text.clone(),
+                    ref_id: ref_id.to_owned(),
+                    text: text.to_owned(),
                     snapshot_id,
                 },
             )
@@ -789,7 +819,7 @@ impl Goat2PhoneEngine {
             && let Some(epoch) = binding.control_epoch
             && let Some((x, y)) = self.adapter.safe_fill_focus_point(
                 &binding.device_id,
-                &ref_id,
+                ref_id,
                 resolved_snapshot.as_ref(),
                 &receipt.detail,
             )
@@ -797,7 +827,13 @@ impl Goat2PhoneEngine {
             self.tap_point_after_cover_recheck(binding, x, y).await?;
             let typed = self
                 .adapter
-                .send_live_input(&binding.device_id, epoch, LiveInputEvent::Text { text })
+                .send_live_input(
+                    &binding.device_id,
+                    epoch,
+                    LiveInputEvent::Text {
+                        text: text.to_owned(),
+                    },
+                )
                 .await
                 .map_err(|err| map_adapter_error(&err, Effect::Unknown))?;
             return match typed {

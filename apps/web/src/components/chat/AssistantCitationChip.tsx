@@ -13,6 +13,7 @@ import {
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { CheckIcon, CopyIcon, QuoteIcon } from "../solar";
 import { ContextChip, ContextChipAction, ContextChipLabel } from "../ContextChip";
+import { prefersReducedMotion } from "../../lib/reducedMotion.ts";
 import { cn } from "../../lib/utils";
 import { textDirection } from "../../textDirection";
 import { HintTooltip } from "../../HintTooltip.tsx";
@@ -41,7 +42,7 @@ function useCitationActions(citation: AssistantCitation) {
   const openSource = () => {
     const mounted = findMountedCitationSource(citation);
     if (mounted) {
-      mounted.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      mounted.scrollIntoView?.({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "center" });
       return;
     }
     void navigate({
@@ -124,7 +125,7 @@ function ResponseCard({
             </span>
           </span>
         </button>
-        <HintTooltip label={t(copied ? "settings.account.copiedAction" : "chat.copyQuote")}>
+        <HintTooltip label={t(copied ? "common.accountCopiedAction" : "chat.copyQuote")}>
           <button
             type="button"
             onClick={copyQuote}

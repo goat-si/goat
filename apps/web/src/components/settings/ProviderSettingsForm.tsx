@@ -30,6 +30,8 @@ export type SettingsFormDefinition = Pick<ProviderClientDefinition, "settingsSch
   readonly driverKind?: ProviderClientDefinition["driverKind"];
 };
 import { SettingsRow } from "./settingsLayout";
+import "../../i18n/groups/providerSetup.ts";
+import { useWebT, webT } from "../../i18n/index.ts";
 
 const HOME_ROUTE_FIELDS: ReadonlySet<string> = new Set(["modelRoute", "opencodexBaseUrl"]);
 
@@ -102,6 +104,7 @@ function fieldAcceptsString(
 export function deriveProviderSettingsFields(
   definition: SettingsFormDefinition,
   value?: unknown,
+  t: ReturnType<typeof useWebT> = webT,
 ): ReadonlyArray<ProviderSettingsFieldModel> {
   const isLocalAcp =
     definition.driverKind === "acpRegistry" &&
@@ -138,15 +141,15 @@ export function deriveProviderSettingsFields(
           control: formAnnotation.control ?? "text",
           label:
             isLocalAcp && key === "commandPath"
-              ? "Executable"
+              ? t("providerSetup.executable")
               : (annotatedTitle ?? titleizeFieldKey(key)),
           ...(isLocalAcp && key === "commandPath"
-            ? { description: "Executable name or path on this environment." }
+            ? { description: t("providerSetup.executableHint") }
             : annotatedDescription !== undefined
               ? { description: annotatedDescription }
               : {}),
           ...(isLocalAcp && key === "commandPath"
-            ? { placeholder: "e.g. dsh" }
+            ? { placeholder: t("providerSetup.executableExample") }
             : formAnnotation.placeholder !== undefined
               ? { placeholder: formAnnotation.placeholder }
               : {}),
@@ -188,6 +191,7 @@ function ProviderCommandArguments({
   value,
   onChange,
 }: Pick<ProviderSettingsFormProps, "value" | "onChange">) {
+  const t = useWebT();
   const gt = useGT();
   const args = configuredCommandArgs(value);
   const [rows, setRows] = useState(() => args.map(makeCommandArgumentDraftRow));
@@ -251,7 +255,7 @@ function ProviderCommandArguments({
                     ),
                   )
                 }
-                aria-label={`Argument ${index + 1}`}
+                aria-label={t("providerSetup.argumentNumber", { number: index + 1 })}
                 spellCheck={false}
               />
               <Button
@@ -261,7 +265,7 @@ function ProviderCommandArguments({
                 onClick={() =>
                   updateArguments(rowsRef.current.filter((current) => current.id !== argument.id))
                 }
-                aria-label={`Remove argument ${index + 1}`}
+                aria-label={t("providerSetup.removeArgument", { number: index + 1 })}
               >
                 <XIcon />
               </Button>
@@ -436,6 +440,7 @@ function ProviderSettingsFieldRow({
   variant,
   onChange,
 }: ProviderSettingsFieldRowProps) {
+  const t = useWebT();
   const gt = useGT();
   const inputId = `${idPrefix}-${field.key}`;
   const descriptionClassName =
@@ -517,7 +522,7 @@ function ProviderSettingsFieldRow({
               size="icon-sm"
               variant="ghost-destructive"
               onClick={() => onChange(nextProviderConfigWithFieldValue(value, field, ""))}
-              aria-label={`Clear ${field.label}`}
+              aria-label={t("providerSetup.clearField", { field: field.label })}
             >
               <XIcon className="size-3.5" />
             </Button>

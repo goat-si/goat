@@ -5,6 +5,18 @@ export {
   type AttentionWatcher,
 } from "../attentionFeed.ts";
 export {
+  EMPTY_ARTIFACT_RECORD,
+  type ArtifactGetRequest,
+  type ArtifactRecordView,
+} from "../artifactRecordHolds.ts";
+export {
+  EMPTY_ARTIFACT_WINDOW,
+  threadArtifactSource,
+  type ArtifactPage,
+  type ArtifactPageSource,
+  type ArtifactWindowView,
+} from "../artifactWindow.ts";
+export {
   ArtifactsFeedController,
   EMPTY_ARTIFACTS_FEED,
   artifactsScopeKey,

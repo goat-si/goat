@@ -207,5 +207,14 @@
   "providers.usage.stale": "已过期",
   "providers.usage.staleWith": "已过期 · {reset}",
   "providers.usage.title": "用量",
-  "providers.usage.unavailable": "用量限额不可用"
+  "providers.usage.unavailable": "用量限额不可用",
+  "providers.usageWindow.cursorModels": "Cursor 模型",
+  "providers.usageWindow.fiveHour": "5 小时",
+  "providers.usageWindow.monthly": "每月",
+  "providers.usageWindow.monthlyCredits": "每月积分上限",
+  "providers.usageWindow.monthlySpend": "每月支出",
+  "providers.usageWindow.otherModels": "其他模型",
+  "providers.usageWindow.overall": "总体",
+  "providers.usageWindow.session": "会话",
+  "providers.usageWindow.weekly": "每周"
 }

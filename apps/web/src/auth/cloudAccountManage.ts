@@ -8,6 +8,7 @@ import {
 } from "./cloudAccountClient.ts";
 import { asNonEmptyString as asString, asRecord } from "~/lib/records.ts";
 import { parseCloudAccountStatus, type CloudAccountStatusPayload } from "./cloudAccountCodec.ts";
+import { webT } from "../i18n/index.ts";
 
 export const DELETE_ACCOUNT_CONFIRM_PHRASE = "DELETE ACCOUNT";
 
@@ -170,7 +171,7 @@ export async function unbindCloudAccountMesh(): Promise<CloudAccountUnbindResult
     });
     return { unbound: true, status: next };
   }
-  if (!config) throw new Error("Local host is not connected.");
+  if (!config) throw new Error(webT("appError.localHostDisconnected"));
   emitManage({ ...manageState, busyAction: "unbind", lastUnbindError: null });
   try {
     const res = await fetchImpl(`${config.baseUrl}/api/account/unbind`, {
@@ -182,7 +183,7 @@ export async function unbindCloudAccountMesh(): Promise<CloudAccountUnbindResult
     const raw: unknown = await res.json().catch(() => null);
     const rec = asRecord(raw);
     if (!res.ok) {
-      const msg = asString(rec?.message) ?? asString(rec?.error) ?? `Unbind failed (${res.status})`;
+      const msg = asString(rec?.message) ?? asString(rec?.error) ?? webT("appError.unbindFailedStatus", { status: res.status });
       emitManage({ ...manageState, busyAction: null, lastUnbindError: msg });
       throw new Error(msg);
     }
@@ -199,7 +200,7 @@ export async function unbindCloudAccountMesh(): Promise<CloudAccountUnbindResult
     });
     return { unbound: true, status };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Could not unbind mesh from account.";
+    const msg = err instanceof Error ? err.message : webT("appError.unbindFailed");
     emitManage({ ...manageState, busyAction: null, lastUnbindError: msg });
     throw err;
   }
@@ -254,7 +255,7 @@ export async function deleteCloudAccount(input: {
       status: next,
     };
   }
-  if (!config) throw new Error("Local host is not connected.");
+  if (!config) throw new Error(webT("appError.localHostDisconnected"));
 
   stopInFlightPoll();
   emitManage({
@@ -340,7 +341,7 @@ export async function deleteCloudAccount(input: {
       applyCloudAccountStatusUpdate(parsedStatus);
     }
     const deletionPending = rec?.deletionPending === true || parsedStatus?.deletionPending === true;
-    const errText = message ?? errorCode ?? `Account deletion failed (${res.status})`;
+    const errText = message ?? errorCode ?? webT("appError.accountDeleteFailed", { status: res.status });
     emitManage({
       ...manageState,
       busyAction: null,
@@ -359,7 +360,7 @@ export async function deleteCloudAccount(input: {
       status: parsedStatus,
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Could not reach host to delete account.";
+    const msg = err instanceof Error ? err.message : webT("appError.accountDeleteUnreachable");
     emitManage({
       ...manageState,
       busyAction: null,

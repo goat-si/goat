@@ -208,7 +208,7 @@ function SecretChip({
             data-secret-manage={chip.id}
             disabled={isVaulting || busy}
             aria-label={t("composer.secretManageAria", { name: chip.suggestedName, label: categoryLabel })}
-            className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded px-0.5 py-0.5 outline-none hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-64"
+            className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-sm px-0.5 py-0.5 outline-none hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-64"
           >
             {label}
             <ChevronDownIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />

@@ -40,7 +40,7 @@ describe("GeneralSettingsScreen component integration", () => {
       { kind: "at", day: "tomorrow", time: "09:00" },
     ] });
     const container = mountScreen(null);
-    expect(container.querySelector('[role="group"][aria-label="' + ko["settings.general.snooze.optionGroupAria"].replace("{index}", "1") + '"] .ml-auto .text-foreground')?.textContent).toBe(ko["settings.general.snooze.when.tomorrow"]);
+    expect(container.querySelector('[role="group"][aria-label="' + ko["settings.general.snooze.optionGroupAria"].replace("{index}", "1") + '"] .ml-auto .text-foreground')?.textContent).toBe(ko["common.generalSnoozeWhenTomorrow"]);
   });
 
   it("shows why keep awake is unavailable and enables it when supported", async () => {
@@ -131,7 +131,7 @@ describe("GeneralSettingsScreen component integration", () => {
     ]);
     expect(container.textContent).toContain("시간 표시 형식");
     expect(container.textContent).toContain(
-      "이 머신에서 실행 중인 작업이 있으면 유휴 절전 모드로 들어가지 않아요. 노트북 덮개를 닫으면 잠자기 모드로 들어갈 수 있어요.",
+      "이 머신에서 실행 중인 작업이 있으면 유휴 절전 모드로 들어가지 않아요. 노트북 덮개를 닫으면 절전 모드로 들어갈 수 있어요.",
     );
     expect(container.textContent).toContain("슬래시 메뉴에 스킬 표시");
     expect(container.textContent).toContain("항목 추가");

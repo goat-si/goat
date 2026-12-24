@@ -7,7 +7,7 @@ use goat2_contracts::{
     CommandError, ItemId, LogEvent, RunId, SubagentActivity, ThreadId, TurnItem, TurnItemBody,
 };
 use goat2_engine_api::SubagentDetail;
-use goat2_host_store::{ThreadStore, scrub_unified_patch_with};
+use goat2_host_store::{ThreadStore, bound_item, scrub_unified_patch_with};
 use serde_json::Value;
 
 use crate::api::{Reason, command_error};
@@ -24,6 +24,10 @@ fn store_error(err: goat2_host_store::StoreError) -> CommandError {
 // v1 WireProjection.ts:38-60,315-346: detail output is limited to 256 KiB.
 pub const DETAIL_MAX: usize = 256 * 1024;
 pub const DETAIL_MARKER: &str = "\n… output truncated for transport";
+
+/// The most an item read back whole takes in an answer (its line was cut, #7241): well under the
+/// largest frame a host sends.
+const WHOLE_ITEM_MAX: usize = 2 * 1024 * 1024;
 
 pub fn bound_detail(text: &mut String) {
     bound_text(text, DETAIL_MAX);
@@ -99,6 +103,19 @@ pub fn read_completed_item_with_blob(
         })?;
     };
     let mut item = completed.item;
+    // A line that was cut points at the whole item; the text or output is then put in as below.
+    if let Some(full) = &completed.full_item {
+        let bytes = store
+            .read_blob(thread_id, full)
+            .map_err(|e| Box::new(store_error(e)))?;
+        item = serde_json::from_slice(&bytes).map_err(|_| {
+            Box::new(command_error(
+                Reason::Internal,
+                "the whole item is not JSON",
+            ))
+        })?;
+        bound_item(&mut item, WHOLE_ITEM_MAX);
+    }
     if let Some(blob) = &completed.blob {
         let mut text = String::from_utf8(
             store

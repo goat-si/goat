@@ -858,7 +858,7 @@ export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps)
           type="button"
           data-archived-exit=""
           onClick={() => setSidebarArchivedOnly(false)}
-          className="cursor-pointer rounded px-1.5 py-0.5 text-xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+          className="cursor-pointer rounded-sm px-1.5 py-0.5 text-xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
         >
           {t("sidebar.archived.showActive")}
         </button>

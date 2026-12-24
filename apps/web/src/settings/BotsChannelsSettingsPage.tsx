@@ -27,7 +27,7 @@ import { BORDER, CardCommandsProvider, SUBTLE } from "./bot/ui.tsx";
 import { RemoteBotsScope, useBotsScopeMachine, useRemoteBots } from "./bot/RemoteBotsScope.tsx";
 import { SettingsScopeSentence, useSettingsMachineScope } from "./settingsScope.tsx";
 import { parseSettingsChannel } from "./SettingsMode.tsx";
-import { SettingsDrilldownRow, SettingsPageShell, SettingsSkeleton, SettingsSubpageBackButton } from "./SettingsPageShell.tsx";
+import { SettingsDrilldownRow, SettingsPageShell, SettingsSkeleton, SettingsSubpageBackButton, subpageBackLabel } from "./SettingsPageShell.tsx";
 import { HostErrorText } from "../i18n/HostErrorText";
 import { CARD_STYLE, CardHeader, StatusPill } from "./projects/styles.tsx";
 import type { SlackBotOption } from "./slackSettingsModel.ts";
@@ -265,7 +265,7 @@ function BotsChannelsInner({
             />
             <div>
               <Button onClick={() => onSelectBot(null)}>
-                {tr("settings.subpage.backTo", { page: tr("settings.section.botsChannels") })}
+                {subpageBackLabel(tr, tr("settings.section.botsChannels"))}
               </Button>
             </div>
           </section>

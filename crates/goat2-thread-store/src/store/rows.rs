@@ -30,6 +30,7 @@ impl Store {
             log_key: NEXT_LOG_KEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             log_gen: 0,
             log_file_id: None,
+            swap_uncertain: false,
             durable_dirty: false,
             stale: false,
             cache_error: None,

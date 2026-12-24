@@ -7,7 +7,7 @@ import { DeviceControlsRail } from "./DeviceControlsRail";
 import { DeviceWorkspace } from "./DeviceWorkspace";
 import { DeviceToolsPanel } from "./DeviceToolsPanel";
 import { DeviceOwnership } from "./DeviceOwnership";
-import { ToastProvider } from "../ui/toast";
+import { AppToastProvider } from "../../popup/AppToasts.tsx";
 import { loadWebLocale, setWebLocaleForTest } from "../../i18n/index.ts";
 import type { ComponentProps } from "react";
 
@@ -37,7 +37,7 @@ afterEach(async () => { await act(async () => root.unmount()); host.remove(); do
 const button = (label: string) => [...host.querySelectorAll("button")].find((el) => el.getAttribute("aria-label") === label || el.textContent?.trim() === label);
 
 describe("physical device controls", () => {
-  const renderWorkspace = (value: ReturnType<typeof device>) => root.render(<ToastProvider><DeviceWorkspace environmentId={environmentId} device={value} hostLabel="host" hostKind="local" hostDiagnostics={undefined} visible onClose={vi.fn()} onPowerOff={vi.fn()} /></ToastProvider>);
+  const renderWorkspace = (value: ReturnType<typeof device>) => root.render(<AppToastProvider><DeviceWorkspace environmentId={environmentId} device={value} hostLabel="host" hostKind="local" hostDiagnostics={undefined} visible onClose={vi.fn()} onPowerOff={vi.fn()} /></AppToastProvider>);
   const pausedAndroid = () => ({ ...device("android"), id: "R5CT1234", transport: "usb", paused: true }) as unknown as ReturnType<typeof device>;
   it("offers Resume only for a paused physical Android phone and resumes it", async () => {
     await act(async () => renderWorkspace(device("android")));

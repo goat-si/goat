@@ -11,6 +11,8 @@ import {
 } from "~/features/phone";
 import type { DeviceScreenSize, DeviceStreamClient } from "~/device/stream.ts";
 import { mountDeviceViewer } from "./mountDeviceViewer";
+import "../../i18n/groups/surfaceView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 const sourceCanvasKeys = new WeakMap<HTMLCanvasElement, number>();
 let nextSourceCanvasKey = 1;
@@ -49,6 +51,7 @@ export function DevicePhoneViewport(props: DevicePhoneViewportProps) {
 }
 
 function DevicePhoneViewportCanvas(props: DevicePhoneViewportProps) {
+  const t = useWebT();
   const viewerRef = useRef<PhoneViewer | null>(null);
   const interactionRef = useRef<ReturnType<typeof createPhoneInteraction> | null>(null);
   const screenRef = useRef(props.screen);
@@ -162,7 +165,7 @@ function DevicePhoneViewportCanvas(props: DevicePhoneViewportProps) {
         />
         <canvas
           ref={mountViewer}
-          aria-label="Interactive 3D device. Drag the screen to interact. Drag outside it or swipe with two fingers to turn."
+          aria-label={t("surfaceView.phoneViewport")}
           className="size-full touch-none"
           onPointerDown={(event) => {
             if (event.button !== 0) return;

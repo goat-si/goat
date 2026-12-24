@@ -94,7 +94,7 @@ describe("Recessed Precision Wave 3B secondary surface invariants", () => {
     expect(picture).not.toContain("bg-background/85");
 
     const stack = readSrc("preview-sessions/PreviewSessionStack.tsx");
-    expect(stack).toContain("hover:bg-destructive hover:text-primary-foreground");
+    expect(stack).toContain("hover:bg-(--danger-fill) hover:text-(--fg-on-danger)");
     expect(stack).not.toContain("hover:text-destructive-foreground");
   });
 

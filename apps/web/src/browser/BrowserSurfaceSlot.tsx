@@ -12,7 +12,7 @@ import { observeResize } from "../lib/observeResize";
 export function BrowserSurfaceSlot(props: {
   readonly tabId: string;
   readonly visible: boolean;
-  readonly cornerRadius?: number;
+  readonly cornerRadius?: number | string;
   readonly zIndex?: number;
   readonly layoutVersion?: string | number;
   readonly className?: string;

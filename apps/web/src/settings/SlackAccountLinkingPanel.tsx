@@ -92,7 +92,7 @@ export function AccountLinkingPanel(p: SlackAccountLinkingPanelProps) {
       <ErrorLine error={p.unlinkError} />
 
       {p.linkedUsers.length > 0 ? (
-        <div role="list" aria-label={t("settings.slack.linking.title")} data-slack-linked-users="" style={{ borderRadius: 8, backgroundColor: "var(--surface-code-well)", overflow: "hidden" }}>
+        <div role="list" aria-label={t("settings.slack.linking.title")} data-slack-linked-users="" style={{ borderRadius: "max(1px, calc(var(--radius-control) - 2px))", backgroundColor: "var(--surface-code-well)", overflow: "hidden" }}>
           {p.linkedUsers.map((user, index) => (
             <div
               key={user.slackUserId}

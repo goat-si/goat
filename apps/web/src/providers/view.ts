@@ -6,11 +6,13 @@ import { CLOUD, DRIVERS, PRESETS, driverLabel } from "./catalogMeta.ts";
 import { webT, type WebLocale } from "../i18n/index.ts";
 import { deriveAvailableInstanceId, deriveInstanceId } from "@goat2/client/provider-instance-ids";
 
-/** Board colours: green ready, blue needs you, red broken, amber update; grey for off or unknown. */
-export type Dot = "green" | "blue" | "red" | "amber" | "grey";
+/** Board colours: green ready, blue under way or not installed, needs a sign-in the person owes (the amber of "needs you"),
+ * red broken, amber at a limit; grey for off or unknown. */
+export type Dot = "green" | "blue" | "needs" | "red" | "amber" | "grey";
 export const DOT_COLOR: Record<Dot, string> = {
   green: "var(--goat2-status-ready, #1F9D55)",
   blue: "var(--goat2-status-info, #2F6FED)",
+  needs: "var(--signal-needs)",
   red: "var(--goat2-danger, #D83A3A)",
   amber: "var(--goat2-status-warn, #C27A0E)",
   grey: "var(--goat2-status-idle, #B4B4B4)",
@@ -49,15 +51,16 @@ export function providerState(e: ServerProviderEntry): ProviderState {
   if (!e.enabled) return { dot: "grey", word: webT("providers.state.off"), need: "none", busy: null };
   if (e.authFlow && SIGNING_IN.has(e.authFlow.phase)) return { dot: "blue", word: webT("providers.state.signingIn"), need: "sign-in", busy: "signing-in" };
   const p = e.probe;
-  // Not installed and signed out are setup steps, never failures (issue 4258): blue "needs you", with the install or
-  // sign-in card on the detail page; red stays for a provider that is installed and broken.
+  // Not installed and signed out are setup steps, never failures (issue 4258): blue for the install and the amber of
+  // "needs you" for the sign-in (owner 2026-12-25), each with its card on the detail page; red stays for a provider that
+  // is installed and broken.
   if (!p.installed || p.cli === "missing") {
     return { dot: "blue", word: webT("providers.state.notInstalled"), need: "install", busy: null };
   }
   // Not signed in comes before a failure: a driver that cannot start without sign-in reports both (Claude:
   // status error + unauthenticated, "not signed in for GOAT"); signing in is the next step.
   if (p.auth.status === "unauthenticated" || p.auth.expired === true || p.auth.planRequired === true || p.auth.action) {
-    return { dot: "blue", word: webT("providers.state.needsSignIn"), need: "sign-in", busy: null };
+    return { dot: "needs", word: webT("providers.state.needsSignIn"), need: "sign-in", busy: null };
   }
   if (p.status === "error") return { dot: "red", word: webT("providers.state.needsRepair"), need: "repair", busy: null };
   // Green is Ready and nothing else: callers test the dot, never the (translated) word.

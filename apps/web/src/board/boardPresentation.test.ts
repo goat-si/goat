@@ -146,7 +146,7 @@ it("keeps explicit links isolated and derives status and hosts without interpret
 it("orders channels by creation and partitions frozen unread and urgent counts", () => {
   const ch = { name: "bugs", archived: true, subscribers: [], createdAt: "2026-12-02" };
   const event = { ...makeEvent(2, "m"), channel: "bugs" };
-  const tabs = projectChannelTabs([ch, { ...ch, name: "release", createdAt: "2026-12-01" }], [makeEvent(1, "m"), event], [{ ...makeItem(2, "m"), event }], 1);
+  const tabs = projectChannelTabs([ch, { ...ch, name: "release", createdAt: "2026-12-01" }], [makeEvent(1, "m"), event], [{ ...makeItem(2, "m"), event }], 1, "All");
   expect(tabs.map(tab => tab.label)).toEqual(["All", "#main", "#release", "#bugs"]);
   expect(tabs[1]).toMatchObject({ eventCount: 1, unreadCount: 0, attentionCount: 0 });
   expect(tabs[3]).toMatchObject({ archived: true, eventCount: 1, unreadCount: 1, attentionCount: 1, hasDanger: true });

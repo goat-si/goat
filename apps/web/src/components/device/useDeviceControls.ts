@@ -3,7 +3,7 @@ import type { DeviceHubAccess } from "@goat2/client/runtime/device/hubAccess";
 import type { DeviceActionInput, DeviceSummary, EnvironmentId } from "@goat2/contracts";
 import { useRef, useState } from "react";
 import { deviceDetailAtom, deviceDetailReadAtom, deviceEnvironment } from "~/state/device";
-import { formatEnvironmentQueryError } from "~/state/query";
+import { formatDeviceError } from "~/device/deviceErrorText";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { deviceForegroundAtom, NO_FOREGROUND_ATOM, NOOP_ATOM } from "./deviceHubAtoms";
 
@@ -51,7 +51,7 @@ export function useDeviceControls(options: {
         setView((current) =>
           result._tag === "Success"
             ? { detail: result.value, error: null }
-            : { ...current, error: formatEnvironmentQueryError(result.cause) },
+            : { ...current, error: formatDeviceError(result.cause) },
         );
         return result._tag === "Success";
       })

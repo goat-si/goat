@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 
 import { HintTooltip } from "../HintTooltip.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
+import { usePanelAnimationRow } from "../panelAnimations.ts";
 import { matchPaneChord, paneChordLabel, SPLIT_PICKER_KEYS, withShortcut } from "../split/paneChords.ts";
 import { SplitDivider } from "../split/SplitDivider.tsx";
 import { BackIcon, CheckIcon, CloseIcon, OpenFullIcon, SwitchIcon, WidthIcon } from "../split/splitIcons.tsx";
@@ -39,7 +40,7 @@ function initialWidth(): PreferredWidth {
 
 /** rowRef: the row the chat and the panel share (a stable callback, read once), which caps the width of a panel that
  * resizes itself. */
-export function SplitThreadLayout({ chat, panel, split, title = null, onSwitch, onOpenFull, onClose, rowRef }: {
+export function SplitThreadLayout({ chat, panel, split, title = null, onSwitch, onOpenFull, onClose, rowRef, navigationKey = "" }: {
   readonly chat: ReactNode;
   readonly panel: ReactNode;
   readonly split: boolean;
@@ -49,8 +50,11 @@ export function SplitThreadLayout({ chat, panel, split, title = null, onSwitch, 
   readonly onOpenFull?: (() => void) | undefined;
   readonly onClose: () => void;
   readonly rowRef?: ((row: HTMLDivElement | null) => void) | undefined;
+  /** The bot on screen. Its docked panel slides when the person opens it, and stands still when they come to this bot. */
+  readonly navigationKey?: string | undefined;
 }) {
   const t = useWebT();
+  const panelAnimation = usePanelAnimationRow(navigationKey);
   const container = useRef<HTMLDivElement>(null);
   const [containerWidth, setContainerWidth] = useState<number | null>(null);
   const [preferred, setPreferred] = useState<PreferredWidth>(initialWidth);
@@ -120,7 +124,7 @@ export function SplitThreadLayout({ chat, panel, split, title = null, onSwitch, 
     onPointerDownCapture: () => setActive(side),
     onFocusCapture: () => setActive(side),
   } : {};
-  return <div ref={attachRow} data-split-layout="" style={{ display: "flex", flex: 1, minWidth: 0, minHeight: 0, position: "relative" }}>
+  return <div ref={attachRow} data-split-layout="" {...panelAnimation.attributes} style={{ ...panelAnimation.style, display: "flex", flex: 1, minWidth: 0, minHeight: 0, position: "relative" }}>
     <div data-split-main="" {...marks("main")} inert={narrow || undefined} aria-hidden={narrow || undefined} style={{ display: "flex", flex: 1, minWidth: 0, minHeight: 0, visibility: narrow ? "hidden" : undefined }}>{chat}</div>
     {split ? <div data-split-panel="" {...marks("split")} style={{ display: "flex", flexDirection: "column", flex: "none", minHeight: 0, width: narrow ? "100%" : width, position: narrow ? "absolute" : "relative", inset: narrow ? 0 : undefined, background: "var(--goat2-canvas)" }} onKeyDown={(event) => {
       if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event)) return;

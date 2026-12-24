@@ -1,6 +1,7 @@
 // The workspace rail: its button props helpers and the destination table (labels, icons, badges, rail items).
 import { type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
+import { RailBadge } from "../shell/RailBadge.tsx";
 import { RailArtifacts } from "../artifacts/RailArtifacts.tsx";
 import { ArtifactsIcon } from "../artifacts/ArtifactIcons.tsx";
 import { RailMedia } from "../media-gen/RailMedia.tsx";
@@ -36,7 +37,7 @@ const terminalsMark = (size: number, active = false) => (
 );
 const RAIL_MARK_STYLE = { flexShrink: 0 } as const;
 /** Drawn like the Paper rail items: 30x30 with a 15px mark. */
-const RAIL_ITEM_STYLE = { alignItems: "center", borderRadius: 8, boxSizing: "border-box", display: "flex", flexShrink: 0, height: 30, justifyContent: "center", width: 30 } as const;
+const RAIL_ITEM_STYLE = { alignItems: "center", borderRadius: "calc(var(--radius-control) - 2px)", boxSizing: "border-box", display: "flex", flexShrink: 0, height: 30, justifyContent: "center", width: 30 } as const;
 const RAIL_ITEM_ACTIVE_STYLE = { ...RAIL_ITEM_STYLE, backgroundColor: "var(--surface-row-selected)" } as const;
 
 const RAIL_ACTIVE: P.El = { "data-active": true, "aria-current": "page" };
@@ -101,7 +102,7 @@ export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setU
               ...(uiMode === "inbox" ? { "aria-current": "page" as const } : {}),
             },
           ), trigger)} />
-          {inbox.count > 0 ? <P.RailBadge count={inbox.count} /> : null}
+          {inbox.count > 0 ? <RailBadge count={inbox.count} /> : null}
         </div>
       ),
     },

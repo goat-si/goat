@@ -22,7 +22,7 @@ import {
   StarIcon,
   TrashIcon,
 } from "../../media-gen/icons.tsx";
-import { HintButton, MediaRevealFrame } from "../../media-gen/HintButton.tsx";
+import { HintButton, MediaButton, MediaRevealFrame } from "../../media-gen/HintButton.tsx";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import {
   downloadMediaItemFile,
@@ -478,16 +478,16 @@ export function MediaGalleryEmpty({
       >
         {filtered ? (
           onShowAll ? (
-            <button type="button" className="ms-pill" data-media-show-all="" onClick={onShowAll}>
+            <MediaButton data-media-show-all="" onClick={onShowAll}>
               {t("mediaGen.empty.showAll")}
-            </button>
+            </MediaButton>
           ) : null
         ) : (
           <div className="ms-starters">
             {starters.map((prompt) => (
-              <button key={prompt} type="button" className="ms-pill" data-media-starter="" onClick={() => onStarter(prompt)}>
+              <MediaButton key={prompt} data-media-starter="" onClick={() => onStarter(prompt)}>
                 {prompt}
-              </button>
+              </MediaButton>
             ))}
           </div>
         )}

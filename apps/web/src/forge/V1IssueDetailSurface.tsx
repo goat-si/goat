@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { IssueComment, IssueDetail, IssueRef, MachineRef } from "@goat2/contracts-rs";
-import { useWebT } from "../i18n/index.ts";
+import { useWebLocale, useWebT } from "../i18n/index.ts";
+import { uiTimeLocale } from "../timestampFormat.ts";
 import ChatMarkdown from "../components/ChatMarkdown";
 import { Button } from "../components/ui/button";
 import { cn } from "../lib/utils";
@@ -15,6 +16,7 @@ import { issueExecutor } from "./issueWritePort.ts";
 const MAX_COMMENT_PAGES = 3;
 function IssueComments({ port, cwd, issue, threadId, machine }: { port: ForgePort; cwd: string; issue: IssueRef; threadId: string | null; machine?: MachineRef | undefined }) {
   const t = useWebT();
+  const locale = useWebLocale();
   const [pages, setPages] = useState<Array<{ page: number; items: IssueComment[] }>>([]);
   const [latest, setLatest] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
@@ -50,7 +52,7 @@ function IssueComments({ port, cwd, issue, threadId, machine }: { port: ForgePor
       {first !== undefined && first > 1 ? <Button size="xs" variant="outline" disabled={loading} onClick={() => load(first - 1, "older")}>{t("pullRequestPanel.issueOlderComments")}</Button> : null}
       {loading ? <p role="status" className="text-xs text-muted-foreground">{t("pullRequestPanel.working")}</p> : null}
       {!loading && !failure && pages.length > 0 && items.length === 0 ? <p className="text-xs text-muted-foreground">{t("pullRequestPanel.issueNoComments")}</p> : null}
-      {items.map((comment) => <article key={comment.id} className="space-y-1 border-t border-border/60 pt-2"><p className="text-xs text-muted-foreground">{comment.author ? `@${comment.author.login}` : "—"} · <time dateTime={comment.createdAt}>{new Date(comment.createdAt).toLocaleString()}</time></p><ChatMarkdown text={comment.body} cwd={undefined} environmentId={GOAT2_ENVIRONMENT_ID} fileActions={false} lineBreaks headingLevelOffset={3} className="text-xs leading-relaxed" visualScopeKey={`issue-comment:${comment.id}`} />{comment.truncated ? <TruncatedNotice url={comment.url} /> : null}</article>)}
+      {items.map((comment) => <article key={comment.id} className="space-y-1 border-t border-border/60 pt-2"><p className="text-xs text-muted-foreground">{comment.author ? `@${comment.author.login}` : "—"} · <time dateTime={comment.createdAt}>{new Date(comment.createdAt).toLocaleString(uiTimeLocale(locale))}</time></p><ChatMarkdown text={comment.body} cwd={undefined} environmentId={GOAT2_ENVIRONMENT_ID} fileActions={false} lineBreaks headingLevelOffset={3} className="text-xs leading-relaxed" visualScopeKey={`issue-comment:${comment.id}`} />{comment.truncated ? <TruncatedNotice url={comment.url} /> : null}</article>)}
       {last !== undefined && latest !== null && last < latest ? <Button size="xs" variant="outline" disabled={loading} onClick={() => load(last + 1, "newer")}>{t("pullRequestPanel.issueNewerComments")}</Button> : null}
     </>}
   </section>;

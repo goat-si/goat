@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import si.goat.mobile.core.copyWhileShared
 import si.goat.mobile.core.ffi.DirectThreadBaselineCacheUniFfi
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.auth.PairingState
@@ -268,7 +269,7 @@ internal class LiveGoatCoreClientRuntime(
     fun inboxResolutionMeta(itemId: String): InboxResolutionMeta? = frames.inboxResolutionMeta(itemId)
     fun threadRequestTarget(requestId: String): Pair<String, String>? = frames.threadRequestTarget(requestId)
     fun hasPendingSocket(environmentId: String): Boolean = pendingSockets.containsKey(environmentId)
-    fun connectedEnvironmentIds(): List<String> = attachedSockets.keys.toList()
+    fun connectedEnvironmentIds(): List<String> = attachedSockets.keys.copyWhileShared()
     fun latestSeqForThread(scopedThreadId: String): Long = latestSeqByThread[scopedThreadId]?.coerceAtLeast(1L) ?: 1L
     fun oldestLoadedSeqForThread(scopedThreadId: String): Long? = oldestLoadedSeqByThread[scopedThreadId]?.takeIf { it > 0L }
     fun pairedHostIds(): Set<String> = allHostsProvider().mapTo(HashSet()) { it.environmentId }

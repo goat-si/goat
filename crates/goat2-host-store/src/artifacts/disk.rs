@@ -4,7 +4,7 @@ use std::path::Path;
 
 /// Bytes an unprivileged process can still write on the volume holding `path`, or `None` when the
 /// platform cannot tell (the caller fails closed).
-pub(super) fn available_bytes(path: &Path) -> Option<u64> {
+pub fn available_bytes(path: &Path) -> Option<u64> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;

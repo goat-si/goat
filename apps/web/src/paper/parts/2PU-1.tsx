@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import type { El } from "../parts.tsx";
 
 // @paper-parts-body
-// @paper-parts-segment 57
+// @paper-parts-segment 56
 /** 2PU-1 0.0 */
 export function NewBotBackdrop({ children, root }: { children: ReactNode; root: El }) {
   return (
@@ -14,16 +14,16 @@ export function NewBotBackdrop({ children, root }: { children: ReactNode; root: 
   );
 }
 
-// @paper-parts-segment 58
+// @paper-parts-segment 57
 /** 2PU-1 0.0.0 */
 export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purposeInput, modelPicker, shapes, colors, cancel, create, error }: { preview: ReactNode; shuffle: El; upload: El; close: El; nameInput: ReactNode; purposeInput: ReactNode; modelPicker?: ReactNode; shapes: ReactNode; colors: ReactNode; cancel: El; create: El; error: ReactNode }) {
   return (
-    <div role="dialog" aria-modal="true" aria-label="New bot" style={{ backgroundColor: 'var(--goat2-popover, #FFFFFF)', borderRadius: '16px', boxShadow: 'var(--goat2-shadow-dialog, #00000029 0px 24px 64px, #0000000A 0px 0px 0px 1px)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: 0, width: '640px' }}>
+    <div role="dialog" aria-modal="true" aria-label="New bot" style={{ backgroundColor: 'var(--goat2-popover, #FFFFFF)', borderRadius: 'var(--radius-card)', boxShadow: 'var(--goat2-shadow-dialog, #00000029 0px 24px 64px, #0000000A 0px 0px 0px 1px)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: 0, width: '640px' }}>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', justifyContent: 'space-between', paddingBottom: '4px', paddingInline: '24px', paddingTop: '20px' }}>
         <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0B0B0C)', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '16px', fontWeight: 600, lineHeight: '20px' }}>
           New bot
         </div>
-        <div {...close} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', width: '28px' }}>
+        <div {...close} style={{ alignItems: 'center', borderRadius: 'calc(var(--radius-control) - 2px)', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', width: '28px' }}>
           <div style={{ boxSizing: 'border-box', color: 'var(--goat2-faint, #8A8A90)', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '18px', lineHeight: '22px' }}>
             ×
           </div>
@@ -31,16 +31,16 @@ export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purpo
       </div>
       <div style={{ boxSizing: 'border-box', display: 'flex', gap: '28px', paddingBlock: '20px', paddingInline: '24px' }}>
         <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: 0, gap: '12px', width: '168px' }}>
-          <div style={{ alignItems: 'center', backgroundColor: 'var(--goat2-surface-subtle, #F7F7F8)', borderRadius: '16px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '168px', justifyContent: 'center', width: '168px' }}>
+          <div style={{ alignItems: 'center', backgroundColor: 'var(--goat2-surface-subtle, #F7F7F8)', borderRadius: 'var(--radius-card)', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '168px', justifyContent: 'center', width: '168px' }}>
             {preview}
           </div>
           <div style={{ boxSizing: 'border-box', display: 'flex', gap: '8px' }}>
-            <div {...shuffle} style={{ alignItems: 'center', borderColor: 'var(--goat2-border, #ECECEE)', borderRadius: '8px', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', display: 'flex', height: '30px', paddingInline: '12px' }}>
+            <div {...shuffle} style={{ alignItems: 'center', borderColor: 'var(--goat2-border, #ECECEE)', borderRadius: 'calc(var(--radius-control) - 2px)', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', display: 'flex', height: '30px', paddingInline: '12px' }}>
               <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #111113)', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', lineHeight: '16px' }}>
                 Shuffle
               </div>
             </div>
-            <div {...upload} style={{ alignItems: 'center', borderColor: 'var(--goat2-border, #ECECEE)', borderRadius: '8px', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', display: 'flex', height: '30px', paddingInline: '12px' }}>
+            <div {...upload} style={{ alignItems: 'center', borderColor: 'var(--goat2-border, #ECECEE)', borderRadius: 'calc(var(--radius-control) - 2px)', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', display: 'flex', height: '30px', paddingInline: '12px' }}>
               <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #111113)', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', lineHeight: '16px' }}>
                 Upload
               </div>
@@ -52,7 +52,7 @@ export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purpo
             <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5E5E64)', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', fontWeight: 500, lineHeight: '16px' }}>
               Name
             </div>
-            <div style={{ borderColor: 'var(--goat2-border, #ECECEE)', borderRadius: '8px', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', flexShrink: 0, height: '40px', paddingBlock: '10px', paddingInline: '12px' }}>
+            <div style={{ borderColor: 'var(--goat2-border, #ECECEE)', borderRadius: 'calc(var(--radius-control) - 2px)', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', flexShrink: 0, height: '40px', paddingBlock: '10px', paddingInline: '12px' }}>
               {nameInput}
             </div>
           </div>
@@ -60,7 +60,7 @@ export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purpo
             <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5E5E64)', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', fontWeight: 500, lineHeight: '16px' }}>
               What it does
             </div>
-            <div style={{ borderColor: 'var(--goat2-border, #ECECEE)', borderRadius: '8px', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', flexShrink: 0, height: '60px', paddingBlock: '10px', paddingInline: '12px' }}>
+            <div style={{ borderColor: 'var(--goat2-border, #ECECEE)', borderRadius: 'calc(var(--radius-control) - 2px)', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', flexShrink: 0, height: '60px', paddingBlock: '10px', paddingInline: '12px' }}>
               {purposeInput}
             </div>
           </div>
@@ -88,12 +88,12 @@ export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purpo
       </div>
       <div style={{ borderTopColor: 'var(--goat2-border, #ECECEE)', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', gap: '8px', justifyContent: 'end', paddingBlock: '16px', paddingInline: '24px' }}>
         {error}
-        <div {...cancel} style={{ alignItems: 'center', borderColor: 'var(--goat2-border, #ECECEE)', borderRadius: '8px', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', display: 'flex', height: '36px', paddingInline: '14px' }}>
+        <div {...cancel} style={{ alignItems: 'center', borderColor: 'var(--goat2-border, #ECECEE)', borderRadius: 'calc(var(--radius-control) - 2px)', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', display: 'flex', height: '36px', paddingInline: '14px' }}>
           <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #111113)', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', lineHeight: '18px' }}>
             Cancel
           </div>
         </div>
-        <div {...create} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-ink, #111113)', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', height: '36px', paddingInline: '14px' }}>
+        <div {...create} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-ink, #111113)', borderRadius: 'calc(var(--radius-control) - 2px)', boxSizing: 'border-box', display: 'flex', height: '36px', paddingInline: '14px' }}>
           <div style={{ boxSizing: 'border-box', color: 'var(--goat2-primary-ink, #FFFFFF)', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '18px' }}>
             Create bot
           </div>
@@ -103,7 +103,7 @@ export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purpo
   );
 }
 
-// @paper-parts-segment 59
+// @paper-parts-segment 58
 /** 2PU-1 0.0.0.3.1 */
 export function ShapeGrid({ children }: { children: ReactNode }) {
   return (

@@ -154,13 +154,13 @@ export function boardHasMultipleHosts(members: readonly BoardMembership[], roste
 const danger = (item: AttentionItem) => item.reason === "blocked" || item.reason === "emergency";
 export const eventChannel = (event: BoardEvent) => event.channel || "main";
 
-export function projectChannelTabs(channels: readonly BoardChannel[], events: readonly BoardEvent[], attention: readonly AttentionItem[], frozenSeq: number | null) {
+export function projectChannelTabs(channels: readonly BoardChannel[], events: readonly BoardEvent[], attention: readonly AttentionItem[], frozenSeq: number | null, allLabel: string) {
   const tab = (id: string, archived = false) => {
     const matches = (event: BoardEvent) => id === "all" || eventChannel(event) === id;
     const rows = events.filter(matches);
     const pending = attention.filter(item => matches(item.event));
     return {
-      id, label: id === "all" ? "All" : "#" + id, archived, eventCount: rows.length,
+      id, label: id === "all" ? allLabel : "#" + id, archived, eventCount: rows.length,
       unreadCount: frozenSeq === null ? 0 : rows.filter(event => event.seq > frozenSeq).length,
       attentionCount: pending.length, hasDanger: pending.some(danger),
     };

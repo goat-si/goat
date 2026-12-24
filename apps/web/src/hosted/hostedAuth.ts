@@ -19,6 +19,7 @@ import {
   type HostedHostEntry,
 } from "./hostedRuntime.ts";
 import { asRecord, asNonEmptyString } from "~/lib/records.ts";
+import { webT } from "../i18n/index.ts";
 
 export const DEFAULT_HOSTED_AUTH_ORIGIN = "https://auth.trygoat.ai";
 export const DEFAULT_HOSTED_RELAY_ORIGIN = "https://158-180-76-7.sslip.io";
@@ -30,7 +31,6 @@ const WEB_AUTH_CODE_RE = /^[A-Za-z0-9_-]{16,128}$/;
  */
 const HOSTED_SIGN_IN_STATE_KEY = "goat2.hostedAuth.signInStarted";
 const HOSTED_SIGN_IN_STATE_TTL_MS = 10 * 60_000;
-const SIGN_IN_NOT_STARTED_ERROR = "This sign-in link was not started from this tab. Sign in again.";
 
 export type HostedAuthProvider = "google" | "github";
 export type HostedAuthStatus = "idle" | "loading" | "unauthenticated" | "tier_gated" | "authenticated";
@@ -291,7 +291,7 @@ export async function exchangeHostedWebAuthCode(opts: {
     }),
   });
   if (!res.ok) {
-    let detail = `sign-in exchange failed (${res.status})`;
+    let detail = webT("appError.signInExchangeFailed", { status: res.status });
     try {
       const errBody = asRecord(await res.json());
       const msg = asNonEmptyString(errBody?.message) ?? asNonEmptyString(errBody?.error);
@@ -453,7 +453,7 @@ export function bootstrapHostedAuthIfNeeded(opts?: {
     return null;
   }
   if (!consumeHostedSignInState()) {
-    emitAuth({ status: "unauthenticated", session: null, activeNodeId: null, error: SIGN_IN_NOT_STARTED_ERROR });
+    emitAuth({ status: "unauthenticated", session: null, activeNodeId: null, error: webT("appError.signInNotStarted") });
     return null;
   }
 
@@ -496,7 +496,7 @@ export function bootstrapHostedAuthIfNeeded(opts?: {
     })
     .catch((err: unknown) => {
       if (generation !== authGeneration) return null;
-      const message = err instanceof Error ? err.message : "Could not complete sign-in";
+      const message = err instanceof Error ? err.message : webT("appError.signInIncomplete");
       emitAuth({ status: "unauthenticated", session: null, activeNodeId: null, error: message });
       return null;
     });
@@ -554,7 +554,7 @@ export function enterHostedTemporaryWebSession(opts: {
     account: {
       accountId: opts.account?.accountId ?? opts.grant.accountId,
       email: opts.account?.email ?? "",
-      name: opts.account?.name ?? opts.account?.email ?? "Temporary session",
+      name: opts.account?.name ?? opts.account?.email ?? webT("appError.temporarySession"),
       tier: opts.account?.tier ?? "temporary",
       browserWorkspace: true,
       relayAllowed: true,
