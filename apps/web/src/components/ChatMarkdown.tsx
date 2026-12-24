@@ -126,7 +126,7 @@ import { isMarkdownFileLinkLabel } from "@goat2/shared/markdownLinks";
 import { contextMenuForEvent, openContextMenuFromKeyboard } from "../contextMenuSource";
 import { cn } from "../lib/utils";
 import { resolveRemoteOpenState, useRemoteOpenResolution } from "../remoteOpen";
-import { useRightPanelStore } from "../rightPanelStore";
+import { PULL_REQUESTS_PANEL_REF } from "../rightPanelStore";
 import { readThreadShell, useProjects } from "../state/entities";
 import { markdownServerConfigFieldsAtom } from "./chatMarkdownServerConfig";
 import { shellEnvironment } from "../state/shell";
@@ -148,6 +148,8 @@ import {
 import { findChatFileLinkMatch, resolveCrossProjectLocalMediaCwd } from "./chatMarkdownFileLinks";
 import { openFileAfterLookup } from "../rightPanel/openFileAfterLookup";
 import { usePanelThreadRef } from "../rightPanel/panelThreadContext";
+import { canShowRightPanel } from "../rightPanel/panelHost";
+import { openFileTab } from "../rightPanel/openPanelTab";
 import { resolvePullRequestPreviewTarget } from "@goat2/client/runtime/changeRequestLinks";
 import { sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
 import { useOpenChangeRequestLink } from "~/forge/openPullRequestLink";
@@ -473,6 +475,8 @@ function useChatMarkdownState({
   });
   const mountedPanelRef = usePanelThreadRef(threadRef);
   const rightPanelRef = panelThreadRef ?? mountedPanelRef;
+  // A pull request's text names no thread; its files open in the panel around it.
+  const filePanelRef = rightPanelRef ?? (pullRequestPanelRef === PULL_REQUESTS_PANEL_REF ? undefined : pullRequestPanelRef);
   // Beside a Side Chat the panel is on screen, so its media links open as tabs there; elsewhere they open the lightbox.
   const chatIsInPanel = threadRef !== undefined && rightPanelRef !== undefined && rightPanelRef.threadId !== threadRef.threadId;
   const pullRequestLinking = usePullRequestLinking(threadRef?.environmentId);
@@ -514,7 +518,7 @@ function useChatMarkdownState({
         environmentId === null ? undefined : readEnvironmentMediaConnection(environmentId),
       createAssetUrl,
       onOpenFile: rightPanelRef
-        ? (path) => useRightPanelStore.getState().openFile(rightPanelRef, path)
+        ? (path) => openFileTab(rightPanelRef, path)
         : undefined,
     }).then(
       (preview) => {
@@ -763,12 +767,12 @@ function useChatMarkdownState({
     });
   };
   const openFileInPanel = (fileLinkMeta: MarkdownFileLinkMeta, panelPath: string) => {
-    if (!rightPanelRef) return;
+    if (!filePanelRef) return;
     // Every open supersedes pending lookups, including synchronous opens.
     const isLatestLookup = claimWorkspaceBasenameLookup();
     // The panel reads relative paths from the thread's folder. A pull request body's `cwd` is the
     // checkout of its repository, which can be another folder.
-    const shell = readThreadShell(rightPanelRef);
+    const shell = readThreadShell(filePanelRef);
     const panelRoot =
       shell?.worktreePath ??
       projects.find(
@@ -781,11 +785,11 @@ function useChatMarkdownState({
       !cwd ||
       workspaceLinkLookupQuery(panelPath, cwd) === null
     ) {
-      useRightPanelStore.getState().openFile(rightPanelRef, inPanel(panelPath), fileLinkMeta.line);
+      openFileTab(filePanelRef, inPanel(panelPath), fileLinkMeta.line);
       return;
     }
     void openFileAfterLookup({
-      panelRef: rightPanelRef,
+      panelRef: filePanelRef,
       written: inPanel(panelPath),
       line: fileLinkMeta.line,
       lookup: findWorkspaceFileMatch(fileLinkMeta).then((match) => (match === null ? null : inPanel(match))),
@@ -862,7 +866,8 @@ function useChatMarkdownState({
               workspaceRelativeFilePath(hostPath.absolutePath, cwd) ?? fileLinkMeta.filePath,
           };
         }}
-        onOpenInPanel={(path) => openFileInPanel(fileLinkMeta, path)}
+        // Without a panel to open in, the chip is a link only where it can open in an editor.
+        onOpenInPanel={filePanelRef ? (path) => openFileInPanel(fileLinkMeta, path) : undefined}
         onOpenMedia={
           threadRef && canPreviewMedia && !(chatIsInPanel && panelPath !== null)
             ? () => openMarkdownMedia(mediaPath, fileLinkMeta.filePath)
@@ -1128,6 +1133,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       imageBaseDir,
       markdownFileLinkMetaByHref,
       threadRef,
+      panelThreadRef,
       openMarkdownMedia,
       openChangeRequestLink,
       openDeferredMarkdownLink,
@@ -1212,8 +1218,11 @@ const CHAT_MARKDOWN_COMPONENTS = {
         : null;
       const isSameDocumentLink = href?.startsWith("#") ?? false;
       const onClick = props.onClick;
-      const canOpenInPreview =
+      const hasPreview =
         canOperatePreview && Boolean(threadRef && isPreviewAvailableFor(threadRef.environmentId));
+      // Asked on the click: a window without this thread's panel has no browser tab to show the page in.
+      const canOpenInPreview = () =>
+        hasPreview && threadRef !== undefined && canShowRightPanel(panelThreadRef ?? threadRef);
       const linkChildren = <MarkdownLinkContext value>{children}</MarkdownLinkContext>;
       const link = (
         <a
@@ -1270,7 +1279,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
                 url: href,
                 event,
                 preference: linkTargetPreference,
-                canOpenInApp: canOpenInPreview,
+                canOpenInApp: canOpenInPreview(),
               }) !== "app"
             ) {
               // Open desktop Alt-clicks, editor links, and remote loopback links over the bridge.
@@ -1315,7 +1324,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
                   : "link-to-thread";
             void showExternalLinkContextMenu({
               href,
-              canOpenInPreview,
+              canOpenInPreview: canOpenInPreview(),
               threadLinkAction,
               position: { x: event.clientX, y: event.clientY },
               showContextMenu,
@@ -1363,7 +1372,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           )}
         </a>
       );
-      const openInPreview = canOpenInPreview ? openExternalLinkInPreview : undefined;
+      const openInPreview = hasPreview ? openExternalLinkInPreview : undefined;
       const withPage = (element: ReactNode) =>
         withLinkedImagePage(element, { node, environmentId, openInPreview });
       if (!faviconHost || !href) {
@@ -1531,7 +1540,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
                     ? { hostOnly: true as const }
                     : {}),
                 },
-                onOpen: () => useRightPanelStore.getState().openFile(panelThreadRef ?? threadRef, filePath),
+                onOpen: () => openFileTab(panelThreadRef ?? threadRef, filePath),
               }
             : imageSource._tag === "Direct"
               ? { src: resolveProtocolRelativeMediaUrl(imageSource.uri) }
@@ -1750,7 +1759,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
               }
               onOpenFile={(relativePath, line) => {
                 if (!panelThreadRef) return;
-                useRightPanelStore.getState().openFile(panelThreadRef, relativePath, line);
+                openFileTab(panelThreadRef, relativePath, line);
               }}
               fallback={highlightedCode}
             />

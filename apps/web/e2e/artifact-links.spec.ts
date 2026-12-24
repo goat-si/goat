@@ -1,6 +1,6 @@
 // Owner report 2026-12-24: an artifact made in one thread and named in another thread or a bot chat could not be opened
 // there. A goat-artifact link opens it in the right panel of a thread, a bot chat and beside a side chat, and in a new tab
-// from a popped-out thread, which has no panel. Scene "artifact-links" (src/host/demoArtifactLinks.ts).
+// on its thread from a popped-out thread, which has no panel. Scene "artifact-links" (src/host/demoArtifactLinks.ts).
 import { expect, test, type Page } from "@playwright/test";
 
 const LINK = "[data-markdown-artifact-link]";
@@ -61,17 +61,12 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(link).toHaveText("Sidebar flicker reportHTML page");
     const [tab] = await Promise.all([context.waitForEvent("page"), link.click()]);
     await tab.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
-    expect(new URL(tab.url()).searchParams.get("surface")).toBe("artifact");
-    await expect(tab).toHaveTitle("Sidebar flicker report");
+    expect(new URL(tab.url()).pathname).toBe("/threads/t-copy");
     const frame = tab.locator(PANEL + " iframe");
     await expect(frame).toHaveAttribute("sandbox", /allow-scripts/);
     await expect(frame).not.toHaveAttribute("sandbox", /allow-same-origin/);
     await expect(tab.frameLocator(PANEL + " iframe").getByRole("heading").first()).toBeVisible();
     await shot(tab, "artifact-link-new-tab-" + scheme);
-    // No app around this page: the actions that lead to a thread or the Artifacts page are not offered.
-    await tab.locator("[data-right-panel=artifact] .artifact-actions-menu > summary").click();
-    await expect(tab.locator("[data-artifact-delete]")).toBeVisible();
-    await expect(tab.locator("[data-artifact-source-thread], [data-artifact-revise], [data-artifact-open-studio]")).toHaveCount(0);
   });
 }
 

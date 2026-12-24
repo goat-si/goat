@@ -4,6 +4,7 @@
 // - each popout attached to idle memory reclaim and registered with SecretCaptureGuard (without holding a hidden main
 //   window unthrottled: popouts own their own host WS and outbox adoption runs over IPC),
 // - the cards key the web client uses for a thread (threadOpenKey), so a notification click finds a popped-out thread.
+import { GOAT_THREAD_LINK_PREFIX, type DesktopThreadDeepLink } from "../app/deepLinks.ts";
 import type {
   BackgroundThrottleReason,
   BackgroundThrottlingWebContentsLike,
@@ -18,7 +19,6 @@ export const SURFACE_POPOUT_DEFAULT_SIZES = {
   file: { width: 920, height: 700 },
   diff: { width: 920, height: 700 },
   terminal: { width: 820, height: 560 },
-  artifact: { width: 920, height: 700 },
 } as const;
 export const THREAD_POPOUT_MIN_SIZE = { width: 380, height: 440 } as const;
 /** How far each further popout moves down and right of the one before, so they never open exactly on top of each other. */
@@ -26,8 +26,7 @@ export const THREAD_POPOUT_CASCADE = 28;
 /** The longest cards key the main window's deep-link handler takes (apps/web useDesktopBridges.ts): dock back sends one. */
 export const MAX_THREAD_OPEN_KEY_LENGTH = 256;
 
-/** An artifact's page names no thread: its id takes the thread id's place (apps/web popout/threadPopoutLocation.ts). */
-export type PopoutSurfaceKind = "file" | "diff" | "terminal" | "artifact";
+export type PopoutSurfaceKind = "file" | "diff" | "terminal";
 export type PopoutDiffScope = "branch" | "uncommitted" | "staged" | "unstaged" | "pr" | "turn" | "thread";
 
 export interface ThreadPopoutRef {
@@ -38,13 +37,13 @@ export interface ThreadPopoutRef {
   readonly surface?: PopoutSurfaceKind;
   readonly environmentId?: string;
   readonly targetPath?: string;
+  /** The line a file window opens at. */
+  readonly line?: number;
   readonly terminalId?: string;
   readonly diffScope?: PopoutDiffScope;
   readonly baseRef?: string;
   readonly turnId?: string;
   readonly cwd?: string;
-  /** The version an artifact's page shows; absent shows the latest. */
-  readonly version?: number;
 }
 export interface ThreadPopoutBounds {
   readonly x?: number;
@@ -70,8 +69,7 @@ interface Rect {
 // A thread id or node id travels in a URL path segment or query: printable, no separators, never "." or "..".
 const REF_ID = /^[^\s\u0000-\u001f\u007f/\\?#%]+$/u;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
-const ARTIFACT_ID = /^art_[0-9a-f]{32}$/;
-const SURFACE_KINDS: ReadonlySet<string> = new Set<PopoutSurfaceKind>(["file", "diff", "terminal", "artifact"]);
+const SURFACE_KINDS: ReadonlySet<string> = new Set<PopoutSurfaceKind>(["file", "diff", "terminal"]);
 const DIFF_SCOPES: ReadonlySet<string> = new Set<PopoutDiffScope>([
   "branch",
   "uncommitted",
@@ -139,12 +137,6 @@ export function parseThreadPopoutRef(raw: unknown): ThreadPopoutRef | null {
   if (threadOpenKey(base).length > MAX_THREAD_OPEN_KEY_LENGTH) return null;
   if (surface === undefined || surface === null) return base;
   if (typeof surface !== "string" || !SURFACE_KINDS.has(surface)) return null;
-  if (surface === "artifact") {
-    const version = record["version"];
-    if (!ARTIFACT_ID.test(threadId)) return null;
-    if (version === undefined || version === null) return { ...base, surface };
-    return typeof version === "number" && Number.isInteger(version) && version >= 1 && version <= 999_999_999 ? { ...base, surface, version } : null;
-  }
 
   const envRaw = record["environmentId"];
   let environmentId: string | undefined;
@@ -156,11 +148,14 @@ export function parseThreadPopoutRef(raw: unknown): ThreadPopoutRef | null {
   if (surface === "file") {
     const targetPath = record["targetPath"];
     if (!validTargetPath(targetPath)) return null;
+    const line = record["line"] ?? undefined;
+    if (line !== undefined && !(typeof line === "number" && Number.isInteger(line) && line > 0 && line < 1e9)) return null;
     return {
       ...base,
       surface: "file",
       ...(environmentId !== undefined ? { environmentId } : {}),
       targetPath,
+      ...(line !== undefined ? { line } : {}),
     };
   }
 
@@ -217,6 +212,25 @@ export function parseThreadPopoutRef(raw: unknown): ThreadPopoutRef | null {
   };
 }
 
+/** A handed right panel tab is one surface's JSON; the main page checks it (apps/web rightPanel/panelHandoff.ts). */
+const MAX_PANEL_TAB_LENGTH = 16_384;
+
+/** What a popout's close request asks besides closing. With dock, link shows the thread in the main window, with the right
+ * panel tab the popout handed over; keepOpen (only with it) leaves the popout. */
+export function parsePopoutDock(raw: unknown, ref: ThreadPopoutRef): { readonly keepOpen: boolean; readonly link: DesktopThreadDeepLink | null } {
+  const { dock, keepOpen, panelTab } = raw as Record<string, unknown>;
+  if (dock !== true) return { keepOpen: false, link: null };
+  return {
+    keepOpen: keepOpen === true,
+    link: {
+      kind: "thread",
+      threadId: threadOpenKey(ref),
+      url: GOAT_THREAD_LINK_PREFIX + encodeURIComponent(ref.threadId),
+      ...(typeof panelTab === "string" && panelTab.length <= MAX_PANEL_TAB_LENGTH ? { panelTab } : {}),
+    },
+  };
+}
+
 const finite = (value: unknown, min: number, max: number): value is number =>
   typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
 
@@ -253,7 +267,11 @@ export function threadPopoutKey(ref: ThreadPopoutRef): string {
     ref.environmentId ?? DEFAULT_SURFACE_ENVIRONMENT_ID,
     ref.targetPath ?? "",
     ref.terminalId ?? "",
-    ...(ref.version !== undefined ? [ref.version] : []),
+    // Another line, turn or comparison is another view: focusing the window that has the old one would not show it.
+    ref.line ?? "",
+    ref.diffScope ?? "",
+    ref.turnId ?? "",
+    ref.baseRef ?? "",
   ]);
 }
 
@@ -275,12 +293,12 @@ export function threadPopoutUrl(applicationUrl: string, ref: ThreadPopoutRef): s
     params.set("surface", ref.surface);
     if (ref.environmentId !== undefined) params.set("env", ref.environmentId);
     if (ref.targetPath !== undefined) params.set("path", ref.targetPath);
+    if (ref.line !== undefined) params.set("line", String(ref.line));
     if (ref.terminalId !== undefined) params.set("terminalId", ref.terminalId);
     if (ref.diffScope !== undefined) params.set("scope", ref.diffScope);
     if (ref.baseRef !== undefined) params.set("baseRef", ref.baseRef);
     if (ref.turnId !== undefined) params.set("turnId", ref.turnId);
     if (ref.cwd !== undefined) params.set("cwd", ref.cwd);
-    if (ref.version !== undefined) params.set("version", String(ref.version));
   }
   // A safe-mode launch (window/appearanceSafeMode.ts) keeps custom looks out of its popouts too.
   const safeAppearance = app.searchParams.get("safeAppearance");

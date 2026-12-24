@@ -17,8 +17,8 @@ export interface ArtifactLink {
 
 const ARTIFACT_LINK = /^goat-artifact:\/\/v1\/(art_[0-9a-f]{32})(?:\?([^?#]+))?$/;
 const VERSION = /^[1-9][0-9]{0,8}$/;
-/** goat2-contracts machine.rs valid_id, no longer than a popout page takes (threadPopoutLocation.ts). */
-const HOST = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+/** goat2-contracts machine.rs valid_id. */
+const HOST = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/;
 
 /** The artifact a link names, or null: an unknown, repeated or malformed part makes it no artifact link. */
 export function parseArtifactLinkHref(href: string): ArtifactLink | null {

@@ -5,7 +5,7 @@
     { "href": "goat-artifact://v1/art_0123456789abcdef0123456789abcdef?host=mac-studio.local_1", "version": null, "host": "mac-studio.local_1" },
     { "href": "goat-artifact://v1/art_0123456789abcdef0123456789abcdef?version=12&host=peer-b", "version": 12, "host": "peer-b" },
     { "href": "goat-artifact://v1/art_0123456789abcdef0123456789abcdef?host=peer-b&version=12", "version": 12, "host": "peer-b" },
-    { "href": "goat-artifact://v1/art_0123456789abcdef0123456789abcdef?host=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "version": null, "host": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+    { "href": "goat-artifact://v1/art_0123456789abcdef0123456789abcdef?host=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "version": null, "host": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
   ],
   "labels": [
     { "title": "Release plan", "label": "Release plan" },
@@ -45,7 +45,7 @@
     "goat-artifact://v1/art_0123456789abcdef0123456789abcdef?host=.a",
     "goat-artifact://v1/art_0123456789abcdef0123456789abcdef?host=a%2Fb",
     "goat-artifact://v1/art_0123456789abcdef0123456789abcdef?host=a:1",
-    "goat-artifact://v1/art_0123456789abcdef0123456789abcdef?host=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "goat-artifact://v1/art_0123456789abcdef0123456789abcdef?host=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "goat-artifact://v1/art_0123456789abcdef0123456789abcdef?token=x",
     "goat-artifact://v1/art_0123456789abcdef0123456789abcdef?version",
     "goat-artifact://user@v1/art_0123456789abcdef0123456789abcdef"

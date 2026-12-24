@@ -309,9 +309,8 @@ pub async fn handle_deliver_origin_report(
     // actor's answer is awaited after it, so an unwatch never waits on a busy launcher actor. A
     // run end GOAT observed carries no files; one that does keeps the lock through its delivery.
     let delivered = if admitted.is_some() && files.attachments.is_empty() {
-        let sent = crate::core::commands::ask_send(host, &dispatched.origin_thread_id, |tx| {
-            Msg::Wake(wake, tx)
-        });
+        let origin = &dispatched.origin_thread_id;
+        let sent = crate::core::commands::ask_send(host, origin, |tx| Msg::Wake(wake, tx), |_| {});
         drop(admitted);
         match sent {
             Ok(reply) => reply.await,

@@ -16,7 +16,7 @@ data class ArtifactLink(val artifactId: String, val version: Int?, val host: Str
 
 private val ARTIFACT_LINK = Regex("""goat-artifact://v1/(art_[0-9a-f]{32})(?:\?([^?#]+))?""")
 private val ARTIFACT_VERSION = Regex("[1-9][0-9]{0,8}")
-private val ARTIFACT_HOST = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+private val ARTIFACT_HOST = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,255}")
 
 /** The artifact [href] names, or null: an unknown, repeated or malformed part makes it no artifact link. */
 fun parseArtifactLinkHref(href: String): ArtifactLink? {

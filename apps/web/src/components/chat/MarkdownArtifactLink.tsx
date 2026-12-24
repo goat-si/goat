@@ -1,6 +1,6 @@
 // An artifact named in a message (`[title](goat-artifact://v1/<id>)`, @goat2/shared/artifactLinks): a chip with the
 // artifact's own title and kind once this app knows them, the link's words until then. A click opens it in the right
-// panel around the message, or in a new tab where no panel is on screen. The link only names the artifact: what it shows
+// panel around the message, or where this window has none in that thread elsewhere (rightPanel/openPanelTab.ts). The link only names the artifact: what it shows
 // comes from the host's artifact reads, so an id that is gone stays a plain chip whose viewer says so.
 import { use } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
@@ -20,7 +20,7 @@ import { useWebT } from "../../i18n/index.ts";
 import { PanelThreadContext } from "../../rightPanel/panelThreadContext.ts";
 import { ContextChip, ContextChipLabel } from "../ContextChip.tsx";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip.tsx";
-import { openArtifactFromLink, useThreadMachine } from "./TurnArtifactCards.tsx";
+import { openArtifactWhereThePersonIs, useThreadMachine } from "./TurnArtifactCards.tsx";
 
 const KINDS = new Set(["html", "markdown", "svg", "mermaid", "chart_json", "code"]);
 
@@ -91,7 +91,7 @@ function ArtifactLinkChip(props: MarkdownArtifactLinkProps & { readonly feed: Ar
                 data-markdown-artifact-host={machine?.nodeId}
                 data-markdown-copy={formatArtifactLink(link, title)}
                 aria-label={tooltip}
-                onClick={() => openArtifactFromLink({ artifactId: link.artifactId, machine, title, version: link.version }, panel)}
+                onClick={() => openArtifactWhereThePersonIs({ artifactId: link.artifactId, machine, title, version: link.version }, panel)}
               />
             }
           />

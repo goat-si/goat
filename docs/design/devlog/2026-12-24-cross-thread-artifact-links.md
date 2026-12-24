@@ -44,9 +44,10 @@ Baseline: `origin/goat2` at `0c1534da02c` (2026-12-24). Everything below is read
    channel or restricted bot thread, and a launch nobody vouched for, get the link without the machine's id.
 5. (lane) Mobile keeps the FFI types: the classifier answers `Context { href }` for a valid artifact link, the target the
    apps already use for places in the app.
-6. (lane) Web and desktop: a chip draws the live record's title and kind, else the link's label with no kind. The panel is
-   used only when a layout that draws it says it is mounted. Otherwise a new tab opens, a window of its own in the
-   desktop app. `botPanelFileOpens.ts` is not edited: it already swaps the panel in for an artifact tab.
+6. (lane) Web and desktop: a chip draws the live record's title and kind, else the link's label with no kind. A
+   click uses the opener #7272 landed (`rightPanel/openPanelTab.ts`): the panel this window shows, else the thread with the
+   artifact open, in a new browser tab on the web and in the main window on desktop. An earlier version of this lane had
+   its own panel registry and artifact window. Both were removed when #7272 landed. `botPanelFileOpens.ts` is not edited.
 7. (lane) A link that names a machine opens there only. A link without one tries the message's machine, then this one.
 
 ## Active Branches/SHAs
@@ -65,13 +66,13 @@ Baseline: `origin/goat2` at `0c1534da02c` (2026-12-24). Everything below is read
 ## Independent plan and security audit
 Opus 5.6 high, 2026-12-24, on `0c1534da02c`: FAIL, 0 P0, 2 P1 (a remote task's link lost its machine, `Context` alone was
 a dead or system-routed link on iOS), 7 P2, 5 P3. Both P1 are fixed and tested. The P2 are covered by decisions 3, 4, 6, 8
-and 9 and the artifact popout. Accepted limits: a restricted bot with a fresh thread per scheduled run cannot reach the
+and 9 and the opener of #7272. Accepted limits: a restricted bot with a fresh thread per scheduled run cannot reach the
 artifact of its earlier run, and a fork or worker without `history` cannot reach its parent's.
 
 ## Independent final review
 Opus 5.6 high, 2026-12-24, on `f7a49ab53e8`: PASS, 0 P0, 0 P1, 4 P2, 7 P3. All P2 are fixed with tests: one refusal for a
 missing and an unreachable id whatever the store says, a thread label holding the Android chip mark, the machine in a
-nested worker's link, and no dead actions on an artifact's own page. Accepted P3 limits: an iPhone opens an artifact only
+nested worker's link. The fourth (dead menu actions on an artifact's own page) went away with that page. Accepted P3 limits: an iPhone opens an artifact only
 from a computer it is paired with directly, and a phone chip can show an artifact's earlier title until it lists it again.
 
 ## Verification Proofs

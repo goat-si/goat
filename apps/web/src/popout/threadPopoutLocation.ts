@@ -26,6 +26,8 @@ export interface DesktopSurfacePopoutRef extends DesktopThreadPopoutRef {
   readonly surface: PopoutSurfaceKind;
   readonly environmentId: string;
   readonly targetPath?: string;
+  /** The line a file window opens at. */
+  readonly line?: number;
   readonly terminalId?: string;
   readonly diffScope?: PopoutDiffScope;
   readonly baseRef?: string;
@@ -35,38 +37,7 @@ export interface DesktopSurfacePopoutRef extends DesktopThreadPopoutRef {
 
 export type PopoutLocation =
   | ({ readonly kind: "thread" } & DesktopThreadPopoutRef)
-  | ({ readonly kind: "artifact" } & ArtifactPopoutRef)
   | ({ readonly kind: "surface" } & DesktopSurfacePopoutRef);
-
-/** An artifact on a page of its own. */
-export interface ArtifactPopoutRef {
-  readonly artifactId: string;
-  readonly machineId: string | null;
-  /** The version to show; null shows the latest. */
-  readonly version: number | null;
-}
-
-const ARTIFACT_ID = /^art_[0-9a-f]{32}$/;
-const ARTIFACT_VERSION = /^[1-9][0-9]{0,8}$/;
-
-/** The desktop bridge's reference of an artifact page: its id takes the path segment a thread's id has. */
-export function desktopArtifactPopoutRef(ref: ArtifactPopoutRef) {
-  return {
-    threadId: ref.artifactId,
-    machineId: ref.machineId,
-    surface: "artifact" as const,
-    ...(ref.version !== null ? { version: ref.version } : {}),
-  };
-}
-
-/** /popout/thread/<artifact id>?surface=artifact[&machine=][&version=], as threadPopoutUrl builds it on desktop. */
-export function buildArtifactPopoutPath(ref: ArtifactPopoutRef): string {
-  const params = new URLSearchParams();
-  if (ref.machineId !== null) params.set("machine", ref.machineId);
-  params.set("surface", "artifact");
-  if (ref.version !== null) params.set("version", String(ref.version));
-  return `${THREAD_POPOUT_PATH_PREFIX}${encodeURIComponent(ref.artifactId)}?${params.toString()}`;
-}
 
 function isValidPopoutId(value: string, max: number): boolean {
   return (
@@ -149,11 +120,6 @@ export function parsePopoutLocation(pathname: string | undefined, search: string
     if (!isValidPopoutId(machineRaw, 128)) return null;
     machineId = machineRaw;
   }
-  if (surfaceRaw === "artifact") {
-    const version = params.get("version");
-    if (!ARTIFACT_ID.test(threadId) || (version !== null && !ARTIFACT_VERSION.test(version))) return null;
-    return { kind: "artifact", artifactId: threadId, machineId, version: version === null ? null : Number(version) };
-  }
   if (!SURFACE_KINDS.has(surfaceRaw)) return null;
   const surface = surfaceRaw as PopoutSurfaceKind;
 
@@ -167,7 +133,9 @@ export function parsePopoutLocation(pathname: string | undefined, search: string
   if (surface === "file") {
     const targetPath = params.get("path");
     if (targetPath === null || !isValidSurfaceTargetPath(targetPath)) return null;
-    return { kind: "surface", threadId, machineId, surface: "file", environmentId, targetPath };
+    const line = params.get("line");
+    if (line !== null && !/^[1-9]\d{0,8}$/u.test(line)) return null;
+    return { kind: "surface", threadId, machineId, surface: "file", environmentId, targetPath, ...(line !== null ? { line: Number(line) } : {}) };
   }
 
   if (surface === "terminal") {
@@ -217,7 +185,6 @@ export function parseThreadPopoutLocation(pathname: string | undefined, search: 
   const parsed = parsePopoutLocation(pathname, search);
   if (parsed === null) return null;
   if (parsed.kind === "thread") return { threadId: parsed.threadId, machineId: parsed.machineId };
-  if (parsed.kind === "artifact") return { threadId: `__surface__:artifact:${parsed.artifactId}`, machineId: parsed.machineId };
   const discriminator = fnv1aHex(
     JSON.stringify([
       parsed.environmentId,
@@ -225,6 +192,8 @@ export function parseThreadPopoutLocation(pathname: string | undefined, search: 
       parsed.terminalId ?? "",
       parsed.diffScope ?? "",
       parsed.turnId ?? "",
+      // Added only when set, so a window opened before keeps its key.
+      ...(parsed.line === undefined && parsed.baseRef === undefined ? [] : [parsed.line ?? "", parsed.baseRef ?? ""]),
     ]),
   );
   return {
@@ -240,6 +209,7 @@ export function buildSurfacePopoutPath(ref: DesktopSurfacePopoutRef): string {
   params.set("surface", ref.surface);
   if (ref.environmentId) params.set("env", ref.environmentId);
   if (ref.targetPath !== undefined) params.set("path", ref.targetPath);
+  if (ref.line !== undefined) params.set("line", String(ref.line));
   if (ref.terminalId !== undefined) params.set("terminalId", ref.terminalId);
   if (ref.diffScope !== undefined) params.set("scope", ref.diffScope);
   if (ref.baseRef !== undefined) params.set("baseRef", ref.baseRef);

@@ -30,7 +30,7 @@ struct GoatArtifactLink: Sendable, Equatable {
                           value.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
                     version = Int(value)
                 case "host":
-                    guard host == nil, (1...128).contains(value.utf8.count), let first = value.utf8.first, Self.isWord(first),
+                    guard host == nil, (1...256).contains(value.utf8.count), let first = value.utf8.first, Self.isWord(first),
                           value.utf8.allSatisfy({ Self.isWord($0) || $0 == 45 || $0 == 46 || $0 == 95 }) else { return nil }
                     host = String(value)
                 default: return nil

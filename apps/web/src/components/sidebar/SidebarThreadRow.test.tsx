@@ -104,7 +104,7 @@ function mountSidebar(
     onRegenerateTitle: noop,
     onDelete: noop,
     onError: noop,
-    onMarkRead: async () => true,
+    onMarkThreadsRead: async () => new Set<string>(),
     providers: null,
   } as ThreadSidebarListProps;
 

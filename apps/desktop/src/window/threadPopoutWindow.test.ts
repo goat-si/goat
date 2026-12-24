@@ -14,13 +14,15 @@ import {
 import {
   createThreadPopoutManager,
   MAX_THREAD_POPOUTS,
+  parsePopoutDock,
+  parseThreadPopoutRef,
   parseThreadPopoutRequest,
   THREAD_POPOUT_CASCADE,
   THREAD_POPOUT_MIN_SIZE,
   threadOpenKey,
   threadPopoutBounds,
-  threadPopoutKey,
   threadPopoutNavigation,
+  threadPopoutKey,
   threadPopoutUrl,
   type ThreadPopoutRequest,
 } from "./threadPopoutWindow.ts";
@@ -429,21 +431,6 @@ describe("thread popout requests and placement", () => {
     assert.doesNotThrow(() => holdBackgroundThrottlingOff(contents, "thread-popouts", false));
   });
 
-  it("opens an artifact on a page of its own, one window per artifact and version, and refuses anything malformed", () => {
-    const artifactId = "art_0123456789abcdef0123456789abcdef";
-    const latest = parseThreadPopoutRequest({ threadId: artifactId, machineId: null, surface: "artifact" })!;
-    assert.deepEqual(latest, { threadId: artifactId, machineId: null, surface: "artifact" });
-    const pinned = parseThreadPopoutRequest({ threadId: artifactId, machineId: "peer-b", surface: "artifact", version: 3 })!;
-    assert.equal(
-      threadPopoutUrl("goat2://app/", pinned),
-      "goat2://app/popout/thread/" + artifactId + "?machine=peer-b&surface=artifact&version=3",
-    );
-    assert.notEqual(threadPopoutKey(pinned), threadPopoutKey({ ...pinned, version: 4 }));
-    for (const bad of [{ threadId: "thr_1" }, { version: 0 }, { version: 1.5 }, { version: "3" }, { machineId: "a/b" }]) {
-      assert.equal(parseThreadPopoutRequest({ threadId: artifactId, machineId: null, surface: "artifact", ...bad }), null);
-    }
-  });
-
   it("parses, validates, keys, builds URLs, and isolates standalone file, diff, and terminal surface popouts", () => {
     const fileRef = parseThreadPopoutRequest({
       threadId: "thr_1",
@@ -612,5 +599,36 @@ describe("thread popout requests and placement", () => {
       }),
       true,
     );
+  });
+});
+
+describe("file windows at a line and diff windows per turn", () => {
+  const file = { threadId: "t1", machineId: null, surface: "file", targetPath: "src/a.ts" };
+  const diff = { threadId: "t1", machineId: null, surface: "diff", diffScope: "turn" };
+
+  it("takes a line for a file, puts it in the page's address and refuses anything else", () => {
+    const ref = parseThreadPopoutRef({ ...file, line: 20 });
+    assert.equal(ref?.line, 20);
+    assert.equal(new URL(threadPopoutUrl("goat2://app/", ref!)).searchParams.get("line"), "20");
+    for (const line of [0, -1, 1.5, "20", 1e9, Number.NaN]) assert.equal(parseThreadPopoutRef({ ...file, line }), null);
+  });
+
+  it("gives another line, turn or base its own window, and the same one its open window", () => {
+    const key = (raw: object) => threadPopoutKey(parseThreadPopoutRef(raw)!);
+    assert.notEqual(key({ ...file, line: 10 }), key({ ...file, line: 200 }));
+    assert.equal(key({ ...file, line: 10 }), key({ ...file, line: 10 }));
+    assert.notEqual(key({ ...diff, turnId: "run-1" }), key({ ...diff, turnId: "run-2" }));
+    assert.notEqual(key({ ...diff, diffScope: "branch", baseRef: "main" }), key({ ...diff, diffScope: "branch", baseRef: "dev" }));
+  });
+});
+
+describe("handing a tab from a popout to the main window", () => {
+  it("keeps the popout only while docking, and takes a tab only as bounded text", () => {
+    const ref = { threadId: "t 1", machineId: "node-b" };
+    const link = { kind: "thread", threadId: threadOpenKey(ref), url: "goat-thread://v1/t%201" };
+    assert.deepEqual(parsePopoutDock({ dock: true }, ref), { keepOpen: false, link });
+    assert.deepEqual(parsePopoutDock({ keepOpen: true, panelTab: "{}" }, ref), { keepOpen: false, link: null });
+    assert.deepEqual(parsePopoutDock({ dock: true, keepOpen: true, panelTab: "{}" }, ref), { keepOpen: true, link: { ...link, panelTab: "{}" } });
+    for (const panelTab of [{}, 1, "x".repeat(16_385)]) assert.deepEqual(parsePopoutDock({ dock: true, panelTab }, ref).link, link);
   });
 });

@@ -2,18 +2,16 @@
 // Kept intentionally tiny (leaf imports only) so entry points in FileViewMenu, DiffPanelShell, and
 // ThreadTerminalDrawer add zero heavy dependencies to the main entry or terminal first-frame bundles.
 import { createContext, useContext } from "react";
+import { closeReservedTab, type ReservedTab } from "../auth/browserTab.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import { threadPopoutRefOfKey, threadPopoutsBridge } from "../desktop/threadPopouts.ts";
 import { hostAuthToken } from "../host/hostHttpBase.ts";
-import type { DesktopThreadPopoutRef } from "../env.d.ts";
 import { webT } from "../i18n/index.ts";
+import { threadAppLinkUrl } from "../lib/threadAppLinks.ts";
 import {
-  buildArtifactPopoutPath,
   buildSurfacePopoutPath,
   DEFAULT_POPOUT_ENVIRONMENT_ID,
-  desktopArtifactPopoutRef,
   isValidSurfaceTargetPath,
-  type ArtifactPopoutRef,
   type DesktopSurfacePopoutRef,
   type PopoutDiffScope,
   type PopoutSurfaceKind,
@@ -34,11 +32,17 @@ export interface SurfacePopoutOpenInput {
   /** Raw thread id or canonical cards key (including :remote:["nodeId","threadId"]). */
   readonly threadKey: string;
   readonly targetPath?: string | undefined;
+  /** The line a file opens at. */
+  readonly line?: number | undefined;
   readonly terminalId?: string | undefined;
   readonly diffScope?: PopoutDiffScope | undefined;
   readonly baseRef?: string | undefined;
   readonly turnId?: string | undefined;
   readonly cwd?: string | undefined;
+  /** Web: a browser tab, as a link opens, where a Pop out button opens a small window. */
+  readonly asTab?: boolean | undefined;
+  /** Web: the blank tab opened during the click, for a target known only later. */
+  readonly into?: ReservedTab | null | undefined;
 }
 
 const WEB_POPOUT_SIZES: Readonly<Record<PopoutSurfaceKind, { readonly width: number; readonly height: number }>> = {
@@ -83,6 +87,7 @@ export function toDesktopSurfacePopoutRef(input: SurfacePopoutOpenInput): Deskto
       surface: "file",
       environmentId,
       targetPath: input.targetPath,
+      ...(input.line !== undefined && Number.isInteger(input.line) && input.line > 0 && input.line < 1e9 ? { line: input.line } : {}),
     };
   }
 
@@ -124,10 +129,11 @@ export function buildWebSurfacePopoutUrl(
   loc: Pick<Location, "origin" | "search"> = window.location,
   authToken: string | null = hostAuthToken(),
 ): string {
-  return webPopoutUrl(buildSurfacePopoutPath(ref), loc, authToken);
+  return sameHostUrl(buildSurfacePopoutPath(ref), loc, authToken);
 }
 
-function webPopoutUrl(path: string, loc: Pick<Location, "origin" | "search">, authToken: string | null): string {
+/** A page of this app at the host, demo scene and access token this page uses. */
+function sameHostUrl(path: string, loc: Pick<Location, "origin" | "search">, authToken: string | null): string {
   const url = new URL(path, loc.origin);
   if (url.origin !== loc.origin) {
     throw new Error("Refused non-same-origin popout URL.");
@@ -145,6 +151,36 @@ function webPopoutUrl(path: string, loc: Pick<Location, "origin" | "search">, au
     url.hash = "token=" + encodeURIComponent(authToken);
   }
   return url.toString();
+}
+
+/** Points a tab opened during the click at this app's own page. It keeps its opener, which Return to main goes back to. */
+function pointOwnTab(tab: ReservedTab | null | undefined, url: string): boolean {
+  if (!tab || tab.closed) return false;
+  try {
+    tab.location.replace(url);
+    return true;
+  } catch {
+    closeReservedTab(tab);
+    return false;
+  }
+}
+
+function popupBlocked(): void {
+  toastManager.add({
+    type: "info",
+    title: webT("popout.surface.popupBlocked.title"),
+    description: webT("popout.surface.popupBlocked.description"),
+  });
+}
+
+/** Web: a thread by its cards key in a new browser tab, with its right panel open when asked. */
+export function openThreadInNewTab(key: string, options?: { readonly panel?: boolean; readonly into?: ReservedTab | null | undefined }): void {
+  const { threadId, machineId } = threadPopoutRefOfKey(key);
+  const url = new URL(threadAppLinkUrl({ kind: "origin", origin: window.location.origin }, threadId, machineId));
+  if (options?.panel) url.searchParams.set("panel", "1");
+  const target = sameHostUrl(url.pathname + url.search, window.location, hostAuthToken());
+  if (pointOwnTab(options?.into, target)) return;
+  if (window.open(target, "_blank") === null) popupBlocked();
 }
 
 function webPopoutWindowName(ref: DesktopSurfacePopoutRef): string {
@@ -165,17 +201,6 @@ function webPopoutWindowName(ref: DesktopSurfacePopoutRef): string {
 export async function popOutSurface(input: SurfacePopoutOpenInput): Promise<boolean> {
   const ref = toDesktopSurfacePopoutRef(input);
   if (ref === null) return false;
-  const size = WEB_POPOUT_SIZES[ref.surface];
-  return openPopoutPage(ref, () => buildWebSurfacePopoutUrl(ref), webPopoutWindowName(ref), `popup=yes,width=${size.width},height=${size.height}`);
-}
-
-/** Opens an artifact on a page of its own: a new tab in a browser, a window in the desktop app. */
-export async function popOutArtifact(ref: ArtifactPopoutRef): Promise<boolean> {
-  return openPopoutPage(desktopArtifactPopoutRef(ref), () => webPopoutUrl(buildArtifactPopoutPath(ref), window.location, hostAuthToken()), `goat2-artifact-${ref.machineId ?? "local"}-${ref.artifactId}`);
-}
-
-/** The page in a desktop window, or in a browser window (a tab without features); a toast says why when none opened. */
-async function openPopoutPage(ref: DesktopThreadPopoutRef, webUrl: () => string, name: string, features?: string): Promise<boolean> {
   const bridge = threadPopoutsBridge();
   if (bridge !== null) {
     try {
@@ -207,15 +232,13 @@ async function openPopoutPage(ref: DesktopThreadPopoutRef, webUrl: () => string,
 
   if (typeof window === "undefined" || typeof window.open !== "function") return false;
   try {
-    const url = webUrl();
+    const url = buildWebSurfacePopoutUrl(ref, window.location, hostAuthToken());
+    const size = WEB_POPOUT_SIZES[ref.surface];
     // Same-origin popup: omit noopener so popup-blocking returns null reliably and Return-to-main can focus opener.
-    const popup = window.open(url, name, features);
+    if (pointOwnTab(input.into, url)) return true;
+    const popup = input.asTab ? window.open(url, "_blank") : window.open(url, webPopoutWindowName(ref), `popup=yes,width=${size.width},height=${size.height}`);
     if (popup === null) {
-      toastManager.add({
-        type: "info",
-        title: webT("popout.surface.popupBlocked.title"),
-        description: webT("popout.surface.popupBlocked.description"),
-      });
+      popupBlocked();
       return false;
     }
     popup.focus?.();

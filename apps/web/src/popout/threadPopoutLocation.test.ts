@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildArtifactPopoutPath,
   buildSurfacePopoutPath,
   isValidSurfaceTargetPath,
   parsePopoutLocation,
@@ -127,15 +126,5 @@ describe("threadPopoutLocation (thread + standalone surface popouts)", () => {
     expect(isValidSurfaceTargetPath(" src/index.ts")).toBe(false);
     expect(isValidSurfaceTargetPath("../x")).toBe(false);
     expect(isValidSurfaceTargetPath("/abs/path")).toBe(false);
-  });
-
-  it("reads an artifact's page back and refuses a malformed one", () => {
-    const ref = { artifactId: "art_0123456789abcdef0123456789abcdef", machineId: "peer-b", version: 3 };
-    const read = (path: string) => { const url = new URL(path, "https://goat.test"); return parsePopoutLocation(url.pathname, url.search); };
-    expect(read(buildArtifactPopoutPath(ref))).toEqual({ kind: "artifact", ...ref });
-    expect(read(buildArtifactPopoutPath({ ...ref, machineId: null, version: null }))).toEqual({ kind: "artifact", ...ref, machineId: null, version: null });
-    for (const path of ["thr_1?surface=artifact", ref.artifactId + "?surface=artifact&version=0", ref.artifactId + "?surface=artifact&machine=a%2Fb"]) {
-      expect(read("/popout/thread/" + path)).toBeNull();
-    }
   });
 });
