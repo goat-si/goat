@@ -107,7 +107,7 @@ All by this lane, open to the audit, except where the brief is named.
 | 6 | Both apps: 200 cards on the first screen, with a timed test | Done |
 | 7 | Both apps: threads of a job under their job, past jobs, the same look | Done |
 | 8 | Both apps: tests against the real Rust library on a Mac | Done |
-| 9 | Findings of the code review | Android and Rust done, iOS open |
+| 9 | Findings of both code reviews | Done, except the open ones below |
 
 ## What both apps do the same way
 
@@ -161,21 +161,40 @@ a sheet size that does not change with the filter or the number of threads.
 | P2: a reconnect took finished threads out of an open sheet | They stay while the computer still counts them. A deleted thread can stay until the sheet is opened again |
 | P2: the counts of a paired computer that is away won over a live copy | Its own report is used only while it is connected |
 
-Open P2 findings:
+## Code review of `67a5abc9c5` (both apps)
+
+0 P0, 1 P1, 9 P2, 3 P3. All were on iOS, and two of them also on Android. All are fixed, each with a test that fails with the old behavior.
+
+| Finding | What happens now |
+|---|---|
+| P1, iOS: a group of an older computer that is away looked complete | It fails with Retry until the computer said hello. Android does the same for every kind of host |
+| P2, both: an open job sheet kept old threads after a reconnect | The first `external_jobs` frame of a connection loads it again |
+| P2, both: threads left out of a new list stayed in the saved one | They leave it through the path of `card_removed` |
+| P2, iOS: a group read also covered threads two levels down | Every nested coordinator has its own group read |
+| P2, iOS: `externalJobAction.failed` was ignored | It is reported, and those threads stay unread |
+| P2, iOS: news in a job after a read did not show | The sheet compares the counts |
+| P2, iOS: paging could stop without a footer | The end of the list loads, shows progress or offers Retry |
+| P2, iOS: the strings of the feature had no translations | 42 entries in 9 languages, with a test that compares them with Android |
+| P2, iOS: five paging tests skipped when nothing was sent | They fail |
+| P2, iOS: job cards were read on the main actor | Each is read once, off the main actor |
+| P3, iOS: nested sheets, Clear read, the note about more active threads | As on Android |
+
+Still open:
 
 - **Archived jobs.** Their threads have no row, and past jobs do not list archived ones. Only search finds them.
 - **Unread results of ended jobs.** The line of past jobs does not say that something in them is unread. The host sends no such count.
 - **Running filter.** It goes through all pages of a group when more threads are active than the phone holds. The page filter `active` exists, but the
   sheet keeps one cursor for all filters.
-- **Job sheet.** Android reads the cards of a job, up to 200 active ones, on the main thread.
-
-A tap on one thread that woke up reads it up to the newest known sequence.
+- **Job sheet on Android.** It reads the cards of a job, up to 200 active ones, on the main thread.
+- **Past jobs.** An open list of past jobs does not load again after a reconnect.
+- **Computers without `launch_pages`, iOS.** They can count archived helpers. Such a sheet ends with Retry although every thread is there.
+- **A deleted thread** can stay in an open sheet until it is opened again.
 
 ## Active Branches/SHAs
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `goat/9f2efdd0` | Mobile lane 2B+3C | Rust, Android and iOS | `4af57f55fd`, not pushed (2026-12-25) |
+| `goat/9f2efdd0` | Mobile lane 2B+3C | Rust, Android and iOS | The head of the pull request |
 | `goat/916db042` | Lane 3A | Host side of external jobs, #7302 | `b16c7ba21e`. Its contract is the one used here |
 
 After #7302 lands and the bindings are generated again, the iOS app needs a case for `external_jobs` in both switches that list every generated
@@ -184,14 +203,15 @@ frames by their type before that router, so jobs do not wait for it.
 
 ## Verification Proofs
 
-Observed at `4af57f55fd` on 2026-12-25, before the merge of `goat2`:
+The results for the final commit are in the pull request. Observed before the last merge of `goat2`, on 2026-12-25:
 
-- `cargo test` for `goat2-client-core`, `goat2-client-cache` and `goat2-client-ffi`: 1,667 passed, 0 failed. Clippy with `-D warnings`: passed.
-- Android `testPreviewDebugUnitTest`: 6,107 tests, 0 failures.
-- The Android tests of this feature against the real Rust library on a Mac: 63 tests, 0 failures.
-- With the old behavior put back, five of the new Android tests failed.
+- `67a5abc9c5`: `cargo test` for `goat2-client-core`, `goat2-client-cache` and `goat2-client-ffi`: 1,676 passed. Clippy with `-D warnings`, discipline and
+  ratchets passed.
+- `0493ed78a3`: Android `testPreviewDebugUnitTest`: 6,135 tests, 0 failures. Tests of this feature against the real Rust library on a Mac: 68, 0 failures.
+- `e6608770a2`: `swift test` without three Inbox link tests that hang: 6,972 XCTest tests, 92 skipped, 0 failures, and 904 Swift Testing tests. Tests of this
+  feature against the real Rust library on a Mac: 121, 0 failures.
 
-NOT RUN: a real host with jobs or group counts, a phone, an emulator, TalkBack and VoiceOver, release builds.
+NOT RUN: a real host with jobs or group counts, a phone, an emulator, TalkBack and VoiceOver, release builds, the iOS app linked with the Rust library.
 
 ## Open Gaps
 
