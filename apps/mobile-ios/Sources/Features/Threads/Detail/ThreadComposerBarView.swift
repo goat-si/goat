@@ -365,8 +365,8 @@ public struct ThreadComposerBarView: View {
                 cursorRequest = end
             }
 
+            // Without an animation: the capsule, the text in it and the messages above take their new places in one frame.
             composerCapsule
-                .animation(.snappy(duration: 0.18), value: layoutMode)
         }
         // The '$', '@' and '/' menus float above the composer, out of its layout (RN ComposerPopoverAnchor.tsx:16-23).
         .composerFloatingMenus {
@@ -497,7 +497,7 @@ public struct ThreadComposerBarView: View {
     @ViewBuilder
     private var plainComposerField: some View {
         #if os(iOS)
-        ComposerTextEditor(
+        ComposerQuietEditor(shownText: viewModel.composerText, owner: ObjectIdentifier(viewModel), editor: ComposerTextEditor(
             text: Binding(
                 get: { viewModel.composerText },
                 set: { next in
@@ -536,7 +536,8 @@ public struct ThreadComposerBarView: View {
                 guard viewModel.canSendDraft else { return }
                 send(alternate ? .alternate : .primary)
             }
-        )
+        ))
+        .equatable()
         .frame(maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.height

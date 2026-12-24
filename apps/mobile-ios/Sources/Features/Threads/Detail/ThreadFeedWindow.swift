@@ -1,0 +1,139 @@
+import Foundation
+
+/// Which rows of the feed are laid out. The rest stand as two empty spaces, one above and one below, of the height those rows
+/// had, or are likely to have.
+///
+/// A LazyVStack gives all rows it has not laid out the average height of those it has. One long reply then moved the
+/// end of the feed by many screens, under the reader's finger too. Here an unknown height is a guess about that one row, and
+/// ThreadFeedOffsetKeeper takes up the difference in the layout pass that learns the real one.
+struct ThreadFeedWindow {
+    /// Laid out this many visible heights beyond the screen, once less than near is left.
+    static let reach: CGFloat = 2
+    static let near: CGFloat = 1
+    /// Rows further away than this can go. They go together, once there are `spare` of them or they are `spareHeight` high.
+    static let keep: CGFloat = 3.5
+    static let spare = 48
+    static let spareHeight: CGFloat = 8
+    /// New rows next to laid out ones join them up to this number. More come in as the reader gets near.
+    static let mostJoined = 64
+    static let atLeast = 4
+
+    private(set) var ids: [String] = []
+    /// The row above the first one.
+    private var before: String?
+    private(set) var reachesEnd = true
+    private(set) var heights: [String: CGFloat] = [:]
+    /// What rows that were never laid out are likely to measure.
+    private var guesses: [String: CGFloat] = [:]
+    private var width: CGFloat = 0
+
+    var isEmpty: Bool { ids.isEmpty }
+
+    mutating func note(height: CGFloat, of rowID: String) { heights[rowID] = height }
+
+    /// Heights count for one width only.
+    mutating func note(width: CGFloat) {
+        guard abs(width - self.width) > 0.5 else { return }
+        if self.width > 0 { heights = [:] }
+        self.width = width
+    }
+
+    func height(of row: ThreadFeedRow) -> CGFloat { heights[row.id] ?? guesses[row.id] ?? row.likelyHeight }
+
+    func height(of rows: ArraySlice<ThreadFeedRow>) -> CGFloat { rows.reduce(0) { $0 + height(of: $1) } }
+
+    /// The rows to lay out now. Rows come, go and change their ID between two calls.
+    mutating func resolve(_ rows: [ThreadFeedRow], following: Bool, viewport: CGFloat) -> Range<Int> {
+        guard !rows.isEmpty else {
+            ids = []
+            before = nil
+            reachesEnd = true
+            return 0..<0
+        }
+        for row in rows where heights[row.id] == nil && guesses[row.id] == nil { guesses[row.id] = row.likelyHeight }
+        var range = known(in: rows) ?? tail(of: rows, viewport: viewport)
+        let most = max(Self.mostJoined, ids.count)
+        if range.count > most {
+            range = following && reachesEnd ? range.upperBound - most..<range.upperBound : range.lowerBound..<range.lowerBound + most
+        }
+        hold(range, in: rows)
+        return range
+    }
+
+    private func known(in rows: [ThreadFeedRow]) -> Range<Int>? {
+        guard !ids.isEmpty else { return nil }
+        let mine = Set(ids)
+        let above = before.flatMap { id in rows.lastIndex { $0.id == id } }
+        guard let first = rows.firstIndex(where: { mine.contains($0.id) }), let last = rows.lastIndex(where: { mine.contains($0.id) }) else {
+            // All of them are gone, or have new IDs. What stands below the row above takes their place.
+            guard let above, above + 1 < rows.count else { return nil }
+            return above + 1..<(reachesEnd ? rows.count : min(rows.count, above + 1 + max(Self.atLeast, ids.count)))
+        }
+        let lower = above.map { $0 < first ? $0 + 1 : first } ?? first
+        return lower..<(reachesEnd ? rows.count : last + 1)
+    }
+
+    private func tail(of rows: [ThreadFeedRow], viewport: CGFloat) -> Range<Int> {
+        var start = rows.count, height: CGFloat = 0
+        while start > 0, height < viewport * (1 + Self.reach) || rows.count - start < Self.atLeast {
+            start -= 1
+            height += self.height(of: rows[start])
+        }
+        return start..<rows.count
+    }
+
+    private mutating func hold(_ range: Range<Int>, in rows: [ThreadFeedRow]) {
+        ids = rows[range].map(\.id)
+        before = range.lowerBound > 0 ? rows[range.lowerBound - 1].id : nil
+        reachesEnd = range.upperBound == rows.count
+    }
+
+    /// Lays out the end of the feed next. Returns whether that changes anything.
+    mutating func showEnd(of rows: [ThreadFeedRow], viewport: CGFloat) -> Bool {
+        guard !reachesEnd else { return false }
+        hold(tail(of: rows, viewport: viewport), in: rows)
+        return true
+    }
+
+    /// Lays out the rows around this one next.
+    mutating func show(_ index: Int, in rows: [ThreadFeedRow], viewport: CGFloat) {
+        var lower = index, upper = index + 1, height: CGFloat = 0
+        while lower > 0, height < viewport * Self.reach { lower -= 1; height += self.height(of: rows[lower]) }
+        height = 0
+        while upper < rows.count, height < viewport * Self.reach { height += self.height(of: rows[upper]); upper += 1 }
+        hold(lower..<upper, in: rows)
+    }
+
+    /// The reader sees the part of the feed between top and bottom. `edges` is where the laid out rows begin and end in it.
+    /// Returns whether other rows are to be laid out.
+    mutating func cover(top: CGFloat, bottom: CGFloat, edges: ClosedRange<CGFloat>, in rows: [ThreadFeedRow]) -> Bool {
+        guard let range = known(in: rows), !range.isEmpty, bottom > top else { return false }
+        let screen = bottom - top
+        var lower = range.lowerBound, upper = range.upperBound, start = edges.lowerBound, end = edges.upperBound
+        if start > top - screen * Self.near {
+            while lower > 0, start > top - screen * Self.reach { lower -= 1; start -= height(of: rows[lower]) }
+        }
+        if end < bottom + screen * Self.near {
+            while upper < rows.count, end < bottom + screen * Self.reach { end += height(of: rows[upper]); upper += 1 }
+        }
+        var first = lower, last = upper, above: CGFloat = 0, below: CGFloat = 0
+        while first < upper - 1, start + above + height(of: rows[first]) < top - screen * Self.keep { above += height(of: rows[first]); first += 1 }
+        if first - lower >= Self.spare || above >= screen * Self.spareHeight { lower = first }
+        while last > lower + 1, end - below - height(of: rows[last - 1]) > bottom + screen * Self.keep { last -= 1; below += height(of: rows[last]) }
+        if upper - last >= Self.spare || below >= screen * Self.spareHeight { upper = last }
+        guard lower..<upper != range else { return false }
+        hold(lower..<upper, in: rows)
+        return true
+    }
+}
+
+extension ThreadFeedRow {
+    /// A guess, for a row that was never laid out. It only decides how long the scroll bar is.
+    var likelyHeight: CGFloat {
+        guard case .message(let row) = self else { return 32 }
+        let text = row.message.item.body
+        // A Hangul letter has three bytes and one UTF-16 unit, and is as wide as two Latin ones. 45 of those fill a line.
+        let width = CGFloat(text.utf8.count + text.utf16.count) / 2
+        return (row.message.item.role == .user ? 78 : 56) + width / 45 * 22 + CGFloat(text.utf8.count { $0 == 0x0A }) * 14.6
+    }
+}
