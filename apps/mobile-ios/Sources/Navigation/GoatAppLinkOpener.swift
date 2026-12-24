@@ -3,12 +3,15 @@ import SwiftUI
 /// Links to a place in the app (`goat2://threads/<machine>/<thread>`). A message can come from an agent or another person, so only
 /// what the shared classifier calls a place in the app opens. Pairing, sign-in, approvals and prepared actions do not.
 enum GoatAppLink {
-    private static let schemes: Set<String> = ["goat2", "goat"]
+    private static let schemes: Set<String> = ["goat2", "goat", GoatArtifactLink.scheme]
 
     static func isAppLink(_ url: URL) -> Bool { url.scheme.map { schemes.contains($0.lowercased()) } ?? false }
 
     /// Nil for a link that names no place in the app or one a message must not lead to.
     static func destination(of url: URL) -> GoatDeepLink? {
+        if url.scheme?.lowercased() == GoatArtifactLink.scheme {
+            return GoatArtifactLink(url.absoluteString).map { .route($0.route(machineID: $0.host ?? "")) }
+        }
         guard isAppLink(url), case .context = RustRichMarkdownBridge.classifyMarkdownLink(url.absoluteString),
               let link = GoatDeepLink.parse(url) ?? sharedPlace(url) else { return nil }
         // The classifier already refuses the links that end in a pairing. This holds if the two ever disagree.
@@ -36,7 +39,7 @@ extension WorkspaceViewModel {
     /// to the system. An app link never goes there, since the system would open it without the check.
     func openLink(_ url: URL, context: InAppWebLinkContext?, openExternal: (URL) -> Void) -> Bool {
         guard GoatAppLink.isAppLink(url) else { return openWebLink(url, context: context, openExternal: openExternal) }
-        if !openAppLink(url) {
+        if !openAppLink(url, context: context) {
             _ = navigator.aboveLocalSheets { navigator in
                 navigator.linkAlert = .noPage
                 return true
@@ -48,13 +51,28 @@ extension WorkspaceViewModel {
     /// Opens a link to a place in the app inside this app. A development build registers another scheme, and the system would
     /// hand the link to whichever GOAT app owns it.
     @discardableResult
-    func openAppLink(_ url: URL) -> Bool {
+    func openAppLink(_ url: URL, context: InAppWebLinkContext? = nil) -> Bool {
+        if let artifact = GoatArtifactLink(url.absoluteString) { return openArtifact(artifact, context: context) }
         guard let link = GoatAppLink.destination(of: url) else { return false }
         guard GoatDeepLink.namesMachine(url) else { return show(link) }
         // A copied thread link names its computer by another id than the app does.
         Task { @MainActor [weak self] in
             guard let self else { return }
             _ = self.show(await link.resolvingPushMachine(with: self.client))
+        }
+        return true
+    }
+
+    /// The artifact in its viewer: on the computer the link names, by the id this phone paired it under, else on the
+    /// computer of the message.
+    private func openArtifact(_ artifact: GoatArtifactLink, context: InAppWebLinkContext?) -> Bool {
+        guard let host = artifact.host else {
+            let here = [context?.environmentID, webLinkContext?.environmentID, activeMachine?.id].compactMap { $0 }.first { !$0.isEmpty }
+            return here.map { show(.route(artifact.route(machineID: $0))) } ?? false
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = self.show(await GoatDeepLink.route(artifact.route(machineID: host)).resolvingPushMachine(with: self.client))
         }
         return true
     }
@@ -78,7 +96,8 @@ extension WorkspaceViewModel {
         case .route(.artifactViewer(let params)):
             guard let viewer = ArtifactViewerDestination.viewerRoute(from: params) else { return false }
             let named = ArtifactViewerRoute(
-                machineID: viewer.machineID, machineLabel: machines.first { $0.id == viewer.machineID }?.name ?? viewer.machineID, artifactID: viewer.artifactID
+                machineID: viewer.machineID, machineLabel: machines.first { $0.id == viewer.machineID }?.name ?? viewer.machineID, artifactID: viewer.artifactID,
+                version: viewer.version
             )
             return navigator.aboveLocalSheets { $0.navigate(ArtifactViewerDestination.route(for: named)) }
         default: return navigator.aboveLocalSheets { $0.open(link) }

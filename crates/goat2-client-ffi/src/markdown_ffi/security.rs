@@ -115,6 +115,7 @@ fn is_allowed_scheme(scheme: &str) -> bool {
             | "t3-citation"
             | "goat-context"
             | "t3-context"
+            | "goat-artifact"
     )
 }
 

@@ -25,6 +25,9 @@ import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 import { TimelineRowCtx } from "./timelineRowContext";
 import { useTurnItemDetail } from "../../state/queries.ts";
 import { openArtifactInThreadPanel } from "../../rightPanel/artifactPanel.ts";
+import { isPanelMounted } from "../../rightPanel/mountedPanels.ts";
+import { popOutArtifact } from "../../popout/surfacePopout.ts";
+import { isHostedBrowserOrigin } from "../../hosted/hostedRuntime.ts";
 import { usePanelThreadId } from "../../rightPanel/panelThreadContext.ts";
 import { artifactOfResult, type TurnArtifactTarget } from "./turnArtifactTargets.ts";
 
@@ -237,13 +240,20 @@ export function ArtifactChip(props: {
   );
 }
 
-/** The panel thread's right panel (that version) when a thread view holds it, else the Artifacts page's panel. */
+/** The panel thread's right panel (that version), or a new tab while no layout draws it; without one, the Artifacts page. */
 export function openArtifactWhereThePersonIs(
   tab: { readonly artifactId: string; readonly machine: MachineRef | null; readonly title: string; readonly version: number | null },
   panelThreadId: string | null,
 ) {
-  if (panelThreadId !== null) openArtifactInThreadPanel(panelThreadId, tab);
+  if (panelThreadId !== null) openArtifactFromLink(tab, panelThreadId);
   else openInArtifacts(tab);
+}
+
+/** A link's artifact: the panel around the message when a layout on this page draws it, else a new tab. Hosted web keeps
+ *  its sign-in in the page (hosted/hostedAuth.ts), which a new tab would not have: it shows the Artifacts page instead. */
+export function openArtifactFromLink(tab: Parameters<typeof openArtifactWhereThePersonIs>[0], panelThreadId: string | null): void {
+  if (panelThreadId !== null && isPanelMounted(panelThreadId)) openArtifactInThreadPanel(panelThreadId, tab);
+  else if (!isHostedBrowserOrigin() || !openInArtifacts(tab)) void popOutArtifact({ artifactId: tab.artifactId, machineId: tab.machine?.nodeId ?? null, version: tab.version });
 }
 
 /** The chip under a live visual or page the person saved as an artifact (artifacts/savedArtifacts.ts). */

@@ -60,6 +60,7 @@ import { forgetLinkedThreadKey, isLinkedThreadKey } from "./linkedThreadKeys.ts"
 import { LazyAgentsPanel, LazyNativeAgentView } from "./thread-mode/agentsPanelLazy.tsx";
 import { projectNamesOf, ThreadSidebarCards } from "./thread-mode/sidebarCards.tsx";
 import { PanelThreadContext } from "../rightPanel/panelThreadContext.ts";
+import { useMountedPanel } from "../rightPanel/mountedPanels.ts";
 import { ThreadColumn } from "./thread-mode/ThreadColumn.tsx";
 import { useThreadMux } from "./thread-mode/useThreadMux.tsx";
 import { PopOutThreadButton } from "../desktop/PopOutThreadButton.tsx";
@@ -340,6 +341,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const sidebarProjects = hostProjects.projects.length ? hostProjects.projects : client.sidebarProjects ?? hostProjects.projects;
   // P3-W: v1's right panel for the open thread (tab list per thread, kept on this device by v1's rightPanelStore).
   const rightPanel = useThreadRightPanel(ui.threadId);
+  useMountedPanel(ui.threadId);
   const boardHere = boardCapable && selected !== null;
   const boardShown = useThreadBoardShown(ui.threadId);
   const nativePlace = ui.nativeAgent?.parentThreadId === ui.threadId ? ui.nativeAgent : null;

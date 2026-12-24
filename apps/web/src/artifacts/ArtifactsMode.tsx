@@ -28,6 +28,7 @@ import { filterArtifacts, type ArtifactFilters } from "./artifactFilters.ts";
 import { useArtifactMachines } from "./artifactMachines.ts";
 import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, type ArtifactDestination } from "./navigation.ts";
 import { useArtifactScopes } from "./useArtifacts.ts";
+import { useMountedPanel } from "../rightPanel/mountedPanels.ts";
 import { deleteArtifact, setArtifactStarred } from "./api.ts";
 import { ArtifactQuickActions } from "./ArtifactQuickActions.tsx";
 import { Popover, PopoverPopup, PopoverTrigger } from "../surfaces.ts";
@@ -171,6 +172,7 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
   const titlebarLayout = useTitlebarLeftLayout();
   const sidebarWidth = useThreadSidebarWidth({ insetLeft: titlebarLayout.insetLeft, railWidth: RAIL_WIDTH });
   const panel = useThreadRightPanel(ARTIFACTS_PAGE_PANEL_ID);
+  useMountedPanel(ARTIFACTS_PAGE_PANEL_ID);
   const active = useThreadPanelArtifact(ARTIFACTS_PAGE_PANEL_ID);
   const projectTitle = useLatest(props.projectTitle);
   const onOpen = useLatest((target: ArtifactDestination, newTab = false) => (newTab ? openArtifactInThreadPanel : replaceArtifactInThreadPanel)(ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab(target)));

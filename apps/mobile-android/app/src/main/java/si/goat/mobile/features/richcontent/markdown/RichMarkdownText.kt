@@ -254,6 +254,7 @@ internal fun openInAppMarkdownLink(
         }
         return navigator.openLinkedThread(threadLinkRoute(target.ref.threadId, target.ref.environmentId))
     }
+    parseArtifactLinkHref(href)?.let { return navigator.openArtifactLink(it, scope?.environmentId) }
     val appLink = messageAppLink(href)
     if (appLink != null) {
         if (!navigator.canOpenLink(appLink)) return false

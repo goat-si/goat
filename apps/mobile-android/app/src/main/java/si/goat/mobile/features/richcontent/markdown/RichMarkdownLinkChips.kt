@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.takeOrElse
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -38,6 +39,8 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.artifacts.artifactIcon
+import si.goat.mobile.features.artifacts.kindLabelResOrNull
 import si.goat.mobile.features.richcontent.math.rememberInlineMathContent
 
 /** Annotation over an inline source-control brand icon placeholder (item = forge kind, e.g. `"github"`). */
@@ -133,7 +136,10 @@ internal fun rememberRichMarkdownInlineContent(
                 val iconSp = (baseSp * 0.90f).coerceIn(12f, 20f)
 
                 for (label in threadChipLabels) {
-                    val clipped = if (label.length > 28) label.take(27) + "\u2026" else label
+                    val chip = decodeReferenceChip(label)
+                    val kind = chip.artifactKind?.let(::kindLabelResOrNull)?.let(appContext::getString)
+                    val title = if (chip.label.length > 28) chip.label.take(27) + "\u2026" else chip.label
+                    val clipped = listOfNotNull(title, kind, chip.version?.let { "v$it" }).joinToString(" \u00b7 ")
                     val weightedEm = clipped.sumOf { ch -> if (isCjkOrHangulChar(ch)) 1.05 else 0.62 }.toFloat()
                     val widthEm = (weightedEm + 2.6f).coerceIn(4.2f, 22.0f).em
                     put(
@@ -145,7 +151,7 @@ internal fun rememberRichMarkdownInlineContent(
                                 placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
                             ),
                         ) {
-                            ThreadChipInlineView(clipped = clipped, colors = colors)
+                            ThreadChipInlineView(clipped = clipped, icon = chip.artifactKind?.let { artifactIcon(it.ifEmpty { "markdown" }) } ?: Icons.Outlined.Forum, colors = colors)
                         },
                     )
                 }
@@ -205,6 +211,7 @@ internal fun rememberRichMarkdownInlineContent(
 @Composable
 private fun ThreadChipInlineView(
     clipped: String,
+    icon: ImageVector,
     colors: GoatColorTokens,
 ) {
     Surface(
@@ -218,7 +225,7 @@ private fun ThreadChipInlineView(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Icon(
-                imageVector = Icons.Outlined.Forum,
+                imageVector = icon,
                 contentDescription = null,
                 tint = colors.foregroundMuted,
                 modifier = Modifier.size(12.dp),

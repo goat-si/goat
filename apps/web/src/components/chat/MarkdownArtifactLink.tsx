@@ -1,0 +1,107 @@
+// An artifact named in a message (`[title](goat-artifact://v1/<id>)`, @goat2/shared/artifactLinks): a chip with the
+// artifact's own title and kind once this app knows them, the link's words until then. A click opens it in the right
+// panel around the message, or in a new tab where no panel is on screen. The link only names the artifact: what it shows
+// comes from the host's artifact reads, so an id that is gone stays a plain chip whose viewer says so.
+import { use } from "react";
+import type { MachineRef } from "@goat2/contracts-rs";
+import type { ScopedThreadRef } from "@goat2/contracts";
+import { formatArtifactLink, type ArtifactLink } from "@goat2/shared/artifactLinks";
+import { ArtifactKindIcon } from "../../artifacts/ArtifactIcons.tsx";
+import { useArtifactsFeed } from "../../artifacts/api.ts";
+import { findArtifact } from "../../artifacts/artifactGroups.ts";
+import { internMachine } from "../../artifacts/artifactMachines.ts";
+import { useArtifactScopes } from "../../artifacts/useArtifacts.ts";
+import { findLocalFleetMachine } from "../../fleet/localMachine.ts";
+import { useFleetFeed } from "../../fleet/useFleetFeed.ts";
+import type { ArtifactsFeed } from "../../host/artifacts.ts";
+import type { HostClient } from "../../host/client.ts";
+import { useOptionalHostClient } from "../../host/HostProvider.tsx";
+import { useWebT } from "../../i18n/index.ts";
+import { PanelThreadContext } from "../../rightPanel/panelThreadContext.ts";
+import { ContextChip, ContextChipLabel } from "../ContextChip.tsx";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip.tsx";
+import { openArtifactFromLink, useThreadMachine } from "./TurnArtifactCards.tsx";
+
+const KINDS = new Set(["html", "markdown", "svg", "mermaid", "chart_json", "code"]);
+
+interface MarkdownArtifactLinkProps {
+  readonly link: ArtifactLink;
+  readonly label: string;
+  readonly threadRef?: ScopedThreadRef | undefined;
+}
+
+export function MarkdownArtifactLink(props: MarkdownArtifactLinkProps) {
+  const client = useOptionalHostClient();
+  if (client === null) return <span>{props.label}</span>;
+  return props.link.host === null ? <UnscopedArtifactLink {...props} client={client} /> : <MachineArtifactLink {...props} client={client} host={props.link.host} />;
+}
+
+/** A link that names its machine opens there and nowhere else. Anyone can write one into a message, so drawing it asks
+ *  that machine nothing: it shows what this app already holds, and only a click reads from the machine. */
+function MachineArtifactLink(props: MarkdownArtifactLinkProps & { readonly client: HostClient; readonly host: string }) {
+  const { snapshot } = useFleetFeed();
+  const local = findLocalFleetMachine(snapshot)?.status.machine.nodeId ?? null;
+  const listed = snapshot?.machines.find((m) => m.status.machine.nodeId === props.host)?.status.machine;
+  const machine = props.host === local ? null : internMachine({ nodeId: props.host, name: listed?.name ?? props.host });
+  const feed = useArtifactsFeed(props.client);
+  return machine === null ? <HeldArtifactLinkChip {...props} machines={[null]} /> : <ArtifactLinkChip {...props} feed={feed} machines={[machine]} />;
+}
+
+/** A link without a machine: the one the message's thread runs on, then this one. */
+function UnscopedArtifactLink(props: MarkdownArtifactLinkProps & { readonly client: HostClient }) {
+  const machine = useThreadMachine(props.client, props.threadRef ? String(props.threadRef.threadId) : null);
+  return <HeldArtifactLinkChip {...props} machines={machine === null ? [null] : [machine, null]} />;
+}
+
+type Machines = readonly [MachineRef | null, ...(MachineRef | null)[]];
+
+function HeldArtifactLinkChip(props: MarkdownArtifactLinkProps & { readonly client: HostClient; readonly machines: Machines }) {
+  return <ArtifactLinkChip {...props} feed={useArtifactScopes(props.client, props.machines)} />;
+}
+
+function ArtifactLinkChip(props: MarkdownArtifactLinkProps & { readonly feed: ArtifactsFeed; readonly machines: Machines }) {
+  const { link, machines, feed } = props;
+  const t = useWebT();
+  const panel = use(PanelThreadContext) ?? (props.threadRef ? String(props.threadRef.threadId) : null);
+  const held = machines.find((m) => findArtifact(feed, m, link.artifactId) !== null);
+  const machine = held === undefined ? machines[0] : held;
+  const record = findArtifact(feed, machine, link.artifactId);
+  const title = record?.title.trim() || props.label.trim() || t("artifacts.chip.untitled");
+  const kind = record?.kind ?? null;
+  const kindLabel = kind === null ? null : t(("artifacts.kind." + (KINDS.has(kind) ? kind : "code")) as "artifacts.kind.html");
+  const version = link.version === null ? null : t("artifacts.viewer.version", { version: link.version });
+  const badge = [kindLabel, version].filter((part) => part !== null).join(" · ");
+  const detail = [
+    kindLabel ?? t("artifacts.chip.untitled"),
+    version,
+    machine === null ? null : machine.name || machine.nodeId,
+  ].filter((part) => part !== null).join(" · ");
+  const tooltip = t("artifacts.chip.open", { title, status: detail });
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        data-slot="context-chip"
+        render={
+          <ContextChip
+            kind="thread"
+            render={
+              <button
+                type="button"
+                data-markdown-artifact-link={link.artifactId}
+                data-markdown-artifact-host={machine?.nodeId}
+                data-markdown-copy={formatArtifactLink(link, title)}
+                aria-label={tooltip}
+                onClick={() => openArtifactFromLink({ artifactId: link.artifactId, machine, title, version: link.version }, panel)}
+              />
+            }
+          />
+        }
+      >
+        <ArtifactKindIcon kind={kind ?? "markdown"} />
+        <ContextChipLabel>{title}</ContextChipLabel>
+        {badge === "" ? null : <span data-markdown-artifact-kind={kind ?? undefined} className="shrink-0 text-muted-foreground">{badge}</span>}
+      </TooltipTrigger>
+      <TooltipPopup side="top">{tooltip}</TooltipPopup>
+    </Tooltip>
+  );
+}

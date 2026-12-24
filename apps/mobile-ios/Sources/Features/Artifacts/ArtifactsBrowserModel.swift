@@ -58,6 +58,7 @@ public final class ArtifactsBrowserModel {
         }
         do {
             let records = try await client.listArtifacts(machineID: machineID)
+            KnownArtifacts.shared.remember(records)
             guard generation == listGeneration else { return }
             cacheEpoch = client.artifactCacheEpoch(machineID: machineID)
             pinnedIDs = await client.cachedPinnedArtifactIDs(machineID: machineID, records: records)

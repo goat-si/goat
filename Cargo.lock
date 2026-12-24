@@ -1851,6 +1851,9 @@ dependencies = [
 [[package]]
 name = "goat2-client-markdown"
 version = "0.0.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "goat2-client-rich"

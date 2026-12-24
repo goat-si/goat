@@ -932,3 +932,54 @@ async fn unattended_tainted_downgraded_and_restricted_cases_stay_strictly_denied
     win.shutdown().await;
     hub.shutdown().await;
 }
+
+/// The report of a task another machine started is read there, so the link of the artifact it made names
+/// this machine. The task still reaches no other thread's artifacts here, and a launch nobody vouched for
+/// is not told the machine's id.
+#[tokio::test]
+async fn a_remote_tasks_artifact_link_names_the_machine_that_keeps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path(), WIN_NODE).await;
+    let call = async |thread: &ThreadId, path: &str, args: serde_json::Value| {
+        let caller = active_caller(&host, thread, RunId::new("run_art"), ThreadKind::Worker);
+        crate::mcp::artifacts::handle_host(&host, &caller, path, args)
+            .await
+            .unwrap()
+    };
+    let note = json!({"title":"Report","kind":"markdown","text":"x","clientRequestId":"make"});
+    let made = async |thread: &ThreadId| match call(thread, "artifact.create", note.clone()).await {
+        SurfaceResult::Ok { value, .. } => value,
+        other => panic!("{other:?}"),
+    };
+    for (id, vouched) in [("thr_vouched", true), ("thr_unvouched", false)] {
+        let task = create_remote_launched(
+            &host,
+            id,
+            ThreadKind::Worker,
+            RuntimeMode::FullAccess,
+            None,
+            RemoteWorkKind::Task,
+            vouched,
+            true,
+        );
+        let value = made(&task).await;
+        let artifact = value["artifact"]["artifactId"].as_str().unwrap();
+        let machine = if vouched {
+            format!("?host={WIN_NODE}")
+        } else {
+            String::new()
+        };
+        assert_eq!(
+            value["link"],
+            format!("[Report](goat-artifact://v1/{artifact}{machine})"),
+            "{id}"
+        );
+        let local = create_local_thread(&host, &format!("{id}_local"), RuntimeMode::FullAccess);
+        let private = made(&local).await["artifact"]["artifactId"].clone();
+        match call(&task, "artifact.read", json!({"artifactId":private})).await {
+            SurfaceResult::Error { error } => assert_eq!(error.reason, "capability_denied"),
+            other => panic!("{id}: {other:?}"),
+        }
+    }
+    host.shutdown().await;
+}

@@ -26,6 +26,7 @@ import { dispatchDailyShortcut, dispatchForwardedCommand, liveDailyShortcutLooku
 import { mayMatchDailyShortcutEvent, modShortcutLabel } from "../ui-state/shortcuts.ts";
 import { resolveV1Navigation } from "../ui-state/v1Navigation.ts";
 import { subscribeBotPanelFileOpens } from "../bot-home/botPanelFileOpens.ts";
+import { useMountedPanel } from "../rightPanel/mountedPanels.ts";
 import { Face } from "../bot-home/Face.tsx";
 import { BOT_HOME_MACHINES_SETTINGS_PATH } from "../bot-home/BotOverviewComputers.tsx";
 import { BotSidebar } from "../bot-home/BotSidebar.tsx";
@@ -214,6 +215,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   // timeline's file links and turn diffs write to it.
   const botPanelThreadId = bot ? botThreadKey(bot) : null;
   const botDiffPanel = useThreadRightPanel(botPanelThreadId);
+  useMountedPanel(ui.mode === "bots" ? botPanelThreadId : null);
   const openPalette = () => openCommandPalette();
 
   const toggleDesktopSidebar = () => setUi((s) => ({ sidebarOpen: !s.sidebarOpen }));

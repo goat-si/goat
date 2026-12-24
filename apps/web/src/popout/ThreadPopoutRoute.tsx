@@ -27,6 +27,8 @@ const SurfacePopoutViews = lazy(() =>
   import("./SurfacePopoutViews.tsx").then((m) => ({ default: m.SurfacePopoutViews })),
 );
 
+const ArtifactPopoutView = lazy(() => import("./ArtifactPopoutView.tsx").then((m) => ({ default: m.ArtifactPopoutView })));
+
 export interface ThreadPopoutRouteProps {
   /** Optional location override for isolated browser tests. */
   readonly locationOverride?: { readonly pathname: string; readonly search: string };
@@ -45,6 +47,10 @@ export function ThreadPopoutRoute({ locationOverride }: ThreadPopoutRouteProps =
               <V1AppRootOverlay>
                 {target === null ? (
                   <PopoutMessage kind="unavailable" onClose={() => window.close()} />
+                ) : target.kind === "artifact" ? (
+                  <Suspense fallback={<PopoutWindowFrame header={null}><PopoutMessage kind="loading" /></PopoutWindowFrame>}>
+                    <ArtifactPopoutView popout={target} />
+                  </Suspense>
                 ) : target.kind === "surface" ? (
                   <Suspense fallback={<SurfacePopoutLoadingFrame surface={target.surface} />}>
                     <SurfacePopoutViews popout={target} />

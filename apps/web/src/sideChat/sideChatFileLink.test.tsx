@@ -16,6 +16,7 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { setGoat2FilesClient } from "../files/hostFiles.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import { threadKey } from "../host/threadIdentity.ts";
+import { holdMountedPanel } from "../rightPanel/mountedPanels.ts";
 import { PanelThreadContext, usePanelThreadId, usePanelThreadRef } from "../rightPanel/panelThreadContext.ts";
 import { selectThreadDiffPanelSelection, useDiffPanelStore } from "../diffPanelStore.ts";
 import { ViewedToolImages } from "../components/chat/ViewedToolImages.tsx";
@@ -150,6 +151,9 @@ function mountSideTimeline(options: {
   // Pre-open the Side Chat tab in the parent thread's Right Panel (mirrors real UI).
   useRightPanelStore.getState().openSideChat(parentRef, { threadId: sideThreadKey, title: "Side 1" });
 
+  // The thread view around the timeline draws this panel (ThreadMode useMountedPanel).
+  const releasePanel = holdMountedPanel(options.passExplicitPanelThreadId ? parentThreadKey : sideThreadKey);
+
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
@@ -190,6 +194,7 @@ function mountSideTimeline(options: {
     host.remove();
     client.close();
     setGoat2FilesClient(null);
+    releasePanel();
   };
   return { client, host, parentRef, sideRef, sideThreadKey };
 }

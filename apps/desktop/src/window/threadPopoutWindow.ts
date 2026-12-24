@@ -18,6 +18,7 @@ export const SURFACE_POPOUT_DEFAULT_SIZES = {
   file: { width: 920, height: 700 },
   diff: { width: 920, height: 700 },
   terminal: { width: 820, height: 560 },
+  artifact: { width: 920, height: 700 },
 } as const;
 export const THREAD_POPOUT_MIN_SIZE = { width: 380, height: 440 } as const;
 /** How far each further popout moves down and right of the one before, so they never open exactly on top of each other. */
@@ -25,7 +26,8 @@ export const THREAD_POPOUT_CASCADE = 28;
 /** The longest cards key the main window's deep-link handler takes (apps/web useDesktopBridges.ts): dock back sends one. */
 export const MAX_THREAD_OPEN_KEY_LENGTH = 256;
 
-export type PopoutSurfaceKind = "file" | "diff" | "terminal";
+/** An artifact's page names no thread: its id takes the thread id's place (apps/web popout/threadPopoutLocation.ts). */
+export type PopoutSurfaceKind = "file" | "diff" | "terminal" | "artifact";
 export type PopoutDiffScope = "branch" | "uncommitted" | "staged" | "unstaged" | "pr" | "turn" | "thread";
 
 export interface ThreadPopoutRef {
@@ -41,6 +43,8 @@ export interface ThreadPopoutRef {
   readonly baseRef?: string;
   readonly turnId?: string;
   readonly cwd?: string;
+  /** The version an artifact's page shows; absent shows the latest. */
+  readonly version?: number;
 }
 export interface ThreadPopoutBounds {
   readonly x?: number;
@@ -66,7 +70,8 @@ interface Rect {
 // A thread id or node id travels in a URL path segment or query: printable, no separators, never "." or "..".
 const REF_ID = /^[^\s\u0000-\u001f\u007f/\\?#%]+$/u;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
-const SURFACE_KINDS: ReadonlySet<string> = new Set<PopoutSurfaceKind>(["file", "diff", "terminal"]);
+const ARTIFACT_ID = /^art_[0-9a-f]{32}$/;
+const SURFACE_KINDS: ReadonlySet<string> = new Set<PopoutSurfaceKind>(["file", "diff", "terminal", "artifact"]);
 const DIFF_SCOPES: ReadonlySet<string> = new Set<PopoutDiffScope>([
   "branch",
   "uncommitted",
@@ -134,6 +139,12 @@ export function parseThreadPopoutRef(raw: unknown): ThreadPopoutRef | null {
   if (threadOpenKey(base).length > MAX_THREAD_OPEN_KEY_LENGTH) return null;
   if (surface === undefined || surface === null) return base;
   if (typeof surface !== "string" || !SURFACE_KINDS.has(surface)) return null;
+  if (surface === "artifact") {
+    const version = record["version"];
+    if (!ARTIFACT_ID.test(threadId)) return null;
+    if (version === undefined || version === null) return { ...base, surface };
+    return typeof version === "number" && Number.isInteger(version) && version >= 1 && version <= 999_999_999 ? { ...base, surface, version } : null;
+  }
 
   const envRaw = record["environmentId"];
   let environmentId: string | undefined;
@@ -242,6 +253,7 @@ export function threadPopoutKey(ref: ThreadPopoutRef): string {
     ref.environmentId ?? DEFAULT_SURFACE_ENVIRONMENT_ID,
     ref.targetPath ?? "",
     ref.terminalId ?? "",
+    ...(ref.version !== undefined ? [ref.version] : []),
   ]);
 }
 
@@ -268,6 +280,7 @@ export function threadPopoutUrl(applicationUrl: string, ref: ThreadPopoutRef): s
     if (ref.baseRef !== undefined) params.set("baseRef", ref.baseRef);
     if (ref.turnId !== undefined) params.set("turnId", ref.turnId);
     if (ref.cwd !== undefined) params.set("cwd", ref.cwd);
+    if (ref.version !== undefined) params.set("version", String(ref.version));
   }
   // A safe-mode launch (window/appearanceSafeMode.ts) keeps custom looks out of its popouts too.
   const safeAppearance = app.searchParams.get("safeAppearance");

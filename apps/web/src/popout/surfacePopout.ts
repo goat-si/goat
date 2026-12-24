@@ -5,11 +5,15 @@ import { createContext, useContext } from "react";
 import { toastManager } from "../components/ui/toast.tsx";
 import { threadPopoutRefOfKey, threadPopoutsBridge } from "../desktop/threadPopouts.ts";
 import { hostAuthToken } from "../host/hostHttpBase.ts";
+import type { DesktopThreadPopoutRef } from "../env.d.ts";
 import { webT } from "../i18n/index.ts";
 import {
+  buildArtifactPopoutPath,
   buildSurfacePopoutPath,
   DEFAULT_POPOUT_ENVIRONMENT_ID,
+  desktopArtifactPopoutRef,
   isValidSurfaceTargetPath,
+  type ArtifactPopoutRef,
   type DesktopSurfacePopoutRef,
   type PopoutDiffScope,
   type PopoutSurfaceKind,
@@ -120,7 +124,11 @@ export function buildWebSurfacePopoutUrl(
   loc: Pick<Location, "origin" | "search"> = window.location,
   authToken: string | null = hostAuthToken(),
 ): string {
-  const url = new URL(buildSurfacePopoutPath(ref), loc.origin);
+  return webPopoutUrl(buildSurfacePopoutPath(ref), loc, authToken);
+}
+
+function webPopoutUrl(path: string, loc: Pick<Location, "origin" | "search">, authToken: string | null): string {
+  const url = new URL(path, loc.origin);
   if (url.origin !== loc.origin) {
     throw new Error("Refused non-same-origin popout URL.");
   }
@@ -157,6 +165,17 @@ function webPopoutWindowName(ref: DesktopSurfacePopoutRef): string {
 export async function popOutSurface(input: SurfacePopoutOpenInput): Promise<boolean> {
   const ref = toDesktopSurfacePopoutRef(input);
   if (ref === null) return false;
+  const size = WEB_POPOUT_SIZES[ref.surface];
+  return openPopoutPage(ref, () => buildWebSurfacePopoutUrl(ref), webPopoutWindowName(ref), `popup=yes,width=${size.width},height=${size.height}`);
+}
+
+/** Opens an artifact on a page of its own: a new tab in a browser, a window in the desktop app. */
+export async function popOutArtifact(ref: ArtifactPopoutRef): Promise<boolean> {
+  return openPopoutPage(desktopArtifactPopoutRef(ref), () => webPopoutUrl(buildArtifactPopoutPath(ref), window.location, hostAuthToken()), `goat2-artifact-${ref.machineId ?? "local"}-${ref.artifactId}`);
+}
+
+/** The page in a desktop window, or in a browser window (a tab without features); a toast says why when none opened. */
+async function openPopoutPage(ref: DesktopThreadPopoutRef, webUrl: () => string, name: string, features?: string): Promise<boolean> {
   const bridge = threadPopoutsBridge();
   if (bridge !== null) {
     try {
@@ -188,10 +207,9 @@ export async function popOutSurface(input: SurfacePopoutOpenInput): Promise<bool
 
   if (typeof window === "undefined" || typeof window.open !== "function") return false;
   try {
-    const url = buildWebSurfacePopoutUrl(ref, window.location, hostAuthToken());
-    const size = WEB_POPOUT_SIZES[ref.surface];
+    const url = webUrl();
     // Same-origin popup: omit noopener so popup-blocking returns null reliably and Return-to-main can focus opener.
-    const popup = window.open(url, webPopoutWindowName(ref), `popup=yes,width=${size.width},height=${size.height}`);
+    const popup = window.open(url, name, features);
     if (popup === null) {
       toastManager.add({
         type: "info",

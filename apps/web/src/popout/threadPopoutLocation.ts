@@ -35,7 +35,38 @@ export interface DesktopSurfacePopoutRef extends DesktopThreadPopoutRef {
 
 export type PopoutLocation =
   | ({ readonly kind: "thread" } & DesktopThreadPopoutRef)
+  | ({ readonly kind: "artifact" } & ArtifactPopoutRef)
   | ({ readonly kind: "surface" } & DesktopSurfacePopoutRef);
+
+/** An artifact on a page of its own. */
+export interface ArtifactPopoutRef {
+  readonly artifactId: string;
+  readonly machineId: string | null;
+  /** The version to show; null shows the latest. */
+  readonly version: number | null;
+}
+
+const ARTIFACT_ID = /^art_[0-9a-f]{32}$/;
+const ARTIFACT_VERSION = /^[1-9][0-9]{0,8}$/;
+
+/** The desktop bridge's reference of an artifact page: its id takes the path segment a thread's id has. */
+export function desktopArtifactPopoutRef(ref: ArtifactPopoutRef) {
+  return {
+    threadId: ref.artifactId,
+    machineId: ref.machineId,
+    surface: "artifact" as const,
+    ...(ref.version !== null ? { version: ref.version } : {}),
+  };
+}
+
+/** /popout/thread/<artifact id>?surface=artifact[&machine=][&version=], as threadPopoutUrl builds it on desktop. */
+export function buildArtifactPopoutPath(ref: ArtifactPopoutRef): string {
+  const params = new URLSearchParams();
+  if (ref.machineId !== null) params.set("machine", ref.machineId);
+  params.set("surface", "artifact");
+  if (ref.version !== null) params.set("version", String(ref.version));
+  return `${THREAD_POPOUT_PATH_PREFIX}${encodeURIComponent(ref.artifactId)}?${params.toString()}`;
+}
 
 function isValidPopoutId(value: string, max: number): boolean {
   return (
@@ -118,6 +149,11 @@ export function parsePopoutLocation(pathname: string | undefined, search: string
     if (!isValidPopoutId(machineRaw, 128)) return null;
     machineId = machineRaw;
   }
+  if (surfaceRaw === "artifact") {
+    const version = params.get("version");
+    if (!ARTIFACT_ID.test(threadId) || (version !== null && !ARTIFACT_VERSION.test(version))) return null;
+    return { kind: "artifact", artifactId: threadId, machineId, version: version === null ? null : Number(version) };
+  }
   if (!SURFACE_KINDS.has(surfaceRaw)) return null;
   const surface = surfaceRaw as PopoutSurfaceKind;
 
@@ -181,6 +217,7 @@ export function parseThreadPopoutLocation(pathname: string | undefined, search: 
   const parsed = parsePopoutLocation(pathname, search);
   if (parsed === null) return null;
   if (parsed.kind === "thread") return { threadId: parsed.threadId, machineId: parsed.machineId };
+  if (parsed.kind === "artifact") return { threadId: `__surface__:artifact:${parsed.artifactId}`, machineId: parsed.machineId };
   const discriminator = fnv1aHex(
     JSON.stringify([
       parsed.environmentId,

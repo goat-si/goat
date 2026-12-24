@@ -19,6 +19,7 @@ import {
   THREAD_POPOUT_MIN_SIZE,
   threadOpenKey,
   threadPopoutBounds,
+  threadPopoutKey,
   threadPopoutNavigation,
   threadPopoutUrl,
   type ThreadPopoutRequest,
@@ -426,6 +427,21 @@ describe("thread popout requests and placement", () => {
     holdBackgroundThrottlingOff(contents, "thread-popouts", true);
     contents.destroyed = true;
     assert.doesNotThrow(() => holdBackgroundThrottlingOff(contents, "thread-popouts", false));
+  });
+
+  it("opens an artifact on a page of its own, one window per artifact and version, and refuses anything malformed", () => {
+    const artifactId = "art_0123456789abcdef0123456789abcdef";
+    const latest = parseThreadPopoutRequest({ threadId: artifactId, machineId: null, surface: "artifact" })!;
+    assert.deepEqual(latest, { threadId: artifactId, machineId: null, surface: "artifact" });
+    const pinned = parseThreadPopoutRequest({ threadId: artifactId, machineId: "peer-b", surface: "artifact", version: 3 })!;
+    assert.equal(
+      threadPopoutUrl("goat2://app/", pinned),
+      "goat2://app/popout/thread/" + artifactId + "?machine=peer-b&surface=artifact&version=3",
+    );
+    assert.notEqual(threadPopoutKey(pinned), threadPopoutKey({ ...pinned, version: 4 }));
+    for (const bad of [{ threadId: "thr_1" }, { version: 0 }, { version: 1.5 }, { version: "3" }, { machineId: "a/b" }]) {
+      assert.equal(parseThreadPopoutRequest({ threadId: artifactId, machineId: null, surface: "artifact", ...bad }), null);
+    }
   });
 
   it("parses, validates, keys, builds URLs, and isolates standalone file, diff, and terminal surface popouts", () => {

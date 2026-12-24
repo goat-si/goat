@@ -392,8 +392,9 @@ internal object RustRichMarkdownBridge {
             val link = run.linkIndex?.let { richText.links.getOrNull(it) }
             val openableLink = link != null && isRustLinkOpenable(link, allowFileLinks, canOpenAppLink, canOpenThreadLink)
             val threadId = if (openableLink) parseThreadLinkHref(link!!.href) else null
+            val artifact = if (openableLink) parseArtifactLinkHref(link!!.href) else null
 
-            if (threadId != null && canOpenThreadLink(threadId)) {
+            if (artifact != null || threadId != null && canOpenThreadLink(threadId)) {
                 val targetLinkIndex = run.linkIndex
                 val labelBuilder = StringBuilder()
                 var next = idx
@@ -408,9 +409,14 @@ internal object RustRichMarkdownBridge {
                     next++
                 }
                 val combined = labelBuilder.toString().trim()
+                if (artifact != null) {
+                    appendArtifactChip(builder, link!!.href, artifact, combined.takeUnless { it == link.href }.orEmpty())
+                    idx = next
+                    continue
+                }
                 val chipLabel = when {
-                    combined.isEmpty() -> threadId
-                    link!!.kind == RustMarkdownLinkKind.AUTOLINK && combined.equals(link.href, ignoreCase = true) -> threadId
+                    combined.isEmpty() -> threadId!!
+                    link!!.kind == RustMarkdownLinkKind.AUTOLINK && combined.equals(link.href, ignoreCase = true) -> threadId!!
                     else -> combined
                 }
                 builder.pushStringAnnotation(LINK_TAG, link!!.href)

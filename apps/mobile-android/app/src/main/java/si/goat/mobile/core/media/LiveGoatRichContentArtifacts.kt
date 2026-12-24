@@ -13,6 +13,7 @@ import si.goat.mobile.features.artifacts.ArtifactExportFormat
 import si.goat.mobile.features.artifacts.ArtifactInvalidationEpochStore
 import si.goat.mobile.features.artifacts.ArtifactInvalidationEvent
 import si.goat.mobile.features.artifacts.ArtifactSavedToWorkspace
+import si.goat.mobile.features.richcontent.markdown.KnownArtifacts
 
 /**
  * Artifacts RPC, PAR-10 live subscription/invalidation, JSON decoding, and prefixed KV cache
@@ -55,7 +56,7 @@ internal class LiveGoatRichContentArtifacts(
             val container = (res as HostCallResult.Success).value.unwrapPayload("artifactList")
             val arr = container.optJSONArray("artifacts") ?: JSONArray()
             for (i in 0 until arr.length()) {
-                arr.optJSONObject(i)?.let(::parseArtifactRecord)?.let { listed[it.artifactId] = it }
+                arr.optJSONObject(i)?.let(::parseArtifactRecord)?.let { listed[it.artifactId] = it; KnownArtifacts.remember(it) }
             }
             val nextCursor = container.optNonNullString("nextCursor").trim().takeIf { it.isNotEmpty() }
             if (nextCursor == null || nextCursor == cursor) {
@@ -251,7 +252,7 @@ internal class LiveGoatRichContentArtifacts(
 
     private fun parseDetailResult(res: HostCallResult<JSONObject>): HostCallResult<ArtifactDetail> = when (res) {
         is HostCallResult.Failure -> res
-        is HostCallResult.Success -> parseArtifactDetail(res.value)?.let { HostCallResult.Success(it) }
+        is HostCallResult.Success -> parseArtifactDetail(res.value)?.let { KnownArtifacts.remember(it.artifact); HostCallResult.Success(it) }
             ?: HostCallResult.Failure(HostCallError(code = HostCallError.BAD_ANSWER))
     }
 

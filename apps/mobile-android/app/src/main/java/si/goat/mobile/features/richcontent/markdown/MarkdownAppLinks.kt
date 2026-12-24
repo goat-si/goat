@@ -31,7 +31,9 @@ private val NEVER_FROM_A_MESSAGE = setOf(
  * app as well, such as the pairing code a person scans, so it accepts more than a message may. It refuses approvals and sign-in
  * callbacks everywhere.
  */
-internal fun messageAppLink(href: String): GoatDeepLink? = GoatDeepLink.parse(href)?.takeUnless { it.isNeverFromAMessage() }
+internal fun messageAppLink(href: String): GoatDeepLink? =
+    parseArtifactLinkHref(href)?.let { GoatDeepLink.Route(it.route(it.host.orEmpty())) }
+        ?: GoatDeepLink.parse(href)?.takeUnless { it.isNeverFromAMessage() }
 
 /**
  * Whether [url] is a web address that Android hands back to this app, where it would open one of those pages. The app reads such an

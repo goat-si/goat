@@ -1,0 +1,154 @@
+// @vitest-environment jsdom
+// Owner report 2026-12-24: an artifact made in one thread and named in another thread or a bot chat could not be opened
+// there. A goat-artifact link opens it in the panel around the message, and where no layout draws that panel (a popped-out
+// thread, a bot's split pane) in a new tab: a click never does nothing.
+import { act, createElement, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ThreadId } from "@goat2/contracts";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
+import { onOpenInArtifacts } from "../../artifacts/navigation.ts";
+import { subscribeBotPanelFileOpens } from "../../bot-home/botPanelFileOpens.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../../environment.ts";
+import { HostClient } from "../../host/client.ts";
+import { HostProvider } from "../../host/HostProvider.tsx";
+import { memoryStorage } from "../../host/outbox.ts";
+import type { Transport } from "../../host/transport.ts";
+import type { ClientFrame, HostFrame } from "../../host/wire.ts";
+import { holdMountedPanel } from "../../rightPanel/mountedPanels.ts";
+import { PanelThreadContext } from "../../rightPanel/panelThreadContext.ts";
+import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore.ts";
+import { V1I18n, V1TooltipProvider } from "../../surfaces.ts";
+import ChatMarkdown from "../ChatMarkdown.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })) as never;
+globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as never;
+
+const ID = "art_0123456789abcdef0123456789abcdef";
+const HREF = "goat-artifact://v1/" + ID;
+const ref = (id: string) => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(id));
+const panel = (id: string) => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref(id));
+
+const cleanups: Array<() => void> = [];
+let opened: ReturnType<typeof vi.fn>;
+beforeEach(() => {
+  opened = vi.fn(() => ({ focus() {} }));
+  vi.stubGlobal("open", opened);
+});
+afterEach(() => {
+  while (cleanups.length > 0) cleanups.pop()?.();
+  vi.unstubAllGlobals();
+  delete (window as { goat2Desktop?: unknown }).goat2Desktop;
+});
+
+function render(text: string, options: { readonly threadId?: string; readonly panelThreadId?: string; readonly artifacts?: ReadonlyArray<Record<string, unknown>> } = {}) {
+  const sent: ClientFrame[] = [];
+  const listeners = new Set<(frame: HostFrame) => void>();
+  const transport: Transport = {
+    state: "open",
+    send: (frame) => {
+      sent.push(frame);
+      const { type, subId } = frame as { type: string; subId?: string };
+      if (type === "subscribe_host_status") queueMicrotask(() => { for (const cb of listeners) cb({ type: "host_status", subId, artifacts: true } as never); });
+      if ((frame as { type: string }).type !== "artifact_list") return;
+      const reqId = (frame as { reqId: string }).reqId;
+      queueMicrotask(() => { for (const cb of listeners) cb({ type: "command_result", reqId, ok: true, value: { artifactList: { artifacts: options.artifacts ?? [] } } } as never); });
+    },
+    close() {},
+    onState: () => () => {},
+    onFrame: (cb) => { listeners.add(cb); return () => listeners.delete(cb); },
+  };
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: { load: () => ({ cards: {}, bots: {} }), save: () => {} }, demo: null });
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  cleanups.push(() => { act(() => root.unmount()); client.close(); host.remove(); });
+  let content: ReactNode = createElement(ChatMarkdown, { text, cwd: undefined, environmentId: GOAT2_ENVIRONMENT_ID, ...(options.threadId ? { threadRef: ref(options.threadId) } : {}) });
+  if (options.panelThreadId) content = createElement(PanelThreadContext, { value: options.panelThreadId }, content);
+  act(() => root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null } } as never, createElement(V1I18n, null, createElement(V1TooltipProvider, null, content)))));
+  return { host, sent, chip: () => host.querySelector<HTMLButtonElement>("[data-markdown-artifact-link]") };
+}
+
+const click = (el: HTMLElement | null) => act(async () => { el!.click(); await Promise.resolve(); });
+
+describe("goat-artifact links", () => {
+  it("draws the link's words until the host lists the artifact, then its own title and kind", async () => {
+    const { chip } = render("See [an old title](" + HREF + ").", { threadId: "t-a", artifacts: [{ artifactId: ID, title: "Release plan", kind: "html", latestVersion: 2, latestVersionId: "v2", threadId: "t-other", createdAtMs: 1, updatedAtMs: 2, capabilities: {}, status: "active", origin: "local" }] });
+    expect(chip()?.textContent).toBe("an old title");
+    await vi.waitFor(() => expect(chip()?.textContent).toBe("Release planHTML page"));
+    expect(chip()?.dataset.markdownCopy).toBe("[Release plan](" + HREF + ")");
+  });
+
+  it("opens in the right panel of the thread that names it, at the version it names", async () => {
+    cleanups.push(holdMountedPanel("t-reader"));
+    const { chip } = render("[Plan](" + HREF + "?version=3)", { threadId: "t-reader" });
+    await click(chip());
+    expect(panel("t-reader")).toMatchObject({ isOpen: true, surfaces: [{ kind: "artifact", artifactId: ID, machine: null, version: 3 }] });
+    expect(opened).not.toHaveBeenCalled();
+  });
+
+  it("swaps a bot chat's inspector for the panel that shows it", async () => {
+    const show = vi.fn();
+    cleanups.push(holdMountedPanel("t-irene"), subscribeBotPanelFileOpens("t-irene", show));
+    const { chip } = render("[Plan](" + HREF + ")", { threadId: "t-irene" });
+    await click(chip());
+    expect(show).toHaveBeenCalledOnce();
+    expect(panel("t-irene").surfaces).toMatchObject([{ kind: "artifact", artifactId: ID }]);
+  });
+
+  it("opens beside a side chat, in the main thread's panel", async () => {
+    cleanups.push(holdMountedPanel("t-main"));
+    const { chip } = render("[Plan](" + HREF + ")", { threadId: "t-side", panelThreadId: "t-main" });
+    await click(chip());
+    expect(panel("t-main").surfaces).toMatchObject([{ kind: "artifact", artifactId: ID }]);
+    expect(panel("t-side").surfaces).toEqual([]);
+  });
+
+  it.each([
+    ["a popped-out thread or side chat", { threadId: "t-popout", panelThreadId: "t-popout" }],
+    ["a subagent view without a thread", {}],
+  ])("opens a new browser tab from %s, where no panel is drawn", async (_name, where) => {
+    const { chip } = render("[Plan](" + HREF + "?version=3&host=peer-b)", where);
+    await click(chip());
+    expect(opened).toHaveBeenCalledOnce();
+    const [url, , features] = opened.mock.calls[0]!;
+    const page = new URL(String(url));
+    expect(page.origin).toBe(window.location.origin);
+    expect(page.pathname + page.search).toBe("/popout/thread/" + ID + "?machine=peer-b&surface=artifact&version=3");
+    expect(features).toBeUndefined();
+    expect(useRightPanelStore.getState().byThreadKey[scopedThreadKey(ref("t-popout"))]?.surfaces ?? []).toEqual([]);
+  });
+
+  it("opens a window of its own in the desktop app", async () => {
+    const open = vi.fn(async () => ({ ok: true, focused: false }));
+    (window as { goat2Desktop?: unknown }).goat2Desktop = { threadPopouts: { open } };
+    const { chip } = render("[Plan](" + HREF + ")", { threadId: "t-popout" });
+    await click(chip());
+    expect(open).toHaveBeenCalledWith({ threadId: ID, machineId: null, surface: "artifact" });
+    expect(opened).not.toHaveBeenCalled();
+  });
+
+  it("shows the Artifacts page on hosted web, whose sign-in a new tab would not have", async () => {
+    const seen = vi.fn();
+    vi.stubEnv("VITE_GOAT2_HOSTED", "1");
+    cleanups.push(onOpenInArtifacts(seen), () => vi.unstubAllEnvs());
+    const { chip } = render("[Plan](" + HREF + ")");
+    await click(chip());
+    expect(seen).toHaveBeenCalledWith({ artifactId: ID, machine: null, title: "Plan", version: null });
+    expect(opened).not.toHaveBeenCalled();
+  });
+
+  it("asks a machine a message names nothing until the person clicks", () => {
+    const { sent, chip } = render("[Plan](" + HREF + "?host=stranger-1)", { threadId: "t-a" });
+    expect(chip()?.dataset.markdownArtifactHost).toBe("stranger-1");
+    expect(sent.filter((frame) => JSON.stringify(frame).includes("stranger-1"))).toEqual([]);
+  });
+
+  it.each([HREF + "?token=x", HREF + "/x", "goat-artifact://v1/thr_1", HREF + "?host=a%2Fb"])("leaves %s as words", (href) => {
+    const { host, chip } = render("[Plan](" + href + ")", { threadId: "t-a" });
+    expect(chip()).toBeNull();
+    expect(host.textContent).toContain("Plan");
+    expect(host.innerHTML).not.toContain("goat-artifact:");
+  });
+});
