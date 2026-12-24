@@ -195,12 +195,14 @@ it('draws a running row in quiet ink without opacity and brings it to full ink o
   expect(running.length).toBeGreaterThan(0)
   const row = running[0]!
   const title = row.querySelector<HTMLElement>('span[dir]')!
-  const ink = (token: string) => { const probe = document.createElement('i'); probe.style.color = 'var(' + token + ')'; row.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color }
+  // The ink a class draws inside this row (the sidebar's own theme and contrast setting included).
+  const ink = (className: string) => { const probe = document.createElement('i'); probe.className = className; row.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color }
   expect(getComputedStyle(title).fontWeight).toBe('400')
   for (let el: HTMLElement | null = title; el && el !== row.parentElement; el = el.parentElement) expect(getComputedStyle(el).opacity).toBe('1')
-  expect(getComputedStyle(title).color).not.toBe(ink('--foreground'))
+  expect(getComputedStyle(title).color).toBe(ink('text-muted-foreground'))
+  expect(getComputedStyle(title).color).not.toBe(ink('text-foreground'))
   await userEvent.hover(row)
-  await vi.waitFor(() => expect(getComputedStyle(title).color).toBe(ink('--foreground')))
+  await vi.waitFor(() => expect(getComputedStyle(title).color).toBe(ink('text-foreground')))
   await userEvent.unhover(row)
 })
 
