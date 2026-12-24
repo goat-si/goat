@@ -30,7 +30,11 @@ public struct LiveVoiceRootOverlayModifier: ViewModifier {
     }
 
     public func body(content: Content) -> some View {
-        mount(content.environment(\.liveVoiceRootHostID, hostID))
+        mount(
+            content
+                .environment(\.liveVoiceRootHostID, hostID)
+                .accessibilityHidden(store.isPresentingCall(from: hostID))
+        )
             // A tap anywhere else closes the opened dictation pill and still reaches what was tapped.
             .simultaneousGesture(
                 TapGesture().onEnded { isDictationPillExpanded = false },

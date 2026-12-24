@@ -163,7 +163,7 @@ public struct PullRequestFileScreenView: View {
     @ViewBuilder
     private var diffBody: some View {
         if detail?.capabilities.diff == false {
-            Text("Changed files aren\u{2019}t available on this host.")
+            Text(GoatL10n.sourceText("Changed files aren’t available on this host."))
                 .font(GoatTokens.Typography.body).foregroundStyle(palette.foregroundMuted.color)
                 .frame(maxWidth: .infinity, maxHeight: .infinity).padding()
         } else if isLoading && allFiles.isEmpty {
@@ -421,7 +421,7 @@ public struct PullRequestFileScreenView: View {
             await syncViewModel()
             if let resolved { applyResolvedTarget(resolved) }
         } catch {
-            loadError = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: "Could not load diff.")
+            loadError = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: GoatL10n.sourceText("Could not load diff."))
         }
     }
 
@@ -492,7 +492,7 @@ public struct PullRequestFileScreenView: View {
             await syncViewModel()
             if let resolved = seeker.lastResolvedTarget, resolved != before { applyResolvedTarget(resolved) }
         } catch {
-            moreError = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: "Could not load \(item.path).")
+            moreError = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: GoatL10n.sourceText("Could not load \(item.path)."))
         }
     }
 
@@ -515,7 +515,7 @@ public struct PullRequestFileScreenView: View {
             viewedPaths = try await coordinator.client.setPullRequestFilesViewed(target: params.target, updates: [path: nextViewed])
         } catch {
             if wasViewed { viewedPaths.insert(path) } else { viewedPaths.remove(path) }
-            viewedError = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: "Could not update viewed status.")
+            viewedError = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: GoatL10n.sourceText("Could not update viewed status."))
         }
     }
 

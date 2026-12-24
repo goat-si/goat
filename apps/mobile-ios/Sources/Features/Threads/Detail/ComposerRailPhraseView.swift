@@ -59,7 +59,7 @@ struct ComposerRailPhraseView: View {
                 .accessibilityHidden(true)
         case .effort(let word):
             // A long model name gives way first.
-            Text(word)
+            Text(ComposerPickerL10n.hostLabel(word))
                 .font(.caption.weight(.medium))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .lineLimit(1)

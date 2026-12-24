@@ -107,7 +107,7 @@ public struct ComposerModelPickerSheet: View {
                 starsNotSavedTitle,
                 isPresented: Binding(get: { stars?.errorMessage != nil }, set: { if !$0 { stars?.errorMessage = nil } })
             ) {
-                Button("OK", role: .cancel) {}
+                Button(GoatL10n.sourceText("OK"), role: .cancel) {}
             } message: {
                 Text(stars?.errorMessage ?? "")
             }
@@ -129,7 +129,7 @@ public struct ComposerModelPickerSheet: View {
     }
 
     private var starsNotSavedTitle: String {
-        GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) ? "즐겨찾기를 저장하지 못했습니다" : "Favorites not saved"
+        GoatL10n.sourceText("Favorites not saved", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
     }
 
     private func showFavorites(_ ids: Set<String>) {
