@@ -4281,8 +4281,17 @@ mod removal_tests {
         std::fs::write(wt.join("wip.txt"), "unsaved-managed-work\n").unwrap();
 
         let tid = ThreadId::new("thr_managed_sched_cleanup");
-        crate::worktree::managed_record::insert(&data, &wt, &bare, tid.as_str()).unwrap();
+        // Age the folder before it is recorded: on macOS an mtime older than the folder's birth time
+        // moves the birth time back too, and a recorded folder with another birth time is not GOAT's.
         age_worktree(&wt);
+        crate::worktree::managed_record::insert(&data, &wt, &bare, tid.as_str()).unwrap();
+        let records = crate::worktree::managed_record::load(&data).unwrap();
+        assert!(
+            records
+                .iter()
+                .any(|r| crate::worktree::managed_record::owns(r, &wt)),
+            "the aged worktree must still be the recorded one: {records:?}"
+        );
 
         // Open a Host with ZERO registered projects, and create an archived thread owning `wt`.
         let (store, _) = LaneAStore::open(&data).unwrap();
