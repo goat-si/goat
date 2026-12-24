@@ -71,6 +71,8 @@ pub struct Request {
     pub keepalive_prefixes: Vec<PathBuf>,
     /// The launcher folder (`~/.local/bin`; `<prefix>\bin` on Windows).
     pub bin: PathBuf,
+    /// The Linux desktop app this command came with, when it did.
+    pub app: Option<PathBuf>,
     pub purge_data: bool,
 }
 
@@ -97,6 +99,9 @@ impl Request {
             prefix,
             keepalive_prefixes,
             bin,
+            app: std::env::current_exe()
+                .ok()
+                .and_then(|exe| crate::desktop_link::app_of(&exe)),
             purge_data,
         })
     }
@@ -201,8 +206,13 @@ fn plan_running(request: &Request, plan: &mut Plan) {
     };
     if record.owner == crate::config::HostOwner::App {
         plan.blockers.push(format!(
-            "the GOAT app runs the host of {}; quit the app first (the app itself is removed with its own uninstaller)",
-            request.data_dir.display()
+            "the GOAT app runs the host of {}; quit the app first (this removes the server; {})",
+            request.data_dir.display(),
+            if cfg!(target_os = "linux") {
+                "to remove the app itself, delete its folder"
+            } else {
+                "the app itself is removed with its own uninstaller"
+            }
         ));
     }
     if runs_inside(&spellings, record.pid) {

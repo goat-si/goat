@@ -76,8 +76,18 @@ impl Account {
             prefix: self.prefix(),
             keepalive_prefixes: vec![self.prefix()],
             bin: self.bin(),
+            app: None,
             purge_data,
         }
+    }
+    /// An unpacked Linux desktop app and the path of its CLI.
+    fn desktop(&self, name: &str, exe: &str) -> (PathBuf, PathBuf) {
+        let app = self.home().join(name);
+        let cli = app.join("resources/bin/goat2");
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        std::fs::write(app.join(exe), "x").unwrap();
+        std::fs::write(&cli, "x").unwrap();
+        (std::fs::canonicalize(&app).unwrap(), cli)
     }
 }
 
@@ -167,6 +177,92 @@ fn launchers_and_files_of_others_are_skipped_with_the_reason() {
     assert!(notes.exists(), "a file GOAT does not know stays");
     assert!(a.prefix().join("versions/empty").exists());
     assert!(!a.prefix().join("versions/v1").exists());
+}
+
+#[test]
+fn the_desktop_apps_goat2_link_goes_with_its_own_app_only() {
+    let a = Account::new();
+    a.data(".goat2");
+    // Another data folder holds the server install; the desktop's link is no part of that.
+    a.link("goat2-host", a.prefix().join("versions/v2/goat2-host"));
+    a.unit(
+        "goat2-host-0123abcd.service",
+        "ExecStart=%h/.local/bin/goat2-host serve",
+    );
+    let users = |request: &Request| users::other_users(request);
+    let (nightly, cli) = a.desktop("nightly", "goat2-desktop-nightly");
+    let (release, _) = a.desktop("release", "goat2-desktop");
+    let link = a.link("goat2", &cli);
+    let request = |app: Option<&PathBuf>| Request {
+        app: app.cloned(),
+        ..a.request(".goat2", false)
+    };
+    // Run from the server's CLI or from another app: the link stays, and the answer says whose it is.
+    for other in [None, Some(&release)] {
+        let request = request(other);
+        let found = plan(&request, &NoExtra);
+        assert!(paths(&found.remove, Kind::Launcher).is_empty(), "{found:?}");
+        let why = detail_of(&found.skipped, &link);
+        assert!(why.contains(&nightly.display().to_string()), "{why}");
+        install::apply(&request, &users(&request), &mut Report::default());
+        assert!(std::fs::symlink_metadata(&link).is_ok());
+    }
+    let own = request(Some(&nightly));
+    let found = plan(&own, &NoExtra);
+    assert_eq!(
+        paths(&found.remove, Kind::Launcher),
+        std::slice::from_ref(&link)
+    );
+    let mut report = Report::default();
+    install::apply(&own, &users(&own), &mut report);
+    assert_eq!(
+        paths(&report.removed, Kind::Launcher),
+        std::slice::from_ref(&link)
+    );
+    assert!(std::fs::symlink_metadata(&link).is_err());
+    assert!(cli.exists() && a.prefix().join("versions/v1").exists());
+
+    // The app folder was deleted: whoever uninstalls takes the dead link along.
+    a.link("goat2", &cli);
+    std::fs::remove_dir_all(&nightly).unwrap();
+    install::apply(&request(None), &users(&own), &mut Report::default());
+    assert!(std::fs::symlink_metadata(&link).is_err());
+}
+
+#[test]
+fn only_a_desktop_apps_own_cli_counts_as_one() {
+    let a = Account::new();
+    a.data(".goat2");
+    let (app, cli) = a.desktop("app", "goat2-desktop");
+    let host = app.join("resources/bin/goat2-host");
+    std::fs::write(&host, "x").unwrap();
+    let (_, lookalike) = a.desktop("lookalike", "readme");
+    let request = Request {
+        app: Some(app.clone()),
+        ..a.request(".goat2", false)
+    };
+    // A link of another name, a folder that only looks alike, and dead links to anything else are not the app's.
+    let host_link = a.link("goat2-host", &host);
+    for target in [
+        lookalike,
+        PathBuf::from("/mnt/usb/goat2"),
+        a.home().join("gone/../x/resources/bin/goat2"),
+    ] {
+        let link = a.link("goat2", &target);
+        let found = plan(&request, &NoExtra);
+        assert!(
+            paths(&found.remove, Kind::Launcher).is_empty(),
+            "{target:?}"
+        );
+        assert!(!detail_of(&found.skipped, &link).is_empty(), "{target:?}");
+        std::fs::remove_file(&link).unwrap();
+    }
+    let relative = a.link("goat2", "../../app/resources/bin/goat2");
+    assert_eq!(
+        paths(&plan(&request, &NoExtra).remove, Kind::Launcher),
+        [relative]
+    );
+    assert!(host_link.exists() && cli.exists());
 }
 
 #[test]

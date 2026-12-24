@@ -13,6 +13,7 @@ import {
   windowsInstalledPrograms,
   WINDOWS_UNINSTALL_CLOSE_SCRIPT,
 } from "./windows-nsis-script.ts";
+import { WINDOWS_CLI_DIR, windowsCliLaunchers } from "./windows-cli-launcher.ts";
 
 // The generated installer, compiled by the real makensis and, with GOAT2_NSIS_WINE=<wine>, run under Wine: file locks,
 // shortcuts and registry entries that the section model (windows-nsis-test-model.ts) only imitates. Needs makensis on
@@ -41,24 +42,39 @@ async function buildSleeper(dir: string): Promise<string> {
   return exe;
 }
 
-async function buildSetup(root: string, stageName = "stage"): Promise<{ readonly setup: string; readonly warnings: string }> {
+/** Stands in for goat2.exe: writes its command line beside itself and ends with code 7. */
+async function buildCli(dir: string): Promise<string> {
+  const exe = join(dir, "cli.exe");
+  const script = join(dir, "cli.nsi");
+  const lines = ["Unicode True", "SilentInstall silent", "RequestExecutionLevel user", "OutFile \"" + exe + "\"", "Section", '  FileOpen $0 "$EXEDIR\\ran.txt" w', "  FileWrite $0 $CMDLINE", "  FileClose $0", "  SetErrorLevel 7", "SectionEnd", ""];
+  await writeFile(script, lines.join("\n"));
+  makensis(script);
+  return exe;
+}
+
+async function buildSetup(root: string, stageName = "stage", channel: "nightly" | "stable" = "nightly"): Promise<{ readonly setup: string; readonly warnings: string }> {
+  const appName = channel === "nightly" ? APP : "GOAT 2";
+  const exeName = appName + ".exe";
   const sleeper = await buildSleeper(root);
   const stage = join(root, stageName);
   await mkdir(join(stage, "resources", "bin"), { recursive: true });
-  for (const rel of [EXE, "resources/bin/goat2-host.exe", PEN]) await copyFile(sleeper, join(stage, rel));
+  for (const rel of [exeName, "resources/bin/goat2-host.exe", PEN]) await copyFile(sleeper, join(stage, rel));
+  await copyFile(await buildCli(root), join(stage, "resources", "bin", "goat2.exe"));
+  await mkdir(join(stage, ...WINDOWS_CLI_DIR.split("\\")), { recursive: true });
+  for (const launcher of windowsCliLaunchers()) await writeFile(join(stage, ...launcher.rel.split("\\")), launcher.text);
   await writeFile(join(stage, "resources", "app.asar"), "asar");
   await writeFile(join(stage, "LICENSE.electron.txt"), "license");
   const programs = windowsInstalledPrograms(await collectWindowsUninstallInventory(stage));
-  await writeFile(join(stage, ...WINDOWS_UNINSTALL_CLOSE_SCRIPT.split("\\")), buildWindowsUninstallCloseScript(EXE, programs));
-  const setup = join(root, "setup.exe");
+  await writeFile(join(stage, ...WINDOWS_UNINSTALL_CLOSE_SCRIPT.split("\\")), buildWindowsUninstallCloseScript(exeName, programs));
+  const setup = join(root, stageName === "stage" ? "setup.exe" : "setup-" + channel + ".exe");
   const script = join(root, "installer.nsi");
   await writeFile(
     script,
     buildWindowsNsisScript({
-      appName: APP,
-      exeName: EXE,
+      appName,
+      exeName,
       version: VERSION,
-      channel: "nightly",
+      channel,
       arch: "x64",
       stageDir: stage,
       outputExePath: setup,
@@ -234,5 +250,179 @@ describe("the generated installer under Wine", { skip: hasMakensis && wine ? fal
     assert.equal(await cmd("\"" + "Z:" + setup.replaceAll("/", "\\") + "\" /S /D=C:\\tools"), 3);
     assert.deepEqual((await readdir(tools)).sort(), ["LICENSE.electron.txt", "mine.txt"]);
     assert.equal(reg(UNINSTALL_KEY, "InstallLocation"), null);
+    assert.equal(userPath(), null, "a setup that failed adds nothing to the PATH");
+  });
+
+  // The user PATH. Every value here is what a person may have, so each case compares the whole stored text and its type.
+  const CLI = INSTALL + "\\resources\\cli";
+  const STABLE = INSTALL.replace(APP, "GOAT 2");
+  const STABLE_CLI = STABLE + "\\resources\\cli";
+  const userPath = (): string | null => {
+    const query = run(["reg", "query", "HKCU\\Environment", "/v", "Path"]);
+    return query.code === 0 ? (/(REG_\w+) {4}(.*?)\r?\n/u.exec(query.out)?.slice(1).join(" ") ?? "") : null;
+  };
+  const setUserPath = async (value: string | null, type = "REG_EXPAND_SZ"): Promise<void> => {
+    run(["reg", "delete", "HKCU\\Environment", "/v", "Path", "/f"]);
+    if (value === null) return;
+    if (type === "REG_SZ") {
+      // Imported from a file: a value near the Windows limit does not fit on a command line.
+      const file = join(root, "path.reg");
+      await writeFile(file, "REGEDIT4\r\n\r\n[HKEY_CURRENT_USER\\Environment]\r\n\"Path\"=\"" + value.replaceAll("\\", "\\\\") + "\"\r\n");
+      assert.equal(run(["reg", "import", file]).code, 0);
+    } else assert.equal(run(["reg", "add", "HKCU\\Environment", "/v", "Path", "/t", type, "/d", value, "/f"]).code, 0);
+  };
+  const LONG = ["%USERPROFILE%\\bin", "C:\\" + "a".repeat(1500), ...Array.from({ length: 40 }, (_, i) => "C:\\Program Files (x86)\\Tool " + i + "\\bin"), "%GOAT_UNSET%\\x"].join(";");
+
+  it("adds goat2 to the end of a long user PATH once, and an uninstall gives back exactly what was there", async () => {
+    assert.ok(LONG.length > 2048);
+    for (const [type, before] of [["REG_EXPAND_SZ", LONG], ["REG_SZ", LONG], ["REG_EXPAND_SZ", "C:\\one"]] as const) {
+      await setUserPath(before, type);
+      assert.equal(install(), 0);
+      assert.equal(userPath(), type + " " + before + ";" + CLI);
+      assert.equal(install(), 0, "an update");
+      assert.equal(userPath(), type + " " + before + ";" + CLI, "an update adds no second entry");
+      assert.equal(await uninstall(), 0);
+      assert.equal(userPath(), type + " " + before);
+    }
+  });
+
+  it("makes the user PATH when there is none and leaves none behind", async () => {
+    await setUserPath(null);
+    assert.equal(install(), 0);
+    assert.equal(userPath(), "REG_EXPAND_SZ " + CLI);
+    // A new program gets the PATH from the registry: cmd finds the launcher, which passes arguments and the exit code on.
+    const ran = unix(INSTALL + "\\resources\\bin\\ran.txt");
+    assert.equal(run(["cmd", "/c", "goat2", "one", "two words", "50%"]).code, 7);
+    assert.match(readFileSync(ran, "utf8"), /goat2\.exe"\s+one "two words" 50%/u);
+    // In quotes and from another folder, where %~dp0 on its own names that folder.
+    assert.equal(await cmd("cd /d C:\\\r\n\"goat2\" quoted"), 7);
+    assert.match(readFileSync(ran, "utf8"), /goat2\.exe"\s+quoted/u);
+    await rm(ran);
+    assert.equal(await uninstall(), 0);
+    assert.equal(userPath(), null);
+  });
+
+  it("knows its entry in every spelling and removes only that one", async () => {
+    assert.equal(install(), 0);
+    assert.equal(await cmd("for %%I in (\"" + CLI + "\") do @echo %%~sI> C:\\short.txt"), 0);
+    const short = readFileSync(unix("C:\\short.txt"), "utf8").trim();
+    assert.match(short, /~.*\\cli$/iu);
+    const spellings = [short, CLI + "\\", CLI.toUpperCase(), "\"" + CLI + "\"", "%LOCALAPPDATA%\\Programs\\" + APP + "\\resources\\cli\\"];
+    for (const mine of spellings) {
+      const before = "C:\\one;" + mine + ";;C:\\two;" + CLI + "x;C:\\other\\resources\\cli";
+      await setUserPath(before);
+      assert.equal(install(), 0);
+      assert.equal(userPath(), "REG_EXPAND_SZ " + before);
+      assert.equal(await uninstall(), 0);
+      assert.equal(userPath(), "REG_EXPAND_SZ C:\\one;;C:\\two;" + CLI + "x;C:\\other\\resources\\cli");
+    }
+    // Twice, first and last.
+    await setUserPath(CLI + ";C:\\one;" + CLI);
+    assert.equal(install(), 0);
+    assert.equal(await uninstall(), 0);
+    assert.equal(userPath(), "REG_EXPAND_SZ C:\\one");
+  });
+
+  it("leaves a PATH it cannot extend safely as it is, and still installs", async () => {
+    const full = "C:\\" + "b".repeat(32_700);
+    await setUserPath(full, "REG_SZ");
+    assert.equal(install(), 0);
+    assert.equal(userPath(), "REG_SZ " + full);
+    assert.equal(await uninstall(), 0);
+    assert.equal(userPath(), "REG_SZ " + full);
+    for (const [type, value] of [["REG_DWORD", "7"], ["REG_MULTI_SZ", "C:\\one"]] as const) {
+      await setUserPath(value, type);
+      const before = userPath();
+      assert.equal(install(), 0);
+      assert.equal(await uninstall(), 0);
+      assert.equal(userPath(), before);
+    }
+  });
+
+  it("leaves a PATH alone that is no plain text, and reads one without a terminator", async () => {
+    const raw = async (hex: string): Promise<void> => {
+      const file = join(root, "raw.reg");
+      // The 5.00 format holds the bytes as they are; REGEDIT4 would take them for ANSI text.
+      await writeFile(file, "\ufeffWindows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Environment]\r\n\"Path\"=hex(1):" + hex + "\r\n", "utf16le");
+      assert.equal(run(["reg", "import", file]).code, 0);
+    };
+    const exported = async (): Promise<string> => {
+      const file = join(root, "prefix", "drive_c", "env.reg");
+      await rm(file, { force: true });
+      assert.equal(run(["reg", "export", "HKCU\\Environment", "C:\\env.reg", "/y"]).code, 0);
+      return readFileSync(file, "utf16le");
+    };
+    assert.equal(install(), 0);
+    // An odd number of bytes, and text behind the first terminator.
+    for (const hex of ["43,00,3a,00,5c", "43,00,3a,00,00,00,44,00,3a,00,00,00"]) {
+      await raw(hex);
+      const before = await exported();
+      assert.equal(install(), 0);
+      assert.equal(await exported(), before, hex);
+    }
+    await raw("43,00,3a,00,5c,00,61,00");
+    assert.equal(install(), 0);
+    assert.equal(userPath(), "REG_SZ C:\\a;" + CLI);
+    assert.equal(await uninstall(), 0);
+    assert.equal(userPath(), "REG_SZ C:\\a");
+  });
+
+  it("puts the command of a new folder before the one of the folder GOAT was in", async () => {
+    await setUserPath("C:\\one");
+    assert.equal(install(), 0);
+    assert.equal(await cmd("\"Z:" + setup.replaceAll("/", "\\") + "\" /S /D=C:\\moved"), 0);
+    assert.equal(userPath(), "REG_EXPAND_SZ C:\\one;C:\\moved\\resources\\cli;" + CLI);
+    // The first copy is no longer the registered one, and its uninstall still takes its own entry along.
+    assert.equal(await uninstall(), 0);
+    assert.equal(userPath(), "REG_EXPAND_SZ C:\\one;C:\\moved\\resources\\cli");
+    assert.equal(await cmd("C:\\moved\\Uninstall.exe /S _?=C:\\moved"), 0);
+    assert.equal(userPath(), "REG_EXPAND_SZ C:\\one");
+  });
+
+  it("keeps the entry of another channel and of the server, and Release comes before Nightly", async () => {
+    const server = "C:\\users\\me\\AppData\\Local\\goat2-host\\bin";
+    const { setup: stable } = await buildSetup(root, "stable-stage", "stable");
+    await setUserPath(server);
+    assert.equal(install(), 0);
+    assert.equal(run([stable, "/S"]).code, 0);
+    assert.equal(userPath(), "REG_EXPAND_SZ " + [server, STABLE_CLI, CLI].join(";"));
+    assert.equal(install(), 0);
+    assert.equal(run([stable, "/S"]).code, 0);
+    assert.equal(userPath(), "REG_EXPAND_SZ " + [server, STABLE_CLI, CLI].join(";"));
+    assert.equal(await cmd("\"" + STABLE + "\\Uninstall.exe\" /S _?=" + STABLE), 0);
+    assert.equal(userPath(), "REG_EXPAND_SZ " + [server, CLI].join(";"));
+    assert.equal(run([stable, "/S"]).code, 0);
+    assert.equal(await uninstall(), 0);
+    assert.equal(userPath(), "REG_EXPAND_SZ " + [server, STABLE_CLI].join(";"));
+    assert.equal(await cmd("\"" + STABLE + "\\Uninstall.exe\" /S _?=" + STABLE), 0);
+    assert.equal(userPath(), "REG_EXPAND_SZ " + server);
+  });
+
+  it("two channels installed at the same time both keep their entry", async () => {
+    const stable = join(root, "setup-stable.exe");
+    for (let round = 0; round < 3; round++) {
+      await setUserPath("C:\\one");
+      const codes = await Promise.all([setup, stable].map((exe) => new Promise((done) => {
+        const child = spawn(wine as string, [exe, "/S"], { env, stdio: "ignore" });
+        children.push(child);
+        child.once("exit", done);
+      })));
+      assert.deepEqual(codes, [0, 0]);
+      assert.deepEqual(userPath()?.split(";").slice(1).sort(), [CLI, STABLE_CLI].sort());
+      assert.equal(await uninstall(), 0);
+      assert.equal(await cmd("\"" + STABLE + "\\Uninstall.exe\" /S _?=" + STABLE), 0);
+      assert.equal(userPath(), "REG_EXPAND_SZ C:\\one");
+    }
+  });
+
+  it("an uninstall that removes nothing keeps the entry", async () => {
+    await setUserPath("C:\\one");
+    assert.equal(install(), 0);
+    const pen = await start(PEN);
+    assert.equal(await uninstall(), 9);
+    assert.equal(userPath(), "REG_EXPAND_SZ C:\\one;" + CLI);
+    await stop(pen, "goat2-pen.exe");
+    assert.equal(await uninstall(), 0);
+    assert.equal(userPath(), "REG_EXPAND_SZ C:\\one");
   });
 });

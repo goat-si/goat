@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   closeSync,
   lstatSync,
   mkdirSync,
@@ -15,13 +16,14 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 
 import {
   CLI_SHIM_LOCK_NAME,
   cliShimTargetChannel,
+  othersCanReplace,
   inspectCliShims,
   parseCliVersionOutput,
   syncCliShims,
@@ -321,11 +323,10 @@ describe("cliShim startup sync", () => {
     }
   });
 
-  it("Linux and a translocated macOS copy only report", async () => {
+  it("a translocated macOS copy only reports", async () => {
     const env = makeChannelEnv();
     try {
       symlinkSync(join(env.bin(DEV), "goat2"), join(env.localBin, "goat2"));
-      assert.equal((await startup(env, { platform: "linux" })).outcome, "inspected");
       const translocated = join(env.root, "private", "var", "folders", "AppTranslocation", "X", "d", NIGHTLY, "Contents", "Resources");
       assert.equal((await startup(env, { resourcesPath: translocated })).outcome, "inspected");
       assert.equal(readlinkSync(join(env.localBin, "goat2")), join(env.bin(DEV), "goat2"));
@@ -449,6 +450,149 @@ describe("cliShim startup sync", () => {
         log: (line) => lines.push(line),
       });
       assert.ok(lines.some((line) => line.includes("goat2 version 7.7.7 != bundled 1.0.0")), lines.join(" | "));
+    } finally {
+      env.cleanup();
+    }
+  });
+});
+
+describe("cliShim on Linux", { skip: process.platform === "win32" }, () => {
+  const EXE = { nightly: "goat2-desktop-nightly", stable: "goat2-desktop" } as const;
+  /** Unpacked release folders as the Linux archive lays them out, and an empty home. */
+  function makeLinuxEnv() {
+    const root = mkdtempSync(join(tmpdir(), "goat2-clishim-linux-"));
+    const localBin = join(root, "home", ".local", "bin");
+    const unpack = (name: string, channel: "nightly" | "stable"): string => {
+      const app = join(root, name);
+      mkdirSync(join(app, "resources", "bin"), { recursive: true });
+      writeFileSync(join(app, EXE[channel]), "electron", { mode: 0o755 });
+      for (const bin of ["goat2", "goat2-host", "goat2-pen", "goat2-pen-rust"]) {
+        writeFileSync(join(app, "resources", "bin", bin), name + ":" + bin, { mode: 0o755 });
+      }
+      return app;
+    };
+    const start = async (app: string, channel: "dev" | "nightly" | "stable", check?: (folder: string) => boolean) => {
+      const lines: string[] = [];
+      const outcome = await syncCliShimsAtStartup({
+        packaged: true, platform: "linux", channel, resourcesPath: join(app, "resources"), homeDir: join(root, "home"),
+        expectedVersion: null, runningServiceHost: false, readVersion: () => null, log: (line) => lines.push(line),
+        othersCanReplace: check ?? (() => false),
+      });
+      return { outcome, lines };
+    };
+    const goat2 = join(localBin, "goat2");
+    const cli = (app: string) => join(app, "resources", "bin", "goat2");
+    return { root, localBin, goat2, unpack, start, cli, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  }
+
+  it("links goat2 alone, and a second start changes nothing", async () => {
+    const env = makeLinuxEnv();
+    try {
+      const app = env.unpack("app", "nightly");
+      const first = await env.start(app, "nightly");
+      assert.equal(first.outcome, "synced");
+      assert.equal(readlinkSync(env.goat2), env.cli(app));
+      // goat2-host and goat2-pen on PATH would look like an installed server to a computer that connects.
+      assert.deepEqual(readdirSync(env.localBin), ["goat2"]);
+      assert.ok(first.lines.some((line) => line.startsWith("cli-shim: linked ")));
+      const before = lstatSync(env.goat2);
+      const second = await env.start(app, "nightly");
+      assert.deepEqual([second.outcome, second.lines], ["synced", []]);
+      assert.equal(lstatSync(env.goat2).ino, before.ino);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("follows the app to a new folder, and Release keeps the command over Nightly until it is gone", async () => {
+    const env = makeLinuxEnv();
+    try {
+      const old = env.unpack("nightly-1", "nightly");
+      const next = env.unpack("nightly-2", "nightly");
+      const release = env.unpack("release", "stable");
+      await env.start(old, "nightly");
+      await env.start(next, "nightly");
+      assert.equal(readlinkSync(env.goat2), env.cli(next));
+      await env.start(release, "stable");
+      assert.equal(readlinkSync(env.goat2), env.cli(release));
+      const kept = await env.start(next, "nightly");
+      assert.equal(readlinkSync(env.goat2), env.cli(release));
+      assert.ok(kept.lines.some((line) => line.includes("points to the stable app; this nightly app left it untouched")), kept.lines.join(" | "));
+      rmSync(release, { recursive: true });
+      await env.start(next, "nightly");
+      assert.equal(readlinkSync(env.goat2), env.cli(next));
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("never replaces a goat2 that is not a GOAT desktop app's", async () => {
+    const env = makeLinuxEnv();
+    try {
+      const app = env.unpack("app", "stable");
+      mkdirSync(env.localBin, { recursive: true });
+      writeFileSync(env.goat2, "someone's program", { mode: 0o755 });
+      await env.start(app, "stable");
+      assert.equal(readFileSync(env.goat2, "utf8"), "someone's program");
+      const server = join(env.root, "home", ".local", "share", "goat2-host", "versions", "v1", "goat2");
+      const lookalike = join(env.root, "other", "resources", "bin", "goat2");
+      for (const live of [server, lookalike]) {
+        mkdirSync(dirname(live), { recursive: true });
+        writeFileSync(live, "live", { mode: 0o755 });
+      }
+      // The last two lead nowhere: a drive that is not there now, and a server version that was removed.
+      for (const target of [server, lookalike, "/mnt/usb/goat2", join(dirname(server), "..", "v0", "goat2")]) {
+        rmSync(env.goat2);
+        symlinkSync(target, env.goat2);
+        const { lines } = await env.start(app, "stable");
+        assert.equal(readlinkSync(env.goat2), target);
+        assert.ok(lines.some((line) => line.includes("left it untouched")), lines.join(" | "));
+      }
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("never links an app another account could replace", async () => {
+    const env = makeLinuxEnv();
+    try {
+      const app = env.unpack("app", "nightly");
+      const { outcome, lines } = await env.start(app, "nightly", othersCanReplace);
+      // The test's own folder lies in the shared temporary folder.
+      if (tmpdir() === "/tmp") {
+        assert.equal(outcome, "inspected");
+        assert.ok(lines.some((line) => line.includes("other accounts on this computer can write to a folder above " + app)), lines.join(" | "));
+        assert.throws(() => lstatSync(env.goat2));
+      }
+      assert.equal(othersCanReplace("/usr/bin"), false);
+      assert.equal(othersCanReplace(join(app, "gone")), true);
+      const mine = lstatSync(app);
+      const home = mkdtempSync(join(homedir(), ".goat2-clishim-"));
+      try {
+        for (const [mode, unsafe] of [[0o755, false], [0o775, false], [0o777, true], [0o1777, true]] as const) {
+          chmodSync(home, mode);
+          mkdirSync(join(home, "app"), { recursive: true });
+          assert.equal(othersCanReplace(join(home, "app")), unsafe, mode.toString(8));
+        }
+        chmodSync(home, 0o775);
+        assert.equal(othersCanReplace(home, mine.uid, mine.gid + 1), true, "a group of others may write");
+        assert.equal(othersCanReplace(home, mine.uid + 1, mine.gid), true, "it belongs to someone else");
+      } finally {
+        rmSync(home, { recursive: true });
+      }
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("only reports outside an unpacked release folder", async () => {
+    const env = makeLinuxEnv();
+    try {
+      const mounted = env.unpack(join(".mount_GOATx1", "app"), "stable");
+      const bare = env.unpack("bare", "stable");
+      rmSync(join(bare, EXE.stable));
+      for (const app of [mounted, bare]) assert.equal((await env.start(app, "stable")).outcome, "inspected");
+      assert.throws(() => lstatSync(env.goat2));
     } finally {
       env.cleanup();
     }
