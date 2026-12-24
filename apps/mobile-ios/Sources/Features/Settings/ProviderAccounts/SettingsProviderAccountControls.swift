@@ -107,8 +107,8 @@ struct SettingsAddProviderAccount: View {
                 Button { model.adding = true } label: {
                     Label { VStack(alignment: .leading) {
                         Text(copy("Add another account", "다른 계정 추가"))
-                        Text(copy("Codex, Claude, Antigravity, Grok or Cursor, each with its own sign-in and limits.",
-                                  "Codex, Claude, Antigravity, Grok, Cursor 계정을 각각의 로그인과 한도로 추가합니다."))
+                        Text(copy("Each account has its own sign-in and limits.",
+                                  "계정마다 로그인과 한도가 따로 있습니다."))
                             .font(.footnote).foregroundStyle(palette.foregroundMuted.color)
                             .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                     } } icon: { Image(systemName: "plus") }

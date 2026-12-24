@@ -24,7 +24,9 @@ A Codex account named "work" showed a generic chip in the iPhone's model picker,
 - **Red on the base** (`90432ec904`, Mac Studio, Swift 6.4.4): two Codex accounts gave 2 tabs where 3 are expected, and an account named "work" resolved to the generic mark.
 - **Baseline:** build with 0 warnings, 6,531 XCTest and 878 Swift Testing tests without a failure. Three tests in `Build26NewTaskListInboxTests` hang on macOS because a synthetic click waits for its mouse-up: `testALinkInADecisionOpensItsThread`, `testALinkInAQuestionOpensItsThread` and `testALinkInThePastDecisionsOpensItsThreadAndTheRowOpensItsOwn`.
 - **Review round 1** (Opus 5.6, high, on `8d92437f8f`): 0 P0, 0 P1, 4 P2, 6 P3. All are fixed except the fallback sheet in `ThreadDetailView.swift`, described below. New tasks now skip paused accounts; starting on the provider's chosen default account is not done.
-- NOT RUN: iOS Simulator or device. The pictures were rendered on macOS.
+- **Review round 2** (Opus 5.6, high, on `f64581c8cb`): 0 P0, 0 P1, 2 P2, 6 P3. Fixed afterwards, except one P3: when the connection drops while an account is being added and the form is rebuilt, adding the same name again can create a second account. No reviewer has read these last fixes.
+- **Full run on `f64581c8cb`** (Mac Studio): build with 0 warnings; 6,541 XCTest and 902 Swift Testing tests without a failure, the three hanging tests skipped; iOS Simulator compile (scheme `GoatMobileiOS`) with 0 errors and 0 warnings; both check scripts with 0 findings.
+- NOT RUN: the app on an iOS Simulator or device. The pictures were rendered on macOS.
 
 ## Hookups left for the owner of ThreadComposerBarView.swift
 
@@ -57,7 +59,7 @@ This lane does not touch the catalog. The strings below go through `ProviderAcco
 | `source:Next, sign in to the new account.` | 다음 단계에서 새 계정에 로그인합니다. |
 | `source:Add` | 추가 |
 | `source:Add another account` | 다른 계정 추가 |
-| `source:Codex, Claude, Antigravity, Grok or Cursor, each with its own sign-in and limits.` | Codex, Claude, Antigravity, Grok, Cursor 계정을 각각의 로그인과 한도로 추가합니다. |
+| `source:Each account has its own sign-in and limits.` | 계정마다 로그인과 한도가 따로 있습니다. |
 | `source:Could not update the account.` | 계정을 변경하지 못했습니다. |
 | `source:Enter a name for this account.` | 계정 이름을 입력하세요. |
 | `source:Could not add the account.` | 계정을 추가하지 못했습니다. |
