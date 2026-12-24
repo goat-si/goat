@@ -247,6 +247,13 @@ impl Grok {
             .unwrap_or_else(|| PathBuf::from("grok"))
     }
 
+    /// Whether the slot this session runs on is known to have no signed-in account.
+    fn has_no_account(&self, spec: &SessionSpec) -> bool {
+        let instance_id = self.instance_id_for_spec(spec);
+        let slot = self.effective_slot_config(instance_id).active_slot;
+        (self.auth.as_ref()).is_some_and(|auth| !auth.slot_status(slot, instance_id).signed_in)
+    }
+
     /// Resolve the stored-key reader for `spec`: an explicit per-flavor reader (set by
     /// [AcpFlavor::with_target] or tests), else the per-instance reader from [Self::auth].
     fn stored_key_for(&self, spec: &SessionSpec) -> Option<StoredApiKey> {
@@ -485,11 +492,22 @@ impl AcpFlavor for Grok {
     /// follows the merged launch environment after the stored key filled it, so a blank override
     /// that masks an inherited key, with nothing stored, signs in with the cached token (final
     /// review 6 finding B2). `has_api_key` only answers [Self::auth_policy], which has no session.
+    ///
+    /// Without an account a key signs in before the session opens. Grok 1.x refuses `session/new`
+    /// until then and no longer lists `xai.api_key` among its methods, though it takes it, so
+    /// signing in on the refusal would find no listed method (checked with 0.2.69, 1.0.33, 1.0.116
+    /// and 1.0.117).
+    /// With an account signed in the session opens on it. Signing in with the key would move its
+    /// requests from the subscription to the paid API (checked with 1.0.116).
     fn auth_policy_for(&self, spec: &SessionSpec) -> AuthPolicy {
         let stored = self.stored_key_for(spec);
         let (has_key, _) = grok_auth::resolve_for_spec(spec, stored.as_ref());
+        let method_id = grok_auth::auth_method_id(has_key).to_owned();
+        if has_key && self.has_no_account(spec) {
+            return AuthPolicy::Eager { method_id };
+        }
         AuthPolicy::OnRequired {
-            method_id: Some(grok_auth::auth_method_id(has_key).into()),
+            method_id: Some(method_id),
         }
     }
     fn is_prompt_auth_error(&self, error: &PromptError) -> Option<String> {
@@ -717,6 +735,10 @@ impl AcpFlavor for Grok {
 }
 
 #[cfg(test)]
+#[path = "grok_handshake_tests.rs"]
+mod handshake_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::flavor::BackgroundStatus;
@@ -889,6 +911,76 @@ mod tests {
                 method_id: Some("xai.api_key".into())
             }
         );
+    }
+
+    /// A key signs in early only for a slot without an account. Signing in with it switches Grok's
+    /// requests to the key, so a signed-in subscription would silently be billed to the API.
+    #[test]
+    fn a_key_signs_in_early_only_when_the_active_slot_has_no_account() {
+        for (active, other) in [
+            (GrokAuthSlot::Unified, GrokAuthSlot::LegacySub),
+            (GrokAuthSlot::LegacySub, GrokAuthSlot::Unified),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let auth = Arc::new(GrokAuth::with_data_dir(dir.path()));
+            let flavor = |key: Option<&'static str>| Grok {
+                auth: Some(Arc::clone(&auth)),
+                stored_api_key: Some(Arc::new(move || key.map(str::to_owned))),
+                slot_config: GrokSlotConfig {
+                    active_slot: active,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut spec = SessionSpec::new(
+                "thr-grok-key".into(),
+                goat2_contracts::EngineConfig {
+                    additional_workspace_roots: None,
+                    interaction_mode: None,
+                    provider_instance_id: "grok".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "grok".into(),
+                        model: "grok-4.6".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::FullAccess,
+                    cwd: "/tmp".into(),
+                },
+                goat2_engine_api::McpEndpoint {
+                    url: String::new(),
+                    bearer_token: String::new(),
+                },
+            );
+            // The launch's own value decides, not the host's XAI_API_KEY.
+            spec.instance = Some(launch_target(goat2_engine_api::LaunchSpec {
+                binary: None,
+                args: vec![],
+                env: [("XAI_API_KEY".to_string(), String::new())].into(),
+            }));
+            let early = AuthPolicy::Eager {
+                method_id: "xai.api_key".into(),
+            };
+            let on_refusal = |method: &str| AuthPolicy::OnRequired {
+                method_id: Some(method.into()),
+            };
+            assert_eq!(flavor(Some("key")).auth_policy_for(&spec), early);
+            assert_eq!(
+                flavor(None).auth_policy_for(&spec),
+                on_refusal("cached_token")
+            );
+            // An account in the slot that is not used changes nothing.
+            let sign_in = |slot| {
+                let saved = auth.slots().save_slot_record(slot, "grok", None, None);
+                saved.unwrap();
+            };
+            sign_in(other);
+            assert_eq!(flavor(Some("key")).auth_policy_for(&spec), early);
+            sign_in(active);
+            assert_eq!(
+                flavor(Some("key")).auth_policy_for(&spec),
+                on_refusal("xai.api_key")
+            );
+        }
     }
 
     #[test]

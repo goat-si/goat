@@ -54,6 +54,12 @@ impl Actor {
             self.on_child_notification(notification);
             return;
         }
+        if notification.is_model_text()
+            && let Some(owned) = self.owned.as_mut()
+            && notification.turn_id() == Some(owned.turn_id.as_str())
+        {
+            owned.mcp_progress.hold(false);
+        }
         if matches!(
             notification,
             Notification::ThreadStatusChanged { .. }
@@ -242,6 +248,7 @@ impl Actor {
                     }
                     if holds {
                         let mut owned = owned;
+                        owned.mcp_progress = Default::default();
                         owned.started = false;
                         owned.hold = Some((
                             outcome,
@@ -259,6 +266,7 @@ impl Actor {
                     {
                         self.decline_waiting_steers(&host_turn);
                         let mut owned = owned;
+                        owned.mcp_progress = Default::default();
                         owned.pending_finish = Some(outcome);
                         self.owned = Some(owned);
                     } else {
@@ -369,6 +377,7 @@ impl Actor {
                         .is_some_and(crate::output::CommandOutput::has_sent);
                     self.finish_output(&n.turn_id, &id);
                     if let Some(owned) = self.owned.as_mut() {
+                        owned.mcp_progress.finished(&id);
                         owned.completed.insert(id);
                     }
                 }
@@ -646,6 +655,7 @@ impl Actor {
                     });
                 }
             }
+            Notification::McpToolCallProgress(n) => self.on_mcp_progress(n),
             // Codex retries its provider for the run's turn (v1 CodexAdapterV2.ts:4121): the host
             // shows the wait and gives up when its budget runs out. A final error (no willRetry)
             // comes back with the turn's completion.
@@ -653,6 +663,7 @@ impl Actor {
                 if let Some(owned) = self.owned.as_mut()
                     && owned.turn_id == n.turn_id
                 {
+                    owned.mcp_progress.hold(true);
                     let now = now_ms();
                     let (mut failure, retry) =
                         crate::retry::retry(&n.error, owned.retry_attempt, now, &self.codex_zone);
@@ -753,6 +764,7 @@ impl Actor {
         let Some(id) = n.item.id() else {
             return;
         };
+        owned.mcp_progress.hold(false);
         let ordinal = match owned.positions.get(id) {
             Some((ordinal, _)) => *ordinal,
             None => {
@@ -787,6 +799,7 @@ impl Actor {
             root: Some(self.cwd.as_str()),
         };
         if let Some(item) = items::started_item(&n.item, &ctx) {
+            owned.mcp_progress.started(&n.item, &item);
             self.emit(EngineEvent::ItemStarted {
                 turn_id: n.turn_id.clone(),
                 item: Box::new(item),
