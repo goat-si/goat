@@ -1,3 +1,15 @@
 {
-  "time.yesterday": "Gestern"
+  "time.ago": "vor {duration}",
+  "time.expired": "Abgelaufen",
+  "time.expiresIn": "Läuft in {time} ab",
+  "time.expiresInAMoment": "Läuft gleich ab",
+  "time.justNow": "gerade eben",
+  "time.tomorrowAt": "morgen um {time}",
+  "time.unit.d": "{count} T.",
+  "time.unit.h": "{count} Std.",
+  "time.unit.m": "{count} Min.",
+  "time.unit.ms": "{count} ms",
+  "time.unit.s": "{count} Sek.",
+  "time.yesterday": "Gestern",
+  "time.yesterdayAt": "gestern um {time}"
 }

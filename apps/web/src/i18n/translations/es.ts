@@ -2,6 +2,7 @@
 // One module per language, so the runtime (../index.ts) loads each language as one chunk.
 import ns_agents from "./es/agents.json";
 import ns_app from "./es/app.json";
+import ns_appError from "./es/appError.json";
 import ns_artifacts from "./es/artifacts.json";
 import ns_authGate from "./es/authGate.json";
 import ns_automations from "./es/automations.json";
@@ -27,6 +28,7 @@ import ns_codeCell from "./es/codeCell.json";
 import ns_codexHooks from "./es/codexHooks.json";
 import ns_composer from "./es/composer.json";
 import ns_composerTasks from "./es/composerTasks.json";
+import ns_composerView from "./es/composerView.json";
 import ns_computerUse from "./es/computerUse.json";
 import ns_confirm from "./es/confirm.json";
 import ns_confirmDialog from "./es/confirmDialog.json";
@@ -42,6 +44,7 @@ import ns_diskWarning from "./es/diskWarning.json";
 import ns_dock from "./es/dock.json";
 import ns_editFromHere from "./es/editFromHere.json";
 import ns_featureSlots from "./es/featureSlots.json";
+import ns_fileView from "./es/fileView.json";
 import ns_files from "./es/files.json";
 import ns_fleet from "./es/fleet.json";
 import ns_fleetUpdates from "./es/fleetUpdates.json";
@@ -68,13 +71,16 @@ import ns_onboarding from "./es/onboarding.json";
 import ns_onboardingDiag from "./es/onboardingDiag.json";
 import ns_orchestration from "./es/orchestration.json";
 import ns_outbox from "./es/outbox.json";
+import ns_palette from "./es/palette.json";
 import ns_passkeys from "./es/passkeys.json";
 import ns_popout from "./es/popout.json";
+import ns_prDetail from "./es/prDetail.json";
 import ns_prLink from "./es/prLink.json";
 import ns_prWatch from "./es/prWatch.json";
 import ns_preview from "./es/preview.json";
 import ns_previewSessions from "./es/previewSessions.json";
 import ns_proofTimeline from "./es/proofTimeline.json";
+import ns_providerSetup from "./es/providerSetup.json";
 import ns_providers from "./es/providers.json";
 import ns_providers_account from "./es/providers.account.json";
 import ns_providers_addAccount from "./es/providers.addAccount.json";
@@ -147,6 +153,7 @@ import ns_split from "./es/split.json";
 import ns_stage from "./es/stage.json";
 import ns_stageMode from "./es/stageMode.json";
 import ns_status from "./es/status.json";
+import ns_surfaceView from "./es/surfaceView.json";
 import ns_terminal from "./es/terminal.json";
 import ns_terminalPaste from "./es/terminalPaste.json";
 import ns_terminals from "./es/terminals.json";
@@ -154,13 +161,16 @@ import ns_themeGuard from "./es/themeGuard.json";
 import ns_themeStudio from "./es/themeStudio.json";
 import ns_thread from "./es/thread.json";
 import ns_threadDelete from "./es/threadDelete.json";
+import ns_threadMenu from "./es/threadMenu.json";
 import ns_threadPr from "./es/threadPr.json";
+import ns_threadView from "./es/threadView.json";
 import ns_threads from "./es/threads.json";
 import ns_time from "./es/time.json";
 import ns_timeline from "./es/timeline.json";
 import ns_toast from "./es/toast.json";
 import ns_turnMemory from "./es/turnMemory.json";
 import ns_usage from "./es/usage.json";
+import ns_usageView from "./es/usageView.json";
 import ns_ux from "./es/ux.json";
 import ns_voice from "./es/voice.json";
 import ns_voiceModels from "./es/voiceModels.json";
@@ -171,6 +181,7 @@ import ns_worktree from "./es/worktree.json";
 const catalog = {
   ...ns_agents,
   ...ns_app,
+  ...ns_appError,
   ...ns_artifacts,
   ...ns_authGate,
   ...ns_automations,
@@ -196,6 +207,7 @@ const catalog = {
   ...ns_codexHooks,
   ...ns_composer,
   ...ns_composerTasks,
+  ...ns_composerView,
   ...ns_computerUse,
   ...ns_confirm,
   ...ns_confirmDialog,
@@ -211,6 +223,7 @@ const catalog = {
   ...ns_dock,
   ...ns_editFromHere,
   ...ns_featureSlots,
+  ...ns_fileView,
   ...ns_files,
   ...ns_fleet,
   ...ns_fleetUpdates,
@@ -237,13 +250,16 @@ const catalog = {
   ...ns_onboardingDiag,
   ...ns_orchestration,
   ...ns_outbox,
+  ...ns_palette,
   ...ns_passkeys,
   ...ns_popout,
+  ...ns_prDetail,
   ...ns_prLink,
   ...ns_prWatch,
   ...ns_preview,
   ...ns_previewSessions,
   ...ns_proofTimeline,
+  ...ns_providerSetup,
   ...ns_providers,
   ...ns_providers_account,
   ...ns_providers_addAccount,
@@ -316,6 +332,7 @@ const catalog = {
   ...ns_stage,
   ...ns_stageMode,
   ...ns_status,
+  ...ns_surfaceView,
   ...ns_terminal,
   ...ns_terminalPaste,
   ...ns_terminals,
@@ -323,13 +340,16 @@ const catalog = {
   ...ns_themeStudio,
   ...ns_thread,
   ...ns_threadDelete,
+  ...ns_threadMenu,
   ...ns_threadPr,
+  ...ns_threadView,
   ...ns_threads,
   ...ns_time,
   ...ns_timeline,
   ...ns_toast,
   ...ns_turnMemory,
   ...ns_usage,
+  ...ns_usageView,
   ...ns_ux,
   ...ns_voice,
   ...ns_voiceModels,

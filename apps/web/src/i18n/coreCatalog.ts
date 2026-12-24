@@ -87,6 +87,24 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/terminalPaste.json",
     // groups/cloudAgents.ts
     "!./translations/en/cloudAgents.json",
+    // groups/threadMenu.ts
+    "!./translations/en/threadMenu.json",
+    // groups/palette.ts
+    "!./translations/en/palette.json",
+    // groups/threadView.ts
+    "!./translations/en/threadView.json",
+    // groups/prDetail.ts
+    "!./translations/en/prDetail.json",
+    // groups/fileView.ts
+    "!./translations/en/fileView.json",
+    // groups/surfaceView.ts
+    "!./translations/en/surfaceView.json",
+    // groups/composerView.ts
+    "!./translations/en/composerView.json",
+    // groups/providerSetup.ts
+    "!./translations/en/providerSetup.json",
+    // groups/usageView.ts
+    "!./translations/en/usageView.json",
   ],
   { eager: true, import: "default" },
 );
