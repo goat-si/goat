@@ -156,7 +156,7 @@ fn a_display_that_appears_later_ends_the_session() {
     confirm(&request);
     assert_eq!(session_status(&state, 7), FenceStatus::Enforced);
     file(&runtime.join("wayland-1"), "socket");
-    let reason = FenceUnavailable::AbstractSocketsReachable;
+    let reason = FenceUnavailable::ServiceAppeared;
     assert_eq!(ended_by(&state), Some(reason));
     assert_eq!(session_status(&state, 7), unavailable(reason));
 }
@@ -181,9 +181,186 @@ fn a_display_that_starts_again_under_its_old_name_ends_the_session() {
         "a display that is gone opens nothing"
     );
     file(&socket, "socket");
-    let reason = FenceUnavailable::AbstractSocketsReachable;
+    let reason = FenceUnavailable::ServiceAppeared;
     assert_eq!(ended_by(&state), Some(reason));
     assert_eq!(session_status(&state, 7), unavailable(reason));
+}
+
+/// Each of these runs commands or programs outside the fence for whoever connects.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_service_that_starts_later_or_again_ends_the_session() {
+    for name in [
+        "run/docker.sock",
+        "run/bus",
+        "run/podman/podman.sock",
+        ".docker/run/docker.sock",
+    ] {
+        for was_there in [false, true] {
+            let what = format!("{name}, there at the start: {was_there}");
+            let mut host = Host::new();
+            let runtime = host.home.join("run");
+            std::fs::create_dir(&runtime).unwrap();
+            host.env.runtime_dir = Some(runtime);
+            let socket = host.home.join(name);
+            // What the policy names: the socket, or the folder that holds it.
+            let folder = socket.parent().unwrap();
+            let hidden = if folder == host.home.join("run") {
+                &*socket
+            } else {
+                folder
+            };
+            if was_there {
+                file(&socket, "socket");
+            }
+            let (request, state) = start(&host.fence(), "t1");
+            confirm(&request);
+            assert_eq!(session_status(&state, 7), FenceStatus::Enforced, "{what}");
+            if was_there {
+                // Kept under another name, so that the new one cannot get its inode number.
+                std::fs::rename(hidden, host.home.join("old")).unwrap();
+                assert_eq!(ended_by(&state), None, "{what}: gone opens nothing");
+            }
+            file(&socket, "socket");
+            let reason = FenceUnavailable::ServiceAppeared;
+            assert_eq!(ended_by(&state), Some(reason), "{what}");
+            assert_eq!(session_status(&state, 7), unavailable(reason), "{what}");
+        }
+    }
+}
+
+/// A socket in a folder that is covered stays covered, however often it is made again.
+#[cfg(target_os = "linux")]
+#[test]
+fn tmux_that_starts_during_a_session_is_hidden_from_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut host = Host::new();
+    let parent = host.home.join("tmux");
+    std::fs::create_dir(&parent).unwrap();
+    host.env.tmux_tmpdir = Some(parent.clone());
+    let (request, state) = start(&host.fence(), "t1");
+    confirm(&request);
+    let folders = goat2_sandbox::tmux_folders(Some(&parent));
+    let folder = folders
+        .iter()
+        .find(|folder| folder.starts_with(&parent))
+        .unwrap();
+    assert_eq!(
+        folder.metadata().unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    file(&folder.join("default"), "socket");
+    assert_eq!(ended_by(&state), None);
+    assert_eq!(session_status(&state, 7), FenceStatus::Enforced);
+}
+
+/// tmux passes over a `TMUX_TMPDIR` that does not exist and uses /tmp. If GOAT made it, new clients would look there and
+/// not find the server that runs.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_missing_parent_of_the_tmux_folder_is_not_made() {
+    let mut host = Host::new();
+    let parent = host.home.join("tmux");
+    host.env.tmux_tmpdir = Some(parent.clone());
+    let (request, state) = start(&host.fence(), "t1");
+    confirm(&request);
+    assert!(!parent.exists());
+    // A person makes it and starts tmux.
+    let folders = goat2_sandbox::tmux_folders(Some(&parent));
+    let folder = (folders.iter())
+        .find(|folder| folder.starts_with(&parent))
+        .unwrap();
+    file(&folder.join("default"), "socket");
+    assert_eq!(ended_by(&state), Some(FenceUnavailable::ServiceAppeared));
+}
+
+/// ext4 gives a new folder the inode number of the one that was removed just before, and the cover is gone all the same.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_made_again_with_its_old_inode_number_ends_the_session() {
+    use std::os::unix::fs::MetadataExt;
+    let host = Host::new();
+    let folder = host.home.join(".docker/run");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (request, state) = start(&host.fence(), "t1");
+    confirm(&request);
+    assert_eq!(ended_by(&state), None);
+    let before = folder.metadata().unwrap().ino();
+    // Longer than one step of the clock that the kernel stamps files with.
+    std::thread::sleep(Duration::from_millis(50));
+    std::fs::remove_dir(&folder).unwrap();
+    // The lowest free number goes first, so make folders until one gets the old number. Some file systems never give it
+    // out again, and then the last one has to do.
+    let made = (0..500).map(|i| {
+        let new = host.home.join(".docker").join(format!("new-{i}"));
+        std::fs::create_dir(&new).unwrap();
+        (new.metadata().unwrap().ino(), new)
+    });
+    let mut last = None;
+    for (number, new) in made {
+        last = Some((number, new));
+        if number == before {
+            break;
+        }
+    }
+    let (after, new) = last.unwrap();
+    std::fs::rename(new, &folder).unwrap();
+    assert_eq!(
+        ended_by(&state),
+        Some(FenceUnavailable::ServiceAppeared),
+        "inode {before}, then {after}"
+    );
+}
+
+/// udev sets the time of a device such as /dev/uinput again whenever its rules run. The cover stays, so a session that
+/// ended for this would end for nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_modification_time_alone_does_not_end_the_session() {
+    let mut host = Host::new();
+    let runtime = host.home.join("run");
+    host.env.runtime_dir = Some(runtime.clone());
+    let socket = runtime.join("docker.sock");
+    file(&socket, "socket");
+    let (request, state) = start(&host.fence(), "t1");
+    confirm(&request);
+    let later = std::time::SystemTime::now() + Duration::from_secs(60);
+    let opened = std::fs::File::options().write(true).open(&socket).unwrap();
+    opened.set_modified(later).unwrap();
+    assert_eq!(ended_by(&state), None);
+    assert_eq!(session_status(&state, 7), FenceStatus::Enforced);
+}
+
+/// A host that a system service starts can run before its user signs in. Sign-in then makes the runtime folder, with the
+/// session bus in it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_runtime_folder_that_appears_after_sign_in_ends_the_session_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut host = Host::new();
+    // Like /run/user, where only the system makes folders.
+    let users = host.home.join("users");
+    std::fs::create_dir(&users).unwrap();
+    let allow = |mode| {
+        std::fs::set_permissions(&users, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let runtime = users.join("1000");
+    host.env.runtime_dir = Some(runtime.clone());
+    let fence = host.fence();
+    allow(0o555);
+    let (request, state) = start(&fence, "t1");
+    confirm(&request);
+    assert_eq!(session_status(&state, 7), FenceStatus::Enforced);
+    allow(0o755);
+    let bus = runtime.join("bus");
+    file(&bus, "socket");
+    assert_eq!(ended_by(&state), Some(FenceUnavailable::ServiceAppeared));
+    drop(state);
+    let policy = super::policy_of(&fence, &super::session("t1"));
+    assert!(policy.hidden_sockets.contains(&bus));
+    let (request, state) = start(&fence, "t1");
+    confirm(&request);
+    assert_eq!(ended_by(&state), None, "the next session hides it");
 }
 
 #[test]

@@ -34,7 +34,7 @@ mod probe;
 mod session;
 #[cfg(unix)]
 pub use install::{InstallInputs, install_paths, prepare_terminal_folders, terminal_folders};
-pub use places::display_sockets;
+pub use places::{display_sockets, tmux_folders};
 #[cfg(all(test, unix))]
 pub(crate) use plan::plan_for_homes;
 #[cfg(unix)]
@@ -143,10 +143,12 @@ pub enum FenceUnavailable {
     InstallChanged,
     /// The fence is up, and the kernel cannot close abstract sockets, where a display server may listen.
     AbstractSocketsReachable,
+    /// A service that acts for whoever connects started while the session ran, where the fence does not hide it.
+    ServiceAppeared,
 }
 
 impl FenceUnavailable {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::UserNamespaceBlocked,
         Self::LauncherMissing,
         Self::KernelTooOld,
@@ -162,6 +164,7 @@ impl FenceUnavailable {
         Self::SecondMount,
         Self::InstallChanged,
         Self::AbstractSocketsReachable,
+        Self::ServiceAppeared,
     ];
 
     /// Whether this is something the machine, the provider or the chosen access mode cannot do, whatever the files
@@ -184,7 +187,8 @@ impl FenceUnavailable {
             | Self::WorkspaceInDataFolder
             | Self::SecondMount
             | Self::InstallChanged
-            | Self::AbstractSocketsReachable => false,
+            | Self::AbstractSocketsReachable
+            | Self::ServiceAppeared => false,
         }
     }
 
@@ -206,6 +210,7 @@ impl FenceUnavailable {
             Self::SecondMount => "second_mount",
             Self::InstallChanged => "install_changed",
             Self::AbstractSocketsReachable => "abstract_sockets_reachable",
+            Self::ServiceAppeared => "service_appeared",
         }
     }
 
@@ -275,6 +280,11 @@ impl FenceUnavailable {
                 "The agent runs behind the Vault fence, but this kernel cannot keep it away from the \
                  display server. GOAT asks you before it uses a saved secret. Linux 6.12 or later closes \
                  this gap."
+            }
+            Self::ServiceAppeared => {
+                "A service that can act outside the Vault fence, such as a display server, tmux or Docker, \
+                 started while this session ran, so the session was ended. Send the message again to go on \
+                 in a new one."
             }
         }
     }

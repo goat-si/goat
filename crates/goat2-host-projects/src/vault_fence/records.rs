@@ -1,6 +1,7 @@
 //! What this host found and made when the fence was turned on: its data folders, the folders of the terminal socket and
 //! its installation.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -16,7 +17,7 @@ const LAUNCHER_LINKS: &[&str] = &["goat2-host", "goat2", "goat2-pen", "goat2-pen
 #[derive(Debug, Clone, Default)]
 pub struct HostEnv {
     pub home: Option<PathBuf>,
-    /// `XDG_RUNTIME_DIR`, or `/run/user/<uid>` on Linux when that is not set.
+    /// `XDG_RUNTIME_DIR`, or `/run/user/<uid>` on Linux when that is not set. It may not exist before sign-in.
     pub runtime_dir: Option<PathBuf>,
     pub state_home: Option<PathBuf>,
     pub config_home: Option<PathBuf>,
@@ -52,13 +53,13 @@ impl HostEnv {
     }
 }
 
-/// GOAT's terminal server looks there too when `XDG_RUNTIME_DIR` is not set.
+/// GOAT's terminal server looks there too when `XDG_RUNTIME_DIR` is not set. Also when it is missing now: a host can
+/// start before its user signs in, and the session bus appears there later.
 fn system_runtime_dir() -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {
         // SAFETY: infallible query.
-        let folder = PathBuf::from(format!("/run/user/{}", unsafe { libc::geteuid() }));
-        folder.is_dir().then_some(folder)
+        Some(format!("/run/user/{}", unsafe { libc::geteuid() }).into())
     }
     #[cfg(not(target_os = "linux"))]
     None
@@ -111,7 +112,8 @@ impl Records {
         make_missing(&sign_in, 0o755).map_err(failed("startup_folder_unusable"))?;
         let terminal_folders = goat2_sandbox::prepare_terminal_folders(
             home,
-            env.runtime_dir.as_deref(),
+            // Only the system makes this one. The policy names the terminal's folder in it anyway.
+            env.runtime_dir.as_deref().filter(|dir| dir.is_dir()),
             env.state_home.as_deref(),
         )
         .map_err(failed("terminal_folder_unusable"))?;
@@ -217,28 +219,97 @@ impl Records {
         )
     }
 
-    /// The sockets of display servers that exist now, and which files they are. None when they could not be listed.
-    pub(super) fn display_sockets(&self) -> Option<Vec<DisplaySocket>> {
-        let sockets = goat2_sandbox::display_sockets(
+    /// The sockets of display servers that exist now. None when they could not be listed.
+    pub(super) fn display_sockets(&self) -> Option<Vec<PathBuf>> {
+        goat2_sandbox::display_sockets(
             self.env.runtime_dir.as_deref(),
             self.env.display.as_deref(),
             self.env.wayland_display.as_deref(),
         )
-        .ok()?;
-        let stamped = sockets.into_iter().map(|path| {
-            let stamp = FileStamp::of(&path);
-            DisplaySocket { path, stamp }
-        });
-        Some(stamped.collect())
+        .ok()
+    }
+
+    /// The fence on Linux can hide only what exists, and people start tmux at any time. Without the folder the check in
+    /// [super::ended_by] still notices tmux, but only at the next turn.
+    pub(super) fn make_tmux_folders(&self) {
+        #[cfg(target_os = "linux")]
+        for folder in goat2_sandbox::tmux_folders(self.env.tmux_tmpdir.as_deref()) {
+            // tmux uses /tmp instead of a parent that does not exist. Making the parent would hide a server that runs
+            // already from new clients.
+            if !folder.parent().is_some_and(Path::is_dir) {
+                continue;
+            }
+            // tmux refuses a folder that others can use.
+            if let Err(error) = make_missing(&folder, 0o700) {
+                tracing::warn!(%error, ?folder, "the folder for tmux sockets was not made");
+            }
+        }
     }
 }
 
-/// A display server that starts again makes a new file under the old name. The kernel takes the cover away with the old
-/// file, so the name alone does not tell whether the fence hides it.
+/// What stood at the names a session's fence hides when it started. A name that was free then is not hidden, and a
+/// service that starts again makes a new file under its old name, which takes the cover away with the old one.
+#[derive(Debug)]
+pub(super) struct HiddenPlaces(BTreeMap<PathBuf, Option<Standing>>);
+
+impl HiddenPlaces {
+    /// Call it before the launcher starts, so that a change in between counts as one.
+    pub(super) fn of(names: &[PathBuf]) -> Self {
+        let standing = names.iter().map(|name| (name.clone(), Standing::at(name)));
+        Self(standing.collect())
+    }
+
+    /// Whether something stands at one of these names, or at one of `more`, that did not stand there then.
+    pub(super) fn has_new(&self, more: &[PathBuf]) -> bool {
+        self.0.keys().chain(more).any(|name| {
+            let now = Standing::at(name);
+            now.is_some() && self.0.get(name) != Some(&now)
+        })
+    }
+}
+
+/// Which entry stands at a name, and what it leads to. A cover stays on both for as long as they are the same.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct DisplaySocket {
-    path: PathBuf,
-    stamp: Option<FileStamp>,
+struct Standing {
+    real: PathBuf,
+    entry: Made,
+    target: Made,
+}
+
+impl Standing {
+    /// None when nothing is there, or it leads nowhere.
+    fn at(name: &Path) -> Option<Self> {
+        Some(Self {
+            entry: Made::of(&name.symlink_metadata().ok()?),
+            target: Made::of(&name.metadata().ok()?),
+            real: std::fs::canonicalize(name).ok()?,
+        })
+    }
+}
+
+/// One file or folder, and no later one that got its inode number.
+#[derive(Debug, PartialEq, Eq)]
+struct Made {
+    #[cfg(unix)]
+    id: (u64, u64),
+    /// When it was made. The time of the last change says less: udev sets that of a device again without replacing it.
+    /// Where the file system does not know, the last change has to do for a file. For a folder it cannot, because it moves
+    /// with every socket made in it.
+    time: Option<std::time::SystemTime>,
+}
+
+impl Made {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        let changed = || (!meta.is_dir()).then(|| meta.modified().ok()).flatten();
+        Self {
+            #[cfg(unix)]
+            id: {
+                use std::os::unix::fs::MetadataExt;
+                (meta.dev(), meta.ino())
+            },
+            time: meta.created().ok().or_else(changed),
+        }
+    }
 }
 
 /// What an update or a reinstallation changes: which files the host, the launcher and the links to them are.

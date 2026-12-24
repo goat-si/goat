@@ -80,16 +80,28 @@ pub(super) fn service_sockets(home: Option<&Path>, tmux_tmpdir: Option<&Path>) -
     if let Some(home) = home {
         out.extend(HOME_CONTAINER_SOCKETS.iter().map(|name| home.join(name)));
     }
+    out.extend(tmux_folders(tmux_tmpdir));
+    out
+}
+
+/// Where tmux of this user puts its sockets. Whoever reaches one can run commands in its terminals.
+///
+/// On Linux only a folder that exists can be hidden, so a host makes them before it starts an agent.
+pub fn tmux_folders(tmux_tmpdir: Option<&Path>) -> Vec<PathBuf> {
     #[cfg(unix)]
     {
         // SAFETY: infallible query.
         let folder = format!("tmux-{}", unsafe { libc::geteuid() });
         let parents = [Some(Path::new("/tmp")), tmux_tmpdir];
-        out.extend((parents.into_iter().flatten()).map(|dir| dir.join(&folder)));
+        (parents.into_iter().flatten())
+            .map(|dir| dir.join(&folder))
+            .collect()
     }
     #[cfg(not(unix))]
-    let _ = tmux_tmpdir;
-    out
+    {
+        let _ = tmux_tmpdir;
+        Vec::new()
+    }
 }
 
 /// The sockets of the display servers that exist now. Whoever reaches one can send input to every window.

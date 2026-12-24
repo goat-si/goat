@@ -18,7 +18,7 @@ use super::machine::reason_named;
 use super::policy::{self, Places};
 use super::programs::ProgramRefusal;
 use super::reach::Fixed;
-use super::records::{DisplaySocket, Installation, Records};
+use super::records::{HiddenPlaces, Installation, Records};
 
 /// How often a policy is built again because the programs to protect changed meanwhile.
 const TRIES: usize = 5;
@@ -129,8 +129,8 @@ pub fn session_status(state: &SessionFenceState, generation: u64) -> FenceStatus
     FenceStatus::Unavailable { reason }
 }
 
-/// Why a fenced session has to end now: GOAT was updated under it, or a display server appeared that its fence cannot
-/// hide. Asked before every turn, every MCP call and every automatic use of a secret.
+/// Why a fenced session has to end now: GOAT was updated under it, or a service started that its fence does not hide.
+/// Asked before every turn, every MCP call and every automatic use of a secret.
 pub fn ended_by(state: &SessionFenceState) -> Option<FenceUnavailable> {
     let Start::Fenced { lease, .. } = &state.start else {
         return None;
@@ -140,11 +140,8 @@ pub fn ended_by(state: &SessionFenceState) -> Option<FenceUnavailable> {
     }
     // macOS refuses the names of these sockets, also when they appear later.
     let is_new = cfg!(target_os = "linux")
-        && match (&lease.displays, lease.records.display_sockets()) {
-            (Some(then), Some(now)) => now.iter().any(|socket| !then.contains(socket)),
-            _ => true,
-        };
-    is_new.then_some(FenceUnavailable::AbstractSocketsReachable)
+        && (lease.records.display_sockets()).is_none_or(|now| lease.hidden.has_new(&now));
+    is_new.then_some(FenceUnavailable::ServiceAppeared)
 }
 
 /// Whether a session has to restart before its next turn although its own thread asked for nothing: the setting was
@@ -218,18 +215,17 @@ impl VaultFence {
     ) -> Result<(FenceRequest, Arc<SessionLease>), FenceStartError> {
         // Taken first, so that an update in between counts as a change.
         let installation = records.installation();
+        records.make_tmux_folders();
         for _ in 0..TRIES {
             self.programs.let_go_of_missing();
             let (places, cache) = make_folders(input, records)?;
             let keep = self.programs.keep();
-            // Before the policy lists them, so that one that appears in between counts as new.
-            let displays = records.display_sockets();
             let policy = policy::build(records, &self.ports(), &keep, &places)?;
             let lease = SessionLease {
                 entry: (self.sessions).enter(input.thread, policy::fixed(&policy), cache.clone()),
                 records: records.clone(),
                 installation: installation.clone(),
-                displays,
+                hidden: HiddenPlaces::of(&policy.hidden_sockets),
                 fence: Arc::downgrade(self),
                 #[cfg(all(test, unix))]
                 policy: policy.clone(),
@@ -314,7 +310,7 @@ pub struct SessionLease {
     entry: Entry,
     records: Arc<Records>,
     installation: Installation,
-    displays: Option<Vec<DisplaySocket>>,
+    hidden: HiddenPlaces,
     fence: Weak<VaultFence>,
     #[cfg(all(test, unix))]
     pub(super) policy: goat2_sandbox::VaultFencePolicy,
