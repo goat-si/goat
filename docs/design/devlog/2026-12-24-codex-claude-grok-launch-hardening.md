@@ -192,6 +192,8 @@ Linux, 2026-12-24, on the change with the fixes of review round 1 unless a line 
 | the new process tests, 50 rounds with 4 busy loops on 4 cores | 0 failures (before review round 1, the three tests added since are not in it) |
 | `live_codex_starts_after_goat_repairs_its_database` with the real 0.163.0, 0.180.0 and 0.181.0-alpha.18 | passed on each |
 | `live_grok_opens_a_session` with the real 1.0.116 | failed before the sign-in change, passes after it |
+| the three crates' tests on 7543b759fba, the merge with `goat2` bd6059e1644 | 2300 passed, 0 failed, 12 ignored |
+| Clippy, fmt, ratchets, both parity checks, discipline and `check-layers.py --manifests` on the same merge | clean |
 
 `scripts/disk-preflight.sh` exits 1 on this machine (no kache, no OpenSSL headers). The owner had approved scoped builds.
 
