@@ -916,7 +916,6 @@
   "src/agents/agentDuration.test.ts",
   "src/agents/agentDuration.ts",
   "src/agents/agents.performance.browser.test.tsx",
-  "src/appearance/studio/ThemeStudio.tsx",
   "src/appearanceHostSync.live.test.ts",
   "src/appearanceHostSync.ts",
   "src/appearanceSettings.test.tsx",
