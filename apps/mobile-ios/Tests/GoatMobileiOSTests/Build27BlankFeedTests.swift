@@ -250,15 +250,23 @@ final class Build27BlankFeedTests: XCTestCase {
             let detail = try XCTUnwrap(vm.feedDetail)
             return Set(vm.feedState.rows(for: vm.feedState.resolved(for: detail, steerOrder: vm.turnControl.steerOrder)).map(\.id))
         }
+        // The ones the feed on screen has laid out, on screen or near it.
+        func mounted() -> Set<String> {
+            func all(_ view: UIView) -> [ThreadFeedRowMarkerView] { ((view as? ThreadFeedRowMarkerView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
+            return Set((scrollView.map(all) ?? []).filter { $0.places?.isShown($0.rowID) == true }.map(\.rowID))
+        }
         let folded = try rows()
         for round in 1...3 {
             vm.feedState.toggleRunFold("live")
             try await settle(0.6)
-            XCTAssertEqual(try rows().subtracting(folded).count, 30, "the work of 30 steps opened, between their notes")
+            let opened = try rows().subtracting(folded)
+            XCTAssertEqual(opened.count, 30, "the work of 30 steps opened, between their notes")
+            XCTAssertFalse(mounted().isDisjoint(with: opened), "and shows in the feed")
             watch()
             vm.feedState.toggleRunFold("live")
             try await settle(0.8)
             XCTAssertEqual(try rows(), folded, "round \(round)")
+            XCTAssertTrue(mounted().isDisjoint(with: opened), "round \(round)")
             XCTAssertLessThan(longestBlank, 0.05, "round \(round)")
             XCTAssertFalse(rowsOnScreen.isEmpty, "round \(round)")
         }

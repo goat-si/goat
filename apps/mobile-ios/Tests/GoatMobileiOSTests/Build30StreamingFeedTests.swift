@@ -211,6 +211,53 @@ final class Build30StreamingFeedTests: XCTestCase {
         }
     }
 
+    /// Scrolling up to the first message loads the ones before it, without a tap.
+    func testScrollingUpLoadsEarlierBotMessages() async throws {
+        let (model, _) = try await chat()
+        model.hasMoreHistory = true
+        model.oldestSeq = 500
+        try await settle(0.5)
+        XCTAssertTrue(model.hasMoreHistory, "not while the chat stands at its end")
+        try await scrollUp(by: XCTUnwrap(feed).contentOffset.y + 200)
+        let feed = try XCTUnwrap(feed)
+        // The height of the rows above was a guess, so the top can be a little further.
+        for _ in 0..<20 where model.hasMoreHistory {
+            feed.contentOffset.y = -feed.adjustedContentInset.top
+            try await settle(0.05)
+        }
+        XCTAssertFalse(model.hasMoreHistory, "the last page was loaded")
+    }
+
+    /// A long reply the reader opened stays open when newer rows push it into the lazy stack.
+    func testAnOpenedReplyStaysOpenInTheLazyStack() async throws {
+        let (model, _) = try await chat()
+        model.apply(.insertRow(GoatBotChatRow(
+            id: "long", kind: .bot, text: Self.reply(4_000), createdAt: GoatBotFullFixtures.referenceDate.addingTimeInterval(3_000)
+        )))
+        try await settle(0.3)
+        let folded = try XCTUnwrap(Self.mounted(in: XCTUnwrap(feed))["long"]).height
+        model.isDetailOpen("long").wrappedValue = true
+        try await settle(0.3)
+        let open = try XCTUnwrap(Self.mounted(in: XCTUnwrap(feed))["long"]).height
+        XCTAssertGreaterThan(open, folded + 500)
+        for index in 0..<40 {
+            model.apply(.insertRow(GoatBotChatRow(
+                id: "n\(index)", kind: index.isMultiple(of: 2) ? .user : .bot, text: "Short \(index)",
+                createdAt: GoatBotFullFixtures.referenceDate.addingTimeInterval(4_000 + Double(index))
+            )))
+            try await settle(0.03)
+        }
+        try await settle(0.3)
+        XCTAssertNil(Self.mounted(in: try XCTUnwrap(feed))["long"], "it went to the lazy stack")
+        try await scrollUp(by: 1_000)
+        let feed = try XCTUnwrap(feed)
+        for _ in 0..<80 where Self.mounted(in: feed)["long"] == nil {
+            feed.contentOffset.y -= 200
+            try await settle(0.03)
+        }
+        XCTAssertEqual(try XCTUnwrap(Self.mounted(in: feed)["long"]).height, open, accuracy: 2)
+    }
+
     // MARK: A long turn of short messages
 
     private struct Thread: View {

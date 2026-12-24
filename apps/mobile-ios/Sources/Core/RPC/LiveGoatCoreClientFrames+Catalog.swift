@@ -64,6 +64,8 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         lock.withLock { if awaitedNodeIDs == nil { awaitedNodeIDs = Set(ids) } }
     }
 
+    var isAwaitingSavedMachines: Bool { lock.withLock { awaitedNodeIDs?.isEmpty == false } }
+
     /// The saved computers that a hub among `transports` can still list, because one of them has not sent its list yet.
     func awaitedMachines(transports: [String]) -> Set<String> {
         lock.withLock { transports.contains { fleetPeersByTransport[$0] == nil } ? awaitedNodeIDs ?? [] : [] }

@@ -96,6 +96,8 @@ public final class GoatBotFullViewModel {
     public internal(set) var settledProposalStatusByID: [String: GoatBotProposalStatus] = [:]
     public internal(set) var deferredProposalIDs: Set<String> = []
     public internal(set) var proposalErrors: [String: String] = [:]
+    /// Long replies and proposals the reader opened, by row and proposal ID. A row that changes stacks is made anew and has to know.
+    var openedDetailIDs: Set<String> = []
 
     // MARK: Bot Home Files (listBotArtifacts)
 

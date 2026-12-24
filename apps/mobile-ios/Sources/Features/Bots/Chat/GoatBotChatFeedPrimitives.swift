@@ -105,13 +105,36 @@ struct GoatBotSettledRows<Content: View>: View, Equatable {
     let width: CGFloat
     let showsOlder: Bool
     let showsEmptyChat: Bool
+    let moment: GoatBotFeedMoment
     /// Must not read the rows of the chat, which change with every piece of a reply.
     @ViewBuilder let content: () -> Content
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.model == rhs.model && lhs.width == rhs.width && lhs.showsOlder == rhs.showsOlder
-            && lhs.showsEmptyChat == rhs.showsEmptyChat && lhs.items == rhs.items
+            && lhs.showsEmptyChat == rhs.showsEmptyChat && lhs.moment == rhs.moment && lhs.items == rhs.items
     }
 
     var body: some View { content() }
+}
+
+/// What the rows of a chat show of the time: the day their stamps are named after, and the proposals that ran out.
+struct GoatBotFeedMoment: Equatable {
+    let today: Date
+    let expiredProposalIDs: [String]
+
+    init(_ items: ArraySlice<GoatBotChatListItem>, now: Date, calendar: Calendar) {
+        today = calendar.startOfDay(for: now)
+        expiredProposalIDs = items.compactMap { item in
+            guard case .row(let row, _) = item, case .proposal(let proposal) = row.kind, proposal.isExpired(at: now) else { return nil }
+            return proposal.proposalID
+        }
+    }
+}
+
+extension GoatBotFullViewModel {
+    func isDetailOpen(_ id: String) -> Binding<Bool> {
+        Binding { self.openedDetailIDs.contains(id) } set: { isOpen in
+            if isOpen { self.openedDetailIDs.insert(id) } else { self.openedDetailIDs.remove(id) }
+        }
+    }
 }

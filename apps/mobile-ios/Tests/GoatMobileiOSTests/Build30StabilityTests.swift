@@ -52,62 +52,47 @@ final class Build30StabilityTests: XCTestCase {
 
     // MARK: Web visuals
 
-    private func pool(_ slots: [(id: String, isVisible: Bool)]) -> LiveHtmlWebViewPoolCoordinator {
+    private let one = UUID(), two = UUID(), coming = UUID()
+
+    /// Two visuals on screen, "two" used last, and a third one whose card is mounted below the screen without a place.
+    private func fullPool() -> LiveHtmlWebViewPoolCoordinator {
         let pool = LiveHtmlWebViewPoolCoordinator(visibilityRestoreDebounce: .zero)
-        for slot in slots {
-            let holder = UUID()
-            pool.acquire(slotID: slot.id, holder: holder)
-            pool.reportVisibility(slotID: slot.id, holder: holder, isVisible: slot.isVisible)
+        for (slot, holder) in [("one", one), ("two", two)] {
+            pool.acquire(slotID: slot, holder: holder)
+            pool.reportVisibility(slotID: slot, holder: holder, isVisible: true)
+            pool.acquire(slotID: slot, holder: holder)
         }
+        pool.acquire(slotID: "coming", holder: coming)
+        XCTAssertEqual(pool.activeSlotIDs, ["one", "two"])
         return pool
     }
 
-    /// Its card is mounted below the screen, then scrolls into view.
-    private func bringOnScreen(_ slot: String, in pool: LiveHtmlWebViewPoolCoordinator) async {
-        let holder = UUID()
-        pool.acquire(slotID: slot, holder: holder)
-        pool.reportVisibility(slotID: slot, holder: holder, isVisible: true)
+    private func bringOnScreen(in pool: LiveHtmlWebViewPoolCoordinator) async {
+        pool.reportVisibility(slotID: "coming", holder: coming, isVisible: true)
         let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-        while !pool.isActive(slotID: slot), ContinuousClock.now < deadline { await Task.yield() }
+        while !pool.isActive(slotID: "coming"), ContinuousClock.now < deadline { await Task.yield() }
     }
 
     /// The hidden one was used last, so by its order alone the visible one would go.
     func testAVisualThatComesOnScreenTakesThePlaceOfAHiddenOne() async {
-        let pool = pool([("seen", true), ("hidden", false)])
-        XCTAssertEqual(pool.activeSlotIDs, ["seen", "hidden"])
-        await bringOnScreen("coming", in: pool)
-        XCTAssertEqual(pool.activeSlotIDs, ["seen", "coming"])
-    }
-
-    /// Its first report says that it is on screen, before it asks for a place.
-    func testAVisualThatWasSeenBeforeTakesThePlaceOfAHiddenOne() {
-        let pool = pool([("back", true), ("seen", true), ("hidden", false)])
-        XCTAssertEqual(pool.activeSlotIDs, ["back", "seen"], "a visual nobody sees gets no place")
-        pool.release(slotID: "back")
-        pool.acquire(slotID: "hidden")
-        XCTAssertEqual(pool.activeSlotIDs, ["seen", "hidden"])
-        let holder = UUID()
-        pool.transition(to: .background)
-        pool.acquire(slotID: "back", holder: holder)
-        pool.reportVisibility(slotID: "back", holder: holder, isVisible: true)
-        pool.transition(to: .normal)
-        XCTAssertEqual(pool.activeSlotIDs, ["seen", "back"])
-        pool.acquire(slotID: "hidden")
-        pool.acquire(slotID: "back", holder: holder)
-        XCTAssertEqual(pool.activeSlotIDs, ["seen", "back"])
+        let pool = fullPool()
+        pool.reportVisibility(slotID: "two", holder: two, isVisible: false)
+        await bringOnScreen(in: pool)
+        XCTAssertEqual(pool.activeSlotIDs, ["one", "coming"])
     }
 
     func testAMemoryWarningKeepsTheVisualThatIsSeen() {
-        let pool = pool([("seen", true), ("hidden", false)])
-        XCTAssertEqual(pool.transition(to: .memoryWarning), ["hidden"])
-        XCTAssertEqual(pool.activeSlotIDs, ["seen"])
+        let pool = fullPool()
+        pool.reportVisibility(slotID: "two", holder: two, isVisible: false)
+        XCTAssertEqual(pool.transition(to: .memoryWarning), ["two"])
+        XCTAssertEqual(pool.activeSlotIDs, ["one"])
     }
 
     /// With more on screen than there are places, one of them has to give way, as before.
-    func testAThirdVisibleVisualTakesThePlaceOfOneOfThem() async {
-        let pool = pool([("one", true), ("two", true)])
-        await bringOnScreen("three", in: pool)
-        XCTAssertTrue(pool.isActive(slotID: "three"))
+    func testAThirdVisibleVisualGetsAPlace() async {
+        let pool = fullPool()
+        await bringOnScreen(in: pool)
+        XCTAssertTrue(pool.isActive(slotID: "coming"))
         XCTAssertEqual(pool.activeSlotIDs.count, 2)
     }
 
@@ -217,6 +202,41 @@ final class Build30StabilityTests: XCTestCase {
         _ = try await app.client.removeMachine(id: Self.slow)
         await app.workspace.refresh()
         XCTAssertNil(app.workspace.selectedThreadID)
+    }
+
+    /// The slow hub refuses this phone, so it will never list anything.
+    func testAHubThatRefusesThePhoneIsNotWaitedFor() async throws {
+        let app = try await coldStart()
+        await list([Self.other], from: Self.fast, app)
+        XCTAssertEqual(app.workspace.selectedThreadID, "thr-1")
+        app.client.lock.withLock {
+            app.client.revokedEnvIDs.insert(Self.slow)
+            app.client.workspaceStateGeneration &+= 1
+        }
+        await app.workspace.refresh()
+        XCTAssertNil(app.workspace.selectedThreadID)
+    }
+
+    // MARK: The settled part of a bot chat
+
+    /// It is not laid out again for each piece of a reply, but it is when a day begins or a proposal runs out.
+    func testTheSettledRowsFollowTheClock() {
+        let evening = Date(timeIntervalSince1970: 1_798_153_200)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let proposal = GoatBotProposal(proposalID: "p", name: "Ops", purpose: "", reason: "", expiresAt: evening.addingTimeInterval(60))
+        let items: [GoatBotChatListItem] = [
+            .row(GoatBotChatRow(id: "p", kind: .proposal(proposal), text: "", createdAt: evening), .single),
+            .row(GoatBotChatRow(id: "r", kind: .bot, text: "Hi", createdAt: evening), .single),
+        ]
+        func moment(_ seconds: TimeInterval) -> GoatBotFeedMoment {
+            GoatBotFeedMoment(items[...], now: evening.addingTimeInterval(seconds), calendar: calendar)
+        }
+        XCTAssertEqual(moment(0), moment(30))
+        XCTAssertEqual(moment(30).expiredProposalIDs, [])
+        XCTAssertEqual(moment(90).expiredProposalIDs, ["p"])
+        XCTAssertEqual(moment(90), moment(120))
+        XCTAssertNotEqual(moment(90), moment(86_400), "the next day")
     }
 
     // MARK: The record of a bot

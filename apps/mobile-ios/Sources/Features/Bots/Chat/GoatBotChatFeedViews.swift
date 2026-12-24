@@ -116,6 +116,7 @@ struct GoatBotChatFeedRows: View {
         case .proposal(let proposal):
             VStack(alignment: .leading, spacing: 6) {
                 GoatBotProposalCardView(
+                    instructionsExpanded: viewModel.isDetailOpen(proposal.proposalID),
                     proposal: proposal,
                     effectiveStatus: viewModel.effectiveProposalStatus(proposal),
                     isExpired: viewModel.isProposalExpired(proposal),
@@ -254,7 +255,7 @@ struct GoatBotBotReplyView: View {
             ) {
                 VStack(alignment: .leading, spacing: 0) {
                     GoatBotCollapsibleBubbleContainer(
-                        rowID: row.id,
+                        isExpanded: viewModel.isDetailOpen(row.id),
                         text: row.text,
                         isStreaming: row.isStreaming,
                         surfaceFill: colors.fill,

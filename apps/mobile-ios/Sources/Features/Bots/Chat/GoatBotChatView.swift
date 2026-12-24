@@ -387,7 +387,8 @@ public struct GoatBotChatView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     GoatBotSettledRows(
-                        model: ObjectIdentifier(viewModel), items: parts.lazy, width: contentWidth, showsOlder: showsOlder, showsEmptyChat: showsEmptyChat
+                        model: ObjectIdentifier(viewModel), items: parts.lazy, width: contentWidth, showsOlder: showsOlder, showsEmptyChat: showsEmptyChat,
+                        moment: GoatBotFeedMoment(parts.lazy, now: viewModel.currentDate, calendar: viewModel.clock.calendar)
                     ) {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             if showsOlder {

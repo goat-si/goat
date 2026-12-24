@@ -217,12 +217,20 @@ extension LiveGoatCoreClient {
             accountInitials: "G2", activeMachine: activeMachine, machines: machines, bots: bots, threads: threads, inboxItems: inbox,
             librarySections: LiveGoatCoreClientProjections.defaultLibrarySections(threadCount: threads.count, machineCount: machines.count),
             isBotsSyncing: bots.isEmpty && anyOnlineBotsPending,
-            awaitedMachineIDs: frames.catalog.awaitedMachines(transports: envOrder).subtracting(machines.map(\.id))
+            awaitedMachineIDs: awaitedMachineIDs().subtracting(machines.map(\.id))
         )
         if !connectedEnvs.isEmpty && (!liveThreads.isEmpty || !bots.isEmpty) {
             scheduleHotShellPersist(from: snapshot, connectedEnvs: connectedEnvs, rawBotsByEnv: rawBotsByEnv)
         }
         return snapshot
+    }
+
+    /// Saved computers that a hub may still list. A hub that refused this phone or is turned off lists nothing any more.
+    private func awaitedMachineIDs() -> Set<String> {
+        guard frames.catalog.isAwaitingSavedMachines else { return [] }
+        let overrides = machineStore.currentOverrides()
+        let hubs = lock.withLock { machineOrder.filter { pairedMachines[$0] != nil && !revokedEnvIDs.contains($0) && !overrides.isDisabled($0) } }
+        return frames.catalog.awaitedMachines(transports: hubs)
     }
 
     func cachedHotShellWorkspaceSnapshot() -> WorkspaceSnapshot? {

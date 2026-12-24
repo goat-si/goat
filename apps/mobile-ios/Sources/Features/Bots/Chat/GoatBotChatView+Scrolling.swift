@@ -136,7 +136,7 @@ extension GoatBotChatView {
     func olderHistoryHeader(proxy: ScrollViewProxy) -> some View {
         GoatBotOlderHistoryHeaderView(
             viewModel: viewModel,
-            isFollowingBottom: scrollTracker.anchor.isFollowingBottom,
+            isFollowingBottom: { scrollTracker.anchor.isFollowingBottom },
             onLoadOlder: { Task { await loadOlderHistoryPreservingAnchor(proxy: proxy) } }
         )
     }
