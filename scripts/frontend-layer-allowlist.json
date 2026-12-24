@@ -19,7 +19,7 @@
     "layer apps/web/src/components/ui/sheet.tsx -> web:shell": 2,
     "layer apps/web/src/components/ui/sidebar.tsx -> web:shell": 1,
     "layer apps/web/src/components/ui/spinner.tsx -> web:shell": 1,
-    "layer apps/web/src/components/ui/toast.tsx -> web:shell": 3,
+    "layer apps/web/src/components/ui/toast.tsx -> web:shell": 2,
     "layer apps/web/src/components/ui/toastHelpers.ts -> web:shell": 1,
     "layer apps/web/src/components/ui/tooltip.tsx -> web:shell": 1,
     "layer apps/web/src/components/ui/wizard.tsx -> web:shell": 1,

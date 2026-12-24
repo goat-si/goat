@@ -25,7 +25,6 @@ import {
 
 import { cn } from "~/lib/utils";
 import { Button, buttonVariants } from "~/components/ui/button";
-import { useComposerDraftStore } from "~/composerDraftStore";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import {
   buildVisibleToastLayout,
@@ -33,10 +32,9 @@ import {
   resolveToastOverflow,
   shouldHideCollapsedToastContent,
   shouldRenderThreadScopedToast,
+  type ToastPlacement,
 } from "./toast.logic";
-import { watchToastPlacement, type ToastPlacement } from "~/popup/toastPlacement";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./tooltip";
-import { useThreadRouteTarget } from "~/hooks/useThreadRouteTarget";
 
 export type ThreadToastData = {
   threadRef?: ScopedThreadRef | null;
@@ -457,24 +455,6 @@ function ToastBodyContent({
   );
 }
 
-function useActiveThreadRefFromRoute(): ScopedThreadRef | null {
-  const routeTarget = useThreadRouteTarget();
-  const activeDraftSession = useComposerDraftStore((store) =>
-    routeTarget?.kind === "draft" ? store.getDraftSession(routeTarget.draftId) : null,
-  );
-
-  if (routeTarget?.kind === "server") {
-    return routeTarget.threadRef;
-  }
-  if (routeTarget?.kind === "draft" && activeDraftSession) {
-    return {
-      environmentId: activeDraftSession.environmentId,
-      threadId: activeDraftSession.threadId,
-    };
-  }
-  return null;
-}
-
 function ThreadToastVisibleAutoDismiss({
   toastId,
   dismissAfterVisibleMs,
@@ -553,13 +533,26 @@ function ThreadToastVisibleAutoDismiss({
   return null;
 }
 
+interface ThreadScopedToastProps {
+  /** The thread on screen. A toast that belongs to another thread waits. */
+  readonly activeThreadRef: ScopedThreadRef | null;
+}
+
+interface PlacedToastProps {
+  /** Reports the place for toasts now and on every change until the returned function runs (popup/AppToasts.tsx). */
+  readonly watchPlacement: (report: (placement: ToastPlacement) => void) => () => void;
+}
+
 /** Follows the place for toasts while one is shown and does nothing otherwise. */
-function useToastPlacement(active: boolean): ToastPlacement | null {
+function useToastPlacement(
+  active: boolean,
+  watchPlacement: PlacedToastProps["watchPlacement"],
+): ToastPlacement | null {
   const [placement, setPlacement] = useState<ToastPlacement | null>(null);
   // oxlint-disable-next-line goat/react-effect-budget -- Measures what toasts must leave free before they paint.
   useLayoutEffect(() => {
     if (!active) return;
-    return watchToastPlacement((next) =>
+    return watchPlacement((next) =>
       setPlacement((current) =>
         current !== null &&
         current.left === next.left &&
@@ -570,27 +563,31 @@ function useToastPlacement(active: boolean): ToastPlacement | null {
           : next,
       ),
     );
-  }, [active]);
+  }, [active, watchPlacement]);
   return placement;
 }
 
-function ToastProvider({ children, ...props }: Toast.Provider.Props) {
+function ToastProvider({
+  children,
+  activeThreadRef,
+  watchPlacement,
+  ...props
+}: Toast.Provider.Props & ThreadScopedToastProps & PlacedToastProps) {
   return (
     <Toast.Provider toastManager={toastManager} {...props}>
       {children}
-      <Toasts />
+      <Toasts activeThreadRef={activeThreadRef} watchPlacement={watchPlacement} />
     </Toast.Provider>
   );
 }
 
-function Toasts() {
+function Toasts({ activeThreadRef, watchPlacement }: ThreadScopedToastProps & PlacedToastProps) {
   const { toasts } = Toast.useToastManager<ThreadToastData>();
-  const activeThreadRef = useActiveThreadRefFromRoute();
   const visibleToasts = toasts.filter((toast) =>
     shouldRenderThreadScopedToast(toast.data, activeThreadRef),
   );
   const visibleToastLayout = buildVisibleToastLayout(visibleToasts);
-  const placement = useToastPlacement(visibleToasts.length > 0);
+  const placement = useToastPlacement(visibleToasts.length > 0, watchPlacement);
   const overflow = resolveToastOverflow(visibleToastLayout, placement?.room ?? Infinity);
 
   useEffect(() => {
@@ -711,18 +708,21 @@ function Toasts() {
   );
 }
 
-function AnchoredToastProvider({ children, ...props }: Toast.Provider.Props) {
+function AnchoredToastProvider({
+  children,
+  activeThreadRef,
+  ...props
+}: Toast.Provider.Props & ThreadScopedToastProps) {
   return (
     <Toast.Provider toastManager={anchoredToastManager} {...props}>
       {children}
-      <AnchoredToasts />
+      <AnchoredToasts activeThreadRef={activeThreadRef} />
     </Toast.Provider>
   );
 }
 
-function AnchoredToasts() {
+function AnchoredToasts({ activeThreadRef }: ThreadScopedToastProps) {
   const { toasts } = Toast.useToastManager<ThreadToastData>();
-  const activeThreadRef = useActiveThreadRefFromRoute();
 
   return (
     <Toast.Portal data-slot="toast-portal-anchored">
