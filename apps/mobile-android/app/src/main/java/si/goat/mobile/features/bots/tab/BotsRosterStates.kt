@@ -49,6 +49,15 @@ internal fun BotsPending(pinned: Int, rows: Int, more: Boolean, immediateRecover
     }
 }
 
+/** A connected computer that has no bots, as on iOS (BotsTabView.swift). */
+@Composable
+internal fun BotsEmpty(onRefresh: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(start = 20.dp, top = 36.dp, end = 20.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
+        Text(stringResource(R.string.bot_roster_empty), color = GoatTheme.colors.foregroundMuted, fontSize = 14.sp, textAlign = TextAlign.Center)
+        TextButton(onClick = onRefresh) { Text(stringResource(R.string.action_refresh)) }
+    }
+}
+
 /** RN features/workspace/BotsRosterPending.tsx:81-106. */
 @Composable
 internal fun BotsRefreshNotice(failure: String?, onRetry: (() -> Unit)?) {
@@ -70,7 +79,7 @@ internal fun BotsRefreshNoticeText(failure: String?, modifier: Modifier = Modifi
 /** RN features/workspace/BotsTabScreen.tsx:874-917. */
 @Composable
 internal fun BotsConnectionStrip(title: String, detail: String, offline: Boolean, recoveryLabel: String, onRecover: (() -> Unit)?) {
-    GoatRosterInsetCard(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
+    GoatRosterInsetCard(Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(if (offline) Icons.Outlined.WifiOff else Icons.Outlined.Bolt, null, Modifier.size(18.dp), tint = GoatTheme.colors.foregroundMuted)
