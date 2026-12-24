@@ -43,7 +43,7 @@ const page = (
   </>
 );
 const show = (over: ReactNode = null) =>
-  flushSync(() => root.render(<HostProvider value={{ client, desktop: false, build: null }}><V1I18n>{page}{over}</V1I18n></HostProvider>));
+  flushSync(() => root.render(<HostProvider value={{ client, desktop: false, build: null, now: () => new Date() }}><V1I18n>{page}{over}</V1I18n></HostProvider>));
 const PLACES = "[data-at], [data-face-panel], .welcome-shell, [data-new-bot]";
 /** Where each moving face is. */
 const moving = () =>
@@ -80,7 +80,7 @@ it("moves only the preview while New bot is open, and the page's face again afte
 });
 
 it("moves the preview of a face picker before the header and a working bot, also outside a dialog", async () => {
-  show(<BotFacePicker face={{ shape: "cloud", color: "moss" }} isMain={false} botName="Cloud" onChange={() => {}} />);
+  show(<BotFacePicker face={{ shape: "cloud", color: "moss", goat: false }} isMain={false} botName="Cloud" onChange={() => {}} />);
   await only("preview");
   for (const state of ["working", "sleeping", "idle"]) {
     flushSync(() => document.querySelector<HTMLElement>(`[data-face-preview-state="${state}"]`)!.click());
