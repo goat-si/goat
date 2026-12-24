@@ -168,7 +168,7 @@ async fn send(
         return Err(DriverError::WouldWake);
     }
     let id = session_id(known)?;
-    let reserved = follow::reserve(&call.account_id, id).ok_or_else(|| follow::busy())?;
+    let reserved = follow::reserve(&call.account_id, id).ok_or_else(follow::busy)?;
     let args = [
         "exec",
         "resume",
