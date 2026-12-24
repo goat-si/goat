@@ -1,7 +1,7 @@
 // The Artifacts page's rules: one ordered list over several machines, one set of counts, and which items are drawn.
 import { describe, expect, it } from "vitest";
 import type { ArtifactFacetsValue, ArtifactRecord } from "@goat2/contracts-rs";
-import { itemAfterKey, itemsGeometry, itemsHeight, itemsInView, scrollToItem } from "./itemsGeometry.ts";
+import { holdArrivals, itemAfterKey, itemsGeometry, itemsHeight, itemsInView, scrollToItem } from "./itemsGeometry.ts";
 import { machineCountFilter, machineFilter, mergeCounts, mergeLibrary, type LibraryChoice } from "./libraryModel.ts";
 
 const A = { nodeId: "a", name: "Atlas" };
@@ -14,11 +14,20 @@ const facets = (over: Partial<ArtifactFacetsValue>): ArtifactFacetsValue => ({ t
 describe("one list over several machines", () => {
   it("shows nothing past the point where a machine may still have an earlier artifact", () => {
     const merged = mergeLibrary([
-      { machine: null, artifacts: [at("l9", 9), at("l5", 5)], hasMore: true },
-      { machine: A, artifacts: [at("a8", 8), at("a3", 3), at("a1", 1)], hasMore: true },
-      { machine: B, artifacts: [at("b7", 7), at("b2", 2)], hasMore: false },
+      { machine: null, artifacts: [at("l9", 9), at("l5", 5)], hasMore: true, end: at("l5", 5) },
+      { machine: A, artifacts: [at("a8", 8), at("a3", 3), at("a1", 1)], hasMore: true, end: at("a1", 1) },
+      { machine: B, artifacts: [at("b7", 7), at("b2", 2)], hasMore: false, end: null },
     ], newest);
     expect(merged.rows.map((row) => row.artifact.artifactId)).toEqual(["l9", "a8", "b7", "l5"]);
+    expect(merged.next).toEqual([null]);
+  });
+
+  it("holds back an artifact that moved past the loaded range of its machine", () => {
+    const merged = mergeLibrary([
+      { machine: null, artifacts: [at("l9", 9), at("moved", 1)], hasMore: true, end: at("l5", 5) },
+      { machine: A, artifacts: [at("a8", 8), at("a3", 3)], hasMore: false, end: null },
+    ], newest);
+    expect(merged.rows.map((row) => row.artifact.artifactId)).toEqual(["l9", "a8"]);
     expect(merged.next).toEqual([null]);
   });
 
@@ -26,7 +35,7 @@ describe("one list over several machines", () => {
     const stores = [null, A, B].map((machine, m) => ({ machine, all: Array.from({ length: 23 + m * 9 }, (_, i) => at(String(m) + "-" + String(i), 1000 - i * (m + 2))), loaded: 5 }));
     let shown: readonly string[] = [];
     for (let i = 0; i < 100; i += 1) {
-      const { rows, next } = mergeLibrary(stores.map((s) => ({ machine: s.machine, artifacts: s.all.slice(0, s.loaded), hasMore: s.loaded < s.all.length })), newest);
+      const { rows, next } = mergeLibrary(stores.map((s) => ({ machine: s.machine, artifacts: s.all.slice(0, s.loaded), hasMore: s.loaded < s.all.length, end: s.all[s.loaded - 1] ?? null })), newest);
       const ids = rows.map((row) => row.artifact.artifactId);
       // What was on screen stays where it was.
       expect(ids.slice(0, shown.length)).toEqual(shown);
@@ -68,6 +77,20 @@ describe("one set of counts", () => {
     expect(host.byMachine.get("a")).toBe(0);
     expect(host.total).toBe(4);
     expect(host.projects.find((p) => p.title === "Web")?.count).toBe(6);
+  });
+});
+
+describe("what arrives while the person is further down", () => {
+  const of = (...keys: string[]) => keys.map((key) => ({ key }));
+  const seen = new Set(["b", "c", "d"]);
+
+  it("waits when it came in between seen items, and shows what follows them", () => {
+    expect(holdArrivals(of("new", "b", "newer", "c", "d", "next page"), seen, [])).toEqual({ items: of("b", "c", "d", "next page"), arrived: 2 });
+  });
+
+  it("keeps waiting when the first seen item goes, and never hides the item in use", () => {
+    expect(holdArrivals(of("new", "c", "d"), seen, [])).toEqual({ items: of("c", "d"), arrived: 1 });
+    expect(holdArrivals(of("open", "new", "b", "d"), seen, [null, "open"])).toEqual({ items: of("open", "b", "d"), arrived: 1 });
   });
 });
 

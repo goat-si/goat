@@ -72,7 +72,7 @@ export function LibraryItem(props: LibraryItemProps) {
   };
   return (
     <div className="library-entry artifact-list-select-row" data-layout={layout} data-selected={props.selected ? "" : undefined}>
-      <button type="button" className="library-entry-main" data-artifact-row={artifact.artifactId} tabIndex={props.current ? 0 : -1} aria-current={props.open ? "true" : undefined} onClick={click}>
+      <button type="button" className="library-entry-main" data-artifact-row={artifact.artifactId} tabIndex={props.current ? 0 : -1} aria-current={props.open ? "true" : undefined} aria-pressed={props.selecting ? props.selected : undefined} onClick={click}>
         {layout === "grid" ? <CardPreview client={client} row={row} /> : <span className="library-entry-icon"><ArtifactKindIcon kind={artifact.kind} size={16} /></span>}
         <span className="library-entry-title">
           <span className="library-entry-name">{artifact.title}</span>

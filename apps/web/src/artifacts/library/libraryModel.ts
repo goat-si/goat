@@ -57,6 +57,8 @@ export interface LibraryPart {
   /** In the list's order. */
   readonly artifacts: readonly ArtifactRecord[];
   readonly hasMore: boolean;
+  /** Where its loaded range ends while it has more: a loaded artifact may have moved past it. */
+  readonly end: ArtifactRecord | null;
 }
 
 export interface MergedLibrary {
@@ -66,8 +68,8 @@ export interface MergedLibrary {
 }
 
 /**
- * One list in order. A machine with more pages may still hold artifacts right after its last loaded one, so nothing that
- * sorts after the earliest such end is shown yet.
+ * One list in order. A machine with more pages may still hold artifacts right after the end of its loaded range, so
+ * nothing that sorts after the earliest such end is shown yet.
  */
 export function mergeLibrary(parts: readonly LibraryPart[], compare: (a: ArtifactRecord, b: ArtifactRecord) => number): MergedLibrary {
   const order = (a: LibraryRow, b: LibraryRow) => compare(a.artifact, b.artifact) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
@@ -76,15 +78,14 @@ export function mergeLibrary(parts: readonly LibraryPart[], compare: (a: Artifac
   const open = parts.filter((part) => part.hasMore);
   let end: LibraryRow | null = null;
   const ends = open.map((part) => {
-    const last = part.artifacts.at(-1);
-    const row = last ? { key: rowKey(part.machine, last.artifactId), machine: part.machine, artifact: last } : null;
+    const row = part.end ? { key: rowKey(part.machine, part.end.artifactId), machine: part.machine, artifact: part.end } : null;
     if (row && (end === null || order(row, end) < 0)) end = row;
     return { machine: part.machine, row };
   });
   if (end === null) return { rows, next: open.map((part) => part.machine) };
   const limit: LibraryRow = end;
   return {
-    rows: parts.length > 1 ? rows.filter((row) => order(row, limit) <= 0) : rows,
+    rows: rows.filter((row) => order(row, limit) <= 0),
     next: ends.filter(({ row }) => row === null || order(row, limit) <= 0).map(({ machine }) => machine),
   };
 }
@@ -103,15 +104,38 @@ function largestFirst<T extends { readonly count: number }>(items: Iterable<T>, 
   return [...items].sort((a, b) => b.count - a.count || name(a).localeCompare(name(b)));
 }
 
+type ProjectTitle = (machine: MachineRef | null, projectId: string) => string | null;
+type CountedPart = { readonly machine: MachineRef | null; readonly facets: ArtifactFacetsValue };
+
+/** The projects the machines counted, by key, each with its id on every machine that has it. */
+export function countedProjects(parts: readonly CountedPart[], projectTitle: ProjectTitle): ReadonlyMap<string, LibraryProject> {
+  const projects = new Map<string, { key: string; title: string; ids: Record<string, string> }>();
+  for (const { machine, facets } of parts) {
+    const taken = new Set<string>();
+    // By id, so a key stays the same project whichever has more artifacts.
+    for (const value of facets.byProject.map((one) => one.value).sort()) {
+      // A project the page cannot name is no choice a person could make.
+      const title = projectTitle(machine, value);
+      if (title === null) continue;
+      // Two projects of one machine with the same title stay apart.
+      const key = taken.has(title) ? title + "\u0000" + value : title;
+      taken.add(title);
+      const project = projects.get(key) ?? { key, title, ids: {} };
+      project.ids[machineKey(machine)] = value;
+      projects.set(key, project);
+    }
+  }
+  return projects;
+}
+
 /** The counts of every machine as one. */
 export function mergeCounts(
-  parts: readonly { readonly machine: MachineRef | null; readonly facets: ArtifactFacetsValue }[],
+  parts: readonly CountedPart[],
   choice: LibraryChoice,
-  projectTitle: (machine: MachineRef | null, projectId: string) => string | null,
+  projectTitle: ProjectTitle,
 ): LibraryCounts {
   let total = 0;
   const sums = { view: new Map<string, number>(), kind: new Map<string, number>(), purpose: new Map<string, number>() };
-  const projects = new Map<string, { key: string; title: string; ids: Record<string, string>; count: number }>();
   const byMachine = new Map<string, number>();
   const add = (into: Map<string, number>, counts: readonly ArtifactFacetCount[]) => { for (const { value, count } of counts) into.set(value, (into.get(value) ?? 0) + count); };
   for (const { machine, facets } of parts) {
@@ -125,20 +149,16 @@ export function mergeCounts(
       add(sums.kind, facets.byKind);
       add(sums.purpose, facets.byPurpose);
     }
-    if (!chosen) continue;
-    for (const { value, count } of facets.byProject) {
-      // A project the page cannot name is no choice a person could make.
-      const title = projectTitle(machine, value);
-      if (title === null) continue;
-      // Two projects of one machine with the same title stay apart.
-      const taken = (one: string) => projects.get(one)?.ids[key] !== undefined;
-      const projectKey = taken(title) ? title + "\u0000" + value : title;
-      const project = projects.get(projectKey) ?? { key: projectKey, title, ids: {}, count: 0 };
-      project.ids[key] = value;
-      project.count += count;
-      projects.set(projectKey, project);
+  }
+  const projects: (LibraryProject & { readonly count: number })[] = [];
+  for (const project of countedProjects(parts, projectTitle).values()) {
+    let count = 0;
+    for (const { machine, facets } of parts) {
+      const key = machineKey(machine);
+      if (choice.machine === "" || choice.machine === key) count += facets.byProject.find((one) => one.value === project.ids[key])?.count ?? 0;
     }
+    if (count > 0) projects.push({ ...project, count });
   }
   const list = (sum: Map<string, number>) => largestFirst([...sum].map(([value, count]) => ({ value, count })), (one) => one.value);
-  return { total, byView: sums.view, byKind: list(sums.kind), byPurpose: list(sums.purpose), projects: largestFirst(projects.values(), (one) => one.title), byMachine };
+  return { total, byView: sums.view, byKind: list(sums.kind), byPurpose: list(sums.purpose), projects: largestFirst(projects, (one) => one.title), byMachine };
 }

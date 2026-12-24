@@ -50,7 +50,7 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
   const projectTitle = useStableCallback((machine: MachineRef | null, projectId: string) =>
     (machine === null ? props.projectTitle(null, projectId) : null) ?? projectTitleOfThreads(client.getSnapshot().state.cards, machine, projectId));
   const library = useArtifactLibrary(client, feed, feed.known && feed.available ? machines : NONE, state, projectTitle);
-  const actions = useLibraryActions(client, state.view);
+  const actions = useLibraryActions(client, feed, state.view, library.rows);
   const [row, setRow] = useState<HTMLDivElement | null>(null);
   // Where the list was left, for the way back from an artifact.
   const [position] = useState<ItemsPosition>(() => ({ scrollTop: 0, key: null }));

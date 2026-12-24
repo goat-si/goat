@@ -12,6 +12,7 @@ import { HostProvider } from "../../host/HostProvider.tsx";
 import { memoryStorage } from "../../host/outbox.ts";
 import type { ClientFrame, HostFrame } from "../../host/wire.ts";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
+import * as surfaces from "../../surfaces.ts";
 import { ArtifactsMode } from "../ArtifactsMode.tsx";
 import { chartPreviewBars, previewText } from "./cardPreview.ts";
 import { clearLibraryFilters, setLibraryState } from "./libraryState.ts";
@@ -120,6 +121,29 @@ describe("the Artifacts page", () => {
     expect(h.find("[data-library-selected]")?.textContent).toBe("Selected: 1");
     await h.click('[data-library-choice="view:starred"]');
     expect(h.find("[data-library-selected]")?.textContent ?? "Selected: 0").toBe("Selected: 0");
+  });
+
+  it("gives the keyboard to the next item when the current one is archived", async () => {
+    const h = await open((store) => seedMany(store, 4));
+    act(() => h.find("[data-library-current] button")!.focus());
+    await h.key("e");
+    expect(document.activeElement?.closest("[data-artifact-row]")?.textContent).toContain("Report 001");
+    await h.key("e");
+    expect(document.activeElement?.closest("[data-artifact-row]")?.textContent).toContain("Report 002");
+  });
+
+  it("deletes a selected artifact in the version it has by then", async () => {
+    const h = await open((store) => seedMany(store, 2));
+    act(() => h.find("[data-library-current] button")!.focus());
+    await h.key("x");
+    expect(h.find("[data-library-current] button")?.getAttribute("aria-pressed")).toBe("true");
+    const id = h.find("[data-library-current] button")!.dataset.artifactRow!;
+    h.store.command({ type: "artifact_update", clientRequestId: "u", artifactId: id, expectedVersion: 1, text: "newer" }, "");
+    await h.flush();
+    vi.spyOn(surfaces, "confirmDialog").mockResolvedValue(true);
+    await h.click("[data-artifacts-bulk-delete]");
+    expect(h.asked.findLast((f) => f.type === "artifact_delete")).toMatchObject({ artifactId: id, expectedVersion: 2 });
+    vi.restoreAllMocks();
   });
 
   it("changes a purpose from the item's menu, and back to automatic", async () => {

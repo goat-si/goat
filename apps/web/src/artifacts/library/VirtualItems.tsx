@@ -4,7 +4,7 @@ import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { observeResize } from "../../lib/observeResize.ts";
 import { useStableCallback } from "../../lib/useLatest.ts";
-import { itemAfterKey, itemPlace, itemsGeometry, itemsHeight, itemsInView, scrollToItem, type ItemsLayout } from "./itemsGeometry.ts";
+import { holdArrivals, itemAfterKey, itemPlace, itemsGeometry, itemsHeight, itemsInView, scrollToItem, type ItemsLayout } from "./itemsGeometry.ts";
 
 /** Before the element is measured, and where nothing can be (a test's DOM). */
 const UNMEASURED = { width: 960, height: 720 };
@@ -24,7 +24,7 @@ interface VirtualItemsProps<T extends { readonly key: string }> {
   readonly label: string;
   readonly position: ItemsPosition;
   readonly choice: string;
-  /** A list beside an open item: it starts at that item and leaves the remembered place alone. */
+  /** The open item of a list beside it: the list starts there and leaves the remembered place alone. */
   readonly reveal: string | null;
   /** All items the library has, for the reader of one; items holds those loaded. */
   readonly total: number | null;
@@ -49,15 +49,15 @@ export function VirtualItems<T extends { readonly key: string }>(props: VirtualI
   const [box, setBox] = useState(UNMEASURED);
   const [scrollTop, setScrollTop] = useState(position.scrollTop);
   const [currentKey, setCurrentKey] = useState(position.key);
-  // The first item when the person scrolled away from it. What arrives above it waits, so nothing on screen moves.
-  const [firstKey, setFirstKey] = useState<string | null>(null);
-  const arrived = firstKey === null ? 0 : Math.max(0, props.items.findIndex((item) => item.key === firstKey));
-  const items = arrived === 0 ? props.items : props.items.slice(arrived);
+  // What the list held when the person last scrolled away from its top.
+  const [seen, setSeen] = useState<{ readonly of: readonly T[]; readonly keys: ReadonlySet<string> } | null>(null);
+  const { items, arrived } = holdArrivals(props.items, seen?.keys ?? null, [currentKey, props.reveal]);
   const geometry = itemsGeometry(layout, box.width);
   const { from, to } = itemsInView(geometry, items.length, scrollTop, box.height);
   const known = items.findIndex((item) => item.key === currentKey);
   const current = known === -1 ? Math.min(from + (from > 0 ? geometry.columns : 0), items.length - 1) : known;
-  const tail = props.tail ? geometry.columns * (layout === "grid" ? 1 : 3) : 0;
+  const tailOf = (columns: number) => (props.tail ? columns * (layout === "grid" ? 1 : 3) : 0);
+  const tail = tailOf(geometry.columns);
   const height = itemsHeight(geometry, items.length + tail);
 
   const readOn = useStableCallback((top: number, viewport: number) => {
@@ -76,9 +76,13 @@ export function VirtualItems<T extends { readonly key: string }>(props: VirtualI
       reading = setTimeout(() => readOn(element.scrollTop, next.height), 0);
     };
     measure();
+    const space = element.firstElementChild;
+    const measured = itemsGeometry(layout, space?.clientWidth || UNMEASURED.width);
+    // The place to go back to may be past the height drawn for the width assumed so far.
+    if (space instanceof HTMLElement) space.style.height = String(itemsHeight(measured, items.length + tailOf(measured.columns))) + "px";
     const at = props.reveal ? items.findIndex((item) => item.key === props.reveal) : -1;
     if (at >= 0) {
-      element.scrollTop = Math.max(0, itemPlace(itemsGeometry(layout, box.width), at).top - element.clientHeight / 2);
+      element.scrollTop = Math.max(0, itemPlace(measured, at).top - element.clientHeight / 2);
     } else element.scrollTop = position.scrollTop;
     // The space inside grows when a page arrives: the next one may be due without a scroll.
     const stop = observeResize(element.firstElementChild ? [element, element.firstElementChild] : element, measure);
@@ -89,8 +93,8 @@ export function VirtualItems<T extends { readonly key: string }>(props: VirtualI
     remember({ scrollTop: top });
     const stride = geometry.height + geometry.gap;
     if (Math.floor(top / stride) !== Math.floor(scrollTop / stride) || (top === 0) !== (scrollTop === 0)) setScrollTop(top);
-    if (top <= 1) setFirstKey(null);
-    else if (firstKey === null) setFirstKey(props.items[0]?.key ?? null);
+    if (top <= 1) setSeen(null);
+    else if (seen?.of !== props.items) setSeen({ of: props.items, keys: new Set(items.map((item) => item.key)) });
     readOn(top, element.clientHeight);
   };
   const goTo = (index: number) => {
@@ -114,10 +118,16 @@ export function VirtualItems<T extends { readonly key: string }>(props: VirtualI
     goTo(next);
   };
   const showNew = () => {
-    setFirstKey(null);
+    setSeen(null);
     setScrollTop(0);
     if (scroller.current) scroller.current.scrollTop = 0;
   };
+  const afterLeave = useStableCallback((index: number) => goTo(Math.min(index, items.length - 1)));
+  // An archived or deleted item takes the keyboard with it: the item in its place gets it.
+  const onLeave = useStableCallback((element: HTMLElement, index: number) => {
+    if (!element.contains(document.activeElement)) return;
+    queueMicrotask(() => { if (!element.isConnected && scroller.current) afterLeave(index); });
+  });
   const drawn = items.slice(from, to).map((item, i) => ({ item, index: from + i }));
   const kept = items[current];
   if (kept && (current < from || current >= to)) drawn.push({ item: kept, index: current });
@@ -127,6 +137,7 @@ export function VirtualItems<T extends { readonly key: string }>(props: VirtualI
         {drawn.map(({ item, index }) => (
           <li
             key={item.key}
+            ref={(element) => (element ? () => onLeave(element, index) : undefined)}
             className="library-item"
             data-library-item={item.key}
             data-library-current={index === current ? "" : undefined}

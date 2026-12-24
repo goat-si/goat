@@ -1,10 +1,10 @@
 // What a person does to artifacts in the library: star, archive, delete, for one or for a selection, and undoing an archive.
 import { useRef, useState, type ReactNode } from "react";
 import type { HostClient } from "../../host/client.ts";
-import type { ArtifactLibraryView } from "../../host/artifacts.ts";
+import { servesArtifactLibrary, type ArtifactLibraryView, type ArtifactsFeed } from "../../host/artifacts.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { confirmDialog } from "../../surfaces.ts";
-import { deleteArtifact, setArtifactArchived, setArtifactStarred, type ArtifactAnswer } from "../api.ts";
+import { deleteArtifact, getArtifact, setArtifactArchived, setArtifactStarred, type ArtifactAnswer } from "../api.ts";
 import { LibraryBar } from "./LibraryStates.tsx";
 import type { LibraryRow } from "./libraryModel.ts";
 
@@ -28,23 +28,14 @@ function requestKey(): string {
   return "ui-artifact-" + (globalThis.crypto?.randomUUID?.() ?? String(Date.now()) + String(Math.random()));
 }
 
-/** Runs the command for every row, a few at a time: the rows it worked for, and why it did not for others. */
-async function forEachRow(rows: readonly LibraryRow[], run: (row: LibraryRow) => Promise<ArtifactAnswer<unknown>>) {
-  const done: LibraryRow[] = [];
-  const failures = new Set<string>();
-  for (let i = 0; i < rows.length; i += AT_ONCE) {
-    const batch = rows.slice(i, i + AT_ONCE);
-    const answers = await Promise.all(batch.map(run));
-    batch.forEach((row, n) => {
-      const answer = answers[n];
-      if (answer?.ok) done.push(row);
-      else if (answer) failures.add(answer.message);
-    });
-  }
-  return { done, failures: [...failures] };
+/** Runs the command for every row, a few at a time, and gives the answers in the rows' order. */
+async function forEachRow<T>(rows: readonly LibraryRow[], run: (row: LibraryRow) => Promise<T>): Promise<readonly T[]> {
+  const answers: T[] = [];
+  for (let i = 0; i < rows.length; i += AT_ONCE) answers.push(...await Promise.all(rows.slice(i, i + AT_ONCE).map(run)));
+  return answers;
 }
 
-export function useLibraryActions(client: HostClient, view: ArtifactLibraryView): LibraryActions {
+export function useLibraryActions(client: HostClient, feed: ArtifactsFeed, view: ArtifactLibraryView, loaded: readonly LibraryRow[]): LibraryActions {
   const t = useWebT();
   const [selecting, setSelectingState] = useState(false);
   const [selected, setSelected] = useState<ReadonlyMap<string, LibraryRow>>(() => new Map());
@@ -71,7 +62,9 @@ export function useLibraryActions(client: HostClient, view: ArtifactLibraryView)
     if (rows.length === 0) return [];
     setBusy(true);
     setError(null);
-    const { done, failures } = await forEachRow(rows, run);
+    const answers = await forEachRow(rows, run);
+    const done = rows.filter((_, i) => answers[i]?.ok);
+    const failures = [...new Set(answers.flatMap((answer) => (answer.ok ? [] : [answer.message])))];
     setSelected((old) => {
       const next = new Map(old);
       for (const row of done) next.delete(row.key);
@@ -90,12 +83,14 @@ export function useLibraryActions(client: HostClient, view: ArtifactLibraryView)
     setArchived(next);
     undoTimer.current = next === null ? null : setTimeout(() => setArchived(null), UNDO_MS);
   };
-  const archive = async (rows: readonly LibraryRow[]) => {
+  const canArchive = (row: LibraryRow) => servesArtifactLibrary(feed, row.machine);
+  const archive = async (asked: readonly LibraryRow[]) => {
+    const rows = asked.filter(canArchive);
     if (busy) return;
     const to = view !== "archived";
     const done = await apply(rows, (row) => setArtifactArchived(client, refOf(row), to));
     if (done.length === 0) return;
-    if (selecting && done.length === rows.length) setSelecting(false);
+    if (selecting && done.length === asked.length) setSelecting(false);
     say({ rows: done, to });
   };
   const undo = async () => {
@@ -103,18 +98,26 @@ export function useLibraryActions(client: HostClient, view: ArtifactLibraryView)
     say(null);
     await apply(archived.rows, (row) => setArtifactArchived(client, refOf(row), !archived.to));
   };
+  const live = new Map((selecting ? loaded : []).map((row) => [row.key, row]));
   const remove = async (rows: readonly LibraryRow[]) => {
     if (busy || confirming.current || rows.length === 0) return;
     confirming.current = true;
     setBusy(true);
+    // Another search may have hidden a selected row since: what is deleted is the version of now, before the question.
+    const current = rows.every((row) => live.has(row.key)) ? rows : await forEachRow(rows, async (row) => {
+      if (live.has(row.key)) return row;
+      const answer = await getArtifact(client, refOf(row));
+      return answer.ok ? { ...row, artifact: answer.value.artifact } : row;
+    });
     const accepted = await confirmDialog(
       t("artifacts.bulk.confirm", { count: rows.length }) + "\n\n" + t("artifacts.actions.savedFilesRemain"),
       { variant: "destructive", initialFocus: "cancel" },
     ).finally(() => { confirming.current = false; setBusy(false); });
-    if (accepted) await apply(rows, (row) => deleteArtifact(client, refOf(row), row.artifact.latestVersion, requestKey()));
+    if (accepted) await apply(current, (row) => deleteArtifact(client, refOf(row), row.artifact.latestVersion, requestKey()));
   };
 
-  const rows = [...selected.values()];
+  // As they are now: a row that changed since it was ticked has another version.
+  const rows = [...selected.values()].map((row) => live.get(row.key) ?? row);
   const none = busy || rows.length === 0;
   let bar: ReactNode = null;
   if (selecting) {
@@ -122,7 +125,7 @@ export function useLibraryActions(client: HostClient, view: ArtifactLibraryView)
       <LibraryBar label={t("artifacts.library.selection")}>
         <span data-library-selected="">{t("artifacts.library.selected", { count: rows.length })}</span>
         <button type="button" className="library-button" disabled={none} onClick={() => void star(rows, true)}>{t("artifacts.actions.star")}</button>
-        <button type="button" className="library-button" data-artifacts-bulk-archive="" disabled={none} onClick={() => void archive(rows)}>{t(view === "archived" ? "artifacts.actions.unarchive" : "artifacts.actions.archive")}</button>
+        <button type="button" className="library-button" data-artifacts-bulk-archive="" disabled={none || !rows.some(canArchive)} onClick={() => void archive(rows)}>{t(view === "archived" ? "artifacts.actions.unarchive" : "artifacts.actions.archive")}</button>
         <button type="button" className="library-button" data-artifacts-bulk-delete="" disabled={none} onClick={() => void remove(rows)}>{t("artifacts.actions.delete")}</button>
         {error ? <p role="alert">{error}</p> : null}
       </LibraryBar>

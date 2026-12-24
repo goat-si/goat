@@ -62,6 +62,23 @@ test("goes back from an artifact to the same place", async ({ page }) => {
   await expect(page.locator(LIBRARY + " [data-library-current]")).toContainText(title!);
 });
 
+test("goes back to a place deep in a narrow list, where cards are fewer in a row than in a wide one", async ({ page }) => {
+  await open(page);
+  await page.setViewportSize({ width: 1000, height: 800 });
+  const items = page.locator(ITEMS);
+  for (let i = 0; i < 12; i += 1) {
+    await items.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    await page.waitForTimeout(60);
+  }
+  await items.evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight - 700; });
+  const top = await items.evaluate((el) => el.scrollTop);
+  expect(top).toBeGreaterThan(8_000);
+  await page.locator(ROW).nth(6).click();
+  await expect(page.locator("[data-artifact-viewer]")).toBeVisible();
+  await page.locator("[data-artifacts-back]").click();
+  await expect.poll(() => items.evaluate((el) => el.scrollTop)).toBe(top);
+});
+
 test("searches by title, narrows by the sidebar and clears", async ({ page }) => {
   await open(page);
   const count = async () => Number((await page.locator("[data-artifacts-count]").textContent())!.replaceAll(",", ""));

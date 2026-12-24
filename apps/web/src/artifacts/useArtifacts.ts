@@ -71,14 +71,17 @@ interface Held<T> {
   readonly read: () => T;
 }
 
-/** Several held things as one store: a new array only when one of them changed. */
+/**
+ * Several held things as one store: a new array only when one of them changed. The release waits a moment: when one of
+ * them comes or goes, the others are held by the next store first, so they keep what they have read.
+ */
 function heldSource<T>(client: HostClient | null, key: string, held: readonly Held<T>[]) {
   let last: readonly T[] = [];
   return {
     client, key,
     subscribe: (changed: () => void) => {
       const releases = held.map((one) => one.subscribe(changed));
-      return () => { for (const release of releases) release(); };
+      return () => queueMicrotask(() => { for (const release of releases) release(); });
     },
     read: () => {
       const next = held.map((one) => one.read());

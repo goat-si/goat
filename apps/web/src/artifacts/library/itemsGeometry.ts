@@ -50,6 +50,17 @@ export function scrollToItem(geometry: ItemsGeometry, index: number, scrollTop: 
   return top + geometry.height > scrollTop + viewport ? top + geometry.height - viewport : scrollTop;
 }
 
+/**
+ * What a list shows while the person is further down: items that came in between the ones already seen wait, so nothing
+ * on screen moves. The items to keep are in use and never wait.
+ */
+export function holdArrivals<T extends { readonly key: string }>(items: readonly T[], seen: ReadonlySet<string> | null, keep: readonly (string | null)[]): { readonly items: readonly T[]; readonly arrived: number } {
+  if (seen === null) return { items, arrived: 0 };
+  const last = items.findLastIndex((item) => seen.has(item.key));
+  const shown = items.filter((item, i) => i > last || seen.has(item.key) || keep.includes(item.key));
+  return shown.length === items.length ? { items, arrived: 0 } : { items: shown, arrived: items.length - shown.length };
+}
+
 /** The item a key goes to from this one; null for a key that does not move. */
 export function itemAfterKey(geometry: ItemsGeometry, count: number, index: number, key: string, viewport: number): number | null {
   const page = Math.max(1, Math.floor(viewport / (geometry.height + geometry.gap))) * geometry.columns;
