@@ -7,6 +7,8 @@ const MAX_WIDTH = 360;
 const MIN_WIDTH = 280;
 /** The details card (--thread-details-panel-width) and the gap to the column edge on its right. */
 const DETAILS_CARD_LANE = 280 + GAP;
+/** A strip starting further below the top bar than this belongs to the page. */
+const STRIP_REACH = 48;
 /** Room for a title, a line of text and a row of buttons. A place with less is passed over. */
 const MIN_ROOM = 112;
 
@@ -29,7 +31,7 @@ export interface ToastSurroundings {
   readonly viewport: { readonly width: number; readonly height: number };
   /** The main column under the top bar. */
   readonly column: ToastBox;
-  /** Tab strips right under the top bar. */
+  /** Tabs and toolbars right under the top bar. */
   readonly strips: readonly ToastBox[];
   readonly cards: readonly ToastBox[];
   readonly composers: readonly ToastBox[];
@@ -60,8 +62,10 @@ export function resolveToastPlacement(around: ToastSurroundings): ToastPlacement
     Math.min(MAX_WIDTH, columnWidth - GAP * 2, besideCard >= MIN_WIDTH ? besideCard : MAX_WIDTH),
   );
   const left = column.left + GAP;
-  const top =
-    Math.max(column.top, ...strips.filter((box) => crosses(box, left, width)).map((box) => box.bottom)) + GAP;
+  const bars = strips.filter(
+    (box) => crosses(box, left, width) && box.top < column.top + STRIP_REACH,
+  );
+  const top = Math.max(column.top, ...bars.map((box) => box.bottom)) + GAP;
 
   const home = place(left, top, width);
   if (home.room >= MIN_ROOM) return home;
@@ -79,7 +83,8 @@ export function resolveToastPlacement(around: ToastSurroundings): ToastPlacement
 }
 
 const COLUMN = "[data-main-well]";
-const STRIP = "[data-bot-chat-tabs]";
+const STRIP =
+  "[data-bot-chat-tabs], [data-settings-tabs], [data-pulls-toolbar], [data-issues-toolbar-top]";
 const CARD = "[data-thread-details-card]";
 const COMPOSER = '[data-chat-composer-form="true"]';
 

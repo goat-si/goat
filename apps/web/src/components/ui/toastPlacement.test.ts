@@ -58,6 +58,11 @@ describe("resolveToastPlacement", () => {
       ),
     ).toEqual({ left: 293, top: 90, width: 360, room: 239 });
   });
+
+  it("ignores tabs that sit inside the page or were scrolled away", () => {
+    for (const strip of [box(320, 300, 700, 334), box(320, -60, 700, -26)])
+      expect(resolveToastPlacement(around({ strips: [strip] })).top).toBe(52);
+  });
 });
 
 describe("resolveToastOverflow", () => {

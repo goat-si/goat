@@ -1,5 +1,5 @@
-// Toasts in the real app on the demo host: they never cover the thread details card, the buttons of the top bar, the bot
-// tabs or the composer, whatever is open, closed and expanded, and they do not move when the details card opens.
+// Toasts in the real app on the demo host: they never cover the thread details card, the buttons of the top bar, the tabs
+// under it or the composer, whatever is open, closed and expanded, and they do not move when the details card opens.
 import "../../app.css";
 import "../../index.css";
 import "../../lift-entry.css";
@@ -48,7 +48,7 @@ const SCREENS = {
   thread: { state: { mode: "threads", threadId: "t-attachments" }, ready: ['[data-timeline="t-attachments"]', COMPOSER], never: [] },
   "a new chat": { state: { mode: "threads", threadId: null }, ready: ["[data-chat-header]", COMPOSER], never: ["[data-timeline]"] },
   "a bot chat": { state: { mode: "bots", botId: "reviewer" }, ready: ["[data-bot-chat-tabs]", COMPOSER], never: ["[data-chat-header]"] },
-  settings: { state: { mode: "settings", settingsPath: "/settings/general" }, ready: ["[data-settings-nav]", "[data-main-well] [role=switch]"], never: [COMPOSER] },
+  settings: { state: { mode: "settings", settingsPath: "/settings/general" }, ready: ["[data-settings-nav]", "[data-settings-tabs]"], never: [COMPOSER] },
   "the inbox": { state: { mode: "inbox" }, ready: ["[data-inbox-detail]"], never: [COMPOSER] },
 } as const;
 type Screen = keyof typeof SCREENS;
@@ -115,7 +115,7 @@ function covered(): string[] {
   const viewport = one('[data-slot="toast-viewport"]')!;
   const clip = getComputedStyle(viewport).overflowY === "visible" ? null : viewport.getBoundingClientRect();
   const kept = [
-    ...shown(CARD), ...shown(COMPOSER), ...shown("[data-bot-chat-tabs]"),
+    ...shown(CARD), ...shown(COMPOSER), ...shown("[data-bot-chat-tabs]"), ...shown("[data-settings-tabs]"),
     ...shown("[data-topbar] button, [data-topbar] [role=button]"),
   ];
   return shown(TOAST).flatMap((toast) => {
