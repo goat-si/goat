@@ -637,7 +637,7 @@ test("new thread is v1's draft hero: no project, a chosen project as start_threa
   await expect.poll(() => received(page, "start_thread")).toHaveLength(1);
   expect((await received(page, "start_thread"))[0]!.cwd).toBeUndefined();
   expect((await received(page, "start_thread"))[0]!.projectId).toBeUndefined();
-  // With projects: the newest is the default ("What do you need done in <project>"); choosing one makes its folder the
+  // With projects: the newest is the default ("What do you need done in <project>?"); choosing one makes its folder the
   // thread's cwd and applies its default model.
   await page.evaluate(() => {
     const fake = (window as unknown as { __goat2Fake: { projectSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;

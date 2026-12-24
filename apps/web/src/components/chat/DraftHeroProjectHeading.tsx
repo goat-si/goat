@@ -15,7 +15,7 @@ export const DRAFT_HERO_HEADING_CLASS =
 export const DRAFT_HERO_PROJECT_CLASS = "bg-transparent px-1";
 
 /**
- * "What do you need done in <project>", where the catalog's {project} says where each language puts the picker. When
+ * "What do you need done in <project>?", where the catalog's {project} says where each language puts the picker. When
  * the whole sentence does not fit on one line, the short question stands above the picker, which truncates on its own
  * line, so no language is left with half a sentence around a long name.
  */

@@ -10,7 +10,7 @@ A new chat opens with the GOAT bot and one sentence. The breadcrumb is text. The
 
 - The face is `bot-home/Face.tsx` in the `header` place at 72px, for the main bot the rail shows (`NewThreadFace.tsx`). It has that bot's shape, colour or picture and shows its state. Its place stays empty until the bots are known, so GOAT never changes into the person's own face on screen.
 - The sentence is one catalog string with `{project}`, so each language decides where the picker stands. When it does not fit on one line, the short question stands above the picker. A draft without a project uses the same short question.
-- English has no question mark in the sentence with a project, as in DESIGN.md §5.2. Every other language has its normal one.
+- The sentence is a question in all nine languages, with and without a project. DESIGN.md §5.2 now shows the question mark that was missing there.
 - The type size is in rem (22/30 at the default interface size), so it follows the person's text size.
 - The project picker has no fill at rest (DESIGN.md §2.3, no new pills). Hover, open and focus states are unchanged.
 - The start screen of the right panel has its own string. The tooltip of the `+` button keeps "Open a surface".

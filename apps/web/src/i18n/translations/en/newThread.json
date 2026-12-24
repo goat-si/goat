@@ -32,7 +32,7 @@
   "newThread.groups.selected": "Workspace: {name}",
   "newThread.groups.title": "Workspace",
   "newThread.groups.useProject": "Use project folder",
-  "newThread.hero.question": "What do you need done in {project}",
+  "newThread.hero.question": "What do you need done in {project}?",
   "newThread.hero.questionPlain": "What do you need done?",
   "newThread.machine.empty": "No matching machines.",
   "newThread.machine.heldCount": "{count} waiting to start",

@@ -1,6 +1,6 @@
 // GOAT 2 seam (lane F, owner new-thread brief part 1, 2026-11-29): the new thread's hero is v1's draft hero
 // (components/chat/DraftHeroHeadline.tsx, lifted): the main bot's face (NewThreadFace.tsx), "What do you need done
-// in <project>" with the project picker, "What do you need done?" without a project, and "or start without a project",
+// in <project>?" with the project picker, "What do you need done?" without a project, and "or start without a project",
 // for GOAT 2's one new-thread draft (newThreadDraft.ts). Thread mode reads the chosen project's folder for start_thread.
 // v1's "Add project" opens its command palette (commandPaletteBus); thread mode answers that request with GOAT 2's
 // Add project (seam goat2/addProject.ts, lane P5-U, gap G4).
