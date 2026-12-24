@@ -1,7 +1,7 @@
 // Side-by-side check of every Paper board: app shot at the board's size next to
 // the board's jpg, written to e2e/out/<id>-sbs.png, plus screen-level assertions and click-throughs.
 // Bot home, sidebar rows, read state and history; thread view and new thread are in boards-thread*.spec.ts.
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { item } from "../src/host/fakeHost.ts";
 import { size, open, drawer, choice, primary, T0, fakeAppend, received, sideBySide, addChildCard, standInBoxes } from "./testing/boards.ts";
 
@@ -263,28 +263,50 @@ test("Clear read takes an unread finished thread out of Priority and marks it re
   await expect.poll(() => received(page, "mark_read").then((f) => f.map((x) => x.threadId))).toContain("t-done");
 });
 
-test("an unread row is bold with no dot (blue is for needs-you only)", async ({ page }) => {
+/** The colour a token has on the page right now, as the browser computes it. */
+const tokenColor = (page: Page, name: string) => page.evaluate((token) => {
+  const probe = document.createElement("i");
+  probe.style.color = "var(" + token + ")";
+  document.body.append(probe);
+  const color = getComputedStyle(probe).color;
+  probe.remove();
+  return color;
+}, name);
+/** The unread dot is drawn before the row's status slot (sidebar.css): its colour, or null while the row shows none. */
+const unreadDot = (row: Locator) => row.locator("[data-sidebar-status-slot]").evaluate((slot) => {
+  const dot = getComputedStyle(slot, "::before");
+  return dot.content === "none" || dot.display === "none" || dot.width !== "6px" ? null : dot.backgroundColor;
+});
+const cardRow = (page: Page, id: string) => page.locator('[data-sidebar-row="goat2-local:' + id + '"]').and(page.getByTestId("sidebar-row-card"));
+const needsYouDot = (row: Locator) => row.locator('[data-row-status-dot="needs-you"]');
+
+test("an unread row shows the blue unread dot and no needs-you dot (DESIGN.md 4.3)", async ({ page }) => {
   await open(page, "1NEM-1");
   await addChildCard(page, { id: "t-done", title: "Finished elsewhere", parent: null, status: "idle", latestAnswerExcerpt: "All done.", unread: true });
-  const row = page.locator('[data-sidebar-row="goat2-local:t-done"]').and(page.getByTestId("sidebar-row-card"));
+  const row = cardRow(page, "t-done");
   await expect(row).toBeVisible();
-  const dot = row.locator("span.size-2.rounded-full.bg-info");
-  await expect(dot).toHaveCount(1);
-  await expect(dot).toBeHidden();
-  // Card updates reach the list at most every 100 ms (mesh-30), so the weight is polled.
-  await expect.poll(() => row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
+  // Card updates reach the list at most every 100 ms (mesh-30), so the dot is polled.
+  await expect.poll(() => unreadDot(row)).toBe(await tokenColor(page, "--signal-unread"));
+  await expect(needsYouDot(row)).toHaveCount(0);
 });
 
-test("rows that need you carry the blue dot (approval and question); an unread running row is bold", async ({ page }) => {
+test("rows that need you carry the amber dot (approval and question); an unread running row stays quiet", async ({ page }) => {
   await open(page, "1NEM-1");
-  const dotOf = (id: string) => page.locator('[data-sidebar-row="goat2-local:' + id + '"] span.inline-flex.font-medium').first().evaluate((el) => getComputedStyle(el, "::before").backgroundColor);
-  expect(await dotOf("t-auth")).toBe("rgb(1, 105, 204)"); // approval
-  expect(await dotOf("t-csv")).toBe("rgb(1, 105, 204)"); // question
+  const amber = await tokenColor(page, "--signal-needs");
+  expect(amber).not.toBe(await tokenColor(page, "--signal-unread"));
+  for (const id of ["t-auth", "t-csv"]) { // approval, question
+    await expect(needsYouDot(cardRow(page, id))).toBeVisible();
+    await expect(needsYouDot(cardRow(page, id))).toHaveCSS("background-color", amber);
+    expect(await unreadDot(cardRow(page, id))).toBeNull();
+  }
   await addChildCard(page, { id: "t-busy", title: "Busy again", parent: null, status: "running", latestAnswerExcerpt: "First answer.", unread: true });
-  const row = page.locator('[data-sidebar-row="goat2-local:t-busy"]').and(page.getByTestId("sidebar-row-card"));
+  const row = cardRow(page, "t-busy");
   await expect(row).toBeVisible();
-  // Card updates reach the list at most every 100 ms (mesh-30), so the weight is polled.
-  await expect.poll(() => row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
+  await expect(row).toHaveAttribute("data-row-status", "running");
+  await expect(row.locator("[data-sidebar-spinner]")).toBeVisible();
+  await expect(row.locator("span[dir]")).toHaveCSS("font-weight", "400");
+  expect(await unreadDot(row)).toBeNull();
+  await expect(needsYouDot(row)).toHaveCount(0);
 });
 
 test("thread rows are GOAT 1 desktop's own two-line card (v1 SidebarThreadRow variant card, owner 2026-11-30)", async ({ page }) => {

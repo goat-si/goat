@@ -67,7 +67,7 @@ screenshot (PRD `/secrets`).
   E-CONT); engine-native asks close at restart (v1 `pendingRequestsSurviveRestart=false`).
 - `card.openAsks` counts them; the inbox (I1-I4) and the rail number show them; opening one from the inbox lands on
   the thread with the dock open. Mobile: the same dock above the mobile composer.
-- Colour: v1's warning / info tones inside the dock; the blue dot `#0169CC` remains the only "needs you" marker in
+- Colour: v1's warning / info tones inside the dock; the amber `--signal-needs` dot is the only "needs you" marker in
   lists, rail and inbox.
 
 ## Data the UI needs
