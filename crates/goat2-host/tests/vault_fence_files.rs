@@ -252,6 +252,7 @@ async fn person_run(host: &Host, codex: &FakeEngine, folder: &Path) -> Caller {
         {
             return caller;
         }
+        // discipline-allow: test-wall-clock the deadline of a wait for the run, with no result that depends on time
         assert!(Instant::now() < until, "the run never started");
         tokio::time::sleep(Duration::from_millis(10)).await; // discipline-allow: test-fixed-sleep bounded poll interval inside a deadline loop
     }
@@ -343,6 +344,9 @@ async fn nothing_is_read(scene: &Scene) {
     let args = json!({"path": page, "title": "Page", "clientRequestId": "fenced-page"});
     refused(&json(scene.mcp().html_render(&scene.me, arg(args)).await));
     refused(&scene.extra("html.preview", json!({"path": page})).await);
+
+    let args = json!({"title": "Change", "cwd": ".goat2-release", "clientRequestId": "fenced-pr"});
+    refused(&scene.extra("pull_request.create", args).await);
 
     let diff = scene.diff().await.to_string();
     assert!(diff.contains("own_code"), "{diff}");
@@ -457,6 +461,9 @@ async fn a_fenced_agent_starts_no_work_in_a_data_folder() {
     };
     let fenced = scene.fence(false);
     let cards = scene.host.store().cards().len();
+    let args = json!({"title": "Own", "workspaceRoot": at("src"), "clientRequestId": "own"});
+    let own = json(scene.mcp().project_create(&bot, arg(args)).await)["value"]["id"].clone();
+    assert!(own.is_string(), "{own}");
     for (n, path) in hidden.iter().enumerate() {
         let cwd = at(path);
         refused(
@@ -479,6 +486,10 @@ async fn a_fenced_agent_starts_no_work_in_a_data_folder() {
             "clientRequestId": format!("worktree-{n}"),
         });
         refused(&json(scene.mcp().thread_launch(&scene.me, arg(args)).await));
+        let args = json!({
+            "projectId": own, "workspaceRoot": cwd, "clientRequestId": format!("move-{n}"),
+        });
+        refused(&json(scene.mcp().project_update(&bot, arg(args)).await));
         for create in [false, true] {
             let args = json!({
                 "title": "Project", "workspaceRoot": cwd, "createWorkspaceRootIfMissing": create,
