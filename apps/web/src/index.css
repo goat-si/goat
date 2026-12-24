@@ -706,7 +706,7 @@ html[data-published-background] [data-workspace-area="conversation"] {
 
 @utility goat-person-pill {
   padding: 9px 16px;
-  border-radius: 20px;
+  border-radius: var(--radius-composer);
   /* A colored member sets the accent on its chat root; every other bot keeps the neutral pill. */
   background: var(--goat-bot-accent, var(--color-goat-person-message));
   color: var(--goat-bot-accent-foreground, var(--color-goat-person-message-foreground));
@@ -766,7 +766,7 @@ html[data-published-background] [data-workspace-area="conversation"] {
 /* A bot reply: a tailless gray card, the person's pill mirrored without its contrast. */
 @utility goat-bot-card {
   padding: 8px 14px;
-  border-radius: 16px;
+  border-radius: var(--radius-card);
   background: var(--color-goat-bot-message);
 
   @media (forced-colors: active) {
@@ -782,7 +782,7 @@ html[data-published-background] [data-workspace-area="conversation"] {
   justify-content: center;
   width: 24px;
   height: 24px;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   font-size: 12px;
   font-weight: 500;
   line-height: 1;
@@ -826,7 +826,7 @@ html[data-published-background] [data-workspace-area="conversation"] {
 }
 
 @utility goat-message-row {
-  border-radius: 12px;
+  border-radius: var(--radius-row);
   /* Room for the inset focus ring without moving the text off the column edge. */
   margin-inline: -8px;
   padding: 4px 8px;
@@ -844,7 +844,7 @@ html[data-published-background] [data-workspace-area="conversation"] {
 
 @utility goat-composer-field {
   min-height: 48px;
-  border-radius: 24px;
+  border-radius: calc(var(--radius-composer) + 4px);
   background: var(--goat-composer-fill);
   box-shadow:
     inset 0 0 0 1px var(--goat-hairline),
@@ -1085,7 +1085,7 @@ html[data-glass-solid] {
   [data-settings-page-scroll] section.settings-search-target-pulse > div:first-child,
   [data-settings-page] .settings-search-target-pulse {
     animation: settings-search-target-pulse 650ms ease-in-out 2;
-    border-radius: 0.75rem;
+    border-radius: var(--radius-row);
   }
 
   /* The pulse is the destination indicator; without it (reduced motion), the

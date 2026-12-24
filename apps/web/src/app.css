@@ -61,8 +61,8 @@
   --chrome-btn-pane: 24px;
   --chrome-btn-micro: 20px;
   --chrome-icon-stroke: 1.75;
-  --chrome-radius-btn: 6px;
-  --chrome-radius-tab: 7px;
+  --chrome-radius-btn: var(--radius-mark);
+  --chrome-radius-tab: calc(var(--radius-mark) + 1px);
   --chrome-gap-topbar: 4px;
   --chrome-gap-pane: 2px;
   --pane-header-idle-bg: var(--surface-code-well);
@@ -899,7 +899,7 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
 [data-rail-footer] { align-items: center; display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; }
 [data-rail-account-dock] {
   border: 1px dashed var(--border-strong);
-  border-radius: 4px;
+  border-radius: max(1px, calc(var(--radius-mark) - 2px));
   box-sizing: border-box;
   height: 30px;
   width: 30px;
@@ -907,7 +907,7 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
 [data-rail-dock-over] { background: var(--surface-shell); border-color: var(--fg-primary); }
 [data-rail-insert]::after {
   background: var(--fg-primary);
-  border-radius: 4px;
+  border-radius: max(1px, calc(var(--radius-mark) - 2px));
   content: "";
   height: 2px;
   inset-inline: 0;
