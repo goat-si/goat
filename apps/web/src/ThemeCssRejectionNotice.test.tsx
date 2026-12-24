@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("./lib/themeCssSanitizer.ts", () => ({
+  exemptProtectedParts: (css: string) => css,
   sanitizeThemeCss: (css: string) => {
     if (css.includes("refused")) throw new Error("unsupported theme CSS");
     return css;

@@ -193,6 +193,10 @@
     <string name="rich_template_prompt_email">Напиши черновик письма с помощью %1$s на тему…</string>
     <string name="rich_template_prompt_slack">Напиши черновик сообщения Slack с помощью %1$s на тему…</string>
     <string name="rich_details_expanded">Развёрнуто</string>
+    <string name="rich_mark_good">Хорошо</string>
+    <string name="rich_mark_warning">Предупреждение</string>
+    <string name="rich_mark_danger">Опасно</string>
+    <string name="rich_mark_important">Важно</string>
     <string name="rich_details_collapsed">Свёрнуто</string>
     <string name="rich_details_collapse">Свернуть</string>
     <string name="rich_details_expand">Развернуть</string>

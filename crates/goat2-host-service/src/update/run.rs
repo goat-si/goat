@@ -680,6 +680,52 @@ pub fn restart_unmanaged_with(
     Err(format!("Stopped the old server but {why}.{fallback}"))
 }
 
+/// Starts `exe serve` for `data_dir`, detached from this process, its output appended to `service.log`. With
+/// `scrub` it gets none of the host identity variables this process may have inherited.
+pub(crate) fn spawn_server(
+    exe: &Path,
+    data_dir: &Path,
+    port: Option<u16>,
+    scrub: bool,
+) -> Result<std::process::Child, String> {
+    use std::process::{Command, Stdio};
+    let log = data_dir.join("service.log");
+    let out = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log)
+        .map_err(|e| format!("cannot open {}: {e}", log.display()))?;
+    let err = out.try_clone().map_err(|e| e.to_string())?;
+    let mut cmd = Command::new(exe);
+    cmd.arg("serve").arg("--data-dir").arg(data_dir);
+    if let Some(port) = port {
+        cmd.arg("--port").arg(port.to_string());
+    }
+    if scrub {
+        goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
+    }
+    {
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        // No console window anywhere; on Windows spawn_detached adds its own group and breakaway.
+        cmd.no_console_window();
+    }
+    cmd.stdin(Stdio::null()).stdout(out).stderr(err);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Its own process group: it outlives this process and any group the old server left behind.
+        cmd.process_group(0);
+    }
+    // Only the spawn runs under the spawn lock (goat2_engine_api::spawn_guard). On Windows it leaves
+    // this process's Job Object when the job allows it (see
+    // crate::service::windows_detached::spawn_with_breakaway_fallback).
+    #[cfg(windows)]
+    let spawned = crate::service::windows_detached::spawn_detached_checked(&mut cmd);
+    #[cfg(not(windows))]
+    let spawned = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn());
+    spawned.map_err(|e| format!("could not start {}: {e}", exe.display()))
+}
+
 pub(super) struct LiveUnmanaged {
     data_dir: PathBuf,
     port: Option<u16>,
@@ -703,41 +749,7 @@ impl UnmanagedHost for LiveUnmanaged {
     }
 
     fn start(&self, exe: &Path) -> Result<(), String> {
-        use std::process::{Command, Stdio};
-        let log = self.data_dir.join("service.log");
-        let out = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log)
-            .map_err(|e| format!("cannot open {}: {e}", log.display()))?;
-        let err = out.try_clone().map_err(|e| e.to_string())?;
-        let mut cmd = Command::new(exe);
-        cmd.arg("serve").arg("--data-dir").arg(&self.data_dir);
-        if let Some(port) = self.port {
-            cmd.arg("--port").arg(port.to_string());
-        }
-        {
-            use goat2_engine_api::spawn_guard::NoConsoleWindow;
-            // No console window anywhere; on Windows spawn_detached adds its own group and breakaway.
-            cmd.no_console_window();
-        }
-        cmd.stdin(Stdio::null()).stdout(out).stderr(err);
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            // Its own session: it outlives this updater and any group the old server left behind.
-            cmd.process_group(0);
-        }
-        // Only the spawn runs under the spawn lock (goat2_engine_api::spawn_guard). On Windows it
-        // leaves this updater's Job Object when the job allows it (see
-        // crate::service::windows_detached::spawn_with_breakaway_fallback).
-        #[cfg(windows)]
-        let spawned = crate::service::windows_detached::spawn_detached_checked(&mut cmd);
-        #[cfg(not(windows))]
-        let spawned = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn());
-        spawned
-            .map(|_| ())
-            .map_err(|e| format!("could not start {}: {e}", exe.display()))
+        spawn_server(exe, &self.data_dir, self.port, false).map(|_| ())
     }
 
     fn running_version(&self) -> Option<String> {

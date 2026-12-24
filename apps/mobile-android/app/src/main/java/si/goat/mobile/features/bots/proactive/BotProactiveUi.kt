@@ -54,6 +54,7 @@ import si.goat.mobile.features.bots.chat.GoatBotProactiveBriefingItem
 import si.goat.mobile.features.bots.rememberBotText
 import si.goat.mobile.features.bots.LocalBotLinks
 import si.goat.mobile.features.richcontent.markdown.ForgeLinks
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 
 private const val COLLAPSED_ITEMS = 3
 
@@ -249,7 +250,7 @@ private fun DraftReviewSheet(review: BotDraftReview, controller: BotProactiveCon
             review.draft?.takeIf { it.sourceExcerpt.isNotBlank() }?.let { draft ->
                 BotCard {
                     Text(draft.authorLabel, style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
-                    Text(draft.sourceExcerpt, style = MaterialTheme.typography.bodySmall, color = colors.foreground)
+                    Text(InlineMarkScanner.strip(draft.sourceExcerpt), style = MaterialTheme.typography.bodySmall, color = colors.foreground)
                 }
             }
             Text(

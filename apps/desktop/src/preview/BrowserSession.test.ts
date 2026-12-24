@@ -300,6 +300,29 @@ describe("BrowserSessionManager", () => {
     assert.equal(manager.listPartitions().length, 1);
   });
 
+  it("hands a session out only once its creation hooks are ready, and tries again after they failed", async () => {
+    const attempts: PromiseWithResolvers<void>[] = [];
+    const manager = createBrowserSessionManager({
+      fromPartition: (partition) => makeFakeSession(partition, null),
+      showMessageBox: async () => ({ response: 1 }),
+      showErrorBox: () => undefined,
+      ...makeMemoryFs(),
+      onSessionCreated: () => { const ready = Promise.withResolvers<void>(); attempts.push(ready); return { ready: ready.promise }; },
+    });
+    const until = async (count: number) => { while (attempts.length < count) await new Promise((resolve) => { setImmediate(resolve); }); };
+    const failed = assert.rejects(manager.getSession({ environmentId: "local", profileId: "work" }), /not cleared/);
+    await until(1);
+    attempts[0]!.reject(new Error("not cleared"));
+    await failed;
+    assert.equal(manager.listPartitions().length, 0);
+    const opened = manager.getSession({ environmentId: "local", profileId: "work" });
+    await until(2);
+    assert.equal(manager.listPartitions().length, 0, "a guest could attach before the session was ready");
+    attempts[1]!.resolve();
+    await opened;
+    assert.equal(manager.listPartitions().length, 1);
+  });
+
   for (const operation of ["clearCookies", "clearCache"] as const) {
     it(operation + " still clears open profiles when opening the default partition fails", async () => {
       const failure = new Error("default profile unavailable");

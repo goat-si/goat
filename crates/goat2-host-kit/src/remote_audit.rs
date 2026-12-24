@@ -471,7 +471,7 @@ fn ensure_private_or_absent_regular_file(path: &Path, max_file_bytes: u64) -> io
     };
     reject_unsafe_file_metadata(path, &meta)?;
 
-    if private_fs::is_private(path)? {
+    if private_fs::is_private_as_made(path)? {
         return Ok(());
     }
 

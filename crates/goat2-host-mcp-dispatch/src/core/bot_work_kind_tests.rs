@@ -329,6 +329,7 @@ pub(crate) fn launch(
         workspace_strategy: None,
         message: Some("work".into()),
         notify_on_completion: Some(false),
+        linked: None,
         report_delivery: None,
         client_request_id: None,
         bot_work_kind: kind,

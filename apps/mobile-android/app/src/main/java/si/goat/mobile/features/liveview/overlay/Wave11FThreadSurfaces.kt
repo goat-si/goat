@@ -425,7 +425,7 @@ fun BoxScope.Wave11FFeedOverlays(
                         if (index >= 0) scrollScope.launch { listState.animateScrollToItem(index) }
                     }
                     is Wave11FHistoryHitAction.OpenThread -> {
-                        navigator.selectDetail(action.route)
+                        navigator.openLinkedThread(action.route)
                     }
                     Wave11FHistoryHitAction.None -> Unit
                 }

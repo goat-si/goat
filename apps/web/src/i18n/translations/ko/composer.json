@@ -308,6 +308,7 @@
   "composer.sourceBuiltIn": "내장",
   "composer.sourcePersonal": "개인",
   "composer.sourceRepo": "저장소",
+  "composer.sourceSystem": "시스템",
   "composer.stash": "임시 저장",
   "composer.stashCloseOne": "임시 저장한 프롬프트: {count}개. 임시 저장 목록 닫기.",
   "composer.stashCloseOther": "임시 저장한 프롬프트: {count}개. 임시 저장 목록 닫기.",

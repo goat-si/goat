@@ -23,7 +23,7 @@ struct GoatBotDraftReplySheet: View {
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(palette.foregroundMuted.color)
                             }
-                            Text(reply.draft.sourceExcerpt)
+                            Text(InlineMarkScanner.strip(reply.draft.sourceExcerpt))
                                 .font(.footnote)
                                 .foregroundStyle(palette.foreground.color)
                                 .textSelection(.enabled)

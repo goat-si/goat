@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b30_account_change">Changer de compte</string>
+    <string name="b30_picker_favorites">Favoris</string>
+    <string name="b30_picker_default">Par défaut</string>
+    <string name="b30_picker_legacy">Ancien</string>
+    <string name="b30_picker_hidden">Masqué</string>
+    <string name="b30_picker_unavailable">Indisponible</string>
+    <string name="b30_picker_options">Options</string>
+    <string name="b30_picker_speed">Vitesse, %1$s</string>
+    <string name="b30_picker_persistent">Persistant</string>
+    <string name="b30_picker_persistence_mode">Mode persistant</string>
+    <string name="b30_picker_on">Activé</string>
+    <string name="b30_picker_off">Désactivé</string>
+    <string name="b30_picker_show_model">Afficher %1$s</string>
+    <string name="b30_picker_hide_model">Masquer %1$s</string>
+    <string name="b30_picker_favorite_add">Ajouter aux favoris : %1$s</string>
+    <string name="b30_picker_favorite_remove">Retirer des favoris : %1$s</string>
+    <string name="b30_picker_change_model">Changer de modèle, actuel : %1$s</string>
+    <string name="b30_picker_effort">Niveau de raisonnement</string>
+    <string name="b30_picker_effort_none">Niveau de raisonnement. Aucun niveau à choisir</string>
+    <string name="b30_resend_title">Message non confirmé</string>
+    <string name="b30_resend_detail">Impossible de savoir si ce message est parvenu à l\'agent. Renvoyez-le ou abandonnez-le avant de changer de fournisseur.</string>
+    <string name="b30_resend_send">Renvoyer</string>
+    <string name="b30_resend_sending">Renvoi…</string>
+    <string name="b30_resend_drop">Abandonner</string>
+    <string name="b30_resend_dropping">Abandon…</string>
+    <string name="b30_resend_more">+%1$d autres</string>
+    <string name="b30_op_title">Comptes 1Password</string>
+    <string name="b30_op_manage">Gérer les comptes</string>
+    <string name="b30_op_this_computer">Cet ordinateur</string>
+    <string name="b30_op_intro">Comptes utilisés pour lire les références op://. Aucun mot de passe ni clé n\'est enregistré ici.</string>
+    <string name="b30_op_empty">%1$s n\'a pas encore de compte 1Password.</string>
+    <string name="b30_op_loading">Chargement…</string>
+    <string name="b30_op_add">Ajouter un compte</string>
+    <string name="b30_op_remove">Retirer le compte</string>
+    <string name="b30_op_remove_anyway">Retirer quand même</string>
+    <string name="b30_op_cancel">Annuler</string>
+    <string name="b30_op_save">Enregistrer</string>
+    <string name="b30_op_saving">Enregistrement…</string>
+    <string name="b30_op_retry">Réessayer</string>
+    <string name="b30_op_test">Tester la connexion</string>
+    <string name="b30_op_testing">Test en cours. Déverrouillez 1Password sur l\'ordinateur s\'il le demande.</string>
+    <string name="b30_op_id_field">Nom (p. ex. work)</string>
+    <string name="b30_op_label_field">Libellé (facultatif)</string>
+    <string name="b30_op_account_field">Adresse de connexion (p. ex. team.1password.com)</string>
+    <string name="b30_op_vault_field">Coffre par défaut (facultatif)</string>
+    <string name="b30_op_id_hint">Les références trouvent le compte grâce à ce nom. Lettres, chiffres, - et _ sont acceptés, et il ne peut plus être modifié ensuite.</string>
+    <string name="b30_op_used_by">Utilisé par</string>
+    <string name="b30_op_unused">Rien ne l\'utilise.</string>
+    <string name="b30_op_use_project">Projet · %1$s</string>
+    <string name="b30_op_use_mcp">Serveur MCP · %1$s</string>
+    <string name="b30_op_remove_title">Retirer %1$s ?</string>
+    <string name="b30_op_remove_unused">Vos éléments dans 1Password restent inchangés.</string>
+    <string name="b30_op_remove_used">Il est encore utilisé ici.\n%1$s\n\nSans lui, ces éléments ne pourront pas lire leurs valeurs ou utiliseront le compte 1Password par défaut de l\'ordinateur.</string>
+    <string name="b30_op_result_ok">Connecté.</string>
+    <string name="b30_op_result_cli_missing">La CLI 1Password (op) n\'est pas installée sur cet ordinateur. Installez-la et relancez le test.</string>
+    <string name="b30_op_result_signed_out">1Password est déconnecté. Connectez-vous sur l\'ordinateur.</string>
+    <string name="b30_op_result_no_vault">Ce compte n\'a pas ce coffre. Vérifiez son nom.</string>
+    <string name="b30_op_result_timeout">Pas de réponse à temps. Déverrouillez 1Password sur l\'ordinateur et relancez le test.</string>
+    <string name="b30_op_result_busy">Un autre test est en cours. Réessayez dans un instant.</string>
+    <string name="b30_op_result_failed">Connexion impossible. Vérifiez l\'adresse de connexion.</string>
+    <string name="b30_op_problem_offline">%1$s n\'est pas connecté.</string>
+    <string name="b30_op_problem_old">Mettez à jour GOAT2 sur %1$s pour gérer ses comptes ici.</string>
+    <string name="b30_op_problem_denied">Ce téléphone ne peut pas modifier les réglages de %1$s.</string>
+    <string name="b30_op_problem_changed">Les comptes ont été modifiés ailleurs, ou le nom est déjà pris. Vérifiez la nouvelle liste et réessayez.</string>
+    <string name="b30_op_problem_damaged">Impossible de lire les comptes de %1$s. Vérifiez secret-providers.json sur cet ordinateur.</string>
+    <string name="b30_op_problem_id">Un nom comporte jusqu\'à 64 lettres, chiffres, - et _, et diffère de celui des autres comptes.</string>
+    <string name="b30_op_problem_label">Le libellé est trop long ou contient des caractères non autorisés.</string>
+    <string name="b30_op_problem_account">L\'adresse de connexion ou l\'identifiant du compte n\'est pas valide.</string>
+    <string name="b30_op_problem_vault">Le nom du coffre n\'est pas valide.</string>
+    <string name="b30_op_problem_refused">L\'ordinateur n\'a pas accepté ces informations. Vérifiez l\'adresse de connexion et le nom du coffre.</string>
+    <string name="b30_op_problem_failed">La modification a échoué. Réessayez.</string>
+    <string name="b30_picker_no_reasoning">%1$s n\'a aucun niveau de raisonnement à choisir.</string>
+    <string name="b30_picker_choose_model">Choisissez un modèle pour régler son raisonnement.</string>
+    <string-array name="b30_picker_text">
+        <item>Modèle et raisonnement</item>
+        <item>Rechercher les modèles de {0}</item>
+        <item>Rechercher tous les modèles</item>
+        <item>Aucun modèle favori</item>
+        <item>Aucun modèle correspondant</item>
+        <item>Aucun modèle disponible</item>
+        <item>Filtres de modèles</item>
+        <item>Afficher les anciens modèles</item>
+        <item>Gérer les modèles masqués</item>
+        <item>Revenir au raisonnement</item>
+        <item>Effacer la recherche de modèles</item>
+        <item>Filtrer les modèles</item>
+        <item>L\'exécution {0} n\'a peut-être pas atteint le moteur. Renvoyez-la ou abandonnez-la.</item>
+    </string-array>
+</resources>

@@ -22,6 +22,7 @@ fn personal_launch(key: &str) -> ThreadLaunchArgs {
         workspace_strategy: None,
         message: None,
         notify_on_completion: Some(false),
+        linked: None,
         report_delivery: None,
         client_request_id: Some(key.into()),
         bot_work_kind: None,

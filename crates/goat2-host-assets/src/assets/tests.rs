@@ -773,7 +773,7 @@ async fn stream_file_range_aborts_if_file_is_modified_in_place_before_final_chun
     let std_file = std::fs::File::open(&path).unwrap();
     let initial_etag = strong_etag_from_metadata(&std_file.metadata().unwrap()).unwrap();
     let mut stream = stream_file_range(
-        tokio::fs::File::from_std(std_file),
+        StreamedFile::new(std_file, None),
         total as u64,
         Some(initial_etag),
         Arc::new(std::sync::atomic::AtomicU64::new(0)),

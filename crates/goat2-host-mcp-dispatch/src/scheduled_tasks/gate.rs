@@ -289,12 +289,9 @@ fn check_task_scope_and_ceiling(
         Ok(None) => return Ok(()),
         Err(_) => return Ok(()),
     };
-    if existing.project_id != caller_project_id {
-        return Err(SurfaceResult::err(
-            ErrorCode::PermissionDenied,
-            "not_allowed",
-            format!("scheduled task '{task_id}' belongs to a different project"),
-            false,
+    if let Err(error) = existing.check_caller(Some(&caller_project_id)) {
+        return Err(goat2_host_ports::core::mcp_ops::schedule_error_to_surface(
+            error,
         ));
     }
     if path == "schedule.update" && mutates_execution {

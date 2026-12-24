@@ -423,6 +423,12 @@ impl Actor {
         if inputs.is_empty() {
             return Ok(false);
         }
+        if !automatic {
+            let retries = inputs
+                .iter()
+                .map(|a| retry_input_id(&origin_run_id, &a.input_id));
+            self.asked.extend(retries);
+        }
         let fold = self
             .host
             .inner

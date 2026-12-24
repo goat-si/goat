@@ -243,6 +243,14 @@ impl McpSurface {
                 "cannot continue a child thread that is still running",
             );
         }
+        // As thread.send: an archived child takes no agent message (#7240).
+        if child.archived_at.is_some() {
+            return err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "the child thread is archived; unarchive it before continuing it",
+            );
+        }
         let Some(reservation) = self.reserve_child(&caller.thread_id) else {
             return SurfaceResult::err(
                 ErrorCode::ResourceExhausted,

@@ -105,7 +105,19 @@ sudo apt install libglib2.0-0t64 libgtk-3-0t64 libnss3 libnspr4 libdbus-1-3 liba
   libxfixes3 libxrandr2 libgbm1 libdrm2 libxkbcommon0 libatomic1 libasound2t64
 ```
 
-The launcher uses Electron’s normal sandbox when the bundled helper is configured or the user can create namespaces. If the helper is unavailable and the user namespace probe fails, the launcher prints a warning and starts Electron with `--no-sandbox`. Chromium renderer processes then run without sandbox isolation. If the system lacks the util-linux `unshare` command, the launcher lets Electron attempt normal sandboxed startup.
+The launcher uses Electron’s normal sandbox when the bundled helper is configured or the user can create namespaces. If the helper is unavailable (also on a `nosuid` mount, where it cannot run as root) and the user namespace probe fails, the launcher prints a warning and starts Electron with `--no-sandbox`. Chromium renderer processes then run without sandbox isolation. If the system lacks the util-linux `unshare` command, the launcher lets Electron attempt normal sandboxed startup.
+
+While the app runs without the sandbox, Settings › Security & System shows it with the command that sets up the helper:
+
+```bash
+sudo chown root:root '<app folder>/chrome-sandbox' && sudo chmod 4755 '<app folder>/chrome-sandbox'
+```
+
+Quit GOAT and open it again afterwards. An in-place update replaces the helper with the copy from the archive, because the updater does not run as root. Run the command again when Settings says an update replaced it.
+
+The built-in browser asks once before it opens pages from other computers without the sandbox, for people and for agents. Until someone at that computer answers, those pages wait. After Cancel they are refused until the person presses Reload on a refused page, which asks again. Pages on this computer (loopback addresses) never ask. The answer is kept until the app starts with a sandbox.
+
+The launcher saves `NODE_EXTRA_CA_CERTS` as `GOAT2_PRESERVED_NODE_EXTRA_CA_CERTS`, because Electron removes the variable before the app runs. The app gives the path to the host and to agents, and an in-place update passes it on to the restarted launcher.
 
 ### Headless Server Installer Commands & Runtime Inventory
 
@@ -121,14 +133,18 @@ curl -fsSL https://raw.githubusercontent.com/goat-si/goat2-releases/main/install
 
 The shell installer defaults to Stable. If the Stable feed is unavailable because there is no Stable host release yet, add `--channel nightly` after `sh -s --` to opt in to Nightly.
 
+Before it downloads the archive, the shell installer checks the Ed25519 signature of `SHA256SUMS` against the release key it carries. It uses OpenSSL 3 or later, else Python 3 with the `cryptography` package, else its own verifier in Perl 5, which macOS and most Linux systems include. With none of them it stops, because a checksum without a verified signature is never enough. The standalone Pen 2 `install.sh` does the same. Reading the release feed needs Python 3, `jq` or Perl with `JSON::PP`.
+
 - **Windows (x64, arm64 — PowerShell)**:
 
 ```powershell
 iwr -useb https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.ps1 -OutFile install-goat2-server.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install-goat2-server.ps1 -BaseUrl https://github.com/goat-si/goat2-releases/releases/latest/download
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install-goat2-server.ps1 -Channel nightly
 ```
 
 Windows client editions default to the `Restricted` execution policy, which refuses to run a downloaded `.ps1` by name; `-ExecutionPolicy Bypass -File` applies to this one process only (docs/design/windows-landmine-audit.md, execution-policy-file-block).
+
+The command installs Nightly because no Stable host release exists yet. Leave out `-Channel nightly` once one does.
 
 On Windows the GOAT 2 data folder (`GOAT2_DATA_DIR`, or `goat2-host --data-dir`; default `%USERPROFILE%\.goat2`) must be on a local NTFS or ReFS drive. On a FAT32/exFAT volume or a network share the thread store cannot trust file ids, so it refuses thread writes with a message naming the volume, and `host.diagnostics` reports `dataDirVolume` from the start (docs/lanes/goat2_win_store_identity.md).
 

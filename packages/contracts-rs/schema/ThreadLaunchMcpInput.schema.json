@@ -634,6 +634,10 @@
     "launchedBy": {
       "$ref": "#/$defs/LaunchLineage"
     },
+    "linked": {
+      "description": "False makes an independent thread: no parent, no launchedBy and no completion wake.",
+      "type": "boolean"
+    },
     "memoryGrantCeiling": {
       "$ref": "#/$defs/LaunchMemoryCeiling"
     },

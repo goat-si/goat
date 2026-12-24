@@ -67,6 +67,12 @@
         }
       ]
     },
+    "quality": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "referenceImages": {
       "items": {
         "type": "string"

@@ -19,6 +19,7 @@ pub mod config;
 pub mod decommission;
 pub mod group_feed;
 pub mod host_process;
+pub mod host_restart;
 pub mod keepalive;
 pub(crate) mod lock_retry;
 pub mod offload;

@@ -19,6 +19,7 @@ import si.goat.mobile.features.bots.tab.BotsTabState
 import si.goat.mobile.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.features.inbox.InboxViewModel
 import si.goat.mobile.features.library.memory.LibraryViewModel
+import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.list.ThreadsTabFilterState
 import si.goat.mobile.features.threads.list.ThreadsViewModel
 
@@ -107,6 +108,8 @@ internal class WorkspaceTabViewModelsHolder : ViewModel() {
         }
         navigationClient = client
         previewDemo = demo
+        val metadata = (client as? ThreadsListClient)?.threadsListMetadata
+        state.botChatOf = { ref -> botChatOf(ref, client.workspace.value, metadata?.value.orEmpty()) }
         return GoatNavigator(state, registry).also {
             it.machineOf = client::pairedMachineId
             activeNavigator = it

@@ -1,0 +1,13 @@
+{
+  "desktop.sandbox.blocked": "GOAT 所在的驱动器不允许沙盒辅助程序运行。请将 GOAT 文件夹移到其他驱动器（例如您的主文件夹），然后从那里打开。",
+  "desktop.sandbox.description": "GOAT 正在没有 Chromium 沙盒的情况下运行，恶意网页可能会访问您的文件和其他应用。",
+  "desktop.sandbox.lostInUpdate": "上次更新替换了您已设置好的沙盒辅助程序。请在终端中运行此命令，然后退出并重新打开 GOAT。",
+  "desktop.sandbox.missing": "GOAT 文件夹中缺少沙盒辅助程序。重新下载 GOAT 即可恢复。",
+  "desktop.sandbox.notSetUp": "要开启沙盒，请在终端中运行此命令，然后退出并重新打开 GOAT。",
+  "desktop.sandbox.openPages": "打开网页",
+  "desktop.sandbox.pageRefused": "浏览器沙盒已关闭，因此未打开此网页。重新加载会再次询问，您也可以在“设置 › 安全与系统”中开启沙盒",
+  "desktop.sandbox.question": "要在没有沙盒保护的情况下打开网页吗？",
+  "desktop.sandbox.questionDetail": "GOAT 正在没有 Chromium 沙盒的情况下运行，恶意网页可能会访问您的文件和其他应用。开启方法请见“设置 › 安全与系统”。GOAT 只会询问一次。",
+  "desktop.sandbox.ready": "沙盒辅助程序已设置好。退出并重新打开 GOAT 即可开启沙盒。",
+  "desktop.sandbox.title": "浏览器沙盒已关闭"
+}

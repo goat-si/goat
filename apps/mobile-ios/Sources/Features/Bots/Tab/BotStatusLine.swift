@@ -162,7 +162,7 @@ public func goatBotPlainLine(_ markdown: String) -> String {
     if let cached = BotStatusLinePlainLineCache.lookup(markdown) {
         return cached
     }
-    var text = markdown
+    var text = InlineMarkScanner.strip(markdown)
     for step in goatBotPlainLineSteps {
         text = step.regex.stringByReplacingMatches(
             in: text, range: NSRange(text.startIndex..., in: text), withTemplate: step.template
