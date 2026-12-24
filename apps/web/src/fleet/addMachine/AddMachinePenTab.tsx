@@ -246,10 +246,10 @@ export function AddMachinePenTab(props: AddMachinePenTabProps) {
                   </summary>
                   <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8 }}>
                     <div className="add-machine-section-header">
-                      <div className="add-machine-os-switch" role="group" aria-label={webT("fleet.add.pen.osLabel")}>
+                      <div className="goat2-segmented" role="group" aria-label={webT("fleet.add.pen.osLabel")}>
                         <button
                           type="button"
-                          className="add-machine-os-btn"
+                          className="goat2-segment"
                           aria-pressed={commandOs === "unix"}
                           onClick={() => {
                             setCommandOs("unix");
@@ -260,7 +260,7 @@ export function AddMachinePenTab(props: AddMachinePenTabProps) {
                         </button>
                         <button
                           type="button"
-                          className="add-machine-os-btn"
+                          className="goat2-segment"
                           aria-pressed={commandOs === "windows"}
                           onClick={() => {
                             setCommandOs("windows");

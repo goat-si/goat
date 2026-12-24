@@ -843,7 +843,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
         "min-w-0 overflow-hidden border border-border/70 bg-card/50 text-foreground",
         fullscreen
           ? "fixed inset-0 z-50 flex flex-col rounded-none bg-background"
-          : "rounded-xl shadow-xs",
+          : "rounded-(--radius-card) shadow-xs",
       )}
     >
       <header

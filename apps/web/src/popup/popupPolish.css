@@ -21,11 +21,11 @@
   --goat2-overlay-kbd-bg: rgb(0 0 0 / 5.5%);
   --goat2-overlay-kbd-fg: var(--fg-muted, #363E49);
   --goat2-overlay-footer-bg: rgb(0 0 0 / 2.2%);
-  --goat2-overlay-radius-popup: 12px;
-  --goat2-overlay-radius-dialog: 14px;
-  --goat2-overlay-radius-tooltip: 8px;
-  --goat2-overlay-radius-item: 8px;
-  --goat2-overlay-radius-item-compact: 6px;
+  --goat2-overlay-radius-popup: var(--radius-menu);
+  --goat2-overlay-radius-dialog: var(--radius-card);
+  --goat2-overlay-radius-tooltip: var(--radius-mark);
+  --goat2-overlay-radius-item: var(--radius-control);
+  --goat2-overlay-radius-item-compact: var(--radius-mark);
   --goat2-overlay-menu-padding: 4px;
   --goat2-overlay-duration: 160ms;
   --goat2-overlay-backdrop-duration: 150ms;
@@ -252,9 +252,9 @@ html.dark[data-high-contrast="true"] {
   gap: 6px;
   min-height: 32px;
   padding: 6px 13px;
-  border-radius: 8px;
-  border: 1px solid var(--goat2-overlay-border);
-  background-color: transparent;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--control-border);
+  background-color: var(--control-fill);
   color: var(--fg-primary, var(--goat2-ink));
   font-family: inherit;
   font-size: 13px;
@@ -266,7 +266,7 @@ html.dark[data-high-contrast="true"] {
 
 .goat2-modal-btn:hover:not(:disabled) {
   transition-duration: 0ms;
-  background-color: var(--goat2-overlay-item-hover);
+  background-color: var(--control-fill-hover);
 }
 
 .goat2-modal-btn[data-variant="primary"] {
@@ -282,14 +282,13 @@ html.dark[data-high-contrast="true"] {
 }
 
 .goat2-modal-btn[data-variant="danger"] {
-  border-color: var(--goat2-danger-border);
-  background-color: transparent;
+  background-color: var(--control-fill-danger);
   color: var(--goat2-danger-text);
 }
 
 .goat2-modal-btn[data-variant="danger"]:hover:not(:disabled) {
   transition-duration: 0ms;
-  background-color: color-mix(in srgb, var(--goat2-danger) 10%, transparent);
+  background-color: var(--control-fill-danger-hover);
 }
 
 .goat2-modal-btn[data-variant="ghost"] {
@@ -325,7 +324,7 @@ html.dark[data-high-contrast="true"] {
 .goat2-modal-textarea {
   width: 100%;
   box-sizing: border-box;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   border: 1px solid var(--goat2-input-border, var(--goat2-overlay-border));
   background-color: var(--surface-code-well, var(--goat2-input-bg));
   color: var(--fg-primary, var(--goat2-ink));
@@ -400,16 +399,8 @@ html.dark[data-high-contrast="true"] {
   animation: goat2-modal-enter var(--goat2-overlay-duration) var(--goat2-overlay-ease);
 }
 
-[data-add-machine-dialog] .add-machine-tab {
-  transition: background-color 90ms ease-out, color 90ms ease-out;
-}
-
-[data-add-machine-dialog] .add-machine-tab:hover:not(:disabled) {
-  transition-duration: 0ms;
-}
-
 /* Unified structural and visual surface for contextMenuFallback (works both inside and outside [data-v1]).
-   Shares the exact Recessed Precision concentric geometry (12px outer / 4px padding / 8px item), 13px desktop text,
+   Shares the exact Recessed Precision concentric geometry (14px outer / 4px padding / 10px item), 13px desktop text,
    28px row height, --shadow-popover elevation, 12px borderless keycap shortcuts, and 0ms/90ms hover with ui/menu.tsx. */
 [data-context-menu="true"] {
   position: fixed;
@@ -550,7 +541,7 @@ html.dark[data-high-contrast="true"] {
   flex-shrink: 0;
   background-color: var(--goat2-overlay-kbd-bg);
   border: 0;
-  border-radius: 5px;
+  border-radius: var(--radius-mark);
   box-shadow: none;
   color: var(--goat2-overlay-kbd-fg);
   font-family: inherit;
@@ -710,7 +701,6 @@ html.dark[data-high-contrast="true"] {
   .goat2-modal-close,
   .goat2-modal-btn,
   .goat2-modal-row,
-  [data-add-machine-dialog] .add-machine-tab,
   [data-v1] :is(
     [data-slot="dialog-backdrop"],
     [data-slot="alert-dialog-backdrop"],

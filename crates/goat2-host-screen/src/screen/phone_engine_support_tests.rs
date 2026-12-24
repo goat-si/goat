@@ -827,8 +827,13 @@ fn issue_6793_pause_refusal_names_each_pause_source() {
         ),
         (
             goat2_phone::PauseSource::SidecarTransition,
-            "sidecar transition",
+            "interrupted",
             "sidecar_transition",
+        ),
+        (
+            goat2_phone::PauseSource::Unknown,
+            "does not know by whom",
+            "unknown",
         ),
     ] {
         let err = pause_refusal("control_paused", Some(src));
@@ -839,6 +844,17 @@ fn issue_6793_pause_refusal_names_each_pause_source() {
             err.message()
         );
         assert_eq!(err.detail().map(|d| d.as_str()), Some(detail_tok));
+    }
+}
+
+/// The first refusal nobody can explain records no pause, so it names nobody (#7070).
+#[test]
+fn a_pause_refusal_without_a_known_pause_blames_nobody() {
+    let err = pause_refusal("control_paused", None);
+    assert_eq!(err.code(), "control_paused");
+    let text = format!("{} {}", err.message(), err.next_step().unwrap_or_default());
+    for word in ["person", "operator", "takeover", "emergency"] {
+        assert!(!text.contains(word), "{text}");
     }
 }
 

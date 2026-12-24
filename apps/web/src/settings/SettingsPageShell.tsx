@@ -25,7 +25,6 @@ export function SettingsPageShell({
         // Top-aligned so a page taller than the window keeps its 48 px bottom padding under the last card (#4245: a
         // stretched column clipped its overflow at the window's edge, the bot delete confirmation sat on it).
         alignItems: "flex-start",
-        backgroundColor: "var(--surface-well, var(--goat2-canvas))",
         display: "flex",
         flex: "1 1 0%",
         justifyContent: "center",
@@ -39,7 +38,7 @@ export function SettingsPageShell({
           boxSizing: "border-box",
           display: "flex",
           flexDirection: "column",
-          gap: 18,
+          gap: 24,
           maxWidth,
           minHeight: "100%",
           padding: "28px 28px 48px",
@@ -171,17 +170,9 @@ export function SettingsSegmentTabs<T extends string>({
       role="tablist"
       aria-label={ariaLabel}
       data-settings-tabs={dataGroup}
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        alignSelf: "flex-start",
-        flexWrap: "wrap",
-        gap: 2,
-        padding: 2,
-        borderRadius: 8,
-        backgroundColor: "var(--surface-bevel-outer, var(--goat2-seg-track))",
-        border: "1px solid var(--border-bevel-outer, var(--goat2-border))",
-      }}
+      className="goat2-segmented"
+      data-size="lg"
+      style={{ alignSelf: "flex-start", flexWrap: "wrap" }}
     >
       {visibleTabs.map((tab, index) => {
         const active = tab.id === activeId;
@@ -199,13 +190,7 @@ export function SettingsSegmentTabs<T extends string>({
             data-settings-tab={tab.id}
             onKeyDown={(event) => handleKeyDown(event, index)}
             onClick={() => onSelect(tab.id)}
-            style={{
-              cursor: "pointer",
-              fontFamily: "var(--font-sans, system-ui, -apple-system, sans-serif)",
-              fontSize: 12,
-              lineHeight: "16px",
-              padding: "5px 12px",
-            }}
+            className="goat2-segment"
           >
             {tab.label}
           </button>

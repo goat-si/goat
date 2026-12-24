@@ -12,6 +12,7 @@ import {
   disabledStyle,
   MONO_TEXT,
   SECONDARY_BUTTON,
+  FactRow,
   StatusPill,
   SUBTLE_BOX_STYLE,
 } from "./styles.tsx";
@@ -199,7 +200,7 @@ export function ProjectCheckoutsCard({
                   </button>
                 )}
               </div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              <FactRow>
                 {row.main && <StatusPill label={webT("settings.projects.checkouts.main")} tone="ready" dot />}
                 <StatusPill label={row.managed ? webT("settings.projects.checkouts.managed") : webT("settings.projects.checkouts.manual")} tone="muted" />
                 {row.missing && <StatusPill label={webT("settings.projects.checkouts.missing")} tone="warn" dot />}
@@ -215,7 +216,7 @@ export function ProjectCheckoutsCard({
                     tone="muted"
                   />
                 )}
-              </div>
+              </FactRow>
             </div>
           ))}
           {truncated && (

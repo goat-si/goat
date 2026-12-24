@@ -121,7 +121,7 @@ const ATTACHED_CAP_STYLE: CSSProperties = {
   minWidth: 0,
   minHeight: 32,
   padding: "0 10px",
-  borderRadius: 8,
+  borderRadius: "var(--radius-control)",
   backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
   border: "1px solid var(--goat2-border, #ECECEC)",
   color: "var(--goat2-ink, #0D0D0D)",

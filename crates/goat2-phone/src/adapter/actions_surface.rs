@@ -293,7 +293,7 @@ impl Goat2PhoneAdapter {
                 sidecar_error_receipt(method, &err, true)
             }
         };
-        self.latch_sidecar_pause_receipt(device_id, &receipt);
+        self.note_sidecar_pause_refusal(device_id, &receipt).await;
         receipt
     }
 
@@ -400,7 +400,7 @@ impl Goat2PhoneAdapter {
                             "action": "write",
                         })
                     };
-                    self.latch_sidecar_pause_receipt(device_id, &r);
+                    self.note_sidecar_pause_refusal(device_id, &r).await;
                     return r;
                 }
                 // Post-read TOCTOU fence: re-verify curtain epoch and live unlocked/non-sensitive
@@ -446,13 +446,13 @@ impl Goat2PhoneAdapter {
                             "action": "write",
                         }),
                     };
-                    self.latch_sidecar_pause_receipt(device_id, &r);
+                    self.note_sidecar_pause_refusal(device_id, &r).await;
                     return r;
                 }
                 sidecar_error_receipt(method, &err, false)
             }
         };
-        self.latch_sidecar_pause_receipt(device_id, &receipt);
+        self.note_sidecar_pause_refusal(device_id, &receipt).await;
         receipt
     }
 }

@@ -43,7 +43,6 @@ export function paletteDeclarations(
   const sidebarBorder = colors["sidebarBorder"] ?? border;
   const sidebarMuted = colors["sidebarControlSurface"] ?? muted ?? sidebar;
   const rowHover = colors["sidebarRowHover"] ?? accentSurface;
-  const rowActive = colors["sidebarRowActive"] ?? colors["sidebarRowSelected"] ?? surfaceRaised;
   const rowSelected = colors["sidebarRowSelected"] ?? accentSurface ?? secondary;
   const messageBot = colors["messageSurface"] ?? surface;
   const messageForeground = colors["messageForeground"] ?? text;
@@ -74,7 +73,7 @@ export function paletteDeclarations(
     ["--sidebar-foreground", sidebarForeground],
     ["--sidebar-border", sidebarBorder],
     ["--sidebar-row-hover", rowHover],
-    ["--sidebar-row-active", rowActive],
+    ["--sidebar-row-active", rowSelected],
     ["--sidebar-row-selected", rowSelected],
     ["--code-background", colors["codeBackground"] ?? surfaceRaised],
     ["--code-foreground", colors["codeForeground"] ?? text],
@@ -94,8 +93,6 @@ export function paletteDeclarations(
     ["--goat2-row-selected", rowSelected],
     ["--goat2-popover-selected", rowSelected],
     ["--goat2-selected-strong", rowSelected],
-    ["--goat2-seg-track", muted],
-    ["--goat2-seg-active", surfaceRaised],
     ["--goat2-ink", text],
     ["--goat2-ink-soft", text],
     ["--goat2-ink-body", text],
@@ -124,7 +121,7 @@ export function paletteDeclarations(
     ["--goat2-palette-accent", accent],
     ["--goat2-palette-sidebar", sidebar],
 
-    ...semanticShellTokens(colors),
+    ...semanticShellTokens(colors, appearance),
   ];
 }
 

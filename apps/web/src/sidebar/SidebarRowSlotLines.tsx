@@ -10,7 +10,6 @@ export default function SidebarRowSlotLines(props: {
   readonly slots: unknown;
   readonly values: SidebarRowSlotValues;
   readonly status: ReactNode;
-  readonly className?: string | undefined;
   /** The usual row, for a value that is no arrangement at all. */
   readonly fallback: ReactNode;
 }) {
@@ -28,7 +27,7 @@ export default function SidebarRowSlotLines(props: {
         index > 0 && !(line !== "top" && slots.keep.includes(line)) && "[&:not(:has([data-sidebar-row-item]:not(:empty)))]:hidden",
       )}
     >
-      <div className={cn("flex min-w-0 flex-1 items-center gap-1.5", props.className)}>
+      <div className="flex min-w-0 flex-1 items-center gap-1.5">
         {slots[line].map((item, position) =>
           item.id === "spacer" ? (
             // oxlint-disable-next-line react/no-array-index-key -- spacers are alike and only their place tells them apart

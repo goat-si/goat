@@ -256,7 +256,7 @@ function SectionRow({ id, thread, card, keyOf, actions, active, compact }: Secti
     );
   }
   const button = (
-    <button type="button" data-top-member={id} aria-current={active ? "page" : undefined}
+    <button type="button" data-top-member={id} data-top-compact={compact ? "" : undefined} aria-current={active ? "page" : undefined}
       aria-description={compact ? project : undefined}
       onClick={() => actions?.open(id)}
       onContextMenu={(event: MouseEvent) => {
@@ -268,7 +268,7 @@ function SectionRow({ id, thread, card, keyOf, actions, active, compact }: Secti
         {provider ? <ProviderInstanceIcon driverKind={provider.driverKind} displayName={provider.displayName}
           accentColor={provider.accentColor} acpRegistryAgentId={provider.acpRegistryAgentId}
           acpRegistryIconUrl={provider.acpRegistryIconUrl} iconClassName="size-3.5 shrink-0 opacity-60" /> : null}
-        <span dir="auto" className={"min-w-0 flex-1 truncate" + (card.unread ? " font-semibold" : "")}>{thread.title}</span>
+        <span dir="auto" className={"min-w-0 flex-1 truncate " + (card.status === "running" ? "font-normal text-sidebar-muted-foreground" : "font-semibold")}>{thread.title}</span>
         <TopSectionRowStatus thread={thread} card={card} threadKey={key} childAttention={actions?.childAttention?.(key)} />
       </span>
       {compact ? null : <span data-top-project="" className="block truncate text-xs text-sidebar-muted-foreground">{project}</span>}
