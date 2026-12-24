@@ -420,6 +420,38 @@ async fn another_filter_and_an_old_page_are_read_in_full() {
 }
 
 #[tokio::test]
+async fn a_clock_set_back_does_not_switch_the_cache_off() {
+    let mut exchanges = cold();
+    exchanges.extend(cold());
+    exchanges.extend([user(), probe(OLD)]);
+    let list = Listing::start(exchanges).await;
+    NOW.set(FIXED_NOW + 3_600_000);
+    list.read(json!({})).await;
+    NOW.set(FIXED_NOW);
+    list.read(json!({})).await;
+    list.read(json!({})).await;
+    list.server.finish().unwrap();
+}
+
+#[test]
+fn line_counts_expire_like_rows() {
+    let cache = ListCache::default();
+    let key = StatsKey {
+        scope: "s".into(),
+        host: "h".into(),
+        repository: "acme/web".into(),
+        number: 1,
+        head: "h1".into(),
+        base: "b1".into(),
+    };
+    let stats = (json!(1), json!(2));
+    cache.keep_stats(key.clone(), stats.clone(), 1_000);
+    assert_eq!(cache.stats(&key, 1_000 + MAX_AGE_MS - 1), Some(stats));
+    assert_eq!(cache.stats(&key, 1_000 + MAX_AGE_MS), None);
+    assert_eq!(cache.stats(&key, 0), None);
+}
+
+#[tokio::test]
 async fn another_credential_never_sees_the_page() {
     const OTHER: &str = "other-github-token-CANARY";
     let mut exchanges = cold();

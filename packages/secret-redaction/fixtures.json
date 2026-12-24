@@ -1349,6 +1349,42 @@
     {
       "input": "A3-ABCDEF paper, tile A3-ABCDEF-GHJKLM-NPQRS and BA3-ABCDEF-GHJKLM-NPQRS-TVWXY-Z2345-6789A",
       "output": "A3-ABCDEF paper, tile A3-ABCDEF-GHJKLM-NPQRS and BA3-ABCDEF-GHJKLM-NPQRS-TVWXY-Z2345-6789A"
+    },
+    {
+      "inputParts": ["text=Scan%20", "otp", "auth%3A%2F%2Ftotp%2FEx%3Fsecret%3D", "JBSWY3DPEHPK3PXP"],
+      "output": "text=Scan%20[REDACTED]"
+    },
+    {
+      "inputParts": ["text=Scan%0A", "otp", "auth%3A%2F%2Ftotp%2FEx%3Fsecret%3D", "JBSWY3DPEHPK3PXP"],
+      "output": "text=Scan%0A[REDACTED]"
+    },
+    {
+      "inputParts": ["text=Scan%3D", "otp", "auth%3A%2F%2Ftotp%2FEx%3Fsecret%3D", "JBSWY3DPEHPK3PXP"],
+      "output": "text=Scan%3D[REDACTED]"
+    },
+    {
+      "inputParts": ["{\"t\":\"a\\n", "otp", "auth-migration://offline?data=CjEKCkhlbGxvId6tvu8SGEV4\",\"b\":1}"],
+      "output": "{\"t\":\"a\\n[REDACTED]\",\"b\":1}"
+    },
+    {
+      "inputParts": ["{\"t\":\"a\\n", "op", "s_ey", "JzaWduSW5BZGRyZXNzIjoiZXhhbXBsZSJ9\"}"],
+      "output": "{\"t\":\"a\\n[REDACTED]\"}"
+    },
+    {
+      "inputParts": ["{\"t\":\"a\\t", "A", "3-ABCDEF-GHJKLM-NPQRS-TVWXY-Z2345-6789A\"}"],
+      "output": "{\"t\":\"a\\t[REDACTED]\"}"
+    },
+    {
+      "inputParts": ["{\"t\":\"\\u003e", "A", "3-ABCDEF-GHJKLM-NPQRS-TVWXY-Z2345-6789A\"}"],
+      "output": "{\"t\":\"\\u003e[REDACTED]\"}"
+    },
+    {
+      "inputParts": ["k%3D", "A", "3-ABCDEF-GHJKLM-NPQRS-TVWXY-Z2345-6789A"],
+      "output": "k%3D[REDACTED]"
+    },
+    {
+      "inputParts": ["[x](", "otp", "auth://totp/Ex?issuer=Ex), then (", "otp", "auth://totp/b)."],
+      "output": "[x]([REDACTED]), then ([REDACTED])."
     }
   ],
   "diagnosticTexts": [

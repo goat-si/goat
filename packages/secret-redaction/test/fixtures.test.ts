@@ -89,6 +89,9 @@ describe("shared redaction fixtures", () => {
     [["otp", "auth:\\/\\/a\\"].join(""), 20_000],
     [["otp", "auth%3A%2F%2F"].join(""), 20_000],
     ["%22otpauth", 20_000],
+    [["otp", "auth://)))"].join(""), 20_000],
+    [["otp", "auth://"].join("") + ").,".repeat(50_000), 1],
+    ["\\n%0A\\u003e", 30_000],
     [["op", "s_ey", "J"].join(""), 20_000],
     [["A", "3-ABCDEF-GHJKLM-"].join(""), 20_000],
   ] as const)("stays fast on %j repeated %i times", (unit, times) => {

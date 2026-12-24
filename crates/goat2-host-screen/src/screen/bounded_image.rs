@@ -10,7 +10,8 @@ use std::io::Cursor;
 pub const MAX_SIDE: u32 = 16_384;
 /// Most pixels that are decoded.
 pub const MAX_PIXELS: u64 = 64_000_000;
-/// Most memory one decode may take: [MAX_PIXELS] of 8-bit RGBA are 256,000,000 bytes.
+/// Largest buffer a decode may ask for: [MAX_PIXELS] of 8-bit RGBA are 256,000,000 bytes. The JPEG
+/// decoder's own working memory is not counted here; only the pixel limits bound it.
 const MAX_ALLOC: u64 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

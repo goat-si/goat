@@ -202,6 +202,12 @@ pub(super) fn call(args: Option<&Value>, held: &mut Vec<AppImage>, image_bytes: 
     sheet_of(args.unwrap_or(&Value::Null), held, image_bytes).unwrap_or_else(|refusal| refusal)
 }
 
+/// The pixels held once one more picture is decoded, while a sheet may still hold them all.
+fn add_pixels(held: u64, more: u64) -> Option<u64> {
+    let total = held.saturating_add(more);
+    (total <= 2 * super::bounded_image::MAX_PIXELS).then_some(total)
+}
+
 fn sheet_of(args: &Value, held: &mut Vec<AppImage>, image_bytes: usize) -> Result<Value, Value> {
     let asked = args.get("captures").and_then(Value::as_array);
     let Some(asked) = asked.filter(|list| (1..=MAX_TILES).contains(&list.len())) else {
@@ -211,6 +217,7 @@ fn sheet_of(args: &Value, held: &mut Vec<AppImage>, image_bytes: usize) -> Resul
         ));
     };
     let mut tiles = Vec::with_capacity(asked.len());
+    let mut pixels = 0;
     for capture in asked {
         let image_ref = capture.get("imageRef").and_then(Value::as_str);
         let Some(image) = held
@@ -225,6 +232,16 @@ fn sheet_of(args: &Value, held: &mut Vec<AppImage>, image_bytes: usize) -> Resul
         let Ok(picture) = super::bounded_image::decode(&image.bytes) else {
             return Err(refused("invalid_image", "A screenshot could not be read."));
         };
+        pixels = add_pixels(
+            pixels,
+            u64::from(picture.width()) * u64::from(picture.height()),
+        )
+        .ok_or_else(|| {
+            refused(
+                "image_too_large",
+                "These screenshots are too large for one sheet; take them with scale: 0.5.",
+            )
+        })?;
         let label = capture.get("label").and_then(Value::as_str).unwrap_or("");
         let label: String = label
             .chars()

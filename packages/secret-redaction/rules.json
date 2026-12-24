@@ -417,7 +417,7 @@
     {
       "id": "otpauth-uri",
       "kind": "regex",
-      "pattern": "(^|[^A-Za-z0-9+.-]|%22)otpauth(?:-migration)?(?::|%3A)(?:\\\\?/|%2F){2}(?:[^ \\t\\r\\n\"'<>`\\\\]|\\\\[/u])+",
+      "pattern": "(^|[^A-Za-z0-9+.-]|%[0-9A-Fa-f]{2}|\\\\[nrt]|\\\\u[0-9A-Fa-f]{4})otpauth(?:-migration)?(?::|%3A)(?:\\\\?/|%2F){2}(?:[^ \\t\\r\\n\"'<>`\\\\]|\\\\[/u])*(?:[^ \\t\\r\\n\"'<>`\\\\),.]|\\\\[/u])",
       "flags": "i",
       "keep": [
         1
@@ -427,7 +427,7 @@
     {
       "id": "onepassword-service-token",
       "kind": "regex",
-      "pattern": "(^|[^A-Za-z0-9_])ops_eyJ[A-Za-z0-9+/_-]{20,}={0,3}",
+      "pattern": "(^|[^A-Za-z0-9_]|%[0-9A-Fa-f]{2}|\\\\[nrt]|\\\\u[0-9A-Fa-f]{4})ops_eyJ[A-Za-z0-9+/_-]{20,}={0,3}",
       "flags": "",
       "keep": [
         1
@@ -437,7 +437,7 @@
     {
       "id": "onepassword-secret-key",
       "kind": "regex",
-      "pattern": "(^|[^A-Za-z0-9_-])A3-[A-Z0-9]{6}-(?:[A-Z0-9]{11}|[A-Z0-9]{6}-[A-Z0-9]{5})-[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}",
+      "pattern": "(^|[^A-Za-z0-9_-]|%[0-9A-Fa-f]{2}|\\\\[nrt]|\\\\u[0-9A-Fa-f]{4})A3-[A-Z0-9]{6}-(?:[A-Z0-9]{11}|[A-Z0-9]{6}-[A-Z0-9]{5})-[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}",
       "flags": "",
       "keep": [
         1

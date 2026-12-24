@@ -30,7 +30,7 @@ const ROWS: &str = include_str!("list_rows_by_id.graphql");
 /// How long a page may be served on the proof of step 2. Clients that do not mark a pressed
 /// Refresh get this answer too, so it stays short.
 const UNCHANGED_WINDOW_MS: u64 = 5_000;
-/// A page, and each row in it, is read in full again after this long. It bounds what no
+/// A page, each row in it and its line counts are read in full again after this long. It bounds what no
 /// `updatedAt` reveals, such as a renamed user.
 const MAX_AGE_MS: u64 = 10 * 60_000;
 /// The search index may show a change this much later than the pull request itself.
@@ -162,7 +162,8 @@ impl Stored {
 
 struct ListCache {
     pages: Mutex<Lru<PageKey, Arc<Stored>>>,
-    stats: Mutex<Lru<StatsKey, (Value, Value)>>,
+    /// Additions, deletions and when they were read.
+    stats: Mutex<Lru<StatsKey, (Value, Value, u64)>>,
 }
 
 impl Default for ListCache {
@@ -181,12 +182,13 @@ impl ListCache {
             .unwrap_or_else(PoisonError::into_inner)
             .get(key)
     }
-    fn keep(&self, key: PageKey, page: Stored) {
+    fn keep(&self, key: PageKey, page: Stored, now: u64) {
         let mut pages = self.pages.lock().unwrap_or_else(PoisonError::into_inner);
-        // A read that started later may have finished first.
+        // A read that started later may have finished first. One from the future is from before the
+        // local clock was set back.
         if pages
             .get(&key)
-            .is_none_or(|kept| kept.read.local <= page.read.local)
+            .is_none_or(|kept| kept.read.local <= page.read.local || kept.read.local > now)
         {
             pages.insert(key, Arc::new(page));
         }
@@ -197,17 +199,21 @@ impl ListCache {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(key);
     }
-    fn stats(&self, key: &StatsKey) -> Option<(Value, Value)> {
-        self.stats
+    fn stats(&self, key: &StatsKey, now: u64) -> Option<(Value, Value)> {
+        let (additions, deletions, read) = self
+            .stats
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(key)
+            .get(key)?;
+        now.checked_sub(read)
+            .is_some_and(|age| age < MAX_AGE_MS)
+            .then_some((additions, deletions))
     }
-    fn keep_stats(&self, key: StatsKey, stats: (Value, Value)) {
+    fn keep_stats(&self, key: StatsKey, (additions, deletions): (Value, Value), now: u64) {
         self.stats
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, stats);
+            .insert(key, (additions, deletions, now));
     }
 }
 
@@ -250,7 +256,7 @@ pub(super) async fn search(
         match delta(cx, &cache, repository, query, requested, &kept).await {
             Ok(Some(next)) => {
                 let page = next.page();
-                cache.keep(key, next);
+                cache.keep(key, next, cx.now());
                 return Ok(Listing {
                     page,
                     full: false,
@@ -283,6 +289,7 @@ pub(super) async fn search(
                 truncated: page.truncated,
                 read,
             },
+            cx.now(),
         );
     }
     Ok(Listing {
@@ -360,7 +367,7 @@ async fn delta(
         if let Some(row) = row {
             slots.push(Ok(row));
         } else if let Some(id) = entry["id"].as_str() {
-            stats_known &= stats_key(entry).is_some_and(|key| cache.stats(&key).is_some());
+            stats_known &= stats_key(entry).is_some_and(|key| cache.stats(&key, started).is_some());
             slots.push(Err(id.to_owned()));
         }
     }
@@ -386,13 +393,17 @@ async fn delta(
             let mut node = node.clone();
             if stats_known {
                 // The head may have moved since the index named it.
-                let Some((additions, deletions)) = cache.stats(&key) else {
+                let Some((additions, deletions)) = cache.stats(&key, started) else {
                     return Ok(None);
                 };
                 node["additions"] = additions;
                 node["deletions"] = deletions;
             } else {
-                cache.keep_stats(key, (node["additions"].clone(), node["deletions"].clone()));
+                cache.keep_stats(
+                    key,
+                    (node["additions"].clone(), node["deletions"].clone()),
+                    started,
+                );
             }
             changed.insert(id.to_owned(), node);
         }
