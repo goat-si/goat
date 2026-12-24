@@ -110,3 +110,21 @@ Closing confirmation on `515425949c`: GO, 0 P0, 0 P1. Four P3 stay open for a fo
 - The `foreground_unknown` hint says not to retry, also for a phone that is only between two apps.
 - Turning a tailnet address off while an abandoned pairing still opens its tunnel leaves that tunnel until the next request or the idle cleanup.
 - The settings text for blocking sensitive apps does not say that agents lose the whole iPhone on the Python bridge.
+
+## Final checks
+On `58f2e7a1db`, with this section as the only later change:
+- `cargo clippy --all-targets -- -D warnings` for `goat2-contracts`, `goat2-phone`, `goat2-host-device`, `goat2-host-screen` and `goat2-host-mcp-dispatch`: clean. A first run with two jobs was killed for lack of memory, the passing run used one.
+- `goat2-host-device` 514 tests passed.
+- `check:ratchets` passed, no cap changed. `rust-production-unwrap-expect` 1610 of 1610, `host-core-src-lines` 87196 of 88000.
+
+On `515425949c`, before the last change to `actions_android.rs` and this file:
+- `goat2-contracts` 1045, `goat2-phone` 365, `goat2-host-screen` and `goat2-host-mcp-dispatch` 746 and 1141 tests passed.
+- Surface parity, client parity, discipline and layer checks: 0 findings. Format: clean.
+- Python bridge tests: 17 for pairing and guards, 35 for streams.
+
+On `3666c6bf49`: Android bridge 124 tests passed. `apps/android-bridge` did not change after it.
+
+NOT RUN:
+- Anything on a physical iPhone, an Android phone or a real tailnet. `dumpsys window visible` was not seen from a real phone.
+- The TypeScript test of `settingsAccess.test.ts`: the pinned Node.js 26.12.1 is not on this machine. The type check of `packages/contracts` reports one error, in `voiceWav.test.ts`, which this branch does not change.
+- CI.
