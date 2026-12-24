@@ -262,8 +262,8 @@ impl CloudRuntimeDispatch {
         }
     }
 
-    /// For tests with real programs, which start slowly on a busy machine.
-    #[cfg(test)]
+    /// For tests with real programs, which start slowly on a busy machine. Those tests are Unix only.
+    #[cfg(all(test, unix))]
     pub(crate) fn taking(mut self, time: Duration) -> Self {
         self.time = time;
         self
