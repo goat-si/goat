@@ -220,7 +220,7 @@ import { MarkdownFileLink } from "./chat/MarkdownFileLink";
 import { canUseMarkdownFileShellActions } from "./chat/MarkdownFileLink.logic";
 import { handleMarkdownFragmentClick, rehypeHeadingIds } from "./chat/markdownFragments";
 import { startMarkTheme } from "../appearance/markTheme.ts";
-import { rehypeMarkBlocks } from "./chat/markdownMarks";
+import { rehypeMarkBlocks } from "../appearance/markBlocks.ts";
 import { holdBackIncompleteMark } from "@goat2/shared/inlineMarks";
 import { rehypeInProgressTaskList, rehypeTextDirection } from "./chat/markdownTextDirection";
 import {

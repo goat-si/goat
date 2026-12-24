@@ -40,11 +40,17 @@ export interface RowSlots {
 }
 
 /** What GOAT draws without an arrangement, as one: where the editor starts. */
-export const DEFAULT_ROW_SLOTS: RowSlots = readRowSlots({
-  top: ["agents", "title", "terminals"],
-  middle: ["projectName", "spacer", "pullRequest", "environment:compact"],
-  hidden: ["projectIcon", "branch", "subagents", "time", "issues"],
-})!;
+export const DEFAULT_ROW_SLOTS: RowSlots = {
+  top: items("agents", "title", "terminals"),
+  middle: items("projectName", "spacer", "pullRequest", "environment:compact"),
+  bottom: [],
+  hidden: items("projectIcon", "branch", "subagents", "time", "issues"),
+  keep: [],
+};
+
+function items(...names: readonly string[]): ReadonlyArray<RowSlotItem> {
+  return names.flatMap((name) => readItem(name) ?? []);
+}
 
 function readItem(raw: unknown): RowSlotItem | null {
   if (typeof raw !== "string") return null;

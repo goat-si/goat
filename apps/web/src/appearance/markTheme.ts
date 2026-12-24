@@ -73,8 +73,9 @@ export function markStyleOf(theme: ImportedThemePalette | null, appearance: Them
 function inkOn(fill: string): string | null {
   const color = parseColorToRgba(fill);
   if (!color || color.a < 1) return null;
-  const contrast = (ink: string) => computeCompositedContrast(color, parseColorToRgba(ink)!);
-  return contrast("#111111") >= contrast("#ffffff") ? "#111111" : "#ffffff";
+  const dark = 17 / 255;
+  const contrast = (ink: number) => computeCompositedContrast(color, { r: ink, g: ink, b: ink, a: 1 });
+  return contrast(dark) >= contrast(1) ? "#111111" : "#ffffff";
 }
 
 export function applyMarkStyle(

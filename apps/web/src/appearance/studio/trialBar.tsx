@@ -1,6 +1,5 @@
 // Keep or Undo for a theme saved from the studio, with the protection an agent's change has (../AppearanceGuard.tsx): a
 // closed shadow root under <html> that theme CSS cannot reach. No answer in 15 seconds means Undo.
-import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { useWebT } from "../../i18n/index.ts";
 import { resolveHostOs } from "../../lib/platform.ts";
@@ -14,19 +13,8 @@ interface Trial {
   readonly onUndo: () => void;
 }
 
-function TrialBar({ name, onKeep, onUndo }: Trial) {
+function TrialBar({ name, seconds, onKeep, onUndo }: Trial & { readonly seconds: number }) {
   const webT = useWebT();
-  const [deadline] = useState(() => Date.now() + TRIAL_SECONDS * 1000);
-  const [seconds, setSeconds] = useState(TRIAL_SECONDS);
-  // ratchet-allow react-effect-hooks -- counts the trial down and ends it at the deadline.
-  useEffect(() => {
-    const timer = setInterval(() => {
-      const left = Math.ceil((deadline - Date.now()) / 1000);
-      setSeconds(Math.max(0, left));
-      if (left <= 0) onUndo();
-    }, 250);
-    return () => clearInterval(timer);
-  }, [deadline, onUndo]);
   return (
     <div className="bar" role="alertdialog" aria-live="polite" data-guard="trial">
       <div className="text">
@@ -56,17 +44,26 @@ export function startTrial(trial: Trial, onMount?: (shadow: ShadowRoot) => void)
   shadow.append(style, container);
   document.documentElement.append(element);
   const root = createRoot(container);
+  const deadline = Date.now() + TRIAL_SECONDS * 1000;
+  let timer: ReturnType<typeof setInterval> | undefined;
   let done = false;
   const end = (answer?: () => void) => {
     if (done) return;
     done = true;
+    clearInterval(timer);
     element.remove();
     queueMicrotask(() => root.unmount());
     answer?.();
   };
   const onKeep = () => end(trial.onKeep);
   const onUndo = () => end(trial.onUndo);
-  root.render(<TrialBar name={trial.name} onKeep={onKeep} onUndo={onUndo} />);
+  const show = (seconds: number) => root.render(<TrialBar name={trial.name} seconds={seconds} onKeep={onKeep} onUndo={onUndo} />);
+  timer = setInterval(() => {
+    const left = Math.ceil((deadline - Date.now()) / 1000);
+    if (left <= 0) onUndo();
+    else show(left);
+  }, 250);
+  show(TRIAL_SECONDS);
   onMount?.(shadow);
   return () => end();
 }

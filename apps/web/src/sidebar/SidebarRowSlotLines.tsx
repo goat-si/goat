@@ -1,8 +1,8 @@
 // A two-line thread row drawn in the arrangement of layout.sidebarRowSlots. Loaded only when there is one. The status and
 // the row's actions are not items: they always end the first line.
 import type { ReactNode } from "react";
-import { cn } from "../../lib/utils";
-import { readRowSlots, ROW_SLOT_LINES, type RowSlotItemId } from "../../sidebar/sidebarRowSlots.ts";
+import { cn } from "../lib/utils";
+import { readRowSlots, ROW_SLOT_LINES, type RowSlotItemId } from "./sidebarRowSlots.ts";
 
 export type SidebarRowSlotValues = Readonly<Partial<Record<RowSlotItemId, (option: string | null) => ReactNode>>>;
 

@@ -1,12 +1,13 @@
 // The Theme Studio: one panel that restyles the app behind it. A change shows at once in this window only. Saving asks for
 // Keep within 15 seconds, and only then writes to the host.
 import "./studio.css";
-import { lazy, Suspense, useEffect, useId, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
+import { lazy, Suspense, useId, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
+import { flushSync } from "react-dom";
 import { THEME_CSS_HOOKS, type ThemeCssHook } from "@goat2/shared/themeCssHooks";
 import { MARK_RANKS, MARK_TONES } from "@goat2/shared/inlineMarks";
 import type { ThemeAppearance } from "@goat2/client/theme-palettes";
 import { MousePointerClickIcon, XIcon } from "~/components/solar";
-import { getAppearancePaletteState, setThemePreview, useAppearancePaletteState } from "../../appearanceHostSync.ts";
+import { getAppearancePaletteState, setThemePreview, subscribeAppearancePalette, useAppearancePaletteState } from "../../appearanceHostSync.ts";
 import { recordToImportedTheme } from "../../appearanceHostRecords.ts";
 import type { ImportedThemePalette } from "../../appearanceThemeImport.ts";
 import { Button } from "../../components/ui/button";
@@ -54,6 +55,32 @@ interface Draft {
 // An unsaved draft waits here while the panel is closed. A reload forgets it, like the preview.
 let keptDraft: Draft | null = null;
 let starts = 0;
+const nextStart = () => ++starts;
+
+/** What runs beside the open panel, each with the function that ends it. */
+const open: { stopTrial: (() => void) | null; stopInspector: (() => void) | null } = { stopTrial: null, stopInspector: null };
+function endTrial(): void {
+  const stop = open.stopTrial;
+  open.stopTrial = null;
+  stop?.();
+}
+function endInspector(): void {
+  const stop = open.stopInspector;
+  open.stopInspector = null;
+  stop?.();
+}
+
+/** The panel's ref: shows a kept draft again when it opens, and leaves nothing running or previewed when it closes. */
+function openPanel(panel: HTMLElement | null) {
+  startMarkTheme();
+  if (keptDraft && !draftProblem(keptDraft.theme)) setThemePreview(keptDraft.theme);
+  panel?.focus();
+  return () => {
+    endInspector();
+    endTrial();
+    setThemePreview(null);
+  };
+}
 
 type T = ReturnType<typeof useWebT>;
 
@@ -73,19 +100,18 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
     theme: startingTheme(getAppearancePaletteState(), (name) => webT("themeStudio.copyName", { name }), webT("settings.appearance.palette.default")),
     image: undefined,
     dirty: false,
-    start: ++starts,
+    start: nextStart(),
   });
   const [draft, setDraft] = useState<Draft>(() => keptDraft ?? fresh());
   const [tab, setTab] = useState<Tab>("colors");
   const [inspecting, setInspecting] = useState(false);
   const [picked, setPicked] = useState<ThemeCssHook | null>(null);
-  const [trial, setTrial] = useState<(() => void) | null>(null);
+  const [trial, setTrial] = useState(false);
   const [result, setResult] = useState<SaveResult | null>(null);
   const [saving, setSaving] = useState(false);
-  const panel = useRef<HTMLDivElement>(null);
   const cssEditor = useRef<CodeEditorHandle>(null);
-  const [pendingCss, setPendingCss] = useState<string | null>(null);
   const id = useId();
+  const panelId = `${id}-studio`;
   const problem = draftProblem(draft.theme);
 
   const show = (next: Draft) => {
@@ -95,68 +121,56 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
     setDraft(next);
     if (!draftProblem(next.theme)) setThemePreview(next.dirty ? next.theme : null);
   };
-  const edit = (theme: ImportedThemePalette, image: PendingImage = draft.image) => {
+  const edit = (theme: ImportedThemePalette, ...chosen: [image?: PendingImage]) => {
+    const image = chosen.length > 0 ? chosen[0] : draft.image;
     setResult(null);
     // The question on screen was about the theme before this change.
-    trial?.();
-    setTrial(null);
+    endTrial();
     show({ ...draft, theme, image, dirty: true });
   };
 
-  // oxlint-disable-next-line goat/react-effect-budget -- shows a kept draft again when the panel opens, and takes every preview away when it closes
-  useEffect(() => {
-    startMarkTheme();
-    if (keptDraft && !draftProblem(keptDraft.theme)) setThemePreview(keptDraft.theme);
-    panel.current?.focus();
-    return () => setThemePreview(null);
-  }, []);
-  // oxlint-disable-next-line goat/react-effect-budget -- window listeners live only while the person points at the app
-  useEffect(() => {
-    if (!inspecting) return;
-    return startInspector({
-      onStop: () => setInspecting(false),
+  const point = () => {
+    if (inspecting) return endInspector();
+    setInspecting(true);
+    const stop = startInspector({
+      onStop: endInspector,
       onPick: ({ hook }) => {
-        setInspecting(false);
+        endInspector();
         setPicked(hook);
-        setTab(hook.role ? "colors" : hook.selector.startsWith("[data-mark") ? "marks" : "css");
-        if (hook.role) {
-          const role = studioRole(hook.role);
-          requestAnimationFrame(() => document.getElementById(`studio-color-${role}`)?.focus());
-        }
+        // The tab is drawn before its color field takes the focus.
+        flushSync(() => setTab(hook.role ? "colors" : hook.selector.startsWith("[data-mark") ? "marks" : "css"));
+        if (hook.role) document.getElementById(`studio-color-${studioRole(hook.role)}`)?.focus();
       },
     });
-  }, [inspecting]);
-  // oxlint-disable-next-line goat/react-effect-budget -- a trial still open when the panel closes ends without a save
-  useEffect(() => () => trial?.(), [trial]);
-  // oxlint-disable-next-line goat/react-effect-budget -- an agent's theme asks its own question, so the studio's gives way
-  useEffect(() => {
-    if (!themeReview || !trial) return;
-    setTrial(null);
-    setThemePreview(null);
-  }, [themeReview, trial]);
-  // oxlint-disable-next-line goat/react-effect-budget -- writes the picked rule once the CSS tab has its editor
-  useEffect(() => {
-    if (tab !== "css" || pendingCss === null) return;
-    const rule = `${draft.theme.css?.trim() ? "\n\n" : ""}${pendingCss} {\n  `;
+    open.stopInspector = () => {
+      stop();
+      setInspecting(false);
+    };
+  };
+  const writeRule = (selector: string) => {
+    flushSync(() => {
+      setTab("css");
+      setPicked(null);
+    });
+    const rule = `${draft.theme.css?.trim() ? "\n\n" : ""}${selector} {\n  `;
     cssEditor.current?.append(`${rule}\n}`, rule.length);
-    setPendingCss(null);
-  }, [tab, pendingCss, draft.theme.css]);
+  };
 
   const save = () => {
     const kept = draft;
     setResult(null);
-    const stop = startTrial({
+    const stopBar = startTrial({
       name: kept.theme.label,
       onUndo: () => {
-        setTrial(null);
+        endTrial();
         setThemePreview(null);
       },
       onKeep: () => {
-        setTrial(null);
+        endTrial();
         setSaving(true);
         void saveStudioTheme(kept.theme, kept.image).then((answer) => {
           // The panel closed while this saved: a saved draft is done, and nothing stays previewed.
-          if (!panel.current) {
+          if (!document.getElementById(panelId)) {
             if (answer.ok) keptDraft = null;
             return;
           }
@@ -167,8 +181,19 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
         });
       },
     });
+    // An agent's theme asks its own question, so this one gives way.
+    const stopWatching = subscribeAppearancePalette(() => {
+      if (!open.stopTrial || !getAppearancePaletteState().themeReview) return;
+      endTrial();
+      setThemePreview(null);
+    });
+    open.stopTrial = () => {
+      stopWatching();
+      stopBar();
+      setTrial(false);
+    };
     setThemePreview(kept.theme);
-    setTrial(() => stop);
+    setTrial(true);
   };
 
   const status = problem
@@ -188,18 +213,18 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
     const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
     if (step === 0) return;
     event.preventDefault();
-    const next = TABS[(TABS.indexOf(tab) + step + TABS.length) % TABS.length]!;
+    const next = TABS[(TABS.indexOf(tab) + step + TABS.length) % TABS.length] ?? tab;
     setTab(next);
     document.getElementById(`${id}-tab-${next}`)?.focus();
   };
 
   return (
-    <div ref={panel} data-theme-studio-panel="" role="dialog" aria-modal={false} aria-labelledby={`${id}-title`} tabIndex={-1} className="theme-studio-panel">
+    <div ref={openPanel} id={panelId} data-theme-studio-panel="" role="dialog" aria-modal={false} aria-labelledby={`${id}-title`} tabIndex={-1} className="theme-studio-panel">
       <header className="flex items-center gap-2 px-3 pt-3">
         <h2 id={`${id}-title`} className="m-0 flex-1 text-sm font-semibold">
           {webT("themeStudio.title")}
         </h2>
-        <Button type="button" variant="ghost" size="compact" aria-pressed={inspecting} data-studio-inspect="" onClick={() => setInspecting((on) => !on)}>
+        <Button type="button" variant="ghost" size="compact" aria-pressed={inspecting} data-studio-inspect="" onClick={point}>
           <MousePointerClickIcon />
           {webT(inspecting ? "themeStudio.inspect.stop" : "themeStudio.inspect.start")}
         </Button>
@@ -235,11 +260,7 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
             <button
               type="button"
               className="theme-studio-quiet"
-              onClick={() => {
-                setTab("css");
-                setPendingCss(picked.selector);
-                setPicked(null);
-              }}
+              onClick={() => writeRule(picked.selector)}
             >
               {webT("themeStudio.inspect.writeCss")}
             </button>
@@ -255,7 +276,7 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
               className="w-56"
               value=""
               options={[{ value: "", label: webT("themeStudio.css.choosePart") }, ...THEME_CSS_HOOKS.map((hook) => ({ value: hook.selector, label: hook.selector }))]}
-              onChange={(selector) => selector && setPendingCss(selector)}
+              onChange={(selector) => selector && writeRule(selector)}
             />
             <CodeEditor
               ref={cssEditor}
@@ -303,10 +324,10 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
         </p>
         <div className="flex items-center gap-2">
           <Input size="sm" className="min-w-0 flex-1" aria-label={webT("themeStudio.name")} maxLength={80} disabled={saving} value={draft.theme.label} onChange={(event) => edit({ ...draft.theme, label: event.target.value })} />
-          <Button type="button" variant="ghost" size="compact" disabled={!draft.dirty || trial !== null || saving} onClick={() => show(fresh())}>
+          <Button type="button" variant="ghost" size="compact" disabled={!draft.dirty || trial || saving} onClick={() => show(fresh())}>
             {webT("themeStudio.discard")}
           </Button>
-          <Button type="button" size="compact" data-studio-save="" disabled={!draft.dirty || problem !== null || themeReview !== null || trial !== null || saving} onClick={save}>
+          <Button type="button" size="compact" data-studio-save="" disabled={!draft.dirty || problem !== null || themeReview !== null || trial || saving} onClick={save}>
             {webT("themeStudio.save")}
           </Button>
         </div>
@@ -410,6 +431,19 @@ function Marks({ theme, mode, webT, onChange }: TabProps & { readonly mode: Them
   );
 }
 
+/** Open VSX search. Its requests stop when it closes. */
+function OpenVsx({ onInstalled }: { readonly onInstalled: (theme: ImportedThemePalette | undefined) => void }) {
+  const [requests] = useState(() => new AbortController());
+  const [hold] = useState(() => () => () => requests.abort());
+  return (
+    <div ref={hold}>
+      <Suspense fallback={null}>
+        <ThemeSearchSection signal={requests.signal} onInstalled={([first]) => onInstalled(first)} />
+      </Suspense>
+    </div>
+  );
+}
+
 /** A theme file of any kind GOAT reads. The host converts VS Code files when it can, and this window does otherwise. */
 async function readThemeFile(text: string, name: string) {
   const local = await importThemeJson(text, name);
@@ -422,11 +456,9 @@ function JsonTab(props: { readonly theme: ImportedThemePalette; readonly webT: T
   const { theme, webT } = props;
   const [text, setText] = useState(() => themeToJson(theme));
   const [error, setError] = useState<string | null>(null);
-  const [search, setSearch] = useState<AbortController | null>(null);
+  const [searching, setSearching] = useState(false);
   const request = useRef(0);
   const file = useRef<HTMLInputElement>(null);
-  // oxlint-disable-next-line goat/react-effect-budget -- stops the open search's requests when the tab closes
-  useEffect(() => () => search?.abort(), [search]);
 
   const apply = async (reading: ReturnType<typeof importThemeJson>, mine: number, imported: boolean) => {
     const answer = await reading;
@@ -456,22 +488,19 @@ function JsonTab(props: { readonly theme: ImportedThemePalette; readonly webT: T
         <Button type="button" variant="outline" size="compact" onClick={() => file.current?.click()}>
           {webT("themeStudio.json.open")}
         </Button>
-        <Button type="button" variant="outline" size="compact" aria-expanded={search !== null} onClick={() => setSearch(search ? null : new AbortController())}>
+        <Button type="button" variant="outline" size="compact" aria-expanded={searching} onClick={() => setSearching(!searching)}>
           {webT("themeStudio.json.openVsx")}
         </Button>
       </div>
-      {search ? (
-        <Suspense fallback={null}>
-          <ThemeSearchSection
-            signal={search.signal}
-            onInstalled={([first]) => {
-              setSearch(null);
-              if (!first) return;
-              setText(themeToJson(first));
-              props.onInstalled(first);
-            }}
-          />
-        </Suspense>
+      {searching ? (
+        <OpenVsx
+          onInstalled={(theme) => {
+            setSearching(false);
+            if (!theme) return;
+            setText(themeToJson(theme));
+            props.onInstalled(theme);
+          }}
+        />
       ) : null}
       <CodeEditor label={webT("themeStudio.json.label")} value={text} limitBytes={JSON_MAX_BYTES} invalid={error !== null} onChange={type} />
       {error ? (

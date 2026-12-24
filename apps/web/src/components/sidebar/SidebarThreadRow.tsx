@@ -467,7 +467,7 @@ type SidebarThreadRowProps = {
   onFileDropThreads?: ((threadRef: ScopedThreadRef, files: File[]) => void) | undefined;
 };
 
-const SidebarRowSlotLines = lazy(() => import("./SidebarRowSlotLines"));
+const SidebarRowSlotLines = lazy(() => import("../../sidebar/SidebarRowSlotLines.tsx"));
 
 // Mounted only while renaming, so each rename starts uncommitted (also the top sections' rows, #6109).
 export function ThreadRenameInput(props: {

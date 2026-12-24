@@ -4,10 +4,10 @@
 // GOAT protects.
 import { generate, lexer, parse, walk, type CssNode, type Declaration, type Selector } from "css-tree";
 import { THEME_CSS_MAX_LENGTH } from "@goat2/contracts";
-import { THEME_CSS_HOOKS } from "@goat2/shared/themeCssHooks";
+import { THEME_CSS_SELECTORS } from "./themeCssSelectors.ts";
 import { THEME_COLOR_ROLES } from "./themePalettes.ts";
 import { ThemeCssResourceError } from "@goat2/client/theme-css-errors";
-import { parseColorToRgba } from "../appearanceThemeImport.ts";
+import { parseColorToRgba } from "./cssColorParse.ts";
 
 export { THEME_CSS_MAX_LENGTH };
 
@@ -34,7 +34,7 @@ const words = (text: string) => new Set(text.split(/\s+/).filter(Boolean));
 
 // Selectors earlier themes use that GOAT no longer documents.
 const LEGACY_HOOKS = ["[data-user-message-bubble]"];
-const HOOK_NODES = [...THEME_CSS_HOOKS.map((hook) => hook.selector), ...LEGACY_HOOKS].map((selector) => {
+const HOOK_NODES = [...THEME_CSS_SELECTORS, ...LEGACY_HOOKS].map((selector) => {
   const match = /^(?:\.(.+)|\[([\w-]+)(?:="([^"]*)")?\])$/.exec(selector);
   return { className: match?.[1], attribute: match?.[2], value: match?.[3] };
 });

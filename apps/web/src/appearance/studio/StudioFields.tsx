@@ -121,7 +121,7 @@ function replaceText(area: HTMLTextAreaElement, from: number, to: number, insert
   }
 }
 
-export function CodeEditor(props: {
+export function CodeEditor({ ref, ...props }: {
   readonly label: string;
   readonly value: string;
   readonly onChange: (value: string) => void;
@@ -138,7 +138,7 @@ export function CodeEditor(props: {
   const { line, column } = positionAt(props.value, Math.min(caret, props.value.length));
   const used = new TextEncoder().encode(props.value).length;
 
-  useImperativeHandle(props.ref, () => ({
+  useImperativeHandle(ref, () => ({
     goTo(toLine, toColumn) {
       const at = offsetAt(props.value, toLine, toColumn);
       area.current?.focus();

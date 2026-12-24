@@ -39,10 +39,6 @@ export function setDeviceThemeExtras(id: string, extras: DeviceThemeExtras | nul
   }
 }
 
-export function hasDeviceThemeExtras(id: string): boolean {
-  return id in all();
-}
-
 /** A theme as the host has it, with this device's parts where the host has none. */
 export function withDeviceExtras(theme: ImportedThemePalette): ImportedThemePalette {
   const extras = all()[theme.id];
