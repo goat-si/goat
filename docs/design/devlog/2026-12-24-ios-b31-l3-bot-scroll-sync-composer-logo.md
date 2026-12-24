@@ -24,9 +24,9 @@ one page. Bot Chat joined separately read pages by row ID, and the two have diff
 holds. A page replaces every row from its first line on, by log position (`GoatBotChatWindow.swift`). What was read before that, the reply
 being written and unsent messages stay. A live page therefore cannot shorten the history that was read.
 
-After a long absence the newest page can start far after what was read. When the reader had read back, the lines between are fetched. On a
-slow link the earlier rows stay on screen meanwhile. Otherwise the earlier rows go, and scrolling up reads them again in order. A chat with
-more than 400 rows is cut only while it can go on from the first row that stays.
+After a long absence the newest page can start far after what was read. When the reader had read back, up to 2,000 lines between are fetched.
+On a slow link the earlier rows stay on screen meanwhile. Otherwise the earlier rows go, and scrolling up reads them again in order. A chat
+with more than 400 rows is cut only while it can go on from the first row that stays.
 
 The chat asks for older messages from the scroll position, as a thread does, and goes on for up to 12 pages while none shows a message.
 `GoatBotFeedPlaceKeeper` holds the row that is read in the layout pass that brings the new rows, also under a finger. The button at the
@@ -52,7 +52,8 @@ person says the same at once.
 - A new connection already led to a new read (`resubscribeFocusedThreadIfNeeded`). A test now holds that.
 - A roster that had not come before the person looked at another screen is read when they return.
 
-Rows, place, draft and a chat a link asked for stay, because the chat is not switched.
+Rows, place, draft and a chat a link asked for stay, because the chat is not switched. After an absence with more new lines than one page
+the earlier rows can go (see 1), and then the place goes with them.
 
 An unsent message was matched with any message of the same words. With more history on screen an old "ok" could hide a waiting one, so only
 lines written after the send count.
@@ -71,6 +72,10 @@ position and the pull to refresh, which have none. Three P3 stay open:
 - Hosts that reuse item IDs: an older row with the ID of a newer one is left out.
 - VoiceOver reads the words "effort", "Persistent" and "Fast speed" of the model button in English, as the thread composer did before.
 - The Simulator test of a scroll under a finger calls the delegate and does not set `isTracking`.
+
+Round 2 on `893f4cf592`: PASS, no P0 and no P1, with one P2 and three P3. Three are fixed, each with a test that failed before: a gap of more
+than 2,000 lines left a hole, an older page that came late ended the way up, and a newest page without any decodable line emptied the
+chat. The fourth was the sentence about the place above. No review round ran on these last fixes, because two rounds are the limit.
 
 ## Checks
 

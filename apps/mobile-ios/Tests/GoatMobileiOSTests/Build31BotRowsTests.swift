@@ -86,6 +86,15 @@ final class Build31BotRowsTests: XCTestCase {
         XCTAssertEqual(rows([hidden, reply, newer], page, from: 10, to: 20, isOlder: true), ["a", "b", "c"], "a live page brought it first")
     }
 
+    /// The computer cannot decode any line of its newest page.
+    func testAPageWithoutAnyLineTakesNothingAway() {
+        var page = GoatBotChatSnapshot(botID: "b", chatID: "c", rows: [], hasMoreHistory: true)
+        page.isWindow = true
+        let held = [row("a", "A", seq: 10)]
+        let kept = GoatBotFullViewModel.windowRows(held, taking: page, isOlder: false, turnRunning: false, baselineCounts: [:], sentAfter: [:], heldUpTo: 10)
+        XCTAssertEqual(kept.map(\.id), ["a"])
+    }
+
     /// What a wider page explains, it replaces: a row it hides does not come back above the first message.
     func testAPageReplacesAllItCovers() {
         let held = [row("old", "Old", seq: 2), row("chatter", "By the way", seq: 21), row("b", "B", seq: 22)]

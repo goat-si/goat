@@ -35,6 +35,7 @@ extension GoatBotFullViewModel {
 
     /// Shows the window and notes where it starts and ends.
     func take(window page: GoatBotChatSnapshot, rows next: [GoatBotChatRow]) {
+        guard !page.hasNoLines else { return }
         // Until the missing lines are here, what was read before them ends where it did.
         if !page.isGapClosing, let newest = page.newestSeq { newestSeq = max(newest, newestSeq ?? 0) }
         // Rows left out for their number are read again from the first one that stays.
@@ -52,6 +53,7 @@ extension GoatBotFullViewModel {
         _ held: [GoatBotChatRow], taking page: GoatBotChatSnapshot, isOlder: Bool, turnRunning: Bool,
         baselineCounts: [String: Int], sentAfter: [String: UInt64], heldUpTo: UInt64? = nil
     ) -> [GoatBotChatRow] {
+        guard !page.hasNoLines else { return held }
         let start = page.oldestSeq ?? 0, ids = Set(page.rows.map(\.id))
         let isBroken = !page.isGapClosing && (heldUpTo.map { start > $0 + 1 } ?? false)
         var before: [GoatBotChatRow] = [], covered: [GoatBotChatRow] = []

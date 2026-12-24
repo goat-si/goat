@@ -120,6 +120,21 @@ final class Build31BotHistoryTests: XCTestCase {
         XCTAssertEqual(texts(model), Array(turns(1...last).suffix(model.rows.count)), line: line)
     }
 
+    /// So much was written that the lines between are not all read at once.
+    func testAVeryLongAbsenceLeavesNoHole() async throws {
+        let host = Build31BotHost()
+        host.addTurns(1...12)
+        let model = await open(try await host.connect())
+        await readBack(model)
+        host.addTurns(13...220)
+        await model.refreshCurrentChat()
+        assertUnbroken(model, upTo: 220)
+        XCTAssertTrue(model.hasOlderHistory)
+        await readBack(model)
+        XCTAssertEqual(texts(model), turns(1...220))
+        model.cancelAllTasks()
+    }
+
     /// The saved messages end long before the computer's page starts.
     func testAChatOpenedAfterALongTimeHasNoHole() async throws {
         let host = Build31BotHost()

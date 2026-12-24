@@ -67,7 +67,7 @@ extension LiveGoatCoreClient {
     /// has all lines this phone holds up to it, those the reader scrolled up to included.
     func loadBotPage(
         _ target: ConfirmedBotTarget, chatID: String, feed: LiveBotChatFeed
-    ) async throws -> (window: ThreadParsedPage, pageJSON: String?) {
+    ) async throws -> (window: ThreadParsedPage, pageJSON: String?, isGapClosing: Bool) {
         let environmentID = target.transportEnvironmentID
         let chats = frames.botSettings.botChats
         feed.pageAsked(sharesEarlierRead: chats.beginPageRead(chatID: chatID, environmentID: environmentID))
@@ -95,28 +95,33 @@ extension LiveGoatCoreClient {
             raw = try await readPastUndecodableLines(read, before: UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger), limit: limit)
             page = mergeLatestPageParsedWithHistoryCache(scoped: scoped, pageJSON: raw, requestedLimit: limit)
         }
+        var isGapClosing = false
         if historyPages.hasGap(scopedThreadID: scoped), let socketID = lock.withLock({ socketIDByEnv[environmentID] }) {
             let botID = HostScopedThreadID.format(environmentID: target.botEnvironmentID, threadID: target.rawBotID)
-            page = await closingBotGap(botID: botID, chatID: chatID, scoped: scoped, socketID: socketID) ?? page
+            // Many lines are not all read at once. Those the reader had come back when they scroll up.
+            let closed = await closingBotGap(page, botID: botID, chatID: chatID, scoped: scoped, socketID: socketID)
+            (page, isGapClosing) = (closed ?? page, closed == nil)
         }
         // The short page says too little about the turn that runs. The saved lines that reach it say the rest.
         let json = isFirst && page.lines.count > limit ? Self.pageJSON(page, chatID: chatID) ?? raw : raw
-        return (ownWindow(page, scoped: scoped), json)
+        return (ownWindow(page, scoped: scoped), json, isGapClosing)
     }
 
-    /// Lines between the newest page and those the reader had are still on their way.
-    func isClosingBotGap(_ target: ConfirmedBotTarget, chatID: String) -> Bool {
+    /// Lines between the newest page and those the reader had are missing.
+    func hasBotGap(_ target: ConfirmedBotTarget, chatID: String) -> Bool {
         historyPages.hasGap(scopedThreadID: savedPageScope(botEnvironmentID: target.botEnvironmentID, chatID: chatID))
     }
 
-    /// Reads the lines between this page and those the reader had. On a slow link they follow as an update.
-    private func closingBotGap(botID: String, chatID: String, scoped: String, socketID: String) async -> ThreadParsedPage? {
+    /// Reads the lines between this page and those the reader had. Nil while they are on their way. On a slow link they follow as an update.
+    private func closingBotGap(
+        _ page: ThreadParsedPage, botID: String, chatID: String, scoped: String, socketID: String
+    ) async -> ThreadParsedPage? {
         let closing = Task {
             guard let target = try? self.confirmedBotTarget(botID, thread: chatID) else { return false }
             return await self.closeGap(self.readPageTarget(target, chatID: chatID), socketID: socketID)
         }
         if await ThreadRefreshRace.finishes(within: threadOpens.timing.gapWait, { _ = await closing.value }) {
-            return historyPages.cachedParsedPage(scopedThreadID: scoped)
+            return historyPages.cachedParsedPage(scopedThreadID: scoped) ?? page
         }
         let owner = HostScopedThreadID.environmentID(from: botID) ?? ""
         Task { if await closing.value { self.notifyThreadChanged(environmentID: owner, rawThreadID: chatID) } }

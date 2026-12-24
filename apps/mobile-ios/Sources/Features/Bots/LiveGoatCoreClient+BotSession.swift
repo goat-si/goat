@@ -402,8 +402,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
     /// One read of the chat's newest page and what goes with it.
     func readBotChat(botID: String, chatID: String, feed: LiveBotChatFeed) async throws -> GoatBotChatSnapshot {
         let target = try confirmedBotTarget(botID, thread: chatID)
-        let (window, pageJSON) = try await loadBotPage(target, chatID: chatID, feed: feed)
-        let isGapClosing = isClosingBotGap(target, chatID: chatID)
+        let (window, pageJSON, isGapClosing) = try await loadBotPage(target, chatID: chatID, feed: feed)
         let confirmed = try confirmedBotTarget(botID, thread: chatID)
         feed.setTarget(confirmed)
         let envSnap = frames.botSettings.snapshot(for: confirmed.transportEnvironmentID)
@@ -509,7 +508,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
     public func goatBotLoadOlderChat(botID: String, chatID: String, before: UInt64, limit: Int) async throws -> GoatBotChatSnapshot {
         let target = try confirmedBotTarget(botID, thread: chatID)
         let window = try await loadOlderBotWindow(target, chatID: chatID, before: before, limit: limit)
-        let isGapClosing = isClosingBotGap(target, chatID: chatID)
+        let isGapClosing = hasBotGap(target, chatID: chatID)
         let confirmed = try confirmedBotTarget(botID, thread: chatID)
         var snapshot = GoatBotPageProjection.project(
             pageJSON: nil, window: window,

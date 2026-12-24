@@ -103,6 +103,22 @@ final class Build31BotSyncTests: XCTestCase {
         model.cancelAllTasks()
     }
 
+    /// A live page can move the chat far ahead while an older page is on its way.
+    func testAnOlderPageThatComesLateKeepsTheWayUp() async {
+        let calls = Build31SyncCalls(), model = Build31BotHost.model(calls)
+        await model.loadChat(generation: model.generation)
+        (model.hasMoreHistory, model.oldestSeq) = (true, 100)
+        var late = GoatBotChatSnapshot(botID: "b", chatID: "c", rows: [], hasMoreHistory: true, oldestSeq: 9_900)
+        late.isWindow = true
+        calls.older.value = late
+        await model.loadOlderHistory()
+        XCTAssertTrue(model.hasOlderHistory)
+        XCTAssertEqual(model.oldestSeq, 9_900)
+        await model.loadOlderHistory()
+        XCTAssertFalse(model.hasOlderHistory, "the same place again ends the search")
+        model.cancelAllTasks()
+    }
+
     /// A stream can end without an error, for example when the client behind it is replaced.
     func testAStreamThatEndsIsOpenedAgain() async {
         let calls = Build31SyncCalls(), model = Build31BotHost.model(calls)
@@ -189,6 +205,7 @@ actor Build31SyncCalls: GoatBotClientCalls {
     private(set) var loads = 0
     nonisolated let isSyncing = Build24Box(false)
     nonisolated let streams = Build24Box(0)
+    nonisolated let older = Build24Box<GoatBotChatSnapshot?>(nil)
     nonisolated let live = Build24Box<AsyncThrowingStream<GoatBotStreamEvent, any Error>.Continuation?>(nil)
 
     func set(list: Result<[GoatBotFullBot], GoatCoreError>? = nil, load: Result<String, GoatCoreError>? = nil) {
@@ -204,6 +221,10 @@ actor Build31SyncCalls: GoatBotClientCalls {
         return GoatBotChatSnapshot(
             botID: botID, chatID: chatID, rows: [GoatBotChatRow(id: "r", kind: .bot, text: text, createdAt: Date(timeIntervalSince1970: 0))]
         )
+    }
+
+    func goatBotLoadOlderChat(botID: String, chatID: String, before: UInt64, limit: Int) async throws -> GoatBotChatSnapshot {
+        try XCTUnwrap(older.value)
     }
 
     nonisolated func goatBotChatEvents(botID: String, chatID: String) -> AsyncThrowingStream<GoatBotStreamEvent, any Error> {
