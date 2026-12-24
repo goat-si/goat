@@ -317,7 +317,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       ? resetTime
         ? tr("threadView.usageLimitRetry", { time: resetTime })
         : tr("threadView.usageLimit")
-      : workEntry.label;
+      : localizeWorkLabel(workEntry.label, locale);
     const retryRunId =
       failureItem.runId !== null &&
       retryableWorkspacePreparationRunIds.has(failureItem.runId) &&
