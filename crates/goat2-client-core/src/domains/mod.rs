@@ -10,6 +10,7 @@ pub mod cloud_agents;
 pub mod connectors;
 pub mod conversation_find;
 pub mod diff_read;
+pub mod external_jobs;
 pub mod files;
 pub mod git_write;
 pub mod live_view;
