@@ -236,10 +236,27 @@ final class M3IntiOSThreadList6718Tests: XCTestCase {
         let unknown = await client.markThreadsRead(threadIDs: Array(ids.prefix(3)), visitedAt: nil)
         XCTAssertEqual(unknown.count, 3)
 
-        // The batch is refused: single marks now, and no further batch there.
+        // The outbound queue is full once: the batch goes again.
+        client.markReadBackpressureRetryDelaysNs = [1_000_000]
+        let beforeRetry = entryCounts().count
+        let attempts = NSLock()
+        nonisolated(unsafe) var calls = 0
+        bridge.rpcResponder = { _, _ in
+            let call = attempts.withLock { () -> Int in
+                calls += 1
+                return calls
+            }
+            return call == 1 ? (false, nil, "outbound queue full") : (true, #"{"markReadMany":{"failed":[]}}"#, nil)
+        }
+        let retried = await client.markThreadsRead(threadIDs: Array(ids.prefix(3)), visitedAt: nil)
+        XCTAssertTrue(retried.isEmpty)
+        XCTAssertEqual(entryCounts().count, beforeRetry + 2)
+
+        // An older machine refuses the batch (the native client passes the code on, never the reason): single marks now,
+        // and no further batch there.
         let batches = entryCounts().count
         bridge.rpcStructuredResponder = { method, _ -> (ok: Bool, resultJSON: String?, errorCode: String?, error: String?) in
-            method == "mark_read_many" ? (false, nil, "remote_outdated", "Update GOAT 2") : (true, "{}", nil, nil)
+            method == "mark_read_many" ? (false, nil, "failed_precondition", "Update GOAT 2 on Studio") : (true, "{}", nil, nil)
         }
         for _ in 0 ..< 2 {
             let fallback = await client.markThreadsRead(threadIDs: Array(ids.prefix(3)), visitedAt: nil)

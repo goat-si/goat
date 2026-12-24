@@ -255,9 +255,10 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
         val unknown = live.markThreadsRead(ids.take(3), 1L) as CoreActionResult.Rejected
         assertNull(unknown.failedThreadIds)
 
-        // The batch is refused: single marks now, and no further batch there.
+        // An older machine refuses the batch (the native client passes the code on, never the reason): single marks now,
+        // and no further batch there.
         bridge.sentRpcs.clear()
-        bridge.rpcErrorCode = "remote_outdated"
+        bridge.rpcErrorCode = "failed_precondition"
         bridge.rpcResponder = { rpc -> (rpc.method == "mark_read") to "{}" }
         assertEquals(CoreActionResult.Accepted, live.markThreadsRead(ids.take(3), 1L))
         assertEquals(CoreActionResult.Accepted, live.markThreadsRead(ids.take(3), 1L))

@@ -15,8 +15,9 @@ extension LiveGoatCoreClient {
 
     /// `MARK_READ_MANY_MAX` in `crates/goat2-contracts/src/limits.rs`.
     private static let readMarksPerCommand = 500
-    /// The host or the machine does not take the batch at all, and marked nothing.
-    private static let batchRefusals: Set<String> = ["remote_outdated", "invalid_request", "bad_frame", "remote_unsupported"]
+    /// The host or the machine does not take the batch at all, and marked nothing. The native client hands over a refusal's
+    /// code without its reason, so an older machine's remote_outdated arrives as failed_precondition.
+    private static let batchRefusals: Set<String> = ["failed_precondition", "remote_outdated", "invalid_request", "bad_frame", "remote_unsupported"]
 
     /// Marks many threads read; the threads that failed, with their errors.
     public func markThreadsRead(threadIDs: [String], visitedAt: Date?) async -> [String: any Error] {
@@ -61,11 +62,9 @@ extension LiveGoatCoreClient {
         }
         let raw: String?
         do {
-            raw = try await performCanonicalRPCWithStructuredError(
+            raw = try await sendReadMarkBatchCommand(
                 environmentID: first.target.transportEnvironmentID,
-                method: "mark_read_many",
-                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
-                clientRequestID: UUID().uuidString
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params)
             )
         } catch let refusal as LiveStructuredRPCError where Self.batchRefusals.contains(refusal.reason) {
             lock.withLock { _ = unbatchedReadMarkRoutes.insert(first.route) }
@@ -89,6 +88,24 @@ extension LiveGoatCoreClient {
             }
         }
         return failures
+    }
+
+    /// Sends one batch, and again after a short wait while the outbound queue is full, like a single mark.
+    private func sendReadMarkBatchCommand(environmentID: String, paramsJSON: String) async throws -> String? {
+        for delay in markReadBackpressureRetryDelaysNs {
+            do {
+                return try await performReadMarkBatch(environmentID: environmentID, paramsJSON: paramsJSON)
+            } catch let error where GoatCoreError.isTransportBackpressure(error) {
+                try await Task.sleep(nanoseconds: delay)
+            }
+        }
+        return try await performReadMarkBatch(environmentID: environmentID, paramsJSON: paramsJSON)
+    }
+
+    private func performReadMarkBatch(environmentID: String, paramsJSON: String) async throws -> String? {
+        try await performCanonicalRPCWithStructuredError(
+            environmentID: environmentID, method: "mark_read_many", paramsJSON: paramsJSON, clientRequestID: UUID().uuidString
+        )
     }
 
     /// Clears this phone's own unread mark and works out what to send; nil when the host has nothing to do.

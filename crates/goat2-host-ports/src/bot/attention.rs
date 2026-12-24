@@ -428,11 +428,23 @@ pub fn mark_found(
     store: &dyn ThreadStore,
     marks: Vec<ReadMark>,
 ) -> (Vec<(ThreadCard, bool)>, Vec<ThreadId>) {
+    let last = |card: &ThreadCard| store.last_seq(&card.id).unwrap_or(card.applied_seq);
+    mark_found_by(data_dir, attention, &|id| store.card(id), &last, marks)
+}
+
+/// [mark_found] with its two reads of the store passed in.
+fn mark_found_by(
+    data_dir: &Path,
+    attention: &Mutex<Attention>,
+    card_of: &dyn Fn(&ThreadId) -> Option<ThreadCard>,
+    last_seq: &dyn Fn(&ThreadCard) -> u64,
+    marks: Vec<ReadMark>,
+) -> (Vec<(ThreadCard, bool)>, Vec<ThreadId>) {
     let (mut found, mut missing) = (Vec::with_capacity(marks.len()), Vec::new());
     for mark in merge_read_marks(marks) {
-        match store.card(&mark.thread_id) {
+        match card_of(&mark.thread_id) {
             Some(card) => {
-                let last = store.last_seq(&card.id).unwrap_or(card.applied_seq);
+                let last = last_seq(&card);
                 found.push((card, mark.seq.min(last)));
             }
             None => missing.push(mark.thread_id),
@@ -450,7 +462,7 @@ pub fn mark_found(
     // A thread deleted since it was read has already been forgotten: drop the mark made after that.
     let (kept, gone): (Vec<_>, Vec<_>) = marked
         .into_iter()
-        .partition(|(card, _)| store.card(&card.id).is_some());
+        .partition(|(card, _)| card_of(&card.id).is_some());
     for (card, _) in gone {
         forget_with(data_dir, attention, &card.id);
         missing.push(card.id);
@@ -538,3 +550,7 @@ pub fn stored_marks(data_dir: &Path) -> HashMap<String, u64> {
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+#[path = "attention_tests.rs"]
+mod tests;

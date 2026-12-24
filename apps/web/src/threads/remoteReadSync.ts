@@ -135,8 +135,11 @@ export class RemoteReadSync {
 }
 
 interface RemoteReadClient {
-  command(body: CommandBody): Promise<CommandResult>;
+  command(body: CommandBody, clientRequestId?: string, options?: { readonly timeoutMs?: number }): Promise<CommandResult>;
 }
+
+/** This host waits up to 30 s for another machine's answer; a shorter wait here would send the whole batch again. */
+const REMOTE_BATCH_TIMEOUT_MS = 40_000;
 
 /** Shown once when this device's own host is too old to forward remote read marks. */
 export const HOST_WITHOUT_REMOTE_READS_NOTICE =
@@ -222,7 +225,7 @@ export async function sendRemoteReads(
   if (!first || !machine) return;
   if (reads.length === 1) return sendRemoteRead(client, sync, first.key, first.card, first.seq, notify, now);
   for (const { key } of reads) sync.begin(key, batchOf(machine.nodeId));
-  const errors = await sendReadMarkBatch(client, reads.map(({ card, seq }) => ({ threadId: card.id, seq })), { nodeId: machine.nodeId, name: machine.name });
+  const errors = await sendReadMarkBatch(client, reads.map(({ card, seq }) => ({ threadId: card.id, seq })), { nodeId: machine.nodeId, name: machine.name }, REMOTE_BATCH_TIMEOUT_MS);
   if (errors === "refused") { sync.batchRefused(machine.nodeId, reads.map(({ key }) => key)); return; }
   reads.forEach(({ key, seq }, i) => {
     const error = errors[i];

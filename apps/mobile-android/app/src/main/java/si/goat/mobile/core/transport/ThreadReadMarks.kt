@@ -39,10 +39,9 @@ internal class ThreadReadMarks(
         for ((route, marks) in byRoute) {
             for (chunk in marks.chunked(MARK_READ_MANY_MAX)) {
                 val answers = sendBatch(route, machines[route], chunk) ?: chunk.map { sendOne(route, machines[route], it) }
-                chunk.zip(answers).forEach { (mark, answer) ->
-                    if (answer == CoreActionResult.Accepted) runtime.frames.markThreadVisitedLocally(mark.scopedId, visitedAtEpochMs)
-                    else failures[mark.id] = answer
-                }
+                val (marked, refused) = chunk.zip(answers).partition { (_, answer) -> answer == CoreActionResult.Accepted }
+                refused.forEach { (mark, answer) -> failures[mark.id] = answer }
+                if (marked.isNotEmpty()) runtime.frames.markThreadsVisitedLocally(marked.map { (mark, _) -> mark.scopedId }, visitedAtEpochMs)
             }
         }
         val last = failures.values.lastOrNull() ?: return CoreActionResult.Accepted
@@ -88,7 +87,10 @@ internal class ThreadReadMarks(
         const val MARK_READ_MANY_MAX = 500
         const val NOT_MARKED = "Some threads could not be marked as read."
         const val NO_RESULT = "The computer did not say which threads it marked. Try again."
-        /** The host or the machine does not take the batch at all, and marked nothing. */
-        val BATCH_REFUSED = setOf("remote_outdated", "invalid_request", "bad_frame", "remote_unsupported")
+        /**
+         * The host or the machine does not take the batch at all, and marked nothing. The native client hands over a
+         * refusal's code without its reason, so an older machine's remote_outdated arrives as failed_precondition.
+         */
+        val BATCH_REFUSED = setOf("failed_precondition", "remote_outdated", "invalid_request", "bad_frame", "remote_unsupported")
     }
 }

@@ -216,9 +216,11 @@ internal class LiveGoatCoreClientFrames(
     fun persistableCardsBaselineJson(environmentId: String): String? = cardsStore.persistableBaselineJson(environmentId)
     fun restorePersistedCardsBaseline(environmentId: String, baselineJson: String?): String? = cardsStore.restorePersistedBaseline(environmentId, baselineJson)
     fun cardPagesFor(environmentId: String? = null, projectKey: String? = null): List<ProjectCardPageRecord> = cardsStore.cardPagesFor(environmentId, projectKey)
-    fun markThreadVisitedLocally(scopedId: String, visitedAtEpochMs: Long) {
-        cardDigests.invalidate(scopedId)
-        cardsStore.markThreadVisitedLocally(scopedId, visitedAtEpochMs)
+    fun markThreadVisitedLocally(scopedId: String, visitedAtEpochMs: Long) = markThreadsVisitedLocally(listOf(scopedId), visitedAtEpochMs)
+    /** Marks threads read on this phone and publishes the list once. */
+    fun markThreadsVisitedLocally(scopedIds: List<String>, visitedAtEpochMs: Long) {
+        scopedIds.forEach(cardDigests::invalidate)
+        cardsStore.markThreadsVisitedLocally(scopedIds, visitedAtEpochMs)
     }
     fun onEnvironmentDisconnected(environmentId: String) {
         cardDigests.clearEnvironment(environmentId)

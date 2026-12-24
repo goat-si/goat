@@ -76,6 +76,19 @@ One independent audit (Opus 5.6, high) of the first plan: 0 P0, 2 P1, 9 P2. P1: 
 the mobile method tables, except one: writing `ui-state.json` before the answer. The task asks to keep the 500 ms
 delayed write, so a crash within that time still loses marks already answered, as single `mark_read` does today.
 
+## Code review
+
+One independent review (Opus 5.6, high) of 78ad58dc20: 0 P0, 1 P1, 2 P2, 5 P3. All are fixed.
+
+- P1: on Android and iOS an older machine never got single marks. The native client passes on a refusal's code without its
+  reason, so remote_outdated arrives as failed_precondition, which neither app took as a refused batch. The tests now use
+  that code.
+- P2: generated contract files were stale. Android published the thread list once per marked thread and now does so once
+  per batch.
+- P3: a test for a thread deleted while it is marked, a full app test with the batch on, request keys scoped to the sending
+  peer, a 40 s wait for remote batches (the host waits 30 s for the machine), and iOS sends a batch again when the
+  outbound queue is full.
+
 ## Tests
 
 - Contracts: fixture round trip, 0 and 501 entries refused, unknown fields refused.
