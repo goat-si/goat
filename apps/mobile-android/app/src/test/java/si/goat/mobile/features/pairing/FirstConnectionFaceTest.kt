@@ -395,6 +395,15 @@ class FirstConnectionFaceTest {
         assertLinkFieldIsReady(fold = view.height - 24)
     }
 
+    @Test @Config(qualifiers = "w393dp-h851dp-mdpi") fun enteringALinkByHandWorksBelowTheFace() {
+        open(Host(), statusBar = 24, navigationBar = 24, camera = false)
+        val size = checkNotNull(face()) { "no face" }.size
+        click("Enter link manually")
+        repeat(10) { settle() }
+        assertLinkFieldIsReady(fold = view.height - 24)
+        assertEquals("the face keeps its size", size, checkNotNull(face()).size)
+    }
+
     /** A link always asks to add a machine (GoatDeepLink). */
     private val link = PairingRouteParams(pen = PEN_LINK, intent = "add-server")
     private val studio = SavedEnvironment("env-1", "Mac Studio", "https://studio.example", statusText = "Connected", phase = ConnectionPhase.CONNECTED)

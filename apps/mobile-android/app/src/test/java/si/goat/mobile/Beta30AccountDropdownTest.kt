@@ -41,9 +41,9 @@ class Beta30AccountDropdownTest {
         .apply { handleProvidersFrame("env-1", JSONObject().put("type", "providers").put("providers", JSONArray(providers.toList()))) }
         .availableModels("env-1")
 
-    private val main = provider("antigravity", "antigravity", "Antigravity", "jun@gmail.com", null, "gemini-pro", "gemini-flash")
-    private val work = provider("work", "antigravity", "work", "team@goat.si", "#FF8800", "gemini-pro", "gemini-ultra")
-    private val claude = provider("claudeAgent", "claudeAgent", "Claude", "solo@goat.si", null, "opus")
+    private val main = provider("antigravity", "antigravity", "Antigravity", "jun@example.com", null, "gemini-pro", "gemini-flash")
+    private val work = provider("work", "antigravity", "work", "team@example.com", "#FF8800", "gemini-pro", "gemini-ultra")
+    private val claude = provider("claudeAgent", "claudeAgent", "Claude", "solo@example.com", null, "opus")
 
     private fun List<ComposerModelOption>.of(id: String) = first { it.providerInstanceId == id }
 
@@ -80,14 +80,14 @@ class Beta30AccountDropdownTest {
         stage(models, ModelPickerState.open(select(models.of("work"))).openModelList()) {
             assertFalse("no row of account chips", has("Use account Antigravity") || has("Use account work"))
             assertEquals("one tab for the provider", 1, texts().count { it == "Antigravity" })
-            assertTrue(texts().toString(), has("work · t•••@goat.si"))
+            assertTrue(texts().toString(), has("work · t•••@example.com"))
             assertTrue("the tab also says which account it lists", has("Antigravity, work"))
             assertTrue(has("GEMINI-ULTRA") && !has("GEMINI-FLASH"))
-            click("work · t•••@goat.si")
-            click("j•••@gmail.com")
-            assertTrue(texts().toString(), has("Antigravity · j•••@gmail.com"))
+            click("work · t•••@example.com")
+            click("j•••@example.com")
+            assertTrue(texts().toString(), has("Antigravity · j•••@example.com"))
             assertTrue("the list follows at once", has("GEMINI-FLASH") && !has("GEMINI-ULTRA"))
-            assertFalse("the menu closed", has("t•••@goat.si"))
+            assertFalse("the menu closed", has("t•••@example.com"))
             assertFalse("the tab follows", has("Antigravity, work"))
         }
     }
@@ -106,13 +106,13 @@ class Beta30AccountDropdownTest {
         val models = catalog(main, work, claude)
         val start = ModelPickerState.open(select(models.of("work"))).openModelList()
         stage(models, start) { state ->
-            click("work · t•••@goat.si")
-            assertEquals(listOf("t•••@goat.si"), chosenRows().filter { "•••" in it })
-            click("j•••@gmail.com")
+            click("work · t•••@example.com")
+            assertEquals(listOf("t•••@example.com"), chosenRows().filter { "•••" in it })
+            click("j•••@example.com")
             assertEquals("a look at another account sends nothing", null, state().committedSelection())
             click("Claude")
             click("Antigravity")
-            assertTrue("the tab remembers the account", has("Antigravity · j•••@gmail.com"))
+            assertTrue("the tab remembers the account", has("Antigravity · j•••@example.com"))
         }
         assertEquals("the next visit starts at the model in use", "work", start.selectAccount(models.of("antigravity")).back()!!.openModelList().activeAccount(models, "antigravity")?.providerInstanceId)
     }
@@ -157,20 +157,20 @@ class Beta30AccountDropdownTest {
 
     @Test
     fun anAccountWhoseSiblingListsNoModelsIsNamedAndCannotBeSwitched() {
-        val models = catalog(provider("antigravity", "antigravity", "Antigravity", "jun@gmail.com"), work, claude)
+        val models = catalog(provider("antigravity", "antigravity", "Antigravity", "jun@example.com"), work, claude)
         stage(models, ModelPickerState.open(select(models.of("work"))).openModelList()) {
             assertTrue("the provider keeps its tab", has("Antigravity, work"))
-            assertTrue(texts().toString(), has("work · t•••@goat.si") && has("Search work models"))
-            assertTrue("there is nothing to open", runCatching { click("work · t•••@goat.si") }.isFailure)
+            assertTrue(texts().toString(), has("work · t•••@example.com") && has("Search work models"))
+            assertTrue("there is nothing to open", runCatching { click("work · t•••@example.com") }.isFailure)
         }
     }
 
     @Test
     fun anAddressUsedAsANameIsMasked() {
-        val models = catalog(main, provider("second", "antigravity", "team@goat.si", "team@goat.si", null, "gemini-pro"))
+        val models = catalog(main, provider("second", "antigravity", "team@example.com", "team@example.com", null, "gemini-pro"))
         stage(models, ModelPickerState.open(select(models.of("second"))).openModelList()) {
-            click("t•••@goat.si")
-            assertFalse(texts().toString(), texts().any { "team@goat.si" in it } || has("Search team@goat.si models") || has("Antigravity, team@goat.si"))
+            click("t•••@example.com")
+            assertFalse(texts().toString(), texts().any { "team@example.com" in it } || has("Search team@example.com models") || has("Antigravity, team@example.com"))
         }
     }
 
