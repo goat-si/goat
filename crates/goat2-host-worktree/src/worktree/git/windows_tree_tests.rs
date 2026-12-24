@@ -4,38 +4,38 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use goat2_engine_api::windows_process::is_alive;
+use goat2_engine_api::windows_process::Watch;
 use goat2_host_testkit::held_git::HeldGit;
 
 use super::{CancellationToken, Git, GitFailureReason, GitOptions};
 
 /// A lock that says, when it goes, whether the process below git still ran.
 struct Lock {
-    pid: Arc<OnceLock<u32>>,
+    process: Arc<OnceLock<Watch>>,
     went: Sender<bool>,
 }
 
 impl Drop for Lock {
     fn drop(&mut self) {
-        let running = self.pid.get().is_some_and(|pid| is_alive(*pid));
+        let running = self.process.get().is_none_or(|process| !process.gone());
         let _ = self.went.send(running);
     }
 }
 
-fn lock() -> (Arc<OnceLock<u32>>, Arc<Lock>, Receiver<bool>) {
-    let pid = Arc::new(OnceLock::new());
+fn lock() -> (Arc<OnceLock<Watch>>, Arc<Lock>, Receiver<bool>) {
+    let process = Arc::new(OnceLock::new());
     let (went, seen) = channel();
     let lock = Arc::new(Lock {
-        pid: Arc::clone(&pid),
+        process: Arc::clone(&process),
         went,
     });
-    (pid, lock, seen)
+    (process, lock, seen)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cancelled_run_ends_git_before_its_lock_goes() {
     let held = Arc::new(HeldGit::waiting());
-    let (pid, lock, seen) = lock();
+    let (process, lock, seen) = lock();
     let cancel = CancellationToken::new();
     let run = tokio::spawn({
         let (held, cancel) = (Arc::clone(&held), cancel.clone());
@@ -51,7 +51,7 @@ async fn a_cancelled_run_ends_git_before_its_lock_goes() {
                 .await
         }
     });
-    let _ = pid.set(held.started());
+    process.set(Watch::open(held.started()).unwrap()).unwrap();
     cancel.cancel();
     let error = run.await.unwrap().unwrap_err();
     assert_eq!(error.reason, GitFailureReason::Cancelled);
@@ -62,7 +62,7 @@ async fn a_cancelled_run_ends_git_before_its_lock_goes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dropped_run_ends_git_before_its_lock_goes() {
     let held = Arc::new(HeldGit::waiting());
-    let (pid, lock, seen) = lock();
+    let (process, lock, seen) = lock();
     let run = tokio::spawn({
         let held = Arc::clone(&held);
         async move {
@@ -76,7 +76,7 @@ async fn a_dropped_run_ends_git_before_its_lock_goes() {
                 .await
         }
     });
-    let _ = pid.set(held.started());
+    process.set(Watch::open(held.started()).unwrap()).unwrap();
     run.abort();
     let _ = run.await;
     let running = seen.recv_timeout(Duration::from_secs(10)).unwrap();

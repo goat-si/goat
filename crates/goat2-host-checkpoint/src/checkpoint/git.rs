@@ -308,8 +308,9 @@ impl Git {
             cmd.process_group(0);
         }
         goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
+        goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut cmd);
         // Windows: git and all it starts share a job, which ends with this call unless git exits
-        // by itself (git on PATH there is a wrapper around the real one). No console window either.
+        // by itself (git on PATH there is a wrapper around the real one).
         let (mut child, tree) =
             goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut cmd, |cmd| cmd.spawn())
                 .map_err(GitError::Spawn)?;

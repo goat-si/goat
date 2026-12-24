@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 use goat2_engine_api::spawn_guard::ProcessTree;
 use goat2_host_testkit::held_git::HeldGit;
 
+use super::git_read::finish_read;
 use super::git_status::git_status;
-use super::ignore_rules::{ReadFailure, finish_read};
+use super::ignore_rules::ReadFailure;
 
 fn start(held: &HeldGit) -> (std::process::Child, ProcessTree) {
     let mut git = Command::new("git");
@@ -79,4 +80,27 @@ fn status_reads_an_excludes_file_named_relative_to_the_checkout() {
     let list = git_status(repo.path().to_str().unwrap()).unwrap();
     let paths: Vec<_> = list.entries.iter().map(|e| e.path.as_str()).collect();
     assert_eq!(paths, ["new"]);
+}
+
+#[test]
+fn an_opened_file_says_where_it_really_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let (real, link) = (root.join("real"), root.join("link"));
+    std::fs::create_dir(&real).unwrap();
+    std::fs::write(real.join("page.html"), "<p>1</p>").unwrap();
+    let made = Command::new("cmd")
+        .args(["/C", "mklink", "/J", "link", "real"])
+        .current_dir(dir.path())
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let opened_at = super::search_stream::opened_at;
+    let file = std::fs::File::open(link.join("page.html")).unwrap();
+    assert!(opened_at(&file, &real.join("page.html")));
+    assert!(
+        !opened_at(&file, &link.join("page.html")),
+        "through a junction"
+    );
 }

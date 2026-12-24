@@ -910,7 +910,8 @@ pub(super) async fn run(
     }
     #[cfg(unix)]
     cmd.process_group(0);
-    // Windows: no console window per gh call, and all it starts shares its job.
+    goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut cmd);
+    // Windows: gh and all it starts share a job.
     let (mut child, tree) = ProcessTree::spawn(&mut cmd, |cmd| {
         goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
     })

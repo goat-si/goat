@@ -8,6 +8,7 @@ pub mod anchored;
 pub mod archive;
 pub mod browse;
 pub mod file_io;
+mod git_read;
 pub mod git_status;
 pub mod ignore_rules;
 pub mod list;

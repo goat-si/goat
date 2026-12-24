@@ -154,6 +154,14 @@ fn windows_file_info(file: &File) -> io::Result<(u32, FileIdentity)> {
     ))
 }
 
+/// Whether an open file is the one at `path`, a canonical path: no folder on the way was a link when
+/// it was opened.
+#[cfg(windows)]
+pub(crate) fn opened_at(file: &File, path: &Path) -> bool {
+    windows_final_path(file)
+        .is_ok_and(|real| normalize_windows_path(&real) == normalize_windows_path(path))
+}
+
 #[cfg(windows)]
 fn windows_final_path(file: &File) -> io::Result<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt;

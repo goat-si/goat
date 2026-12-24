@@ -146,10 +146,40 @@ pub fn tokio_output_in_tree(
     let spawned = ProcessTree::spawn(cmd, |cmd| spawn_locked(|| cmd.spawn()));
     async move {
         let (child, tree) = spawned?;
-        let output = child.wait_with_output().await;
-        tree.release();
-        output
+        output_until_exit(child, move || tree.release()).await
     }
+}
+
+/// `child`'s status and all its output, as tokio's `wait_with_output`, with `on_exit` run as soon as it
+/// exited: its output may stay open longer, held by something it started.
+async fn output_until_exit(
+    mut child: tokio::process::Child,
+    on_exit: impl FnOnce(),
+) -> std::io::Result<std::process::Output> {
+    use tokio::io::AsyncReadExt;
+    async fn read_all(
+        stream: Option<impl tokio::io::AsyncRead + Unpin>,
+    ) -> std::io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        if let Some(mut stream) = stream {
+            stream.read_to_end(&mut out).await?;
+        }
+        Ok(out)
+    }
+    child.stdin.take();
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let leader = async {
+        let status = child.wait().await;
+        on_exit();
+        status
+    };
+    // As tokio's: the first error ends the wait (a failed read does not wait for the child).
+    let (status, stdout, stderr) = tokio::try_join!(leader, read_all(stdout), read_all(stderr))?;
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 /// tokio's `Command::status()` with the spawn under the lock: the stdio the caller set, the child
@@ -215,6 +245,9 @@ impl std::ops::DerefMut for OwnedChild {
 pub struct ProcessTree {
     #[cfg(windows)]
     job: std::sync::Arc<Mutex<Option<std::os::windows::io::OwnedHandle>>>,
+    /// The processes [Self::terminate] told to end.
+    #[cfg(windows)]
+    ending: std::sync::Arc<Mutex<Vec<crate::windows_process::Watch>>>,
 }
 
 impl ProcessTree {
@@ -236,6 +269,8 @@ impl ProcessTree {
             Self {
                 #[cfg(windows)]
                 job: std::sync::Arc::new(Mutex::new(Some(job))),
+                #[cfg(windows)]
+                ending: std::sync::Arc::default(),
             },
         ))
     }
@@ -255,6 +290,7 @@ impl ProcessTree {
                     child,
                     Self {
                         job: std::sync::Arc::new(Mutex::new(Some(job))),
+                        ending: std::sync::Arc::default(),
                     },
                 )),
                 Err(error) => {
@@ -301,6 +337,12 @@ impl ProcessTree {
             use windows_sys::Win32::System::JobObjects::TerminateJobObject;
             let job = self.job.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(job) = job.as_ref() {
+                // Watched before they are told to end: from then on the job no longer lists them,
+                // though Windows may still be closing their files.
+                self.ending
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .extend(crate::windows_job::watch_members(job));
                 // SAFETY: the job handle is open while the lock is held.
                 unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
             }
@@ -314,7 +356,8 @@ impl ProcessTree {
     }
 
     /// Whether any process of the tree still runs: `Some` on Windows while the job is open (a
-    /// leader that exited can leave a grandchild), `None` when nothing tells (Unix, or closed).
+    /// leader that exited can leave a grandchild) or a process [Self::terminate] ended is not gone
+    /// yet, `None` when nothing tells (Unix, or closed).
     pub fn alive(&self) -> Option<bool> {
         #[cfg(windows)]
         {
@@ -324,6 +367,10 @@ impl ProcessTree {
                 QueryInformationJobObject,
             };
             let job = self.job.lock().unwrap_or_else(PoisonError::into_inner);
+            let ending = self.ending.lock().unwrap_or_else(PoisonError::into_inner);
+            if ending.iter().any(|process| !process.gone()) {
+                return Some(true);
+            }
             let job = job.as_ref()?;
             // SAFETY: plain data; the call only writes into it.
             let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
@@ -349,33 +396,9 @@ impl ProcessTree {
     /// elsewhere the same as tokio's).
     pub async fn wait_with_output(
         self,
-        mut child: tokio::process::Child,
+        child: tokio::process::Child,
     ) -> std::io::Result<std::process::Output> {
-        use tokio::io::AsyncReadExt;
-        async fn read_all(
-            stream: Option<impl tokio::io::AsyncRead + Unpin>,
-        ) -> std::io::Result<Vec<u8>> {
-            let mut out = Vec::new();
-            if let Some(mut stream) = stream {
-                stream.read_to_end(&mut out).await?;
-            }
-            Ok(out)
-        }
-        child.stdin.take();
-        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-        let leader = async {
-            let status = child.wait().await;
-            self.close();
-            status
-        };
-        // As tokio's: the first error ends the wait (a failed read does not wait for the child).
-        let (status, stdout, stderr) =
-            tokio::try_join!(leader, read_all(stdout), read_all(stderr))?;
-        Ok(std::process::Output {
-            status,
-            stdout,
-            stderr,
-        })
+        output_until_exit(child, move || self.close()).await
     }
 }
 #[cfg(test)]
@@ -419,7 +442,6 @@ mod tests {
         assert!(tokio_status(&mut missing).await.is_err());
     }
 
-    /// Native Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) proof: a child spawned
     /// A std child in a tree that starts a long-lived ping, exits and names it.
     #[cfg(windows)]
     fn left_running() -> (super::ProcessTree, u32) {
@@ -471,8 +493,17 @@ mod tests {
     #[test]
     fn a_terminated_tree_tells_when_it_is_empty() {
         let (tree, pid) = left_running();
+        let ping = crate::windows_process::Watch::open(pid).expect("watch ping");
         tree.terminate();
-        assert!(ends(pid));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while tree.alive() == Some(true) {
+            assert!(std::time::Instant::now() < deadline, "the tree never ended");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(
+            ping.gone(),
+            "the tree read as empty before its process was gone"
+        );
         assert_eq!(tree.alive(), Some(false));
     }
 

@@ -490,6 +490,11 @@ fn open_media_file(real: &Path) -> std::io::Result<Option<(std::fs::File, std::f
     if std::fs::canonicalize(real)? != real {
         return Ok(None);
     }
+    // The checks above name the path; this one asks the open file where it is.
+    #[cfg(windows)]
+    if !crate::files::search_stream::opened_at(&file, real) {
+        return Ok(None);
+    }
     let after = std::fs::symlink_metadata(real)?;
     if !after.is_file() || !same_file(&info, &after) {
         return Ok(None);

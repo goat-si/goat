@@ -79,11 +79,20 @@ fn windows_profile_and_data_overrides() {
         profile.join(".goat2").to_str().unwrap(),
     );
     assert!(profile.join(".goat2/marker").is_file());
-    // Only the test kit writes there: its git config, under .cache.
-    let written: Vec<_> = std::fs::read_dir(other)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .filter(|name| name != ".cache")
-        .collect();
-    assert!(written.is_empty(), "GOAT wrote to HOME: {written:?}");
+    // Only the test kit writes there: its git config.
+    let testkit = other.join(".cache/goat2/scratch/testkit");
+    let mut folders = vec![other];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            assert!(
+                testkit.starts_with(&path) || path.starts_with(&testkit),
+                "GOAT wrote {}",
+                path.display()
+            );
+            if path.is_dir() {
+                folders.push(path);
+            }
+        }
+    }
 }

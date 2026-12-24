@@ -15,13 +15,13 @@ pub struct HeldGit {
     alias: String,
 }
 
-const RECORD: &str = "cat /proc/$$/winpid > held.tmp && mv held.tmp held.pid";
+/// Records the shell and keeps it for a minute, in sleeps so short that none outlives it by much.
+const STAY: &str = "cat /proc/$$/winpid > held.tmp && mv held.tmp held.pid; i=0; while [ $i -lt 300 ]; do sleep 0.2; i=$((i+1)); done";
 
 impl HeldGit {
-    /// Git waits for the process it started. (The last command keeps the shell from replacing itself
-    /// with `sleep`, which would run under another process id.)
+    /// Git waits for the process it started.
     pub fn waiting() -> Self {
-        Self::with(format!("{RECORD}; sleep 60; true"))
+        Self::with(STAY.to_owned())
     }
 
     /// Git exits by itself and leaves the process running, which keeps git's output open when
@@ -33,7 +33,7 @@ impl HeldGit {
             " </dev/null >/dev/null 2>&1"
         };
         Self::with(format!(
-            "sh -c '{RECORD}; sleep 60; true'{to} & while [ ! -e held.pid ]; do sleep 0.1; done"
+            "sh -c '{STAY}'{to} & while [ ! -e held.pid ]; do sleep 0.1; done"
         ))
     }
 

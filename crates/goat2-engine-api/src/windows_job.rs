@@ -2,6 +2,8 @@
 
 use std::os::windows::io::{AsRawHandle, OwnedHandle, RawHandle};
 
+use crate::windows_process::Watch;
+
 /// Keep the returned handle for the lifetime of the child. Callers set kill_on_drop
 /// before spawning so assignment failure also terminates the new process.
 pub fn own(child: &tokio::process::Child) -> std::io::Result<OwnedHandle> {
@@ -43,6 +45,51 @@ pub fn new_kill_on_close_job() -> std::io::Result<std::os::windows::io::OwnedHan
 /// refuses to clear the limit, closing ends them: a job is never left open for them.
 pub(crate) fn release(job: OwnedHandle) {
     let _ = set_limit_flags(&job, 0);
+}
+
+/// Watches on the processes in the job now. One that cannot be watched is left out.
+pub(crate) fn watch_members(job: &OwnedHandle) -> Vec<Watch> {
+    use windows_sys::Win32::Foundation::ERROR_MORE_DATA;
+    use windows_sys::Win32::System::JobObjects::{
+        IsProcessInJob, JobObjectBasicProcessIdList, QueryInformationJobObject,
+    };
+    // JOBOBJECT_BASIC_PROCESS_ID_LIST: two u32 counts, assigned and listed, then the ids as usize.
+    const COUNTS: usize = 8 / size_of::<usize>();
+    let mut list = vec![0usize; COUNTS + 64];
+    loop {
+        // SAFETY: the buffer is writable for the size passed and aligned for the structure.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectBasicProcessIdList,
+                list.as_mut_ptr().cast(),
+                size_of_val(list.as_slice()) as u32,
+                std::ptr::null_mut(),
+            )
+        } != 0;
+        if ok {
+            break;
+        }
+        let more = std::io::Error::last_os_error().raw_os_error() == Some(ERROR_MORE_DATA as i32);
+        if !more || list.len() > 1 << 16 {
+            return Vec::new();
+        }
+        list = vec![0; list.len() * 2];
+    }
+    // SAFETY: the buffer starts with the two counts, which the call filled in.
+    let listed = unsafe { *list.as_ptr().cast::<u32>().add(1) } as usize;
+    list[COUNTS..]
+        .iter()
+        .take(listed)
+        .filter_map(|pid| Watch::open(*pid as u32))
+        .filter(|watch| {
+            // The id may name another process by now: watch only what is in this job.
+            let mut member = 0;
+            // SAFETY: both handles are open and the answer is writable.
+            let asked = unsafe { IsProcessInJob(watch.raw(), job.as_raw_handle(), &mut member) };
+            asked != 0 && member != 0
+        })
+        .collect()
 }
 
 fn set_limit_flags(job: &OwnedHandle, flags: u32) -> std::io::Result<()> {
