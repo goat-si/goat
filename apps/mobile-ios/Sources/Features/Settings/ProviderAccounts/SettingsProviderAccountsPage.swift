@@ -187,6 +187,7 @@ struct SettingsProviderAccountsPage: View {
         }
         ForEach(selected) { provider in
             VStack(alignment: .leading, spacing: 12) {
+                let account = ProviderCreatedAccount(environmentID: environment.id, instanceID: provider.instanceID)
                 SettingsProviderAccountHeader(provider: provider)
                 if !environment.canManageProviders {
                     if provider.modelRoute != "opencodex" {
@@ -195,8 +196,8 @@ struct SettingsProviderAccountsPage: View {
                 } else if provider.modelRoute != "opencodex" && SettingsProviderAccountInclusion.signsInHere(driver: provider.driver, installed: provider.installed, canAuthenticate: provider.canAuthenticate) {
                     SettingsProviderAccountAuthView(
                         environment: environment, provider: provider, client: client,
-                        startsSignIn: created == ProviderCreatedAccount(environmentID: environment.id, instanceID: provider.instanceID),
-                        onSignInStarted: { created = nil }, onChange: { await model.load() }
+                        startsSignIn: created == account,
+                        onSignInStarted: { if created == account { created = nil } }, onChange: { await model.load() }
                     )
                 }
                 if ProviderAccountIdentity.supportsSeparateAccounts(provider.driver) {

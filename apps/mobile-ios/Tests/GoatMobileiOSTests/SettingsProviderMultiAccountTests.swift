@@ -147,6 +147,31 @@ struct SettingsProviderMultiAccountTests {
         #expect(created == "codex_office")
         #expect(!model.adding)
     }
+
+    @Test func aCorrectedFolderIsNotDroppedAfterALostAnswer() async {
+        let source = AccountSource(environment("claudeAgent"))
+        source.losesAnswer = true
+        let model = SettingsAddProviderAccountModel(environment: source.environment, source: source, onChange: {})
+        model.name = "Office"; model.directory = "/wrong"
+        await model.save()
+        source.losesAnswer = false
+        model.directory = "/right"
+        await model.save()
+        guard case let .create(id, .object(fields))? = source.mutations.last else { Issue.record("Expected create"); return }
+        #expect(source.mutations.count == 2)
+        #expect(id == "claudeAgent_office_2")
+        #expect(fields["config"] == .object(["homePath": .string("/right")]))
+    }
+
+    @Test func signInWaitsUntilTheComputerCheckedTheAccount() {
+        func row(_ status: String) -> SettingsProviderAccount {
+            SettingsProviderAccount(instanceID: "claudeAgent_work", driver: "claudeAgent", displayName: "Work", enabled: true, installed: true,
+                authStatus: status, authType: nil, email: nil, canLogout: nil, canAuthenticate: true, documentationURL: nil, modelRoute: nil)
+        }
+        #expect(!SettingsProviderAccountInclusion.canOpenSignIn(row("unknown")))
+        #expect(SettingsProviderAccountInclusion.canOpenSignIn(row("unauthenticated")))
+        #expect(SettingsProviderAccountInclusion.canOpenSignIn(row("authenticated")), "openSignInOnce then finishes without a request")
+    }
 }
 
 /// The frames the phone sends, and what it refuses to send.

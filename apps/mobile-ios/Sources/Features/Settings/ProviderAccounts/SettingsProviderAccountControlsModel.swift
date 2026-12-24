@@ -109,7 +109,7 @@ final class SettingsAddProviderAccountModel {
     private(set) var errorMessage: String?
     private(set) var pending = false
     /// The account asked for when the answer got lost. The computer may have added it all the same.
-    private var unconfirmed: (id: String, driver: String, name: String)?
+    private var unconfirmed: (id: String, driver: String, name: String, folder: String)?
     @ObservationIgnored private let source: any SettingsProviderConfigurationServing
     @ObservationIgnored private let onCreated: @MainActor (String) -> Void
     @ObservationIgnored private let onChange: @MainActor () async -> Void
@@ -121,7 +121,7 @@ final class SettingsAddProviderAccountModel {
     var drivers: [String] { SettingsProviderAccountPlan.drivers(in: environment) }
     var hasConfigFolder: Bool { driver == "claudeAgent" }
     var enabled: Bool { environment.canManageProviders && environment.canMutateProviderInstance && !pending }
-    func cancel() { adding = false; errorMessage = nil }
+    func cancel() { adding = false; errorMessage = nil; unconfirmed = nil }
 
     func save() async {
         guard enabled else { return }
@@ -133,17 +133,17 @@ final class SettingsAddProviderAccountModel {
             guard latest.canManageProviders, latest.canMutateProviderInstance, ProviderAccountIdentity.supportsSeparateAccounts(driver) else { return }
             let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !label.isEmpty else { errorMessage = ProviderAccountL10n.text("Enter a name for this account.", "계정 이름을 입력하세요."); return }
+            let folder = hasConfigFolder ? directory.trimmingCharacters(in: .whitespacesAndNewlines) : ""
             let id: String
-            if let earlier = unconfirmed, earlier.driver == driver, earlier.name == label,
+            if let earlier = unconfirmed, earlier.driver == driver, earlier.name == label, earlier.folder == folder,
                latest.providers.contains(where: { $0.instanceID == earlier.id && $0.driver == driver && $0.displayName == label }) {
                 // The first try worked and only its answer was lost, so a second account would be a duplicate.
                 id = earlier.id
             } else {
                 id = SettingsProviderAccountPlan.instanceID(driver: driver, name: label, existingIDs: SettingsProviderAccountPlan.occupiedIDs(in: latest))
                 var fields: [String: SettingsProviderJSONValue] = ["driver": .string(driver), "enabled": .bool(true), "displayName": .string(label)]
-                let folder = directory.trimmingCharacters(in: .whitespacesAndNewlines)
-                if hasConfigFolder, !folder.isEmpty { fields["config"] = .object(["homePath": .string(folder)]) }
-                unconfirmed = (id, driver, label)
+                if !folder.isEmpty { fields["config"] = .object(["homePath": .string(folder)]) }
+                unconfirmed = (id, driver, label, folder)
                 let saved = try await source.mutate(environmentID: environment.id, mutation: .create(instanceID: id, instance: .object(fields)))
                 guard saved.id == environment.id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
             }

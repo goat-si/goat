@@ -68,3 +68,4 @@ This lane does not touch the catalog. The strings below go through `ProviderAcco
 | `source:Could not change the color.` | 색상을 변경하지 못했습니다. |
 | `source:You can see and refresh the accounts on %1$@ here. Add, remove or sign in to accounts in GOAT on that computer.` | 여기에서 %1$@의 계정을 보고 새로고침할 수 있습니다. 계정 추가, 제거, 로그인은 그 컴퓨터의 GOAT에서 진행하세요. |
 | `source:Use account %1$@` | %1$@ 계정 사용 |
+| `source:%1$@ is paused on the computer` | 컴퓨터에서 %1$@ 계정이 일시 중지되었습니다 |

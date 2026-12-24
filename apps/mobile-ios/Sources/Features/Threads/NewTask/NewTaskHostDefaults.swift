@@ -135,7 +135,11 @@ extension NewTaskDraftViewModel {
         let offered = envModels.models.filter {
             $0.id == config.modelID && (config.providerInstanceID == nil || $0.providerInstanceID == nil || $0.providerInstanceID == config.providerInstanceID)
         }
-        if offered.contains(where: { !$0.isUnavailable }) { return nil }
+        if offered.contains(where: \.canStartWork) { return nil }
+        if let paused = offered.first(where: { !$0.isUnavailable }) {
+            let name = paused.providerLabel
+            return .providerNotReady(ProviderAccountL10n.text("\(name) is paused on the computer", "컴퓨터에서 \(name) 계정이 일시 중지되었습니다"))
+        }
         if let option = offered.first { return .providerNotReady(option.subtitle ?? option.providerLabel) }
         if config.modelID.localizedCaseInsensitiveContains("antigravity") || config.modelLabel.localizedCaseInsensitiveContains("antigravity") {
             return .antigravityUnavailable

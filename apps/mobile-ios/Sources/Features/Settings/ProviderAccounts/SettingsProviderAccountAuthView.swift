@@ -31,7 +31,7 @@ struct SettingsProviderAccountAuthView: View {
     private let startsSignIn: Bool
     private let onSignInStarted: @MainActor () -> Void
     private var readyToStart: Bool {
-        startsSignIn && model.state != nil && !model.pending && provider.enabled && provider.installed && provider.canAuthenticate == true
+        startsSignIn && model.state != nil && !model.pending && SettingsProviderAccountInclusion.canOpenSignIn(provider)
     }
     private var signedIn: Bool { model.signedIn(status: provider.authStatus) }
     private var signInURL: String? {

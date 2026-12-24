@@ -143,5 +143,13 @@ struct ProviderAccountIdentityTests {
             entry("claudeAgent", "claudeAgent"), entry("codex", "codex"), entry("codex-2", "codex"), entry("codex-3", "codex", name: "Codex"),
         ]], environmentID: "mac")
         #expect(models(catalog).map(\.providerLabel) == ["Claude", "Codex", "Codex 2", "Codex 3"])
+
+        func linked(_ provider: String) -> [String?] { NewTaskFlowStore.linkedModels(models(catalog), provider: provider).map(\.providerInstanceID) }
+        #expect(linked("claudeAgent") == ["claudeAgent"], "a link that names the driver still finds the renamed account")
+        #expect(linked("claude") == ["claudeAgent"])
+        #expect(linked("codex-2") == ["codex-2"])
+        #expect(linked("codex") == ["codex"], "the account with that id comes before others of the driver")
+        catalog.updateAccountSettings(from: ["settings": ["pausedAccounts": ["codex": ["codex"]]]], environmentID: "mac")
+        #expect(linked("codex") == ["codex-2", "codex-3"], "a link never starts work on a paused account")
     }
 }

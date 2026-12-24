@@ -11,6 +11,11 @@ enum SettingsProviderAccountInclusion {
     static func includes(driver: String, installed: Bool, canAuthenticate: Bool?) -> Bool {
         signsInHere(driver: driver, installed: installed, canAuthenticate: canAuthenticate) || supportsHome(driver: driver)
     }
+    /// A new account's sign-in can open by itself. The computer lists the account before it has checked it ("unknown"), and a
+    /// Claude folder that is signed in already must not start another flow.
+    static func canOpenSignIn(_ provider: SettingsProviderAccount) -> Bool {
+        provider.enabled && provider.installed && provider.canAuthenticate == true && provider.authStatus.lowercased() != "unknown"
+    }
     /// Every account the person uses, also on a computer where the phone can only read them (`isAdded`, providers/view.ts).
     static func showsAccount(_ provider: SettingsProviderAccount) -> Bool {
         includes(driver: provider.driver, installed: provider.installed, canAuthenticate: provider.canAuthenticate)

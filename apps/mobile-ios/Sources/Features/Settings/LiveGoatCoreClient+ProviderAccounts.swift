@@ -569,7 +569,8 @@ extension LiveGoatCoreClient {
     }
 
     public func setProviderAccountAccent(environmentID: String, instanceID: String, accentColor: String?) async throws {
-        _ = try providerSnapshot(environmentID)
+        // The colour is the phone's own, so it is kept while the computer is out of reach too.
+        guard lock.withLock({ pairedMachines[environmentID] != nil }) else { throw GoatCoreError.environmentOffline(environmentID: environmentID) }
         frames.catalog.accents.choose(accentColor, environmentID: environmentID, instanceID: instanceID)
         frames.providerAccountsStore.refreshAccents(environmentID, accents: frames.catalog.accents)
         frames.catalog.refreshProviderPresentation()
