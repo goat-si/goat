@@ -33,7 +33,7 @@
 //!   not one of `GOAT_ACP_FORK_KNOWN_MESSAGES` (comma separated).
 //! - `GOAT_ACP_MCP_PRELOAD_MISSES=<n>` (GOAT 2): the first n session/new, load or resume calls answer without
 //!   GOAT's tools, as `agy` does when an MCP server is slower than its preload limit. Later calls (and every
-//!   call by default) model a finished preload: the bridge's file in `GOAT_ACP_MCP_READY_DIR`.
+//!   call by default) model a finished preload: the bridge's report in `GOAT_ACP_MCP_READY_DIR`.
 //! - `GOAT_ACP_FAIL_SETUP_FROM=<n>` (GOAT 2): the nth such call and every later one answer -32602 "Session not found".
 //! - `GOAT_ACP_FX=1` (GOAT 2): the fx profile; `GOAT_ACP_FX_MODES` lists the modes (default
 //!   `ask,code`), the session reports `ask`.
@@ -46,8 +46,9 @@
 //!   exits 1.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
+use goat2_acp_mcp_bridge::ready::ToolsReady;
 use serde_json::{Value, json};
 
 use super::{Agent, env, flag};
@@ -73,7 +74,8 @@ fn preload_goat_tools(params: &Value) -> bool {
         .find(|var| var["name"] == "GOAT_ACP_MCP_READY_DIR")
         .and_then(|var| var["value"].as_str());
     if let Some(dir) = ready_dir {
-        let _ = std::fs::write(std::path::Path::new(dir).join("mock-bridge"), b"");
+        static BRIDGE: OnceLock<ToolsReady> = OnceLock::new();
+        BRIDGE.get_or_init(|| ToolsReady::new(dir)).delivered();
     }
     true
 }

@@ -43,27 +43,30 @@ repeating the notice. So GOAT keeps the clarification and the wire filter, and t
 
 ## Plan
 1. **Host listing** (`goat2-host-mcp`): `tools/list` resolves the media gate only for the Full listing. Core output is unchanged.
-2. **Bridge** (`goat2-acp-mcp-bridge`): when `GOAT_ACP_MCP_READY_DIR` is set, the bridge keeps one empty file of its own
-   there (process id plus a random part) for as long as the agent has GOAT's tools. It creates the file after a
-   `tools/list` result was written and flushed, and removes it when its stdin closes. One lock covers "closed" and
-   "create", so a result written after stdin closed never creates the file. A missing folder is ignored and never made.
-   Only a `tools/list` answer has a `result.tools` array, so no request ids are tracked.
+2. **Bridge** (`goat2-acp-mcp-bridge`, new `ready.rs`): when `GOAT_ACP_MCP_READY_DIR` is set, the bridge keeps one empty file
+   there, named after its process id, for as long as the agent has GOAT's tools. It creates and locks the file after a
+   `tools/list` result was written and flushed, and removes it when its stdin closes. A result written after stdin closed
+   never creates the file. GOAT counts only locked files, and the system drops the lock when a process dies, so a bridge
+   that was killed before it cleaned up does not count. A missing folder is ignored and never made. Only a `tools/list`
+   answer has a `result.tools` array, so no request ids are tracked.
 3. **Engine gate** (`goat2-engine-acp`, new `engine/mcp_ready.rs`): an opt-in flavor hook, on for Antigravity only, and only
    when the built-in server is sent as stdio. The handshake makes a private folder (`private_fs::create_private_dir_all`:
    0700 on Unix, owner-only descriptor on Windows) and adds its path to that server's env once, before the first setup
-   call, so every attempt in the process sends identical `mcpServers`. After setup it waits up to 500 ms for a file. If
+   call, so every attempt in the process sends identical `mcpServers`. If the folder cannot be made, the session opens
+   unchecked, as today. After setup the gate waits up to 500 ms for a locked file. If
    there is none it repeats `session/resume` for the same session, at most twice, within 20 s in total.
    - A repeat needs `sessionCapabilities.resume`. Without it the gate never falls back to `session/load`.
    - A refused repeat (send gate) fails the start as today. Any other error keeps the first setup and goes to step 4, so
      a repeat can never retire a session or start a sign-in. A dead process fails at the next write, as today.
-   - `resume_id` keeps its first value, so the preamble and the idle marker are decided as before. The marker is taken after
-     the gate.
+   - `resume_id` keeps its first value, so the preamble and the idle marker are decided as before, and the first setup's
+     result is kept. The gate runs before the session id is recorded, so a refused repeat leaves the idle marker for the
+     start that follows.
    - No repeat starts once `shared.stopping` is set.
    - A drop guard removes the folder, also when the handshake is cancelled.
-   - Probes, text generation and sign-in runs are excluded. The wait is a factory setting, not an `AcpTimeouts` field.
-4. **When the tools still do not load**: start anyway. The warning is kept in the session state and emitted once as a
-   `SystemNotice` when the first turn exists. Refusing would block every Antigravity thread where an administrator disabled
-   MCP servers.
+   - Probes, text generation and sign-in runs are excluded. The waits are constants of the module.
+4. **When the tools still do not load**: start anyway. The warning is kept in the session state and emitted once, with the
+   first update of a turn the agent received, so a turn whose prompt was refused never carries it. Refusing would block every Antigravity thread where an administrator disabled
+   MCP servers. There the warning returns after every recycle. That is accepted, because it is true each time.
 5. **Notice**: no behavior change. Update the provenance comment, and test that a repeated resume sends the clarification once.
 
 Every surface reached: new, resume and stale-resume fallback in the handshake; send gate (a refused repeat stays refused);
@@ -75,11 +78,12 @@ that arrives after `agy` gave up would count as ready. It also adds host-core li
 ## Tests (red first)
 - Host: a Core `tools/list` never asks for the media service; the Full listing still does.
 - Bridge: the real binary creates its file only after a `tools/list` result, not after `initialize` or an error. It removes
-  the file when stdin closes, and a result that arrives after stdin closed leaves no file.
-- Mock agent (fixture change): the Antigravity mock models a finished preload by creating a file in the ready folder before it
+  the file when stdin closes. Unit tests cover a late result, a killed bridge's file and a missing folder.
+- Mock agent (fixture change): the Antigravity mock models a finished preload by using the bridge's own report before it
   answers setup. `GOAT_ACP_MCP_PRELOAD_MISSES=<n>` skips it for the first n setup calls. Existing assertions stay unchanged.
 - Engine: idle recycle, resume with a missed preload, a second resume with
   identical `mcpServers` before the first prompt, clarification exactly once, false wire notice filtered.
+- Engine: a refused repeat fails the start, and the next start still sends the clarification.
 - Engine: healthy resume sends one `session/resume` (guard, passes today); a repeat that fails keeps the session; tools that never load give two repeats, one warning and a running turn.
 
 ## Audits
@@ -87,6 +91,34 @@ that arrives after `agy` gave up would count as ready. It also adds host-core li
   lives only while stdin is open, backed by the shutdown-order probe). Existing tests would fail (fixed: mock fixture).
   The P2 findings on failed repeats, time and Stop, the lost warning, stdio only, cleanup and test timing are in the plan above.
   Clearing the file before each repeat was not adopted: a repeat with loaded tools lists nothing, so it would never return.
+- Plan round 2 (same auditor): PASS, five P2. A killed bridge's file (now locked), the idle marker after a refused repeat,
+  the warning on a refused turn and an unavailable folder are fixed. The repeated warning is accepted above.
 
 ## Verification
-Pending.
+Red first, commit `0be8f75761` (tests, mock and plan only): the bridge test, the host listing test and four engine tests failed for
+the reasons above. The healthy-resume guard and all older tests passed.
+
+Live, GOAT's engine with the shipped bridge and `agy` 1.6.3, where the first `tools/list` after the idle recycle takes 8 s:
+
+| | First resumed turn | Next turn | Resume time |
+|---|---|---|---|
+| Gate off | `mcp_goat_goat_call` is not available | works | 7.3 s |
+| Gate on | works | works | 8.0 s |
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all -- --check` | exit 0 |
+| `cargo clippy --all-targets -- -D warnings` on the five crates below | exit 0 |
+| `cargo test` on `goat2-acp-mcp-bridge`, `goat2-engine-acp`, `goat2-host-mcp`, `goat2-engine-cursor`, `goat2-host-engines` | 2066 passed, 7 failed |
+| `pnpm check:ratchets`, `pnpm check:parity`, `scripts/check-layers.py --manifests` | exit 0, no limit changed |
+
+The 7 failures are all `mcp::stdio_pool::tests` in `goat2-host-mcp` (request timeouts). The same 7 fail with that crate at
+`origin/goat2` on the same Mac.
+
+- NOT RUN: Linux and Windows. The file lock and the folder permissions use the standard library and `private_fs`.
+- NOT RUN: a packaged app, and the machines that reported the problem.
+- NOT RUN: `cargo test --workspace` and the opt-in CI jobs.
+
+## Open
+- `agy` should not answer `session/resume` with success after a failed preload, and should not announce a server restart after a
+  clean exit. Neither was reported upstream.

@@ -4,8 +4,9 @@ use goat2_contracts::{EngineConfig, EngineRef, ModelSelection, RuntimeMode, Turn
 use goat2_engine_acp::agents::antigravity::Antigravity;
 use goat2_engine_acp::{AcpEngineFactory, McpBridgeCommand};
 use goat2_engine_api::{
-    EngineEvent, EngineFactory, EngineHandle, EngineInput, LaunchSpec, McpEndpoint, ProviderTarget,
-    SessionSpec, TurnOutcome, TurnSettings, TurnStartResult,
+    EngineEvent, EngineFactory, EngineHandle, EngineInput, Instructions, LaunchSpec, McpEndpoint,
+    ProviderTarget, SendGate, SendPermit, SendRefused, SessionSpec, TurnOutcome, TurnSettings,
+    TurnStartResult,
 };
 use serde_json::{Value, json};
 use std::{
@@ -743,4 +744,70 @@ async fn a_new_session_loads_goat_tools_before_the_first_prompt() {
         entries[1]["params"]["mcpServers"]
     );
     assert_eq!(missing_tools_warnings(&events), 0);
+}
+
+/// Allows this many gated writes, then refuses (memory was turned off in between).
+struct AllowsFirst(std::sync::atomic::AtomicUsize);
+
+#[async_trait::async_trait]
+impl SendGate for AllowsFirst {
+    async fn acquire(&self) -> Result<SendPermit, SendRefused> {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.0
+            .fetch_update(SeqCst, SeqCst, |left| left.checked_sub(1))
+            .map(|_| SendPermit::new(()))
+            .map_err(|_| SendRefused)
+    }
+}
+
+/// A repeat carries the session's instructions, so the send gate can refuse it. The start then fails like
+/// a refused first setup, and the next start still knows that the agent was recycled while idle.
+#[tokio::test]
+async fn a_refused_repeat_fails_the_start_and_keeps_the_idle_recycle_known() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("w");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let factory = factory();
+    let engine_ref = idle_recycled(&factory, dir.path(), &cwd).await;
+    let script = plain_turn(dir.path(), "resumed.jsonl");
+
+    let refused_log = dir.path().join("refused.log");
+    let missed = target(
+        &refused_log,
+        &[
+            ("GOAT_ACP_SCRIPT", script.to_str().unwrap()),
+            ("GOAT_ACP_ANTIGRAVITY_APPEND", "1"),
+            ("GOAT_ACP_MCP_PRELOAD_MISSES", "1"),
+        ],
+    );
+    let with_memory = SessionSpec {
+        instructions: Some(Instructions {
+            append_system_prompt: Some("<goat_memory>Prefers Rust</goat_memory>".into()),
+            first_message_preamble: None,
+        }),
+        ..spec(&cwd, &missed, Some(engine_ref.clone()))
+    };
+    // The process start and the first session/resume pass; the repeat does not.
+    let gate = Arc::new(AllowsFirst(std::sync::atomic::AtomicUsize::new(2)));
+    let refused = factory.start_gated(with_memory, Some(gate)).await;
+    assert!(refused.is_err(), "a refused repeat must fail the start");
+    assert_eq!(
+        methods(&setup_and_prompts(&refused_log)),
+        ["session/resume"]
+    );
+
+    let log = dir.path().join("resumed.log");
+    let resumed = target(&log, &[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]);
+    let mut handle = factory
+        .start(spec(&cwd, &resumed, Some(engine_ref)))
+        .await
+        .expect("resume without memory");
+    let (outcome, _) = run_turn(&mut handle, "continue").await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    handle.session.shutdown().await;
+    let clarifications = prompt_texts_from_log(&log)[0]
+        .iter()
+        .filter(|text| text.contains("did not restart"))
+        .count();
+    assert_eq!(clarifications, 1);
 }
