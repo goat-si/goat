@@ -529,6 +529,12 @@ where
     (task, dials)
 }
 
+/// Lets this much simulated time pass: every caller runs on the paused clock.
+async fn simulated(time: Duration) {
+    // discipline-allow: test-fixed-sleep simulated time on a paused clock
+    tokio::time::sleep(time).await;
+}
+
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -552,7 +558,7 @@ fn gaps(dials: &[tokio::time::Instant]) -> Vec<Duration> {
 async fn links_that_drop_at_once_are_dialed_less_and_less_often() {
     let hub = RemoteCards::new(NonZeroUsize::new(10).unwrap());
     let (task, dials) = scripted(&hub, |_tx| async {});
-    tokio::time::sleep(Duration::from_secs(3600)).await;
+    simulated(Duration::from_secs(3600)).await;
     task.abort();
     let gaps = gaps(&dials.lock().unwrap());
     assert!(
@@ -580,9 +586,9 @@ async fn a_link_that_keeps_working_for_twenty_seconds_is_back_within_fifteen() {
     let hub = RemoteCards::new(NonZeroUsize::new(10).unwrap());
     let (task, dials) = scripted(&hub, |tx| async move {
         let _ = tx.send(caught_up(1));
-        tokio::time::sleep(Duration::from_secs(20)).await;
+        simulated(Duration::from_secs(20)).await;
     });
-    tokio::time::sleep(Duration::from_secs(1800)).await;
+    simulated(Duration::from_secs(1800)).await;
     task.abort();
     let gaps = gaps(&dials.lock().unwrap());
     assert!(gaps.len() > 45, "{} dials", gaps.len());
@@ -601,9 +607,9 @@ async fn replays_that_are_always_refused_do_not_redial_in_a_tight_loop() {
         // Announced under one epoch, ended under another: the projection refuses the stream.
         let _ = tx.send(SourceFrame::Reset(Epoch::new("a")));
         let _ = tx.send(caught_up(1));
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        simulated(Duration::from_millis(100)).await;
     });
-    tokio::time::sleep(Duration::from_secs(600)).await;
+    simulated(Duration::from_secs(600)).await;
     task.abort();
     let gaps = gaps(&dials.lock().unwrap());
     assert!(gaps.len() > 10, "it keeps trying: {}", gaps.len());
@@ -637,7 +643,7 @@ async fn a_bulk_delete_over_the_cap_replays_at_most_every_five_seconds() {
             }
             let _ = tx.send(caught_up(seq.load(SeqCst)));
             while !tx.is_closed() {
-                tokio::time::sleep(Duration::from_millis(200)).await;
+                simulated(Duration::from_millis(200)).await;
                 let i = left.load(SeqCst);
                 if i > 1 {
                     left.store(i - 1, SeqCst);
@@ -650,7 +656,7 @@ async fn a_bulk_delete_over_the_cap_replays_at_most_every_five_seconds() {
         }
     });
     // Less than the 40 s the deletes take, so one is always waiting.
-    tokio::time::sleep(Duration::from_secs(35)).await;
+    simulated(Duration::from_secs(35)).await;
     task.abort();
     let gaps = gaps(&dials.lock().unwrap());
     assert!(gaps.len() >= 4, "freed places are still refilled: {gaps:?}");
@@ -746,7 +752,7 @@ async fn refills_do_not_keep_a_working_link_from_counting_as_stable() {
                 ))));
             }
             let _ = tx.send(caught_up(n * 10));
-            tokio::time::sleep(Duration::from_secs(10)).await;
+            simulated(Duration::from_secs(10)).await;
             // Every sixth link drops; the others end in a refill.
             if !n.is_multiple_of(6) {
                 let _ = tx.send(SourceFrame::Removed {
@@ -757,7 +763,7 @@ async fn refills_do_not_keep_a_working_link_from_counting_as_stable() {
             }
         }
     });
-    tokio::time::sleep(Duration::from_secs(1200)).await;
+    simulated(Duration::from_secs(1200)).await;
     task.abort();
     let gaps = gaps(&dials.lock().unwrap());
     assert!(gaps.len() > 100, "{} links", gaps.len());
@@ -804,7 +810,7 @@ async fn failed_dials_do_not_slow_the_first_retry_of_a_link_that_dropped() {
         Arc::new(Mutex::new(LinkStats::default())),
     ));
     while dials.lock().unwrap().len() < 7 {
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        simulated(Duration::from_secs(1)).await;
     }
     link.abort();
     let gaps = gaps(&dials.lock().unwrap());

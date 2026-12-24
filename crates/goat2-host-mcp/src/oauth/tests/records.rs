@@ -448,6 +448,7 @@ async fn requests_with_an_unwritable_store(status: axum::http::StatusCode) -> Op
         if hits.load(Ordering::SeqCst) >= 2 {
             break;
         }
+        // discipline-allow: test-fixed-sleep bounded polling for the first two requests
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     // discipline-allow: test-fixed-sleep the window in which a loop without a wait sends hundreds
