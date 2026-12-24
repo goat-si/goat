@@ -5,10 +5,15 @@ import {
   applyWindowsAppUserModelId,
   canInstallDesktopTray,
   desktopAppUserModelId,
+  desktopToastActivatorClsid,
   safeInstallDesktopTray,
+} from "./desktopPlatformIdentity.ts";
+import {
+  maintainWindowsStartMenu,
+  removeStaleElectronShortcut,
   syncWindowsStartMenuShortcutAumid,
   windowsStartMenuShortcutPath,
-} from "./desktopPlatformIdentity.ts";
+} from "./windowsStartMenu.ts";
 
 describe("desktopPlatformIdentity", () => {
   it("maps each desktop channel to a distinct Windows AUMID", () => {
@@ -17,8 +22,17 @@ describe("desktopPlatformIdentity", () => {
     assert.equal(desktopAppUserModelId(desktopChannelIdentity("dev")), "si.goat.goat2.dev");
   });
 
-  it("applies AppUserModelID on Windows only", () => {
+  it("gives each channel its own fixed toast activator CLSID", () => {
+    const ids = (["stable", "nightly", "dev"] as const).map((channel) => desktopToastActivatorClsid(desktopChannelIdentity(channel)));
+    for (const id of ids) assert.match(id, /^\{[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}\}$/u);
+    assert.equal(new Set(ids).size, 3);
+  });
+
+  it("applies AppUserModelID and the toast activator CLSID on Windows only", () => {
     const calls: string[] = [];
+    const setToastActivatorCLSID = (id: string) => {
+      calls.push(id);
+    };
     assert.equal(
       applyWindowsAppUserModelId({
         platform: "darwin",
@@ -26,6 +40,7 @@ describe("desktopPlatformIdentity", () => {
         setAppUserModelId: (id) => {
           calls.push(id);
         },
+        setToastActivatorCLSID,
       }),
       null,
     );
@@ -38,10 +53,11 @@ describe("desktopPlatformIdentity", () => {
         setAppUserModelId: (id) => {
           calls.push(id);
         },
+        setToastActivatorCLSID,
       }),
       "si.goat.goat2.nightly",
     );
-    assert.deepEqual(calls, ["si.goat.goat2.nightly"]);
+    assert.deepEqual(calls, ["si.goat.goat2.nightly", desktopToastActivatorClsid(desktopChannelIdentity("nightly"))]);
   });
 
   it("uses displayName for the Windows Start Menu shortcut path", () => {
@@ -54,17 +70,18 @@ describe("desktopPlatformIdentity", () => {
   });
 
   it("stamps PKEY_AppUserModel_ID onto a matching Start Menu shortcut when missing or outdated", () => {
+    const toastActivatorClsid = desktopToastActivatorClsid(desktopChannelIdentity("nightly"));
     const writes: Array<{
       path: string;
       op: "update";
-      opts: { target: string; appUserModelId: string };
+      opts: { target: string; appUserModelId: string; toastActivatorClsid: string };
     }> = [];
     const writeShortcutLink = (
       path: string,
       op: "update",
-      opts: { readonly target: string; readonly appUserModelId: string },
+      opts: { readonly target: string; readonly appUserModelId: string; readonly toastActivatorClsid: string },
     ) => {
-      writes.push({ path, op, opts: { target: opts.target, appUserModelId: opts.appUserModelId } });
+      writes.push({ path, op, opts: { ...opts } });
       return true;
     };
 
@@ -88,6 +105,7 @@ describe("desktopPlatformIdentity", () => {
     assert.deepEqual(writes[0]?.opts, {
       target: "C:\\Users\\jun\\AppData\\Local\\Programs\\GOAT 2 (Nightly)\\GOAT 2 (Nightly).exe",
       appUserModelId: "si.goat.goat2.nightly",
+      toastActivatorClsid,
     });
 
     // Already stamped -> no rewrite.
@@ -103,12 +121,34 @@ describe("desktopPlatformIdentity", () => {
         readShortcutLink: () => ({
           target: "C:\\Users\\jun\\AppData\\Local\\Programs\\GOAT 2 (Nightly)\\GOAT 2 (Nightly).exe",
           appUserModelId: "si.goat.goat2.nightly",
+          toastActivatorClsid: toastActivatorClsid.toLowerCase(),
         }),
         writeShortcutLink,
       }),
       false,
     );
     assert.equal(writes.length, 0);
+
+    // Right AUMID but a random CLSID an earlier Electron run wrote -> rewritten once.
+    assert.equal(
+      syncWindowsStartMenuShortcutAumid({
+        platform: "win32",
+        isPackaged: true,
+        identity: desktopChannelIdentity("nightly"),
+        execPath: "C:\\GOAT 2 (Nightly).exe",
+        appDataDir: "C:\\Users\\jun\\AppData\\Roaming",
+        existsSync: () => true,
+        readShortcutLink: () => ({
+          target: "C:\\GOAT 2 (Nightly).exe",
+          appUserModelId: "si.goat.goat2.nightly",
+          toastActivatorClsid: "{FE9EC762-8AE2-4520-A0C6-27C6D9E00E1D}",
+        }),
+        writeShortcutLink,
+      }),
+      true,
+    );
+    assert.equal(writes[0]?.opts.toastActivatorClsid, toastActivatorClsid);
+    writes.length = 0;
 
     // Shortcut pointing to another exe -> untouched.
     assert.equal(
@@ -125,6 +165,100 @@ describe("desktopPlatformIdentity", () => {
       false,
     );
     assert.equal(writes.length, 0);
+  });
+
+  describe("removeStaleElectronShortcut (#7235)", () => {
+    const execPath = "C:\\Users\\jun\\AppData\\Local\\Programs\\GOAT 2 (Nightly)\\GOAT 2 (Nightly).exe";
+    const ours = { target: execPath, appUserModelId: "si.goat.goat2.nightly" };
+    const run = (over: Partial<Parameters<typeof removeStaleElectronShortcut>[0]> = {}) => {
+      const removed: string[] = [];
+      const logs: string[] = [];
+      const result = removeStaleElectronShortcut({
+        platform: "win32",
+        identity: desktopChannelIdentity("nightly"),
+        execPath,
+        appDataDir: "C:\\Users\\jun\\AppData\\Roaming",
+        existsSync: () => true,
+        readShortcutLink: () => ours,
+        removeFile: (path) => {
+          removed.push(path);
+        },
+        log: (line) => {
+          logs.push(line);
+        },
+        ...over,
+      });
+      return { result, removed, logs };
+    };
+
+    it("removes Electron.lnk when both its target and its AppUserModelID are this app's", () => {
+      const { result, removed } = run();
+      assert.equal(result, true);
+      assert.equal(removed.length, 1);
+      assert.match(removed[0] ?? "", /Start Menu[\\/]Programs[\\/]Electron\.lnk$/u);
+      assert.equal(run({ readShortcutLink: () => ({ ...ours, target: execPath.toUpperCase().replaceAll("\\", "/") }) }).result, true);
+    });
+
+    it("never touches a shortcut that is not provably this app's", () => {
+      const foreign = [
+        { target: "C:\\Other\\electron.exe", appUserModelId: "com.example.other" },
+        { target: "C:\\Other\\electron.exe", appUserModelId: "si.goat.goat2.nightly" },
+        { target: execPath, appUserModelId: "com.example.other" },
+        { target: execPath, appUserModelId: "si.goat.goat2" },
+        { target: execPath, appUserModelId: "" },
+        { target: execPath },
+        { target: "", appUserModelId: "si.goat.goat2.nightly" },
+        { appUserModelId: "si.goat.goat2.nightly" },
+        {},
+      ];
+      for (const link of foreign) {
+        const { result, removed } = run({ readShortcutLink: () => link });
+        assert.deepEqual([result, removed], [false, []], JSON.stringify(link));
+      }
+    });
+
+    it("does nothing off Windows, without APPDATA, without the file, or when the link cannot be read or removed", () => {
+      assert.deepEqual(run({ platform: "darwin" }).removed, []);
+      assert.deepEqual(run({ appDataDir: undefined }).removed, []);
+      assert.deepEqual(run({ existsSync: () => false }).removed, []);
+      const unreadable = run({ readShortcutLink: () => { throw new Error("bad link"); } });
+      assert.deepEqual([unreadable.result, unreadable.removed, unreadable.logs.length], [false, [], 1]);
+      const locked = run({ removeFile: () => { throw new Error("EBUSY"); } });
+      assert.deepEqual([locked.result, locked.logs.length], [false, 1]);
+    });
+
+    for (const isPackaged of [true, false]) {
+      it(isPackaged ? "a packaged app stamps its shortcut and cleans up at startup" : "an unpackaged run cleans up at startup and again on quit", () => {
+        const links = new Map(["GOAT 2 (Nightly).lnk", "Electron.lnk"].map((name) => [name, { ...ours, toastActivatorClsid: "" }]));
+        const nameOf = (path: string) => path.split(/[\\/]/u).at(-1) ?? "";
+        const quit: Array<() => void> = [];
+        const written: string[] = [];
+        maintainWindowsStartMenu(
+          {
+            app: { isPackaged, once: (_event, listener) => quit.push(listener) },
+            shell: {
+              readShortcutLink: (path) => links.get(nameOf(path)) ?? {},
+              writeShortcutLink: (path) => written.push(nameOf(path)) > 0,
+            },
+          },
+          desktopChannelIdentity("nightly"),
+          () => undefined,
+          {
+            platform: "win32",
+            execPath,
+            appDataDir: "C:\\Roaming",
+            existsSync: (path) => links.has(nameOf(String(path))),
+            removeFile: (path) => void links.delete(nameOf(path)),
+          },
+        );
+        assert.deepEqual([...links.keys()], ["GOAT 2 (Nightly).lnk"]);
+        assert.deepEqual(written, isPackaged ? ["GOAT 2 (Nightly).lnk"] : []);
+        assert.equal(quit.length, isPackaged ? 0 : 1);
+        links.set("Electron.lnk", { ...ours, toastActivatorClsid: "" });
+        for (const listener of quit) listener();
+        assert.equal(links.has("Electron.lnk"), isPackaged);
+      });
+    }
   });
 
   it("guards Linux headless tray installation and catches tray errors", () => {

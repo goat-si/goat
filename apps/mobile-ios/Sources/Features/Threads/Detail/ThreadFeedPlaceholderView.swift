@@ -14,7 +14,9 @@ struct ThreadFeedPlaceholderView: View {
     let detail: String
 
     /// RN `ThreadFeed.tsx:965-984`: a ready thread with nothing in it and no work running.
-    static let empty = (title: "No conversation yet", detail: "Ask the agent to inspect the repo, run a command, or continue the active thread.")
+    static var empty: (title: String, detail: String) {
+        (title: GoatL10n.sourceText("No conversation yet"), detail: GoatL10n.sourceText("Ask the agent to inspect the repo, run a command, or continue the active thread."))
+    }
 
     /// The placeholder a loaded thread shows instead of the feed, or nil when the feed has something to show.
     /// RN tests the presented feed, not the messages (ThreadFeed.tsx:965-969), so work or retained entries keep it hidden.

@@ -340,7 +340,7 @@ extension NewTaskComposerTriggerLogic {
             in: models, modelID: configuration.modelID, providerInstanceID: configuration.providerInstanceID
         )
         let instance = (model?.providerInstanceID ?? configuration.providerInstanceID)?.nilIfEmpty
-        let driver = model?.providerLabel.lowercased().nilIfEmpty
+        let driver = (model?.providerDriver ?? model?.providerLabel)?.lowercased().nilIfEmpty
         guard instance != nil || driver != nil else { return ([], nil) }
         let commands = catalog.cachedProviderSlashCommands(
             environmentID: environmentID, providerInstanceID: instance, driver: driver, cwd: cwd

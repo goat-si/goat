@@ -17,6 +17,8 @@ import {
   type PreparedCompileCacheResult,
 } from "../../apps/desktop/scripts/prepare-compile-cache.ts";
 import { compileCacheVersionKey } from "../../apps/desktop/src/runtime/compileCache.ts";
+import { desktopChannelIdentity } from "../../apps/desktop/src/app/desktopChannel.ts";
+import { stampWindowsExeIdentity, windowsExeIdentityIssues } from "../../apps/desktop/scripts/windows-exe-identity.ts";
 import { readHostCrateVersion, resolveHostVersion, serializeBuildInfo } from "../../apps/desktop/scripts/write-build-info.ts";
 import * as rt from "./release-types.ts";
 import type { CommandRunner, CrossArch, CrossPlatform, ReleaseChannel, RuntimeManifest } from "./release-types.ts";
@@ -643,7 +645,7 @@ export async function packagePlatformRelease(
   const electronDistDir = await resolveElectronDistDir(repoRoot, options.electronDist);
   const desktopFileName = rt.desktopPackageFileName(options.channel, version, shortSha, platform, arch);
   const desktopPackagePath = join(outputDir, desktopFileName);
-  const appName = options.channel === "nightly" ? "GOAT 2 (Nightly)" : "GOAT 2";
+  const appName = desktopChannelIdentity(options.channel).displayName;
   const expectedBins = expectedBinariesForPlatform(platform);
   const keptStageRoot = await prepareWindowsStageDir(options.windowsStageDir);
 
@@ -846,10 +848,15 @@ export async function packagePlatformRelease(
       await assertRegularFile(electronExe, "Electron Windows executable");
       await assertPlatformBinaryArch(electronExe, "windows", arch, "Electron Windows executable");
       await rename(electronExe, join(appDir, winExe));
+      // Before the fuses (and any signing): Electron names its notification shortcut after ProductName (#7235).
+      const exeIdentity = { displayName: appName, version, iconPath: join(repoRoot, "assets", "goat2", "goat2-windows.ico") };
+      await stampWindowsExeIdentity(join(appDir, winExe), exeIdentity);
       // Integrity resource + the macOS fuse policy, read back before NSIS packs the folder (its payload is compressed,
       // so verify-release-artifacts checks the installed folder again).
       await fuseDesktopExecutable(platform, appDir, join(appDir, winExe));
       await assertDesktopFuses(platform, appDir, join(appDir, winExe), desktopFileName);
+      const identityIssues = await windowsExeIdentityIssues(join(appDir, winExe), exeIdentity);
+      if (identityIssues.length > 0) throw new Error(`${desktopFileName}: ${identityIssues.join("; ")}`);
       await prepareCompileCache(winExe);
       await writeFile(
         join(appDir, ...WINDOWS_UNINSTALL_CLOSE_SCRIPT.split("\\")),

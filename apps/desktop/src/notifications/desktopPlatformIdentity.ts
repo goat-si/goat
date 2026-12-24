@@ -1,5 +1,4 @@
-import { join } from "node:path";
-import type { DesktopChannelIdentity } from "../app/desktopChannel.ts";
+import type { DesktopBuildChannel, DesktopChannelIdentity } from "../app/desktopChannel.ts";
 
 /** Channel-scoped Windows AppUserModelID (distinct for Stable, Nightly, and Dev). */
 export function desktopAppUserModelId(identity: DesktopChannelIdentity): string {
@@ -7,80 +6,35 @@ export function desktopAppUserModelId(identity: DesktopChannelIdentity): string 
 }
 
 /**
- * Start Menu shortcut written by the Windows NSIS installer (`$SMPROGRAMS\<displayName>.lnk`).
- * Returns null when APPDATA is unavailable.
+ * The COM class Windows starts when a notification is clicked. Fixed per channel: without one Electron makes up a new
+ * CLSID whenever the installer has rewritten the shortcut, leaving one more registry key behind after every update.
+ * Never change these: installed shortcuts and the uninstaller (scripts/release/windows-nsis-script.ts) name them.
  */
-export function windowsStartMenuShortcutPath(
-  identity: DesktopChannelIdentity,
-  appDataDir: string | undefined,
-): string | null {
-  const base = appDataDir?.trim();
-  if (!base) return null;
-  return join(base, "Microsoft", "Windows", "Start Menu", "Programs", `${identity.displayName}.lnk`);
-}
+const TOAST_ACTIVATOR_CLSIDS: Readonly<Record<DesktopBuildChannel, string>> = {
+  stable: "{1C39C503-5DCF-432B-96FA-E30814A4D861}",
+  nightly: "{267201C2-172D-4AF8-93B2-BE1EFF2102E9}",
+  dev: "{A19FE6DB-8A56-47D3-8E28-2464581727A2}",
+};
 
-function normalizeWindowsPath(path: string): string {
-  return path.replaceAll("/", "\\").trim().toLowerCase();
+export function desktopToastActivatorClsid(identity: DesktopChannelIdentity): string {
+  return TOAST_ACTIVATOR_CLSIDS[identity.channel];
 }
 
 /**
- * Sets Electron's process-wide Windows AppUserModelID before `app.whenReady()`.
+ * Sets Electron's process-wide Windows AppUserModelID and toast activator CLSID before `app.whenReady()`.
  * Safe no-op on non-Windows platforms.
  */
 export function applyWindowsAppUserModelId(deps: {
   readonly platform: NodeJS.Platform;
   readonly identity: DesktopChannelIdentity;
   readonly setAppUserModelId: (id: string) => void;
+  readonly setToastActivatorCLSID: (id: string) => void;
 }): string | null {
   if (deps.platform !== "win32") return null;
   const aumid = desktopAppUserModelId(deps.identity);
   deps.setAppUserModelId(aumid);
+  deps.setToastActivatorCLSID(desktopToastActivatorClsid(deps.identity));
   return aumid;
-}
-
-export interface ShortcutDetailsLike {
-  readonly target?: string;
-  readonly appUserModelId?: string;
-}
-
-/**
- * Stamps `PKEY_AppUserModel_ID` onto the existing Start Menu `.lnk` created by the installer using
- * Electron's native `shell.readShortcutLink` / `shell.writeShortcutLink(..., "update", ...)` so
- * Windows Action Center toasts and taskbar pins resolve to the same channel AUMID as the process.
- */
-export function syncWindowsStartMenuShortcutAumid(deps: {
-  readonly platform: NodeJS.Platform;
-  readonly isPackaged: boolean;
-  readonly identity: DesktopChannelIdentity;
-  readonly execPath: string;
-  readonly appDataDir: string | undefined;
-  readonly existsSync: (path: string) => boolean;
-  readonly readShortcutLink: (path: string) => ShortcutDetailsLike;
-  readonly writeShortcutLink: (
-    path: string,
-    operation: "update",
-    options: { readonly target: string; readonly appUserModelId: string },
-  ) => boolean;
-  readonly log?: (message: string) => void;
-}): boolean {
-  if (deps.platform !== "win32" || !deps.isPackaged) return false;
-  const shortcutPath = windowsStartMenuShortcutPath(deps.identity, deps.appDataDir);
-  if (!shortcutPath || !deps.existsSync(shortcutPath)) return false;
-  const aumid = desktopAppUserModelId(deps.identity);
-  try {
-    const existing = deps.readShortcutLink(shortcutPath);
-    if (!existing.target || normalizeWindowsPath(existing.target) !== normalizeWindowsPath(deps.execPath)) {
-      return false;
-    }
-    if (existing.appUserModelId === aumid) return false;
-    return deps.writeShortcutLink(shortcutPath, "update", {
-      target: deps.execPath,
-      appUserModelId: aumid,
-    });
-  } catch (error) {
-    deps.log?.(`windows start menu shortcut AUMID sync skipped: ${String(error)}`);
-    return false;
-  }
 }
 
 /**

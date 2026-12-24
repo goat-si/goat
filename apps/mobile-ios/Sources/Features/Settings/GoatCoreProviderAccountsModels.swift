@@ -26,7 +26,8 @@ public struct SettingsProviderAccount: Identifiable, Equatable, Sendable {
                 authStatus: String, authType: String?, email: String?, canLogout: Bool?, canAuthenticate: Bool?,
                 documentationURL: String?, modelRoute: String?, routeState: String? = nil, routeHomeLabel: String? = nil,
                 routeReason: String? = nil, routeEndpoint: String? = nil,
-                status: String? = nil, freshness: String? = nil, authSourceInstanceID: String? = nil) {
+                status: String? = nil, freshness: String? = nil, authSourceInstanceID: String? = nil,
+                accentColor: String? = nil, hasHostAccent: Bool = false, configuredKeys: [String] = []) {
         self.instanceID = instanceID; self.driver = driver; self.displayName = displayName
         self.enabled = enabled; self.installed = installed; self.authStatus = authStatus; self.authType = authType
         self.email = email; self.canLogout = canLogout; self.canAuthenticate = canAuthenticate
@@ -34,7 +35,14 @@ public struct SettingsProviderAccount: Identifiable, Equatable, Sendable {
         self.routeState = routeState; self.routeHomeLabel = routeHomeLabel
         self.routeReason = routeReason; self.routeEndpoint = routeEndpoint
         self.status = status; self.freshness = freshness; self.authSourceInstanceID = authSourceInstanceID
+        self.accentColor = accentColor; self.hasHostAccent = hasHostAccent; self.configuredKeys = configuredKeys
     }
+    /// `#RRGGBB` of the account's dot (`ProviderAccentStore`); nil draws none.
+    public var accentColor: String?
+    /// The host sent the colour, so a choice on the phone would not show.
+    public let hasHostAccent: Bool
+    /// Names of the settings kept on the computer for this account. The host never sends their values.
+    public let configuredKeys: [String]
 }
 
 /// ProviderAuthState / ProviderAuthInteraction (packages/contracts/src/providerSetup.ts:40-82,129-150).

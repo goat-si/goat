@@ -24,7 +24,7 @@ extension ThreadComposerBarView {
             )
         }
         .buttonStyle(OpaqueComposerActionButtonStyle())
-        .accessibilityLabel("Stop and send")
+        .accessibilityLabel(GoatL10n.sourceText("Stop and send"))
     }
 
     func send(_ action: ComposerSendAction) {

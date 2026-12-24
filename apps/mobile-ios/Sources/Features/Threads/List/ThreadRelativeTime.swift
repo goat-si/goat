@@ -3,15 +3,16 @@ import SwiftUI
 /// RN `relativeTime` (`apps/mobile/src/lib/time.ts:13-30`): "<1m", then whole minutes, hours and days. An unknown or
 /// future time reads "<1m".
 public enum ThreadRelativeTime {
-    public static func label(since date: Date?, now: Date) -> String {
-        guard let date else { return "<1m" }
+    /// Without a locale it reads in the language of the app.
+    public static func label(since date: Date?, now: Date, locale: Locale? = nil) -> String {
+        guard let date else { return GoatL10n.sourceText("<1m", locale: locale) }
         let seconds = max(0, Int(now.timeIntervalSince(date).rounded(.down)))
-        if seconds < 60 { return "<1m" }
+        if seconds < 60 { return GoatL10n.sourceText("<1m", locale: locale) }
         let minutes = seconds / 60
-        if minutes < 60 { return "\(minutes)m" }
+        if minutes < 60 { return GoatL10n.sourceText("\(minutes)m", locale: locale) }
         let hours = minutes / 60
-        if hours < 24 { return "\(hours)h" }
-        return "\(hours / 24)d"
+        if hours < 24 { return GoatL10n.sourceText("\(hours)h", locale: locale) }
+        return GoatL10n.sourceText("\(hours / 24)d", locale: locale)
     }
 
     /// RN `msUntilRelativeTimeChange` (`lib/time.ts:32-44`): when the label next changes, counted in whole minutes,
