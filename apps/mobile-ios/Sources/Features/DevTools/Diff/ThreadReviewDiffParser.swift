@@ -166,8 +166,8 @@ public struct ReviewRenderableFile: Identifiable, Sendable, Equatable, Hashable 
         if let ext = fileExtension(for: path), nonTextExtensions.contains(ext) {
             return .suppressed(
                 reason: .nonText,
-                title: "Non-text file",
-                message: "Diff preview is not available for this file format.",
+                title: GoatL10n.sourceText("Non-text file"),
+                message: GoatL10n.sourceText("Diff preview is not available for this file format."),
                 actionLabel: nil
             )
         }
@@ -192,9 +192,9 @@ public struct ReviewRenderableFile: Identifiable, Sendable, Equatable, Hashable 
         if lineCount > largeDiffLineThreshold || charCount > largeDiffCharacterThreshold {
             return .suppressed(
                 reason: .large,
-                title: "Large diff",
-                message: "Large diffs are not rendered by default.",
-                actionLabel: "Load diff"
+                title: GoatL10n.sourceText("Large diff"),
+                message: GoatL10n.sourceText("Large diffs are not rendered by default."),
+                actionLabel: GoatL10n.sourceText("Load diff")
             )
         }
         return .render
@@ -256,7 +256,7 @@ public enum ReviewDiffParser {
         }
 
         let initialNotice = markerTruncated
-            ? "Diff output hit the server size cap. Showing the available excerpt."
+            ? GoatL10n.sourceText("Diff output hit the server size cap. Showing the available excerpt.")
             : nil
 
         let scopePrefix = section?.id ?? "diff"
@@ -268,8 +268,8 @@ public enum ReviewDiffParser {
         let baseParsed: ReviewParsedDiff
         if parsedFiles.isEmpty {
             let reason = markerTruncated
-                ? "Diff was truncated before it could be parsed completely. Showing the raw excerpt."
-                : "Unsupported diff format. Showing raw patch."
+                ? GoatL10n.sourceText("Diff was truncated before it could be parsed completely. Showing the raw excerpt.")
+                : GoatL10n.sourceText("Unsupported diff format. Showing raw patch.")
             baseParsed = .raw(text: text, reason: reason, notice: initialNotice)
         } else {
             let totalAdditions = parsedFiles.reduce(0) { $0 + $1.additions }
@@ -294,8 +294,9 @@ public enum ReviewDiffParser {
         let notice: String?
         // Files that can still be loaded are listed, so they are no reason for a warning.
         if let section, section.truncated, section.isPatchCut || section.loadedPaths == nil {
-            let suffix = section.files != nil ? " Counts include all changes." : ""
-            notice = "This preview exceeds the size limit. Changes shown are incomplete.\(suffix)"
+            notice = section.files != nil
+                ? GoatL10n.sourceText("This preview exceeds the size limit. Changes shown are incomplete. Counts include all changes.")
+                : GoatL10n.sourceText("This preview exceeds the size limit. Changes shown are incomplete.")
         } else {
             notice = previewDiff.notice
         }

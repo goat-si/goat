@@ -31,13 +31,15 @@ function SessionRow({ row, active, onOpen }: { readonly row: CloudSessionRow; re
   const t = useWebT();
   const { session, machine } = row;
   const { label, driver } = cloudProviderMeta(session.providerId);
+  // As a thread row: a working session steps back in weight and ink (DESIGN.md §8.1).
+  const working = cloudState(session.lifecycle).tone === "working";
   return (
     <li className="list-none">
       <button type="button" data-cloud-session={session.id} data-lifecycle={session.lifecycle} aria-current={active ? "true" : undefined} onClick={onOpen}
         className={"flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-(--radius-row) px-2 py-1.5 text-left text-sidebar-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring" + (active ? " bg-sidebar-row-selected" : " hover:bg-sidebar-row-hover")}>
         <span className="mt-0.5 inline-flex size-3.5 shrink-0 items-center justify-center"><ProviderGlyph driver={driver} size={14} /></span>
         <span className="flex min-w-0 flex-1 flex-col">
-          <span dir="auto" className="truncate text-[13px] leading-[18px]">{session.title || t("cloudAgents.session.untitled", { provider: label })}</span>
+          <span dir="auto" className={"truncate text-[13px] leading-[18px] " + (working ? "text-(--fg-muted)" : "font-semibold")}>{session.title || t("cloudAgents.session.untitled", { provider: label })}</span>
           <span className="flex min-w-0 items-center gap-1.5 text-sidebar-muted-foreground text-xs leading-4">
             <CloudStateMark lifecycle={session.lifecycle} />
             <span className="min-w-0 truncate">{[t(cloudState(session.lifecycle).label), nameOf(session.repository), machine?.name].filter(Boolean).join(" · ")}</span>

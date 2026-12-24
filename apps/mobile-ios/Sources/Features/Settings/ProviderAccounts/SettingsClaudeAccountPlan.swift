@@ -15,20 +15,10 @@ enum SettingsClaudeAccountPlan {
         let path = directory.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !label.isEmpty else { return .failure(.nameRequired) }
         guard !path.isEmpty else { return .failure(.directoryRequired) }
-        let lowered = label.lowercased()
-        let slug = lowered.replacingOccurrences(of: "[^a-z0-9]+", with: "_", options: .regularExpression)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "_"))
-        let limited = String(slug.prefix(48))
-        let base = limited.isEmpty ? "claudeAgent" : "claudeAgent_\(limited)"
-        let occupied = existingIDs.union(["claudeAgent"])
-        var id = base
-        var suffix = 2
-        while occupied.contains(id) {
-            let tail = "_\(suffix)"
-            id = String(base.prefix(64 - tail.count)) + tail
-            suffix += 1
-        }
+        let id = SettingsProviderAccountPlan.instanceID(driver: "claudeAgent", name: label, existingIDs: existingIDs)
         return .success(instanceID: id, name: label, directory: path)
     }
-    static func canRemove(instanceID: String) -> Bool { instanceID != "claudeAgent" }
+    static func canRemove(instanceID: String) -> Bool {
+        SettingsProviderAccountPlan.canRemove(instanceID: instanceID, driver: "claudeAgent")
+    }
 }

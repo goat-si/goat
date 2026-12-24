@@ -38,6 +38,7 @@ final class SettingsProviderAccountViewModel {
     private(set) var state: SettingsProviderAuthState?
     private var permissionOverride: Bool?
     private var removePermissionOverride: Bool?
+    private var openedSignIn = false
     var values: [String: String] = [:]
     @ObservationIgnored private let auth: any SettingsProviderAuthServing
     @ObservationIgnored private let canManage: @MainActor () -> Bool
@@ -110,6 +111,18 @@ final class SettingsProviderAccountViewModel {
         await start(methodID: nil)
     }
     func cancelChoosingMethod() { choosingMethod = false }
+    /// Opens the sign-in of an account that was just added, once. The model owns the task: the view's trigger changes as soon
+    /// as the sign-in begins, and a task tied to it would cancel its own request.
+    @discardableResult
+    func openSignInOnce(status: String, onFinished: @escaping @MainActor () -> Void = {}) -> Task<Void, Never>? {
+        guard !openedSignIn else { return nil }
+        openedSignIn = true
+        return Task {
+            // A Claude folder can bring its own sign-in, and a flow can already be open.
+            if !signedIn(status: status) && !active { await chooseSignIn() }
+            onFinished()
+        }
+    }
     func reportError(_ message: String) { errorMessage = message }
     func start(methodID: String?) async {
         choosingMethod = false
