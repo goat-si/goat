@@ -308,3 +308,140 @@ fn the_quote_after_a_hidden_value_does_not_open_another_one() {
         format!("- a\n+    v == \"Bearer {slack}\")\n     }};\n     log.push(api, \"x\");\n-b");
     assert_eq!(screen(&text).text, text.replace(&slack, HIDDEN));
 }
+
+#[test]
+fn a_hidden_value_does_not_take_away_the_name_of_the_next_one() {
+    let (a, b) = ("Zt4Rb8WnKq7Lm2Vx9", "Pf5Jv0XeHs3Dq6Yc1");
+    for text in [
+        format!("deploy --token {a} \\\n  --password {b} \\\n  --yes"),
+        format!(
+            "deploy --token {a}\n  --password {}\n{} --yes",
+            &b[..6],
+            &b[6..]
+        ),
+        format!("api_key = \"{a}\"\nclient_secret = \"{b}\"\nport = 5"),
+        format!("-  \"client_secret\": \"{a}\"\n+  \"client_secret\": \"{b}\"\n   }}"),
+        format!("--auth-token {a}\n--pty-auth-token {b}"),
+        format!("Bearer {a}\nBearer {b}"),
+        format!("const KEYS = [\"ask:\", \"token:\"]\npassword = \"{b}\""),
+        format!("--token {a}\n--access_token {}\n{} --yes", &b[..2], &b[2..]),
+        format!("--token {a}\nAuthorization: Bear\ner {b}"),
+        format!("--token {a}\n--DB_PASS\nWORD {b}"),
+        format!("password=\"{a}\ntwo\" --token {b}\nsecret = \"{b}\""),
+    ] {
+        for shown in [
+            screen(&text),
+            MirrorRedactor::default().growing(&format!("{text}\n")),
+        ] {
+            assert!(!shown.text.contains(&a[7..]), "{}", shown.text);
+            assert!(!shown.text.contains(&b[7..]), "{}", shown.text);
+        }
+    }
+}
+
+#[test]
+fn a_name_inside_quotes_opens_no_value() {
+    let text = "const KEYS = [\"ask:\", \"session:\"] as const;\nlet next = 1;\nsay(\"x\")";
+    assert_eq!(screen(text).text, text);
+}
+
+#[test]
+fn different_marks_in_a_run_are_no_gutter() {
+    let token = ["gl", "pat-H1K7dJ6cOTaXdETGu_2-"].concat();
+    let shown = screen(&format!(
+        "│ {} │\n│ {} │\n│ -; and more           │",
+        &token[..5],
+        &token[5..25]
+    ));
+    assert!(!shown.text.contains("H1K7dJ6"), "{}", shown.text);
+}
+
+#[test]
+fn an_address_with_a_password_is_hidden_beside_another_secret_and_wherever_it_breaks() {
+    let (a, b) = ("Zt4Rb8WnKq7Lm2Vx9", "Pf5Jv0XeHs3Dq6Yc1");
+    let line = format!("postgres://admin:{b}@db.example/app");
+    for at in 1..line.len() - 1 {
+        for above in ["", "Bearer Zt4Rb8WnKq7Lm2Vx9\n"] {
+            let shown = screen(&format!("{above}> {}\n> {} now", &line[..at], &line[at..])).text;
+            assert!(
+                !shown.contains(&b[10..]) && !shown.contains(&b[..8]),
+                "{shown}"
+            );
+            assert!(!shown.contains(a));
+        }
+    }
+}
+
+#[test]
+fn a_json_key_that_is_broken_names_its_value() {
+    let line = "{\"api_key\": \"1vCmSDlyClErR1rFjonS81oU\"} and more";
+    for at in 1..20 {
+        for below in [at + 10, at + 17] {
+            let text = format!("{}\n{}\n{}", &line[..at], &line[at..below], &line[below..]);
+            let shown = screen(&text).text.replace('\n', "");
+            assert!(!shown.contains("SDlyClEr"), "{text}\n--\n{shown}");
+        }
+    }
+    let text = "[\"ask:\", \"client\n_secret:\"]\napi-key = \"bA\nWq91mm3JXI4lQrt3\n\" and more";
+    assert!(!screen(text).text.contains("Wq91mm"));
+}
+
+#[test]
+fn a_part_of_a_key_that_looks_like_a_name_does_not_end_it() {
+    let shown = screen(&["+good\nAK", "IAPS9RI4RXSM\nHUOTPW now"].concat());
+    assert!(!shown.text.contains("PS9RI4"), "{}", shown.text);
+    let b = "MBSemE0LEUxMCaNzkJ";
+    for name in [
+        "\"client_secret\n\": ",
+        "private_key = ",
+        "passphrase: ",
+        "accessKey=",
+    ] {
+        let text = format!(
+            "Bearer 7sABdE1NxlhWJ62cO\n-- {name}\"{}\n{}\" \\",
+            &b[..8],
+            &b[8..]
+        );
+        let shown = screen(&text);
+        assert!(!shown.text.contains(&b[8..]), "{}", shown.text);
+    }
+}
+
+#[test]
+fn a_value_in_a_row_that_was_joined_is_looked_at_again() {
+    let text = ">>- password=YaDhgvrklZOg3o\n>>cXsG9XH5KcSXuuaoZS9y6ERBw\n>>jh,\n>>- export CLIENT_SECRET=l0\n>>7rvXl8HrWysZ8D0r73rmMduUB\n>>JTjJpT6fcw2ew,";
+    let shown = screen(text).text;
+    assert!(
+        !shown.contains("7rvXl8") && !shown.contains("JTjJpT") && !shown.contains("cXsG9"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_joined_row_does_not_look_wider_to_the_rows_below() {
+    let token = ["sk", "-ant-api03-WcCTn"].concat();
+    for (text, hidden) in [
+        (
+            "12 # password=BJ2B\nr64dzWXCDYqNp6tu5y\n12 export CLIENT_S\nECRET=urwW5nIQCFjR\ngvzs56OoSBq1zNtE7o\nYoF0OU4TFolItmA9bA\n5m \\".to_owned(),
+            "YoF0OU",
+        ),
+        ("[REDACTED] export CLIENT_S\nECRET=urwW5nIQC\ngvzs56OoSBq1zNt\nYoF0OU4TFolItmA\n5m".to_owned(), "YoF0OU"),
+        (
+            format!("DB_PASSWORD=bzHeuj\nxFRLZn1Gn8nuSM7DiH\n0T0EZSl0 \\\n{token}\n7e06ApsJZNZwiNNBDL\nPf7XIB8FzlpGhz6Sju\nend it"),
+            "Pf7XIB",
+        ),
+    ] {
+        let shown = screen(&text).text;
+        assert!(!shown.contains(hidden), "{shown}");
+    }
+}
+
+#[test]
+fn marks_alone_are_not_the_first_word_of_a_row() {
+    let text = ">>- # DB_PASSWORD=SyOf8\n>>XM0bNMITq3,\n>>- password=2f98UvbxNT\n>>4I54EezoMVyzMz,\n>>- Authorization: Bear\n>>er 9dp6UUP8bwIlLq9Pd1\n>>EPCJvLXX5TwYbDdLyPLsM\n>>Iig,";
+    let shown = screen(text).text;
+    assert!(
+        !shown.contains("9dp6UU") && !shown.contains("EPCJvL"),
+        "{shown}"
+    );
+}

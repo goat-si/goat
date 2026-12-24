@@ -6,9 +6,12 @@
 
 use std::borrow::Cow;
 
-use goat2_secret_redaction::{is_secret_name, redact_text, replacement};
+use goat2_secret_redaction::{redact_text, replacement};
 
 use super::Redacted;
+use super::gutter::{READINGS, is_frame, is_mark, text_end, without_number};
+use super::keys::{hide_base64_walls, hide_key_blocks};
+use super::names::{is_name, is_token_start, names_a_value, open_secret_quote};
 
 /// Stands for something hidden whose end is certain, so nothing after it is taken for the rest of it. A Unicode
 /// noncharacter: no text holds one, and [super::plain] drops it if some does.
@@ -25,108 +28,33 @@ const MAX_FIND_ROWS: usize = 8;
 const MAX_TOKEN_BYTES: usize = 16 * 1024;
 /// Joined rows that are looked at again for the next secret.
 const MAX_JOINED_BYTES: usize = 2 * 1024;
-/// Unbroken base64 rows from here on are a key or a file, not something to read.
-const MIN_WALL_ROWS: usize = 4;
-const MIN_WALL_CHARS: usize = 200;
+/// A shorter part of a row is not looked for in the text it is joined to: it can be there by chance.
+const MIN_OWN_BYTES: usize = 3;
 
-/// Frames and padding around the text of a row.
-pub(super) fn is_frame(c: char) -> bool {
-    c.is_whitespace() || c == '|' || ('\u{2500}'..='\u{259F}').contains(&c)
-}
-
-/// Characters a program puts before a row: of a quote, a comment, a list or a diff.
-pub(super) fn is_mark(c: char) -> bool {
-    matches!(
-        c,
-        '>' | '#' | '+' | '-' | '*' | '/' | ';' | '%' | '!' | '~' | '$'
-    ) || !(c.is_ascii() || c.is_alphanumeric() || ('\u{FDD0}'..='\u{FDEF}').contains(&c))
-}
-
-/// Where the text of a row starts, after its frame and the marks before it. A program can repeat them on every row of a word
-/// that it wraps.
-fn text_start(row: &str) -> usize {
-    let mut text = row.trim_start_matches(is_frame);
-    loop {
-        let after = text.trim_start_matches(is_mark);
-        let is_prefix = after.starts_with(char::is_whitespace)
-            || (after.trim_end().is_empty()
-                && text.trim_end().chars().all(|c| matches!(c, '>' | '#')));
-        if after.len() == text.len() || !is_prefix {
-            return row.len() - text.len();
-        }
-        text = after.trim_start_matches(is_frame);
-    }
-}
-
-/// Where the text of a row ends, before its frame and the mark that a shell and some programs put where it goes on below.
-fn text_end(row: &str) -> usize {
-    row.trim_end_matches(is_frame)
-        .trim_end_matches(['\\', '↩', '↵', '⏎'])
-        .trim_end_matches(is_frame)
-        .len()
-}
-
-/// Where a mark can stand in a row, after its frame and its line numbers.
-fn mark_place(row: &str) -> usize {
-    let text = row.trim_start_matches(is_frame);
-    let mut rest = text;
-    loop {
-        let after = rest.trim_start_matches(|c: char| c.is_ascii_digit());
-        if after.len() == rest.len() || !after.starts_with(is_frame) {
-            break;
-        }
-        rest = after.trim_start_matches(is_frame);
-    }
-    row.len()
-        - if rest.starts_with(is_mark) {
-            rest.len()
-        } else {
-            text.len()
-        }
-}
-
-/// Where the text of a row starts when every mark before it belongs to a gutter, also one that touches the text.
-fn marked_text_start(row: &str) -> usize {
-    let mut start = 0;
-    loop {
-        let place = mark_place(&row[start..]);
-        match row[start + place..].chars().next().filter(|c| is_mark(*c)) {
-            Some(mark) => start += place + mark.len_utf8(),
-            None => return start + text_start(&row[start..]),
+/// What the shared rules hide in a row alone, in any reading.
+fn own_secrets(row: &str) -> Vec<String> {
+    let mut starts: Vec<usize> = READINGS.iter().map(|start_of| start_of(row)).collect();
+    starts.dedup();
+    let mut secrets = Vec::new();
+    for start in starts {
+        let text = &row[start.min(row.len())..];
+        let shown = shared_rules(text);
+        let mut parts = shown.split(replacement());
+        // What stands between the parts that are still shown.
+        let Some(mut rest) = parts.next().and_then(|head| text.strip_prefix(head)) else {
+            continue;
+        };
+        for part in parts {
+            let len = match rest.find(part) {
+                Some(at) if !part.is_empty() => at,
+                _ => rest.len(),
+            };
+            secrets.push(rest[..len].trim().to_owned());
+            rest = rest.get(len + part.len()..).unwrap_or_default();
         }
     }
-}
-
-/// The same when only the first such mark belongs to it.
-fn one_mark_start(row: &str) -> usize {
-    let start = text_start(row);
-    let place = start + mark_place(&row[start..]);
-    match row[place..].chars().next().filter(|c| is_mark(*c)) {
-        Some(mark) => {
-            let after = place + mark.len_utf8();
-            after + text_start(&row[after..])
-        }
-        None => start,
-    }
-}
-
-/// The same when dashes and slashes that touch the text belong to it, as in a flag, an address or a key marker.
-fn own_mark_start(row: &str) -> usize {
-    let mut start = text_start(row);
-    while let Some(mark) = row[start..]
-        .chars()
-        .next()
-        .filter(|c| is_mark(*c) && !matches!(c, '-' | '/'))
-    {
-        start += mark.len_utf8();
-        start += text_start(&row[start..]);
-    }
-    start
-}
-
-/// Whether a row separates blocks of text. A quote or a comment can go on around it.
-fn is_empty(row: &str) -> bool {
-    row.chars().all(|c| is_frame(c) || matches!(c, '>' | '#'))
+    secrets.retain(|secret| secret.len() >= MIN_OWN_BYTES && *secret != replacement());
+    secrets
 }
 
 /// One row, or several that were joined: the text without frame and padding, and the column where it ends, at least and at
@@ -139,6 +67,9 @@ struct Row<'a> {
     after: &'a str,
     end: (usize, usize),
     redacted: Redacted,
+    /// What is hidden in this row when it is looked at alone, in any reading. Joined to other rows, it can lose the name that
+    /// a rule needs.
+    own: Vec<String>,
     /// Something hidden at the end of this row may go on in the next. False when it came from the rows above and stopped
     /// before their edge.
     open_end: bool,
@@ -148,6 +79,15 @@ impl<'a> Row<'a> {
     fn of(row: &'a str, start: usize) -> Self {
         let end = text_end(row).max(start);
         let core = &row[start..end];
+        // A row that was joined before is wider than the terminal. Only what follows the hidden part still tells its width.
+        let shown = match row[..end].rfind(replacement()) {
+            Some(at) if at + replacement().len() < end => &row[at + replacement().len()..end],
+            _ => &row[..end],
+        };
+        let width = shown
+            .chars()
+            .map(cells)
+            .fold((0, 0), |sum, width| (sum.0 + width.0, sum.1 + width.1));
         Self {
             before: Cow::Borrowed(&row[..start]),
             core: Cow::Borrowed(core),
@@ -158,11 +98,9 @@ impl<'a> Row<'a> {
                 .filter(|(_, c)| is_mark(*c))
                 .map(|(mark, _)| &row[mark..end]),
             after: &row[end..],
-            end: row[..end]
-                .chars()
-                .map(cells)
-                .fold((0, 0), |sum, width| (sum.0 + width.0, sum.1 + width.1)),
+            end: width,
             redacted: Redacted::of(core),
+            own: own_secrets(&row[..end]),
             open_end: true,
         }
     }
@@ -177,10 +115,8 @@ impl<'a> Row<'a> {
             marked: None,
             after: to.after,
             end: to.end,
-            redacted: Redacted {
-                text,
-                touched: true,
-            },
+            redacted: Redacted::of(&text),
+            own: Vec::new(),
             open_end: !to.is_one_word() || to.may_go_on(edge) || names_a_value(&to.core),
         }
     }
@@ -202,7 +138,7 @@ impl<'a> Row<'a> {
             self.before
                 .to_mut()
                 .push_str(&self.core[..at + c.len_utf8()]);
-            self.redacted.text.clone_from(&rest);
+            self.redacted = Redacted::of(&rest);
             self.core = Cow::Owned(rest);
         }
     }
@@ -212,6 +148,12 @@ impl<'a> Row<'a> {
             Some(marked) if joint == Joint::WordWithMark => marked,
             _ => &self.core,
         }
+    }
+
+    /// Whether the last word is a name without its value.
+    fn ends_in_name(&self) -> bool {
+        let word = self.core.split_whitespace().next_back().unwrap_or_default();
+        word.ends_with(['=', ':']) || (!word.contains(['=', ':', '[']) && is_name(word))
     }
 
     fn is_one_word(&self) -> bool {
@@ -272,13 +214,43 @@ pub(super) fn shared_rules(text: &str) -> String {
     out
 }
 
-/// Whether a value follows this word: `--token`, `Bearer`, `api_key=`.
-fn names_a_value(word: &str) -> bool {
-    word.ends_with(['=', ':'])
-        || ["bearer", "basic"]
-            .iter()
-            .any(|scheme| word.eq_ignore_ascii_case(scheme))
-        || is_secret_name(word)
+/// Whether row `at` starts with the name of a credential, which can be broken itself. Nothing from the row above goes on into
+/// it, unless the name does.
+fn starts_with_name(rows: &[Row<'_>], at: usize) -> bool {
+    let first_word = |at: usize| {
+        let mut words = without_number(&rows.get(at)?.core).split_whitespace();
+        // Marks alone are no word, but the rest of an address can start with them.
+        words.find(|word| word.contains(|c: char| c.is_ascii_alphanumeric()))
+    };
+    let Some(word) = first_word(at) else {
+        return false;
+    };
+    // Or with an address, which can hold a password. One letter before its colon is the end of a broken scheme.
+    let is_new = |word: &str| {
+        let is_address = word.split_once(':').is_some_and(|(scheme, rest)| {
+            scheme.bytes().filter(u8::is_ascii_alphabetic).count() > 1
+                && (rest.starts_with("//") || rest == "/")
+        });
+        is_address || is_name(word) || is_token_start(word)
+    };
+    let is_start = is_new(word)
+        || (!without_number(&rows[at].core).contains(char::is_whitespace)
+            && first_word(at + 1)
+                .is_some_and(|next| !is_new(next) && is_new(&[word, next].concat())));
+    let above = at
+        .checked_sub(1)
+        .and_then(|above| rows[above].core.split_whitespace().next_back())
+        .unwrap_or_default();
+    // A break after an opening quote, or at a dash between two words that are a name together.
+    let is_part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+    let end = &above[above.trim_end_matches(is_part).len()..];
+    let is_broken = ['"', '\'']
+        .iter()
+        .any(|quote| above.ends_with(*quote) && word.contains(*quote))
+        || (!end.is_empty()
+            && (end.ends_with(['_', '-']) || word.starts_with(['_', '-']))
+            && is_name(&[end, word].concat()));
+    is_start && !is_broken
 }
 
 /// Cells a character takes, at least and at most. Only ASCII, frames, CJK and Korean syllables are certain: a mark can join
@@ -300,16 +272,10 @@ pub(super) fn redact(plain: &str) -> Redacted {
     let mut text = hide_key_blocks(plain);
     // A mark that touches the text can be a diff's (`-eyJ...`), belong to it (`--token`), or both (`---token`). Nothing in a
     // row tells which, so the text is read each way, and what one of them hides stays hidden.
-    let readings: [fn(&str) -> usize; 4] = [
-        marked_text_start,
-        one_mark_start,
-        own_mark_start,
-        text_start,
-    ];
-    for (n, start_of) in readings.into_iter().enumerate() {
+    for (n, start_of) in READINGS.into_iter().enumerate() {
         let differs =
             |other: &fn(&str) -> usize| text.split('\n').any(|row| start_of(row) != other(row));
-        if !readings[n + 1..].iter().all(differs) {
+        if !READINGS[n + 1..].iter().all(differs) {
             continue;
         }
         // "basic" is also a plain word, and its rule takes any longer word after it for a credential, the name of a real one
@@ -369,6 +335,12 @@ fn redact_pass(text: &str, start_of: fn(&str) -> usize) -> String {
             .or_else(|| wrapped_secret(&rows, at))
             .or_else(|| hidden_end(&rows, at));
         if let Some((last, text)) = merged {
+            let mut own = rows[at..=last].iter().flat_map(|row| &row.own);
+            let text = if own.any(|secret| text.contains(secret.as_str())) {
+                replacement().to_owned()
+            } else {
+                text
+            };
             // Looked at again as one row: the next secret can start in the last of them.
             rows[last] = Row::merged(&rows, at, last, text);
             rows[last].settle();
@@ -382,256 +354,34 @@ fn redact_pass(text: &str, start_of: fn(&str) -> usize) -> String {
     out.join("\n")
 }
 
-pub(super) const BEGIN: &str = "-----BEGIN";
-pub(super) const END: &str = "-----END";
-/// Characters that are looked through for the end of such a marker.
-const MAX_MARKER_CHARS: usize = 80;
-
-/// The text with every such marker on one row: a terminal can break it anywhere.
-pub(super) fn join_markers(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    // Where the last row in `out` starts.
-    let mut above = 0;
-    for (n, row) in text.split('\n').enumerate() {
-        let mut row = Cow::Borrowed(row);
-        if n > 0 {
-            let end = above + text_end(&out[above..]);
-            let broken = [BEGIN, END].into_iter().find_map(|marker| {
-                (1..marker.len()).rev().find_map(|len| {
-                    let (head, tail) = marker.split_at(len);
-                    let start = [text_start(&row), one_mark_start(&row), own_mark_start(&row)]
-                        .into_iter()
-                        .find(|start| row[*start..].starts_with(tail))?;
-                    out[above..end].ends_with(head).then_some((tail, start))
-                })
-            });
-            if let Some((tail, start)) = broken {
-                out.insert_str(end, tail);
-                row = Cow::Owned([&row[..start], &row[start + tail.len()..]].concat());
-            }
-            out.push('\n');
-            above = out.len();
-        }
-        out.push_str(&row);
-    }
-    out
-}
-
-/// Where the marker at the start of `text` ends, when it is complete, and whether it belongs to a private key. It can be on
-/// more than one row.
-pub(super) fn key_marker(text: &str, marker: &str) -> (Option<usize>, bool) {
-    let name = &text[marker.len()..];
-    let limit = name
-        .char_indices()
-        .nth(MAX_MARKER_CHARS)
-        .map_or(name.len(), |(at, _)| at);
-    // The dashes of the next marker do not end this one.
-    let end = name[..limit]
-        .find("-----")
-        .filter(|at| !name[*at..].starts_with(BEGIN) && !name[*at..].starts_with(END));
-    let label: String = name[..end.unwrap_or(limit)]
-        .chars()
-        .filter(char::is_ascii_uppercase)
-        .collect();
-    (
-        end.map(|end| marker.len() + end + 5),
-        label.contains("PRIVATEKEY"),
-    )
-}
-
-/// Where the last block of rows in `text` starts: after its last empty row.
-pub(super) fn block_start(text: &str) -> usize {
-    let mut start = 0;
-    let mut at = 0;
-    for row in text.split_inclusive('\n') {
-        at += row.len();
-        if is_empty(row) && at < text.len() {
-            start = at;
-        }
-    }
-    start
-}
-
-/// Whether a row holds nothing but key data.
-fn is_key_row(row: &str) -> bool {
-    let text = numbered_text(row);
-    text.len() >= 8 && text.bytes().all(is_base64)
-}
-
-/// Also the backslash of a line break that is written as `\\n`, as in JSON.
-fn is_base64(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'\\')
-}
-
-/// Where a private key block without its end stops: at the first empty row with no key data below it. Some formats have an
-/// empty row between their headers and the data.
-fn open_block_end(block: &str) -> usize {
-    let mut at = 0;
-    let mut empty = None;
-    for row in block.split_inclusive('\n') {
-        if is_empty(row) {
-            empty = empty.or(Some(at));
-        } else if let Some(stop) = empty.take()
-            && !is_key_row(row)
-        {
-            // Without the line break before it.
-            return stop - 1;
-        }
-        at += row.len();
-    }
-    empty.map_or(block.len(), |stop| stop - 1)
-}
-
-/// Hides private key blocks, also inside a frame, where the shared rule does not see one. A block without its end goes on
-/// to [open_block_end]; one whose first rows have scrolled away starts after the last empty row before its end.
-fn hide_key_blocks(plain: &str) -> String {
-    let find = |marker: &str, from: usize| plain[from..].find(marker).map(|at| from + at);
-    let mut out = String::with_capacity(plain.len());
-    let mut at = 0;
-    let mut next_begin = find(BEGIN, 0);
-    let mut end = find(END, 0);
-    while let Some(begin) = next_begin.or(end) {
-        if let Some(end_at) = end
-            && end_at <= begin
-        {
-            let (marker, private) = key_marker(&plain[end_at..], END);
-            let after = end_at + marker.unwrap_or(END.len());
-            if private {
-                out.push_str(&plain[at..at + block_start(&plain[at..end_at])]);
-                out.push(HIDDEN);
-            } else {
-                out.push_str(&plain[at..after]);
-            }
-            at = after;
-            end = find(END, at);
-            if next_begin.is_some_and(|begin| begin < at) {
-                next_begin = find(BEGIN, at);
-            }
-            continue;
-        }
-        out.push_str(&plain[at..begin]);
-        let (marker, private) = key_marker(&plain[begin..], BEGIN);
-        if private {
-            out.push(HIDDEN);
-            at = match end {
-                Some(end) => end + key_marker(&plain[end..], END).0.unwrap_or(END.len()),
-                None => begin + open_block_end(&plain[begin..]),
-            };
-            end = find(END, at);
-        } else {
-            // Only the marker: the end of the block can be cut off, and the next END can belong to a key.
-            at = begin + marker.unwrap_or(BEGIN.len());
-            out.push_str(&plain[begin..at]);
-            if end.is_some_and(|end| end < at) {
-                end = find(END, at);
-            }
-        }
-        next_begin = find(BEGIN, at);
-    }
-    out.push_str(&plain[at..]);
-    out
-}
-
-/// The text of a row without its frame, and without the numbers and the marks a file view or a diff puts before it.
-pub(super) fn numbered_text(row: &str) -> &str {
-    let mut text = row[..text_end(row)].trim_start_matches(is_frame);
-    loop {
-        let after = text.trim_start_matches(|c: char| c.is_ascii_digit());
-        let next = after.trim_start_matches(|c: char| is_frame(c) || is_mark(c) || c == ':');
-        if next.len() == after.len() {
-            return text;
-        }
-        text = next;
-    }
-}
-
-/// The middle of a key that is longer than the screen has neither of its markers.
-fn hide_base64_walls(text: &str) -> String {
-    let is_wall_row = |row: &str| {
-        let core = numbered_text(row);
-        !core.is_empty() && core.bytes().all(is_base64)
-    };
-    let is_wall = |rows: &[&str]| {
-        let count = |is: fn(&u8) -> bool| {
-            rows.iter()
-                .flat_map(|row| numbered_text(row).as_bytes())
-                .filter(|b| is(b))
-                .count()
-        };
-        let all = count(|_| true);
-        // Base64 has about 40% of each case and 16% digits. A list of names has fewer capitals and digits.
-        rows.len() >= MIN_WALL_ROWS
-            && all >= MIN_WALL_CHARS.max(rows.len() * 20)
-            && count(u8::is_ascii_uppercase) * 5 >= all
-            && count(u8::is_ascii_lowercase) * 5 >= all
-            && count(u8::is_ascii_digit) * 20 >= all
-    };
-    let rows: Vec<&str> = text.split('\n').collect();
-    rows.chunk_by(|a, b| is_wall_row(a) == is_wall_row(b))
-        .map(|rows| {
-            if rows.first().is_some_and(|row| is_wall_row(row)) && is_wall(rows) {
-                replacement().to_owned()
-            } else {
-                rows.join("\n")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// Where the quoted value of a credential starts that does not end in `row` (`name="...`, `"name": "...`), and its quote.
-pub(super) fn open_secret_quote(row: &str) -> Option<(usize, char)> {
-    ['"', '\''].into_iter().find_map(|quote| {
-        let at = row.rfind(quote)?;
-        let before = row[..at].trim_end_matches('\\').trim_end();
-        // The end of a value that is hidden already.
-        if before
-            .strip_suffix(replacement())
-            .is_some_and(|value| value.ends_with(quote))
-        {
-            return None;
-        }
-        // Its name can be hidden with a value before it. After an open quote, this one closes that value.
-        let name = before.trim_end_matches(['=', ':', ' ']);
-        let names_it = before[name.len()..].contains(['=', ':']);
-        if name.ends_with(replacement()) && (names_it || name.matches(quote).count() % 2 == 0) {
-            return Some((at + 1, quote));
-        }
-        let name = before
-            .strip_suffix(['=', ':'])?
-            .trim_end()
-            .trim_end_matches(['"', '\'', '\\'])
-            .rsplit(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
-            .next()?;
-        is_secret_name(name).then_some((at + 1, quote))
-    })
-}
-
 /// A quoted value that starts in row `first`: hidden up to its closing quote, or to the end of the block.
 fn open_quote(rows: &[Row<'_>], first: usize) -> Option<(usize, String)> {
     let core = &rows[first].core;
     let Some((value, quote)) = open_secret_quote(core) else {
         // The name can be broken itself. Joined first, then looked at again.
         let next = rows.get(first + 1).filter(|next| {
-            !core.is_empty() && !next.core.is_empty() && open_secret_quote(&next.core).is_none()
+            !core.is_empty()
+                && !next.core.is_empty()
+                && open_secret_quote(&next.core).is_none()
+                && !starts_with_name(rows, first + 1)
         })?;
         let joined = [&**core, &*next.core].concat();
         return open_secret_quote(&joined).map(|_| (first + 1, joined));
     };
-    if rows.get(first + 1).is_none_or(|row| row.core.is_empty()) && core[value..] == *replacement()
-    {
+    // A new credential does not belong to the value: its quote was only taken for an open one.
+    let ends_before = |at: usize| {
+        rows.get(at).is_none_or(|row| row.core.is_empty()) || starts_with_name(rows, at)
+    };
+    if ends_before(first + 1) && core[value..] == *replacement() {
         return None;
     }
     let head = shared_rules(&core[..value]);
     let mut last = first;
-    for (at, row) in rows.iter().enumerate().skip(first + 1) {
-        if row.core.is_empty() {
-            break;
-        }
-        last = at;
-        if let Some(close) = row.core.find(quote) {
-            let tail = &row.core[close..];
-            return Some((last, format!("{head}{}{tail}", replacement())));
+    while !ends_before(last + 1) {
+        last += 1;
+        let core = &rows[last].core;
+        if let Some(close) = core.find(quote) {
+            return Some((last, format!("{head}{}{}", replacement(), &core[close..])));
         }
     }
     Some((last, format!("{head}{}", replacement())))
@@ -641,11 +391,12 @@ fn open_quote(rows: &[Row<'_>], first: usize) -> Option<(usize, String)> {
 fn hidden_end(rows: &[Row<'_>], first: usize) -> Option<(usize, String)> {
     let row = &rows[first];
     let next = rows.get(first + 1)?;
-    // The name of a credential can be hidden with a value before it. Then its `=` is all that is left of it.
-    let end = row
-        .redacted
-        .text
-        .trim_end_matches([' ', '=', ':', '"', '\'']);
+    // The name of a credential can be hidden with a value before it. Then its `=` is all that is left of it. A quote after
+    // it closes the value, so nothing goes on below.
+    let end = row.redacted.text.trim_end_matches([' ', '=', ':']);
+    if starts_with_name(rows, first + 1) {
+        return None;
+    }
     if !row.open_end || next.core.is_empty() || !end.ends_with(replacement()) {
         return None;
     }
@@ -669,15 +420,7 @@ fn wrapped_secret(rows: &[Row<'_>], first: usize) -> Option<(usize, String)> {
             below.find_map(|row| row.marked)?;
             grow(rows, first, Joint::WordWithMark)
         })?;
-    let safe = rows[first..=last]
-        .iter()
-        .all(|row| still_hidden(row, &joined));
-    let text = if safe {
-        joined
-    } else {
-        replacement().to_owned()
-    };
-    Some((last, text))
+    Some((last, joined))
 }
 
 /// Whether a word that came from row `first` can go on from row `last` to the next: every row between has to be a part of
@@ -691,6 +434,8 @@ fn goes_on(rows: &[Row<'_>], first: usize, last: usize, joint: Joint) -> bool {
     let edge = rows.get(anchor).map_or(0, |row| row.end.0);
     !from.core.is_empty()
         && !to.core.is_empty()
+        // Right after a name, the next word can be its value whatever it looks like.
+        && (from.ends_in_name() || !starts_with_name(rows, last + 1))
         && (last == first
             || ((from.is_one_word() || last == first + 1)
                 && (last < anchor || from.may_go_on(edge))))
@@ -763,6 +508,14 @@ fn grow(rows: &[Row<'_>], first: usize, joint: Joint) -> Option<(usize, String)>
             return None;
         }
         if let Some(joined) = crosses(&rows[first..=last], joint) {
+            // Without the rows at its end that have no part in it: they can hold the start of something else.
+            let (mut last, mut joined) = (last, joined);
+            while last > first + 1 && joined.ends_with(rows[last].text(joint)) {
+                let Some(shorter) = crosses(&rows[first..last], joint) else {
+                    break;
+                };
+                (last, joined) = (last - 1, shorter);
+            }
             break (last, joined);
         }
         if last == find_end {
@@ -833,24 +586,4 @@ pub(super) fn visible(text: &str) -> usize {
         .chars()
         .filter(|c| !c.is_whitespace())
         .count()
-}
-
-/// Whether what the row hides on its own is also hidden in `joined`: joined to its neighbour, a secret can lose the edge
-/// a rule needs. Without a clear answer it is not.
-fn still_hidden(row: &Row<'_>, joined: &str) -> bool {
-    if !row.redacted.touched || row.core == row.redacted.text {
-        return true;
-    }
-    let mut parts = row.redacted.text.split(replacement());
-    let (Some(head), Some(tail), None) = (parts.next(), parts.next(), parts.next()) else {
-        return false;
-    };
-    row.core
-        .strip_prefix(head)
-        .and_then(|rest| rest.strip_suffix(tail))
-        .map(str::trim)
-        .is_some_and(|secret| {
-            // Empty: the row holds a name without its value, so there was nothing to hide.
-            secret.is_empty() || secret == replacement() || !joined.contains(secret)
-        })
 }

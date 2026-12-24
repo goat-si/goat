@@ -2,7 +2,8 @@
 //!
 //! The rules for secrets are those of `goat2-secret-redaction`. This module adds what a terminal does to text ([plain]: escape
 //! sequences and invisible characters inside a secret; [rows]: a secret on more than one row) and looks for the exact
-//! values the CLI was started with ([known]). Where the end of a secret is not certain, more is hidden.
+//! values the CLI was started with ([known]). [gutter] knows what programs put around a row, [names] what a credential is
+//! called, and [keys] private keys. Where the end of a secret is not certain, more is hidden.
 //!
 //! What it cannot see: the rest of a secret that is in none of the known values, when the part that gives it its shape
 //! has scrolled off the screen.
@@ -12,7 +13,10 @@ use goat2_secret_redaction::replacement;
 use super::reducer::PromptKind;
 use super::ticket::{OptionRole, PromptContent, PromptSubject};
 
+mod gutter;
+mod keys;
 mod known;
+mod names;
 mod plain;
 mod rows;
 
@@ -148,7 +152,7 @@ impl MirrorRedactor {
                 touched: true,
             };
         }
-        let plain = rows::join_markers(&plain.text);
+        let plain = keys::join_markers(&plain.text);
         let end = settled(&plain).unwrap_or(plain.len());
         let text = &plain[..end];
         let known = self.known.hide(text);
@@ -164,9 +168,9 @@ impl MirrorRedactor {
     fn settled_len(&self, plain: &str) -> usize {
         let end = self.settled_words(plain);
         // The end marker of a private key hides the rows above it, so they wait until all of it is there.
-        match plain[..end].rfind(rows::END) {
-            Some(at) if rows::key_marker(&plain[at..end], rows::END).0.is_none() => {
-                rows::block_start(&plain[..at])
+        match plain[..end].rfind(keys::END) {
+            Some(at) if keys::key_marker(&plain[at..end], keys::END).0.is_none() => {
+                keys::block_start(&plain[..at])
             }
             _ => end,
         }
@@ -178,8 +182,8 @@ impl MirrorRedactor {
         if let Some(start) = self.known.open_start(plain) {
             end = end.min(start);
         }
-        if let Some(begin) = plain.rfind(rows::BEGIN)
-            && !plain[begin..].contains(rows::END)
+        if let Some(begin) = plain.rfind(keys::BEGIN)
+            && !plain[begin..].contains(keys::END)
         {
             end = end.min(begin);
         }
@@ -189,8 +193,8 @@ impl MirrorRedactor {
         for row in plain[..end].split_inclusive('\n') {
             quoted = match quoted {
                 Some((_, quote)) if row.contains(quote) => None,
-                Some(open) if !row.trim_matches(rows::is_frame).is_empty() => Some(open),
-                _ => rows::open_secret_quote(row.trim_end_matches(rows::is_frame))
+                Some(open) if !row.trim_matches(gutter::is_frame).is_empty() => Some(open),
+                _ => names::open_secret_quote(row.trim_end_matches(gutter::is_frame))
                     .map(|(_, quote)| (at, quote)),
             };
             at += row.len();
@@ -205,13 +209,13 @@ impl MirrorRedactor {
             let row_end = plain[..above].strip_suffix('\n').map_or(above, str::len);
             let start = row_start(row_end);
             let row = &plain[start..row_end];
-            let core = row.trim_matches(rows::is_frame);
+            let core = row.trim_matches(gutter::is_frame);
             let Some(word) = core.split_whitespace().next_back() else {
                 break;
             };
             above = start;
             // A number before it belongs to the file view, and the word can go on from the row above.
-            let is_one_word = !rows::numbered_text(row).contains(char::is_whitespace);
+            let is_one_word = !gutter::numbered_text(row).contains(char::is_whitespace);
             if may_be_secret(word) {
                 end = start;
                 if !is_one_word {

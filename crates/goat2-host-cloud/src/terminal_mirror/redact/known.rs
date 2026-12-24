@@ -11,7 +11,8 @@ use goat2_secret_redaction::{
     LiveSecretGroup, MIN_LIVE_SECRET_BYTES, register_live_secret_variants,
 };
 
-use super::rows::{HIDDEN, is_frame, is_mark};
+use super::gutter::{is_frame, is_mark};
+use super::rows::HIDDEN;
 
 /// The shortest part of a value that is hidden anywhere.
 const MIN_PART_CHARS: usize = 12;
