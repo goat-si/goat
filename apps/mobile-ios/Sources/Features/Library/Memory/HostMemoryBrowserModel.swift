@@ -25,6 +25,8 @@ public final class HostMemoryBrowserModel {
     public private(set) var listState: ListState = .loading
     public private(set) var reader: ReaderState = .idle
     public var activeFolder: String?
+    /// The memory folder the host reported last; kept while it is away.
+    public private(set) var rootPath: String?
     private let client: any GoatLibraryClientProtocol
     private var requestGeneration: UInt64 = 0
     private var readGeneration: UInt64 = 0
@@ -58,6 +60,7 @@ public final class HostMemoryBrowserModel {
         do {
             let snapshot = try await client.loadHostMemorySnapshot(machineID: machineID)
             guard generation == requestGeneration else { return nil }
+            if let root = snapshot.status?.rootPath { rootPath = root }
             listState = .ready(available: snapshot.available, status: snapshot.status, files: snapshot.files)
             return snapshot.available ? snapshot.files : []
         } catch is CancellationError {

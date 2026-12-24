@@ -132,6 +132,15 @@ public enum ThreadQueueHoldL10n {
         pick(count == 1 ? "1 queued message" : "\(count) queued messages", "대기 중인 메시지 \(count)개", locale)
     }
 
+    static func failedToSend(_ locale: Locale) -> String { pick("Failed to send", "보내지 못함", locale) }
+    static func queuedMessage(_ locale: Locale) -> String { pick("Queued message", "대기 중인 메시지", locale) }
+    static func queuedAttachment(_ locale: Locale) -> String { pick("Queued attachment", "대기 중인 첨부 파일", locale) }
+    static func retry(_ locale: Locale) -> String { pick("Retry queued message", "대기 중인 메시지 다시 시도", locale) }
+    static func moveUp(_ locale: Locale) -> String { pick("Move queued message up", "대기 중인 메시지를 위로 이동", locale) }
+    static func moveDown(_ locale: Locale) -> String { pick("Move queued message down", "대기 중인 메시지를 아래로 이동", locale) }
+    static func edit(_ locale: Locale) -> String { pick("Edit queued message", "대기 중인 메시지 편집", locale) }
+    static func remove(_ locale: Locale) -> String { pick("Remove queued message", "대기 중인 메시지 제거", locale) }
+
     static func failed(held: Bool, locale: Locale) -> String {
         held ? pick("Could not hold the queue", "대기열을 보류하지 못했어요", locale)
             : pick("Could not resume the queue", "대기열을 재개하지 못했어요", locale)

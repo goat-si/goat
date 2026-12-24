@@ -85,7 +85,9 @@ final class LiveThreadTurnControlStore: @unchecked Sendable {
 
 extension ThreadTurnControlState {
     /// Something the thread screen shows right now.
-    var hasLiveControl: Bool { runStop != nil || providerWait != nil || goal != nil || persistencePausedRunID != nil || followUpMode != nil }
+    var hasLiveControl: Bool {
+        runStop != nil || providerWait != nil || goal != nil || persistencePausedRunID != nil || followUpMode != nil || canPromoteToSteer == false
+    }
 }
 
 extension LiveGoatCoreClient {

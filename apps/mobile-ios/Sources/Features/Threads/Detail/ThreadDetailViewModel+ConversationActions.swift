@@ -138,6 +138,7 @@ extension ThreadDetailViewModel {
             }
             runState = result.runState
             confirmSentMessage(optimistic, with: result.message)
+            applyTurnControl()
             return true
         } catch _ where hostHasMessage(requestID) {
             confirmSentMessage(optimistic, with: optimistic)

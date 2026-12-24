@@ -368,11 +368,8 @@ public struct ThreadDetailView: View {
         input.followsEnd = viewModel.scrollState.isPinnedToBottom
         input.devicePreviewCount = floating.devicePreviewCount
         input.browserTabCount = floating.browserTabCount
-        input.queuedCount = viewModel.outboxEntries.count
-        input.isRemoteMachineThread = ThreadFloatingControlLogic.isRemoteMachineThread(viewModel.threadID)
         input.canOpenDevicePreview = entries.openDevicePreview != nil
         input.canOpenBrowserPreview = entries.openBrowserPreview != nil
-        input.canOpenQueue = entries.openQueue != nil
         return ThreadFloatingControlLogic.state(input)
     }
 
@@ -388,7 +385,6 @@ public struct ThreadDetailView: View {
             openDevicePreview: open(onMachine(entries.openDevicePreview)),
             openBrowserPreview: open(onMachine(entries.openBrowserPreview)),
             openAgents: open(onMachine(entries.openAgents)),
-            openQueue: open(onMachine(entries.openQueue)),
             // Stop sits on the status line.
             stop: {},
             scrollToEnd: {
@@ -600,7 +596,8 @@ public struct ThreadDetailView: View {
         return ThreadHeaderLogic.subtitle(
             snapshot: snapshot,
             projectLabel: summary?.projectLabel ?? seed?.projectName,
-            machineName: summary?.machineName ?? seed?.machineName ?? ""
+            machineName: summary?.machineName ?? seed?.machineName ?? "",
+            title: navigationTitle
         )
     }
 

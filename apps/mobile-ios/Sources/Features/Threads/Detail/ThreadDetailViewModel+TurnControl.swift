@@ -62,7 +62,8 @@ extension ThreadDetailViewModel {
         guard case .loaded(let detail) = loadState, detail.runState.phase == .running else { return }
         var next = detail.runState
         // A provider that has not started yet has no turn to steer; the message waits in the queue.
-        if state.isProviderStarting || isCompactingContext || activeRunStopState != nil || isStoppingRun { next.canSteer = false }
+        if state.isProviderStarting || isCompactingContext || activeRunStopState != nil || isStoppingRun
+            || state.control.canPromoteToSteer == false { next.canSteer = false }
         if runState != next { runState = next }
     }
 

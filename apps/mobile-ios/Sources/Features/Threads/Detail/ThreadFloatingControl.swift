@@ -9,8 +9,6 @@ public struct ThreadFloatingControlDestinations {
     public var openBrowserPreview: ((_ environmentID: String) -> Void)?
     /// Takes the machine the thread resolved to; the route that opened the thread may name none.
     public var openAgents: ((_ environmentID: String) -> Void)?
-    /// `ThreadQueue` belongs to the composer lane; nil until it registers the route.
-    public var openQueue: ((_ environmentID: String) -> Void)?
     /// Background work's sheet: the background status and its composer card open it (RN `openBackgroundWork`).
     public var openBackgroundWork: ((_ environmentID: String) -> Void)?
 
@@ -18,13 +16,11 @@ public struct ThreadFloatingControlDestinations {
         openDevicePreview: ((_ environmentID: String) -> Void)? = nil,
         openBrowserPreview: ((_ environmentID: String) -> Void)? = nil,
         openAgents: ((_ environmentID: String) -> Void)? = nil,
-        openQueue: ((_ environmentID: String) -> Void)? = nil,
         openBackgroundWork: ((_ environmentID: String) -> Void)? = nil
     ) {
         self.openDevicePreview = openDevicePreview
         self.openBrowserPreview = openBrowserPreview
         self.openAgents = openAgents
-        self.openQueue = openQueue
         self.openBackgroundWork = openBackgroundWork
     }
 }
@@ -39,13 +35,9 @@ public struct ThreadFloatingControlInput: Equatable, Sendable {
     public var devicePreviewCount = 0
     public var browserTabCount = 0
     public var agents: AgentPillSegment?
-    public var queuedCount = 0
-    /// RN `isRemoteMachineThread`: a thread relayed from another machine shows no queued count.
-    public var isRemoteMachineThread = false
     public var canOpenDevicePreview = false
     public var canOpenBrowserPreview = false
     public var canOpenAgents = false
-    public var canOpenQueue = false
 
     public init() {}
 }
@@ -60,8 +52,6 @@ public enum ThreadFloatingControlLogic {
             // RN `serverBrowserEnabled` and `goat2Enabled` are both off for a draft (`ThreadDetailScreen.tsx:347-353`).
             browserTabCount: input.canOpenBrowserPreview && !input.isDraft ? input.browserTabCount : 0,
             agents: input.canOpenAgents ? input.agents : nil,
-            // RN `visibleQueuedCount` is 0 for a thread on a remote machine (`ThreadDetailScreen.tsx:807`).
-            queuedCount: input.canOpenQueue && !input.isRemoteMachineThread ? input.queuedCount : 0,
             stop: nil,
             showsScrollToEnd: !input.isDraft && input.isReady && !input.followsEnd
         )
