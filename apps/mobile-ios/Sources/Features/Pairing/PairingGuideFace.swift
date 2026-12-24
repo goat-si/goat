@@ -4,8 +4,8 @@ import SwiftUI
 /// the camera or the code while the person uses them, waits half-asleep while the phone connects, and hops and spins when
 /// the first computer is paired. No button waits for it.
 struct PairingGuideFace: View {
-    /// The usual size, and the one for smaller screens.
-    nonisolated static let sizes: [CGFloat] = [96, 72]
+    /// The usual size, and the ones for smaller screens. The last is the size of a bot's face in its empty chat.
+    nonisolated static let sizes: [CGFloat] = [96, 72, 56]
 
     /// The space above the face. A jump goes a little higher and ends below the title.
     nonisolated static func top(of size: CGFloat) -> CGFloat { size / 12 }

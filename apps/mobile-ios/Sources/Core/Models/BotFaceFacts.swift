@@ -86,8 +86,10 @@ extension BotFaceFacts.Conversation {
         let status = isFenced || hasFailedStart || hasNoWorkspace ? "failed" : (card["status"] as? String ?? "idle").lowercased()
         let hasAnswered = !(card["latestAnswerExcerpt"] as? String ?? "").isEmpty || card["unread"] as? Bool == true
         let isLive = ["queued", "running", "needs_you"].contains(status)
-        let hasRun = isLive || status == "failed" || hasAnswered
-        let hasCompleted = hasAnswered && Self.status(afterRunThat: card["latestRunOutcome"] as? String) == "completed"
+        let outcome = card["latestRunOutcome"] as? String ?? ""
+        // A run can be stopped before it wrote anything.
+        let hasRun = isLive || status == "failed" || hasAnswered || !outcome.isEmpty
+        let hasCompleted = hasAnswered && Self.status(afterRunThat: outcome) == "completed"
 
         self.init()
         self.status = isLive || status == "failed" ? status : hasCompleted ? "completed" : "idle"
@@ -101,7 +103,7 @@ extension BotFaceFacts.Conversation {
         case "needs_you": .waiting
         case "queued", "running": .active
         case "failed": .failed
-        default: hasCompleted ? .completed : hasAnswered ? .stopped : nil
+        default: hasCompleted ? .completed : hasRun ? .stopped : nil
         }
     }
 }

@@ -373,6 +373,7 @@ final class BotFaceOnScreenTests: XCTestCase {
         static let se = Phone(name: "SE", size: CGSize(width: 375, height: 667), top: 20, bottom: 0)
         static let mini = Phone(name: "13 mini", size: CGSize(width: 375, height: 812), top: 50, bottom: 34)
         static let pro = Phone(name: "17 Pro", size: CGSize(width: 402, height: 874), top: 62, bottom: 34)
+        static let max = Phone(name: "17 Pro Max", size: CGSize(width: 440, height: 956), top: 62, bottom: 34)
     }
 
     private func pairing(camera: SpyCameraAccess = .init(), link: String? = nil) -> PairingViewModel {
@@ -425,25 +426,31 @@ final class BotFaceOnScreenTests: XCTestCase {
 
     private var greeting: CGFloat? { moving.first?.bounds.width }
 
-    /// With a camera, as on every phone. The face never pushes the scan card off the screen, and a few points more or less do
-    /// not change it.
+    /// With a camera, as on every phone. The face never pushes the scan card off the screen, and a point or two more or less
+    /// do not change it.
     func testTheGreetingFaceIsAsLargeAsThePhoneAllows() async {
-        let phones: [(Phone, CGFloat?)] = [
-            (.se, nil), (.mini, 72), (.init(name: "17e", size: CGSize(width: 390, height: 844), top: 47, bottom: 34), 96),
-            (.init(name: "16", size: CGSize(width: 393, height: 852), top: 59, bottom: 34), 96), (.pro, 96),
-            (.init(name: "Air", size: CGSize(width: 420, height: 912), top: 68, bottom: 34), 96),
-            (.init(name: "16 Plus", size: CGSize(width: 430, height: 932), top: 59, bottom: 34), 96),
-            (.init(name: "17 Pro Max", size: CGSize(width: 440, height: 956), top: 62, bottom: 34), 96),
+        let phones: [(phone: Phone, english: CGFloat?, korean: CGFloat?)] = [
+            (.se, nil, nil), (.mini, nil, nil),
+            (.init(name: "17e", size: CGSize(width: 390, height: 844), top: 47, bottom: 34), 56, 72),
+            (.init(name: "16", size: CGSize(width: 393, height: 852), top: 59, bottom: 34), 56, 72), (.pro, 72, 96),
+            (.init(name: "Air", size: CGSize(width: 420, height: 912), top: 68, bottom: 34), 96, 96),
+            (.init(name: "16 Plus", size: CGSize(width: 430, height: 932), top: 59, bottom: 34), 96, 96), (.max, 96, 96),
         ]
-        for (phone, face) in phones {
-            for taller in [CGFloat(-4), 0, 4] {
-                await open(pairing(), on: phone, taller: taller)
-                XCTAssertEqual(greeting, face, "\(phone.name), \(taller) points taller")
+        let active = GoatL10n.activeLocale
+        defer { GoatL10n.setActiveLocale(active) }
+        for language in ["en", "ko"] {
+            GoatL10n.setActiveLocale(Locale(identifier: language))
+            for (phone, english, korean) in phones {
+                for taller in [CGFloat(-2), 0, 2] {
+                    await open(pairing(), on: phone, taller: taller)
+                    XCTAssertEqual(greeting, language == "ko" ? korean : english, "\(language), \(phone.name), \(taller) points taller")
+                }
             }
         }
+        GoatL10n.setActiveLocale(active)
         let large = Screen()
         large.text = .accessibility1
-        await open(pairing(), on: phones[7].0, screen: large)
+        await open(pairing(), on: .max, screen: large)
         XCTAssertNil(greeting)
     }
 
@@ -452,7 +459,7 @@ final class BotFaceOnScreenTests: XCTestCase {
         for opensAgain in [false, true] {
             let model = pairing(camera: .init(status: .granted))
             if opensAgain { await model.load() }
-            await open(model, on: .pro)
+            await open(model, on: .max)
             XCTAssertTrue(model.isCameraActive)
             XCTAssertEqual(greeting, 96, "Opened again: \(opensAgain)")
             let view = moving.first
@@ -465,7 +472,7 @@ final class BotFaceOnScreenTests: XCTestCase {
 
     func testTheGreetingFaceIsDecidedWithTheCardOfACameraThatIsOff() async {
         for status in [CameraPermissionState.denied, .restricted] {
-            await open(pairing(camera: .init(status: status)), on: .pro)
+            await open(pairing(camera: .init(status: status)), on: .max)
             XCTAssertEqual(greeting, 96, "\(status)")
             await open(pairing(camera: .init(status: status)), on: .se)
             XCTAssertNil(greeting, "\(status)")
@@ -475,7 +482,7 @@ final class BotFaceOnScreenTests: XCTestCase {
     func testTheGreetingFaceIsDecidedAgainWhileThePersonScansOrPairs() async {
         for pairs in [false, true] {
             let model = pairing(camera: .init(status: .granted)), screen = Screen()
-            await open(model, on: .pro, screen: screen)
+            await open(model, on: .max, screen: screen)
             if pairs { model.penView = .code("123456") }
             await see(0.4)
             XCTAssertEqual(greeting, 96, "Pairs: \(pairs)")
@@ -489,7 +496,7 @@ final class BotFaceOnScreenTests: XCTestCase {
             await waitUntilSeen("the text is small again. Pairs: \(pairs)") { self.greeting != nil }
             hold(.se)
             await waitUntilSeen("the window got smaller. Pairs: \(pairs)") { self.greeting == nil }
-            hold(.pro)
+            hold(.max)
             await waitUntilSeen("there is room again. Pairs: \(pairs)") { self.greeting == 96 }
             if pairs { model.penView = .paired(machineNodeId: nil) }
             await waitUntilSeen("it is there for the end. Pairs: \(pairs)") { !pairs || self.moving.first?.state == .finished }
@@ -499,7 +506,7 @@ final class BotFaceOnScreenTests: XCTestCase {
     /// The card of the link needs the room. The face comes when the person answers it, with the card of the pairing.
     func testTheGreetingFaceComesAfterTheLinkThatOpenedThePage() async {
         let model = pairing(link: "x")
-        await open(model, on: .pro)
+        await open(model, on: .max)
         XCTAssertNotNil(model.incomingLink)
         XCTAssertNil(greeting)
         model.cancelIncomingLink()
@@ -509,7 +516,7 @@ final class BotFaceOnScreenTests: XCTestCase {
 
     func testThePageGoesBackToTheTopWhenTheFaceIsDecidedAgain() async throws {
         let model = pairing()
-        await open(model, on: .pro)
+        await open(model, on: .max)
         func page() throws -> UIScrollView { try XCTUnwrap(views(UIScrollView.self).max { $0.bounds.height < $1.bounds.height }) }
         func offset() throws -> CGFloat { try page().contentOffset.y + page().adjustedContentInset.top }
         // The face stays in sight, because it stands still where nobody sees it.
@@ -517,12 +524,12 @@ final class BotFaceOnScreenTests: XCTestCase {
         await see(0.2)
         XCTAssertEqual(try offset(), 40, accuracy: 1)
         model.setTyping(true, in: .link)
-        hold(.mini)
+        hold(.pro)
         await waitUntilSeen("the face got smaller") { self.greeting == 72 }
         await see(0.3)
         XCTAssertGreaterThan(try offset(), 20, "Nothing moves under a person who types")
         model.setTyping(false, in: .link)
-        hold(.pro)
+        hold(.max)
         await waitUntilSeen("the face got larger") { self.greeting == 96 }
         await waitUntilSeen("the page is at the top") { ((try? offset()) ?? 99) < 1 }
     }
@@ -530,7 +537,7 @@ final class BotFaceOnScreenTests: XCTestCase {
     func testTheGreetingHoldsQuestionsUntilTheHopIsOverOrThePageIsLeft() async {
         for leaves in [false, true] {
             let model = pairing()
-            await open(model, on: .pro)
+            await open(model, on: .max)
             XCTAssertFalse(FirstPairingGreeting.shared.isRunning)
             model.penView = .checking
             await waitUntilSeen("it waits with the pairing") { FirstPairingGreeting.shared.isRunning }

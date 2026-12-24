@@ -187,14 +187,16 @@ final class BotFaceFactsTests: XCTestCase {
     }
 
     func testAStoppedWorkerDoesNotMakeItsBotCelebrate() {
-        let stopped = BotFaceFacts.Conversation(
-            card: ["status": "idle", "latestAnswerExcerpt": "Half", "latestRunOutcome": "stopped_by_person"], createdAt: 1,
-            userMessageAt: nil, completedAt: 7, updatedAt: 7
-        )
-        var failed = stopped
-        failed.asWorker = .failed
-        failed.completedAt = 6
-        XCTAssertEqual(BotFaceFacts.Work([failed, stopped])?.ended, .init(didFail: false, at: 7, wasStopped: true), "The newest end counts")
+        for text in ["Half", ""] {
+            let stopped = BotFaceFacts.Conversation(
+                card: ["status": "idle", "latestAnswerExcerpt": text, "latestRunOutcome": "stopped_by_person"], createdAt: 1,
+                userMessageAt: nil, completedAt: 7, updatedAt: 7
+            )
+            var failed = stopped
+            failed.asWorker = .failed
+            failed.completedAt = 6
+            XCTAssertEqual(BotFaceFacts.Work([failed, stopped])?.ended, .init(didFail: false, at: 7, wasStopped: true), "The newest end counts")
+        }
     }
 
     func testABotOfAnotherComputersHubSaysWhatItsCardSays() {

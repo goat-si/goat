@@ -265,7 +265,9 @@ final class BotFaceTests: XCTestCase {
         XCTAssertEqual(face(596), 96)
         XCTAssertEqual(face(597), 72)
         XCTAssertEqual(face(622), 72)
-        XCTAssertNil(face(623))
+        XCTAssertEqual(face(623), 56)
+        XCTAssertEqual(face(639), 56)
+        XCTAssertNil(face(640))
         XCTAssertNil(face(300, .accessibility1), "Large text needs the room")
     }
 
