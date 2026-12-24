@@ -12,18 +12,18 @@ import { useThread } from "../host/HostProvider.tsx";
 import type { ClientFrame, ThreadCard } from "../host/wire.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
-import { SecretRequestCard } from "../secrets/deferredSecretRequestCard.tsx";
 import { type BotChatTestTransport, connectedClient, installTimelineDomShims, makeBotCard, mountWithHost } from "./botChatTestHarness.tsx";
 import { WorkerPanel } from "./WorkerPanel.tsx";
+import { SecretRequestCard } from "../secrets/deferredSecretRequestCard.tsx";
+
+// Its chunk loads after the first frame in the app.
+beforeAll(() => SecretRequestCard.preload());
 
 const navigate = vi.hoisted(() => vi.fn());
 vi.mock("../npm-shims/tanstack-react-router", async (importOriginal) => ({ ...(await importOriginal<object>()), useNavigate: () => navigate }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.setConfig({ testTimeout: 20_000 });
-
-// Its chunk loads after the first frame in the app.
-beforeAll(() => SecretRequestCard.preload());
 
 const AT = "2026-11-30T00:00:10Z";
 const STUDIO: MachineRef = { nodeId: "peer-1", name: "Mac Studio" };
