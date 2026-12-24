@@ -26,10 +26,13 @@ fix and no change to the host or the text catalog.
 
 - **Steer without an answer from the host:** an older host sends no `canPromoteToSteer`. Steer now stays there, as in the shared client core, and the
   host decides. A thread that gathers follow-ups (`collect`) keeps doing so for an agent that cannot be steered.
+- **Steer after a send:** the answer to a send says only that a turn runs. The view model then applies the card, because the host refuses
+  steering while any turn starts, also for Codex and Claude, and allows it a moment later.
 - **Queue sheet:** the queue strip offers edit, remove and retry, so the floating control's queue button is gone. Nothing in the app opens the
   `ThreadQueue` sheet any more. It stays registered, and removing it is a follow-up.
-- **Removed machine on iPad:** a machine page opened from a link fills the detail column and has nothing under it. The navigator puts the
-  Machines list there. `SettingsMachineDetailPage.swift` changed only in its remove action and the two environment values that action uses.
+- **Removed machine:** the navigator goes back to the Machines list the page was opened from. Without one in the stack, a new list takes the
+  place of the whole stack, because the page underneath can belong to the removed machine too (its Memory page links here). That also covers
+  the iPad, where a page opened from a link fills the detail column. `SettingsMachineDetailPage.swift` changed only in its remove action and the two environment values that action uses.
 - **Required questions:** a required question still needs an answer, and one without options needs typed text. A request whose questions are all
   optional still needs one answer, because the client refuses an empty one.
 - **Memory folder:** the app keeps the reported folder until it quits. After a restart with the computer away, and with a host that reports none,
@@ -49,8 +52,15 @@ send, Queued message, Queued attachment, and Retry, Edit, Remove, Move up and Mo
   about steering after a send, failed only on a send timeout, so it was rewritten with a host that answers.
 - **Later tests:** that one and four added after the plan audit (a card that arrives after a send, threads that gather follow-ups, the page that
   fills the iPad column, a request with only blank optional questions) were run with their fixes taken out. All five failed.
-- **Full `swift test`:** 6,780 XCTest tests, 92 skipped, 0 failures, and 904 Swift Testing tests, 0 failures. Left out are the three link tests of
+- **Full `swift test`:** 6,780 XCTest tests, 92 skipped, 0 failures, and 904 Swift Testing tests, 0 failures, on the final code. Left out are the three link tests of
   `Build26NewTaskListInboxTests`, which wait for a mouse-up on macOS: `testALinkInADecisionOpensItsThread`, `testALinkInAQuestionOpensItsThread` and
   `testALinkInThePastDecisionsOpensItsThreadAndTheRowOpensItsOwn`.
+- **One run in between had two failures** on the busy Mac (load 51 to 67): `testAllFivePriorityRealHubPathsEndToEnd` and
+  `olderResponsePreservesNewInteractionDraft`. Both suites then passed 8 of 8 runs on their own, and the code they test is the same as in the base.
 - **Build:** 0 compiler warnings. `check-native-mobile-ratchets.ts --ios` and `check-discipline.ts` report no findings.
+- **iOS compile:** the package built for the iOS Simulator with 0 warnings, without the Rust client core.
 - **Plan audit (Opus 5.6, high):** passed, no P0 or P1.
+- **Code review (Opus 5.6, high), round 1:** passed at 72788d3671, no P0 or P1. Two P2 and two P3 were fixed after it, the behaviour ones with failing
+  tests first: Steer now that stayed hidden after a send, a removed machine's page that could lead back to another page of that machine, an
+  offline reason that came up to five seconds late, and a test that read source text. There was no second round, because the first had no P0 or P1.
+- **NOT RUN:** the app on a simulator or a device, a paired host, VoiceOver, large text sizes, and any CI job.

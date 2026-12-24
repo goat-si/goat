@@ -43,7 +43,9 @@ extension ThreadDetailViewModel {
         guard outboxEntries.contains(where: { $0.status == .queued && ($0.waitReason == nil || $0.waitReason == .offline) }) else { return nil }
         // The link state is observed, so the note goes away with the connection it is about.
         let link = linkState
-        let isAway = link == .offline || (isDetailLoaded ? isMachineOffline || connection.phase == .offline : !isComputerConnected)
+        // The header waits a few seconds before it calls a dropped connection offline. A message that waits already does not.
+        let hasDropped = !isComputerConnected && (opening.client != nil || !isDetailLoaded)
+        let isAway = link == .offline || hasDropped || isMachineOffline || connection.phase == .offline
         return isAway ? ThreadDetailCopy.queuedOffline(openMachineName, locale) : nil
     }
 

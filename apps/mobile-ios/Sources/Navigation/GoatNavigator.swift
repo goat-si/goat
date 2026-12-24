@@ -322,12 +322,13 @@ public final class GoatNavigator {
         }
     }
 
-    /// Leaves the page of a computer that was just removed, with anything pushed above it. A page that was opened directly,
-    /// or that fills the iPad's detail column, has nothing under it, so the Machines list takes its place.
+    /// Leaves the page of a computer that was just removed for the Machines list: the one it was opened from, or a new one in
+    /// place of the stack, whose other pages can belong to that computer too (its Memory page opens this page).
     /// False when the page is not on this stack.
     func closeMachinePage(environmentID: String) -> Bool {
-        guard let index = path.lastIndex(of: .settingsEnvironmentDetail(environmentId: environmentID)) else { return false }
-        path = index == 0 ? [.settingsPage(.settingsEnvironments, .none)] : Array(path[..<index])
+        guard let page = path.firstIndex(of: .settingsEnvironmentDetail(environmentId: environmentID)) else { return false }
+        let list = path[..<page].lastIndex { $0.name == .settingsEnvironments }
+        path = list.map { Array(path[...$0]) } ?? [.settingsPage(.settingsEnvironments, .none)]
         return true
     }
 

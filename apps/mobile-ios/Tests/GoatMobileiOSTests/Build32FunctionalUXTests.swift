@@ -71,31 +71,23 @@ final class Build32FunctionalUXTests: XCTestCase {
         XCTAssertFalse(ThreadTurnControlState(card: ["id": "t"]).hasLiveControl)
     }
 
-    func testASentMessageDoesNotBringSteerBack() async throws {
+    func testAfterASendTheCardDecidesAboutSteeringEitherWay() async throws {
         let suite = Build23ThreadDetailSteerSyncTests()
         let calls = Build23ThreadDetailSteerSyncTests.Calls()
-        let host = try await suite.makeHost(lines: { Build23ThreadDetailSteerSyncTests.running }, calls: calls)
-        for canPromote in [false, true] {
-            suite.sendCard(host, ["canPromoteToSteer": canPromote])
-            let sent = try await host.client.dispatchMessage(
-                threadID: Build23ThreadDetailSteerSyncTests.threadID, text: "One more", attachments: [], configuration: nil, dispatchMode: .queue
-            )
-            XCTAssertEqual(sent.runState.phase, .running, "The computer took the message")
-            XCTAssertEqual(sent.runState.canSteer, canPromote)
-        }
-        XCTAssertEqual(calls.named("send_input").count, 2)
-    }
-
-    func testACardThatArrivesAfterASendDecidesAboutSteering() async throws {
-        let suite = Build23ThreadDetailSteerSyncTests()
-        let host = try await suite.makeHost(lines: { [] })
+        let host = try await suite.makeHost(lines: { [] }, calls: calls)
         let vm = await suite.openThread(host)
-        XCTAssertEqual(vm.runState.phase, .idle)
-        vm.runState = .running
-        for canPromote in [false, true] {
+        // The host refuses while the turn starts, also for an agent that can be steered a moment later.
+        suite.sendCard(host, ["canPromoteToSteer": false])
+        vm.draftText = "Build it"
+        let sent = await vm.sendDraft()
+        XCTAssertTrue(sent, vm.sendErrorMessage ?? "")
+        XCTAssertEqual(calls.named("send_input").count, 1)
+        XCTAssertEqual(vm.runState.phase, .running)
+        XCTAssertFalse(vm.runState.canSteer)
+        for canPromote in [true, false, true] {
             suite.sendCard(host, ["canPromoteToSteer": canPromote])
             vm.applyTurnControl()
-            XCTAssertEqual(vm.runState.canSteer, canPromote)
+            XCTAssertEqual(vm.runState.canSteer, canPromote, "Without waiting for the next page")
         }
     }
 
@@ -126,6 +118,17 @@ final class Build32FunctionalUXTests: XCTestCase {
         for locale in [Self.en, Self.ko] {
             XCTAssertEqual(vm.queuedOfflineNote(locale: locale), ThreadDetailCopy.queuedOffline("Studio", locale))
         }
+    }
+
+    func testAThreadWhoseConnectionJustDroppedSaysWhyItsMessageWaits() async throws {
+        let host = try await SlowNetHost()
+        host.bridge.setLog(SlowNetHost.messages(1...2))
+        let vm = host.screen()
+        await vm.load()
+        await host.socketState("closed")
+        XCTAssertNotEqual(vm.linkState, .offline, "The header waits a few seconds before it says so")
+        vm.outboxEntries = [OutboxMessageEntry(id: "o1", threadID: SlowNetHost.threadID, text: "Hi")]
+        XCTAssertNotNil(vm.queuedOfflineNote(locale: Self.en))
     }
 
     func testTheFloatingControlHasNoQueuedCountOfItsOwn() throws {
@@ -162,7 +165,7 @@ final class Build32FunctionalUXTests: XCTestCase {
 
     func testTheRemovedMachinesPageGivesWayToTheList() {
         let registry = GoatDestinationRegistry()
-        for name in [GoatRouteName.settings, .settingsEnvironments, .settingsEnvironmentDetail] { registry.register(name) { _ in Text(name.rawValue) } }
+        for name in [GoatRouteName.settings, .settingsEnvironments, .settingsEnvironmentDetail, .settingsMemory, .settingsProviderAccounts] { registry.register(name) { _ in Text(name.rawValue) } }
         let navigator = GoatNavigator(registry: registry, onUnregisteredRoute: { _ in })
         let list = GoatRoute.settingsPage(.settingsEnvironments, .none), page = GoatRoute.settingsEnvironmentDetail(environmentId: "studio")
         navigator.path = [list, page]
@@ -171,6 +174,12 @@ final class Build32FunctionalUXTests: XCTestCase {
         navigator.path = [page]
         XCTAssertTrue(navigator.closeMachinePage(environmentID: "studio"))
         XCTAssertEqual(navigator.path, [list], "Opened from a link, or the iPad column's own page")
+        navigator.path = [.settingsPage(.settingsMemory, .none), page]
+        XCTAssertTrue(navigator.closeMachinePage(environmentID: "studio"))
+        XCTAssertEqual(navigator.path, [list], "The page under it can belong to the same machine")
+        navigator.path = [list, page, .settingsPage(.settingsProviderAccounts, .none), page]
+        XCTAssertTrue(navigator.closeMachinePage(environmentID: "studio"))
+        XCTAssertEqual(navigator.path, [list], "No page of the removed machine stays")
         navigator.path = [list, .settingsEnvironmentDetail(environmentId: "mini")]
         XCTAssertFalse(navigator.closeMachinePage(environmentID: "studio"))
         XCTAssertEqual(navigator.path.count, 2)
@@ -262,9 +271,14 @@ final class Build32FunctionalUXTests: XCTestCase {
     }
 
     func testTheInboxReadsWhichQuestionsAreOptional() throws {
-        for file in ["Features/Inbox/LiveGoatCoreClientInboxFrames.swift", "Features/Inbox/InboxRequestContent.swift"] {
-            XCTAssertTrue(try Self.source(file).contains("required:"), file)
-        }
+        let (item, _) = try XCTUnwrap(LiveGoatCoreClientFrames().parseDecisionItem([
+            "id": "ask-1", "source": "pending_request", "kind": "question", "status": "open",
+            "pending": ["threadId": "t", "requestId": "ask-1", "questions": [
+                ["id": "pick", "question": "Which?", "options": [["label": "A"]]],
+                ["id": "note", "question": "Anything else?", "required": false],
+            ] as [[String: Any]]] as [String: Any],
+        ], environmentID: "env-1", envName: "Studio", nowMs: 0))
+        XCTAssertEqual(item.questions.map(\.required), [true, false])
         let saved = Data(#"{"id":"q","question":"Q","options":[],"multiSelect":false,"allowsCustomAnswer":true}"#.utf8)
         XCTAssertTrue(try JSONDecoder().decode(InboxQuestion.self, from: saved).required, "Saved by an older app")
         let optional = InboxQuestion(id: "q", question: "Q", required: false)
