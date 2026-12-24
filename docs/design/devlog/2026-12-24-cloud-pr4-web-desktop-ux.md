@@ -175,7 +175,7 @@ cloudHandoff.git.test.ts runs these sequences against real Git with the host's s
 What stays open: between the last look and the commit there are milliseconds in which a folder can still change. Only the host can close that gap.
 
 ## Verification Proofs
-On the final code merged with goat2 at 345e93230a, 2026-12-24, Linux:
+On the final code merged with goat2 at 5500c996f8, 2026-12-24, Linux:
 - Web unit project: 10573 passed, 3 skipped, 0 failed. 87 of them are in src/cloud-agents, some against real Git.
 - Playwright cloud-agents: 13 passed. Light and dark are both covered, with the contrast check on every screen that is captured.
 - Web typecheck, check:ratchets, check:i18n (9 languages, 0 problems), check:frontend, check-web-flat, check:entry-bundle: pass. No ceiling was raised.
