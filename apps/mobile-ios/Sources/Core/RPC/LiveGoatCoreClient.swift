@@ -226,6 +226,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         }
         frames.onHostStatusPoolOwnerUpdated = { [weak self] envID, owner in self?.handleHostStatusPoolOwnerUpdated(environmentID: envID, owner: owner) }
         frames.onProvidersUpdated = { [weak self] envID in self?.handleRemoteProvidersUpdated(environmentID: envID) }
+        frames.groupsAndJobs.onJobsSupported = { [weak self] envID, socketID in self?.subscribeExternalJobs(environmentID: envID, socketID: socketID) }
         frames.botSettings.onTerminalStateChanged = { [weak self] envID, termID, status, exitCode in
             self?.updateCachedTerminalStatus(environmentID: envID, sessionID: termID, status: status, exitCode: exitCode)
             self?.notifyTerminalsChanged()

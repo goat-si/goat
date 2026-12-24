@@ -199,7 +199,7 @@ final class Build12RealPhoneFixesTests: XCTestCase {
         )
         XCTAssertEqual(projectPage["kind"] as? String, "initial")
         XCTAssertEqual(projectPage["sort"] as? String, "settled")
-        XCTAssertEqual(projectPage["launchChildren"] as? Bool, true)
+        XCTAssertNil(projectPage["launchChildren"], "the host has not said yet that it knows this field")
 
         // Protocol invariant (`crates/goat2-host-ws/src/ws/connection/dispatch.rs:39`):
         // When `cursor` (`after`) is non-nil, `projectPage` MUST be stripped before calling `bridge.subscribeTopic`.
@@ -782,32 +782,6 @@ final class Build12RealPhoneFixesTests: XCTestCase {
     }
 
     // MARK: - Bug C.4: Launch-group child dots use filled circles with RN colors (no hollow outline rings)
-
-    func testBugC4_LaunchGroupDotsUseFilledCirclesMatchingRNColors() throws {
-        // RN `thread-list-v2-group-rows.tsx:16-20`:
-        // working: bg-foreground-muted (nil hex -> palette.foregroundMuted)
-        // attention: bg-adaptive-blue-600-400 (0x2563EB light / 0x60A5FA dark)
-        // finished: bg-adaptive-emerald-600-400 (0x059669 light / 0x34D399 dark)
-        XCTAssertEqual(launchStateDotHex(.attention, dark: false), GoatHexColor(hex: 0x2563EB))
-        XCTAssertEqual(launchStateDotHex(.attention, dark: true), GoatHexColor(hex: 0x60A5FA))
-        XCTAssertEqual(launchStateDotHex(.finished, dark: false), GoatHexColor(hex: 0x059669))
-        XCTAssertEqual(launchStateDotHex(.finished, dark: true), GoatHexColor(hex: 0x34D399))
-        XCTAssertNil(launchStateDotHex(.working, dark: false))
-        XCTAssertNil(launchStateDotHex(.working, dark: true))
-
-        // Verify `LaunchStateDot` renders filled `Circle().fill(...)` (no hollow `strokeBorder`).
-        let sourceURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Threads/Agents/SubagentTreeAndLaunchFoldView.swift")
-        let source = try String(contentsOf: sourceURL, encoding: .utf8)
-        let dotStart = try XCTUnwrap(source.range(of: "struct LaunchStateDot: View"))
-        let dotEnd = try XCTUnwrap(source.range(of: "public struct ThreadLaunchGroupRowView"))
-        let dotBody = String(source[dotStart.lowerBound..<dotEnd.lowerBound])
-        XCTAssertFalse(dotBody.contains("strokeBorder"), "LaunchStateDot must render filled dots, never hollow outline rings")
-        XCTAssertTrue(dotBody.contains("Circle()") && dotBody.contains(".fill("))
-    }
 
     // MARK: - Bug C.5: Terminal roster cold-start cooldown & running/pinned/recent scan coverage
 

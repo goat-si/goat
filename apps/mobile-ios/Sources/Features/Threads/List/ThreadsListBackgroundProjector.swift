@@ -19,14 +19,8 @@ struct ThreadsBackgroundProjectionKey: Equatable, Sendable {
     let priorityHolds: [String: Bool]
     let hidesGoatBotThreads: Bool
     let pageLimit: Int
-    let expandedLaunchGroups: [String: Bool]
-    let launchGroupLimits: [String: Int]
-    let routeCollapsed: Set<String>
     let launchPages: [String: ThreadLaunchPageTarget]
     let explicitLauncherRollups: [String: ThreadLauncherCountRollup]
-    let fetchedLaunchChildrenRevision: UInt64
-    let loadingLaunchGroupParentIDs: Set<String>
-    let failedLaunchGroupParentIDs: Set<String>
     let projectRepositoryCatalog: ThreadProjectRepositoryCatalog
     let clockTick: UInt64
     let lifecycleRevision: UInt64
@@ -56,14 +50,8 @@ final class ThreadsListBackgroundProjector: @unchecked Sendable {
         let priorityHolds: [String: Bool]
         let hidesGoatBotThreads: Bool
         let pageLimit: Int
-        let expandedLaunchGroups: [String: Bool]
-        let launchGroupLimits: [String: Int]
-        let routeCollapsed: Set<String>
         let launchPages: [String: ThreadLaunchPageTarget]
         let explicitLauncherRollups: [String: ThreadLauncherCountRollup]
-        let fetchedLaunchChildren: [ThreadSummary]
-        let loadingLaunchGroupParentIDs: Set<String>
-        let failedLaunchGroupParentIDs: Set<String>
         let projectRepositoryCatalog: ThreadProjectRepositoryCatalog
         let now: Date
     }
@@ -122,10 +110,6 @@ final class ThreadsListBackgroundProjector: @unchecked Sendable {
                         lifecycle: request.lifecycle,
                         hidesGoatBotThreads: request.hidesGoatBotThreads,
                         knownBotSessionThreadIDs: botSessionIDs,
-                        expandedLaunchGroups: request.expandedLaunchGroups,
-                        launchGroupLimits: request.launchGroupLimits,
-                        routeCollapsedLaunchGroups: request.routeCollapsed,
-                        fetchedLaunchChildren: request.fetchedLaunchChildren
                     )
                     let listed = projectedListed.threads
                     let mergedRollups = ThreadsViewModel.mergeLauncherRollups(
@@ -154,13 +138,8 @@ final class ThreadsListBackgroundProjector: @unchecked Sendable {
                     input.hidesGoatBotThreads = request.hidesGoatBotThreads
                     input.knownBotSessionThreadIDs = botSessionIDs
                     input.pageLimit = request.pageLimit
-                    input.expandedLaunchGroups = request.expandedLaunchGroups
-                    input.launchGroupLimits = request.launchGroupLimits
-                    input.routeCollapsedLaunchGroups = request.routeCollapsed
                     input.launchPages = request.launchPages
                     input.launcherRollups = mergedRollups
-                    input.loadingLaunchGroupParentIDs = request.loadingLaunchGroupParentIDs
-                    input.failedLaunchGroupParentIDs = request.failedLaunchGroupParentIDs
                     input.projectRepositoryCatalog = request.projectRepositoryCatalog
                     input.now = request.now
                     let layout = ThreadListPartition.build(input)
@@ -423,7 +402,6 @@ extension ThreadsViewModel {
         selectedThreadID: String?
     ) -> ThreadsBackgroundProjectionKey {
         let query = isSearchPresented ? searchQuery : ""
-        let routeCollapsed = selectedThreadID.flatMap { routeCollapsedLaunchGroupsBySelection[$0] } ?? []
         return ThreadsBackgroundProjectionKey(
             workspaceThreadsRevision: workspaceThreadsRevision(for: liveThreads),
             workspaceThreadsCount: liveThreads?.count ?? 0,
@@ -443,14 +421,8 @@ extension ThreadsViewModel {
             priorityHolds: priorityHolds,
             hidesGoatBotThreads: !appPreferences.document.resolvedShowGoatBotThreads,
             pageLimit: pageLimit,
-            expandedLaunchGroups: preferences.expandedLaunchGroups,
-            launchGroupLimits: launchGroupLimits,
-            routeCollapsed: routeCollapsed,
             launchPages: launchPages,
             explicitLauncherRollups: explicitLauncherRollups,
-            fetchedLaunchChildrenRevision: fetchedLaunchChildrenRevision,
-            loadingLaunchGroupParentIDs: loadingLaunchGroupParentIDs,
-            failedLaunchGroupParentIDs: failedLaunchGroupParentIDs,
             projectRepositoryCatalog: projectRepositoryCatalog,
             clockTick: clockTick,
             lifecycleRevision: lifecycleRevision
@@ -467,7 +439,6 @@ extension ThreadsViewModel {
         let query = isSearchPresented ? searchQuery : ""
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let isBrowsing = !isSearchPresented || trimmed.isEmpty
-        let routeCollapsed = selectedThreadID.flatMap { routeCollapsedLaunchGroupsBySelection[$0] } ?? []
         return ThreadsListBackgroundProjector.Request(
             key: key,
             workspaceThreads: liveThreads,
@@ -488,14 +459,8 @@ extension ThreadsViewModel {
             priorityHolds: priorityHolds,
             hidesGoatBotThreads: !appPreferences.document.resolvedShowGoatBotThreads,
             pageLimit: pageLimit,
-            expandedLaunchGroups: preferences.expandedLaunchGroups,
-            launchGroupLimits: launchGroupLimits,
-            routeCollapsed: routeCollapsed,
             launchPages: launchPages,
             explicitLauncherRollups: explicitLauncherRollups,
-            fetchedLaunchChildren: Self.flattenFetchedLaunchChildren(fetchedLaunchChildrenByParentID),
-            loadingLaunchGroupParentIDs: loadingLaunchGroupParentIDs,
-            failedLaunchGroupParentIDs: failedLaunchGroupParentIDs,
             projectRepositoryCatalog: projectRepositoryCatalog,
             now: now()
         )

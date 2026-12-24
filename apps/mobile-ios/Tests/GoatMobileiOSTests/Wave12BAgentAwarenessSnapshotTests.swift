@@ -172,12 +172,9 @@ final class Wave12BAgentAwarenessSnapshotTests: XCTestCase {
     }
 
     private var launchRows: some View {
-        let states: [LaunchChildState] = [.attention, .working, .working, .finished, .finished]
-        let summary = summarizeLaunchGroup(states)
-        return VStack(spacing: 0) {
-            ThreadLaunchGroupRowView(label: summary.text, states: summary.dots, depth: 0, expanded: false, onToggle: {})
-            ThreadLaunchGroupRowView(label: summary.text, states: summary.dots, depth: 0, expanded: true, onToggle: {})
-            ThreadLaunchMoreRowView(hidden: 5, depth: 0, onShowMore: {})
+        VStack(spacing: 0) {
+            LaunchedGroupLine(counts: LaunchedGroupCounts(total: 5, running: 2, needsYou: 1), onOpen: {})
+            LaunchedPageFooter(isLoading: false, hasFailed: true, onRetry: {})
         }
         .background(paletteCard)
     }

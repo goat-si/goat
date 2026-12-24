@@ -7,6 +7,8 @@ public struct ThreadChildCounts: Sendable, Equatable, Hashable, Codable {
     public let needsYou: Int
     public let failed: Int
     public let done: Int
+    /// The counts of the coordinator's group from a host that reports groups. They cover threads the phone does not hold.
+    public var group: LaunchedGroupCounts?
 
     public static let zero = ThreadChildCounts()
 

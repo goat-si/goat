@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// One rendered row or section header in `ThreadsTabView` (RN `ThreadListV2ListItem`,
 /// `threadListV2ListItems.ts:20-108`).
@@ -10,8 +13,8 @@ enum ThreadsListDisplayItem: Identifiable, Equatable, Sendable {
     case pendingLoadError(String)
     case row(ThreadListRowModel)
     case launchGroup(ThreadListLaunchGroupModel)
-    case launchMore(parentID: String, machineID: String, depth: Int, hidden: Int, loadedCount: Int)
-    case launchStatus(parentID: String, machineID: String, depth: Int, state: ThreadListLaunchStatusState)
+    /// A job an external client started, among the coordinators.
+    case externalJob(ExternalJobItem)
     case shelfHeader(ThreadListShelf, count: Int, expanded: Bool)
 
     var id: String {
@@ -23,8 +26,7 @@ enum ThreadsListDisplayItem: Identifiable, Equatable, Sendable {
         case .pendingLoadError: return "pending-load-error"
         case .row(let row): return "row:\(row.id)"
         case .launchGroup(let group): return "launch-group:\(group.parentID)"
-        case .launchMore(let parentID, _, _, _, _): return "launch-more:\(parentID)"
-        case .launchStatus(let parentID, _, _, _): return "launch-status:\(parentID)"
+        case .externalJob(let item): return "job:\(item.id)"
         case .shelfHeader(let shelf, _, _): return "shelf:\(shelf.rawValue)"
         }
     }
@@ -37,14 +39,32 @@ enum ThreadsListDisplayItems {
     /// `threadListV2ListItems.ts:396-404`). A row over its own launch fold, a header or the end has none.
     static func dividedRowIDs(_ items: [ThreadsListDisplayItem]) -> Set<String> {
         Set(zip(items, items.dropFirst()).compactMap { item, next in
-            if case .row(let row) = item, case .row = next { row.id } else { nil }
+            switch (item, next) {
+            case (.row(let row), .row), (.row(let row), .externalJob): row.id
+            case (.externalJob(let job), .row), (.externalJob(let job), .externalJob): job.id
+            default: nil
+            }
         })
     }
 
     private enum Section { case none, priority, active, shelf }
 
+    /// Jobs that need the person follow the threads that do, and the other jobs follow the threads at work. Within each part
+    /// they keep the order of the core.
+    private static func placing(_ jobs: [ExternalJobItem], among entries: [ThreadsListDisplayItem]) -> [ThreadsListDisplayItem] {
+        guard !jobs.isEmpty else { return entries }
+        func end(ofRank rank: Int) -> Int {
+            entries.firstIndex { if case .row(let row) = $0 { row.priorityRank > rank } else { false } } ?? entries.endIndex
+        }
+        let asking = jobs.filter { $0.job.status == .needsYou }, others = jobs.filter { $0.job.status != .needsYou }
+        let first = end(ofRank: 0), second = end(ofRank: 1)
+        return entries[..<first] + asking.map { .externalJob($0) } + entries[first..<second] + others.map { .externalJob($0) } + entries[second...]
+    }
+
     /// `pendingError` is a failed pending-creations listing, shown under Unsent with a retry.
-    static func build(items: [ThreadListItem], pending: [NewTaskPendingDraft], pendingError: String? = nil) -> [ThreadsListDisplayItem] {
+    static func build(
+        items: [ThreadListItem], pending: [NewTaskPendingDraft], pendingError: String? = nil, jobs: [ExternalJobItem] = []
+    ) -> [ThreadsListDisplayItem] {
         var section: Section = .none
         var priorityCount = 0
         var priorityEntries: [ThreadsListDisplayItem] = []
@@ -66,7 +86,6 @@ enum ThreadsListDisplayItems {
             }
         }
 
-        var groupMetaByParentID: [String: (machineID: String, loadedCount: Int)] = [:]
         for item in items {
             switch item {
             case .priorityHeader(let count):
@@ -80,26 +99,16 @@ enum ThreadsListDisplayItems {
             case .row(let row):
                 appendEntry(.row(row))
             case .launchGroup(let group):
-                groupMetaByParentID[group.parentID] = (group.machineID, group.loadedCount)
                 appendEntry(.launchGroup(group))
-            case .launchMore(let parentID, let depth, let hidden):
-                let meta = groupMetaByParentID[parentID]
-                appendEntry(.launchMore(
-                    parentID: parentID,
-                    machineID: meta?.machineID ?? "",
-                    depth: depth,
-                    hidden: hidden,
-                    loadedCount: meta?.loadedCount ?? 0
-                ))
-            case .launchStatus(let parentID, let machineID, let depth, let state):
-                appendEntry(.launchStatus(parentID: parentID, machineID: machineID, depth: depth, state: state))
             }
         }
 
+        priorityCount += jobs.count
+        priorityEntries = placing(jobs, among: priorityEntries)
         var result: [ThreadsListDisplayItem] = []
         if !priorityEntries.isEmpty {
             let rootPriorityCount = priorityEntries.reduce(into: 0) { count, entry in
-                if case .row(let row) = entry, row.depth == 0 { count += 1 }
+                switch entry { case .row, .externalJob: count += 1; default: break }
             }
             result.append(.priorityHeader(count: max(priorityCount, rootPriorityCount)))
             result += priorityEntries
@@ -132,5 +141,13 @@ enum ThreadsListDisplayItems {
             result += entry.entries
         }
         return result
+    }
+}
+
+private extension ThreadListRowModel {
+    /// 0 needs the person, 1 works, 2 has news or is held in Priority.
+    var priorityRank: Int {
+        let own = ThreadListPartition.priorityRank(thread, lifecycle: lifecycle, settled: lifecycle.settled, heldSettled: nil)
+        return liftedPriorityRank(own, lift: lift) ?? 2
     }
 }

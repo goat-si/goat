@@ -278,55 +278,6 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
 
     // MARK: - 3. Parent Fold Summary (Strict RN `launchGroupSummaryText` Parity — EN & KO)
 
-    func testLaunchFoldSummaryMatchesPureRNLaunchGroupSummaryTextInENAndKO() throws {
-        let en = Locale(identifier: "en")
-        let ko = Locale(identifier: "ko")
-
-        // Mixed children counts passed in MUST NEVER produce "(하위 스레드 X · 서브에이전트 Y)" or "서브에이전트" text
-        let mixed = summarizeLaunchGroup(
-            [.working, .attention, .finished, .finished, .finished],
-            subagentCount: 2,
-            subthreadCount: 3
-        )
-        XCTAssertNil(mixed.soleChildKind, "RN fold pill never renders a child-kind icon in Threads List")
-        XCTAssertEqual(
-            mixed.localizedDisplayText(locale: en),
-            "5 threads · 1 running · 1 needs you"
-        )
-        XCTAssertEqual(
-            mixed.localizedDisplayText(locale: ko),
-            "스레드 5개 · 실행 중 1개 · 확인 필요 1개"
-        )
-
-        // Multiple needing attention -> English plural "need you"
-        let twoNeed = summarizeLaunchGroup([.attention, .attention])
-        XCTAssertEqual(twoNeed.localizedDisplayText(locale: en), "2 threads · 2 need you")
-        XCTAssertEqual(twoNeed.localizedDisplayText(locale: ko), "스레드 2개 · 확인 필요 2개")
-
-        // Single thread
-        let single = summarizeLaunchGroup([.finished], subagentCount: 0, subthreadCount: 1)
-        XCTAssertEqual(single.localizedDisplayText(locale: en), "1 thread")
-        XCTAssertEqual(single.localizedDisplayText(locale: ko), "스레드 1개")
-
-        // Partial loaded (host reports total 406, only 83 loaded) -> pure "스레드 406개 · 실행 중 3개", zero parenthetical breakdown!
-        let partial = summarizeLaunchGroup(
-            [.working, .working, .working, .finished],
-            totalCount: 406,
-            runningCount: 3,
-            attentionCount: 0,
-            subagentCount: 20,
-            subthreadCount: 63
-        )
-        let partialKO = partial.localizedDisplayText(locale: ko)
-        let partialEN = partial.localizedDisplayText(locale: en)
-        XCTAssertEqual(partialKO, "스레드 406개 · 실행 중 3개")
-        XCTAssertEqual(partialEN, "406 threads · 3 running")
-        XCTAssertFalse(partialKO.contains("서브에이전트"))
-        XCTAssertFalse(partialKO.contains("하위 스레드"))
-        XCTAssertFalse(partialEN.contains("subagent"))
-        XCTAssertFalse(partialEN.contains("subthread"))
-    }
-
     func testThreadListPartitionExcludesAllLocalSubagentsAndUsesPureRNFoldSummary() throws {
         let base = Date(timeIntervalSince1970: 1_800_000_000)
         let parent = ThreadSummary(
@@ -402,8 +353,7 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
             launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_sub_active", environmentID: "env-a", via: "thread_launch")
         )
 
-        var input = ThreadListPartitionInput(threads: [parent, launched1, launched2, activeLocalSubagent, launchedByActiveSubagent])
-        input.expandedLaunchGroups = [parent.id: true]
+        let input = ThreadListPartitionInput(threads: [parent, launched1, launched2, activeLocalSubagent, launchedByActiveSubagent])
         let layout = ThreadListPartition.build(input)
 
         // Active local subagent MUST NOT appear anywhere in Threads List rows!
@@ -414,20 +364,12 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
             return nil
         }.first)
         // Exactly 3 launched threads: launched1, launched2, and launchedByActiveSubagent (bridged through hidden subagent).
-        XCTAssertEqual(group.summary.count, 3)
-        XCTAssertEqual(group.summary.running, 2)
-        XCTAssertNil(group.summary.soleChildKind)
+        XCTAssertEqual(group.counts, LaunchedGroupCounts(total: 3, running: 2))
+        XCTAssertEqual(layout.rows.map(\.id), [parent.id])
         XCTAssertEqual(
-            group.summary.localizedDisplayText(locale: Locale(identifier: "ko")),
-            "스레드 3개 · 실행 중 2개"
+            Set(ThreadsViewModel.LiveThreadsLookupIndex(threads: input.threads).parentByChildID.keys),
+            [launched1.id, launched2.id, launchedByActiveSubagent.id]
         )
-        XCTAssertEqual(
-            group.summary.localizedDisplayText(locale: Locale(identifier: "en")),
-            "3 threads · 2 running"
-        )
-
-        let expandedIDs = Set(layout.rows.filter { $0.depth == 1 }.map(\.id))
-        XCTAssertEqual(expandedIDs, Set([launched1.id, launched2.id, launchedByActiveSubagent.id]))
 
         // Even during search, local subagents remain excluded (matching RN `threadListV2.ts:390` `listable`).
         var searchInput = ThreadListPartitionInput(threads: [parent, activeLocalSubagent, launched1])
@@ -1285,7 +1227,6 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
             status: .ready, updatedAt: now,
             launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_p", via: "thread_launch")
         )
-        let summary = summarizeLaunchGroup([.working, .finished], subagentCount: 1, subthreadCount: 1)
         let cards = [
             ThreadFeedTurnThreadCard(
                 threadID: "thr_sub", title: "Code Auditor", childKind: .subagent,
@@ -1313,13 +1254,7 @@ final class Build20SubagentVsSubthreadTests: XCTestCase {
             (GoatColorPalette.dark, ColorScheme.dark, "en"),
         ] {
             let view = VStack(alignment: .leading, spacing: 12) {
-                ThreadLaunchGroupRowView(
-                    label: summary.localizedDisplayText(locale: Locale(identifier: localeID)),
-                    states: summary.dots,
-                    depth: 0,
-                    expanded: true,
-                    onToggle: {}
-                )
+                LaunchedGroupLine(counts: LaunchedGroupCounts(total: 2, running: 1), onOpen: {})
                 ThreadRowView(
                     row: ThreadListRowModel(
                         thread: subagentThread, lifecycle: ThreadListLifecycle(), variant: .card,

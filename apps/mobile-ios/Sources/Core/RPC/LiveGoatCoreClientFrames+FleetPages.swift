@@ -1,10 +1,14 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// Wire capability identifiers and bounds for `#6417` paged project/launch/fleet thread streams.
 public enum GoatFleetCardPagesCapability {
     public static let launchPages = "launch_pages/1"
     public static let crossMachineLaunchPages = "launch_pages/2"
     public static let fleetThreadPages = "fleet_thread_pages/1"
+    public static let zeroIdleBootstrap = "zero_idle_bootstrap/1"
     public static let defaultListPageLimit = 50
     public static let maxListPageLimit = 100
 }
@@ -83,11 +87,14 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
 
     private struct EnvironmentState {
         var capabilities = LiveFleetCardPagesCapabilities()
+        /// What the host announced, for the core's first cards request. Empty until its hello.
+        var announced: Set<String> = []
         var hasNegotiatedHello = false, isReady = false
         var pages: [LiveProjectCardPage] = []
         var lastSubID: String?
         var activeOneShotReads: [String: LiveFleetThreadListQuery] = [:]
-        var crossMachineUpgradeSocketID: String?, activeLiveCardsSubID: String?
+        /// The first cards request of the open socket.
+        var sentFirstPage: (socketID: String, pageJSON: String)?, activeLiveCardsSubID: String?
         var unsubscribedStaleSubIDs: Set<String> = []
     }
 
@@ -100,6 +107,7 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
         lock.withLock {
             var s = statesByEnv[environmentID] ?? EnvironmentState()
             s.hasNegotiatedHello = true
+            s.announced = caps
             s.capabilities = LiveFleetCardPagesCapabilities(
                 launchPages: launch,
                 crossMachineLaunchPages: launch && caps.contains(GoatFleetCardPagesCapability.crossMachineLaunchPages),
@@ -118,6 +126,9 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
             let prev = s.capabilities
             if let launch { s.capabilities.launchPages = launch; if !launch { s.capabilities.crossMachineLaunchPages = false } }
             if let cross { s.capabilities.crossMachineLaunchPages = cross && (launch ?? s.capabilities.launchPages) }
+            func announce(_ name: String, _ isOn: Bool) { if isOn { s.announced.insert(name) } else { s.announced.remove(name) } }
+            announce(GoatFleetCardPagesCapability.launchPages, s.capabilities.launchPages)
+            announce(GoatFleetCardPagesCapability.crossMachineLaunchPages, s.capabilities.crossMachineLaunchPages)
             if let fleet {
                 s.capabilities.fleetThreadPages = fleet
                 if !fleet { s.pages.removeAll(where: \.isFleetListPage); s.activeOneShotReads.removeAll() }
@@ -131,16 +142,25 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
     func hasNegotiatedHello(for environmentID: String) -> Bool { lock.withLock { statesByEnv[environmentID]?.hasNegotiatedHello ?? false } }
     func supportsFleetThreadPages(for environmentID: String) -> Bool { lock.withLock { statesByEnv[environmentID]?.capabilities.fleetThreadPages ?? false } }
     func supportsLaunchPages(for environmentID: String) -> Bool { lock.withLock { statesByEnv[environmentID]?.capabilities.launchPages ?? false } }
+    /// The host sends only active cards first, and counts and pages for the rest.
+    func supportsZeroIdle(for environmentID: String) -> Bool {
+        lock.withLock { statesByEnv[environmentID]?.announced.contains(GoatFleetCardPagesCapability.zeroIdleBootstrap) ?? false }
+    }
+    /// `projectPage` of the first cards request, with only the fields the host announced.
+    func firstPageJSON(for environmentID: String) -> String {
+        initialCardsPageJson(capabilities: lock.withLock { statesByEnv[environmentID]?.announced.sorted() ?? [] })
+    }
     func supportsCrossMachineLaunchPages(for environmentID: String) -> Bool {
         lock.withLock { guard let c = statesByEnv[environmentID]?.capabilities else { return false }; return c.launchPages && c.crossMachineLaunchPages }
     }
 
-    func markCrossMachineLaunchSubscribed(environmentID: String, socketID: String) -> Bool {
+    /// Notes the first cards request of a socket. False when the socket already sent the same one.
+    func noteFirstPage(_ pageJSON: String, environmentID: String, socketID: String) -> Bool {
         guard !socketID.isEmpty else { return false }
         return lock.withLock {
             var s = statesByEnv[environmentID] ?? EnvironmentState()
-            guard s.crossMachineUpgradeSocketID != socketID else { return false }
-            s.crossMachineUpgradeSocketID = socketID; statesByEnv[environmentID] = s; return true
+            if let sent = s.sentFirstPage, sent == (socketID, pageJSON) { return false }
+            s.sentFirstPage = (socketID, pageJSON); statesByEnv[environmentID] = s; return true
         }
     }
 
@@ -148,7 +168,7 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
         lock.withLock {
             var s = statesByEnv[environmentID] ?? EnvironmentState()
             s.activeLiveCardsSubID = subID
-            if subID == nil { s.crossMachineUpgradeSocketID = nil }
+            if subID == nil { s.sentFirstPage = nil }
             statesByEnv[environmentID] = s
         }
     }
@@ -313,26 +333,29 @@ extension LiveGoatCoreClient {
         try? bridge.sendRawText(socketID: sock, text: LiveGoatCoreClientProjections.encodeJSON(["type": "unsubscribe", "subId": subID]))
     }
 
-    func upgradeCrossMachineLaunchCardsIfNeeded(environmentID: String, socketID: String) {
+    /// Subscribes to the cards again when the hello of the host allows more than the open subscription asked for. A held cursor
+    /// means that nothing is missing, except on a host that sends only active cards: it is always asked without one.
+    func upgradeFirstCardsRequestIfNeeded(environmentID: String, socketID: String) {
         let sock = socketID.isEmpty ? (lock.withLock { socketIDByEnv[environmentID] } ?? "") : socketID
-        guard !sock.isEmpty, frames.fleetPages.supportsCrossMachineLaunchPages(for: environmentID),
-              frames.cardCursorStore.cursor(for: environmentID) == nil,
-              frames.fleetPages.markCrossMachineLaunchSubscribed(environmentID: environmentID, socketID: sock) else { return }
+        let isZeroIdle = frames.fleetPages.supportsZeroIdle(for: environmentID), page = frames.fleetPages.firstPageJSON(for: environmentID)
+        guard !sock.isEmpty, isZeroIdle || frames.cardCursorStore.cursor(for: environmentID) == nil,
+              frames.fleetPages.noteFirstPage(page, environmentID: environmentID, socketID: sock) else { return }
         if frames.onFleetPageOneShotCompleted == nil {
             frames.onFleetPageOneShotCompleted = { [weak self] e, s, sub in self?.sendFleetPageOneShotUnsubscribe(environmentID: e, socketID: s, subID: sub) }
         }
         let homeID = socketGovernor.currentHomeEnvironmentID ?? lock.withLock { activeMachineID ?? machineOrder.first }
-        let subID = "cards-xlaunch-\(UUID().uuidString.lowercased())"
+        let subID = "cards-upgrade-\(UUID().uuidString.lowercased())"
         let frameJSON = LiveGoatCoreClientProjections.encodeJSON([
             "type": "subscribe_cards", "subId": subID, "after": NSNull(),
             "includeRemote": homeID == nil || homeID == environmentID,
-            "projectPage": ["kind": "initial", "sort": "settled", "launchChildren": true, "crossMachineLaunchChildren": true],
+            "projectPage": LiveGoatCoreClientProjections.parseJSONObject(page) ?? [:],
         ])
         frames.fleetPages.setActiveLiveCardsSubID(subID, for: environmentID)
+        if isZeroIdle { frames.groupsAndJobs.beginAnswer(environmentID: environmentID) }
         do { try bridge.sendRawText(socketID: sock, text: frameJSON) }
         catch {
             frames.fleetPages.setActiveLiveCardsSubID(nil, for: environmentID)
-            GoatCoreLog.warning("upgradeCrossMachineLaunchCardsIfNeeded failed env=\(environmentID): \(error)")
+            GoatCoreLog.warning("upgradeFirstCardsRequestIfNeeded failed env=\(environmentID): \(error)")
         }
     }
 

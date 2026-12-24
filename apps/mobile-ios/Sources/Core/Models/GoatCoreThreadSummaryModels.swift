@@ -326,7 +326,8 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         isArchived: Bool? = nil,
         projectTitle: String?? = nil,
         projectWorkspaceRoot: String?? = nil,
-        providerID: String?? = nil
+        providerID: String?? = nil,
+        childCounts: ThreadChildCounts? = nil
     ) -> ThreadSummary {
         ThreadSummary(
             id: id,
@@ -358,7 +359,7 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
             parentThreadID: parentThreadID,
             launchOrigin: launchOrigin,
             organizedParent: organizedParent,
-            childCounts: childCounts
+            childCounts: childCounts ?? self.childCounts
         )
     }
 

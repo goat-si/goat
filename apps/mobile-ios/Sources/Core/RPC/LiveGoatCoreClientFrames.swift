@@ -135,7 +135,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
 
     let rpcSession = LiveHostRpcSessionCoordinator()
     let cardCursorStore: LiveCardCursorStore
-    let fleetPages = LiveFleetCardPagesStore()
+    let fleetPages = LiveFleetCardPagesStore(), groupsAndJobs = LiveGroupsAndJobsStore()
     let catalog = LiveHostCatalogStore()
     let botSettings = LiveGoatCoreClientBotSettingsStore()
     let memory = LiveMemoryStore()
@@ -163,7 +163,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     var perfFallbackJSONParseCount: Int { lock.withLock { _perfFallbackJSONParseCount } }
     func resetPerfCounters() { lock.withLock { _perfFallbackJSONParseCount = 0 } }
 
-    private func invalidateLiveThreadsCacheLocked() {
+    func invalidateLiveThreadsCacheLocked() {
         cardsRevision &+= 1
         cachedAllLiveThreads = nil
         cachedLiveThreadsByEnv.removeAll(keepingCapacity: true)
@@ -436,7 +436,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 if let cached = cachedLiveThreadsByEnv[environmentID], cached.revision == cardsRevision { return cached.threads }
                 var deduped: [String: CardEntry] = [:]
                 for entry in (cardsByEnv[environmentID] ?? [:]).values { Self.upsertPreferred(entry, forKey: entry.summary.id, into: &deduped) }
-                let sorted = Self.sortCardEntries(Array(deduped.values))
+                let sorted = groupsAndJobs.withGroupCounts(Self.sortCardEntries(Array(deduped.values)))
                 cachedLiveThreadsByEnv[environmentID] = (revision: cardsRevision, threads: sorted)
                 return sorted
             }
@@ -445,7 +445,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             for envCards in cardsByEnv.values {
                 for entry in envCards.values { Self.upsertPreferred(entry, forKey: entry.summary.id, into: &deduped) }
             }
-            let sorted = Self.sortCardEntries(Array(deduped.values))
+            let sorted = groupsAndJobs.withGroupCounts(Self.sortCardEntries(Array(deduped.values)))
             cachedAllLiveThreads = (revision: cardsRevision, threads: sorted)
             return sorted
         }
@@ -650,7 +650,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         for item in survivingLifecycles { threadList.recordLifecycle(item.record, forScopedID: item.scopedID) }
         rpcSession.clearEnvironment(environmentID)
         cardCursorStore.clear(environmentID: environmentID)
-        fleetPages.clearEnvironment(environmentID)
+        fleetPages.clearEnvironment(environmentID); groupsAndJobs.clearEnvironment(environmentID)
         catalog.clearEnvironment(environmentID)
         botSettings.clearEnvironment(environmentID)
         memory.clear(environmentID)

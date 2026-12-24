@@ -159,7 +159,9 @@ public struct ThreadsTabView: View {
         .background(RNWorkspaceSurfaces.listCanvas(for: palette).color.ignoresSafeArea())
         .overlay(alignment: .bottom) { undoToast }
         .modifier(ThreadsSyncStatusObserver(model: syncStatus, workspace: workspace))
-        .modifier(ThreadsDialogs(viewModel: viewModel, client: workspace.client, refresh: refreshAll))
+        .modifier(ThreadsDialogs(viewModel: viewModel, client: workspace.client, refresh: refreshAll, isOnTop: viewModel.launchedSheets.open == nil))
+        .modifier(LaunchedSheetsMount(viewModel: viewModel, workspace: workspace, isTabActive: active, destinations: destinations,
+                                      refresh: refreshAll, onOpenThread: { open($0) }))
         .modifier(ThreadsOrganizeMount(viewModel: viewModel, workspace: workspace, threads: resolvedThreads, refresh: refreshAll))
         .modifier(ThreadBotsFoldObserver(viewModel: viewModel, running: layout.runningBotThreads.map(\.id)))
         .modifier(ThreadsLiveObservers(
@@ -284,11 +286,12 @@ public struct ThreadsTabView: View {
                    threads: isTabActive ? workspace.threads : resolvedThreads,
                    knownBotSessionThreadIDs: botSessionIDs
                ),
-               hasPending: !allPending.isEmpty,
+               hasPending: !allPending.isEmpty || !viewModel.shownJobs.isEmpty,
                pendingError: workspace.pendingNewTaskDrafts?.pendingCreationsError
            ) {
                 let displayItems = ThreadsListDisplayItems.build(
-                    items: layout.items, pending: pending, pendingError: workspace.pendingNewTaskDrafts?.pendingCreationsError
+                    items: layout.items, pending: pending, pendingError: workspace.pendingNewTaskDrafts?.pendingCreationsError,
+                    jobs: viewModel.shownJobs
                 )
                 let dividedRows = ThreadsListDisplayItems.dividedRowIDs(displayItems)
                 let known = Self.knownThreads(live: workspace.threads, listed: resolvedThreads, isTabActive: isTabActive)
@@ -463,49 +466,19 @@ public struct ThreadsTabView: View {
         case .row(let row):
             rowView(row, showsMachineLabel: resolvedMachines.count > 1, divided: dividedRows.contains(row.id))
         case .launchGroup(let group):
-            ThreadLaunchGroupRowView(
-                label: group.summary.localizedDisplayText(locale: effectiveLocale),
-                states: group.summary.dots,
-                depth: group.depth,
-                expanded: group.expanded,
-                onToggle: {
-                    withAnimation(.snappy(duration: 0.2)) {
-                        viewModel.toggleLaunchGroup(
-                            parentID: group.parentID,
-                            machineID: group.machineID,
-                            isExpanded: group.expanded,
-                            onRoute: group.onRoute,
-                            selectedThreadID: workspace.selectedThreadID,
-                            loadedCount: group.loadedCount,
-                            summaryCount: group.summary.count,
-                            client: workspace.client
-                        )
-                    }
-                }
-            )
-        case .launchMore(let parentID, let machineID, let depth, let hidden, let loadedCount):
-            ThreadLaunchMoreRowView(hidden: hidden, depth: depth) {
-                viewModel.showMoreLaunchChildren(
-                    parentID: parentID,
-                    machineID: machineID,
-                    loadedCount: loadedCount,
-                    client: workspace.client
-                )
+            LaunchedGroupLine(counts: group.counts) {
+                viewModel.openGroupSheet(group.thread, counts: group.counts, client: workspace.client)
             }
-        case .launchStatus(let parentID, let machineID, let depth, let state):
-            ThreadLaunchGroupStatusRowView(depth: depth, state: state) {
-                viewModel.loadLaunchPage(parentID: parentID, machineID: machineID, client: workspace.client)
+        case .externalJob(let item):
+            ExternalJobRow(item: item, showsDivider: dividedRows.contains(item.id)) {
+                viewModel.openJobSheet(item, client: workspace.client)
             }
         }
     }
 
     private func rowView(_ row: ThreadListRowModel, showsMachineLabel: Bool, divided: Bool) -> some View {
         let context = viewModel.rowActionContext(for: row, destinations: destinations, client: workspace.client)
-        // OPT-19 P2: expanded launch children (`depth > 0`) derive snoozeWakeLabel inside `ThreadRowView`
-        // under their own visibility-gated minute clock so offscreen rows skip minute-tick re-renders.
-        let wake = row.depth == 0
-            ? row.lifecycle.snoozedUntil.map { snoozeWakeLabel(until: $0, now: Date(), calendar: .current) }
-            : nil
+        let wake = row.lifecycle.snoozedUntil.map { snoozeWakeLabel(until: $0, now: Date(), calendar: .current) }
         return ThreadRowView(
             row: row,
             swipe: ThreadRowActionResolver.swipe(context),
@@ -651,17 +624,6 @@ private struct ThreadsLiveObservers: ViewModifier {
                 viewModel.setTabActive(active)
             }
             .onChange(of: layout.priorityThreadIDs) { _, ids in viewModel.notePriorityRows(ids) }
-            .onChange(of: layout.launchRevealParentIDs, initial: true) { _, ids in
-                if !ids.isEmpty { viewModel.revealLaunchGroups(ids) }
-            }
-            .onChange(of: viewModel.launchGroupInitialReadKey(active: isTabActive, layout: layout), initial: true) { _, key in
-                if !key.isEmpty && key != "inactive" {
-                    viewModel.triggerPendingLaunchGroupInitialReads(visible: isTabActive, layout: layout, client: workspace.client)
-                }
-            }
-            .onChange(of: workspace.selectedThreadID) { _, selectedID in
-                viewModel.noteSelectedThread(selectedID)
-            }
             .onChange(
                 of: isTabActive
                     ? viewModel.workspaceThreadsRevision(for: workspace.loadPhase == .loaded ? workspace.threads : nil)

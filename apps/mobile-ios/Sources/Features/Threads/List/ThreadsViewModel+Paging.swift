@@ -30,10 +30,6 @@ extension ThreadsViewModel {
         let lifecycleRevision: UInt64
         let hidesGoatBotThreads: Bool
         let knownBotSessionThreadIDs: Set<String>
-        let expandedLaunchGroups: [String: Bool]
-        let launchGroupLimits: [String: Int]
-        let routeCollapsed: Set<String>
-        let fetchedLaunchChildrenRevision: UInt64
         let result: [ThreadSummary]
         let launcherRollups: [String: ThreadLauncherCountRollup]
     }
@@ -75,7 +71,7 @@ extension ThreadsViewModel {
         return ids
     }
 
-    private func liveLookupIndex(for liveThreads: [ThreadSummary]) -> LiveThreadsLookupIndex {
+    func liveLookupIndex(for liveThreads: [ThreadSummary]) -> LiveThreadsLookupIndex {
         if let cached = cachedLiveLookupIndex, Self.sameArray(cached.sourceThreads, liveThreads) {
             return cached
         }
@@ -249,10 +245,6 @@ extension ThreadsViewModel {
         let pagerPending = pager.isPending
         let machineFilter = selectedMachineID
         let hidesBots = !appPreferences.document.resolvedShowGoatBotThreads
-        let expandedGroups = preferences.expandedLaunchGroups
-        let groupLimits = launchGroupLimits
-        let routeCollapsed = selectedThreadID.flatMap { routeCollapsedLaunchGroupsBySelection[$0] } ?? []
-        let fetchedRevision = fetchedLaunchChildrenRevision
         if let cached = cachedListedThreads,
            cached.pagerIsPending == pagerPending,
            cached.browsing == isBrowsing,
@@ -262,10 +254,6 @@ extension ThreadsViewModel {
            cached.lifecycleRevision == lifecycleRevision,
            cached.hidesGoatBotThreads == hidesBots,
            cached.knownBotSessionThreadIDs == knownBotSessionThreadIDs,
-           cached.expandedLaunchGroups == expandedGroups,
-           cached.launchGroupLimits == groupLimits,
-           cached.routeCollapsed == routeCollapsed,
-           cached.fetchedLaunchChildrenRevision == fetchedRevision,
            Self.sameArray(cached.pagerThreads, pagerThreads),
            Self.sameOptionalThreads(cached.workspaceThreads, workspaceThreads) {
             computedLauncherRollups = cached.launcherRollups
@@ -282,22 +270,7 @@ extension ThreadsViewModel {
         for row in pagerThreads where seenCanonical.insert(canonicalDedupKey(row)).inserted {
             listed.append(row)
         }
-        let fetchedChildren = Self.flattenFetchedLaunchChildren(fetchedLaunchChildrenByParentID)
         guard let liveThreads = workspaceThreads else {
-            if isBrowsing && !fetchedChildren.isEmpty {
-                let attached = ThreadListPartition.collectFoldableDescendants(
-                    of: listed,
-                    from: fetchedChildren,
-                    lifecycle: lifecycle
-                )
-                for child in attached
-                    where !child.isArchived
-                        && child.sideChatOfThreadID == nil
-                        && (!child.isHiddenLineageChild || ThreadListPartition.isActiveLocalSubagent(child, lifecycle: lifecycle))
-                        && seenCanonical.insert(canonicalDedupKey(child)).inserted {
-                    listed.append(child)
-                }
-            }
             computedLauncherRollups = [:]
             cachedListedThreads = ListedThreadsCacheEntry(
                 pagerThreads: pagerThreads,
@@ -310,10 +283,6 @@ extension ThreadsViewModel {
                 lifecycleRevision: lifecycleRevision,
                 hidesGoatBotThreads: hidesBots,
                 knownBotSessionThreadIDs: knownBotSessionThreadIDs,
-                expandedLaunchGroups: expandedGroups,
-                launchGroupLimits: groupLimits,
-                routeCollapsed: routeCollapsed,
-                fetchedLaunchChildrenRevision: fetchedRevision,
                 result: listed,
                 launcherRollups: [:]
             )
@@ -333,11 +302,7 @@ extension ThreadsViewModel {
             priorityHolds: priorityHolds,
             lifecycle: lifecycle,
             hidesGoatBotThreads: hidesBots,
-            knownBotSessionThreadIDs: knownBotSessionThreadIDs,
-            expandedLaunchGroups: expandedGroups,
-            launchGroupLimits: groupLimits,
-            routeCollapsedLaunchGroups: routeCollapsed,
-            fetchedLaunchChildren: fetchedChildren
+            knownBotSessionThreadIDs: knownBotSessionThreadIDs
         )
         computedLauncherRollups = projected.launcherRollups
         cachedListedThreads = ListedThreadsCacheEntry(
@@ -351,10 +316,6 @@ extension ThreadsViewModel {
             lifecycleRevision: lifecycleRevision,
             hidesGoatBotThreads: hidesBots,
             knownBotSessionThreadIDs: knownBotSessionThreadIDs,
-            expandedLaunchGroups: expandedGroups,
-            launchGroupLimits: groupLimits,
-            routeCollapsed: routeCollapsed,
-            fetchedLaunchChildrenRevision: fetchedRevision,
             result: projected.threads,
             launcherRollups: projected.launcherRollups
         )
@@ -374,11 +335,7 @@ extension ThreadsViewModel {
         priorityHolds: [String: Bool],
         lifecycle: ThreadListLifecycleSnapshot,
         hidesGoatBotThreads: Bool = false,
-        knownBotSessionThreadIDs: Set<String> = [],
-        expandedLaunchGroups: [String: Bool] = [:],
-        launchGroupLimits: [String: Int] = [:],
-        routeCollapsedLaunchGroups: Set<String> = [],
-        fetchedLaunchChildren: [ThreadSummary] = []
+        knownBotSessionThreadIDs: Set<String> = []
     ) -> (threads: [ThreadSummary], launcherRollups: [String: ThreadLauncherCountRollup]) {
         guard !pageIsStale, !pagerFailed else { return ([], [:]) }
         func canonicalDedupKey(_ t: ThreadSummary) -> String {
@@ -391,20 +348,6 @@ extension ThreadsViewModel {
             listed.append(row)
         }
         guard let liveThreads = workspaceThreads, let liveIndex else {
-            if isBrowsing && !fetchedLaunchChildren.isEmpty {
-                let attached = ThreadListPartition.collectFoldableDescendants(
-                    of: listed,
-                    from: fetchedLaunchChildren,
-                    lifecycle: lifecycle
-                )
-                for child in attached
-                    where !child.isArchived
-                        && child.sideChatOfThreadID == nil
-                        && (!child.isHiddenLineageChild || ThreadListPartition.isActiveLocalSubagent(child, lifecycle: lifecycle))
-                        && seenCanonical.insert(canonicalDedupKey(child)).inserted {
-                    listed.append(child)
-                }
-            }
             return (listed, [:])
         }
         var launcherRollups: [String: ThreadLauncherCountRollup] = [:]
@@ -565,9 +508,6 @@ extension ThreadsViewModel {
                 if !indexedRoots.isEmpty {
                     let lazy = liveIndex.lazyFoldableDescendants(
                         of: indexedRoots,
-                        expandedLaunchGroups: expandedLaunchGroups,
-                        launchGroupLimits: launchGroupLimits,
-                        routeCollapsedLaunchGroups: routeCollapsedLaunchGroups,
                         selectedThreadID: selectedThreadID,
                         lifecycle: lifecycle,
                         hiddenThreadIDs: hiddenBotIDs
@@ -590,33 +530,6 @@ extension ThreadsViewModel {
                 for child in descendants
                     where seen.insert(child.id).inserted && seenCanonical.insert(canonicalDedupKey(child)).inserted {
                     listed.append(child)
-                }
-                // Merge lazily-fetched launch children (for depth 1/2/3+ parents whose children were
-                // held back by host paging or not yet in `workspaceThreads`), reconciling against
-                // fresher `liveIndex` rows and attaching ONLY descendants of currently listed parents
-                // so finished/archived subagents never resurrect and orphaned rows never leak (C-Gate R1 P1-2).
-                if !fetchedLaunchChildren.isEmpty {
-                    let reconciledCandidates: [ThreadSummary] = fetchedLaunchChildren.compactMap { cached in
-                        let current = liveIndex.thread(for: cached.id) ?? cached
-                        guard !current.isArchived,
-                              current.sideChatOfThreadID == nil,
-                              (!current.isHiddenLineageChild || ThreadListPartition.isActiveLocalSubagent(current, lifecycle: lifecycle)),
-                              !hiddenBotIDs.contains(current.id) else {
-                            return nil
-                        }
-                        return current
-                    }
-                    if !reconciledCandidates.isEmpty {
-                        let attached = ThreadListPartition.collectFoldableDescendants(
-                            of: listed,
-                            from: reconciledCandidates,
-                            lifecycle: lifecycle
-                        )
-                        for child in attached
-                            where seen.insert(child.id).inserted && seenCanonical.insert(canonicalDedupKey(child)).inserted {
-                            listed.append(child)
-                        }
-                    }
                 }
                 // The bots fold draws these, whoever launched them; the partition keeps them out of the rows.
                 for bot in runningBots where seen.insert(bot.id).inserted && seenCanonical.insert(canonicalDedupKey(bot)).inserted {
