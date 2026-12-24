@@ -39,4 +39,27 @@ final class ThreadFeedPass8RenderTests: XCTestCase {
             .padding(16)
         }
     }
+
+    /// Links to artifacts another thread made: one this phone has listed, a version of it, and one it has not.
+    func testArtifactLinkChips() throws {
+        let known = "art_" + String(repeating: "5e", count: 16), unknown = "art_" + String(repeating: "7f", count: 16)
+        KnownArtifacts.shared.remember([ArtifactRecord(
+            artifactId: known, title: "Sidebar flicker report", kind: "html", latestVersion: 2, latestVersionId: "v2", updatedAt: .now, createdAt: .now
+        )])
+        defer { KnownArtifacts.shared.forget(known) }
+        try write("artifact-links") {
+            VStack(alignment: .leading, spacing: 20) {
+                ThreadMarkdownRendererView(markdown: """
+                The report is ready: [Flicker report](goat-artifact://v1/\(known))
+
+                The first draft is [Flicker report](goat-artifact://v1/\(known)?version=1), and the other machine keeps \
+                [Release checklist](goat-artifact://v1/\(unknown)?host=peer-b).
+
+                A link with anything else in it stays text: [broken](goat-artifact://v1/\(known)?token=x)
+                """)
+                Text(GoatBotUserText.attributed("Compare it with [Flicker report](goat-artifact://v1/\(known)) please"))
+            }
+            .padding(16)
+        }
+    }
 }

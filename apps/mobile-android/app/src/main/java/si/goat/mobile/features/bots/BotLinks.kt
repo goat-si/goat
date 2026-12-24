@@ -15,7 +15,9 @@ import si.goat.mobile.features.richcontent.markdown.ThreadLinkTarget
 import si.goat.mobile.features.richcontent.markdown.canOpenThreadLink
 import si.goat.mobile.features.richcontent.markdown.isWebLinkNeverFromAMessage
 import si.goat.mobile.features.richcontent.markdown.openInAppMarkdownLink
+import si.goat.mobile.features.richcontent.markdown.parseArtifactLinkHref
 import si.goat.mobile.features.richcontent.markdown.parseThreadLinkHref
+import si.goat.mobile.features.richcontent.markdown.route
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.LocalGoatNavigator
 
@@ -27,6 +29,7 @@ internal class BotLinkOpener(
     private val onFailed: (String) -> Unit,
 ) {
     fun canOpen(href: String): Boolean {
+        parseArtifactLinkHref(href)?.let { return navigator.canDraw(it.route(it.host ?: scope?.environmentId ?: return false)) }
         val threadId = parseThreadLinkHref(href) ?: return isWeb(href)
         return scope != null && navigator.canOpenThreadLink(threadId, scope.environmentId)
     }
