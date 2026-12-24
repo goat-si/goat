@@ -85,6 +85,16 @@ pub async fn make_host_with_artifacts() -> (Host, FakeEngine, tempfile::TempDir)
     .await
 }
 
+/// [make_host] with a cloud agents runtime.
+pub async fn make_host_with_cloud(
+    runtime: Arc<dyn goat2_host_ports::cloud::CloudRuntimePort>,
+) -> (Host, FakeEngine, tempfile::TempDir) {
+    make_host_configured(None, None, None, None, |opts| {
+        opts.cloud_runtime = Some(runtime);
+    })
+    .await
+}
+
 async fn make_host_configured(
     cua_desk: Option<Arc<HostDesk>>,
     app_engine: Option<Arc<dyn crate::screen::app_port::AppEngine>>,

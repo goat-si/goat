@@ -51,6 +51,7 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.components.GoatSearchField
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Port of Android branch of `apps/mobile/src/features/pull-requests/PullRequestSearchSheet.tsx:16-60`:
@@ -104,6 +105,7 @@ fun PullRequestFilterSearchScreen(
     preferencesStore: PullRequestListPreferencesStore? = null,
     externalHolder: PullRequestFilterSearchStateHolder? = null,
 ) {
+    val tr = appCopy()
     val navigator = LocalGoatNavigator.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -138,8 +140,8 @@ fun PullRequestFilterSearchScreen(
     val isLabels = kind == PullRequestFilterOptionKind.LABELS
 
     PullRequestSearchSheet(
-        title = if (isLabels) "Filter by label" else "Filter by author",
-        placeholder = if (isLabels) "Search labels" else "Search authors",
+        title = if (isLabels) tr("Filter by label") else tr("Filter by author"),
+        placeholder = if (isLabels) tr("Search labels") else tr("Search authors"),
         query = uiState.query,
         onQueryChange = holder::updateQuery,
         onBack = { navigator.goBack() },
@@ -165,14 +167,14 @@ fun PullRequestFilterSearchScreen(
                     } else {
                         PullRequestEmptyState(
                             title = when {
-                                uiState.failed -> "Couldn't search the host"
-                                isLabels -> "No matching labels"
-                                else -> "No matching authors"
+                                uiState.failed -> tr("Couldn't search the host")
+                                isLabels -> tr("No matching labels")
+                                else -> tr("No matching authors")
                             },
                             detail = when {
-                                uiState.failed -> "The host didn't answer. Try again in a moment."
-                                isLabels -> "Search the labels of the repositories this list covers."
-                                else -> "Search people by name or handle on the repositories' hosts."
+                                uiState.failed -> tr("The host didn't answer. Try again in a moment.")
+                                isLabels -> tr("Search the labels of the repositories this list covers.")
+                                else -> tr("Search people by name or handle on the repositories' hosts.")
                             },
                         )
                     }
@@ -210,6 +212,7 @@ private fun FilterChoiceSelectionRow(
     showDivider: Boolean,
     onClick: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -241,7 +244,7 @@ private fun FilterChoiceSelectionRow(
             if (selected) {
                 Icon(
                     imageVector = Icons.Rounded.Check,
-                    contentDescription = "Selected",
+                    contentDescription = tr("Selected"),
                     tint = colors.foreground,
                     modifier = Modifier.size(20.dp),
                 )

@@ -11,6 +11,7 @@ import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.ThreadListItemMetadata
+import si.goat.mobile.designsystem.l10n.appCopy
 
 private const val MAX_PARENT_DEPTH = 256
 
@@ -130,6 +131,7 @@ internal fun ThreadParentPicker(
     onDismiss: () -> Unit,
     onPick: (source: ThreadListV2Entry.ThreadRow, parentThreadId: String) -> Unit,
 ) {
+    val tr = appCopy()
     if (source == null) return
     val options = remember(source.thread, threads, metadataByThreadId, showBotThreads) {
         ThreadParentRules(threads, metadataByThreadId, bots(), showBotThreads).candidatesFor(source.thread)
@@ -137,10 +139,10 @@ internal fun ThreadParentPicker(
     }
     val ko = rememberGroupsKorean()
     ThreadPickerDialog(
-        title = if (ko) "다른 스레드 아래로 이동" else "Move under thread",
+        title = if (ko) "다른 스레드 아래로 이동" else tr("Move under thread"),
         detail = source.thread.title,
         options = options,
-        emptyText = if (ko) "이동할 수 있는 스레드가 없습니다." else "No threads it can move under.",
+        emptyText = if (ko) "이동할 수 있는 스레드가 없습니다." else tr("No threads it can move under."),
         onDismiss = onDismiss,
         onPick = { onPick(source, it) },
     )

@@ -64,6 +64,7 @@ import si.goat.mobile.features.usage.widget.buildWidgetSnapshot
 import si.goat.mobile.features.usage.widget.buildWidgetTheme
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 @Composable
 fun UsageScreen(
@@ -458,6 +459,7 @@ private fun UsageEnvironmentFilterMenu(
     onToggleEnvironment: (String) -> Unit,
     onSelectPeer: (nodeId: String, name: String) -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val peers = state.snapshot?.peers.orEmpty()
     val hasLedgerHost = state.environments.any { it.connected && it.canReadDiagnostics }
@@ -542,7 +544,10 @@ private fun UsageEnvironmentFilterMenu(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = UsageFormatting.usageEnvironmentStatus(env, state.isRefreshing),
+                            text = UsageFormatting.usageEnvironmentStatus(env, state.isRefreshing).let { status ->
+                                // An error is in the words of the computer.
+                                if (env.errorMessage.isNullOrBlank()) tr(status) else tr.message(status)
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.foregroundMuted,
                             maxLines = 2,

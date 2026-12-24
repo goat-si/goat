@@ -664,6 +664,27 @@ const GOAT_MCP_TOOLS: Readonly<Record<string, GoatMcpToolDefinition>> = {
   ),
   goat_cloud_run_list: tool(["List", "Listing", "Listed", "cloud runs"], "thread-list"),
   goat_cloud_run_forget: tool(["Forget", "Forgetting", "Forgot", "a cloud run"], "thread-update"),
+  goat_cloud_capabilities: tool(
+    ["List", "Listing", "Listed", "cloud agent providers"],
+    "capabilities",
+  ),
+  goat_cloud_preflight: tool(
+    ["Check", "Checking", "Checked", "cloud access to repositories"],
+    "capabilities",
+  ),
+  goat_cloud_status: tool(["Read", "Reading", "Read", "cloud sessions"], "thread-read"),
+  goat_cloud_start: tool(["Start", "Starting", "Started", "a cloud session"], "thread-create"),
+  goat_cloud_sleep: tool(["Let", "Letting", "Let", "a cloud session sleep"], "thread-update"),
+  goat_cloud_wake: tool(["Wake", "Waking", "Woke", "a cloud session"], "thread-update"),
+  goat_cloud_keep_awake: tool(
+    ["Keep", "Keeping", "Kept", "a cloud session awake"],
+    "thread-update",
+  ),
+  goat_cloud_raise_budget: tool(
+    ["Raise", "Raising", "Raised", "a cloud session's cost limit"],
+    "thread-update",
+  ),
+  goat_cloud_stop: tool(["Stop", "Stopping", "Stopped", "a cloud session"], "thread-interrupt"),
   goat_connection_list: tool(["List", "Listing", "Listed", "saved connections"], "connection-list"),
   goat_connection_add_ssh: tool(["Add", "Adding", "Added", "an SSH device"], "connection-add"),
   goat_connection_remove: tool(

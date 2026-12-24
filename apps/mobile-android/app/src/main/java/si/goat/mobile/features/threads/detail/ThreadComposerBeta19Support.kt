@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -35,6 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import si.goat.mobile.R
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
@@ -45,6 +47,13 @@ import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.resolveLiveThreadRuntime
 import java.util.Locale
 
+/** What the empty composer field says. The field looks up the text, so the state behind it needs no Android context. */
+internal enum class ComposerPlaceholder(@StringRes val text: Int) {
+    CONNECT_HOST(R.string.b29_composer_connect_host),
+    DECLINE_WITH_FEEDBACK(R.string.b29_composer_decline_with_feedback),
+    ASK_ANYTHING(R.string.b29_composer_ask_anything),
+}
+
 /**
  * EN/KO localized copy for Thread Composer, Queue Strip, Model Picker runtime modes, and
  * `reset_preflight_blocker` / `switch_blocker` error UX (`S2-P1-14`, `S1-P0-7`, `S1-P0-10`).
@@ -52,15 +61,6 @@ import java.util.Locale
 internal object ComposerCopy {
     fun isKorean(locale: Locale = Locale.getDefault()): Boolean =
         locale.language.equals("ko", ignoreCase = true)
-
-    fun placeholderConnectHost(ko: Boolean = isKorean()): String =
-        if (ko) "메시지를 보내려면 호스트를 연결하세요" else "Connect a host to message"
-
-    fun placeholderDeclineWithFeedback(ko: Boolean = isKorean()): String =
-        if (ko) "피드백과 함께 거절" else "Decline with feedback"
-
-    fun placeholderAskAnything(ko: Boolean = isKorean()): String =
-        if (ko) "무엇이든 물어보세요" else "Ask anything"
 
     fun sendMessageA11y(ko: Boolean = isKorean()): String =
         if (ko) "메시지 보내기" else "Send message"
@@ -75,9 +75,11 @@ internal object ComposerCopy {
         selection: ComposerSelection,
         indicators: ComposerChipIndicators,
         ko: Boolean = isKorean(),
+        accountName: String? = null,
     ): String {
         val parts = buildList {
             add((if (ko) "모델 " else "Model ") + selection.modelLabel)
+            accountName?.let(::add)
             when (indicators.speedBolts) {
                 1 -> add(if (ko) "빠름" else "Fast")
                 2 -> add(if (ko) "초고속" else "Ultrafast")
@@ -179,6 +181,8 @@ internal object ThreadFeedEndFollow {
 
     fun shouldShowJumpToBottom(listState: LazyListState, thresholdPx: Int): Boolean {
         if (!listState.canScrollBackward) return false
+        // The newest row can be a small one. While it is laid out, its place says how far the end is.
+        listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == 0 }?.let { newest -> return -newest.offset > thresholdPx }
         return shouldShowJumpToBottom(
             firstVisibleItemIndex = listState.firstVisibleItemIndex,
             firstVisibleItemScrollOffsetPx = listState.firstVisibleItemScrollOffset,

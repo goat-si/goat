@@ -125,7 +125,7 @@
     <string name="library_no_paired_machines">Пока нет сопряжённых машин. Подключите компьютер, чтобы синхронизировать ботов и треды.</string>
 
     <!-- Pairing -->
-    <string name="pairing_title">Сопряжение хоста GOAT 2</string>
+    <string name="pairing_title">Сопряжение хоста GOAT2</string>
     <string name="pairing_add_host">Добавить хост</string>
     <string name="pairing_scan_qr">Сканировать QR-код</string>
     <string name="pairing_paste_link">Вставить ссылку сопряжения</string>

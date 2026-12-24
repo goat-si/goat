@@ -34,6 +34,7 @@ import si.goat.mobile.features.threads.detail.DurableAttachmentCopies
 import si.goat.mobile.features.threads.newtask.IncomingShareDisk
 import si.goat.mobile.features.threads.newtask.copiedFiles
 import java.util.UUID
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Inbox for Android `ACTION_SEND` / `ACTION_SEND_MULTIPLE` share intents (`S1-03` / `P1-20`). A share stays on disk with
@@ -250,6 +251,7 @@ fun IncomingShareHandoff(
     draftOpen: Boolean,
     onNewTaskDraft: (IncomingShareDraft) -> Unit,
 ) {
+    val tr = appCopy()
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.loadShares() }
     LaunchedEffect(viewModel, draftOpen, state.pendingShare?.id) {
@@ -261,7 +263,7 @@ fun IncomingShareHandoff(
         onDismissRequest = viewModel::dismissShareError,
         containerColor = colors.card,
         title = {
-            Text("Could not import shared content", color = colors.foreground, style = MaterialTheme.typography.titleMedium)
+            Text(tr("Could not import shared content"), color = colors.foreground, style = MaterialTheme.typography.titleMedium)
         },
         text = { Text(message, color = colors.foreground, style = MaterialTheme.typography.bodyMedium) },
         dismissButton = {

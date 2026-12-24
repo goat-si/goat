@@ -47,8 +47,9 @@ const PRESETS = {
     apply: (fake: FakeHost) => fake.showFleetRows([{ name: "Full Mac", loadPerCore: 1, memoryShare: 1 }, { name: "Quiet Mac", loadPerCore: 0.07, memoryShare: 0.07 }]),
   },
   "identity-alerts": { group: "fleet", apply: (fake: FakeHost) => fake.raiseIdentityAlerts() },
+  cloud: { group: "cloud", apply: (fake: FakeHost) => { fake.serveCloudAgents(); } },
   models: { group: "models", apply: (fake: FakeHost) => fake.serveRichModelCatalog() },
-} as const satisfies Record<string, { readonly group: "phones" | "lan" | "fleet" | "models" | "secrets"; readonly apply: (fake: FakeHost) => void }>;
+} as const satisfies Record<string, { readonly group: "phones" | "lan" | "fleet" | "models" | "secrets" | "cloud"; readonly apply: (fake: FakeHost) => void }>;
 
 export type DemoPreset = keyof typeof PRESETS;
 export const DEMO_PRESET_NAMES = Object.keys(PRESETS) as ReadonlyArray<DemoPreset>;

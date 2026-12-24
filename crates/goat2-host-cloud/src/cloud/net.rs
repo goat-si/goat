@@ -81,11 +81,20 @@ impl CloudHttp {
 
     /// Sends a request. Everything but a 2xx answer is an error, a redirect included.
     pub async fn send(&self, request: RequestBuilder) -> Result<CloudResponse, DriverError> {
+        self.try_send(request).await.map_err(|failed| failed.error)
+    }
+
+    /// [Self::send] for a driver that has to know the status of a refusal.
+    pub async fn try_send(&self, request: RequestBuilder) -> Result<CloudResponse, Failure> {
         let response = request.send().await.map_err(|error| {
-            if error.is_connect() || error.is_builder() {
+            let error = if error.is_connect() || error.is_builder() {
                 DriverError::Refused("The provider could not be reached.".into())
             } else {
                 DriverError::Unconfirmed("The provider did not answer in time.".into())
+            };
+            Failure {
+                status: None,
+                error,
             }
         })?;
         let status = response.status();
@@ -95,12 +104,18 @@ impl CloudHttp {
         let retry_after = retry_after(response.headers());
         let mut answer = CloudResponse(response);
         let body = answer.read(MAX_ERROR_TEXT).await.unwrap_or_default();
-        Err(failure(
-            status,
-            retry_after,
-            &String::from_utf8_lossy(&body),
-        ))
+        Err(Failure {
+            status: Some(status.as_u16()),
+            error: failure(status, retry_after, &String::from_utf8_lossy(&body)),
+        })
     }
+}
+
+/// Why a request brought nothing. No status: no answer came, and the error says whether the request can have arrived.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub status: Option<u16>,
+    pub error: DriverError,
 }
 
 /// A 2xx answer, read whole or chunk by chunk.

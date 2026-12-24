@@ -60,6 +60,7 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.prs.review.ReviewAndDecisionsViewModel
 import si.goat.mobile.features.bots.RoutedMarkdown
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /** apps/mobile/src/features/settings/SettingsDecisionInboxRouteScreen.tsx:61-117. */
 @Composable
@@ -309,6 +310,7 @@ fun DecisionHistoryClockButton(onClick: () -> Unit, modifier: Modifier = Modifie
 
 @Composable
 private fun HistoryButton(label: String, onClick: () -> Unit, enabled: Boolean = true) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Button(
         onClick = onClick,
@@ -326,12 +328,13 @@ private fun HistoryButton(label: String, onClick: () -> Unit, enabled: Boolean =
         ),
         elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
     ) {
-        Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Text(tr.phrase(label), fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
 }
 
 @Composable
 private fun DecisionRow(record: DecisionRecord) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(
         modifier = Modifier
@@ -349,7 +352,7 @@ private fun DecisionRow(record: DecisionRecord) {
         if (!record.context.isNullOrBlank()) {
             RoutedMarkdown(record.context, record.environmentId)
         }
-        Text(DecisionHistoryFormat.metaLine(record), fontSize = 14.sp, color = colors.foregroundMuted)
+        Text(DecisionHistoryFormat.metaLine(record).split(" · ").joinToString(" · ") { tr.phrase(it) }, fontSize = 14.sp, color = colors.foregroundMuted)
         if (record.pendingQuestions.isNotEmpty()) {
             record.pendingQuestions.forEach { question ->
                 Spacer(Modifier.height(4.dp))
@@ -365,10 +368,10 @@ private fun DecisionRow(record: DecisionRecord) {
             }
         }
         DecisionHistoryFormat.answerLine(record)?.let { answer ->
-            Text(answer, fontSize = 15.sp, color = colors.foreground)
+            Text(tr(answer), fontSize = 15.sp, color = colors.foreground)
         }
         DecisionHistoryFormat.expiresLine(record)?.let { expires ->
-            Text(expires, fontSize = 14.sp, color = colors.foregroundMuted)
+            Text(tr(expires), fontSize = 14.sp, color = colors.foregroundMuted)
         }
     }
 }

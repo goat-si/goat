@@ -48,6 +48,7 @@ import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /** RN fleetMachineDotState (NewTaskContextPickerScreens.tsx:86-88). */
 internal fun NewTaskFleetStatus.dotPhase(): NewTaskConnectionPhase = when (this) {
@@ -185,6 +186,7 @@ private fun PairedEnvironmentRow(
     onReconnect: () -> Unit,
     onPick: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val localizedPhaseStatus = when (environment.phase) {
         NewTaskConnectionPhase.CONNECTED -> stringResource(R.string.library_connected)
@@ -200,7 +202,7 @@ private fun PairedEnvironmentRow(
         Row(verticalAlignment = Alignment.CenterVertically) {
             NewTaskSelectionRow(
                 title = environment.label,
-                subtitle = status,
+                subtitle = tr.phrase(status),
                 selected = selected,
                 enabled = enabled,
                 modifier = Modifier.weight(1f),
@@ -211,7 +213,7 @@ private fun PairedEnvironmentRow(
             IconButton(onClick = onToggle, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
                 Icon(
                     if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = (if (expanded) hideLabel else showLabel) + " connection details for " + environment.label,
+                    contentDescription = if (expanded) tr("Hide connection details for ${environment.label}") else tr("Show connection details for ${environment.label}"),
                     tint = colors.foregroundMuted,
                     modifier = Modifier.size(18.dp),
                 )
@@ -220,10 +222,10 @@ private fun PairedEnvironmentRow(
         if (expanded) {
             Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 // RN ConnectionDiagnosisDetails, else the status: the host's diagnosis reaches the catalog as its last error.
-                Text(environment.connectionError ?: status, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                Text(tr.phrase(environment.connectionError ?: status), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
                 environment.nextReconnectAtEpochMs?.let { at ->
                     Text(
-                        "Next reconnect at " + DateFormat.getTimeInstance(DateFormat.MEDIUM).format(Date(at)),
+                        tr("Next reconnect at ${DateFormat.getTimeInstance(DateFormat.MEDIUM).format(Date(at))}"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )
@@ -232,7 +234,7 @@ private fun PairedEnvironmentRow(
                     Button(
                         onClick = onReconnect,
                         colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
-                    ) { Text("Reconnect now") }
+                    ) { Text(tr("Reconnect now")) }
                 }
             }
         }

@@ -77,6 +77,7 @@ import { SidebarThreadUndoNotice } from "../components/sidebar/SidebarThreadUndo
 import { buildSidebarVirtualItems, providerEntriesOf, SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow, SIDEBAR_VIRTUALIZE_THRESHOLD, SidebarSnoozedRow, ThreadSidebarVirtualList, topOfPinnedRunOrderKey, virtualItemsAreEqual, windowRows, type Goat2SidebarProvider, type SidebarVirtualModel } from "./ThreadSidebarVirtualList.tsx";
 import { useWebT } from "../i18n/index.ts";
 export { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, SIDEBAR_VIRTUALIZE_THRESHOLD, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider };
+import { CloudSessionsSlot } from "../cloud-agents/CloudSlots.tsx";
 import "./sidebar.css";
 
 const DND_MODIFIERS = [restrictToVerticalAxis, restrictToFirstScrollableAncestor];
@@ -987,6 +988,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         </div>
       )}
     </DndContext>
+    {isSearching || archivedOnly ? null : <CloudSessionsSlot client={hostClient} />}
     {isSearching || isGroupedNonActivity || archivedOnly ? <SidebarThreadUndoNotice className="mx-0.5 mt-1 shrink-0 bg-sidebar surface-grain" /> : null}
     {/* v1's Custom snooze dialog, mounted once for every sidebar row's context menu. */}
     <CustomSnoozeDialogHost />

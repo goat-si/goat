@@ -51,12 +51,12 @@
     <string name="b22_update_check_error">Updates konnten nicht geprüft werden.</string>
     <string name="b22_update_runtimes">Runtime-Updates verfügbar: %1$s</string>
     <string name="b22_update_runtime_failed">Konnte nicht geprüft werden: %1$s</string>
-    <string name="b22_update_host_too_old">Auf %1$s läuft ein älteres GOAT 2, das seine Updates nicht hierher melden kann. Aktualisiere GOAT 2 direkt auf %1$s und prüfe dann erneut.</string>
+    <string name="b22_update_host_too_old">Auf %1$s läuft ein älteres GOAT2, das seine Updates nicht hierher melden kann. Aktualisiere GOAT2 direkt auf %1$s und prüfe dann erneut.</string>
     <string name="b22_update_relay_slow">%1$s ist über das Pen-Relay verbunden und hat nicht rechtzeitig auf die Update-Prüfung geantwortet. Das Relay ist vielleicht langsam; prüfe erneut.</string>
-    <string name="b22_update_no_answer">%1$s hat nicht rechtzeitig auf die Update-Prüfung geantwortet. GOAT 2 dort ist vielleicht ausgelastet oder startet neu; prüfe erneut.</string>
+    <string name="b22_update_no_answer">%1$s hat nicht rechtzeitig auf die Update-Prüfung geantwortet. GOAT2 dort ist vielleicht ausgelastet oder startet neu; prüfe erneut.</string>
     <string name="b22_update_still_checking">%1$s prüft noch seine Runtimes. Sie erscheinen hier, sobald die Prüfung fertig ist.</string>
     <string name="b22_update_unreachable">%1$s ist über Pen gerade nicht erreichbar. Stelle sicher, dass die Maschine eingeschaltet und verbunden ist, und prüfe dann erneut.</string>
-    <string name="b22_update_on_machine">Aktualisiere %1$s auf dieser Maschine selbst: Öffne dort GOAT 2 und wähle „Aktualisieren“, oder lass die automatischen Updates eingeschaltet.</string>
+    <string name="b22_update_on_machine">Aktualisiere %1$s auf dieser Maschine selbst: Öffne dort GOAT2 und wähle „Aktualisieren“, oder lass die automatischen Updates eingeschaltet.</string>
     <!-- Settings a phone may only read -->
     <string name="b22_host_only_note">Ändere das auf dem Computer. Auf dem Telefon ist es nur lesbar.</string>
     <!-- Pairing, failure messages and the diagnosis card -->

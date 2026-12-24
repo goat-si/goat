@@ -11,6 +11,8 @@
   "sidebar.childMenu.deleteFailed": "Не удалось удалить ветку: {reason}",
   "sidebar.childMenu.open": "Открыть",
   "sidebar.childMenu.stop": "Остановить",
+  "sidebar.cloud.busy": "Дождитесь, пока тред закончит работу.",
+  "sidebar.cloud.continue": "Продолжить в облаке…",
   "sidebar.copied.branch": "Ветка скопирована",
   "sidebar.copied.other": "Скопировано",
   "sidebar.copied.path": "Путь скопирован",

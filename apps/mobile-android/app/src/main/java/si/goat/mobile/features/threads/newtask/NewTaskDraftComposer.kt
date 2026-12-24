@@ -58,6 +58,9 @@ import si.goat.mobile.features.threads.detail.ComposerCompactModelTrigger
 import si.goat.mobile.features.threads.detail.ComposerModelChip
 import si.goat.mobile.features.threads.detail.ThreadComposerPopover
 import si.goat.mobile.features.voice.VoiceTranscriber
+import si.goat.mobile.designsystem.l10n.appCopy
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
 
 /**
  * Floating draft composer capsule matching RN `Thread--new-thread-draft` (`W5-P0-9`):
@@ -94,6 +97,7 @@ internal fun NewTaskDraftComposerBar(
         wave11fDictationTranscriber(coreClient, wave11fServicesFor(coreClient))
     },
 ) {
+    val tr = appCopy()
     // The text the field holds and the caret in it, as the field reports them.
     var fieldText by remember(requestId) { mutableStateOf(text) }
     var caret by remember(requestId) { mutableIntStateOf(text.length) }
@@ -373,7 +377,7 @@ internal fun NewTaskDraftComposerBar(
                             onTextChange(updated)
                         },
                         onSelectionChange = { caret = it },
-                        placeholder = "Ask anything",
+                        placeholder = stringResource(R.string.b29_composer_ask_anything),
                         enabled = !submitting,
                         externalRevision = externalRevision,
                         resetKey = requestId,
@@ -394,6 +398,7 @@ internal fun NewTaskDraftComposerBar(
                                     selection = selection,
                                     model = model,
                                     onClick = { if (!submitting) onOpenModelPicker() },
+                                    modifier = Modifier.weight(1f, fill = false),
                                 )
                             } else {
                                 ComposerCompactModelTrigger(
@@ -401,6 +406,7 @@ internal fun NewTaskDraftComposerBar(
                                     model = model,
                                     enabled = !submitting,
                                     onClick = onOpenModelPicker,
+                                    modifier = Modifier.weight(1f, fill = false),
                                 )
                             }
                         }
@@ -429,7 +435,7 @@ internal fun NewTaskDraftComposerBar(
                         isRunning = false,
                         onSend = onSend,
                         onStop = {},
-                        sendContentDescription = sendBlockedReason ?: if (deferred) "Queue message" else "Send message",
+                        sendContentDescription = sendBlockedReason ?: if (deferred) tr("Queue message") else tr("Send message"),
                     )
                 },
             )
