@@ -39,24 +39,8 @@ pub(super) fn offer(offer: &Offer, request: &IntakeRequest<'_>) -> SecretIntakeO
 }
 
 pub(super) fn envelope(sealed: &SealedSecretEnvelope) -> Result<Envelope, SealError> {
-    let meta = &sealed.meta;
     Ok(Envelope {
-        meta: Meta {
-            version: meta.version,
-            suite: meta.suite.clone(),
-            host_id: meta.host_id.clone(),
-            thread_id: meta.thread_id.as_str().to_owned(),
-            request_id: meta.request_id.as_str().to_owned(),
-            kind: meta.kind.as_str().to_owned(),
-            delivery: meta
-                .delivery
-                .as_ref()
-                .map(SecretDelivery::as_str)
-                .map(str::to_owned),
-            canonical_origin: meta.canonical_origin.clone(),
-            expires_at: meta.expires_at,
-            intake_pub: field(&meta.intake_pub)?,
-        },
+        meta: plain_meta(&sealed.meta)?,
         device_id: sealed.device_id.clone(),
         device_key_id: field(&sealed.device_key_id)?,
         ephemeral_pub: field(&sealed.ephemeral_pub)?,
@@ -65,6 +49,34 @@ pub(super) fn envelope(sealed: &SealedSecretEnvelope) -> Result<Envelope, SealEr
             .decode(&sealed.ciphertext)
             .map_err(|_| SealError::Malformed)?,
         device_sig: field(&sealed.device_sig)?,
+    })
+}
+
+/// An offer of another machine, for the checks of the sealing module.
+pub(crate) fn plain_offer(offer: &SecretIntakeOffer) -> Result<Offer, SealError> {
+    Ok(Offer {
+        meta: plain_meta(&offer.meta)?,
+        host_sign_pub: field(&offer.host_sign_pub)?,
+        host_sig: field(&offer.host_sig)?,
+    })
+}
+
+fn plain_meta(meta: &SecretEnvelopeMeta) -> Result<Meta, SealError> {
+    Ok(Meta {
+        version: meta.version,
+        suite: meta.suite.clone(),
+        host_id: meta.host_id.clone(),
+        thread_id: meta.thread_id.as_str().to_owned(),
+        request_id: meta.request_id.as_str().to_owned(),
+        kind: meta.kind.as_str().to_owned(),
+        delivery: meta
+            .delivery
+            .as_ref()
+            .map(SecretDelivery::as_str)
+            .map(str::to_owned),
+        canonical_origin: meta.canonical_origin.clone(),
+        expires_at: meta.expires_at,
+        intake_pub: field(&meta.intake_pub)?,
     })
 }
 

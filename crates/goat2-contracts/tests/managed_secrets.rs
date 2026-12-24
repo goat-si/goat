@@ -69,6 +69,7 @@ fn managed_secrets_command_results_carry_metadata_only() {
         created_at: "2026-12-02T01:00:00Z".into(),
         rotated_at: None,
         last_used_at: None,
+        allow_cross_machine_auto_transfer: false,
     };
 
     let list_frame = HostFrame::command_ok(

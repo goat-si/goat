@@ -8408,6 +8408,74 @@
       },
       "type": "object"
     },
+    "RemoteVaultAction": {
+      "description": "What a person does with a pending secret request whose item is on another machine.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Ask the linked machines which of them have an item for the site of the request.",
+          "properties": {
+            "type": {
+              "const": "locate",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Close the request and tell the agent to run this step on the machine that has the item.",
+          "properties": {
+            "itemId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "run_there",
+              "type": "string"
+            },
+            "vaultHost": {
+              "$ref": "#/$defs/MachineRef"
+            }
+          },
+          "required": [
+            "type",
+            "vaultHost",
+            "itemId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Send the item once, sealed for this request. Only a person connected to the machine that has the item can\napprove it.",
+          "properties": {
+            "canonicalOrigin": {
+              "description": "The site the person saw on the card.",
+              "type": "string"
+            },
+            "itemId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "transfer_once",
+              "type": "string"
+            },
+            "vaultHost": {
+              "$ref": "#/$defs/MachineRef"
+            }
+          },
+          "required": [
+            "type",
+            "vaultHost",
+            "itemId",
+            "canonicalOrigin"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ReplyModelOverride": {
       "description": "`SendInput.modelOverride`: this one reply runs on `selection`; the thread's and the bot's own\nmodel stay as they are, and so does every later reply. Bound to the input (and its\n`clientRequestId`): a retry with the same key and another override is `idempotency_conflict`.\nAn override on another provider than the thread's carries consent with scope `one_reply`.",
       "properties": {
@@ -13498,6 +13566,47 @@
         "threadId",
         "requestId",
         "envelope"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A pending secret request whose item may be saved on another machine. Answered by `command_result`,\nwith `remoteVault` for locate. Send it only when the host status has `remoteVault`.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/RemoteVaultAction"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "remote_vault",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "requestId",
+        "action"
       ],
       "type": "object"
     },

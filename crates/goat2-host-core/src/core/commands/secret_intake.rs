@@ -220,7 +220,13 @@ async fn answer(
     // Everything that can refuse without the value comes before the burn.
     secrets::ready_for_answer(host, &thread_id)?;
     pending_request(host, &thread_id, &request_id)?;
-    let scope = secret_ledger::secret_scope(host, &thread_id);
+    let other_vault = sender.is_machine_itself();
+    let scope = if other_vault {
+        super::remote_vault::may_use_vault(host, &thread_id)?;
+        secret_ledger::other_vault_scope(host, &thread_id)
+    } else {
+        secret_ledger::secret_scope(host, &thread_id)
+    };
     let scope = scope.map_err(|error| unavailable(&error.0))?;
     let now_ms = host.secret_now_ms();
     // From before the request is used up until its answer is stored, a revoke must not take the answer for gone.
@@ -235,7 +241,9 @@ async fn answer(
     let stored = match take_answer(intake, sender, submitted, now_ms).await {
         Err(refused) if !refused.used_up => return Err(refused.error),
         Err(refused) => Err(refused.error),
-        Ok(answer) => secrets::store_answer(host, person, thread, request, answer).await,
+        Ok(answer) => {
+            secrets::store_answer(host, person, thread, request, answer, other_vault).await
+        }
     };
     drop(in_progress);
     match stored {

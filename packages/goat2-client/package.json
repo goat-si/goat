@@ -608,6 +608,10 @@
       "types": "./src/secrets/secretPendingKeys.ts",
       "import": "./src/secrets/secretPendingKeys.ts"
     },
+    "./remote-vault": {
+      "types": "./src/secrets/remoteVault.ts",
+      "import": "./src/secrets/remoteVault.ts"
+    },
     "./secret-request-drafts": {
       "types": "./src/secrets/secretRequestDrafts.ts",
       "import": "./src/secrets/secretRequestDrafts.ts"

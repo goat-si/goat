@@ -54,6 +54,7 @@ import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { OnePasswordReferenceHelp } from "../../secrets/OnePasswordReferenceHelp.tsx";
 import { readReference, useOnePassword } from "../../secrets/onePasswordStore.ts";
+import { RemoteVaultLocationBanner } from "../../secrets/RemoteVaultLocationBanner.tsx";
 import { SecretBrowserPreviewFrame } from "../../secrets/SecretBrowserPreviewFrame.tsx";
 import { SecretReceipt, secretReceiptText } from "../../secrets/SecretReceipt.tsx";
 import { EMPTY_CARD, SecretCardFields, SecretLoginFields, SecretValueField } from "../../secrets/SecretRequestFields.tsx";
@@ -455,6 +456,9 @@ function SecretRequestCardContent({
       {extras?.previewImageDataUrl && origin !== null ? (
         <SecretBrowserPreviewFrame origin={origin} imageDataUrl={extras.previewImageDataUrl} />
       ) : null}
+
+      <RemoteVaultLocationBanner {...{ client, kind, delivery: item.delivery, siteOrigin: origin, disabled: !canInteract }}
+        threadId={item.threadId} requestId={item.id} machine={actions.machine} machineName={machineInText} />
 
       <SecretVaultChoices
         choices={choices}
