@@ -348,6 +348,13 @@ impl RemoteCards {
         Some((entry.cards.card(id), entry.cards.seq()))
     }
 
+    /// The number of the last change of a machine's cards here: a held card above it changed later.
+    pub fn card_seq(&self, node_id: &str) -> u64 {
+        self.lock()
+            .get(node_id)
+            .map_or(0, |entry| entry.cards.seq())
+    }
+
     /// Collects only open `needs_you` cards (plus their immediate parents) across all reachable
     /// machines in O(M + K) without cloning quiet cards.
     pub fn inbox_snapshot(&self) -> Vec<RemoteInboxMachine> {

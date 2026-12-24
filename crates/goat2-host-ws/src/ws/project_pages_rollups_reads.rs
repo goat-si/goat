@@ -163,6 +163,7 @@ pub(in crate::ws) fn group_page(
     let (host, tx) = (host.clone(), tx.clone());
     tokio::spawn(async move {
         let mut frames = Vec::new();
+        let asked_at = hub.card_seq(&machine.node_id);
         let asked = ask_owner(&host, &machine, &frame, |answer| {
             let last = matches!(
                 &answer,
@@ -178,7 +179,7 @@ pub(in crate::ws) fn group_page(
             return;
         }
         for answer in frames {
-            if let Some(answer) = from_owner(answer, &hub, &machine, &sub_id, &feeds) {
+            if let Some(answer) = from_owner(answer, &hub, &machine, asked_at, &sub_id, &feeds) {
                 send(&tx, answer);
             }
         }
@@ -188,10 +189,12 @@ pub(in crate::ws) fn group_page(
 
 /// A frame of the owner's page as this host's clients get it: its cards under this host's numbering of that machine,
 /// and watched, so later changes reach the client although the hub may not hold the card.
+/// `asked_at`: the hub's number for that machine when the owner was asked.
 fn from_owner(
     frame: HostFrame,
     hub: &RemoteCards,
     machine: &Arc<MachineRef>,
+    asked_at: u64,
     sub_id: &str,
     feeds: &[project_pages::Hidden],
 ) -> Option<HostFrame> {
@@ -202,7 +205,11 @@ fn from_owner(
             hub.watch_threads(node, [card.id.clone()]);
             let (held, seq) = hub.numbered(node, &card.id)?;
             if let Some(held) = held {
+                // The owner's card list can be sent before it looked through a history, so a copy held since before
+                // the question may lack its unread state. The answer has it. A copy that changed since is newer.
+                let answered = (held.card_seq <= asked_at).then_some(card.unread);
                 *card = (*held).clone();
+                card.unread = answered.unwrap_or(card.unread);
             } else {
                 card.card_seq = seq;
                 card.machine = Some((**machine).clone());
@@ -394,7 +401,10 @@ async fn ask_owner_to_mark(
     })
     .await
     .map_err(refusal)?;
-    reply.unwrap_or_else(|| Err(refusal(OpenRefusal::Unreachable)))
+    match reply {
+        Some(reply) => reply,
+        None => Err(refusal(OpenRefusal::Unreachable)),
+    }
 }
 
 /// A linked machine's group page or group read of this host's threads, on its thread stream. The stream itself needs
