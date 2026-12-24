@@ -67,6 +67,7 @@
   "artifacts.filterKind.markdown": "Markdown",
   "artifacts.filterKind.mermaid": "Mermaid",
   "artifacts.filterKind.svg": "SVG",
+  "artifacts.filters.allProjects": "所有项目",
   "artifacts.filters.created": "创建时间",
   "artifacts.filters.kind": "类型",
   "artifacts.filters.machine": "设备",

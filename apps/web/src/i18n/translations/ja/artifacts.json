@@ -67,6 +67,7 @@
   "artifacts.filterKind.markdown": "Markdown",
   "artifacts.filterKind.mermaid": "Mermaid",
   "artifacts.filterKind.svg": "SVG",
+  "artifacts.filters.allProjects": "すべてのプロジェクト",
   "artifacts.filters.created": "作成日",
   "artifacts.filters.kind": "種類",
   "artifacts.filters.machine": "マシン",

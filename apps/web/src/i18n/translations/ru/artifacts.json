@@ -67,6 +67,7 @@
   "artifacts.filterKind.markdown": "Markdown",
   "artifacts.filterKind.mermaid": "Mermaid",
   "artifacts.filterKind.svg": "SVG",
+  "artifacts.filters.allProjects": "Все проекты",
   "artifacts.filters.created": "Создано",
   "artifacts.filters.kind": "Тип",
   "artifacts.filters.machine": "Устройство",

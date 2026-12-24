@@ -129,8 +129,8 @@ export function mergeCounts(
       const title = projectTitle(machine, value);
       if (title === null) continue;
       // Two projects of one machine with the same title stay apart.
-      let projectKey = title;
-      while (projects.get(projectKey)?.ids[key] !== undefined) projectKey += "\u0000";
+      const taken = (one: string) => projects.get(one)?.ids[key] !== undefined;
+      const projectKey = taken(title) ? title + "\u0000" + value : title;
       const project = projects.get(projectKey) ?? { key: projectKey, title, ids: {}, count: 0 };
       project.ids[key] = value;
       project.count += count;

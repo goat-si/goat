@@ -4,11 +4,13 @@ import { useWebT } from "../../i18n/index.ts";
 import { consumeEscape } from "../../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import type { ArtifactLibrarySort } from "../../host/artifacts.ts";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip.tsx";
 import { ArtifactCloseIcon } from "../ArtifactIcons.tsx";
 import { LibraryGridIcon, LibraryListIcon, LibrarySearchIcon } from "./LibraryIcons.tsx";
 import { setLibraryState, typeLibrarySearch, type LibraryState } from "./libraryState.ts";
 
 const SORTS = ["updated", "created", "title"] as const;
+const LAYOUTS = [{ layout: "grid", icon: <LibraryGridIcon /> }, { layout: "list", icon: <LibraryListIcon /> }] as const;
 
 /** Moves the keyboard from the search field into the list. */
 function focusFirstItem(from: HTMLElement): boolean {
@@ -46,8 +48,12 @@ export function LibraryTools({ state }: { readonly state: LibraryState }) {
         {SORTS.map((sort) => <option key={sort} value={sort}>{t(`artifacts.filters.${sort}`)}</option>)}
       </select>
       <div className="library-layout" role="group" aria-label={t("artifacts.library.layout")}>
-        <button type="button" className="library-icon-button" data-library-layout="grid" aria-label={t("artifacts.library.layout.grid")} title={t("artifacts.library.layout.grid")} aria-pressed={state.layout === "grid"} onClick={() => setLibraryState({ layout: "grid" })}><LibraryGridIcon /></button>
-        <button type="button" className="library-icon-button" data-library-layout="list" aria-label={t("artifacts.library.layout.list")} title={t("artifacts.library.layout.list")} aria-pressed={state.layout === "list"} onClick={() => setLibraryState({ layout: "list" })}><LibraryListIcon /></button>
+        {LAYOUTS.map(({ layout, icon }) => (
+          <Tooltip key={layout}>
+            <TooltipTrigger render={<button type="button" className="library-icon-button" data-library-layout={layout} aria-label={t(`artifacts.library.layout.${layout}`)} aria-pressed={state.layout === layout} onClick={() => setLibraryState({ layout })} />}>{icon}</TooltipTrigger>
+            <TooltipPopup side="bottom">{t(`artifacts.library.layout.${layout}`)}</TooltipPopup>
+          </Tooltip>
+        ))}
       </div>
     </div>
   );

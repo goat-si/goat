@@ -86,7 +86,7 @@ export function LibraryResults(props: LibraryResultsProps) {
           tail={library.hasMore}
           onReachEnd={library.loadMore}
           onItemKey={onItemKey}
-          renderNew={(count, show) => <button type="button" className="library-new" data-library-new="" onClick={show}>{t("artifacts.library.new", { count: count.toLocaleString(locale) })}</button>}
+          newLabel={(count) => t("artifacts.library.new", { count: count.toLocaleString(locale) })}
         >
           {(row, current) => (
             <LibraryItem

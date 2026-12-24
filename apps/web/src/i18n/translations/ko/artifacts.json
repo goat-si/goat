@@ -67,6 +67,7 @@
   "artifacts.filterKind.markdown": "마크다운",
   "artifacts.filterKind.mermaid": "머메이드",
   "artifacts.filterKind.svg": "SVG",
+  "artifacts.filters.allProjects": "모든 프로젝트",
   "artifacts.filters.created": "생성일",
   "artifacts.filters.kind": "종류",
   "artifacts.filters.machine": "기기",

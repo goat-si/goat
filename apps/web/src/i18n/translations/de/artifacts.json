@@ -67,6 +67,7 @@
   "artifacts.filterKind.markdown": "Markdown",
   "artifacts.filterKind.mermaid": "Mermaid",
   "artifacts.filterKind.svg": "SVG",
+  "artifacts.filters.allProjects": "Alle Projekte",
   "artifacts.filters.created": "Erstellt",
   "artifacts.filters.kind": "Typ",
   "artifacts.filters.machine": "Rechner",

@@ -45,8 +45,8 @@ export function LibraryNotes({ trouble, limited, onRetry }: { readonly trouble: 
     <>
       {first ? (
         <div className="library-note" role="status" data-library-trouble="">
-          <span title={trouble.map((one) => name(one.machine)).join(", ")}>
-            {trouble.length > 1 ? t("artifacts.library.trouble.many", { count: trouble.length }) : first.machine === null && first.message ? first.message : t("artifacts.library.trouble.one", { machine: name(first.machine) })}
+          <span>
+            {trouble.length > 1 ? t("artifacts.library.trouble.many", { count: trouble.length }) + " (" + trouble.map((one) => name(one.machine)).join(", ") + ")" : first.machine === null && first.message ? first.message : t("artifacts.library.trouble.one", { machine: name(first.machine) })}
           </span>
           <button type="button" className="library-link" onClick={onRetry}>{t("artifacts.offline.retry")}</button>
         </div>

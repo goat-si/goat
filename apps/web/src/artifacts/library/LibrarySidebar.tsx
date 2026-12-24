@@ -29,7 +29,7 @@ function ChoiceRow({ choice }: { readonly choice: Choice }) {
     <li>
       <button type="button" className="library-choice" data-library-choice={choice.key} aria-pressed={choice.pressed} data-empty={choice.count === 0 ? "" : undefined} onClick={choice.choose}>
         {choice.icon}
-        <span className="library-choice-label" title={choice.label}>{choice.label}</span>
+        <span className="library-choice-label">{choice.label}</span>
         <span className="library-choice-count">{choice.count?.toLocaleString(locale)}</span>
       </button>
     </li>

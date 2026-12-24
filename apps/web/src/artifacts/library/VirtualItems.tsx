@@ -2,6 +2,7 @@
 // opens (the item's own button), and the scroll position is remembered by the caller.
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { flushSync } from "react-dom";
+import { observeResize } from "../../lib/observeResize.ts";
 import { useStableCallback } from "../../lib/useLatest.ts";
 import { itemAfterKey, itemPlace, itemsGeometry, itemsHeight, itemsInView, scrollToItem, type ItemsLayout } from "./itemsGeometry.ts";
 
@@ -30,8 +31,8 @@ interface VirtualItemsProps<T extends { readonly key: string }> {
   /** Placeholders after the items: another page is on its way or can be read. */
   readonly tail: boolean;
   readonly onReachEnd: () => void;
-  /** A button above the items when newer ones arrived while the person was further down. */
-  readonly renderNew: (count: number, show: () => void) => ReactNode;
+  /** Names the button that shows what arrived above while the person was further down. */
+  readonly newLabel: (count: number) => string;
   readonly onItemKey: (item: T, event: KeyboardEvent) => void;
   readonly children: (item: T, current: boolean) => ReactNode;
 }
@@ -76,11 +77,8 @@ export function VirtualItems<T extends { readonly key: string }>(props: VirtualI
     if (at >= 0) {
       element.scrollTop = Math.max(0, itemPlace(itemsGeometry(layout, box.width), at).top - element.clientHeight / 2);
     } else element.scrollTop = position.scrollTop;
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    // The space grows when a page arrives: the next one may be due without a scroll.
-    if (element.firstElementChild) observer.observe(element.firstElementChild);
-    return () => observer.disconnect();
+    // The space inside grows when a page arrives: the next one may be due without a scroll.
+    return observeResize(element.firstElementChild ? [element, element.firstElementChild] : element, measure);
   });
   const onScroll = (element: HTMLDivElement) => {
     const top = element.scrollTop;
@@ -140,7 +138,7 @@ export function VirtualItems<T extends { readonly key: string }>(props: VirtualI
           <li key={"tail-" + String(i)} aria-hidden="true" className="library-item library-placeholder" style={{ ...itemPlace(geometry, items.length + i), width: geometry.width, height: geometry.height }}><span /><span /></li>
         )) : null}
       </ul>
-      {arrived > 0 ? props.renderNew(arrived, showNew) : null}
+      {arrived > 0 ? <button type="button" className="library-new" data-library-new="" onClick={showNew}>{props.newLabel(arrived)}</button> : null}
     </div>
   );
 }
