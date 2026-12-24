@@ -3,11 +3,11 @@
   "fork.created": "Garfo criado",
   "fork.failed": "Não foi possível bifurcar o tópico",
   "fork.forking": "Fio bifurcado…",
-  "fork.newWorktree": "Thread de bifurcação na nova árvore de trabalho",
+  "fork.newWorktree": "Bifurcar conversa em um worktree novo",
   "fork.noResult": "O anfitrião não retornou um garfo.",
   "fork.open": "Garfo aberto",
   "fork.outcomeUnknown": "Resultado do garfo desconhecido",
-  "fork.sameWorktree": "Thread de bifurcação na mesma árvore de trabalho",
+  "fork.sameWorktree": "Bifurcar conversa no mesmo worktree",
   "fork.stillForking": "Ainda bifurcando…",
-  "fork.thread": "Fio de garfo"
+  "fork.thread": "Bifurcar conversa"
 }

@@ -3,11 +3,11 @@
   "fork.created": "Fourche créée",
   "fork.failed": "Impossible de bifurquer le fil",
   "fork.forking": "Fil fourchu…",
-  "fork.newWorktree": "Fil de fourche dans le nouvel arbre de travail",
+  "fork.newWorktree": "Dupliquer le fil dans un nouveau worktree",
   "fork.noResult": "L'hôte n'a pas rendu une fourchette.",
   "fork.open": "Fourche ouverte",
   "fork.outcomeUnknown": "Résultat du fork inconnu",
-  "fork.sameWorktree": "Fil de fourche dans le même arbre de travail",
+  "fork.sameWorktree": "Dupliquer le fil dans le même worktree",
   "fork.stillForking": "Toujours en train de bifurquer…",
-  "fork.thread": "Filetage de fourche"
+  "fork.thread": "Dupliquer le fil"
 }

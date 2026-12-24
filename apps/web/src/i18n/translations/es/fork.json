@@ -3,11 +3,11 @@
   "fork.created": "Tenedor creado",
   "fork.failed": "No se pudo bifurcar el hilo",
   "fork.forking": "Hilo bifurcado…",
-  "fork.newWorktree": "Hilo de horquilla en nuevo árbol de trabajo",
+  "fork.newWorktree": "Bifurcar hilo en un worktree nuevo",
   "fork.noResult": "El anfitrión no devolvió ni un tenedor.",
   "fork.open": "tenedor abierto",
   "fork.outcomeUnknown": "Se desconoce el resultado de la bifurcación",
-  "fork.sameWorktree": "Hilo de horquilla en el mismo árbol de trabajo.",
+  "fork.sameWorktree": "Bifurcar hilo en el mismo worktree",
   "fork.stillForking": "Todavía bifurcando…",
-  "fork.thread": "hilo de horquilla"
+  "fork.thread": "Bifurcar hilo"
 }
