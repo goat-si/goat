@@ -1001,20 +1001,6 @@ html.dark .artifact-viewer { --artifact-paper: var(--fg-primary); }
   text-align: center;
 }
 
-.artifact-well-empty-title {
-  color: var(--fg-primary);
-  font-size: 14px;
-  font-weight: 600;
-  margin: 4px 0 0;
-}
-
-.artifact-well-empty-body {
-  font-size: 13px;
-  line-height: 18px;
-  margin: 0;
-  max-width: 420px;
-}
-
 .artifact-recent {
   align-self: center;
   display: grid;
@@ -1070,10 +1056,6 @@ html.dark .artifact-viewer { --artifact-paper: var(--fg-primary); }
   justify-content: center;
   padding: 24px;
   text-align: center;
-}
-
-.artifact-viewer-offline .artifact-restore {
-  margin-top: 6px;
 }
 
 /* ART-UX: the Artifacts page's well holds its own right side panel beside the hint, as a thread's well does. */

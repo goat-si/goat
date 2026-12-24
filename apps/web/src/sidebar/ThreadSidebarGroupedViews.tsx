@@ -28,6 +28,7 @@ import { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow, windowRows } fr
 import { statusSectionCounts } from "./sidebarStatusCounts.ts";
 import { FillWindow, PAGE_STEP, PageControls, pageWindow } from "./sidebarPaging.tsx";
 import { SidebarLiveHeadRow } from "./SidebarLiveHeadRow.tsx";
+import { EmptyList } from "../components/ui/empty.tsx";
 
 const NO_HOST_COUNTED: ReadonlyMap<string, MachineThreadCounts> = new Map();
 const NO_LIVE_ROWS: ReadonlyArray<FleetLiveHeadRow> = [];
@@ -403,11 +404,9 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
       <div
         data-goat2-thread-list=""
         data-sidebar-view="status"
-        className="flex flex-1 flex-col items-center justify-center px-3 py-8 text-center"
+        className="flex flex-1 flex-col px-1"
       >
-        <p role="status" className="text-xs text-sidebar-muted-foreground">
-          {t("sidebar.status.empty")}
-        </p>
+        <EmptyList>{t("sidebar.status.empty")}</EmptyList>
       </div>
     );
   }
@@ -543,11 +542,9 @@ export function ThreadSidebarFlatView(props: ThreadSidebarGroupedViewProps) {
       <div
         data-goat2-thread-list=""
         data-sidebar-view="none"
-        className="flex flex-1 flex-col items-center justify-center px-3 py-8 text-center"
+        className="flex flex-1 flex-col px-1"
       >
-        <p role="status" className="text-xs text-sidebar-muted-foreground">
-          {t("sidebar.status.empty")}
-        </p>
+        <EmptyList>{t("sidebar.status.empty")}</EmptyList>
       </div>
     );
   }
@@ -797,12 +794,9 @@ export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps)
       {archived.length === 0 ? (
         <div
           data-archived-empty=""
-          className="flex flex-1 flex-col items-center justify-center gap-2 px-4 py-10 text-center"
+          className="flex flex-1 flex-col"
         >
-          <ArchiveIcon aria-hidden="true" className="size-5 text-sidebar-muted-foreground/60" />
-          <p role="status" className="text-xs text-sidebar-muted-foreground">
-            {t("sidebar.archived.empty")}
-          </p>
+          <EmptyList>{t("sidebar.archived.empty")}</EmptyList>
         </div>
       ) : (
         <ul role="presentation" className="flex flex-col gap-0.5">

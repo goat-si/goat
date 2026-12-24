@@ -33,6 +33,7 @@ import { ArtifactQuickActions } from "./ArtifactQuickActions.tsx";
 import { Popover, PopoverPopup, PopoverTrigger } from "../surfaces.ts";
 import type { HostClient } from "../host/client.ts";
 import "./artifacts.css";
+import { EmptyState } from "../components/ui/empty.tsx";
 
 
 export interface ArtifactsModeProps {
@@ -355,9 +356,7 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
             {machine ? <span className="artifact-recent-machine">{machine.name || machine.nodeId}</span> : null}
           </button>)}
         </div> : <div className="artifact-well-empty" data-artifacts-well-empty="">
-          <span className="artifact-well-empty-icon"><ArtifactsIcon size={22} /></span>
-          <p className="artifact-well-empty-title">{webT("artifacts.list.empty")}</p>
-          <p className="artifact-well-empty-body">{webT("artifacts.well.body")}</p>
+          <EmptyState icon={<ArtifactsIcon size={24} />} title={webT("artifacts.list.empty")} description={webT("artifacts.well.body")} />
         </div>
       )}
       <V1Boundary data-right-panel-column="" data-artifacts-page-panel="" style={{ display: "flex", flex: panel.open ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
