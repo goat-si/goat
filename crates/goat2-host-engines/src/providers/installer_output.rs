@@ -120,7 +120,10 @@ fn env_secrets(
         .filter_map(|(name, value)| {
             let name = name.to_str()?.to_ascii_uppercase();
             let value = value.to_str()?.trim();
-            ((is_secret_name(&name) || name.ends_with("KEY") || name.ends_with("_PASS"))
+            ((is_secret_name(&name)
+                || ["KEY", "_PASS", "_AUTH"]
+                    .iter()
+                    .any(|end| name.ends_with(end)))
                 && value.len() >= ENV_SECRET_MIN_BYTES)
                 .then(|| value.to_owned())
         })
@@ -144,7 +147,7 @@ fn readable(raw: &str, cut: bool, secrets: &[String], home: Option<&str>) -> Str
     drop_cut_private_key(&mut lines, cut);
     let text = lines.join("\n");
     let text = redact_exact_needles(&text, secrets, replacement());
-    let text = redact_npm_auth(&redact_diagnostic(&text));
+    let text = redact_url_user(&redact_npm_auth(&redact_diagnostic(&text)));
     match home.filter(|home| home.len() > 3) {
         Some(home) => text.replace(home, "~"),
         None => text,
@@ -173,26 +176,61 @@ fn drop_cut_private_key(lines: &mut Vec<String>, cut: bool) {
     }
 }
 
-/// `_auth=<base64 user:password>` of an npm config line, which the shared rules do not name.
+/// npm config credentials the shared rules do not name: `_auth=<base64 user:password>` and `_authToken: <uuid>`.
 fn redact_npm_auth(text: &str) -> String {
     const KEY: &str = "_auth";
+    // ASCII only changes, so offsets hold for `text`.
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    while let Some(at) = lower[done..].find(KEY) {
+        let key_end = done + at + KEY.len();
+        let name = lower[key_end..]
+            .strip_prefix("token")
+            .unwrap_or(&lower[key_end..]);
+        let quoted = |c: char| matches!(c, ' ' | '\t' | '"' | '\'');
+        let value = name
+            .trim_start_matches(quoted)
+            .strip_prefix(['=', ':'])
+            .map(|value| value.trim_start_matches(quoted));
+        let Some(value) = value else {
+            out.push_str(&text[done..key_end]);
+            done = key_end;
+            continue;
+        };
+        let start = lower.len() - value.len();
+        let len = value
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\''))
+            .unwrap_or(value.len());
+        out.push_str(&text[done..start]);
+        if len > 0 {
+            out.push_str(replacement());
+        }
+        done = start + len;
+    }
+    out.push_str(&text[done..]);
+    out
+}
+
+/// `https://<token>@host`: a user name alone can be the credential. `git@` is only SSH's account name.
+fn redact_url_user(text: &str) -> String {
+    const SCHEME: &str = "://";
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find(KEY) {
-        let (before, after) = rest.split_at(at + KEY.len());
+    while let Some(at) = rest.find(SCHEME) {
+        let (before, after) = rest.split_at(at + SCHEME.len());
         out.push_str(before);
-        let value = after.trim_start_matches([' ', '\t', '"', '\'']);
         rest = after;
-        if let Some(value) = value.strip_prefix(['=', ':']) {
-            let value = value.trim_start_matches([' ', '\t', '"', '\'']);
-            let end = value
-                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\''))
-                .unwrap_or(value.len());
-            if end > 0 {
-                out.push('=');
-                out.push_str(replacement());
-                rest = &value[end..];
-            }
+        let authority = after
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | '<' | '>')
+            })
+            .map_or(after, |end| &after[..end]);
+        if let Some(user) = authority.rfind('@')
+            && &authority[..user] != "git"
+        {
+            out.push_str(replacement());
+            rest = &after[user..];
         }
     }
     out.push_str(rest);

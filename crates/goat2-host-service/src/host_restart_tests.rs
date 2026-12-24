@@ -148,25 +148,11 @@ fn a_server_that_is_not_the_recorded_host_never_gets_the_token() {
     assert!(paths(&seen).is_empty(), "{:?}", paths(&seen));
 }
 
-fn request<'a>(
-    dir: &'a Path,
-    sibling: Option<PathBuf>,
-    inside: &'a dyn Fn(u32) -> bool,
-) -> Request<'a> {
-    Request {
-        data_dir: dir,
-        force: true,
-        sibling,
-        inside,
-    }
-}
-
 /// Decided before the stop: whoever cannot finish the restart stops nothing.
 #[test]
 fn the_starter_is_known_before_anything_stops() {
     let dir = tempfile::tempdir().unwrap();
-    let sibling = dir.path().join("goat2-host");
-    std::fs::write(&sibling, "").unwrap();
+    let program = dir.path().join("goat2-host");
     let me = std::process::id();
     let service = HostJson {
         pid: me,
@@ -178,34 +164,152 @@ fn the_starter_is_known_before_anything_stops() {
         owner_id: Some("a".into()),
         ..service.clone()
     };
-    let nobody = |_: u32| false;
-    let inside = |pid: u32| pid == me;
-    let outside = request(dir.path(), Some(sibling.clone()), &nobody);
-    let within = request(dir.path(), Some(sibling.clone()), &inside);
+    let decide =
+        |inside: Option<bool>, old: &HostJson, status: &Value, program: Option<PathBuf>| {
+            let inside = move |_: u32| inside;
+            let request = Request {
+                data_dir: dir.path(),
+                force: true,
+                sibling: None,
+                inside: &inside,
+            };
+            starter(&request, old, status, program)
+        };
+    let found = || Some(program.clone());
 
-    assert_eq!(starter(&within, &app, &Value::Null), Ok(Starter::App));
+    assert_eq!(
+        decide(Some(true), &app, &Value::Null, None),
+        Ok(Starter::App)
+    );
     let managed = json!({ "installed": true, "running": true, "mainPid": me });
-    assert_eq!(starter(&within, &service, &managed), Ok(Starter::Manager));
+    assert_eq!(
+        decide(Some(true), &service, &managed, found()),
+        Ok(Starter::Manager)
+    );
 
     // An installed service that runs something else does not start this host again.
     let beside = json!({ "installed": true, "running": false, "mainPid": 0 });
     for status in [&beside, &json!({ "installed": false })] {
-        let refused = starter(&within, &service, status).unwrap_err();
-        assert_eq!(refused.code, "inside_host");
+        for inside in [Some(true), None] {
+            let refused = decide(inside, &service, status, found()).unwrap_err();
+            assert_eq!(refused.code, "inside_host");
+        }
         assert_eq!(
-            starter(&outside, &service, status),
+            decide(Some(false), &service, status, found()),
             Ok(Starter::Caller {
                 installed: status["installed"] == true,
-                program: sibling.clone(),
-            }),
-            "this test binary is no goat2-host, so the one beside the command is used"
+                program: program.clone(),
+            })
         );
     }
-    let without = request(
-        dir.path(),
-        Some(dir.path().join("gone/goat2-host")),
-        &nobody,
-    );
-    let refused = starter(&without, &service, &beside).unwrap_err();
+    let refused = decide(Some(false), &service, &beside, None).unwrap_err();
     assert_eq!(refused.code, "missing_host_bin");
+}
+
+/// The running program starts again; one that is gone, or is no host, gives way to the one beside the command,
+/// and so does an older version of the same install.
+#[test]
+fn the_program_to_start_is_an_existing_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |path: &str| {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "").unwrap();
+        path
+    };
+    let running = file("a/goat2-host");
+    let beside = file("b/goat2-host");
+    let choose =
+        |running: &Path, beside: &Path| choose_program(Some(running.to_path_buf()), Some(beside));
+    assert_eq!(choose(&running, &beside), Some(running.clone()));
+    assert_eq!(
+        choose(&dir.path().join("gone/goat2-host"), &beside),
+        Some(beside.clone())
+    );
+    assert_eq!(choose(&file("c/some-app"), &beside), Some(beside.clone()));
+    assert_eq!(
+        choose(&file("d/other"), &dir.path().join("gone/goat2-host")),
+        None
+    );
+
+    let old = file("prefix/versions/1.0.0/goat2-host");
+    let new = file("prefix/versions/1.1.0/goat2-host");
+    let foreign = file("elsewhere/versions/2.0.0/goat2-host");
+    assert_eq!(choose(&old, &new), Some(new));
+    assert_eq!(choose(&old, &foreign), Some(old));
+}
+
+/// A `goat2-host` that answers `service status` with `status` and writes each call to `calls`. Copied into place, so this
+/// process never holds the program open for writing while another test forks.
+fn fake_program(dir: &Path, status: &Value) -> PathBuf {
+    let (source, program) = (dir.join("source"), dir.join("goat2-host"));
+    let script = format!(
+        "#!/bin/sh\necho \"$*\" >> '{}'\n[ \"$2\" = status ] || touch '{}'\necho '{status}'\n",
+        dir.join("calls").display(),
+        dir.join("restarted").display()
+    );
+    std::fs::write(&source, script).unwrap();
+    let copied = std::process::Command::new("/bin/sh")
+        .args(["-c", "cp \"$0\" \"$1\" && chmod 755 \"$1\""])
+        .args([&source, &program])
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    program
+}
+
+/// Final review P1: the service is read by the host program. `goat2` itself would read a Windows task as another
+/// program's and refuse every restart there.
+#[test]
+fn the_host_program_is_asked_about_its_service() {
+    let dir = tempfile::tempdir().unwrap();
+    let status = json!({ "installed": true, "running": true, "mainPid": 7 });
+    let program = fake_program(dir.path(), &status);
+    let old = HostJson {
+        owner: HostOwner::Service,
+        ..HostJson::default()
+    };
+    let data = Path::new("/data of/goat2");
+    assert_eq!(service_status(&old, data, Some(&program)), Ok(status));
+    let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+    assert_eq!(calls, "service status --data-dir /data of/goat2\n");
+
+    let refused = service_status(&old, data, Some(Path::new("/nonexistent/goat2-host")));
+    assert_eq!(refused.unwrap_err().code, "service_unknown");
+    assert_eq!(
+        service_status(&old, data, None).unwrap_err().code,
+        "missing_host_bin"
+    );
+}
+
+/// An installed service whose manager runs nothing is started through it, and one that is on its way is waited for.
+#[test]
+fn an_installed_service_is_started_through_its_manager() {
+    let old = HostJson {
+        instance: "old".into(),
+        ..HostJson::default()
+    };
+    let idle = tempfile::tempdir().unwrap();
+    let program = fake_program(idle.path(), &json!({ "installed": true, "mainPid": 0 }));
+    let (next, _) = host(idle.path(), vec![]);
+    let (data, marker) = (idle.path().to_owned(), idle.path().join("restarted"));
+    let manager = std::thread::spawn(move || {
+        while !marker.exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        crate::host_process::write_host_json(&data.join("host.json"), &next).unwrap();
+    });
+    let started = start_service(idle.path(), &old, &program, Duration::from_secs(60))
+        .ok()
+        .unwrap();
+    assert_eq!(started.record.instance, "first");
+    manager.join().unwrap();
+
+    let busy = tempfile::tempdir().unwrap();
+    let program = fake_program(busy.path(), &json!({ "installed": true, "mainPid": 9 }));
+    assert!(start_service(busy.path(), &old, &program, Duration::from_millis(600)).is_err());
+    assert!(
+        !busy.path().join("restarted").exists(),
+        "a live process is never restarted"
+    );
 }

@@ -218,6 +218,6 @@ fn a_process_descends_from_every_parent_above_it_and_from_no_reused_pid() {
 fn this_process_descends_from_its_parent_and_not_from_itself() {
     // SAFETY: getppid has no preconditions.
     let parent = u32::try_from(unsafe { libc::getppid() }).unwrap();
-    assert!(this_process_descends_from(parent));
-    assert!(!this_process_descends_from(std::process::id()));
+    assert_eq!(this_process_descends_from(parent), Some(true));
+    assert_eq!(this_process_descends_from(std::process::id()), Some(false));
 }

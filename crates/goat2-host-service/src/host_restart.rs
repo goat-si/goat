@@ -14,7 +14,6 @@ use serde_json::{Value, json};
 
 use crate::config::HostOwner;
 use crate::host_process::{HostJson, LocalConn, read_host_json, record_gone};
-use crate::service::systemd::ServiceCommand;
 
 /// One proof and the request it authorizes.
 const EXCHANGE: Duration = Duration::from_secs(10);
@@ -33,8 +32,8 @@ pub struct Request<'a> {
     pub force: bool,
     /// The `goat2-host` installed beside the caller.
     pub sibling: Option<PathBuf>,
-    /// Whether the caller runs inside the process with this pid, and so ends with it.
-    pub inside: &'a dyn Fn(u32) -> bool,
+    /// Whether the caller runs inside the process with this pid, and so ends with it. None: the system does not say.
+    pub inside: &'a dyn Fn(u32) -> Option<bool>,
 }
 
 /// Why there is no fresh host, with a code a script can read.
@@ -73,13 +72,18 @@ struct Stopping {
 
 /// Restarts the host of `request.data_dir` and reports the old and the new one.
 pub fn restart(request: &Request<'_>) -> Result<Value, Refusal> {
-    let dir = request.data_dir;
-    let old = recorded(dir)?;
+    let old = recorded(request.data_dir)?;
     // Proven before anything else is asked or refused, and again on the connection that carries the stop.
-    drop(prove(&old, dir)?);
-    let status = service_status(&old, dir)?;
-    let starter = starter(request, &old, &status)?;
+    drop(prove(&old, request.data_dir)?);
+    // From here the spelling the host was started with: a service is named after that text.
+    let dir = Path::new(&old.data_dir);
+    let program = program(&old, request.sibling.as_deref());
+    let status = service_status(&old, dir, program.as_deref())?;
+    let starter = starter(request, &old, &status, program.clone())?;
     let exit = Exit::watch(&old)?;
+    if matches!(starter, Starter::Caller { .. }) {
+        outlive_the_terminal();
+    }
     let stopping = stop(&old, dir, request.force)?;
     let (next, started) = match &starter {
         Starter::App | Starter::Manager => match wait_for_next(dir, &old, &exit) {
@@ -88,25 +92,14 @@ pub fn restart(request: &Request<'_>) -> Result<Value, Refusal> {
                 return refuse("host_still_closing", still_closing(&old));
             }
             // Its app or service did not start one in time, so this process does.
-            None => start_next(
-                dir,
-                &old,
-                status["installed"] == true,
-                program(&old, request.sibling.as_deref()).as_deref(),
-                request.sibling.as_deref(),
-            )?,
+            None => start_next(dir, &old, status["installed"] == true, program.as_deref())?,
         },
         Starter::Caller { installed, program } => {
             wait_for_exit(dir, &old, &exit)?;
-            start_next(
-                dir,
-                &old,
-                *installed,
-                Some(program),
-                request.sibling.as_deref(),
-            )?
+            start_next(dir, &old, *installed, Some(program))?
         }
     };
+    let next = settled(dir, &old, next)?;
     if next.startup == "failed" {
         return refuse(
             "host_startup_failed",
@@ -220,19 +213,50 @@ fn prove(record: &HostJson, dir: &Path) -> Result<LocalConn, Refusal> {
 }
 
 /// What the service manager says about this folder's service; null for a host an app owns.
-fn service_status(old: &HostJson, dir: &Path) -> Result<Value, Refusal> {
+fn service_status(old: &HostJson, dir: &Path, program: Option<&Path>) -> Result<Value, Refusal> {
     if old.owner != HostOwner::Service {
         return Ok(Value::Null);
     }
-    crate::service::dispatch(ServiceCommand::Status, dir).or_else(|(_, why)| {
+    let Some(program) = program else {
+        return missing_program();
+    };
+    let unknown = |why: &str| {
         refuse(
             "service_unknown",
             format!("Cannot tell whether a service runs this host ({why}). Nothing was stopped."),
         )
-    })
+    };
+    match service_command(program, "status", dir) {
+        // No manager answers here. A host it had started would still be in its unit.
+        Ok(status) if status["installed"].is_null() && in_service_unit(old.pid, dir) => {
+            unknown("its service manager does not answer")
+        }
+        Ok(status) => Ok(status),
+        Err(why) => unknown(&why),
+    }
 }
 
-fn starter(request: &Request<'_>, old: &HostJson, status: &Value) -> Result<Starter, Refusal> {
+/// Whether systemd started `pid` as this folder's service, from its control group.
+fn in_service_unit(pid: u32, dir: &Path) -> bool {
+    let unit = format!("/{}.service", crate::service::unit_base(dir));
+    cfg!(target_os = "linux")
+        && std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
+            .is_ok_and(|groups| groups.lines().any(|group| group.contains(&unit)))
+}
+
+fn missing_program<T>() -> Result<T, Refusal> {
+    refuse(
+        "missing_host_bin",
+        "Cannot find the goat2-host program to start again. Nothing was stopped.",
+    )
+}
+
+fn starter(
+    request: &Request<'_>,
+    old: &HostJson,
+    status: &Value,
+    program: Option<PathBuf>,
+) -> Result<Starter, Refusal> {
     if old.owner == HostOwner::App && old.owner_id.is_some() {
         return Ok(Starter::App);
     }
@@ -241,10 +265,10 @@ fn starter(request: &Request<'_>, old: &HostJson, status: &Value) -> Result<Star
     if !cfg!(windows) && status["running"] == true && status["mainPid"].as_u64() == Some(pid) {
         return Ok(Starter::Manager);
     }
-    if (request.inside)(old.pid) {
+    if (request.inside)(old.pid) != Some(false) {
         return refuse(
             "inside_host",
-            "This command runs inside the host it would stop (a GOAT thread or terminal) and would end with it, so nobody would start the next one. Run it from another terminal or over SSH. Nothing was stopped.",
+            "This command runs inside the host it would stop (a GOAT thread or terminal), or this machine does not say. It would end with the host, so nobody would start the next one. Run it from another terminal or over SSH. Nothing was stopped.",
         );
     }
     if let Err(why) = crate::service::windows_detached::breakaway_preflight() {
@@ -255,11 +279,8 @@ fn starter(request: &Request<'_>, old: &HostJson, status: &Value) -> Result<Star
             ),
         );
     }
-    let Some(program) = program(old, request.sibling.as_deref()) else {
-        return refuse(
-            "missing_host_bin",
-            "Cannot find the goat2-host program to start again. Nothing was stopped.",
-        );
+    let Some(program) = program else {
+        return missing_program();
     };
     Ok(Starter::Caller {
         installed: status["installed"] == true,
@@ -268,13 +289,31 @@ fn starter(request: &Request<'_>, old: &HostJson, status: &Value) -> Result<Star
 }
 
 /// The program to start: the one the old host runs (or what an update put in its place), else the one beside
-/// the caller. Only an existing `goat2-host`.
+/// the caller. Only an existing `goat2-host`. When both are versions of one install, the caller's: its launchers
+/// name the version an update has switched to.
 fn program(old: &HostJson, sibling: Option<&Path>) -> Option<PathBuf> {
+    choose_program(running_program(old.pid), sibling)
+}
+
+/// `<prefix>/versions` of a managed `<prefix>/versions/<version>/goat2-host`.
+fn versions_folder(program: &Path) -> Option<PathBuf> {
+    let program = std::fs::canonicalize(program).ok()?;
+    let versions = program.parent()?.parent()?;
+    (versions.file_name()? == "versions").then(|| versions.to_path_buf())
+}
+
+fn choose_program(running: Option<PathBuf>, sibling: Option<&Path>) -> Option<PathBuf> {
     let usable =
         |path: &Path| path.file_stem().is_some_and(|name| name == "goat2-host") && path.is_file();
-    running_program(old.pid)
-        .filter(|path| usable(path))
-        .or_else(|| sibling.filter(|path| usable(path)).map(Path::to_path_buf))
+    let sibling = sibling.filter(|path| usable(path)).map(Path::to_path_buf);
+    let Some(running) = running.filter(|path| usable(path)) else {
+        return sibling;
+    };
+    let install = versions_folder(&running);
+    match sibling {
+        Some(sibling) if install.is_some() && versions_folder(&sibling) == install => Some(sibling),
+        _ => Some(running),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -345,6 +384,21 @@ impl Exit {
     #[cfg(not(windows))]
     fn happened(&self, old: &HostJson) -> bool {
         record_gone(old)
+    }
+}
+
+/// Between the stop and the start this process is the only one that brings a host back, so a closed terminal, a
+/// dropped SSH session or Ctrl+C does not end it (SIGTERM does). A handler and not `SIG_IGN`, which the new host and
+/// everything it starts would inherit.
+fn outlive_the_terminal() {
+    #[cfg(unix)]
+    {
+        extern "C" fn go_on(_: libc::c_int) {}
+        let handler = go_on as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        for signal in [libc::SIGHUP, libc::SIGINT] {
+            // SAFETY: the handler does nothing, so it is safe at any moment.
+            unsafe { libc::signal(signal, handler) };
+        }
     }
 }
 
@@ -461,6 +515,30 @@ struct Next {
     startup: String,
 }
 
+/// Whether the new host's recovery ended: it answers from its first moment, and runs work only after that. One that
+/// is still at it after the wait is reported as such.
+fn settled(dir: &Path, old: &HostJson, first: Next) -> Result<Next, Refusal> {
+    let until = Instant::now() + COME_BACK;
+    let mut next = Some(first);
+    loop {
+        let late = Instant::now() >= until;
+        match next {
+            Some(next) if late || next.startup != "recovering" => return Ok(next),
+            None if late => {
+                return refuse(
+                    "host_not_back",
+                    format!(
+                        "A new host answered, then stopped answering. {}",
+                        not_running(dir)
+                    ),
+                );
+            }
+            _ => std::thread::sleep(POLL),
+        }
+        next = next_host(dir, old);
+    }
+}
+
 fn next_host(dir: &Path, old: &HostJson) -> Option<Next> {
     let record = read_host_json(&dir.join("host.json"))?;
     if record.instance == old.instance {
@@ -515,16 +593,15 @@ fn start_next(
     old: &HostJson,
     installed: bool,
     program: Option<&Path>,
-    sibling: Option<&Path>,
 ) -> Result<(Next, Option<u32>), Refusal> {
     let mut why = "goat2-host was not found".to_owned();
-    if installed && let Some(host) = sibling.filter(|path| path.is_file()).or(program) {
-        match start_service(dir, old, host) {
-            Ok(next) => return Ok((next, None)),
-            Err(error) => why = error,
-        }
-    }
     if let Some(program) = program {
+        if installed {
+            match start_service(dir, old, program, COME_BACK) {
+                Ok(next) => return Ok((next, None)),
+                Err(error) => tracing::warn!(%error, "the service did not start the host"),
+            }
+        }
         match start_directly(dir, old, program) {
             Ok((next, pid)) => return Ok((next, Some(pid))),
             Err(error) => why = error,
@@ -541,8 +618,13 @@ fn start_next(
 
 /// Starts the installed service, unless its manager already runs a process that is on its way (a slow start, or a
 /// `serve --wait` taking over): restarting that one could interrupt it.
-fn start_service(dir: &Path, old: &HostJson, host: &Path) -> Result<Next, String> {
-    let until = Instant::now() + COME_BACK;
+fn start_service(
+    dir: &Path,
+    old: &HostJson,
+    program: &Path,
+    wait: Duration,
+) -> Result<Next, String> {
+    let until = Instant::now() + wait;
     let mut tried: Option<Instant> = None;
     let mut why = "its service did not start it".to_owned();
     loop {
@@ -554,9 +636,9 @@ fn start_service(dir: &Path, old: &HostJson, host: &Path) -> Result<Next, String
         }
         if tried.is_none_or(|at| at.elapsed() >= RETRY) {
             tried = Some(Instant::now());
-            let live = crate::service::dispatch(ServiceCommand::Status, dir)
+            let live = service_command(program, "status", dir)
                 .is_ok_and(|status| status["mainPid"].as_u64().is_some_and(|pid| pid != 0));
-            if !live && let Err(error) = service_restart(dir, host) {
+            if !live && let Err(error) = service_command(program, "restart", dir) {
                 why = error;
             }
         }
@@ -564,23 +646,31 @@ fn start_service(dir: &Path, old: &HostJson, host: &Path) -> Result<Next, String
     }
 }
 
-/// `goat2-host service restart`, by the host program: a Windows task belongs to the install of the program that asks.
-fn service_restart(dir: &Path, host: &Path) -> Result<(), String> {
+/// `goat2-host service <verb>` and its report. Run by the host program, never in this process: a Windows task belongs to
+/// the program that asks, and `goat2` would read its own host's task as another program's. The verb bounds itself.
+fn service_command(program: &Path, verb: &str, dir: &Path) -> Result<Value, String> {
     use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
     use std::process::{Command, Stdio};
-    let mut cmd = Command::new(host);
-    cmd.args(["service", "restart", "--data-dir"])
+    let mut cmd = Command::new(program);
+    cmd.args(["service", verb, "--data-dir"])
         .arg(dir)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // A terminal that closes ends its foreground group only.
+        cmd.process_group(0);
+    }
     cmd.no_console_window();
     goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
     let output = spawn_locked(|| cmd.spawn())
         .and_then(std::process::Child::wait_with_output)
-        .map_err(|e| format!("{} could not run: {e}", host.display()))?;
+        .map_err(|e| format!("{} could not run: {e}", program.display()))?;
     if output.status.success() {
-        return Ok(());
+        return serde_json::from_slice(&output.stdout)
+            .map_err(|_| format!("service {verb} gave no readable report"));
     }
     Err(crate::ssh::host_prepare::command_output_detail(
         &String::from_utf8_lossy(&output.stderr),

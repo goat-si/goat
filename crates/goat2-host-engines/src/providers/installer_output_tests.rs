@@ -210,11 +210,15 @@ fn values_of_credential_variables_and_the_home_folder_are_removed() {
         ("CORP_REGISTRY_TOKEN", "plain words here"),
         ("SIGNING_KEY", "correct-horse"),
         ("API_KEY", "short"),
+        ("NPM_CONFIG__AUTH", "dXNlcjpwYXNz"),
         ("PATH", "/usr/bin:/bin"),
     ]
     .map(|(name, value)| (name.into(), value.into()));
     let secrets = env_secrets(vars);
-    assert_eq!(secrets, ["plain words here", "correct-horse"]);
+    assert_eq!(
+        secrets,
+        ["plain words here", "correct-horse", "dXNlcjpwYXNz"]
+    );
     let text = readable(
         "sent plain words here and correct-horse from /home/ada/.npmrc via /usr/bin:/bin",
         false,
@@ -247,4 +251,38 @@ fn the_tail_is_short_and_shows_a_progress_line_once() {
     );
     let log_file = "npm error code E1\nnpm error A complete log of this run can be found in: x";
     assert_eq!(last_lines(log_file, 12, 1000), "npm error code E1");
+}
+
+/// Credentials npm and git print in shapes the shared rules do not name.
+#[test]
+fn npm_config_and_url_credentials_without_a_known_shape_are_removed() {
+    let clean = |text: &str| readable(text, false, &[], None);
+    for (text, secret) in [
+        ("//r.example/:_auth=dXNlcjpodW50ZXIy", "dXNlcjpodW50ZXIy"),
+        ("_auth = \"dXNlcjpodW50ZXIy\"", "dXNlcjpodW50ZXIy"),
+        ("NPM_CONFIG__AUTH=dXNlcjpodW50ZXIy", "dXNlcjpodW50ZXIy"),
+        (
+            "{ '//r.example/:_authToken': '1b9d6bcd-bbfd-4b2d' }",
+            "1b9d6bcd",
+        ),
+        ("_authToken: 1b9d6bcd-bbfd-4b2d", "1b9d6bcd"),
+        (
+            "GET https://corpToken8f3kQz@registry.corp.example/pkg",
+            "corpToken8f3kQz",
+        ),
+        ("GET https://a:b@c:d@registry.corp.example/pkg", "b@c:d"),
+    ] {
+        let cleaned = clean(text);
+        assert!(!cleaned.contains(secret), "{cleaned}");
+    }
+    let url = clean("GET https://corpToken8f3kQz@registry.corp.example/pkg failed");
+    assert!(url.ends_with("@registry.corp.example/pkg failed"), "{url}");
+    for plain in [
+        "git+ssh://git@github.com/openai/codex.git",
+        "npm error 404 https://registry.npmjs.org/@openai%2fcodex",
+        "npm error need auth: _auth is not set",
+        "가 _author 나",
+    ] {
+        assert_eq!(clean(plain), plain);
+    }
 }

@@ -38,8 +38,13 @@ pub(super) fn render(report: &Value) -> String {
         Some(1) => " 1 working thread was interrupted.".to_owned(),
         Some(n) => format!(" {n} working threads were interrupted."),
     };
+    let recovering = if report["startup"] == "recovering" {
+        " It still recovers its threads and runs work once that ends."
+    } else {
+        ""
+    };
     format!(
-        "Host restarted by {starter}: pid {} ({}) is now pid {} ({}).{interrupted}",
+        "Host restarted by {starter}: pid {} ({}) is now pid {} ({}).{interrupted}{recovering}",
         report["previous"]["pid"],
         text(&report["previous"]["version"]),
         report["pid"],
@@ -55,11 +60,11 @@ mod tests {
     fn the_report_names_both_hosts_who_started_it_and_what_stopped() {
         let report = serde_json::json!({
             "previous": { "pid": 10, "version": "1.0.0" }, "pid": 20, "version": "1.1.0",
-            "startedBy": "app", "interruptedThreads": 2,
+            "startedBy": "app", "interruptedThreads": 2, "startup": "recovering",
         });
         assert_eq!(
             render(&report),
-            "Host restarted by the GOAT app: pid 10 (1.0.0) is now pid 20 (1.1.0). 2 working threads were interrupted."
+            "Host restarted by the GOAT app: pid 10 (1.0.0) is now pid 20 (1.1.0). 2 working threads were interrupted. It still recovers its threads and runs work once that ends."
         );
     }
 }

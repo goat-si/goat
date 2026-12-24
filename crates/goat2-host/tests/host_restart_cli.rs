@@ -164,6 +164,7 @@ fn an_idle_host_without_a_manager_is_stopped_and_started_again() {
     assert_eq!(code, 0, "{answer}");
     assert_eq!(answer["restarted"], true, "{answer}");
     assert_eq!(answer["startedBy"], "goat2", "{answer}");
+    assert_eq!(answer["startup"], "operational", "{answer}");
     assert_eq!(answer["previous"]["pid"], old.pid, "{answer}");
     let new = record(dir.path());
     assert_eq!(answer["pid"], new.pid, "{answer}");
@@ -177,6 +178,35 @@ fn an_idle_host_without_a_manager_is_stopped_and_started_again() {
     );
     let token = old.token.unwrap();
     assert!(!answer.to_string().contains(&token), "the token leaked");
+}
+
+/// The SSH session that ran the command drops between the stop and the start: the machine still gets its host back.
+#[test]
+fn a_closed_terminal_does_not_leave_the_machine_without_a_host() {
+    let (dir, home) = (private_tempdir(), private_tempdir());
+    let _served = Served::start(dir.path(), home.path());
+    let old = record(dir.path());
+    let mut cli = command(env!("CARGO_BIN_EXE_goat2"), home.path())
+        .args(["--json", "--data-dir"])
+        .arg(dir.path())
+        .args(["host", "restart"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    // A clean stop removes host.json, so from here the command alone brings the next host up.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while dir.path().join("host.json").exists() {
+        // discipline-allow: test-wall-clock the bound of a poll on a real host
+        assert!(Instant::now() < deadline, "the old host never stopped");
+        // discipline-allow: test-fixed-sleep bounded poll, never a fixed wait
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let pid = i32::try_from(cli.id()).unwrap();
+    // SAFETY: signals this test's own child, which is not reaped yet.
+    unsafe { libc::kill(pid, libc::SIGHUP) };
+    assert!(cli.wait().unwrap().success());
+    assert_eq!(status(dir.path())["running"], true);
+    assert_ne!(record(dir.path()).instance, old.instance);
 }
 
 /// The app's host: the host itself refuses while a thread works, --force stops it, and the app (played by this test, as

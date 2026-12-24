@@ -61,7 +61,10 @@ Baseline `5e107bed94` (`goat2`, 2026-12-24). Read from code.
     `goat2-host service restart` first. A host with no service is started directly: the running host's own executable, read
     before the stop, as `serve --data-dir <dir> --port <port>`, detached, with the host identity variables removed. The path must name an existing
     `goat2-host` file: Linux marks a binary an update replaced with `(deleted)`, then the file now at that path is used. If it
-    is gone, the `goat2-host` beside this CLI is used. With neither, nothing is stopped.
+    is gone, the `goat2-host` beside this CLI is used. With neither, nothing is stopped. When both are versions of one install,
+    the CLI's is used, so a restart after an update runs the new version.
+  - The service is read and restarted by the `goat2-host` program, with the data folder as `host.json` spells it. `goat2.exe` would
+    read its own host's Windows task as another program's, and a service is named after that text.
   - `service restart` runs only while the manager reports no live process, and is tried again for 90 s: a process that is
     just coming up is waited for, and Task Scheduler can name the old pid for a moment.
   - When the app or the manager does not bring one up in time, this command does, through the manager first.
@@ -72,7 +75,10 @@ Baseline `5e107bed94` (`goat2`, 2026-12-24). Read from code.
   is a host started. A started host that exits (75, the folder is still held) is started again after 5 s, for at most 90 s.
   `serve --wait` is not used: a leftover waiter would take the folder over when the app quits. A lost reply to the stop
   counts as accepted when the host says it is stopping or is gone.
-- **D11** Done means a host with another instance answers as its record. The result names both, who started it and how many
+- **D10b** While this command is the only one that can start the next host, a closed terminal, a dropped SSH session or Ctrl+C
+  does not end it (Unix). On Windows it still does.
+- **D11** Done means a host with another instance answers as its record and its recovery has ended, waited for up to 90 s. A
+  failed recovery is an error, and one still running is named in the result. The result names both, who started it and how many
   threads were interrupted.
 - **D12** Code lives in `goat2-host-service` (`host_restart.rs`) and `goat2-host-cli`. `goat2-host-core` gets only the header
   branch in `stop_if_idle`.
