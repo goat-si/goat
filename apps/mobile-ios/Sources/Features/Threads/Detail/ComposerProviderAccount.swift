@@ -138,7 +138,7 @@ struct ComposerAccountHeader: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(SettingsL10n.pair(en: "Use account \(sibling.fullLabel)", ko: "\(sibling.fullLabel) 계정 사용", locale: copyLocale))
+        .accessibilityLabel(ProviderAccountL10n.text("Use account \(sibling.fullLabel)", "\(sibling.fullLabel) 계정 사용", locale: copyLocale))
         .accessibilityAddTraits(active ? [.isSelected, .isButton] : .isButton)
     }
 }

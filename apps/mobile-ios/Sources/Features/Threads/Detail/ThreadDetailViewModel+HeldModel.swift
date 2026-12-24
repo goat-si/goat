@@ -20,7 +20,6 @@ extension ThreadDetailViewModel {
         return false
     }
 
-    /// Runs after every change of the turn.
     /// The picker went back to the running account, so nothing waits any more. The effort may differ from the shown one, which
     /// `holdsModelSwitch` alone reads as a change of effort that keeps the pick.
     func pickedModel(_ next: ComposerConfiguration) {

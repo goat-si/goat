@@ -129,11 +129,8 @@ struct SettingsProviderAccountAuthView: View {
         .onChange(of: environment) { _, updated in model.updatePermission(updated.canManageProviders, canRemove: updated.canRemoveAuthMethod) }
         .onChange(of: provider.email) { _, _ in revealed = false }
         .task(id: authRetryGeneration) { await model.watch() }
-        .task(id: readyToStart) {
-            guard readyToStart else { return }
-            onSignInStarted()
-            // A Claude folder can bring its own sign-in, and a flow can already be open.
-            if !signedIn && !model.active { await model.chooseSignIn() }
+        .onChange(of: readyToStart, initial: true) { _, ready in
+            if ready { model.openSignInOnce(status: provider.authStatus, onFinished: onSignInStarted) }
         }
         .alert("Sign out?", isPresented: $showsSignOutDialog) {
             Button("Sign out", role: .destructive) { Task { await model.confirmSignOut() } }

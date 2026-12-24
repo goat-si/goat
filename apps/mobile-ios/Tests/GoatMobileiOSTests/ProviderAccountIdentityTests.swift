@@ -23,7 +23,7 @@ struct ProviderAccountIdentityTests {
         catalog.liveModelsByEnvironment()[environment]?.models ?? []
     }
 
-    @Test func aCodexAccountNamedWorkKeepsTheCodexMark() throws {
+    @MainActor @Test func aCodexAccountNamedWorkKeepsTheCodexMark() throws {
         let catalog = LiveHostCatalogStore(accents: store())
         catalog.updateProviders(from: ["providers": [
             entry("codex", "codex", name: "Codex"),
@@ -133,5 +133,15 @@ struct ProviderAccountIdentityTests {
         }
         #expect(providers("codex") == ["codex"])
         #expect(providers("codex_work") == ["codex", "codex_work"])
+        #expect(models(catalog).map(\.canStartWork) == [true, false], "a new task must not start on a paused account")
+    }
+
+    /// The host leaves `displayName` out until the person names an account.
+    @Test func unnamedAccountsReadLikeInSettings() {
+        let catalog = LiveHostCatalogStore(accents: store())
+        catalog.updateProviders(from: ["providers": [
+            entry("claudeAgent", "claudeAgent"), entry("codex", "codex"), entry("codex-2", "codex"), entry("codex-3", "codex", name: "Codex"),
+        ]], environmentID: "mac")
+        #expect(models(catalog).map(\.providerLabel) == ["Claude", "Codex", "Codex 2", "Codex 3"])
     }
 }

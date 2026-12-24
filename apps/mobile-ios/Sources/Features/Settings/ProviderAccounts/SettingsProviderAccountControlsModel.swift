@@ -92,7 +92,7 @@ final class SettingsProviderAccountControlsModel {
             }
             opened = nil; await onChange()
         } catch {
-            errorMessage = SettingsProviderErrorText.message(error, fallback: hasConfigFolder ? "Could not update the Claude account." : "Could not update the account.")
+            errorMessage = SettingsProviderErrorText.message(error, fallback: ProviderAccountL10n.text("Could not update the account.", "계정을 변경하지 못했습니다."))
         }
     }
 }
@@ -108,6 +108,8 @@ final class SettingsAddProviderAccountModel {
     var accentColor: String?
     private(set) var errorMessage: String?
     private(set) var pending = false
+    /// The account asked for when the answer got lost. The computer may have added it all the same.
+    private var unconfirmed: (id: String, driver: String, name: String)?
     @ObservationIgnored private let source: any SettingsProviderConfigurationServing
     @ObservationIgnored private let onCreated: @MainActor (String) -> Void
     @ObservationIgnored private let onChange: @MainActor () async -> Void
@@ -130,20 +132,29 @@ final class SettingsAddProviderAccountModel {
             guard latest.id == environment.id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
             guard latest.canManageProviders, latest.canMutateProviderInstance, ProviderAccountIdentity.supportsSeparateAccounts(driver) else { return }
             let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !label.isEmpty else { errorMessage = "Enter a name for this account."; return }
-            let id = SettingsProviderAccountPlan.instanceID(driver: driver, name: label, existingIDs: SettingsProviderAccountPlan.occupiedIDs(in: latest))
-            var fields: [String: SettingsProviderJSONValue] = ["driver": .string(driver), "enabled": .bool(true), "displayName": .string(label)]
-            let folder = directory.trimmingCharacters(in: .whitespacesAndNewlines)
-            if hasConfigFolder, !folder.isEmpty { fields["config"] = .object(["homePath": .string(folder)]) }
-            let saved = try await source.mutate(environmentID: environment.id, mutation: .create(instanceID: id, instance: .object(fields)))
-            guard saved.id == environment.id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
+            guard !label.isEmpty else { errorMessage = ProviderAccountL10n.text("Enter a name for this account.", "계정 이름을 입력하세요."); return }
+            let id: String
+            if let earlier = unconfirmed, earlier.driver == driver, earlier.name == label,
+               latest.providers.contains(where: { $0.instanceID == earlier.id && $0.driver == driver && $0.displayName == label }) {
+                // The first try worked and only its answer was lost, so a second account would be a duplicate.
+                id = earlier.id
+            } else {
+                id = SettingsProviderAccountPlan.instanceID(driver: driver, name: label, existingIDs: SettingsProviderAccountPlan.occupiedIDs(in: latest))
+                var fields: [String: SettingsProviderJSONValue] = ["driver": .string(driver), "enabled": .bool(true), "displayName": .string(label)]
+                let folder = directory.trimmingCharacters(in: .whitespacesAndNewlines)
+                if hasConfigFolder, !folder.isEmpty { fields["config"] = .object(["homePath": .string(folder)]) }
+                unconfirmed = (id, driver, label)
+                let saved = try await source.mutate(environmentID: environment.id, mutation: .create(instanceID: id, instance: .object(fields)))
+                guard saved.id == environment.id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
+            }
+            unconfirmed = nil
             // The account exists now, so a colour that could not be kept must not look like a failed add.
             if let accentColor { try? await source.setAccent(environmentID: environment.id, instanceID: id, accentColor: accentColor) }
             adding = false; name = ""; directory = ""; accentColor = nil
             await onChange()
             onCreated(id)
         } catch {
-            errorMessage = SettingsProviderErrorText.message(error, fallback: hasConfigFolder ? "Could not add the Claude account." : "Could not add the account.")
+            errorMessage = SettingsProviderErrorText.message(error, fallback: ProviderAccountL10n.text("Could not add the account.", "계정을 추가하지 못했습니다."))
         }
     }
 }

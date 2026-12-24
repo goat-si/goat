@@ -26,3 +26,38 @@ The rail in a thread reads the brand from the instance id, which covers ids such
 ```swift
 model: model, models: viewModel.availableModels
 ```
+
+A second one-line change belongs in `ThreadDetailView.swift` (same owner). Its fallback picker sheet should also pass `onModelPick: { viewModel.pickedModel($0) }`, so that going back to the running account cancels a waiting switch. The routed picker already does.
+
+## Strings to add to Localizable.xcstrings
+
+This lane does not touch the catalog. The strings below go through `ProviderAccountL10n`, which looks them up like any other source text and shows Korean or English until they exist. `testEverySourceTextInTheCodeHasACatalogEntry` does not read that helper, so it will not report them as missing.
+
+| Key | Korean |
+|---|---|
+| `source:Provider accounts can only be changed from GOAT on desktop.` | 공급자 계정은 데스크톱의 GOAT에서만 변경할 수 있습니다. |
+| `source:An account with this name already exists. Choose another name.` | 같은 이름의 계정이 이미 있습니다. 다른 이름을 선택하세요. |
+| `source:The built-in account cannot be removed.` | 기본 계정은 제거할 수 없습니다. |
+| `source:Account name` | 계정 이름 |
+| `source:Claude config folder` | Claude 설정 폴더 |
+| `source:A folder is set on the computer. Leave this empty to keep it.` | 컴퓨터에 폴더가 설정되어 있습니다. 비워 두면 그대로 유지됩니다. |
+| `source:Edit account` | 계정 편집 |
+| `source:Remove account` | 계정 제거 |
+| `source:GOAT removes this account and the sign-in it keeps for it on the computer. A config folder you set yourself stays.` | 컴퓨터에서 이 계정과 GOAT가 보관한 로그인 정보를 제거합니다. 직접 지정한 설정 폴더는 그대로 남습니다. |
+| `source:Provider` | 공급자 |
+| `source:Name, e.g. Work` | 이름 (예: 회사) |
+| `source:Config folder (optional), e.g. ~/.claude-work` | 설정 폴더 (선택, 예: ~/.claude-work) |
+| `source:Next, sign in to the new account.` | 다음 단계에서 새 계정에 로그인합니다. |
+| `source:Add` | 추가 |
+| `source:Add another account` | 다른 계정 추가 |
+| `source:Codex, Claude, Antigravity, Grok or Cursor, each with its own sign-in and limits.` | Codex, Claude, Antigravity, Grok, Cursor 계정을 각각의 로그인과 한도로 추가합니다. |
+| `source:Could not update the account.` | 계정을 변경하지 못했습니다. |
+| `source:Enter a name for this account.` | 계정 이름을 입력하세요. |
+| `source:Could not add the account.` | 계정을 추가하지 못했습니다. |
+| `source:Account color` | 계정 색상 |
+| `source:Custom color` | 직접 선택 |
+| `source:Use the default color` | 기본 색상 사용 |
+| `source:Change color` | 색상 변경 |
+| `source:Could not change the color.` | 색상을 변경하지 못했습니다. |
+| `source:You can see and refresh the accounts on %1$@ here. Add, remove or sign in to accounts in GOAT on that computer.` | 여기에서 %1$@의 계정을 보고 새로고침할 수 있습니다. 계정 추가, 제거, 로그인은 그 컴퓨터의 GOAT에서 진행하세요. |
+| `source:Use account %1$@` | %1$@ 계정 사용 |

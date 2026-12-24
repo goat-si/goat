@@ -7,10 +7,18 @@ private final class AccountSource: SettingsProviderConfigurationServing {
     var environment: SettingsProviderEnvironment
     var mutations: [SettingsProviderInstanceMutation] = []
     var accents: [String: String?] = [:]
+    /// The computer does the work and its answer is lost.
+    var losesAnswer = false
     init(_ environment: SettingsProviderEnvironment) { self.environment = environment }
     func load(environmentID: String) async throws -> SettingsProviderEnvironment { environment }
     func mutate(environmentID: String, mutation: SettingsProviderInstanceMutation) async throws -> SettingsProviderEnvironment {
-        mutations.append(mutation); return environment
+        mutations.append(mutation)
+        if losesAnswer, case let .create(id, .object(fields)) = mutation, case let .string(driver)? = fields["driver"], case let .string(name)? = fields["displayName"] {
+            environment.providers.append(SettingsProviderAccount(instanceID: id, driver: driver, displayName: name, enabled: true, installed: true,
+                authStatus: "unknown", authType: nil, email: nil, canLogout: nil, canAuthenticate: true, documentationURL: nil, modelRoute: nil))
+            throw GoatCoreError.rpcFailure(message: "timed out")
+        }
+        return environment
     }
     func refresh(environmentID: String, instanceID: String) async throws -> SettingsProviderEnvironment { environment }
     func setAccent(environmentID: String, instanceID: String, accentColor: String?) async throws { accents[instanceID] = accentColor }
@@ -125,6 +133,20 @@ struct SettingsProviderMultiAccountTests {
         model.directory = "/new"
         #expect(!model.keepsHiddenFolder)
     }
+
+    @Test func addingAgainAfterALostAnswerDoesNotMakeASecondAccount() async {
+        let source = AccountSource(environment("codex"))
+        source.losesAnswer = true
+        var created: String?
+        let model = SettingsAddProviderAccountModel(environment: source.environment, driver: "codex", source: source, onCreated: { created = $0 }, onChange: {})
+        model.adding = true; model.name = "Office"
+        await model.save()
+        #expect(model.adding && model.errorMessage != nil && created == nil)
+        await model.save()
+        #expect(source.mutations.count == 1)
+        #expect(created == "codex_office")
+        #expect(!model.adding)
+    }
 }
 
 /// The frames the phone sends, and what it refuses to send.
@@ -208,5 +230,29 @@ struct LiveProviderInstanceMutationTests {
         let value = try await client.loadProviderAccounts(environmentID: "mac")
         #expect(value.providers.first { $0.instanceID == "claudeAgent" }?.accentColor == "#0891B2")
         #expect(bridge.recordedRPCs.isEmpty)
+    }
+
+    /// Adds and removes on the wire. The connection drops right after the answer, which must not read as a failure.
+    @Test func addAndRemoveSendTheContractsFields() async throws {
+        let add: SettingsProviderInstanceMutation = .create(instanceID: "claudeAgent_office", instance: .object([
+            "driver": .string("claudeAgent"), "enabled": .bool(true), "displayName": .string("Office"), "config": .object(["homePath": .string("~/.claude-office")]),
+        ]))
+        let expected: [(SettingsProviderInstanceMutation, String, [String: Any])] = [
+            (add, "set_provider_instance", ["instanceId": "claudeAgent_office", "driver": "claudeAgent", "enabled": true, "displayName": "Office",
+                                            "config": ["homePath": "~/.claude-office"]]),
+            (.remove(instanceID: "claudeAgent_work"), "delete_provider_instance", ["instanceId": "claudeAgent_work"]),
+        ]
+        for (mutation, method, fields) in expected {
+            let (client, bridge) = connected(["provider_auth", "provider_instances"])
+            bridge.rpcResponder = { [weak client] _, _ in
+                client?.frames.providerAccountsStore.clear("mac")
+                return (true, "{}", nil)
+            }
+            _ = try await client.mutateProviderInstance(environmentID: "mac", mutation: mutation)
+            #expect(bridge.recordedRPCs.map(\.method) == [method])
+            var params = try #require(LiveGoatCoreClientProjections.parseJSONObject(bridge.recordedRPCs.first?.paramsJSON))
+            for key in ["type", "reqId", "clientRequestId"] { params[key] = nil }
+            #expect(NSDictionary(dictionary: params).isEqual(to: fields), "\(params)")
+        }
     }
 }

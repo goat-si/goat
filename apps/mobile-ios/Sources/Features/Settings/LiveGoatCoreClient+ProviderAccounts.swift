@@ -3,9 +3,15 @@ import Foundation
 private let providerUnavailable = GoatCoreError.rpcFailure(message: "Provider accounts are unavailable on this machine.")
 private let providerAuthDesktopOnly = GoatCoreError.rpcFailure(message: "Provider sign-in and log-out can only be changed from GOAT on desktop.")
 private let expiredSignIn = GoatCoreError.rpcFailure(message: "This provider sign-in is no longer current.")
-private let providerAccountsDesktopOnly = GoatCoreError.rpcFailure(message: "Provider accounts can only be changed from GOAT on desktop.")
-private let providerAccountExists = GoatCoreError.rpcFailure(message: "An account with this name already exists. Choose another name.")
-private let defaultAccountStays = GoatCoreError.rpcFailure(message: "The built-in account cannot be removed.")
+private var providerAccountsDesktopOnly: GoatCoreError {
+    .rpcFailure(message: ProviderAccountL10n.text("Provider accounts can only be changed from GOAT on desktop.", "공급자 계정은 데스크톱의 GOAT에서만 변경할 수 있습니다."))
+}
+private var providerAccountExists: GoatCoreError {
+    .rpcFailure(message: ProviderAccountL10n.text("An account with this name already exists. Choose another name.", "같은 이름의 계정이 이미 있습니다. 다른 이름을 선택하세요."))
+}
+private var defaultAccountStays: GoatCoreError {
+    .rpcFailure(message: ProviderAccountL10n.text("The built-in account cannot be removed.", "기본 계정은 제거할 수 없습니다."))
+}
 /// The hello capability of a host that lets a phone add, edit and remove provider accounts. No host sends it yet:
 /// `phone_policy.rs` answers these frames only on the computer itself.
 private let providerInstancesCapability = "provider_instances"
@@ -264,17 +270,19 @@ final class LiveProviderAccountsStore: @unchecked Sendable {
             ProviderAccentStore.Account(instanceID: $0.instanceId, driver: $0.driver,
                                         hostAccent: ProviderAccentPalette.normalized(listed[$0.instanceId]?["accentColor"] as? String))
         }
-        let colors = accents.accents(environmentID: environmentID, accounts: accentAccounts)
-        let environment = SettingsProviderEnvironment(id: environmentID, label: label,
-            canManageProviders: canManageOnPhone, canMutateProviderInstance: canManageOnPhone && hostAllowsProviderInstances,
-            canRefreshProviders: true, canRemoveAuthMethod: false, supportsProviderInstancePreconditions: false,
-            providerInstances: Dictionary(uniqueKeysWithValues: frame.providers.map { ($0.instanceId, $0.instance) }),
-            providers: zip(frame.providers, accentAccounts).map { entry, account in
-                entry.account(canManageOnPhone: canManageOnPhone, accent: colors[entry.instanceId], hostAccent: account.hostAccent,
-                              configuredKeys: (listed[entry.instanceId]?["config"] as? [String]) ?? [])
-            })
-        let snapshot = ProviderSnapshot(socketID: socketID, entries: frame.providers, accentAccounts: accentAccounts, environment: environment)
-        lock.withLock { snapshots[environmentID] = snapshot }
+        // Colours are read with the lock held, so a colour chosen meanwhile is never replaced by the one before it.
+        lock.withLock {
+            let colors = accents.accents(environmentID: environmentID, accounts: accentAccounts)
+            let environment = SettingsProviderEnvironment(id: environmentID, label: label,
+                canManageProviders: canManageOnPhone, canMutateProviderInstance: canManageOnPhone && hostAllowsProviderInstances,
+                canRefreshProviders: true, canRemoveAuthMethod: false, supportsProviderInstancePreconditions: false,
+                providerInstances: Dictionary(uniqueKeysWithValues: frame.providers.map { ($0.instanceId, $0.instance) }),
+                providers: zip(frame.providers, accentAccounts).map { entry, account in
+                    entry.account(canManageOnPhone: canManageOnPhone, accent: colors[entry.instanceId], hostAccent: account.hostAccent,
+                                  configuredKeys: (listed[entry.instanceId]?["config"] as? [String]) ?? [])
+                })
+            snapshots[environmentID] = ProviderSnapshot(socketID: socketID, entries: frame.providers, accentAccounts: accentAccounts, environment: environment)
+        }
         if let rawJSON = String(data: data, encoding: .utf8) {
             _ = try? RustSettingsSuiteStore.shared.hydrateSectionJSON(
                 environmentID: environmentID, section: .providerAccounts, payloadJSON: rawJSON
@@ -551,13 +559,13 @@ extension LiveGoatCoreClient {
         _ = try await performCanonicalRPC(environmentID: environmentID, method: method, paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
             clientRequestID: UUID().uuidString, expectedSocketID: before.socketID)
         if case let .remove(id) = mutation { frames.catalog.accents.forget(environmentID: environmentID, instanceID: id) }
-        // The new list follows the answer on the same socket. A slow one is not an error: the page watches it too.
+        // The computer has made the change. A slow list or a lost connection must not look like a failure: the page watches both.
         for _ in 0..<50 {
-            let current = try providerSnapshot(environmentID)
+            guard let current = try? providerSnapshot(environmentID) else { return before.environment }
             if isApplied(current) { return current.environment }
-            try await Task.sleep(for: .milliseconds(100))
+            guard (try? await Task.sleep(for: .milliseconds(100))) != nil else { break }
         }
-        return try providerSnapshot(environmentID).environment
+        return (try? providerSnapshot(environmentID))?.environment ?? before.environment
     }
 
     public func setProviderAccountAccent(environmentID: String, instanceID: String, accentColor: String?) async throws {

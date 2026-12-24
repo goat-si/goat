@@ -86,7 +86,7 @@ extension NewTaskDraftViewModel {
     func resolveConfiguration() -> ComposerConfiguration? {
         if let explicit = record?.configuration?.configuration { return explicit }
         let envModels = environmentModels
-        let ready = (envModels?.models ?? []).filter { !$0.isUnavailable }
+        let ready = (envModels?.models ?? []).filter(\.canStartWork)
         if let saved = project.flatMap(flow.projectDefault(for:)) {
             if envModels == nil {
                 return ComposerConfiguration(
@@ -113,9 +113,9 @@ extension NewTaskDraftViewModel {
         guard let envModels else { return next }
         let offered = envModels.models.filter { $0.id == last.modelID }
         if let account = last.providerInstanceID, let same = offered.first(where: { $0.providerInstanceID == account }) {
-            return same.isUnavailable ? nil : next
+            return same.canStartWork ? next : nil
         }
-        guard let other = offered.first(where: { !$0.isUnavailable }) else { return nil }
+        guard let other = offered.first(where: \.canStartWork) else { return nil }
         next.providerInstanceID = other.providerInstanceID
         return next
     }

@@ -283,7 +283,10 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             if let enabled = provider["enabled"] as? Bool, !enabled { continue }
             let instanceID = Self.nonEmpty(provider["instanceId"]) ?? Self.nonEmpty(provider["driver"]) ?? ""
             let driver = Self.nonEmpty(provider["driver"]) ?? instanceID
-            let label = Self.nonEmpty(provider["displayName"]) ?? driver.capitalized
+            // The same name Settings and the PC show: "Claude" for an unnamed built-in account, "Codex 2" for an unnamed `codex-2`.
+            let label = SettingsProviderAccountsSelection.displayName(
+                driver: driver, instanceID: instanceID, displayName: Self.nonEmpty(provider["displayName"]), modelRoute: nil
+            )
             let accountLabel = ProviderAccountIdentity.accountLabel(entry: provider)
             let showsToggle = (provider["showInteractionModeToggle"] as? Bool) ?? false
             let rawModels = ((provider["probe"] as? [String: Any])?["models"] as? [[String: Any]]) ?? (provider["models"] as? [[String: Any]]) ?? []

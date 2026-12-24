@@ -54,20 +54,20 @@ struct SettingsProviderAccentPicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(SettingsL10n.pair(en: "Account color", ko: "계정 색상", locale: copyLocale))
+            Text(ProviderAccountL10n.text("Account color", "계정 색상", locale: copyLocale))
                 .font(.footnote).foregroundStyle(palette.foregroundMuted.color)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 0) {
                     ForEach(ProviderAccentPalette.swatches, id: \.self) { swatch($0) }
-                    ColorPicker(SettingsL10n.pair(en: "Custom color", ko: "직접 선택", locale: copyLocale), selection: custom, supportsOpacity: false)
+                    ColorPicker(ProviderAccountL10n.text("Custom color", "직접 선택", locale: copyLocale), selection: custom, supportsOpacity: false)
                         .labelsHidden()
                         .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
                     if selection != nil {
                         Button { selection = nil } label: {
-                            Image(systemName: "xmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(palette.iconMuted.color)
+                            Image(systemName: "xmark").font(.footnote.weight(.semibold)).foregroundStyle(palette.iconMuted.color)
                                 .goatMinTouchTarget()
                         }
-                        .accessibilityLabel(SettingsL10n.pair(en: "Use the default color", ko: "기본 색상 사용", locale: copyLocale))
+                        .accessibilityLabel(ProviderAccountL10n.text("Use the default color", "기본 색상 사용", locale: copyLocale))
                     }
                 }
             }
@@ -98,13 +98,18 @@ struct SettingsProviderAccentRow: View {
     let onChange: @MainActor () async -> Void
     @State private var expanded = false
     @State private var errorMessage: String?
+    /// The colour being chosen, shown before it is saved.
+    @State private var draft: Draft?
+    @State private var saving: Task<Void, Never>?
+
+    private struct Draft { let accent: String? }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if expanded {
-                SettingsProviderAccentPicker(selection: Binding(get: { provider.accentColor }, set: { save($0) }))
+                SettingsProviderAccentPicker(selection: Binding(get: { draft.map(\.accent) ?? provider.accentColor }, set: { save($0) }))
             } else {
-                Button(SettingsL10n.pair(en: "Change color", ko: "색상 변경", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+                Button(ProviderAccountL10n.text("Change color", "색상 변경", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
                        systemImage: "paintpalette") { expanded = true }
                     .buttonStyle(.settingsRowAction)
             }
@@ -112,13 +117,20 @@ struct SettingsProviderAccentRow: View {
         }
     }
 
+    /// The system picker sends every colour of a drag. Only the one it rests on is saved, so an older one can never land last.
     private func save(_ accent: String?) {
-        Task {
+        draft = Draft(accent: accent)
+        saving?.cancel()
+        saving = Task {
+            guard (try? await Task.sleep(for: .milliseconds(250))) != nil else { return }
             do {
                 errorMessage = nil
                 try await client.setProviderAccountAccent(environmentID: environmentID, instanceID: provider.instanceID, accentColor: accent)
                 await onChange()
-            } catch { errorMessage = SettingsProviderErrorText.message(error, fallback: "Could not change the color.") }
+            } catch {
+                errorMessage = SettingsProviderErrorText.message(error, fallback: ProviderAccountL10n.text("Could not change the color.", "색상을 변경하지 못했습니다."))
+            }
+            if !Task.isCancelled { draft = nil }
         }
     }
 }

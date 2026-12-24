@@ -200,6 +200,8 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
     public internal(set) var providerSortIndex: Int?
     /// The person paused the account on the PC; the picker leaves it out unless it is the selected one.
     public internal(set) var isProviderPaused = false
+    /// The host refuses new work on a paused account that is named in the request (`account_paused`).
+    public var canStartWork: Bool { !isUnavailable && !isProviderPaused }
 
     /// Unique key across providers even when multiple providers share a slug like `"default"`.
     public var selectionKey: String {

@@ -26,7 +26,8 @@ private struct ProviderTargetState: Equatable {
     let selected: [String]
 }
 
-private struct ProviderCreatedAccount: Equatable {
+/// Names one account of one computer: two computers can use the same account id.
+private struct ProviderCreatedAccount: Hashable {
     let environmentID: String
     let instanceID: String
 }
@@ -98,9 +99,9 @@ struct SettingsProviderAccountsPage: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(SettingsL10n.pair(en: "Limited permissions", ko: "제한된 권한", locale: effectiveLocale))
                                     .font(.subheadline.weight(.semibold))
-                                Text(SettingsL10n.pair(
-                                    en: "You can see and refresh the accounts on \(environment.label) here. Add, remove or sign in to accounts in GOAT on that computer.",
-                                    ko: "여기에서 \(environment.label)의 계정을 보고 새로고침할 수 있습니다. 계정 추가, 제거, 로그인은 그 컴퓨터의 GOAT에서 진행하세요.",
+                                Text(ProviderAccountL10n.text(
+                                    "You can see and refresh the accounts on \(environment.label) here. Add, remove or sign in to accounts in GOAT on that computer.",
+                                    "여기에서 \(environment.label)의 계정을 보고 새로고침할 수 있습니다. 계정 추가, 제거, 로그인은 그 컴퓨터의 GOAT에서 진행하세요.",
                                     locale: effectiveLocale
                                 ))
                                     .font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
@@ -144,7 +145,7 @@ struct SettingsProviderAccountsPage: View {
             }
             .onChange(of: created) { _, account in
                 guard let account else { return }
-                withAnimation { proxy.scrollTo(account.instanceID, anchor: .center) }
+                withAnimation { proxy.scrollTo(account, anchor: .center) }
             }
             .task(id: created) {
                 // The computer checks the new account first. If that takes longer, the Sign in button stays on its row.
@@ -212,7 +213,7 @@ struct SettingsProviderAccountsPage: View {
                 }
             }
             .buttonStyle(.settingsRowAction)
-            .id(provider.instanceID)
+            .id(ProviderCreatedAccount(environmentID: environment.id, instanceID: provider.instanceID))
             .listRowBackground(selection.highlighted?.instanceID == provider.instanceID ? palette.rowSelected.color : palette.groupedCard.color)
             .accessibilityValue(selection.highlighted?.instanceID == provider.instanceID ? "Requested provider setup" : "")
             .accessibilityAddTraits(selection.highlighted?.instanceID == provider.instanceID ? .isSelected : [])

@@ -15,7 +15,7 @@ struct SettingsProviderAccountControls: View {
             source: SettingsProviderConfigurationClient(client: client), onChange: onChange))
     }
     private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
-    private func copy(_ en: String, _ ko: String) -> String { SettingsL10n.pair(en: en, ko: ko, locale: copyLocale) }
+    private func copy(_ en: GoatL10nSourceText, _ ko: GoatL10nSourceText) -> String { ProviderAccountL10n.text(en, ko, locale: copyLocale) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -32,7 +32,7 @@ struct SettingsProviderAccountControls: View {
                     SettingsProviderAccentPicker(selection: $model.accentColor).disabled(model.pending)
                 }
                 HStack {
-                    Button(copy("Cancel", "취소")) { model.cancelEditing() }.disabled(model.pending)
+                    Button(GoatL10n.string(.actionCancel, locale: copyLocale)) { model.cancelEditing() }.disabled(model.pending)
                     Button(copy("Save", "저장")) { Task { await model.saveEdit() } }.disabled(!model.enabled)
                 }
             } else {
@@ -51,7 +51,7 @@ struct SettingsProviderAccountControls: View {
         .onChange(of: environment) { _, updated in model.updateEnvironment(updated) }
         .alert(removalTitle, isPresented: $confirmsRemoval) {
             Button(copy("Remove", "제거"), role: .destructive) { Task { await model.confirmRemoval() } }
-            Button(copy("Cancel", "취소"), role: .cancel) { model.cancelRemoval() }
+            Button(GoatL10n.string(.actionCancel, locale: copyLocale), role: .cancel) { model.cancelRemoval() }
         } message: {
             Text(copy("GOAT removes this account and the sign-in it keeps for it on the computer. A config folder you set yourself stays.",
                       "컴퓨터에서 이 계정과 GOAT가 보관한 로그인 정보를 제거합니다. 직접 지정한 설정 폴더는 그대로 남습니다."))
@@ -62,7 +62,7 @@ struct SettingsProviderAccountControls: View {
         let name = SettingsProviderAccountsSelection.displayName(
             driver: provider.driver, instanceID: provider.instanceID, displayName: provider.displayName, modelRoute: nil
         )
-        return SettingsL10n.pair(en: "Remove \(name)?", ko: "\(name) 계정을 제거할까요?", locale: copyLocale)
+        return ProviderAccountL10n.text("Remove \(name)?", "\(name) 계정을 제거할까요?", locale: copyLocale)
     }
 }
 
@@ -80,7 +80,7 @@ struct SettingsAddProviderAccount: View {
             source: SettingsProviderConfigurationClient(client: client), onCreated: onCreated, onChange: onChange))
     }
     private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
-    private func copy(_ en: String, _ ko: String) -> String { SettingsL10n.pair(en: en, ko: ko, locale: copyLocale) }
+    private func copy(_ en: GoatL10nSourceText, _ ko: GoatL10nSourceText) -> String { ProviderAccountL10n.text(en, ko, locale: copyLocale) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -100,7 +100,7 @@ struct SettingsAddProviderAccount: View {
                     .font(.footnote).foregroundStyle(palette.foregroundMuted.color)
                 if let error = model.errorMessage { SettingsProviderErrorLine(text: error) }
                 HStack {
-                    Button(copy("Cancel", "취소")) { model.cancel() }.disabled(model.pending)
+                    Button(GoatL10n.string(.actionCancel, locale: copyLocale)) { model.cancel() }.disabled(model.pending)
                     Button(copy("Add", "추가")) { Task { await model.save() } }.disabled(!model.enabled)
                 }.buttonStyle(.settingsRowAction)
             } else {
