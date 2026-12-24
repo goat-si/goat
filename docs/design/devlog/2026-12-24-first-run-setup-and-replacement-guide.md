@@ -106,15 +106,41 @@ three named providers lost its way to the details. Both are fixed, each with a t
 the button. Seven P2 are fixed too. One is declined: the Hub offer in the welcome asks no second question, because the sentence
 above the button already says what happens and the move can be cancelled before the copy starts.
 
+Code review, round 2 (independent, on `65531997ae`): 0 P0, 0 P1, 4 P2, verdict GO. Both P1 are closed and an ordinary healthy
+fleet gets no warning. Three P2 are fixed in `87517f5cd4`, each with a test that failed before: moving the Hub to a computer that
+was connected before now counts as choosing it, the warning names this computer's vote only when it has one, and a failed
+reinstall stands beside what the check says now. The fourth is older than this work, see Open Gaps. `87517f5cd4` itself had no
+further review round.
+
 ## Active Branches/SHAs
 
 | Branch | Scope | Tip |
 |---|---|---|
-| `feat/onboarding-replacement-hardening` | This entry | see the pull request |
+| `feat/onboarding-replacement-hardening` | This entry | code at `87517f5cd4`, then this entry |
 
 ## Verification Proofs
 
-Pending.
+All on `87517f5cd4`, on a Linux machine.
+
+| Check | Result |
+|---|---|
+| `vitest run --project unit` | 1470 files, 10705 passed, 3 skipped |
+| `vitest run --project unit-compiled` | exit 0 |
+| `vitest run --project browser` for onboarding, settings, auth, fleet | 13 files, 27 passed |
+| `pnpm typecheck` (web), `pnpm lint:oxlint`, `pnpm check:ratchets`, `check-discipline` | exit 0, 0 findings |
+| `check-frontend`, `pnpm check:parity` | 0 new, 0 findings |
+| `check-web-i18n` | 9 languages, 13125 keys, 0 missing, 0 problems |
+| `check-entry-bundle.mjs` | passed, 4,647,852 B raw, 1,389,164 B gzip (base 4,642,612 and 1,387,161) |
+| Playwright: account-recovery, welcome-setup-steps, welcome-popup, account-auto-join, onboarding-o1-pitfalls | 43 of 44 passed |
+
+- The Playwright failure is `welcome-popup.spec.ts:126` (the Settings menu item is detached while it is clicked, after a reload).
+  `account-auto-join.spec.ts:50` also fails at times. Six repeats of both tests gave 11 of 12 failures on `65531997ae` and 10
+  of 12 with the web sources of the base `b27963d2f4`, on the same two lines. The cause was not looked into.
+- No file under `crates/` changed, so `goat2-host-core` has the same number of lines.
+- `scripts/disk-preflight.sh` found enough space (236 GB free) but exits 1 because kache and the OpenSSL headers are missing on
+  this machine. The web checks above ran anyway. No Rust was built.
+- NOT RUN: a live host, a real Hub move between two computers, the login service, the packaged desktop app, macOS and Windows,
+  a screen reader, Rust tests, and CI.
 
 ## Open Gaps
 
@@ -126,3 +152,5 @@ Pending.
 - Two computers that share no Hub yet: the guide waits for one when the other has just joined, and says there is nothing to move
   when both were there before. A host that sets up its first Hub very late could show the second text for a moment.
 - The phone apps show neither the guide nor the new states.
+- A voter that is not in the fleet's list of computers counts as off, so the sign-out warning can show once too often.
+- French names Settings in two ways ("Réglages" and "Paramètres") in texts older than this work.
