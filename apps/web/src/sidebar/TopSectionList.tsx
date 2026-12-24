@@ -166,7 +166,7 @@ export function TopSectionList({ state, threads, keyOf, cardByKey, actions, acti
               className={iconButton} onClick={foldAll}>
               {allCollapsed ? <ChevronsUpDownIcon className="size-3.5" /> : <ChevronsDownUpIcon className="size-3.5" />}
             </button>} />
-            <TooltipPopup side="right">
+            <TooltipPopup side="top">
               <span className="inline-flex items-center gap-2">{toggleAll}{toggleAllShortcut
                 ? <Kbd className="h-4 min-w-4 px-1 text-2xs tabular-nums">{toggleAllShortcut}</Kbd> : null}</span>
             </TooltipPopup>

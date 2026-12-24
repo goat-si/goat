@@ -54,18 +54,48 @@ Claude Opus 5.6 (high) on the plan against `5e107bed94`: P0=0 P1=1.
 
 ## Entry bundle
 
-`node apps/web/scripts/check-entry-bundle.mjs`, bytes gzip. It passes on both, with the same number of chunks per state.
+`node apps/web/scripts/check-entry-bundle.mjs` on Node 26.12.1 for this change and Node 22.24.0 for the base, bytes gzip. It passes on
+both, with the same number of chunks per state. On Node 22.24.0 the entry of the first complete version was 265 B larger
+than the base (1,387,157 to 1,387,422), bots 85 B, bots with a worker panel 146 B, and the other three states 256 to 397 B
+smaller. gzip output differs slightly between the two Node versions, so only that same-version comparison gives the growth.
 
-| | Base `5e107bed94` | This change | Difference |
-|---|---|---|---|
-| Entry | 1,387,157 | 1,387,422 | +265 |
-| Bots | 2,554,814 | 2,554,899 | +85 |
-| Bots with a split thread | 2,693,033 | 2,692,777 | -256 |
-| Bots with a worker panel | 2,567,059 | 2,567,205 | +146 |
-| Threads | 2,909,331 | 2,908,988 | -343 |
-| Threads with a terminal drawer | 2,948,328 | 2,947,931 | -397 |
+| Start state | Size on Node 26.12.1 | Ceiling |
+|---|---|---|
+| Entry | 1,387,388 | 1,428,000 |
+| Bots | 2,554,771 | 2,593,000 |
+| Bots with a split thread | 2,692,624 | 2,919,000 |
+| Bots with a worker panel | 2,567,075 | 2,603,000 |
+| Threads | 2,908,815 | 2,934,000 |
+| Threads with a terminal drawer | 2,947,756 | 2,960,000 |
 
 The entry growth is the command name, its default key and the dispatcher case. No string and no store code is in it.
+
+## Final review
+
+Claude Opus 5.6 (high) on `bc5d0336b7`: P0=0 P1=0, five P3. Fixed after it, without another review round:
+
+- The new button came last, which moved the compact and visibility buttons 24 px when a second section appeared. It is
+  first now, so both keep their place. Its tooltip opens upward, as on the Projects row, and leaves them uncovered.
+- A dispatcher test now holds the terminal guard for a custom key without a when clause.
+- This entry gained the verification section and says that only the shortcut hands focus to the section's header.
+
+Kept: the Japanese command label uses the full-width colon of its direct sibling, "Sidebar: Toggle Activity".
+
+## Verification Proofs
+
+Node 26.12.1 (the version the repository pins), Linux, Chromium.
+
+- Red first: `93f5f0cfa9` holds the tests alone, and all six files failed there for the missing behaviour.
+- `pnpm --filter @goat2/web test` on `fe5095acbf`: 11,175 passed, 3 skipped, 1 failed. The failure,
+  `apps/web/src/bot-home/WorkerAnswerDock.test.tsx` "declines a secret there", fails the same way on `5e107bed94`.
+- `packages/contracts` 1,116 and `packages/shared` 1,730 tests pass.
+- `pnpm typecheck`, `check:i18n` (9 languages, 0 problems), `check:ratchets`, `check:parity`, `check:frontend`,
+  `check:regex-linear`, `lint:oxlint`, `node scripts/check-discipline.ts` (0) and `check-web-flat.mjs` pass.
+- `apps/web/e2e/sidebar-sections-collapse-all.spec.ts` 4 of 4 in Light and Dark, with `sidebar-top-sections.spec.ts`.
+- `apps/web/e2e/sidebar-top-sections-ux.spec.ts`: two of its six cases fail, and the same two fail on `5e107bed94`. The
+  first page of a cold Vite server takes longer than its 5 s wait, and the unread mark on `t-copy` stays hidden.
+- NOT RUN: the packaged desktop app, so the key pressed in a focused browser page is covered by unit tests only.
+- NOT RUN: macOS and Windows machines, Rust tests, the opt-in CI jobs.
 
 ## Open Gaps
 
