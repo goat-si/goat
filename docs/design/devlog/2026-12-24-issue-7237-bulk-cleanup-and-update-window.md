@@ -104,9 +104,20 @@ Independent Opus 5.6 (high) on `14458a4b0c`, 2026-12-25: 0 P0, 2 P1, 3 P2, 2 P3,
 window (B2), and unpushed commits were not named after a branch switch (A4). The regression tests failed before the fixes. While
 fixing B2 a second path was found: a run that begins after an idle plan. OpenCodex waits there too.
 
-## Known failures on macOS, also on unmodified `goat2` (`f7e13ecfc0`)
-Seven `goat2-host-mcp` `stdio_pool` tests (their fake server needs GNU `sed`) and
-`scheduled_cleanup_snapshots_removes_restores_and_expires_managed_bare_repo_worktree`.
+Round 2 on `e2045c8ad1`: 0 P0, 0 P1, 2 P3, both left open:
+- A server update that fails at once late in the window is judged after the window and not counted as a failed attempt, so a broken
+  release can be tried again the next night. It stops no thread.
+- Commits that only sit on a third local branch are not named. They stay on that branch.
+
+After round 2, #7288 added a check of up to 15 s to provider installs. The admission lock is now taken only when the installer starts.
+
+## Known failures on macOS, also on unmodified `goat2` (`f7e13ecfc0` or `f11179d7b3`)
+- Seven `goat2-host-mcp` `stdio_pool` tests (their fake server needs GNU `sed`).
+- `scheduled_cleanup_snapshots_removes_restores_and_expires_managed_bare_repo_worktree` (at `f7e13ecfc0`).
+- `remote_artifact_commands_and_feed_run_on_owner`.
+- `force_stop_answers_when_the_engine_never_stops`, sometimes, when the whole crate runs.
+- Desktop: one `updaterSecurity` and one `ScreenTabChromium` test.
+- Web: `AccountMeshJoinPanel.recovery.test.tsx` in the whole suite (at `3cf5ebd1fd`). It passes alone.
 
 ## Tests written first
 - Ports: order, cycles, each keep reason, kept ancestors, shared folders, 500-row cap.

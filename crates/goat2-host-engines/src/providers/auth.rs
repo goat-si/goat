@@ -836,7 +836,8 @@ impl Providers {
         if let Some(running) = running {
             return Ok(running);
         }
-        let _open = self.admit_install().await?;
+        // Taken only when an installer starts: the check before it may last a while.
+        let _open;
         let (tx, rx) = mpsc::unbounded_channel();
         let state = match self.install_recipe(&instance, factory.as_ref()) {
             Some(recipe) => {
@@ -868,10 +869,14 @@ impl Providers {
                         recipe.display_name
                     )));
                 }
+                _open = self.admit_install().await?;
                 install_recipes::start_for_host(&self.recipe_installs, recipe, prefix, tx)
                     .map_err(ProviderRefusal::Internal)?
             }
-            None => bounded(factory.install_start(None, tx)).await?,
+            None => {
+                _open = self.admit_install().await?;
+                bounded(factory.install_start(None, tx)).await?
+            }
         };
         self.record_install(host, &instance.driver, state.clone())?;
         let watching = host.clone_host();
