@@ -20,8 +20,10 @@ use crate::api::{ErrorCode, SurfaceResult};
 
 impl WorkspaceThreads for Host {
     fn held(&self, id: &ThreadId) -> Option<Result<WorkspaceSet, TaintUnavailable>> {
-        let card = self.inner.store.card(id)?;
-        card.machine.is_none().then(|| self.workspace_data_of(id))
+        match self.inner.store.card(id) {
+            Some(card) => card.machine.is_none().then(|| self.workspace_data_of(id)),
+            None => self.left_workspace_data(id).map(Ok),
+        }
     }
     fn admit_running(&self, id: &ThreadId, incoming: &WorkspaceSet) -> Option<TransferRefusal> {
         self.running_model_refusal(id, incoming, true)
@@ -33,11 +35,13 @@ impl Host {
     /// that skip such a thread altogether. An id without a thread here (an outside MCP client)
     /// holds nothing.
     pub fn may_hold_workspace_data(&self, id: &ThreadId) -> bool {
-        self.inner.store.card(id).is_some()
-            && goat2_thread_store::off_async_workers(|| {
-                self.workspace_data_of(id)
-                    .map_or(true, |data| !data.is_empty())
-            })
+        if self.inner.store.card(id).is_none() {
+            return self.left_workspace_data(id).is_some();
+        }
+        goat2_thread_store::off_async_workers(|| {
+            self.workspace_data_of(id)
+                .map_or(true, |data| !data.is_empty())
+        })
     }
 
     /// True when the thread holds connectors' data that `reader` does not already hold.

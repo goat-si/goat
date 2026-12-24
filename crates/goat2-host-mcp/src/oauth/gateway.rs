@@ -824,6 +824,15 @@ fn sign_in_required(server: &str, body: &[u8]) -> Response {
     )
 }
 
+fn access_not_recorded(server: &str, error: &str) -> Response {
+    tracing::warn!(%server, %error, "a connector request was refused: its access entry failed");
+    refusal(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "connector_access_not_recorded",
+        "GOAT could not record this connector request, so it was not sent. Try again.".into(),
+    )
+}
+
 async fn handle_gateway(
     State(broker): State<Arc<McpOAuthBroker>>,
     Path(server): Path<String>,
@@ -1514,6 +1523,10 @@ async fn handle_gateway(
         Ok(req) => req,
         Err(resp) => return resp,
     };
+    // Refused before the thread is marked: a call that is not sent brings nothing.
+    if returns_data && broker.disconnect_unfinished(&server) {
+        return access_not_recorded(&server, "this connector is being disconnected");
+    }
     // The call passed every other check: mark the thread before any data can come back.
     if let Some(call) = &workspace
         && let Err(denied) = call.admit()
@@ -1521,12 +1534,7 @@ async fn handle_gateway(
         return denied;
     }
     if returns_data && let Err(error) = broker.record_google_access(&server, &grant.thread_id) {
-        tracing::warn!(%server, %error, "a connector request was refused: its access entry failed");
-        return refusal(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "connector_access_not_recorded",
-            "GOAT could not record this connector request, so it was not sent. Try again.".into(),
-        );
+        return access_not_recorded(&server, &error);
     }
     // Lane W2-B12: the one place approval receipts are consumed, all-or-nothing, right before
     // the prepared request leaves for the upstream server.

@@ -2,7 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use goat2_contracts::{LogEvent, LogLine, TurnItem, TurnItemBody};
+use goat2_contracts::{
+    LogEvent, LogLine, TurnItem, TurnItemBody, connector_disconnect_tombstone,
+    google_connector_sources, google_workspace_connector,
+};
 
 use super::servers::workspace_connectors_of;
 
@@ -30,11 +33,17 @@ pub fn connectors_in_line(line: &LogLine, known: &KnownServers) -> BTreeSet<Stri
     found
 }
 
-/// The connectors one tool item names.
+/// The connectors one stored item names. A stored row can have lost its names: then the host's own note
+/// on it says where its content came from, or whose content a disconnect removed.
 fn connectors_in_item(item: &TurnItem, known: &KnownServers) -> BTreeSet<String> {
+    let noted = google_connector_sources(item)
+        .into_iter()
+        .chain(connector_disconnect_tombstone(item).and_then(google_workspace_connector))
+        .map(str::to_owned);
     labels(item)
         .iter()
         .flat_map(|label| connectors_of_label(label, known))
+        .chain(noted)
         .collect()
 }
 
@@ -57,6 +66,11 @@ pub fn unchecked_connectors_in_item(item: &TurnItem, known: &KnownServers) -> BT
 /// Names a server as GOAT mounts it, `<name>_goat`, alone or with a tool behind it.
 fn is_goat_mount(label: &str) -> bool {
     let label = label.to_ascii_lowercase();
+    // Where the format separates the server, a tool's own name says nothing.
+    let label = match label.strip_prefix("mcp__") {
+        Some(rest) => rest.split("__").next().unwrap_or(rest),
+        None => label.split(['.', '/']).next().unwrap_or(&label),
+    };
     label.match_indices("_goat").any(|(at, found)| {
         let name = label[..at].trim_matches('_');
         let next = label[at + found.len()..].chars().next();

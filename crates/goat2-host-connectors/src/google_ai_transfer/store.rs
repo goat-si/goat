@@ -1,6 +1,7 @@
 //! Durable consent and paid-key records: connector-google-ai-transfer.json in the host data folder.
 //! Digests only, never a key, token or email.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -50,6 +51,9 @@ struct Records {
     consents: Vec<ConsentRecord>,
     #[serde(default)]
     paid_keys: Vec<PaidKeyRecord>,
+    /// Deleted chats, and artifacts they left, with the connectors whose data they held.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    left_behind: BTreeMap<String, BTreeSet<String>>,
 }
 
 pub struct TransferConsentStore {
@@ -132,6 +136,28 @@ impl TransferConsentStore {
                 });
             }
         })
+    }
+
+    /// Keeps what a chat held once the chat itself is gone. Its board posts and artifacts stay readable
+    /// and name it, or name an artifact without a chat, by `id`.
+    pub fn note_left_behind(
+        &self,
+        id: &str,
+        connectors: &BTreeSet<String>,
+    ) -> Result<(), TransferStoreError> {
+        required(id, "id")?;
+        if connectors.is_subset(&self.left_behind(id)) {
+            return Ok(());
+        }
+        self.update(|records| {
+            let held = records.left_behind.entry(id.to_owned()).or_default();
+            held.extend(connectors.iter().cloned());
+        })
+    }
+
+    /// What a deleted chat or an artifact it left holds. Empty for any other id.
+    pub fn left_behind(&self, id: &str) -> BTreeSet<String> {
+        self.lock().left_behind.get(id).cloned().unwrap_or_default()
     }
 
     /// Saves first; memory changes only when the file did.

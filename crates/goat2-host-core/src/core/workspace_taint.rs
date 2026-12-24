@@ -3,7 +3,7 @@
 
 use goat2_contracts::{ThreadId, TurnItem};
 use goat2_host_ports::connectors::google_ai_transfer::{
-    KnownServers, unchecked_connectors_in_item,
+    KnownServers, WORKSPACE_CONNECTORS, unchecked_connectors_in_item,
 };
 pub use goat2_host_ports::core::google_ai_transfer::{TaintUnavailable, WorkspaceSet};
 use goat2_host_ports::core::google_ai_transfer::{
@@ -17,12 +17,15 @@ impl Host {
     /// through once, with the threads its content came from, and the answer is saved. Reads files:
     /// call it off the async threads when the thread may be old.
     pub fn workspace_data_of(&self, id: &ThreadId) -> Result<WorkspaceSet, TaintUnavailable> {
-        let fold = self.inner.store.fold(id).ok_or(TaintUnavailable)?;
+        let Some(fold) = self.inner.store.fold(id) else {
+            return self.left_workspace_data(id).ok_or(TaintUnavailable);
+        };
         if let Some(known) = fold.google_workspace_connectors {
             return Ok(known.into_iter().collect());
         }
         let store = self.inner.store.as_ref();
-        let found = scan_workspace_data(store, &self.known_workspace_servers(), id)?;
+        let connectors = self.inner.mcp.connectors().map(AsRef::as_ref);
+        let found = scan_workspace_data(store, &self.known_workspace_servers(), connectors, id)?;
         self.append(id, vec![workspace_data_event(&found, true)])
             .map_err(|_| TaintUnavailable)?;
         Ok(found)
@@ -63,17 +66,36 @@ impl Host {
     ) -> Result<Vec<String>, TaintUnavailable> {
         let mut set = WorkspaceSet::new();
         for source in sources {
-            // A source on another machine, or deleted, has no log here to read.
-            if self
-                .inner
-                .store
-                .card(source)
-                .is_some_and(|c| c.machine.is_none())
-            {
-                set.extend(self.workspace_data_of(source)?);
+            // A source on another machine has no log here to read.
+            match self.inner.store.card(source) {
+                Some(card) if card.machine.is_some() => {}
+                Some(_) => set.extend(self.workspace_data_of(source)?),
+                None => set.extend(self.left_workspace_data(source).unwrap_or_default()),
             }
         }
         Ok(set.into_iter().collect())
+    }
+
+    /// What a deleted chat, or an artifact without its chat, held. None when nothing is known of it.
+    pub(crate) fn left_workspace_data(&self, id: &ThreadId) -> Option<WorkspaceSet> {
+        let left = (self.inner.mcp.connectors()?.transfer_consents).left_behind(id.as_str());
+        (!left.is_empty()).then_some(left)
+    }
+
+    /// Keeps the chat's set for what outlives it, before it is deleted. One that cannot be looked
+    /// through counts as holding everything, so a damaged chat can still be deleted.
+    pub(crate) fn leave_workspace_data(
+        &self,
+        id: &ThreadId,
+        held: Result<WorkspaceSet, TaintUnavailable>,
+    ) -> Result<(), TaintUnavailable> {
+        let all = || WORKSPACE_CONNECTORS.map(str::to_owned).into();
+        let held = held.unwrap_or_else(|_| all());
+        if held.is_empty() {
+            return Ok(());
+        }
+        let svc = self.inner.mcp.connectors().ok_or(TaintUnavailable)?;
+        (svc.transfer_consents.note_left_behind(id.as_str(), &held)).map_err(|_| TaintUnavailable)
     }
 
     /// Configured servers that point at Google Workspace, whatever they are called.

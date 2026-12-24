@@ -354,6 +354,7 @@ pub fn workspace_data_event(connectors: &WorkspaceSet, history_checked: bool) ->
 pub fn scan_workspace_data(
     store: &dyn ThreadStore,
     known: &KnownServers,
+    connectors: Option<&ConnectorService>,
     id: &ThreadId,
 ) -> Result<WorkspaceSet, TaintUnavailable> {
     let mut found = WorkspaceSet::new();
@@ -373,6 +374,9 @@ pub fn scan_workspace_data(
             found.extend(recorded);
             continue;
         }
+        // Calls the gateway let through before this policy, whatever is left of their rows.
+        let called = connectors.map(|svc| svc.google_access.called_by(&id));
+        found.extend(called.into_iter().flatten().map(str::to_owned));
         let lines = store.read_after(&id, 0).map_err(|_| TaintUnavailable)?;
         for line in &lines {
             found.extend(connectors_in_line(line, known));

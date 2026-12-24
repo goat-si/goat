@@ -36,6 +36,7 @@ fn asks_for_content(path: &str, args: &Value) -> bool {
         | "thread.diff"
         | "task.read"
         | "decision.read"
+        | "artifact.read"
         | "board.read"
         | "board.wait" => true,
         "task.create" | "thread.start" => args.get("mode").and_then(Value::as_str) == Some("wait"),

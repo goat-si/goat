@@ -349,6 +349,24 @@ impl ArtifactStore {
         Ok(n as u64)
     }
 
+    /// The artifacts that point at a thread.
+    pub fn artifacts_of(
+        &self,
+        thread_id: &ThreadId,
+    ) -> Result<Vec<ArtifactId>, ArtifactStoreError> {
+        let _permit = self.inner.reads.try_acquire()?;
+        let conn = self.reader()?;
+        let mut stmt = conn
+            .prepare("SELECT artifact_id FROM artifacts WHERE thread_id = ?1")
+            .map_err(sql)?;
+        stmt.query_map(params![thread_id.as_str()], |r| {
+            r.get::<_, String>(0).map(ArtifactId::new)
+        })
+        .map_err(sql)?
+        .collect::<Result<_, _>>()
+        .map_err(sql)
+    }
+
     /// The distinct threads artifacts still point at (the host detaches the ones that are gone).
     pub fn thread_ids(&self) -> Result<Vec<ThreadId>, ArtifactStoreError> {
         let _permit = self.inner.reads.try_acquire()?;

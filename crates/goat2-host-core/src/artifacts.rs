@@ -230,7 +230,18 @@ impl Host {
         let mut detached = 0;
         for thread_id in linked {
             if self.inner.store.card(&thread_id).is_none() && !recoverable.contains(&thread_id) {
-                detached += store.detach_thread(&thread_id).unwrap_or(0);
+                // Without its chat an artifact is known by its own id only. Not saved, it stays linked.
+                let marked = self.left_workspace_data(&thread_id).is_none_or(|left| {
+                    store.artifacts_of(&thread_id).is_ok_and(|ids| {
+                        ids.iter().all(|id| {
+                            let id = ThreadId::new(id.as_str());
+                            self.leave_workspace_data(&id, Ok(left.clone())).is_ok()
+                        })
+                    })
+                });
+                if marked {
+                    detached += store.detach_thread(&thread_id).unwrap_or(0);
+                }
             }
         }
         detached

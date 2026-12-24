@@ -337,8 +337,17 @@ impl Host {
     /// broadcast after the deletion. The card removal reaches `cards_tx` through the store's card
     /// channel ([card_forward]), in cardSeq order with every other card.
     pub(crate) fn delete_published(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
+        // Looks through an older chat now: that writes to its log, which needs the order below.
+        let held = goat2_thread_store::off_async_workers(|| self.workspace_data_of(id));
         let order = self.publish_order(id);
         let _ordered = goat2_thread_store::lock_off_async_workers(&order).expect("publish order");
+        // Read again under the order: nothing is added between this and the delete.
+        let now = (self.inner.store.fold(id)).and_then(|f| f.google_workspace_connectors);
+        let held = held.map(|held| held.into_iter().chain(now.into_iter().flatten()).collect());
+        if self.inner.store.card(id).is_some() && self.leave_workspace_data(id, held).is_err() {
+            let why = "its Google Workspace mark could not be saved";
+            return (None, Err(std::io::Error::other(why).into()));
+        }
         #[cfg(test)]
         if FAIL_PUBLISHED_DELETE
             .get_or_init(Default::default)

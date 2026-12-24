@@ -23,6 +23,7 @@ pub mod dedupe_cache;
 pub mod disk_reader;
 /// Sampling delays of the disk pressure monitor (moved from goat2-host-core, host free).
 pub mod disk_schedule;
+pub mod first_title;
 pub mod fork;
 /// Redacted, branch-isolated thread history renderer for PR text generation.
 pub mod git_text_context;
