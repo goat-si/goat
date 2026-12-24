@@ -57,6 +57,9 @@ appearance.theme_set description and a stream guard test. There was no separate 
   matters after a downgrade with such a theme active. The three looks of the pack keep `marks` outside the variants.
 - While machines of one bot hub run different versions, a reply with marks waits until the machine that owns the
   channel is updated.
+- The web app sends its saved marks to a host only when host_status.themeStudio is set. That flag also promises background
+  images and theme conversion, which another lane builds, so this host does not set it. Until then marks saved in the web
+  Theme Studio stay on that device. Marks set with appearance.theme_set work without it.
 - Text an agent reads (goat wait, live voice context) keeps the marks.
 - The pack has no install button. A person copies the folder.
 - goat2-host-core is over its line limit on the base (88049 of 88000 at 6cf5b5f705). This work changes no file there.
