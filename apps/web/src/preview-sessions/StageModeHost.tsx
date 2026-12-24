@@ -118,6 +118,11 @@ function useStageCopy(): StageCopy {
     simulator: t("previewSessions.deviceSimulator"),
     empty: t("stageMode.empty"),
     plan: t("stageMode.plan"),
+    planStatus: {
+      pending: t("composerTasks.status.pending"),
+      running: t("composerTasks.status.in_progress"),
+      completed: t("composerTasks.status.completed"),
+    },
     actions: t("stageMode.actions"),
     noActions: t("stageMode.noActions"),
     typing: t("screenCell.live.typing"),
