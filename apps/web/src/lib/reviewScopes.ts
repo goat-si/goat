@@ -3,12 +3,13 @@
 // GOAT 2 adds `pr` (C-3b): the thread's linked pull request, a commit range like the branch one (host DiffScope::Pr).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { ReviewDiffPreviewSourceKind } from "@goat2/contracts";
+import { webT } from "../i18n/index.ts";
 
 export const GIT_REVIEW_SCOPES = {
-  branch: { sourceKind: "branch-range", title: "Changes" },
-  uncommitted: { sourceKind: "working-tree", title: "Uncommitted" },
-  staged: { sourceKind: "staged", title: "Staged" },
-  unstaged: { sourceKind: "unstaged", title: "Unstaged" },
-  pr: { sourceKind: "branch-range", title: "Pull request" },
+  branch: { sourceKind: "branch-range", get title() { return webT("appError.scopeChanges"); } },
+  uncommitted: { sourceKind: "working-tree", get title() { return webT("appError.scopeUncommitted"); } },
+  staged: { sourceKind: "staged", get title() { return webT("appError.scopeStaged"); } },
+  unstaged: { sourceKind: "unstaged", get title() { return webT("appError.scopeUnstaged"); } },
+  pr: { sourceKind: "branch-range", get title() { return webT("rightPanel.pullRequest"); } },
 } as const satisfies Record<string, { sourceKind: ReviewDiffPreviewSourceKind; title: string }>;
 export type GitReviewScope = keyof typeof GIT_REVIEW_SCOPES;

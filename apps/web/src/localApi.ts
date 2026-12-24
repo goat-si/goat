@@ -5,6 +5,7 @@ import { safeHttpUrl } from "./safeHttpUrl.ts";
 import { showContextMenuFallback } from "./contextMenuFallback";
 import { pickDesktopFolder, readGoat2DesktopBridge } from "./desktop/useDesktopBridges.ts";
 import { confirmWithDialogFallback } from "./confirmDialog";
+import { webT } from "./i18n/index.ts";
 
 export type LocalOpenInEditorInput = LaunchEditorInput & {
   readonly line?: number;
@@ -23,8 +24,6 @@ export interface Goat2LocalApi {
   readonly contextMenu: { readonly show: typeof showContextMenuFallback };
 }
 
-const DESKTOP_EDITOR_UNAVAILABLE = "GOAT 2 desktop bridge is not available to open files in an editor.";
-
 const api: Goat2LocalApi = {
   contextMenu: { show: showContextMenuFallback },
   dialogs: {
@@ -34,7 +33,7 @@ const api: Goat2LocalApi = {
   shell: {
     openExternal: async (url) => {
       const safeUrl = safeHttpUrl(url);
-      if (!safeUrl) throw new Error("Unable to open link.");
+      if (!safeUrl) throw new Error(webT("appError.linkOpenFailed"));
       const bridge = readGoat2DesktopBridge();
       if (bridge?.openExternal) {
         let opened: boolean;
@@ -46,14 +45,14 @@ const api: Goat2LocalApi = {
           return;
         }
         if (opened) return;
-        throw new Error("Unable to open link.");
+        throw new Error(webT("appError.linkOpenFailed"));
       }
       window.open(safeUrl, "_blank", "noopener,noreferrer");
     },
     openInEditor: async (input) => {
       const bridge = readGoat2DesktopBridge();
       if (!bridge) {
-        throw new Error(DESKTOP_EDITOR_UNAVAILABLE);
+        throw new Error(webT("appError.editorNeedsDesktop"));
       }
       if (input.editor === "file-manager" && input.reveal === true && bridge.revealInFinder) {
         await bridge.revealInFinder(input.cwd);
@@ -70,7 +69,7 @@ const api: Goat2LocalApi = {
         });
         return;
       }
-      throw new Error(DESKTOP_EDITOR_UNAVAILABLE);
+      throw new Error(webT("appError.editorNeedsDesktop"));
     },
   },
 };

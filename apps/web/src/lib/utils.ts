@@ -4,6 +4,7 @@ import { type CxOptions, cx } from "class-variance-authority";
 import * as Hex from "effect/encoding/Hex";
 import { extendTailwindMerge } from "tailwind-merge";
 import { DraftId } from "../composerDraftStore";
+import { webT } from "../i18n/index.ts";
 
 // Register extra font sizes, background images, z-index layers and durations so tailwind-merge
 // does not treat text-2xs or bg-composer-seam-below as colors or keep z-modal beside z-50.
@@ -56,9 +57,9 @@ export function getLocalFileManagerName(platform: string): string {
     return "Finder";
   }
   if (isWindowsPlatform(platform)) {
-    return "File Explorer";
+    return webT("appError.fileExplorer");
   }
-  return "Files";
+  return webT("shortcuts.help.group.files");
 }
 
 export function randomUUID(): string {

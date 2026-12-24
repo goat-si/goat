@@ -17,6 +17,7 @@ import type {
 } from "@goat2/contracts";
 
 import { resolveFileDiffPath } from "./diffRendering";
+import { webT } from "../i18n/index.ts";
 
 export interface Goat2DiffFileContentsRange {
   readonly threadId: string;
@@ -142,7 +143,7 @@ export function createDiffFileContentsLoader(
     }
     if (!reproducesPatch(fileDiff, contents.oldContents, contents.newContents)) {
       throw new Error(
-        "This file changed since the diff was loaded. Refresh the diff to expand it.",
+        webT("appError.diffStale"),
       );
     }
     return {
