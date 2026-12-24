@@ -123,7 +123,8 @@ Measured on an Apple silicon Mac, development build of `ead71a7699`:
 - `--self-check --use-bwrap` passed 20 of 20 at `9e41ea90de`.
 - The live test sometimes failed on that Linux machine because a plain HTTP request got no answer. Plain sockets without the
   sandbox showed the same: after a quiet time the first request to each address on port 80 was acknowledged and never answered,
-  while later connections worked. The cause is outside this change, and the test now repeats that request.
+  while later connections worked. That is the likely cause, and the test now repeats the request. The last failure, at
+  `fb18c46c74`, was not traced, and a quiet time of 4 minutes did not bring it back. 37 reruns passed.
 - The first Linux run found a false alarm: a non-blocking connection to a closed local port first answers `in progress`. The
   probe now waits for the real answer. No escape was seen, and the checking server counted no connection.
 
