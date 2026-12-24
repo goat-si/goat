@@ -35,7 +35,6 @@
     <string name="settings_cua_status_unavailable">Недоступно</string>
     <string name="settings_cua_status_unknown">Не проверено</string>
     <!-- About -->
-    <string name="settings_about_beta_builds">Посмотреть бета-версии</string>
     <!-- Project overview > details -->
     <string name="settings_project_loading">Загрузка сведений о проекте…</string>
     <string name="settings_project_unavailable">Не удалось загрузить сведения о проекте с %1$s.</string>

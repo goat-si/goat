@@ -11,14 +11,7 @@ public final class RustBotSessionStoreBridge: @unchecked Sendable {
     #if canImport(GoatClientCore)
     private let handle = GoatClientCore.BotSessionStoreHandle()
     #else
-    private struct EnvFallbackState {
-        var isOnline = false
-        var botsSnapshotReady = false
-        var cachedBots: [BotRosterItem] = []
-        var liveBotIDs: Set<String> = []
-    }
-    private let lock = NSLock()
-    private var envStates: [String: EnvFallbackState] = [:]
+    private let standIn = RustBotSessionStoreStandIn()
     #endif
 
     public init() {}
@@ -55,25 +48,19 @@ public final class RustBotSessionStoreBridge: @unchecked Sendable {
         if let poolOwnerNodeID { payload["poolOwnerNodeId"] = poolOwnerNodeID }
         _ = try? handle.setHostStateJson(payloadJson: LiveGoatCoreClientProjections.encodeJSON(payload))
         #else
-        lock.withLock {
-            var st = envStates[environmentID] ?? EnvFallbackState()
-            st.isOnline = isOnline
-            if !isOnline { st.botsSnapshotReady = false }
-            envStates[environmentID] = st
-        }
+        standIn.setHostState(environmentID, isOnline: isOnline)
         #endif
     }
 
     @discardableResult
     public func hydrateHotShellBots(scopeKey: String, bots: [BotRosterItem], nowMs: Int64) -> Int {
-        #if canImport(GoatClientCore)
         let wireBots: [[String: Any]] = bots.map { bot in
             var obj: [String: Any] = [
                 "id": HostScopedThreadID.rawThreadID(from: bot.id),
                 "environmentId": bot.machineID,
                 "name": bot.name,
                 "purpose": bot.roleSummary,
-                "isMain": bot.isOwnedAgent,
+                "isMain": bot.isMain == true,
                 "sessionThreadId": bot.activeThreadID ?? "",
             ]
             if let face = bot.face {
@@ -85,22 +72,19 @@ public final class RustBotSessionStoreBridge: @unchecked Sendable {
             }
             return obj
         }
+        return hydrateHotShellBots(scopeKey: scopeKey, wireBots: wireBots, nowMs: nowMs)
+    }
+
+    @discardableResult
+    func hydrateHotShellBots(scopeKey: String, wireBots: [[String: Any]], nowMs: Int64) -> Int {
         let payload = LiveGoatCoreClientProjections.encodeJSON(["schemaVersion": 1, "bots": wireBots])
+        #if canImport(GoatClientCore)
         guard let env = try? handle.hydrateHotShellBotsJson(scopeKey: scopeKey, payloadJson: payload, nowMs: nowMs),
               let root = LiveGoatCoreClientProjections.parseJSONObject(env.payloadJson),
               let count = root["hydratedCount"] as? Int else { return 0 }
         return count
         #else
-        return lock.withLock {
-            var count = 0
-            for bot in bots where !bot.machineID.isEmpty {
-                var st = envStates[bot.machineID] ?? EnvFallbackState()
-                st.cachedBots.append(bot)
-                envStates[bot.machineID] = st
-                count += 1
-            }
-            return count
-        }
+        return standIn.hydrate(payload)
         #endif
     }
 
@@ -109,28 +93,8 @@ public final class RustBotSessionStoreBridge: @unchecked Sendable {
         #if canImport(GoatClientCore)
         return (try? handle.ingestHostFrameJson(environmentId: environmentID, rawFrameJson: rawFrameJSON, nowMs: nowMs))?.payloadJson
         #else
-        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawFrameJSON),
-              let type = root["type"] as? String else { return nil }
-        lock.withLock {
-            var st = envStates[environmentID] ?? EnvFallbackState()
-            switch type {
-            case "cards_reset":
-                st.liveBotIDs.removeAll()
-                st.botsSnapshotReady = false
-            case "bot_changed":
-                if let bot = root["bot"] as? [String: Any],
-                   let id = (bot["botId"] as? String) ?? (bot["id"] as? String), !id.isEmpty {
-                    st.liveBotIDs.insert(id)
-                }
-            case "bot_removed":
-                if let id = root["botId"] as? String { st.liveBotIDs.remove(id) }
-            case "cards_caught_up":
-                st.botsSnapshotReady = true
-            default:
-                break // Early card_changed NEVER wipes cached bots or clears syncing (IMG_3526).
-            }
-            envStates[environmentID] = st
-        }
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawFrameJSON), root["type"] is String else { return nil }
+        standIn.ingest(environmentID, root)
         return rawFrameJSON
         #endif
     }
@@ -139,13 +103,7 @@ public final class RustBotSessionStoreBridge: @unchecked Sendable {
         #if canImport(GoatClientCore)
         return (try? handle.isBotsSyncing(scopeKey: scopeKey)) ?? false
         #else
-        return lock.withLock {
-            if scopeKey == "__all__" || scopeKey.isEmpty {
-                return envStates.values.contains { $0.isOnline && !$0.botsSnapshotReady }
-            }
-            guard let st = envStates[scopeKey] else { return false }
-            return st.isOnline && !st.botsSnapshotReady
-        }
+        return standIn.isSyncing(scopeKey)
         #endif
     }
 
@@ -188,6 +146,35 @@ public final class RustBotSessionStoreBridge: @unchecked Sendable {
     public func projectRosterJSON(scopeKey: String, nowMs: Int64) -> String? {
         #if canImport(GoatClientCore)
         return (try? handle.projectRoster(scopeKey: scopeKey, nowMs: nowMs))?.payloadJson
+        #else
+        return LiveGoatCoreClientProjections.encodeJSON(standIn.roster(scopeKey))
+        #endif
+    }
+
+    /// The roster with its pinned, listed, folded and hidden sections. The request is a BotRosterViewRequest.
+    func projectRosterViewJSON(request: [String: Any], nowMs: Int64) -> String? {
+        #if canImport(GoatClientCore)
+        return (try? handle.projectRosterView(requestJson: LiveGoatCoreClientProjections.encodeJSON(request), nowMs: nowMs))?.payloadJson
+        #else
+        return LiveGoatCoreClientProjections.encodeJSON(standIn.rosterView(request))
+        #endif
+    }
+
+    /// The pins to save after the person pins or unpins the bot with this roster key.
+    func changeRosterPinJSON(request: [String: Any], key: String, pinned: Bool, nowMs: Int64) -> String? {
+        #if canImport(GoatClientCore)
+        return (try? handle.changeRosterPin(
+            requestJson: LiveGoatCoreClientProjections.encodeJSON(request), key: key, pinned: pinned, nowMs: nowMs
+        ))?.payloadJson
+        #else
+        return LiveGoatCoreClientProjections.encodeJSON(standIn.pinChange(request, key: key, pinned: pinned))
+        #endif
+    }
+
+    /// The boards two or more bots share. Nil without the shared core. No screen of this app lists rooms yet.
+    func listBotRoomsJSON(request: [String: Any], nowMs: Int64) -> String? {
+        #if canImport(GoatClientCore)
+        return (try? handle.listBotRooms(requestJson: LiveGoatCoreClientProjections.encodeJSON(request), nowMs: nowMs))?.payloadJson
         #else
         return nil
         #endif

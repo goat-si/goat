@@ -59,7 +59,7 @@
     <string name="settings_suite_route_source_control">Control de versiones</string>
     <string name="settings_suite_route_agent_behavior">Comportamiento del agente</string>
     <string name="settings_suite_route_maintenance">Mantenimiento</string>
-    <string name="settings_suite_route_about">Acerca de GOAT 2</string>
+    <string name="settings_suite_route_about">Acerca de GOAT2</string>
     <string name="settings_suite_route_client_storage">Almacenamiento en este dispositivo</string>
     <string name="settings_suite_route_open_source_licenses">Licencias de código abierto</string>
     <string name="settings_suite_route_legal">Legal</string>
@@ -86,7 +86,7 @@
     <string name="settings_suite_account_unbinding_mesh">Desvinculando malla…</string>
     <string name="settings_suite_account_delete_subtitle">Elimina permanentemente tu cuenta de GOAT Cloud, el acceso al relay y los vínculos.</string>
     <string name="settings_suite_account_no_machine_title">Ningún equipo emparejado conectado</string>
-    <string name="settings_suite_account_no_machine_detail">Empareja primero un equipo GOAT 2 para ver tu cuenta, gestionar la malla o eliminar tu cuenta.</string>
+    <string name="settings_suite_account_no_machine_detail">Empareja primero un equipo GOAT 2 para ver tu cuenta o gestionar la malla. Puedes eliminar tu cuenta sin un equipo.</string>
     <string name="settings_suite_account_pair_machine">Emparejar un equipo</string>
     <string name="settings_suite_account_checking">Comprobando estado de la cuenta…</string>
     <string name="settings_suite_account_load_error">No se pudo cargar el estado de la cuenta.</string>

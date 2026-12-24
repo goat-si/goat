@@ -114,11 +114,11 @@ public struct DecisionInboxRouteScreen: View {
         case .unattached:
             waitingOrFailed { GoatUnattachedStateView(state: .decisionInbox) }
         case .waiting:
-            waitingOrFailed { GoatLoadingSkeletonView(label: "Loading decisions", rowCount: 3) }
+            waitingOrFailed { GoatLoadingSkeletonView(label: GoatL10n.sourceText("Loading decisions"), rowCount: 3) }
         case .failed(let message):
             waitingOrFailed {
                 GoatErrorStateView(
-                    title: "Decisions unavailable",
+                    title: GoatL10n.sourceText("Decisions unavailable"),
                     message: message,
                     onRetry: { [workspace] in Task { await workspace.refresh() } }
                 )

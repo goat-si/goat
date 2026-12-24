@@ -70,12 +70,12 @@ internal class Beta26Computer private constructor(val bridge: FakeNativeClientBr
         scope.runCurrent()
     }
 
-    private fun connect(env: String) {
+    fun connect(env: String, epoch: Long = 1L) {
         val socketId = bridge.openedManagedSockets.last { it.first == env }.second.socketId
         sockets[env] = socketId
         bridge.emitChange(
             NativeClientChange(
-                revision = 1L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = env, socketId = socketId, attachmentEpoch = 1L, connected = true,
+                revision = 1L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = env, socketId = socketId, attachmentEpoch = epoch, connected = true,
             ),
         )
     }

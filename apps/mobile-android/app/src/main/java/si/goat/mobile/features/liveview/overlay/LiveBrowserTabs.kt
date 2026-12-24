@@ -35,7 +35,7 @@ internal class LiveBrowserTabs {
         when (frame.optString("type")) {
             "browser_tab_owners_caught_up" -> if (subId.isNotEmpty()) {
                 follow(subId)
-                if (frame.optBoolean("tabsComplete", false)) {
+                if (frame.opt("tabsComplete") == true) {
                     _state.value = _state.value.let { it.copy(open = it.open.filter { tab -> tab.tabId in namedInList }) }
                 }
                 namedInList.clear() // The next list can come under the same subscription.

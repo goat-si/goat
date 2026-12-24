@@ -43,7 +43,8 @@ fun InboxRequestBody(
     val busy = item.responding || item.id in state.busy
     val enabled = item.canOperate && !item.paused && !busy && item.requestRef() != null
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (item.requestState != InboxRequestState.READY) InboxRequestPlaceholder(item, actions) else when (item.kind) {
+        // A secret is given in its thread, which this card opens in any case.
+        if (!item.showsRequest() && item.kind != InboxQueueKind.SECRET) InboxRequestPlaceholder(item, actions) else when (item.kind) {
             InboxQueueKind.APPROVAL -> {
                 if (focus) {
                     val (badge, title) = inboxFocusApprovalHeading(item)
@@ -58,7 +59,7 @@ fun InboxRequestBody(
                     if (expanded) Text(inboxFullAccessExplanation(reason), style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted)
                 }
-                val capability = InboxFleetFanInDedup.isApprovalResumable(item, grouped = !focus)
+                val capability = item.isApprovalLive(grouped = !focus)
                 val options = if (focus) inboxFocusApprovalOptions(item) else item.groupedApprovalOptions
                 InboxNotResumable(item)
                 if (focus) options.firstNotNullOfOrNull { it.warning }?.let {
@@ -77,7 +78,7 @@ fun InboxRequestBody(
             }
             InboxQueueKind.QUESTION -> {
                 if (focus) Text(stringResource(if (decisionsRoute) R.string.decisions_route_fill else R.string.inbox_queue_answer_continue), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-                val canAnswer = enabled && InboxFleetFanInDedup.isQuestionResumable(item)
+                val canAnswer = enabled && item.isRequestLive()
                 InboxNotResumable(item)
                 item.questions.forEach { question ->
                     val draft = actions.draft(item, question)
@@ -104,7 +105,7 @@ fun InboxRequestBody(
             InboxQueueKind.DECISION -> {
                 Text(item.title, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                 item.detail?.let { RoutedMarkdown(it, item.environmentId, threadId = item.threadId) }
-                val resumable = InboxFleetFanInDedup.isDecisionResumable(item)
+                val resumable = item.isRequestLive()
                 val canAnswerDecision = enabled && resumable
                 InboxNotResumable(item)
                 if (!item.canOperate && !item.paused) Text(stringResource(R.string.inbox_decision_unavailable),
@@ -133,7 +134,7 @@ fun InboxRequestBody(
                 )
             }
             InboxQueueKind.SECRET -> {
-                InboxNotResumable(item)
+                if (item.showsRequest()) InboxNotResumable(item)
                 InboxSecretRequest(
                     item, enabled && item.secretCanAnswer && item.isRequestLive(), stringResource(R.string.inbox_queue_decline),
                 ) { actions.secret(item, InboxSecretReply.Decline()) }

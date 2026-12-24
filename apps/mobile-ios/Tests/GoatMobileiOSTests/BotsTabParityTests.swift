@@ -14,7 +14,7 @@ final class BotsTabParityTests: XCTestCase {
     }
 
     func testDefaultPinsAreFirstThreeAndMainLeads() {
-        let sections = BotRosterSections.resolve(entries: roster(memberCount: 10), customPinnedIds: nil, showAll: false)
+        let sections = BotRosterLayout(memberBots(10), pinnedIDs: nil, showAll: false).sections
         XCTAssertEqual(sections.defaultPinnedIds, ["main", "b1", "b2"])
         XCTAssertEqual(sections.pinned.map(\.id), ["main", "b1", "b2"])
         XCTAssertEqual(sections.visibleUnpinned.map(\.id), ["b3", "b4", "b5", "b6", "b7", "b8"])
@@ -26,7 +26,7 @@ final class BotsTabParityTests: XCTestCase {
 
     func testCustomPinsKeepRosterOrderAndCapAtSix() {
         let custom = ["b9", "b2", "b7", "b1", "b5", "b3", "b4"]
-        let sections = BotRosterSections.resolve(entries: roster(memberCount: 10), customPinnedIds: custom, showAll: true)
+        let sections = BotRosterLayout(memberBots(10), pinnedIDs: custom, showAll: true).sections
         XCTAssertEqual(sections.pinned.map(\.id), ["main", "b1", "b2", "b3", "b4", "b5"])
         XCTAssertFalse(sections.canPinMore)
         XCTAssertEqual(sections.visibleUnpinned.map(\.id), ["b6", "b7", "b8", "b9", "b10"])
@@ -34,32 +34,27 @@ final class BotsTabParityTests: XCTestCase {
     }
 
     func testEmptySavedListPinsOnlyMain() {
-        let sections = BotRosterSections.resolve(entries: roster(memberCount: 10), customPinnedIds: [], showAll: false)
+        let sections = BotRosterLayout(memberBots(10), pinnedIDs: [], showAll: false).sections
         XCTAssertEqual(sections.pinned.map(\.id), ["main"])
         XCTAssertEqual(sections.unpinned.count, 10)
     }
 
     func testShowMoreCountAndCollapsibleAtSevenUnpinned() {
-        let seven = BotRosterSections.resolve(entries: roster(memberCount: 7), customPinnedIds: [], showAll: false)
+        let seven = BotRosterLayout(memberBots(7), pinnedIDs: [], showAll: false).sections
         XCTAssertEqual(seven.unpinned.count, 7)
         XCTAssertTrue(seven.collapsible)
         XCTAssertEqual(seven.hiddenCount, 1)
         XCTAssertEqual(seven.visibleUnpinned.count, 6)
-        let expanded = BotRosterSections.resolve(entries: roster(memberCount: 7), customPinnedIds: [], showAll: true)
+        let expanded = BotRosterLayout(memberBots(7), pinnedIDs: [], showAll: true).sections
         XCTAssertEqual(expanded.hiddenCount, 0)
         XCTAssertEqual(expanded.visibleUnpinned.count, 7)
-        let six = BotRosterSections.resolve(entries: roster(memberCount: 6), customPinnedIds: [], showAll: false)
+        let six = BotRosterLayout(memberBots(6), pinnedIDs: [], showAll: false).sections
         XCTAssertFalse(six.collapsible)
         XCTAssertEqual(six.hiddenCount, 0)
     }
 
     func testMainNotFirstStillLeadsThePinnedGrid() {
-        let entries = [
-            BotRosterEntry(id: "b1", kind: .member),
-            BotRosterEntry(id: "bot-main", kind: .main),
-            BotRosterEntry(id: "b2", kind: .member),
-        ]
-        let sections = BotRosterSections.resolve(entries: entries, customPinnedIds: nil, showAll: false)
+        let sections = BotRosterLayout([bot("b1"), bot("bot-main"), bot("b2")]).sections
         XCTAssertEqual(sections.pinned.map(\.id), ["bot-main", "b1", "b2"])
     }
 
@@ -385,18 +380,13 @@ final class BotsTabParityTests: XCTestCase {
         }
     }
 
-    private func roster(memberCount: Int) -> [BotRosterEntry] {
-        [BotRosterEntry(id: "main", kind: .main)] + (1...memberCount).map {
-            BotRosterEntry(id: "b\($0)", kind: .member)
-        }
-    }
-
     private func memberBots(_ count: Int) -> [BotRosterItem] {
-        [bot("main")] + (1...count).map { bot("b\($0)") }
+        [bot("main")] + (1...count).map { bot("b\($0)", name: String(format: "b%02d", $0)) }
     }
 
     private func bot(
         _ id: String,
+        name: String? = nil,
         activity: BotActivityState = .idle,
         needsYou: Bool = false,
         unread: Int = 0,
@@ -405,7 +395,7 @@ final class BotsTabParityTests: XCTestCase {
     ) -> BotRosterItem {
         BotRosterItem(
             id: id,
-            name: id,
+            name: name ?? id,
             roleSummary: role,
             machineID: machine,
             activityState: activity,

@@ -28,7 +28,6 @@ import si.goat.mobile.features.bots.BotCard
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
-import si.goat.mobile.features.inbox.InboxFleetFanInDedup
 import si.goat.mobile.features.inbox.InboxQueueClient
 import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxQueueKind
@@ -44,7 +43,7 @@ import si.goat.mobile.features.richcontent.LocalRichContentScope
 internal fun botChatRequests(items: List<InboxQueueItem>, snapshot: GoatBotFullSnapshot?): List<InboxQueueItem> {
     val environmentId = snapshot?.environmentId ?: return emptyList()
     val open = snapshot.activeThreadId?.let(LiveGoatBotFullSupport::stripRawThreadId) ?: return emptyList()
-    return InboxFleetFanInDedup.deduplicateQueueItems(items).filter { item ->
+    return items.filter { item ->
         item.kind != InboxQueueKind.APPROVAL && item.environmentId == environmentId && item.requestRef() != null &&
             LiveGoatBotFullSupport.stripRawThreadId(item.threadId) == open
     }

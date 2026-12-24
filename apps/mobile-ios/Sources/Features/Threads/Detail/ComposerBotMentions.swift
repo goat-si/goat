@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 extension ComposerMentionSource {
     /// The bots of the thread's own computer (web `reachableBots`). A pick names the bot in the message: a link to its chat,
@@ -17,8 +20,7 @@ extension ComposerMentionSource {
                 .replacingOccurrences(of: "`", with: "'")
             var candidate = ComposerTriggerCandidate(
                 id: "bot:\(item.machineID)::\(bot.botID)", kind: .bot, title: bot.name, subtitle: CrossThreadText.trimmed(item.roleSummary),
-                symbol: "", aliases: [formatGoatBotAtHandle(name: bot.name, fallbackID: bot.botID)] + KoreanAddressParticle.forms(of: bot.name),
-                action: .insert("[\(label)](goat-thread://v1/\(session))")
+                symbol: "", aliases: [], action: .insert("[\(label)](goat-thread://v1/\(session))")
             )
             candidate.bot = bot
             return candidate
@@ -26,27 +28,15 @@ extension ComposerMentionSource {
     }
 }
 
-/// The particles that say who a message is for: 에게, 한테 and 께, also with 만, 도 or 는. 에게서 and 한테서 say who something came
-/// from, so they are not among them.
+/// The Korean particles that say who a message is for. The shared core knows them (`korean_address`).
 enum KoreanAddressParticle {
-    static let all = ["에게", "한테", "께"].flatMap { base in ["만", "도", "는", ""].map { base + $0 } } + ["에겐", "한텐"]
-
-    /// `GOAT` of `GOAT에게`, or nil when no particle ends the text or nothing stands before it.
-    static func stripped(from text: String) -> String? {
-        let text = text.precomposedStringWithCanonicalMapping
-        guard let particle = all.filter({ text.hasSuffix($0) }).max(by: { $0.count < $1.count }), particle.count < text.count else { return nil }
-        return String(text.dropLast(particle.count))
-    }
-
     /// The particle typed after one of a bot's names, which stays behind the name a pick puts there.
     static func typed(in query: String, after names: [String]) -> String {
-        guard let name = stripped(from: query) else { return "" }
+        guard let address = koreanAddress(text: query) else { return "" }
         func key(_ text: String) -> String { text.precomposedStringWithCanonicalMapping.lowercased() }
-        guard !names.contains(where: { key($0) == key(query) }), names.contains(where: { key($0) == key(name) }) else { return "" }
-        return String(query.precomposedStringWithCanonicalMapping.dropFirst(name.count))
+        guard !names.contains(where: { key($0) == key(query) }), names.contains(where: { key($0) == key(address.name) }) else { return "" }
+        return address.particle
     }
-
-    static func forms(of name: String) -> [String] { ["에게", "한테", "께"].map { name + $0 } }
 }
 
 /// Loads the picture of a bot whose face is one.

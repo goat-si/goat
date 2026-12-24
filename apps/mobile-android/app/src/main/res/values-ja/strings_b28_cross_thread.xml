@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b28_bot_address_ambiguous">%1$sという名前のボットが複数あります。@を入力して一覧から選んでください</string>
+</resources>

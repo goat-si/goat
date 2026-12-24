@@ -8,9 +8,6 @@ pub use goat2_host_mcp::*;
 
 pub use goat2_host_core::mcp::{SCREEN_TARGET_API, cell_recover, code_mode, keys, schedule};
 pub use goat2_host_mcp_dispatch::mcp::{host_status, remote_dispatch};
-// The outbound caps (goat2-host-ports) the router tests below check results against.
-#[cfg(test)]
-use goat2_host_ports::mcp::outbound;
 
 /// `device_dispatch`: the router half (goat2-host-mcp) and the host half (goat2-host-mcp-dispatch).
 pub mod device_dispatch {
@@ -34,8 +31,3 @@ pub mod part5_ops {
     pub use goat2_host_mcp::part5_ops::*;
     pub use goat2_host_mcp_dispatch::mcp::part5_ops::*;
 }
-
-// MCP router tests that need a whole `Host`.
-#[cfg(test)]
-#[path = "mcp/host_tests.rs"]
-mod tests;

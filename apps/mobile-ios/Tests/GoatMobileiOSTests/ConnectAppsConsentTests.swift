@@ -460,10 +460,11 @@ final class ConnectAppsConsentTests: XCTestCase {
         ])
         XCTAssertEqual(catalog.aiTransfer, Transfer(policy: .blocked, reason: "gemini_api_key_unverified_billing", providerID: "antigravity", providerInstanceID: "gem-1", accountID: "d", planTier: "free", fingerprint: "fp", canAttestPaidKey: true))
         XCTAssertEqual(catalog.aiTransferPerBot, [
-            "b1": Transfer(policy: .commercial, paidKeyAttested: true), "b2": Transfer(policy: .localOnly), "b3": Transfer(policy: .personalPlan), "b5": Transfer(policy: .blocked),
+            // A claim without a provider and a plan is not proven, and an entry that cannot be read is no looser than the computer.
+            "b1": Transfer(policy: .blocked, paidKeyAttested: true), "b2": Transfer(policy: .blocked), "b3": Transfer(policy: .blocked), "b4": Transfer(policy: .blocked), "b5": Transfer(policy: .blocked),
         ])
-        let voice = LiveGoatCoreClient.parseConnectorCatalog(["googleAiTransferPerProvider": ["live-voice:openai": ["policy": "commercial_or_api_confirm", "providerId": "openai"]]])
-        XCTAssertEqual(voice.aiTransferPerProvider, ["live-voice:openai": Transfer(policy: .commercial, providerID: "openai")])
+        let voice = LiveGoatCoreClient.parseConnectorCatalog(["googleAiTransferPerProvider": ["live-voice:openai": ["policy": "commercial_or_api_confirm", "providerId": "openai", "planTier": "api"]]])
+        XCTAssertEqual(voice.aiTransferPerProvider, ["live-voice:openai": Transfer(policy: .commercial, providerID: "openai", planTier: "api")])
         XCTAssertNil(voice.aiTransfer)
         let old = LiveGoatCoreClient.parseConnectorCatalog([:])
         XCTAssertNil(old.aiTransfer)

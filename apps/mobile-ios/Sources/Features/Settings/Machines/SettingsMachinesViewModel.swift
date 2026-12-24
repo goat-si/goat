@@ -130,7 +130,7 @@ public final class SettingsMachinesViewModel {
 
     public func localizedPairingLabel(locale: Locale = GoatL10n.activeLocale) -> String {
         if records.isEmpty {
-            return GoatL10n.string(.actionPairMachine, locale: locale)
+            return GoatL10n.sourceText("Pair a computer", locale: locale)
         }
         return MobileFeatureL10n.string(.machinesChangeMachine, locale: locale)
     }
@@ -153,11 +153,11 @@ public final class SettingsMachinesViewModel {
     public var hubLabel: String { effectiveHubRecord?.label ?? SettingsMachineCopy.noHub }
     public var hubCopy: String { SettingsMachineCopy.hubCopy }
     public var showsFleet: Bool { records.count > 1 }
-    public var onlineSummary: String { "\(onlineCount)/\(records.count) online" }
-    public var fleetAccessibilityLabel: String { "\(hubLabel), \(onlineCount) of \(records.count) online" }
-    /// "Pair a machine" / "Change machine" and the header + (SettingsEnvironmentsRouteScreen.tsx).
+    public var onlineSummary: String { GoatL10n.sourceText("\(onlineCount)/\(records.count) online") }
+    public var fleetAccessibilityLabel: String { GoatL10n.sourceText("\(hubLabel), \(onlineCount) of \(records.count) online") }
+    /// "Pair a computer" / "Change machine" and the header + (SettingsEnvironmentsRouteScreen.tsx).
     public var showsPairing: Bool { canOpen(.settingsEnvironmentNew) }
-    /// Advanced holds only "Pair another machine", which also opens Add Environment.
+    /// Advanced holds only "Pair another computer", which also opens Add Environment.
     public var showsAdvanced: Bool { !records.isEmpty && canOpen(.settingsEnvironmentNew) }
     public var advancedTitle: String { SettingsMachineCopy.advanced }
     public var pairAnotherTitle: String { SettingsMachineCopy.pairAnother }
@@ -174,7 +174,8 @@ public final class SettingsMachinesViewModel {
                 address: record.hostAddress,
                 statusText: record.statusText,
                 showsHubBadge: several && record.id == hubID,
-                accessibilityLabel: "Manage \(record.label)"
+                accessibilityLabel: GoatL10n.sourceText("Manage \(record.label)"),
+                isConnected: record.isOnline
             )
         }
     }
@@ -184,8 +185,8 @@ public final class SettingsMachinesViewModel {
         guard let snapshot = executionSnapshot else { return nil }
         let selected = snapshot.selectedID
         return SettingsHostExecutionPresentation(
-            title: snapshot.localName,
-            updateMessage: snapshot.supportsChoice ? nil : "Update \(snapshot.localName) to choose a default machine.",
+            title: SettingsMachineCopy.defaultComputer,
+            updateMessage: snapshot.supportsChoice ? nil : GoatL10n.sourceText("Update \(snapshot.localName) to choose a default computer."),
             selectedID: selected,
             choices: snapshot.choices,
             showsReset: snapshot.supportsChoice && selected != SettingsMachineCopy.lastUsedID,
@@ -205,7 +206,7 @@ public final class SettingsMachinesViewModel {
                 subtitle: machine.subtitle,
                 valueLabel: machine.permission.label,
                 expanded: routingExpanded.contains(machine.id),
-                accessibilityLabel: "\(machine.label) pull request routing",
+                accessibilityLabel: GoatL10n.sourceText("\(machine.label) pull request routing"),
                 options: SettingsPullRequestRoutingPermission.allCases.map { permission in
                     SettingsPullRequestRoutingOption(
                         id: permission,

@@ -189,6 +189,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     }
 
     private func wireFrameCallbacks() {
+        frames.inboxComputers = { [weak self] in self?.pairedInboxComputers() ?? [] }
         frames.onPhoneHello = { [weak self] envID, socketID in
             self?.handlePhoneHelloConnected(environmentID: envID, socketID: socketID)
             self?.scheduleOutboxDrainOnReconnect(environmentID: envID, socketID: socketID)

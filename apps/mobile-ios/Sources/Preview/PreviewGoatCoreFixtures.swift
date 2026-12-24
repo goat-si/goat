@@ -133,7 +133,7 @@ public enum PreviewGoatCoreFixtures {
             // Rows below the pinned faces, one in each state the status line formats from host values.
             BotRosterItem(
                 id: "bot-builder",
-                name: "Builder",
+                name: "Site Builder",
                 roleSummary: "Keeps the nightly builds green",
                 machineID: "mac-studio",
                 activityState: .working,

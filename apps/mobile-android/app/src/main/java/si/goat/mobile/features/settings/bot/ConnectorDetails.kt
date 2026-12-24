@@ -36,7 +36,7 @@ internal data class ConnectorAccount(val id: String, val label: String, val isDe
         /** Null for an entry without an ID. The email is sent only by newer computers. */
         fun parse(account: JSONObject): ConnectorAccount? {
             val id = account.optString("id").ifBlank { return null }
-            val email = sequenceOf("email", "displayEmail").map { if (account.isNull(it)) "" else account.optString(it).trim() }.firstOrNull { it.isNotEmpty() }
+            val email = sequenceOf("displayEmail", "email").map { if (account.isNull(it)) "" else account.optString(it).trim() }.firstOrNull { it.isNotEmpty() }
             return ConnectorAccount(id, account.optString("label").ifBlank { id }, account.optBoolean("isDefault"), account.optBoolean("needsSignIn"), email)
         }
     }

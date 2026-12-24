@@ -335,7 +335,6 @@ internal val SETTINGS_TEXT_CATALOG_1: Map<String, Int> = hashMapOf(
     "Secondary machine" to R.string.b23_mach_secondary,
     "Always-on primary machine that coordinates your fleet, mobile sync, and bots." to R.string.b23_mach_always_on,
     "Update GOAT on this machine." to R.string.b23_mach_update_goat_machine,
-    "GOAT Connect · Coming soon. Connect with Tailscale for now." to R.string.b23_mach_connect_soon,
     "Connect this environment to manage it." to R.string.b23_mach_connect_to_manage,
     "This connection does not have permission to manage the environment." to R.string.b23_mach_no_manage_permission,
     "Keep most recent worktrees" to R.string.b23_mach_keep_recent,

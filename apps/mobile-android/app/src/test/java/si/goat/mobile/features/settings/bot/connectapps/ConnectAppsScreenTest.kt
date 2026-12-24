@@ -243,7 +243,7 @@ class ConnectAppsScreenTest {
     fun theComputersNoAtTheLastMomentOpensNothing() = runTest {
         val live = computer(Wire.connector("google-calendar", "needs_auth", "needs_auth")) {
             googleHasOneTap()
-            put("googleAiTransfer", JSONObject().put("policy", "commercial_or_api_confirm").put("providerId", "codex").put("fingerprint", "f"))
+            put("googleAiTransfer", JSONObject().put("policy", "commercial_or_api_confirm").put("providerId", "codex").put("planTier", "team").put("fingerprint", "f"))
         }
         live.answers["/api/connectors/google-ai-transfer/consent"] = { 403 to """{"code":"google_ai_transfer_blocked","reason":"unverified_provider_training_policy"}""" }
         val ui = show(live)
@@ -268,7 +268,7 @@ class ConnectAppsScreenTest {
     @Test
     fun aPaidGeminiKeyShowsBothFactsAndAnEmptyBox() = runTest {
         korean()
-        fun ruling(policy: String, attested: Boolean) = JSONObject().put("policy", policy).put("providerId", "antigravity").put("accountId", "acct-digest").put("fingerprint", "key-1")
+        fun ruling(policy: String, attested: Boolean) = JSONObject().put("policy", policy).put("providerId", "antigravity").put("planTier", "api_key").put("accountId", "acct-digest").put("fingerprint", "key-1")
             .put("reason", "gemini_api_key_unverified_billing").put("canAttestPaidGeminiKey", true).put("paidGeminiKeyAttested", attested)
         val live = computer(Wire.connector("google-calendar", "needs_auth", "needs_auth")) {
             googleHasOneTap()
@@ -305,7 +305,7 @@ class ConnectAppsScreenTest {
         for (status in listOf(404, 405, 501, 500)) {
             val live = computer(Wire.connector("google-calendar", "needs_auth", "needs_auth")) {
                 googleHasOneTap()
-                put("googleAiTransfer", JSONObject().put("policy", "commercial_or_api_confirm").put("providerId", "codex").put("fingerprint", "f"))
+                put("googleAiTransfer", JSONObject().put("policy", "commercial_or_api_confirm").put("providerId", "codex").put("planTier", "team").put("fingerprint", "f"))
             }
             live.answers["/api/connectors/google-ai-transfer/consent"] = { status to "{}" }
             val ui = show(live)
