@@ -46,6 +46,7 @@ import "../../i18n/groups/usageView.ts";
 import { useWebLocale, useWebT, webT, type WebLocale, type WebTranslationKey } from "../../i18n/index.ts";
 import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { localizeDurationText } from "../../durationText.ts";
+import { localizeUsageWindowLabel } from "../../usageWindowLabel.ts";
 
 const PACE: Record<LimitPace, { readonly labelKey: WebTranslationKey; readonly icon: typeof GaugeIcon }> = {
   ahead: { labelKey: "usageView.paceAhead", icon: TrendingUpIcon },
@@ -160,7 +161,7 @@ function WindowBar({
       : resetsIn
         ? "usage.quota.summaryPaceWithReset"
         : "usage.quota.summaryPace",
-    { label: window.label, percent: remaining, pace: timeLeft ?? 0, reset: resetsIn ?? "" },
+    { label: localizeUsageWindowLabel(window.label, locale), percent: remaining, pace: timeLeft ?? 0, reset: resetsIn ?? "" },
   );
 
   return (
@@ -244,7 +245,7 @@ export function LimitWindows({
         return (
           <Fragment key={window.id}>
             <span className="flex min-w-0 items-center gap-2 text-xs">
-              <span className="truncate text-muted-foreground">{window.label}</span>
+              <span className="truncate text-muted-foreground">{localizeUsageWindowLabel(window.label, locale)}</span>
               <span className="ms-auto shrink-0 font-medium text-foreground tabular-nums">
                 {t("usageView.left", { percent: remainingPercent(window) })}
               </span>
