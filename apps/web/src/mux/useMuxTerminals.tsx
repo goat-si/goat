@@ -530,7 +530,10 @@ export function useMuxTerminals(input: {
           onRestart: restart,
         }}
       >
-        <MuxTerminalPane standalone={single} threadId={entity.threadKey} terminalId={entity.terminalId} cwd={entity.cwd} visible={!hidden} />
+        <MuxTerminalPane standalone={single} threadId={entity.threadKey} terminalId={entity.terminalId} cwd={entity.cwd} visible={!hidden}
+          onSplitPane={single ? undefined : (zone) => splitPaneAt(paneId, zone)}
+          // The right panel shows the open chat's terminals only: a pane of another chat's terminal opens a new one beside itself.
+          onNewTerminal={single || input.routeKey === entity.threadKey ? undefined : () => splitPaneAt(paneId, "right")} />
       </TerminalPaneChrome>
     );
     if (!single) return body;
