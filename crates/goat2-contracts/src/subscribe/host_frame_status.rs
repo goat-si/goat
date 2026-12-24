@@ -405,8 +405,7 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 appearance_review: bool,
-                /// This host takes `sidebarRowSlots`, `update_appearance.layout`, 100 KB theme CSS and serves
-                /// `/api/appearance/themes/*`. Omitted when false.
+                /// This host takes `update_appearance.layout` and serves `/api/appearance/themes/*`. Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 theme_studio: bool,

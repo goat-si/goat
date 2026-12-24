@@ -373,8 +373,7 @@ appearanceSync?: boolean,
  */
 appearanceReview?: boolean,
 /**
- * This host takes `sidebarRowSlots`, `update_appearance.layout`, 100 KB theme CSS and serves
- * `/api/appearance/themes/*`. Omitted when false.
+ * This host takes `update_appearance.layout` and serves `/api/appearance/themes/*`. Omitted when false.
  */
 themeStudio?: boolean,
 /**

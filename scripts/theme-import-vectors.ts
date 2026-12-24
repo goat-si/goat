@@ -23,9 +23,7 @@ function random(): number {
   return ((state >>> 8) & 0xffff) / 0x10000;
 }
 function hex(digits: number): string {
-  let out = "#";
-  for (let i = 0; i < digits; i += 1) out += Math.floor(random() * 16).toString(16);
-  return out;
+  return "#" + Array.from({ length: digits }, () => Math.floor(random() * 16).toString(16)).join("");
 }
 
 const themes: Array<Record<string, unknown>> = [
