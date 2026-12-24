@@ -117,6 +117,33 @@ jobs:
       desktop_other_legs: ${{ steps.legs.outputs.desktop_other_legs }}
       host_xbuild_legs: ${{ steps.legs.outputs.host_xbuild_legs }}
     steps:
+      # The workflow's own commit, for the preflight script. The commit to build may be an older one.
+      - name: Checkout the release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/release
+          persist-credentials: false
+
+      # Every wrong input at once, in seconds. The next step checks them again with CI, promotion and soak.
+      - name: Release input preflight
+        shell: bash
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_SHA: ${{ github.sha }}
+          INPUT_SHA: ${{ inputs.sha }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_STAGE: ${{ inputs.stage }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_NIGHTLY_TAG: ${{ inputs.nightly_tag }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          INPUT_HOTFIX_OVERRIDE: ${{ inputs.hotfix_override }}
+          GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          GOAT2_RELEASES_PUBLISH: ${{ vars.GOAT2_RELEASES_PUBLISH }}
+        run: bash scripts/release/release-input-preflight.sh
+
       - name: Validate release trigger and metadata
         id: resolve
         shell: bash
@@ -645,6 +672,17 @@ jobs:
             --version "$VERSION" \
             --no-install \
             --sign-identity "$GOAT2_MAC_SIGN_IDENTITY"
+
+      # A ceiling per target (scripts/release/host-size-budget.json, docs/RELEASE.md "Host binary size"). Nightly fails over
+      # it. Stable only reports: it rebuilds a commit a nightly passed, with another LTO mode. An older commit has no script.
+      - name: Check the host binary sizes
+        if: hashFiles('scripts/release/host-size.ts') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(check --target macos-arm64 --bin-dir "target/release")
+          [ "$CHANNEL" = nightly ] || args+=(--report-only)
+          node scripts/release/host-size.ts "${args[@]}"
 
       # goat2-host-<commit>.dSYM.zip holds the symbols of the goat2-host this run ships. It is checked against the copy in
       # the app (same UUID) and kept as a workflow artifact, never as a release asset. To symbolicate a sample, run
@@ -1452,6 +1490,17 @@ jobs:
           if [ "$PLATFORM" = "linux" ] && [ ! -f "$bin_dir/goat2-sandbox-exec" ]; then
             echo "::error::no cross-built goat2-sandbox-exec for $MATRIX_KEY"; exit 1
           fi
+
+      # A ceiling per target (scripts/release/host-size-budget.json, docs/RELEASE.md "Host binary size"). Nightly fails over
+      # it. Stable only reports: it rebuilds a commit a nightly passed, with another LTO mode. An older commit has no script.
+      - name: Check the host binary sizes
+        if: hashFiles('scripts/release/host-size.ts') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(check --target "$MATRIX_KEY" --bin-dir "target/${RUST_TARGET}/release")
+          [ "$CHANNEL" = nightly ] || args+=(--report-only)
+          node scripts/release/host-size.ts "${args[@]}"
 
       # The staged speech engine must load through this target's own goat2-host, built here or unpacked above.
       - name: Probe the staged speech engine

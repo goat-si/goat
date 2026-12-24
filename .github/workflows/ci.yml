@@ -5,9 +5,10 @@
 #   "Fast Rust check" (cargo fmt --check, cargo check --locked --all-targets on affected crates + reverse dependents
 #   via scripts/ci-select-rust-crates.py; falls back fail-open to --workspace on root manifest/lockfile/toolchain/CI
 #   changes) with its "Fast Windows Rust check" twin (cargo xwin check for x86_64-pc-windows-msvc, same crates, same
-#   hosted runner). Docs/governance-only changes and native iOS/Android app changes (apps/mobile-ios/,
-#   apps/mobile-android/, unless touching JS/TS, SQL, or package.json) skip both fast code checks (native-ios.yml and
-#   native-android.yml own those apps); Rust-free UI/v1 changes skip Rust.
+#   hosted runner), and the wire budget (wire-budget.yml) when a path it measures changed. Docs/governance-only changes
+#   and native iOS/Android app changes (apps/mobile-ios/, apps/mobile-android/, unless touching JS/TS, SQL, or
+#   package.json) skip both fast code checks (native-ios.yml and native-android.yml own those apps); Rust-free UI/v1
+#   changes skip Rust.
 # * Draft PRs (owner or contributor) skip expensive TS/Rust compiles (running only Repo Hygiene + Detect changed areas)
 #   until marked Ready for review (`ready_for_review`) or explicitly opted in via maintainer PR labels (`ci:run`,
 #   `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:pen`, `ci:full`; `ci:mobile` starts only native-ios.yml and native-android.yml).
@@ -879,6 +880,36 @@ jobs:
         with:
           node-version: "26.12.1"
 
+      # Which pull requests run the wire budget, and that PR Fast Gate waits for it (bash, git and Node built-ins only).
+      - name: Test the wire budget's place in PR Fast Gate
+        shell: bash
+        run: node --test scripts/ci-wire-budget-gate.test.ts scripts/goat2-release.test.ts
+
+      # The release input preflight and the host size ratchet (scripts/release, bash, git and Node built-ins only). The
+      # ceilings in host-size-budget.json only go down without a 'Host-Size-Raise: <target>/<binary>: <reason>' line. Bases
+      # as in "Budget ratchet" of wire-budget.yml. The sizes themselves are checked where a release builds them.
+      - name: Test the release input preflight and the host size ratchet
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HOST_SIZE_PR_BODY: ${{ github.event.pull_request.body }}
+          PR_COMMITS: ${{ github.event.pull_request.commits }}
+        run: |
+          set -euo pipefail
+          node --test scripts/release/release-input-preflight.test.ts scripts/release/host-size.test.ts
+          base='HEAD^1'
+          if [ "$EVENT_NAME" = "push" ] && [[ "${BEFORE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
+            && { git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --quiet --depth=1 origin "$BEFORE_SHA"; }; then
+            base="$BEFORE_SHA"
+          fi
+          if git rev-parse --verify -q "${base}^{commit}" >/dev/null; then
+            # Commit messages may carry a waiver: deepen the shallow checkout past the new commits.
+            git fetch --no-tags --quiet --deepen="${PR_COMMITS:-50}" origin "$GITHUB_REF" \
+              || echo "host size ratchet: could not deepen the checkout; only the newest commits are read for waivers"
+            node scripts/release/host-size.ts diff --base "$base" --head HEAD
+          fi
+
       # The checker's own regression cases (floating tags, short SHAs, missing comments, composite actions).
       - name: Test the workflow pin checker
         shell: bash
@@ -1088,6 +1119,7 @@ jobs:
       pr_macos: ${{ steps.detect.outputs.pr_macos }}
       pr_web: ${{ steps.detect.outputs.pr_web }}
       pr_pen: ${{ steps.detect.outputs.pr_pen }}
+      wire: ${{ steps.detect.outputs.wire }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1122,13 +1154,14 @@ jobs:
               echo "pr_macos=$HAS_CI_MACOS"
               echo "pr_web=$HAS_CI_WEB"
               echo "pr_pen=$HAS_CI_PEN"
+              echo "wire=$5"
             } >> "$GITHUB_OUTPUT"
-            echo "changes: mode=$1 ts=$2 rust=$3 rust_full=$HAS_CI_RUST_FULL rust_deps=$4 opt-in(rust_test=$HAS_CI_RUST_TEST clippy=$HAS_CI_RUST_FULL macos=$HAS_CI_MACOS web=$HAS_CI_WEB pen=$HAS_CI_PEN)"
+            echo "changes: mode=$1 ts=$2 rust=$3 rust_full=$HAS_CI_RUST_FULL rust_deps=$4 wire=$5 opt-in(rust_test=$HAS_CI_RUST_TEST clippy=$HAS_CI_RUST_FULL macos=$HAS_CI_MACOS web=$HAS_CI_WEB pen=$HAS_CI_PEN)"
           }
 
           fail_open() {
-            echo "changes: $1 -> running both fast checks (fail-open)"
-            emit_outputs "fail-open" "true" "true" "true"
+            echo "changes: $1 -> running both fast checks and the wire budget (fail-open)"
+            emit_outputs "fail-open" "true" "true" "true" "true"
             exit 0
           }
 
@@ -1136,7 +1169,7 @@ jobs:
           # Individual slice labels (ci:rust-test, ci:web, ci:pen) still work standalone on a Draft PR!
           if [ "$EVENT_NAME" = "pull_request" ] && [ "$IS_DRAFT" = "true" ] && \
              [ "$HAS_CI_RUN" != "true" ] && [ "$HAS_CI_FULL" != "true" ] && [ "$HAS_CI_RUST_FULL" != "true" ]; then
-            emit_outputs "draft-skip" "false" "false" "false"
+            emit_outputs "draft-skip" "false" "false" "false" "false"
             exit 0
           fi
 
@@ -1173,11 +1206,14 @@ jobs:
           # Paths independent of cargo fmt / cargo check (matches scripts/lane-merge.sh RUST_FREE + docs).
           # crates/ uses include_str! from packages/contracts-rs/, packages/secret-redaction/, apps/server/, pen/, scripts/.
           rust_free_re='^(apps/web/|apps/mobile-ios/|apps/mobile-android/|apps/desktop/src/|packages/(contracts|shared|pen-protocol)/|docs/|assets/|LICENSES/|\.github/PULL_REQUEST_TEMPLATE\.md$|[^/]+\.md$|LICENSE$|NOTICE$)'
+          # What wire-budget.yml measures: the same list as its push paths (scripts/ci-wire-budget-gate.test.ts).
+          wire_re='^(crates/goat2-host[^/]*/|crates/goat2-contracts/|crates/goat2-thread-store/|scripts/metrics/wire/|\.github/workflows/wire-budget\.yml$|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|package\.json$)'
           rust_deps_re='^(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?|\.cargo/.*|crates/[^/]+/Cargo\.toml)$'
 
           need_ts="false"
           need_rust="false"
           rust_deps_changed="false"
+          need_wire="false"
           while IFS= read -r path; do
             [ -n "$path" ] || continue
             if ! [[ "$path" =~ $docs_only_re ]] && ! { [[ "$path" =~ $native_mobile_re ]] && ! [[ "$path" =~ $native_ts_checked_re ]]; }; then
@@ -1189,6 +1225,9 @@ jobs:
             if [[ "$path" =~ $rust_deps_re ]]; then
               rust_deps_changed="true"
             fi
+            if [[ "$path" =~ $wire_re ]]; then
+              need_wire="true"
+            fi
           done <<< "$diff_files"
 
           if [ "$HAS_CI_RUST_FULL" = "true" ]; then
@@ -1197,7 +1236,7 @@ jobs:
 
           mode="fast"
           [ "$EVENT_NAME" = "push" ] && mode="push"
-          emit_outputs "$mode" "$need_ts" "$need_rust" "$rust_deps_changed"
+          emit_outputs "$mode" "$need_ts" "$need_rust" "$rust_deps_changed" "$need_wire"
 
       # ci:rust-test: the lane=full rust-tests buckets (core, engines, host-crates, host-lib, host-it-<i>-of-<n>) that hold
       # a touched crate or goat2-host test target, or smoke for Cargo.lock/CI-only changes. Pure Python over the Cargo.toml
@@ -2325,11 +2364,22 @@ jobs:
           done
           exit "$rc"
 
+  # The bytes clients receive (P14-1), required by PR Fast Gate when the pull request touches what it measures. This job
+  # alone picks the pull requests; pushes and manual runs start wire-budget.yml themselves.
+  wire-budget:
+    name: Wire budget
+    needs: [changes]
+    if: ${{ !failure() && !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.wire == 'true' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/wire-budget.yml
+
   # Deadlock-free aggregate PR status check (runs only on pull_request; skipped on push and lane=full).
-  # Accepts success or skipped for conditional PR jobs while rejecting any failure or cancellation.
+  # Accepts success or skipped for conditional PR jobs while rejecting any failure or cancellation. A wire budget that
+  # was asked for must succeed: skipped fails too.
   ci-pr-gate:
     name: PR Fast Gate
-    needs: [hygiene, changes, fast-typescript, fast-rust, fast-windows, pr-rust-test, pr-rust-clippy, pr-macos, pr-web, pr-pen]
+    needs: [hygiene, changes, fast-typescript, fast-rust, fast-windows, pr-rust-test, pr-rust-clippy, pr-macos, pr-web, pr-pen, wire-budget]
     if: ${{ always() && github.event_name == 'pull_request' && !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && (vars.DEPENDABOT_PAUSED == 'true' || (!contains(github.event.pull_request.labels.*.name, 'ci:run') && !contains(github.event.pull_request.labels.*.name, 'ci:full')))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -2348,14 +2398,16 @@ jobs:
           R_PR_MACOS: ${{ needs.pr-macos.result }}
           R_PR_WEB: ${{ needs.pr-web.result }}
           R_PR_PEN: ${{ needs.pr-pen.result }}
+          WIRE_NEEDED: ${{ needs.changes.outputs.wire }}
+          R_WIRE_BUDGET: ${{ needs.wire-budget.result }}
         run: |
           set -euo pipefail
-          echo "PR Fast Gate (mode=${PR_MODE:-unknown}): hygiene=$R_HYGIENE changes=$R_CHANGES fast-ts=$R_FAST_TS fast-rust=$R_FAST_RUST fast-windows=$R_FAST_WINDOWS pr-rust-test=$R_PR_RUST_TEST pr-rust-clippy=$R_PR_RUST_CLIPPY pr-macos=$R_PR_MACOS pr-web=$R_PR_WEB pr-pen=$R_PR_PEN"
+          echo "PR Fast Gate (mode=${PR_MODE:-unknown}): hygiene=$R_HYGIENE changes=$R_CHANGES fast-ts=$R_FAST_TS fast-rust=$R_FAST_RUST fast-windows=$R_FAST_WINDOWS pr-rust-test=$R_PR_RUST_TEST pr-rust-clippy=$R_PR_RUST_CLIPPY pr-macos=$R_PR_MACOS pr-web=$R_PR_WEB pr-pen=$R_PR_PEN wire-budget=$R_WIRE_BUDGET (needed=${WIRE_NEEDED:-false})"
           if [ "$R_HYGIENE" != "success" ] || [ "$R_CHANGES" != "success" ]; then
             echo "ERROR: mandatory PR gate job failed (hygiene=$R_HYGIENE, changes=$R_CHANGES)"
             exit 1
           fi
-          for res in "$R_FAST_TS" "$R_FAST_RUST" "$R_FAST_WINDOWS" "$R_PR_RUST_TEST" "$R_PR_RUST_CLIPPY" "$R_PR_MACOS" "$R_PR_WEB" "$R_PR_PEN"; do
+          for res in "$R_FAST_TS" "$R_FAST_RUST" "$R_FAST_WINDOWS" "$R_PR_RUST_TEST" "$R_PR_RUST_CLIPPY" "$R_PR_MACOS" "$R_PR_WEB" "$R_PR_PEN" "$R_WIRE_BUDGET"; do
             case "$res" in
               success|skipped) ;;
               *)
@@ -2364,6 +2416,10 @@ jobs:
                 ;;
             esac
           done
+          if [ "${WIRE_NEEDED:-false}" = "true" ] && [ "$R_WIRE_BUDGET" != "success" ]; then
+            echo "ERROR: this pull request needs the wire budget, and it did not run (result=$R_WIRE_BUDGET)"
+            exit 1
+          fi
           if [ "$PR_MODE" = "draft-skip" ]; then
             echo "Draft PR: expensive TS/Rust compiles skipped (add label ci:run or a ci:* slice, or mark Ready for review)."
           fi

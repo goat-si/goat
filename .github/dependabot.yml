@@ -4,13 +4,13 @@
 # 7-day cooldown so a freshly published (possibly compromised) release is never proposed on day one. Cooldown does
 # not delay Dependabot security updates.
 #
-# CI is opt-in: a Dependabot PR skips every job in ci.yml, client-packages.yml, wire-budget.yml, pr-evidence.yml and
+# CI is opt-in: a Dependabot PR skips every job in ci.yml (which calls wire-budget.yml), client-packages.yml, pr-evidence.yml and
 # workflow-lint.yml in 0s (no runner) until a maintainer adds the label ci:run (the fast subset) or ci:full (every PR
 # slice); adding the label starts the runs. Opted-in runs stay on GitHub-hosted runners; full CI stays manual.
 #
 # Pause (instant, no commit): gh variable set DEPENDABOT_PAUSED -b true -R goat-si/goat
 #   .github/workflows/dependabot-policy.yml then closes each new or rebased Dependabot PR with a comment, and ci.yml,
-#   pr-evidence.yml, client-packages.yml, wire-budget.yml and workflow-lint.yml skip their jobs for it even with ci:run.
+#   pr-evidence.yml, client-packages.yml and workflow-lint.yml skip their jobs for it even with ci:run.
 # Resume:                           gh variable set DEPENDABOT_PAUSED -b false -R goat-si/goat
 # Hard stop (commit):               set open-pull-requests-limit: 0 on the blocks below.
 #
