@@ -169,6 +169,8 @@ extension ThreadChromeDestinations {
             )
             let targetRoute = GoatRoute.thread(.existing(parentRef))
             if navigator.path.last == targetRoute { return }
+            let placement: BotChatPlacement = isViewingThread(ref, in: navigator) ? .replacingTop : .linked
+            if navigator.openBotChat(insteadOf: targetRoute, placement) != nil { return }
             if navigator.path.count >= 2, navigator.path[navigator.path.count - 2] == targetRoute {
                 navigator.path.removeLast()
                 return

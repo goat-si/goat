@@ -49,7 +49,8 @@ pub fn plan_theme_set(
         || args.appearance.is_some()
         || args.colors.is_some()
         || args.variants.is_some()
-        || args.css.is_some();
+        || args.css.is_some()
+        || args.marks.is_some();
     if !touches_theme && args.layout.is_some() {
         // Layout only: the colors on screen (whatever palette is active) stay as they are.
         return Ok(ThemeSetPlan {
@@ -142,6 +143,7 @@ fn checked_theme(
         colors,
         variants: args.variants.clone(),
         css: sanitized_css.clone(),
+        marks: args.marks.clone(),
         updated_at: updated_at.to_owned(),
     };
     Ok((theme, sanitized_css))

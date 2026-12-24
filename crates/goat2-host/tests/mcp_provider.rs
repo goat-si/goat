@@ -153,6 +153,7 @@ async fn provider_list_projects_real_host_state_without_sign_in_secrets() {
                     search: None,
                     host: None,
                     all_hosts: None,
+                    compact: None,
                 },
             )
             .await,
@@ -199,6 +200,7 @@ async fn provider_list_projects_real_host_state_without_sign_in_secrets() {
                     search: Some("sonnet".into()),
                     host: None,
                     all_hosts: None,
+                    compact: None,
                 },
             )
             .await,
@@ -217,6 +219,7 @@ async fn provider_list_projects_real_host_state_without_sign_in_secrets() {
                     search: Some("provider-secret-value".into()),
                     host: None,
                     all_hosts: None,
+                    compact: None,
                 },
             )
             .await,
@@ -342,6 +345,7 @@ async fn provider_list_masks_short_stored_secrets_and_redacts_before_truncating(
                     search: None,
                     host: None,
                     all_hosts: None,
+                    compact: None,
                 },
             )
             .await,
@@ -479,6 +483,7 @@ async fn provider_list_exposes_login_state_capabilities_and_disk_cached_catalog(
                         search: None,
                         host: None,
                         all_hosts: None,
+                        compact: None,
                     },
                 )
                 .await,
@@ -543,6 +548,7 @@ async fn provider_list_exposes_login_state_capabilities_and_disk_cached_catalog(
                     search: None,
                     host: None,
                     all_hosts: None,
+                    compact: None,
                 },
             )
             .await,

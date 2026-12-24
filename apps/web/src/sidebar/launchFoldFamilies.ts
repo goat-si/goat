@@ -47,6 +47,7 @@ export function foldLaunchedThreadsByFamily<T extends LaunchFoldThread>(input: F
   const allByKey = new Map(input.all.map((thread) => [keyOf(thread), thread] as const));
   const family = new Set<string>();
   for (const thread of input.visible) {
+    if (input.heldUnseen?.(thread) === true) family.add(keyOf(thread));
     let at = launchFoldParentKey(thread);
     if (at === null) continue;
     family.add(keyOf(thread));

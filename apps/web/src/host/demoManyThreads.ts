@@ -1,11 +1,11 @@
 import { blankCard, item, line, type FakeWorld } from "./fakeHost.ts";
 
 /** A large, deterministic sidebar fixture, in addition to the normal demo world. */
-export function withManyThreads(world: FakeWorld): FakeWorld {
+export function withManyThreads(world: FakeWorld, count = 500): FakeWorld {
   const now = Date.now();
   const projects = Array.from({ length: 4 }, (_, i) => `many-project-${i + 1}`);
   world.projects = projects.map((id) => ({ id, title: id, workspaceRoot: `/demo/${id}`, defaultModelSelection: null, scripts: [], createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString(), deletedAt: null }));
-  for (let i = 0; i < 500; i++) {
+  for (let i = 0; i < count; i++) {
     const id = `many-thread-${i + 1}`;
     const projectId = `many-project-${(i % projects.length) + 1}`;
     const at = new Date(now - (i % 60) * 86400_000 - i * 1000).toISOString();

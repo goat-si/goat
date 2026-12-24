@@ -640,7 +640,7 @@ extension LiveGoatCoreClient {
             runState: s.runState, unreadCount: s.unreadCount, isPinned: s.isPinned, isArchived: s.isArchived, isOwnedAgent: s.isOwnedAgent,
             machineID: machineID, status: s.status, projectID: s.projectID, projectTitle: s.projectTitle,
             projectWorkspaceRoot: s.projectWorkspaceRoot, updatedAt: s.updatedAt, lastPromptAt: s.lastPromptAt,
-            providerID: s.providerID, botSession: s.botSession, botWorkKind: s.botWorkKind, launchedBy: s.launchedBy,
+            providerID: s.providerID, botSession: s.botSession, botID: s.botID, botWorkKind: s.botWorkKind, launchedBy: s.launchedBy,
             launchedByVia: s.launchedByVia, launchedByEnvironmentID: s.launchedByEnvironmentID,
             lineageParentThreadID: s.lineageParentThreadID, lineageRelationship: s.lineageRelationship,
             sideChatOfThreadID: s.sideChatOfThreadID, parentThreadID: s.parentThreadID, launchOrigin: s.launchOrigin,

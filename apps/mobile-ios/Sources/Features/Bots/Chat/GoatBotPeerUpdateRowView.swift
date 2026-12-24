@@ -26,7 +26,13 @@ struct GoatBotPeerUpdateRowView: View {
                 ? CrossThreadCopy.updates(update.messages.count, copyLocale) : last.map { viewModel.clock.time($0.createdAt) },
             isExpanded: viewModel.isPeerUpdateOpen(update),
             onToggle: { withAnimation(.snappy(duration: 0.18)) { viewModel.togglePeerUpdate(update) } },
-            onOpen: listed.map { bot in { viewModel.open(bot: bot) } },
+            onOpen: listed.map { bot in
+                {
+                    // The person's own choice, so a link from before does not choose the tab again.
+                    viewModel.releaseRequestedChat()
+                    viewModel.open(bot: bot)
+                }
+            },
             loadAvatar: viewModel.loadAvatar
         ) {
             VStack(alignment: .leading, spacing: 12) {

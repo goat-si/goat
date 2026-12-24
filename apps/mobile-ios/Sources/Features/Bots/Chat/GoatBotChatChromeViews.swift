@@ -145,8 +145,6 @@ struct GoatBotOlderHistoryHeaderView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     let viewModel: GoatBotFullViewModel
-    /// Asked when the header comes on screen. The header is not built again when the chat stops following its end.
-    let isFollowingBottom: () -> Bool
     let onLoadOlder: () -> Void
 
     var body: some View {
@@ -161,23 +159,15 @@ struct GoatBotOlderHistoryHeaderView: View {
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
-                .padding(.vertical, 10)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
             } else if viewModel.olderHistoryError != nil {
                 Button(action: onLoadOlder) {
-                    Text(BotL10n.earlierMessagesFailed(effectiveLocale))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(palette.danger.color)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
+                    label(BotL10n.earlierMessagesFailed(effectiveLocale), tint: palette.danger.color)
                 }
                 .buttonStyle(.plain)
             } else {
                 Button(action: onLoadOlder) {
-                    Text(BotL10n.loadEarlierMessages(effectiveLocale))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
+                    label(BotL10n.loadEarlierMessages(effectiveLocale), tint: palette.foregroundMuted.color)
                 }
                 .buttonStyle(.plain)
             }
@@ -185,15 +175,15 @@ struct GoatBotOlderHistoryHeaderView: View {
         }
         .padding(.bottom, 6)
         .id("goat-bot-older-history-header")
-        .onAppear {
-            guard !isFollowingBottom(),
-                  viewModel.hasOlderHistory,
-                  !viewModel.isLoadingOlderHistory,
-                  viewModel.olderHistoryError == nil else {
-                return
-            }
-            onLoadOlder()
-        }
+    }
+
+    private func label(_ text: String, tint: Color) -> some View {
+        Text(text)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 12)
+            .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
+            .contentShape(Rectangle())
     }
 }
 
@@ -290,7 +280,7 @@ struct GoatBotChatTabs: View {
         ForEach(Array(viewModel.chats.enumerated()), id: \.element.id) { index, chat in
             let selected = chat.id == viewModel.chatID
             Button {
-                viewModel.selectChat(chat.id)
+                viewModel.pickChat(chat.id)
             } label: {
                 Text(chat.title)
                     .font(.subheadline.weight(selected ? .semibold : .regular))

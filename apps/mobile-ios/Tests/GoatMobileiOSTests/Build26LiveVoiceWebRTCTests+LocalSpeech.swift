@@ -262,7 +262,7 @@ extension Build26LiveVoiceWebRTCTests {
     func testTheLiveClientWaitsForItsOwnTurn() async throws {
         typealias Bots = Build22BotsFullParityTests
         let hub = try await Bots().hub()
-        let reads = Build24Box(0), isSent = Build24Box(false), notifies = Build24Box(false)
+        let reads = Build24Box(0), isSent = Build24Box(false), notifies = Build24Box(false), round = Build24Box(0)
         hub.answer("send_input") { _ in
             isSent.value = true
             return (true, #"{"inputId":"in-1"}"#, nil, nil)
@@ -302,6 +302,8 @@ extension Build26LiveVoiceWebRTCTests {
             let shown = isSent.value ? steps[min(steps.count - 1, reads.value - 1)] : 3
             let page: [String: Any] = [
                 "type": "page", "threadId": params["threadId"] ?? "", "lines": Array(log.prefix(shown).suffix(100)), "hasMore": shown > 100,
+                // Each round writes the log of the thread anew.
+                "epoch": "e\(round.value)",
             ]
             return (true, LiveGoatCoreClientProjections.encodeJSON(page), nil, nil)
         }
@@ -310,6 +312,7 @@ extension Build26LiveVoiceWebRTCTests {
         // A bot also speaks to the person through a notice in place of a message.
         for (target, isNotice) in [(LiveVoiceV2Target(environmentID: Bots.hub, threadID: "thr-1"), false), (bot, false), (bot, true)] {
             isSent.value = false
+            round.value += 1
             reads.value = 0
             notifies.value = isNotice
             let turns = try XCTUnwrap(LiveVoiceChatTurns(client: client, pause: { _ in await Task.yield() }))

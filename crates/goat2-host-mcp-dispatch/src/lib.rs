@@ -35,6 +35,7 @@ pub mod scheduled_tasks {
 pub mod core;
 pub mod live_actions;
 pub mod mcp;
+pub mod overload_alerts;
 mod surface;
 
 #[cfg(any(test, feature = "test-support"))]

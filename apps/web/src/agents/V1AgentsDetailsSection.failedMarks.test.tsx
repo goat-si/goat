@@ -11,6 +11,10 @@ import { projectAgents } from "./project.ts";
 import { emptyState, type HostState } from "../host/store.ts";
 import { V1AgentsDetailsSection } from "./V1AgentsDetailsSection.tsx";
 
+const held = vi.hoisted(() => ({ client: null as unknown }));
+vi.mock("../host/HostProvider.tsx", async (original) => ({ ...(await original<object>()), useOptionalHostClient: () => held.client }));
+vi.mock("./useAgents.ts", async (original) => ({ ...(await original<object>()), useAgents: () => ({ entries: [] }) }));
+
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const fixture = thread_card__example as unknown as ThreadCard;
@@ -69,6 +73,7 @@ function render(cards: Record<string, ThreadCard>) {
 }
 
 afterEach(() => {
+  held.client = null;
   if (root) act(() => root!.unmount());
   root = null;
   container?.remove();
@@ -77,6 +82,23 @@ afterEach(() => {
 
 const names = (list: Element | null | undefined, attr: string) =>
   [...(list?.querySelectorAll("li") ?? [])].map((li) => li.querySelector("button")?.getAttribute("aria-label")?.replace(attr, ""));
+
+describe("Launched threads the host holds back", () => {
+  it("counts them in the total and reads the next page from Show more", () => {
+    const nextChildren = vi.fn(async () => true);
+    const pages = [{ projectId: null, parentThreadId: "parent", before: "c", totalCount: 34, remaining: 30, loading: false, failed: false, sort: "updated_at" }];
+    held.client = { projectPages: { subscribe: () => () => {}, getLaunchSnapshot: () => pages, nextChildren } };
+    const view = render(family(true));
+    const toggle = view.querySelector<HTMLButtonElement>("[data-lineage-launched-toggle]")!;
+    expect(toggle.textContent).toContain("34");
+    // A held thread can be a failure that was read, so no done count is claimed.
+    expect(toggle.getAttribute("aria-label")).not.toContain("done");
+    act(() => toggle.click());
+    const more = [...view.querySelectorAll<HTMLButtonElement>("[data-lineage-launched-group] button")].at(-1)!;
+    act(() => more.click());
+    expect(nextChildren).toHaveBeenCalledWith("parent", undefined);
+  });
+});
 
 describe("Lineage failed rows (owner 2026-12-04)", () => {
   it("projects a child whose engine could not start as a failed agent on the live (client) path too", () => {

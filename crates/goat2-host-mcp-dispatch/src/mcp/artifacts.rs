@@ -88,8 +88,8 @@ pub(crate) async fn handle_host(
     let answer: Result<SurfaceResult, SurfaceResult> = match path {
         "artifact.create" => create(host, &store, caller, args).await,
         "artifact.update" => update(host, &store, caller, args).await,
-        "artifact.read" => read(&store, args).await,
-        "artifact.list" => list(&store, args).await,
+        "artifact.read" => read(host, &store, caller, args).await,
+        "artifact.list" => list(host, &store, caller, args).await,
         "artifact.delete" => delete(host, &store, caller, args).await,
         "artifact.rename" => rename(host, &store, caller, args).await,
         "artifact.promote" => promote(host, &store, caller, args).await,
@@ -117,6 +117,170 @@ async fn admit_words(
     Ok(host.admit_into_thread(&owner, [&caller.thread_id])?)
 }
 
+fn out_of_reach() -> SurfaceResult {
+    refusal(
+        ErrorCode::PermissionDenied,
+        "capability_denied",
+        "This thread can only use artifacts that it or a thread it started made.",
+        false,
+    )
+}
+
+/// What a caller may do with one artifact.
+#[derive(Default)]
+struct Reach {
+    /// No such artifact, for a caller that may not learn which ids exist: only a replay of its own
+    /// earlier write may still answer.
+    missing: bool,
+    /// For a write that rests on a right the caller can lose: moved into the write, which holds it
+    /// until it has committed.
+    fence: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
+}
+
+impl Reach {
+    /// Any other refusal would tell a missing id from another thread's artifact.
+    fn answer<T>(self, result: Result<T, SurfaceResult>) -> Result<T, SurfaceResult> {
+        if self.missing {
+            result.map_err(|_| out_of_reach())
+        } else {
+            result
+        }
+    }
+}
+
+fn reads_other_threads(host: &Host, caller: &Caller) -> bool {
+    crate::bot::capabilities::effective_thread_capabilities(host, &caller.thread_id).history
+}
+
+/// The caller, or a worker or launch it owns.
+fn is_own_or_started(host: &Host, caller: &Caller, thread: &ThreadId) -> bool {
+    thread == &caller.thread_id
+        || host
+            .store()
+            .card(thread)
+            .is_some_and(|card| host.is_owned_child_or_launch(&caller.thread_id, &card))
+}
+
+/// Another thread's artifact is that thread's work, so it follows `thread.read`: the owner's threads
+/// reach every artifact on this host by its id. A thread kept from other conversations (an outside
+/// channel, a restricted bot, a remote task) reaches the ones it or a thread it started made, as it
+/// may steer and cancel those threads. The maker of an artifact never changes; it only goes when its
+/// thread is deleted.
+async fn reach(
+    host: &Host,
+    store: &ArtifactStore,
+    caller: &Caller,
+    id: &ArtifactId,
+    write: bool,
+) -> Result<Reach, SurfaceResult> {
+    if reads_other_threads(host, caller) {
+        return Ok(Reach::default());
+    }
+    let (reader, wanted) = (store.clone(), id.clone());
+    let made_by = blocking(move || match reader.get(&wanted) {
+        Ok(artifact) => Ok(Some(artifact.thread_id)),
+        Err(e) if e.code == goat2_contracts::ArtifactErrorCode::NotFound => Ok(None),
+        Err(e) => Err(store_refusal(e)),
+    })
+    .await?;
+    let missing = made_by.is_none();
+    if made_by
+        .flatten()
+        .is_some_and(|maker| is_own_or_started(host, caller, &maker))
+    {
+        return Ok(Reach::default());
+    }
+    let fence = if write {
+        crate::bot::capabilities::remote_cross_thread_write_fence(
+            host,
+            caller,
+            false,
+            "capability_denied",
+            "",
+        )
+        .await
+        .map_err(|_| out_of_reach())
+    } else {
+        others_readable(host, caller).await.map(|()| None)
+    };
+    match fence {
+        Ok(fence) => Ok(Reach {
+            missing: false,
+            fence,
+        }),
+        Err(_) if missing => Ok(Reach {
+            missing,
+            fence: None,
+        }),
+        Err(refused) => Err(refused),
+    }
+}
+
+/// The `thread.read` rule for a thread that is not the caller's own.
+async fn others_readable(host: &Host, caller: &Caller) -> Result<(), SurfaceResult> {
+    let another = ThreadId::new("");
+    crate::core::cross_thread_access::authorize_history_access(host, caller, &another, false, false)
+        .await
+        .map(|_| ())
+        .map_err(|_| out_of_reach())
+}
+
+/// Whether the caller's links name this machine. A thread kept from the owner's other conversations
+/// is told the machine's id only when another machine launched it, or launched the thread it works
+/// for: that machine reads the report, and knows the id already.
+fn told_this_machine(host: &Host, caller: &Caller) -> bool {
+    if reads_other_threads(host, caller) {
+        return true;
+    }
+    let mut id = caller.thread_id.clone();
+    for _ in 0..32 {
+        if crate::bot::capabilities::remote_launch_personal_capabilities(host, &id, false, false)
+            .is_some()
+        {
+            return true;
+        }
+        let Some(card) = host.store().card(&id) else {
+            return false;
+        };
+        if card.bot_id.is_some() || goat2_contracts::is_external_channel_thread_id(id.as_str()) {
+            return false;
+        }
+        let Some(parent) = card.parent else {
+            return false;
+        };
+        id = parent.thread_id;
+    }
+    false
+}
+
+/// The machine id for the caller's links, when it is told one.
+fn link_machine(host: &Host, caller: &Caller) -> Option<String> {
+    told_this_machine(host, caller)
+        .then(|| crate::api::WsHost::this_machine(host))
+        .flatten()
+        .map(|machine| machine.node_id)
+}
+
+/// The Markdown link that mentions an artifact, naming this machine so it still opens after the text
+/// travels to another one.
+fn link_to(artifact: &Value, machine: Option<&str>) -> Option<Value> {
+    let (title, id) = (
+        artifact["title"].as_str()?,
+        artifact["artifactId"].as_str()?,
+    );
+    Some(json!(artifact_link(title, id, machine)))
+}
+
+/// Adds `link` next to the answer's `artifact`.
+fn with_link(host: &Host, caller: &Caller, mut answer: SurfaceResult) -> SurfaceResult {
+    if let SurfaceResult::Ok { value, .. } = &mut answer
+        && let Some(link) = link_to(&value["artifact"], link_machine(host, caller).as_deref())
+    {
+        value["link"] = link;
+    }
+    answer
+}
+
 /// `artifact.rename`: the same title rules and `artifact_updated` as the UI's `artifact_rename`.
 async fn rename(
     host: &Host,
@@ -126,15 +290,22 @@ async fn rename(
 ) -> Result<SurfaceResult, SurfaceResult> {
     let args: ArtifactRenameArgs = decode(args)?;
     let id = artifact_id(&args.artifact_id)?;
-    admit_words(host, store, caller, &id).await?;
-    let store = store.clone();
-    let detail = committed(
+    let mut reach = reach(host, store, caller, &id, true).await?;
+    if !reach.missing {
+        admit_words(host, store, caller, &id).await?;
+    }
+    let (store, fence) = (store.clone(), reach.fence.take());
+    let renamed = committed(
         host,
-        move || store.rename(&id, &args.title),
+        move || {
+            let _held = fence;
+            store.rename(&id, &args.title)
+        },
         |out| Some((out.artifact.clone(), false)),
     )
-    .await?;
-    Ok(SurfaceResult::ok(json!(detail)))
+    .await;
+    let detail = reach.answer(renamed)?;
+    Ok(with_link(host, caller, SurfaceResult::ok(json!(detail))))
 }
 
 fn announce_delete(
@@ -166,7 +337,7 @@ async fn create(
     let store = store.clone();
     committed(host, move || store.create(req), announce_write)
         .await
-        .map(written)
+        .map(|out| with_link(host, caller, written(out)))
 }
 
 async fn update(
@@ -187,15 +358,39 @@ async fn update(
         expected_version: a.expected_version,
         edit,
     };
-    admit_words(host, store, caller, &req.artifact_id).await?;
-    let store = store.clone();
-    committed(host, move || store.update(req), announce_write)
-        .await
-        .map(written)
+    let mut reach = reach(host, store, caller, &req.artifact_id, true).await?;
+    if !reach.missing {
+        admit_words(host, store, caller, &req.artifact_id).await?;
+    }
+    let (store, fence) = (store.clone(), reach.fence.take());
+    let write = move || {
+        let _held = fence;
+        store.update(req)
+    };
+    let updated = committed(host, write, announce_write).await;
+    reach
+        .answer(updated)
+        .map(|out| with_link(host, caller, written(out)))
 }
 
-async fn list(store: &ArtifactStore, args: Value) -> Result<SurfaceResult, SurfaceResult> {
-    let a: ArtifactListArgs = decode(args)?;
+async fn list(
+    host: &Host,
+    store: &ArtifactStore,
+    caller: &Caller,
+    args: Value,
+) -> Result<SurfaceResult, SurfaceResult> {
+    let mut a: ArtifactListArgs = decode(args)?;
+    // Without other conversations the list is the caller's own, or that of a thread it started; the
+    // store's filters combine, so neither another filter nor a cursor widens it.
+    let named = a.thread_id.as_deref().map(ThreadId::new);
+    if !named.is_some_and(|thread| is_own_or_started(host, caller, &thread))
+        && let Err(refused) = others_readable(host, caller).await
+    {
+        if a.thread_id.is_some() {
+            return Err(refused);
+        }
+        a.thread_id = Some(caller.thread_id.as_str().to_owned());
+    }
     let query = ListArtifacts {
         thread_id: a.thread_id.map(ThreadId::new),
         project_id: a.project_id,
@@ -205,7 +400,13 @@ async fn list(store: &ArtifactStore, args: Value) -> Result<SurfaceResult, Surfa
     };
     let store = store.clone();
     let page = blocking(move || store.list(&query).map_err(store_refusal)).await?;
+    let machine = link_machine(host, caller);
     let mut value = json!({ "artifacts": page.artifacts });
+    for row in value["artifacts"].as_array_mut().into_iter().flatten() {
+        if let Some(link) = link_to(row, machine.as_deref()) {
+            row["link"] = link;
+        }
+    }
     if let Some(next) = page.next_cursor {
         value["nextCursor"] = json!(next);
     }
@@ -224,8 +425,14 @@ async fn delete(
         artifact_id: artifact_id(&a.artifact_id)?,
         expected_version: Some(a.expected_version),
     };
-    let store = store.clone();
-    let outcome = committed(host, move || store.delete(&req), announce_delete).await?;
+    let mut reach = reach(host, store, caller, &req.artifact_id, true).await?;
+    let (store, fence) = (store.clone(), reach.fence.take());
+    let write = move || {
+        let _held = fence;
+        store.delete(&req)
+    };
+    let deleted = committed(host, write, announce_delete).await;
+    let outcome = reach.answer(deleted)?;
     Ok(SurfaceResult::ok(json!({
         "deleted": true,
         "artifact": outcome.artifact,
@@ -233,7 +440,12 @@ async fn delete(
     })))
 }
 
-async fn read(store: &ArtifactStore, args: Value) -> Result<SurfaceResult, SurfaceResult> {
+async fn read(
+    host: &Host,
+    store: &ArtifactStore,
+    caller: &Caller,
+    args: Value,
+) -> Result<SurfaceResult, SurfaceResult> {
     let a: ArtifactReadArgs = decode(args)?;
     let id = artifact_id(&a.artifact_id)?;
     let max_bytes = a.max_bytes.unwrap_or(ARTIFACT_READ_DEFAULT_BYTES);
@@ -242,9 +454,11 @@ async fn read(store: &ArtifactStore, args: Value) -> Result<SurfaceResult, Surfa
             "maxBytes must be between 1 and {ARTIFACT_READ_MAX_BYTES}"
         )));
     }
+    let reach = reach(host, store, caller, &id, false).await?;
     let store = store.clone();
     let version = a.version;
-    let content = blocking(move || store.read(&id, version).map_err(store_refusal)).await?;
+    let read = blocking(move || store.read(&id, version).map_err(store_refusal)).await;
+    let content = reach.answer(read)?;
     let page = page_lines(
         &content.text,
         a.start_line,
@@ -253,7 +467,8 @@ async fn read(store: &ArtifactStore, args: Value) -> Result<SurfaceResult, Surfa
         max_bytes as usize,
     )
     .map_err(invalid)?;
-    Ok(SurfaceResult::ok(framed(&content, &page, &new_nonce())))
+    let answer = SurfaceResult::ok(framed(&content, &page, &new_nonce()));
+    Ok(with_link(host, caller, answer))
 }
 
 fn new_nonce() -> String {
@@ -429,8 +644,14 @@ async fn promote(
 ) -> Result<SurfaceResult, SurfaceResult> {
     let a: ArtifactPromoteArgs = decode(args)?;
     let key = request_key(store, caller, a.client_request_id.clone());
-    promote_with_key(host, store, &caller.thread_id, key, a, false).await
+    promote_with_key(host, store, &caller.thread_id, key, a, false)
+        .await
+        .map(|answer| with_link(host, caller, answer))
 }
+
+#[cfg(test)]
+#[path = "artifacts_access_tests.rs"]
+mod access_tests;
 
 #[cfg(test)]
 mod tests {

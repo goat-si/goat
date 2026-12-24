@@ -57,6 +57,7 @@ mod organize;
 mod peer_search;
 mod projects;
 mod provider_list;
+mod provider_list_compact;
 mod providers_worktrees;
 mod repo_map;
 mod schedules;
@@ -1770,7 +1771,12 @@ impl McpHost for McpSurface {
         _caller: &Caller,
         args: crate::api::HostStatusArgs,
     ) -> SurfaceResult {
-        crate::mcp::host_status::execute(self, args).await
+        let compact = args.compact == Some(true);
+        let mut answer = crate::mcp::host_status::execute(self, args).await;
+        if compact {
+            goat2_host_ports::mcp::host_status_compact::compact_answer(&mut answer);
+        }
+        answer
     }
 
     async fn mcp_host_diagnostics(
