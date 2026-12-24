@@ -75,14 +75,14 @@ final class BotFaceFactsTests: XCTestCase {
     }
 
     private let session: [String: Any] = [
-        "id": "session", "title": "Bot", "status": "idle", "latestAnswerExcerpt": "Done", "createdAt": "2026-12-23T09:00:00Z",
+        "id": "session", "title": "Bot", "status": "idle", "latestAnswerExcerpt": "Done", "latestRunOutcome": "completed", "createdAt": "2026-12-23T09:00:00Z",
         "updatedAt": "2026-12-23T10:00:00Z",
     ]
 
     private func worker(_ id: String, _ status: String, answered: Bool = false) -> [String: Any] {
         [
             "id": id, "title": id, "status": status, "launchedBy": ["kind": "agent", "threadId": "session"],
-            "latestAnswerExcerpt": answered ? "Done" : "", "createdAt": "2026-12-23T09:00:00Z", "updatedAt": "2026-12-23T11:00:00Z",
+            "latestAnswerExcerpt": answered ? "Done" : "", "latestRunOutcome": answered ? "completed" : "", "createdAt": "2026-12-23T09:00:00Z", "updatedAt": "2026-12-23T11:00:00Z",
         ]
     }
 
@@ -117,10 +117,86 @@ final class BotFaceFactsTests: XCTestCase {
 
     func testOfTwoWorkersThatEndTogetherTheFailedOneCounts() {
         func ended(_ status: String) -> BotFaceFacts.Conversation {
-            .init(card: ["status": status, "latestAnswerExcerpt": "Done"], createdAt: 1, userMessageAt: nil, completedAt: 7, updatedAt: 7)
+            .init(
+                card: ["status": status, "latestAnswerExcerpt": "Done", "latestRunOutcome": status == "idle" ? "completed" : status], createdAt: 1,
+                userMessageAt: nil, completedAt: 7, updatedAt: 7
+            )
         }
         XCTAssertEqual(BotFaceFacts.Work([ended("failed"), ended("idle")])?.ended?.didFail, true)
         XCTAssertEqual(BotFaceFacts.Work([ended("idle"), ended("failed")])?.ended?.didFail, true)
+    }
+
+    // MARK: - How a run ended
+
+    private func openChat() -> GoatBotFullViewModel {
+        let chat = GoatBotFullViewModel(service: PreviewGoatBotFullService())
+        chat.bot = GoatBotFullBot(
+            id: "b", name: "Bot", machineName: "Home", isConnected: true, chats: [GoatBotChat(id: "c", title: "Chat")],
+            chatTabsSupported: true, isMain: false, acceptsAttachments: true
+        )
+        return chat
+    }
+
+    private func page(_ lines: String) -> GoatBotChatSnapshot {
+        GoatBotPageProjection.project(
+            pageJSON: #"{"lines":[\#(lines)]}"#, activeMarkdownOverride: nil, botID: "b", chatID: "c", canOperate: true
+        )
+    }
+
+    private let halfAnAnswer = #"{"seq":2,"type":"item.completed","runId":"r","at":"2026-12-23T10:00:05Z","item":{"id":"i","type":"assistant_message","text":"Half an"}}"#
+
+    /// One run that stopped after half an answer or finished: on its card, which the list reads, and in the log, which the
+    /// open chat reads. The host copies the card's outcome from the log line.
+    private func statuses(card outcome: String?, log line: String) -> [String?] {
+        var card: [String: Any] = ["status": outcome == "failed" ? "failed" : "idle", "latestAnswerExcerpt": "Half an"]
+        card["latestRunOutcome"] = outcome
+        let chat = openChat()
+        let start = #"{"seq":1,"type":"run.started","runId":"r","at":"2026-12-23T10:00:00Z"},"#
+        chat.apply(snapshot: page(start + halfAnAnswer))
+        chat.apply(snapshot: page(start + halfAnAnswer + line))
+        XCTAssertEqual(chat.rows.map(\.text), ["Half an"])
+        return [
+            BotFaceFacts.Conversation(card: card, createdAt: 1, userMessageAt: nil, completedAt: 7, updatedAt: 7).status,
+            chat.faceMotion?.facts?.conversation?.status,
+        ]
+    }
+
+    private func end(_ fields: String) -> String {
+        #",{"seq":3,"type":"run.finished","runId":"r","at":"2026-12-23T10:00:06Z",\#(fields)}"#
+    }
+
+    func testOnlyARunThatCompletedCelebratesInTheListAndInTheChat() {
+        XCTAssertEqual(statuses(card: "completed", log: end(#""outcome":"completed""#)), ["completed", "completed"])
+        XCTAssertEqual(statuses(card: "failed", log: end(#""outcome":"failed","reason":"agent exited""#)), ["failed", "failed"])
+        XCTAssertEqual(statuses(card: "stopped_by_person", log: end(#""outcome":"interrupted","stoppedBy":"person""#)), ["idle", "idle"])
+        XCTAssertEqual(statuses(card: "unknown", log: end(#""outcome":"unknown""#)), ["idle", "idle"])
+    }
+
+    func testAnEndWithoutAnOutcomeIsNotCelebrated() {
+        XCTAssertEqual(statuses(card: nil, log: end(#""reason":"""#)), ["idle", "idle"])
+    }
+
+    /// The word that the turn is over can come before the page that says how.
+    func testTheChatWaitsForTheOutcomeOfThisTurnAndDoesNotUseTheLastOne() {
+        let chat = openChat()
+        chat.apply(snapshot: page(halfAnAnswer + end(#""outcome":"completed""#)))
+        XCTAssertEqual(chat.faceMotion?.facts?.conversation?.status, "completed")
+        chat.apply(.turnRunning(true))
+        chat.apply(.turnRunning(false))
+        XCTAssertEqual(chat.faceMotion?.facts?.conversation?.status, "idle")
+    }
+
+    func testAStoppedWorkerDoesNotMakeItsBotCelebrate() {
+        for text in ["Half", ""] {
+            let stopped = BotFaceFacts.Conversation(
+                card: ["status": "idle", "latestAnswerExcerpt": text, "latestRunOutcome": "stopped_by_person"], createdAt: 1,
+                userMessageAt: nil, completedAt: 7, updatedAt: 7
+            )
+            var failed = stopped
+            failed.asWorker = .failed
+            failed.completedAt = 6
+            XCTAssertEqual(BotFaceFacts.Work([failed, stopped])?.ended, .init(didFail: false, at: 7, wasStopped: true), "The newest end counts")
+        }
     }
 
     func testABotOfAnotherComputersHubSaysWhatItsCardSays() {

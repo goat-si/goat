@@ -117,6 +117,8 @@ The size of that face follows the room on the screen, by the same rule in both a
 | 360 x 780, 360 x 800 | 72 |
 | 393 x 851, 411 x 891, 412 x 915 | 96 |
 
+On iOS the note about the AI provider above the scan card counts as well, so the face there is 96, 72 or 56 points, whichever is the largest that leaves the sign-in buttons, the note and the whole scan card in view, and an iPhone 13 mini or SE shows none.
+
 ### 3.7 Size
 
 | Rendered size | Behaviour | Frame rate |

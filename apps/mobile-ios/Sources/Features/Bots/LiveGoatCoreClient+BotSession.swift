@@ -491,7 +491,8 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             hasUnreadAtOpen: readState.hasUnreadAtOpen,
             activityPlacement: projected.activityPlacement,
             personRequests: projected.personRequests,
-            hidesLiveReply: projected.hidesLiveReply
+            hidesLiveReply: projected.hidesLiveReply,
+            lastRunEnd: projected.turnRunning ? nil : projected.lastRunEnd ?? botCardRunEnd(confirmed, chatID: chatID)
         )
     }
 

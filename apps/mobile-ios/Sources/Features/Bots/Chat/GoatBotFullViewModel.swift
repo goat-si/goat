@@ -37,7 +37,14 @@ public final class GoatBotFullViewModel {
     /// A recoverable failure while rows stay on screen.
     public internal(set) var banner: String?
     public internal(set) var liveStatus: GoatBotLivePhase?
-    public internal(set) var turnRunning = false { didSet { if oldValue, !turnRunning { face.turnEndedAt = Date() } } }
+    public internal(set) var turnRunning = false {
+        didSet {
+            if oldValue, !turnRunning { face.turnEndedAt = Date() }
+            if turnRunning, lastRunEnd != nil { lastRunEnd = nil }
+        }
+    }
+    /// Nil until the computer says how the turn ended, which can be after the turn is over here.
+    var lastRunEnd: GoatBotRunEnd?
     @ObservationIgnored let face = GoatBotChatFace()
     public internal(set) var stopPending = false
     public var composerText = "" {
@@ -476,6 +483,7 @@ public final class GoatBotFullViewModel {
         resetUnreadStateForChatSwitch()
         liveStatus = nil
         turnRunning = false
+        lastRunEnd = nil
         face.turnEndedAt = nil
         stopPending = false
         snapshotActiveWork = []
@@ -561,6 +569,7 @@ public final class GoatBotFullViewModel {
         }
         if liveStatus != snapshot.liveStatus { liveStatus = snapshot.liveStatus }
         if turnRunning != snapshot.turnRunning { turnRunning = snapshot.turnRunning }
+        if lastRunEnd != snapshot.lastRunEnd { lastRunEnd = snapshot.lastRunEnd }
         syncRunningProviderState(turnRunning: snapshot.turnRunning, snapshotProviderInstanceID: snapshot.activeTurnProviderInstanceID)
         if !snapshot.turnRunning, stopPending { stopPending = false }
         if snapshotActiveWork != snapshot.activeWork { snapshotActiveWork = snapshot.activeWork }

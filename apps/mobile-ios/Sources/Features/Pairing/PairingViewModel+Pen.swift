@@ -307,18 +307,20 @@ extension PairingViewModel {
         }
     }
 
-    /// Inspects an OS-camera invite before anything dials (IncomingPenLinkCard.tsx:16-31).
+    /// Inspects an OS-camera invite before anything dials (IncomingPenLinkCard.tsx:16-31). The card is there since the page
+    /// opened, so the person may have cancelled it before or meanwhile.
     func inspectIncomingLink() async {
-        guard let link = route.penDeepLink else { return }
+        guard let link = route.penDeepLink, incomingLink == .loading else { return }
         incomingLinkProblem = nil
         guard let payload = incomingPenPayload(link) else {
             incomingLink = .invalid
             return
         }
-        incomingLink = .loading
         do {
-            incomingLink = .ready(machine: try await services.pen.inspectInvite(payload: payload))
+            let machine = try await services.pen.inspectInvite(payload: payload)
+            if incomingLink == .loading { incomingLink = .ready(machine: machine) }
         } catch {
+            guard incomingLink == .loading else { return }
             incomingLinkProblem = error as? PairingFailureReason
             incomingLink = .invalid
         }
