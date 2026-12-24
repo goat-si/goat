@@ -26,22 +26,13 @@ export type StepDownHandler = (
   targetNodeId?: string,
 ) => void | FleetHubMutationResult | Promise<void | FleetHubMutationResult>;
 
-/** Monochrome Hub badge (FE-COLOR-RESTRAINT-01). */
-export function HubBadge({ compact = false }: { readonly compact?: boolean }) {
+/** The Hub's role beside its name, as text in full ink. */
+export function HubBadge() {
   const webT = useWebT();
   return (
     <span
       data-machine-hub-badge=""
-      style={{
-        alignItems: "center",
-        backgroundColor: INK,
-        borderRadius: 999,
-        display: "inline-flex",
-        flexShrink: 0,
-        paddingBlock: compact ? 1 : 2,
-        paddingInline: compact ? 6 : 8,
-        ...mText(12, 16, "var(--goat2-primary-ink, #FFFFFF)", 600),
-      }}
+      style={{ flexShrink: 0, ...mText(12, 16, INK, 600) }}
     >
       {webT("settings.machines.hub.badge")}
     </span>

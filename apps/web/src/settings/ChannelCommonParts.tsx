@@ -63,18 +63,7 @@ export function ChannelModePill({ platform, mode }: { readonly platform: Channel
       ? platform === "telegram" ? "settings.channels.mode.telegramDeepLink" : "settings.channels.mode.oauth"
       : platform === "slack" ? "settings.channels.mode.slackByob"
         : platform === "telegram" ? "settings.channels.mode.telegramByob" : "settings.channels.mode.byob";
-  return (
-    <span
-      data-channel-mode-pill={mode}
-      style={{
-        display: "inline-flex", alignItems: "center", padding: "2px 8px", borderRadius: 999,
-        backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F3F3F3))",
-        border: `1px solid ${BORDER}`, ...text(12, MUTED, 500), whiteSpace: "nowrap",
-      }}
-    >
-      {t(key)}
-    </span>
-  );
+  return <StatusPill data-channel-mode-pill={mode} label={t(key)} />;
 }
 
 export function ChannelPrimaryButton({ children, onClick, disabled, dataAttr }: {

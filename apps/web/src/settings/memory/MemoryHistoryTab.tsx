@@ -49,13 +49,6 @@ const MONO_FONT = "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospa
 const CARD_STYLE: CSSProperties = {
   ...CARD_SURFACE,
 };
-const PILL_STYLE: CSSProperties = {
-  backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-  border: "1px solid var(--goat2-border, #ECECEC)",
-  borderRadius: 999,
-  padding: "1px 8px",
-  whiteSpace: "nowrap",
-};
 
 function ChevronGlyph({ open }: { readonly open: boolean }) {
   return (
@@ -434,7 +427,7 @@ export function MemoryHistoryTab({
                             <span style={{ ...text(14, INK, 500), fontVariantNumeric: "tabular-nums", maxWidth: "65ch" }}>
                               {formatRunFactsSummary(run)}
                             </span>
-                            <span style={{ ...text(12, MUTED, 500), ...PILL_STYLE, fontVariantNumeric: "tabular-nums" }}>
+                            <span style={{ ...text(12, MUTED), fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
                               {fileCountLabel}
                             </span>
                           </div>
@@ -446,9 +439,12 @@ export function MemoryHistoryTab({
                             <span aria-hidden="true" style={text(12, FAINT)}>·</span>
                             <span style={{ overflowWrap: "anywhere" }}>{actorDetail}</span>
                             {run.revertedBy ? (
-                              <span data-memory-run-reverted="" style={{ ...PILL_STYLE, border: "1px solid var(--goat2-border-strong, #DFDFDF)", ...text(12, MUTED, 600) }}>
-                                {webT("settings.memory.history.revertedBadge")}
-                              </span>
+                              <>
+                                <span aria-hidden="true" style={text(12, FAINT)}>·</span>
+                                <span data-memory-run-reverted="" style={{ ...text(12, INK, 500), whiteSpace: "nowrap" }}>
+                                  {webT("settings.memory.history.revertedBadge")}
+                                </span>
+                              </>
                             ) : null}
                           </div>
                         </div>

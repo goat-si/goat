@@ -53,11 +53,7 @@ function PeerStatusBadge({ peer }: { readonly peer: MemoryPeerDisplay }) {
         display: "inline-flex",
         alignItems: "center",
         gap: 6,
-        backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-        border: "1px solid var(--goat2-border, #ECECEC)",
-        borderRadius: 999,
-        padding: "2px 9px",
-        ...text(12, INK, 600),
+        ...text(12, MUTED),
         whiteSpace: "nowrap",
       }}
     >

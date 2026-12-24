@@ -24,6 +24,10 @@ Rows of threads and bots read as two quiet lines. Pages made of cards show light
 - A card one line high takes `--radius-control` (`STRIP_SURFACE`, `.bh-strip`). The 16px card corner made it a capsule.
 - Plain facts of the bot inspector (counts, cadence, kind and source of a wait, online count, roles, the machine of a task) are quiet text (`.bh-fact`). A worker source that opens a thread stays a button.
 - The states in the top strip of Fleet are text with their dot. None of them was a control.
+- States in Settings, Routines, Memory and the machine tables are quiet text with a dot when the state has a colour. A failure also colours its words. `StatusPill` keeps its name, because about 40 files use it, and copies written by hand now follow the same look. The sign-in panels in `auth/` and `hosted/` use it for plain states only.
+- Facts side by side have a middle dot between them (`FactRow`).
+- A bot that needs you shows one dot at the end of its row. The dot on its face is hidden there and stays everywhere else.
+- Kept as they were: plan names, filters, keyboard keys, number badges, chips that hold a button.
 
 ## Proof before the merge of lane A (2026-12-24)
 

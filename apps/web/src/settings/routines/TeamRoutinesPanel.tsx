@@ -14,6 +14,7 @@ import {
   PRIMARY_BUTTON,
   SECONDARY_BUTTON,
   SELECT_STYLE,
+  FactRow,
   StatusPill,
   SUBTLE_BOX_STYLE,
 } from "../projects/styles.tsx";
@@ -209,14 +210,14 @@ function TeamRoutineCard({
       <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
         <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 8, flex: "1 1 320px" }}>
           <div style={text(14, INK, 600)}>{spec.name}</div>
-          <div style={BADGE_ROW}>
+          <FactRow>
             <StatusPill label={formatRoutineSchedule(scheduledRoutine ? scheduledRoutine.schedule : toRoutineSchedule(spec.schedule), locale)} />
             <StatusPill label={sourceLabel} tone={scheduledRoutine ? "ready" : "muted"} />
             {spec.sourceFile ? <StatusPill label={t("settings.routines.team.sourceFile", { file: spec.sourceFile })} /> : null}
             <StatusPill label={t("settings.routines.team.parallelBadge", { count: spec.maxParallelSteps })} />
             <StatusPill label={t("settings.routines.team.stepsBadge", { count: spec.steps.length })} />
             {spec.gateScript ? <StatusPill label={t("settings.routines.gate.configuredBadge")} /> : null}
-          </div>
+          </FactRow>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           {scheduledRoutine ? (
@@ -339,10 +340,10 @@ function TeamRoutineCard({
                       >
                         {step.prompt}
                       </div>
-                      <div style={BADGE_ROW}>
+                      <FactRow>
                         <StatusPill label={failurePolicyLabel(step.onFailure, t)} />
                         {step.gateScript ? <StatusPill label={t("settings.routines.gate.configuredBadge")} /> : null}
-                      </div>
+                      </FactRow>
                       {dependencies.length > 0 ? (
                         <div style={{ ...MONO_TEXT, ...text(12, FAINT) }}>
                           {t("settings.routines.team.dependsOn", { deps: dependencies.join(", ") })}

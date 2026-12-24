@@ -276,20 +276,7 @@ export function RoutineRowCard({
         <div style={{ flex: "1 1 320px", minWidth: 0, display: "flex", flexDirection: "column", gap: 6 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <span style={text(14, INK, 600)}><CardPreview text={routine.title} /></span>
-            <span
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                border: "1px solid var(--goat2-border, #ECECEC)",
-                borderRadius: 999,
-                padding: "2px 8px",
-                fontVariantNumeric: "tabular-nums",
-                ...text(12, INK, 500),
-              }}
-            >
-              {scheduleSummary}
-            </span>
+            <StatusPill label={scheduleSummary} />
             {routine.projectTitle ? <span className="rt-project" style={text(12, MUTED, 500)}><CardPreview text={routine.projectTitle} /></span> : null}
           </div>
 

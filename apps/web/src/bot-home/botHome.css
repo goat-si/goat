@@ -64,16 +64,6 @@
   padding: 2px 7px;
   white-space: nowrap;
 }
-.bh-chip .bh-dot {
-  box-shadow: none;
-  height: 7px;
-  width: 7px;
-}
-.bh-chip[data-tone="ink"] {
-  background: var(--goat2-surface-muted, #F3F3F3);
-  border-color: var(--goat2-border, #ECECEC);
-  color: var(--goat2-ink, #0D0D0D);
-}
 .bh-chip[data-tone="compact"] {
   min-height: 20px;
   padding: 1px 7px;
@@ -267,15 +257,13 @@
   white-space: nowrap;
 }
 .bh-row-meta[data-tone="strong"] { color: var(--goat2-ink, #0D0D0D); font-weight: 500; }
-/* UX audit R5: in a narrow row the bot's name wins; its Needs you / Working chip keeps only its dot or icon, with the
+/* The row's end says once that a bot needs you, so its face carries no second dot here. */
+.bh-row-meta .bh-dot { box-shadow: none; }
+.bh-row [data-needs-you-dot] { display: none; }
+/* UX audit R5: in a narrow row the bot's name wins; its Needs you / Working state keeps only its dot or icon, with the
    word in the tooltip and in the row's accessible name. */
 @container bh-row (max-width: 279.98px) {
-  .bh-row-meta.bh-chip {
-    justify-content: center;
-    min-width: 22px;
-    padding-inline: 6px;
-  }
-  .bh-row-meta .bh-chip-label {
+  .bh-row-meta .bh-row-state {
     clip-path: inset(50%);
     height: 1px;
     overflow: hidden;

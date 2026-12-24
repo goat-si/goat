@@ -393,13 +393,9 @@ export function MachinesHomeSubpage({
               <span
                 style={{
                   alignItems: "center",
-                  backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                  borderRadius: 999,
                   display: "inline-flex",
                   gap: 6,
-                  paddingBlock: 2,
-                  paddingInline: 9,
-                  ...mText(12, 16, INK, 500),
+                  ...mText(12, 16, MUTED),
                 }}
               >
                 {badgeDot === null ? null : (
@@ -475,7 +471,7 @@ export function MachinesHomeSubpage({
               <div style={{ alignItems: "center", display: "flex", gap: 10 }}>
                 <Laptop size={18} />
                 <div style={mText(14, 20, INK, 600)}>{home?.name ?? overview.hubName}</div>
-                {machines.length >= 2 ? <HubBadge compact /> : null}
+                {machines.length >= 2 ? <HubBadge /> : null}
               </div>
             ) : (
               <p data-home-unassigned-note="" style={{ margin: 0, ...mText(13, 18, MUTED) }}>

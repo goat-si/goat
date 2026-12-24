@@ -238,7 +238,7 @@ One scale for every surface. New code uses the token, never a literal between tw
 | `--radius-bubble` | `18px` | The person's message, bot bubbles (`6px` where two bubbles touch) |
 | `--radius-composer` | `20px` | Composer and whatever is attached to it |
 
-- **No new capsules.** Full rounding is for the send button, switches, avatars, status dots and bot faces. Labelled buttons, chips, tabs and filters use `--radius-control`.
+- **No new capsules.** Full rounding is for the send button, switches, avatars, status dots and bot faces. Labelled buttons, chips, tabs and filters use `--radius-control`. A state or a plain fact (Connected, Daily at 08:30, This computer) is quiet text without a fill or border, with a dot when the state has a colour, and a failure also colours its words.
 - **One segmented control.** Every choice of one among a few uses the shared segmented component: track `--segment-track` (`#E0E4EB` / `#1C1E23`) without a border, thumb `--segment-thumb` (`#FDFDFE` / `#363940`) without a shadow.
 - **One selected row.** Threads, bots, settings, inbox and every other list mark the chosen row with `--surface-row-selected` alone: no border, no shadow, no white keycap.
 

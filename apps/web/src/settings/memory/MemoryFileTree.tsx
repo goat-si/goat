@@ -216,10 +216,6 @@ export function MemoryFileTree({
                 data-memory-filing-tag=""
                 style={{
                   ...text(12, FAINT),
-                  backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                  border: "1px solid var(--goat2-border, #ECECEC)",
-                  borderRadius: 999,
-                  padding: "0 5px",
                   whiteSpace: "nowrap",
                   flexShrink: 0,
                 }}
@@ -478,10 +474,6 @@ export function MemoryFileTree({
                       <span
                         data-memory-conflict-pill=""
                         style={{
-                          backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                          border: "1px solid var(--goat2-status-warn, #C27A0E)",
-                          borderRadius: 999,
-                          padding: "0 6px",
                           ...text(12, "var(--goat2-status-warn, #C27A0E)", 600),
                           fontVariantNumeric: "tabular-nums",
                         }}

@@ -123,7 +123,7 @@ export function RoutineCreationCard({
         }}
       >
         <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
             <StatusPill label={copy.cardCreatedBadge} tone="info" dot />
             <StatusPill
               label={routine.enabled ? copy.enabledText : copy.pausedText}

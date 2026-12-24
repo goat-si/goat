@@ -266,11 +266,8 @@ function RouteBadge({ machine }: { readonly machine: FleetMachine }) {
     <span
       data-machine-route-badge={kind}
       style={{
-        ...mText(12, 16, MUTED, 500),
-        borderRadius: 999,
-        boxShadow: "var(--goat2-border) 0px 0px 0px 1px inset",
+        ...mText(12, 16, MUTED),
         flexShrink: 0,
-        paddingInline: 7,
       }}
     >
       {webT(`settings.machines.route.${kind}`)}
@@ -581,7 +578,7 @@ function MachineList(props: {
             <span style={{ ...mText(13, 18, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {machine.status.machine.name}
             </span>
-            {isHubRow ? <HubBadge compact /> : null}
+            {isHubRow ? <HubBadge /> : null}
           </div>
           <div
             style={{
