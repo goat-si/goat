@@ -196,6 +196,16 @@ impl ArtifactStore {
         let Some((artifact_id, version)) = found else {
             return Ok(None);
         };
+        if let Some((text, truncated)) =
+            search::stored_summary(&*self.reader()?, version_id.as_str(), &artifact_id)?
+        {
+            return Ok(Some(ArtifactPreview {
+                artifact_id: ArtifactId::new(artifact_id),
+                version_id: version_id.clone(),
+                text,
+                truncated,
+            }));
+        }
         let content = match self.read(&ArtifactId::new(artifact_id), Some(version)) {
             Ok(content) => content,
             Err(e) if e.code == Code::Busy => return Err(e),
