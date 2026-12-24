@@ -100,6 +100,8 @@ struct SecretRequestForm: Equatable, CustomStringConvertible, CustomReflectable 
     var card: [String: String] = [:]
     /// The composer key the value came from. It is dropped once it was used.
     var readyID: UUID?
+    /// The 1Password account a typed op:// reference is read from, when there are several.
+    var accountID: String?
 
     var description: String { "<redacted>" }
     var customMirror: Mirror { Mirror(self, children: [:]) }

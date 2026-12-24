@@ -110,6 +110,11 @@ impl WsHost for Host {
     fn mcp_oauth_api(&self) -> Option<Arc<dyn goat2_host_ports::mcp_oauth::McpOAuthApi>> {
         Some(self.inner.mcp.oauth()?.clone())
     }
+    fn google_disconnect_api(
+        &self,
+    ) -> Option<Arc<dyn goat2_host_ports::google_disconnect::GoogleDisconnectApi>> {
+        Some(Arc::new(self.clone()))
+    }
     fn channel_oauth_callback_api(
         &self,
     ) -> Option<Arc<dyn goat2_host_ports::api::ChannelOAuthCallbackApi>> {
@@ -507,6 +512,10 @@ impl WsHost for Host {
 
     fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
         self.providers_subscribe()
+    }
+
+    fn takes_sealed_answers(&self) -> bool {
+        self.secret_intake().is_some()
     }
 
     fn provider_handoff(&self) -> bool {

@@ -81,32 +81,64 @@ export function filterArchivedLedgerRows(
   return visible.length === rows.length ? rows : visible;
 }
 
+export type BotActivityBucket = "needs_you" | "running" | "slack" | "done";
+
+/** A card's bucket, read as the Tasks list reads it: failed work, and work the ledger says waits for the person, is
+ * Needs you. */
+function cardBucket(card: ThreadCard, row: BotWorkRow | undefined): BotActivityBucket {
+  const listed = botTaskBucket(card);
+  if (listed === "needs_you" || listed === "failed" || (listed === "running" && row?.state === "waiting_for_you")) return "needs_you";
+  if (listed === "done") return "done";
+  return isSlackConversation(card) ? "slack" : "running";
+}
+
+/** The bucket of ledger work no card here lists: queued work is Running; finished work counts nowhere. */
+function rowBucket(row: BotWorkRow): BotActivityBucket | null {
+  return row.state === "done" ? null : row.state === "waiting_for_you" ? "needs_you" : "running";
+}
+
 /**
- * The four Activity buckets, each piece of work in exactly one, read as the Tasks list reads it: a failed thread or one
- * the work ledger says waits for the person is Needs you; queued ledger work with no card yet is Running. The ledger
- * rows come only from a host that keeps the ledger.
+ * The four Activity buckets, each piece of work in exactly one. The ledger rows come only from a host that keeps the
+ * ledger.
  */
 export function botActivityCounts(workers: readonly ThreadCard[], work?: ReadonlyArray<BotWorkRow>): BotActivityCounts {
   const rows = work ?? [];
-  let needsYou = 0;
-  let running = 0;
-  let slack = 0;
-  let done = 0;
+  const counts = { needs_you: 0, running: 0, slack: 0, done: 0 };
   const matched = new Set<BotWorkRow>();
   for (const card of workers) {
     const row = ledgerRowOf(card, rows);
     if (row) matched.add(row);
-    const listed = botTaskBucket(card);
-    const bucket = listed === "running" && row?.state === "waiting_for_you" ? "needs_you" : listed;
-    if (bucket === "needs_you" || bucket === "failed") needsYou++;
-    else if (bucket === "done") done++;
-    else if (isSlackConversation(card)) slack++;
-    else running++;
+    counts[cardBucket(card, row)]++;
   }
   for (const row of rows) {
-    if (matched.has(row) || row.state === "done") continue;
-    if (row.state === "waiting_for_you") needsYou++;
-    else running++;
+    const bucket = matched.has(row) ? null : rowBucket(row);
+    if (bucket) counts[bucket]++;
   }
-  return { needsYou, running, slack, done };
+  return { needsYou: counts.needs_you, running: counts.running, slack: counts.slack, done: counts.done };
+}
+
+export interface BotActivityView extends BotActivitySplit {
+  /** The ledger rows for the Tasks list. */
+  readonly work: ReadonlyArray<BotWorkRow> | undefined;
+}
+
+/**
+ * What the Activity lists show: everything, or exactly what one count counted (#7221). The Tasks list draws a ledger row
+ * that matches none of its cards as work of its own, so the row of a card that is filtered out, or listed under Slack,
+ * leaves with that card.
+ */
+export function filterBotActivity(workers: readonly ThreadCard[], work: ReadonlyArray<BotWorkRow> | undefined, bucket: BotActivityBucket | null): BotActivityView {
+  const rows = work ?? [];
+  const matched = new Set<BotWorkRow>();
+  const listed = new Set<BotWorkRow>();
+  const shown: ThreadCard[] = [];
+  for (const card of workers) {
+    const row = ledgerRowOf(card, rows);
+    if (row) matched.add(row);
+    if (bucket !== null && cardBucket(card, row) !== bucket) continue;
+    shown.push(card);
+    if (row && !isSlackConversation(card)) listed.add(row);
+  }
+  const kept = rows.filter((row) => (matched.has(row) ? listed.has(row) : bucket === null || rowBucket(row) === bucket));
+  return { ...splitBotActivity(shown), work: kept.length === rows.length ? work : kept };
 }

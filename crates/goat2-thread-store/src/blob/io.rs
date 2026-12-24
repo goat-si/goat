@@ -31,7 +31,7 @@ pub fn write_blob(
     })
 }
 
-pub(super) fn valid_blob_name(name: &str) -> bool {
+pub(crate) fn valid_blob_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 255
         && !name.starts_with('.')

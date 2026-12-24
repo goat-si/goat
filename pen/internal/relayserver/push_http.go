@@ -322,12 +322,23 @@ func (s *Server) handlePushRegister(w http.ResponseWriter, r *http.Request, devi
 		http.Error(w, "bad signature", http.StatusUnauthorized)
 		return
 	}
-	if status, msg := s.pushEntitlement(r, b.AccountID, signPub, false); status != 0 {
-		http.Error(w, msg, status)
-		return
+	var (
+		at  int64
+		err error
+	)
+	for {
+		// Read before the check: an account erased after it makes register refuse, and the entitlement is checked again.
+		erasures := s.Push.erasures.Load()
+		if status, msg := s.pushEntitlement(r, b.AccountID, signPub, false); status != 0 {
+			http.Error(w, msg, status)
+			return
+		}
+		at, err = s.Push.register(pushRegistration{account: b.AccountID, device: deviceID, platform: b.Platform, env: b.Environment,
+			token: b.PushToken, owner: string(signPub), tsMs: b.TS, erasures: erasures})
+		if !errors.Is(err, errPushErased) {
+			break
+		}
 	}
-	at, err := s.Push.register(pushRegistration{account: b.AccountID, device: deviceID, platform: b.Platform, env: b.Environment,
-		token: b.PushToken, owner: string(signPub), tsMs: b.TS})
 	if err != nil {
 		pushRegistryStatus(w, err)
 		return

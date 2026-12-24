@@ -382,6 +382,7 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         this.phoneSubs.add(frame.subId);
         this.emit({ type: "phones", subId: frame.subId, phones: [...this.phoneList] });
         for (const [pairingId, pairing] of this.phonePairings) this.emit({ type: "phone_pairing", subId: frame.subId, pairingId, ...pairing });
+        if (this.machineCheck !== null) this.emit({ type: "machine_check_code", subId: frame.subId, ...this.machineCheck });
         return;
       case "subscribe_pull_request":
       case "subscribe_pull_request_refreshes":
@@ -643,9 +644,10 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
     }
     // Commands that carry secrets or paths are refused before the dedupe cache, so the cache never
     // keeps their arguments (and a reused request id gets the refusal, not a conflict). A set_provider_instance
-    // without config or environment carries only id, driver, name and agent: the provider scenes serve it.
+    // without config or environment carries only id, driver, name and agent, and Claude's auto-compact window is a
+    // plain number the real host lists too: the provider scenes serve both.
     const carriesValues = frame.type === "set_provider_instance"
-      && (Object.keys(frame.config ?? {}).length > 0 || (frame.environment ?? []).length > 0);
+      && (Object.keys(frame.config ?? {}).some((key) => key !== "autoCompactWindow") || (frame.environment ?? []).length > 0);
     if (frame.type === "provider_auth_respond" || frame.type === "answer_secret_request" || frame.type === "answer_secret_envelope" || carriesValues) {
       this.emit({ ...this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`), reqId: frame.reqId } as CommandResult);
       return;

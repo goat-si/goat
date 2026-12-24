@@ -217,11 +217,14 @@ public struct PenPairingOpenedRecord: Sendable, Equatable {
     public let handleID: String
     public let sasCode: String
     public let peerAddress: String?
+    /// The 32 bytes behind the six digits. The proof of the approval key is made over them.
+    public let sasB64: String?
 
-    public init(handleID: String, sasCode: String, peerAddress: String? = nil) {
+    public init(handleID: String, sasCode: String, peerAddress: String? = nil, sasB64: String? = nil) {
         self.handleID = handleID
         self.sasCode = sasCode
         self.peerAddress = peerAddress
+        self.sasB64 = sasB64
     }
 }
 

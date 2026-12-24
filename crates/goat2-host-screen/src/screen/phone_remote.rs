@@ -421,6 +421,8 @@ pub fn remote_method(method: PhoneMethod) -> Result<RemotePhoneMethod, PhoneErro
         PhoneMethod::PhoneReleaseHid => RemotePhoneMethod::ReleaseHid,
         PhoneMethod::PhoneEmergencyStop => RemotePhoneMethod::EmergencyStop,
         PhoneMethod::PhoneBatch => RemotePhoneMethod::Batch,
+        PhoneMethod::PhoneListApps => RemotePhoneMethod::ListApps,
+        PhoneMethod::PhoneAssert => RemotePhoneMethod::Assert,
         PhoneMethod::PhoneFillSecret | PhoneMethod::PhoneFillLogin => {
             return Err(PhoneError::not_sent(
                 "secret_fill_remote_refused",
@@ -470,6 +472,8 @@ fn cell_method(method: RemotePhoneMethod) -> PhoneMethod {
         RemotePhoneMethod::ReleaseHid => PhoneMethod::PhoneReleaseHid,
         RemotePhoneMethod::EmergencyStop => PhoneMethod::PhoneEmergencyStop,
         RemotePhoneMethod::Batch => PhoneMethod::PhoneBatch,
+        RemotePhoneMethod::ListApps => PhoneMethod::PhoneListApps,
+        RemotePhoneMethod::Assert => PhoneMethod::PhoneAssert,
     }
 }
 
@@ -487,6 +491,15 @@ fn transport_error(failure: RemotePhoneTransportError, method: RemotePhoneMethod
         }
         "computer_use_emergency_stopped" => {
             "The person's emergency stop is active on this machine; they resume it from the stop banner before input goes to another machine's phone. Nothing was sent."
+        }
+        "remote_phone_refused"
+            if !failure.sent
+                && matches!(
+                    method,
+                    RemotePhoneMethod::ListApps | RemotePhoneMethod::Assert
+                ) =>
+        {
+            "The phone's machine runs an older GOAT 2 without this call, or does not let this machine use its phones; nothing was sent."
         }
         "remote_phone_refused" if !failure.sent => {
             "The phone's machine does not let this machine use its phones (a full peer with thread control is needed); nothing was sent."
@@ -593,6 +606,18 @@ fn refusal_text(code: &str) -> (&'static str, Option<&'static str>) {
         "device_paused" | "control_disabled" | "device_control_unapproved" => (
             "That machine has paused this phone or keeps it read-only.",
             Some("Ask the person there to resume or allow control in its Device panel."),
+        ),
+        "ambiguous_app" => (
+            "Several apps on that phone match the name.",
+            Some("Call phone.listApps({ query }) on that phone and pass one bundleId."),
+        ),
+        "app_not_found" => (
+            "No app on that phone has the name or bundle ID.",
+            Some("Call phone.listApps({ query }) on that phone and pass one bundleId."),
+        ),
+        "assertion_failed" => (
+            "phone.assert failed on that phone; detail names the condition.",
+            Some("Call phone.observe() to see the current screen before acting."),
         ),
         "remote_phone_unavailable" => (
             "That machine serves no remote phone calls (update GOAT 2 there).",

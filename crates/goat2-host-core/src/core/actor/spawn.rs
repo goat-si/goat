@@ -10,6 +10,7 @@ pub(super) fn msg_part(msg: &Msg) -> u8 {
         Msg::BotReceipt(..)
         | Msg::Fenced(..)
         | Msg::Ceiling(..)
+        | Msg::StopForPurge { .. }
         | Msg::Delete(..)
         | Msg::DeleteIdle(..)
         | Msg::Forget
@@ -225,6 +226,13 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
                     None => *inner,
                 },
                 msg => msg,
+            };
+            let msg = match actor.purge_refusal(&msg) {
+                Some(refusal) => {
+                    refuse(msg, &|| refusal.clone());
+                    continue;
+                }
+                None => msg,
             };
             let Some((msg, mutation)) = writes.enter(&mut actor, msg, deadline.is_some()).await
             else {

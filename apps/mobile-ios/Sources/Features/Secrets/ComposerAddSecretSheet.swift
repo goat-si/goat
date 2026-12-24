@@ -8,6 +8,10 @@ struct ComposerAddSecretSheet: View {
     @Environment(\.dismiss) private var dismiss
     let store: PendingComposerSecretsStore
     let scope: String
+    /// The 1Password accounts of the thread's machine. Empty when it reports none.
+    var loadAccounts: () async -> [OnePasswordAccount] = { [] }
+    @State private var accounts: [OnePasswordAccount] = []
+    @State private var accountID: String?
     @State private var source = Source.value
     @State private var name = ""
     @State private var value = ""
@@ -16,7 +20,7 @@ struct ComposerAddSecretSheet: View {
     private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var canAdd: Bool {
         ComposerSecretScanner.isValidName(trimmedName)
-            && (source == .value ? !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : Self.isOnePasswordReference(reference))
+            && (source == .value ? !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : OnePasswordReference.isValid(reference))
     }
 
     var body: some View {
@@ -27,6 +31,8 @@ struct ComposerAddSecretSheet: View {
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
             .onChange(of: name) { _, typed in moveKeyOutOfName(typed) }
+            .task { accounts = await loadAccounts() }
+            .onChange(of: accountID) { old, new in reference = Self.moved(reference, from: account(old), to: account(new)) }
     }
 
     private var content: some View {
@@ -46,13 +52,25 @@ struct ComposerAddSecretSheet: View {
             } else {
                 SecretEntryField(label: "op://vault/item/field", text: $reference, isMasked: false)
             }
-            Text(hint)
-                .goatScaledFont(size: 13)
-                .foregroundStyle(isNameRefused ? palette.danger.color : palette.foregroundMuted.color)
-                .frame(maxWidth: .infinity, minHeight: 68, alignment: .topLeading)
+            VStack(alignment: .leading, spacing: 4) {
+                if source == .onePassword, accounts.count > 1 { SecretAccountMenu(accounts: accounts, accountID: $accountID) }
+                Text(hint)
+                    .goatScaledFont(size: 13)
+                    .foregroundStyle(isNameRefused ? palette.danger.color : palette.foregroundMuted.color)
+            }
+            .frame(maxWidth: .infinity, minHeight: accounts.count > 1 ? 116 : 68, alignment: .topLeading)
             SecretPillButton(title: SecretVaultL10n.pick("메시지에 추가", "Add to message"), isPrimary: true, isDisabled: !canAdd, fillsWidth: true, action: add)
         }
         .padding(24)
+    }
+
+    private func account(_ id: String?) -> OnePasswordAccount? { accounts.first { $0.id == id } }
+
+    /// Starts the reference with the vault of the chosen account. What the person typed stays.
+    static func moved(_ reference: String, from old: OnePasswordAccount?, to new: OnePasswordAccount?) -> String {
+        func start(_ account: OnePasswordAccount?) -> String { account?.vault.map { "op://\($0)/" } ?? "" }
+        let typed = reference.trimmingCharacters(in: .whitespacesAndNewlines)
+        return typed.isEmpty || typed == start(old) ? start(new) : reference
     }
 
     private var isNameRefused: Bool { !trimmedName.isEmpty && !ComposerSecretScanner.isValidName(trimmedName) }
@@ -82,11 +100,5 @@ struct ComposerAddSecretSheet: View {
         dismiss()
     }
 
-    /// `isOnePasswordReference` (packages/contracts/src/secretReference.ts).
-    static func isOnePasswordReference(_ raw: String) -> Bool {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.utf16.count <= 1024 else { return false }
-        let name = "[A-Za-z0-9._-](?:[A-Za-z0-9 ._-]*[A-Za-z0-9._-])?"
-        return text.range(of: "^op://\(name)(?:/\(name)){2,3}(?:\\?[a-z-]+=[A-Za-z0-9_-]+)?$", options: .regularExpression) != nil
-    }
+    static func isOnePasswordReference(_ raw: String) -> Bool { OnePasswordReference.isValid(raw) }
 }

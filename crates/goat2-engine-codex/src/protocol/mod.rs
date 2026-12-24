@@ -181,6 +181,9 @@ pub mod methods {
     /// CodexAdapterV2.ts:4081,5606,6403).
     pub const THREAD_GOAL_SET: &str = "thread/goal/set";
     pub const THREAD_GOAL_GET: &str = "thread/goal/get";
+    /// Experimental (checked with 0.180.0): `disabled` keeps a thread out of Codex's memories.
+    pub const THREAD_MEMORY_MODE_SET: &str = "thread/memoryMode/set";
+    pub const THREAD_DELETE: &str = "thread/delete";
     pub const THREAD_BACKGROUND_TERMINALS_LIST: &str = "thread/backgroundTerminals/list";
     pub const THREAD_GOAL_CLEAR: &str = "thread/goal/clear";
     pub const ACCOUNT_READ: &str = "account/read";

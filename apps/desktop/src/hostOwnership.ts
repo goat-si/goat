@@ -98,8 +98,9 @@ export type ReplaceProof =
   | { readonly kind: "proven"; readonly record: ProvenHostRecord }
   /** Proven ours, but work is running: replace only after it finishes. */
   | { readonly kind: "busy"; readonly record: ProvenHostRecord; readonly busyThreads: number }
-  /** Not provably ours: never signalled. `reason` says why, for the person. */
-  | { readonly kind: "refused"; readonly reason: string };
+  /** Not provably ours: never signalled. `reason` says why, for the person. transient: a probe did not answer (a loaded
+   * machine), so a later look may still prove it. */
+  | { readonly kind: "refused"; readonly reason: string; readonly transient?: true };
 
 export async function proveReplaceable(options: {
   readonly dataDir: string;
@@ -111,8 +112,9 @@ export async function proveReplaceable(options: {
   const platform = options.platform ?? process.platform;
   const timeoutMs = options.timeoutMs ?? 2_000;
   const refused = (reason: string): ReplaceProof => ({ kind: "refused", reason });
+  const unanswered = (reason: string): ReplaceProof => ({ kind: "refused", reason, transient: true });
   const read = readHostRecordState(dataDir);
-  if (read.kind !== "record") return refused("its host.json cannot be read, so nothing proves who started it.");
+  if (read.kind !== "record") return unanswered("its host.json cannot be read, so nothing proves who started it.");
   const record = read.record;
   if (record.owner === "service") return refused("it runs on its own as this machine's background host.");
   if (record.legacy || record.ownerId === null || record.startedAtMs === null) {
@@ -127,8 +129,9 @@ export async function proveReplaceable(options: {
   const proven: ProvenHostRecord = { ...record, pgid: record.pgid };
   // The recorded process itself, by pid and identity (start time + executable), so a reused pid or a
   // listener replaying a dead host's /health is never taken for it.
-  if (!processAlive(record.pid) || record.identity === null || (await processIdentity(record.pid)) !== record.identity) {
-    return refused("the process its host.json names is not running as recorded.");
+  const identity = processAlive(record.pid) && record.identity !== null ? await processIdentity(record.pid) : undefined;
+  if (identity !== record.identity) {
+    return (identity === null ? unanswered : refused)("the process its host.json names is not running as recorded.");
   }
   const last = lastOwnerGeneration(dataDir);
   if (
@@ -152,11 +155,11 @@ export async function proveReplaceable(options: {
     typeof health.dataDir !== "string" ||
     !sameDirectory(health.dataDir, dataDir, platform)
   ) {
-    return refused("the server on its port does not report the start its records name.");
+    return (health === null ? unanswered : refused)("the server on its port does not report the start its records name.");
   }
   const { readBusyThreads } = await import("./hostLifecycleClient.ts");
   const work = await readBusyThreads(record.port, record.token, timeoutMs);
-  if (!work) return refused("it did not say whether work is running.");
+  if (!work) return unanswered("it did not say whether work is running.");
   if (work.busyThreads > 0) return { kind: "busy", record: proven, busyThreads: work.busyThreads };
   return { kind: "proven", record: proven };
 }

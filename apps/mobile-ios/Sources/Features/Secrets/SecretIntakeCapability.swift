@@ -7,6 +7,20 @@ struct SecretIntake: Sendable, Equatable {
     let fileTtlSeconds: Int?
     /// The site the host would use the value on, when it names one.
     var origin: String?
+    /// The offer as it came. Only the shared Rust code reads it.
+    var offerJSON: String?
+    /// The reply says that a machine in between passes a sealed answer on.
+    var isSealedHop = false
+    /// Saved items and the skip reason from this reply. Nil when the reply has no such field, and then the request's own count.
+    var choices: [VaultChoiceItem]?
+    var skip: SecretVaultSkipReason?
+}
+
+/// The request as this phone shows it. An offer has to name the same.
+struct SecretRequestFacts: Sendable, Equatable {
+    var kind = "secret"
+    var delivery: String?
+    var origin: String?
 }
 
 enum SecretIntakeReply: Sendable, Equatable {
@@ -16,6 +30,10 @@ enum SecretIntakeReply: Sendable, Equatable {
     /// A hub passes the value on, and nothing confirms that only the target can read it. `id` tells hubs of one name apart.
     /// `origin` is the site the reply named, if any.
     case hubUnconfirmed(hub: String?, id: String, origin: String? = nil)
+    /// This phone checked the machine, and its offer passed. The hub cannot read the answer.
+    case sealed(SealedMachine)
+    /// The machine is checked, and the offer does not come from it or not for this request.
+    case offerRefused
 }
 
 /// The exact connection a check used. Later calls go over this one or not at all.
@@ -26,10 +44,16 @@ struct SecretRoutePin: Sendable, Equatable {
 }
 
 struct SecretIntakeCheck: Sendable {
-    let reply: SecretIntakeReply
+    var reply: SecretIntakeReply
     var pin: SecretRoutePin?
-    /// The directly connected machine as this phone paired it. A host can rename itself, so its own label proves nothing.
+    /// The machine as this phone paired or checked it. A host can rename itself, so its own label proves nothing.
     var machineName: String?
+    /// How the person can stop depending on the hub.
+    var way: SecretPrivateWay?
+    /// Only with a `sealed` reply.
+    var ticket: SealedAnswerTicket?
+    var choices: [VaultChoiceItem]?
+    var skip: SecretVaultSkipReason?
 }
 
 /// Which machines report connections (`host_status.secretIntake`). A machine that did once must keep doing so:
@@ -41,6 +65,8 @@ final class SecretIntakeCapability: @unchecked Sendable {
     private let lock = NSLock()
     private let defaults: UserDefaults
     private var advertised: [String: Bool] = [:]
+    private var codeChecks: Set<String> = []
+    private var providerSettings: Set<String> = []
 
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
@@ -48,8 +74,21 @@ final class SecretIntakeCapability: @unchecked Sendable {
     func record(_ root: [String: Any], environmentID: String) {
         guard root["type"] as? String == "host_status" else { return }
         let supported = (root["secretIntake"] as? Bool) == true
-        lock.withLock { advertised[environmentID] = supported }
+        lock.withLock {
+            advertised[environmentID] = supported
+            Self.set(&codeChecks, environmentID, (root["machineCheck"] as? Bool) == true)
+            Self.set(&providerSettings, environmentID, (root["secretProviders"] as? Bool) == true)
+        }
         if supported { remember(environmentID) }
+    }
+
+    /// The machine takes the check with six digits from its phones.
+    func takesCodeCheck(_ environmentID: String) -> Bool { lock.withLock { codeChecks.contains(environmentID) } }
+    /// The machine takes changes to 1Password accounts, also for the machines behind it.
+    func takesSecretProviders(_ environmentID: String) -> Bool { lock.withLock { providerSettings.contains(environmentID) } }
+
+    private static func set(_ machines: inout Set<String>, _ id: String, _ isOn: Bool) {
+        if isOn { machines.insert(id) } else { machines.remove(id) }
     }
 
     func isAdvertised(by environmentID: String) -> Bool { lock.withLock { advertised[environmentID] == true } }
@@ -76,14 +115,14 @@ final class SecretIntakeCapability: @unchecked Sendable {
     /// The host's report as this phone may use it. Behind a hub the value goes as text the hub can read, whatever the report
     /// calls the route, because the report itself came through that hub. So it needs the person's trust in that hub.
     static func reply(_ intake: SecretIntake, viaHub: Bool, hub: String?, hubID: String) -> SecretIntakeReply {
-        if viaHub, intake.route.tier == .hubWebRelayed || intake.route.tier.tone == .neutral {
+        if viaHub, intake.isSealedHop || intake.route.tier == .hubWebRelayed || intake.route.tier.tone == .neutral {
             return .hubUnconfirmed(hub: hub, id: hubID, origin: intake.origin)
         }
         return .intake(deliverable(intake, viaHub: viaHub))
     }
 
-    /// This build cannot seal a value for a machine behind a hub, so the hub would read it. `viaHub` comes from this phone's
-    /// own connection. Behind a hub no report may claim a protected route, whatever it calls it.
+    /// Only an offer that passed the check makes a route sealed (`SecretSealingRule`). Without one the hub would read the value.
+    /// `viaHub` comes from this phone's own connection. Behind a hub no report may claim a protected route.
     static func deliverable(_ intake: SecretIntake, viaHub: Bool = false) -> SecretIntake {
         guard intake.route.tier == .hubForwardedSealed || (viaHub && intake.route.tier.tone == .neutral) else { return intake }
         let route = SecretRouteTrust(tier: .unverified, targetMachine: intake.route.targetMachine, hubName: intake.route.hubName)

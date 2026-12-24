@@ -5,6 +5,9 @@
 
 pub mod auto_review;
 pub mod catalog;
+pub mod google_ledger;
+pub mod google_purge;
+pub mod google_scope;
 pub mod health;
 pub mod peer_proxy;
 pub mod policy;
@@ -107,6 +110,10 @@ pub struct ConnectorService {
     pub tool_tiers: tool_policy::ToolTierStore,
     /// Per-bot read-only "always allow" records, kept apart from standing grants.
     pub bot_read_only_allows: tool_policy::BotReadOnlyAllowStore,
+    /// Which threads received Google Workspace data, for a disconnect.
+    pub google_access: google_ledger::GoogleAccessLedger,
+    /// Confirmed disconnects of Google Workspace connectors that have not finished.
+    pub google_purges: google_purge::PurgeJournals,
     /// The host's tool-less auto-review classifier; unset means every auto review escalates.
     auto_review_classifier: std::sync::OnceLock<Arc<dyn auto_review::AutoReviewClassifier>>,
 }
@@ -119,8 +126,12 @@ impl ConnectorService {
         let tool_tiers = tool_policy::ToolTierStore::open(data_dir).map_err(|e| e.to_string())?;
         let bot_read_only_allows =
             tool_policy::BotReadOnlyAllowStore::open(data_dir).map_err(|e| e.to_string())?;
+        let google_access = google_ledger::GoogleAccessLedger::open(data_dir)?;
+        let google_purges = google_purge::PurgeJournals::open(data_dir)?;
         Ok(Arc::new(Self {
             data_dir: data_dir.to_path_buf(),
+            google_access,
+            google_purges,
             registry,
             standing_grants,
             provenance: RunProvenanceTracker::default(),
@@ -172,6 +183,11 @@ impl ConnectorService {
             bot_read_only_allows: self.bot_read_only_allows.list(),
             connector_tools: self.connector_tools(),
             default_write_tier: self.tool_tiers.default_write_tier(),
+            // The sign-in store is not known here: the caller fills it in.
+            needs_reauth_or_disconnect_purge: Vec::new(),
+            // Neither are the host's guards or the client: only the caller can open it.
+            google_disconnect_purge_supported: false,
+            google_data_pending_purge: self.google_purges.unpurged(),
         }
     }
 

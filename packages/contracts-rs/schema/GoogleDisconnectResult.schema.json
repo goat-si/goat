@@ -1,0 +1,98 @@
+{
+  "$defs": {
+    "KeptEngineSession": {
+      "properties": {
+        "engine": {
+          "description": "The provider's driver kind, such as `codex`.",
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/KeptEngineSessionReason"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "engine",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "KeptEngineSessionReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "used_outside_goat",
+            "not_comparable",
+            "engine_cannot_delete",
+            "not_found",
+            "retry_later"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "What a confirmed disconnect removed.",
+  "properties": {
+    "connectorId": {
+      "type": "string"
+    },
+    "keptEngineSessions": {
+      "items": {
+        "$ref": "#/$defs/KeptEngineSession"
+      },
+      "type": "array"
+    },
+    "pendingCleanup": {
+      "description": "Another program was using a file, so old pages of it are cleared later.",
+      "type": "boolean"
+    },
+    "purgedMemoryEntries": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "purgedThreads": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "removedRecoveryCopies": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "uncertainThreads": {
+      "description": "Conversations whose data may still be there ([GoogleDisconnectPreview::uncertain_threads]).",
+      "items": {
+        "$ref": "#/$defs/ThreadId"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "connectorId",
+    "purgedThreads",
+    "purgedMemoryEntries",
+    "removedRecoveryCopies",
+    "uncertainThreads",
+    "keptEngineSessions",
+    "pendingCleanup"
+  ],
+  "title": "GoogleDisconnectResult",
+  "type": "object"
+}

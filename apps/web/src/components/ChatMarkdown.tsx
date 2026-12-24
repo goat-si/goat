@@ -144,6 +144,8 @@ import {
   workspaceLinkLookupQuery,
 } from "@goat2/client/workspace-basename-lookup";
 import { findChatFileLinkMatch, resolveCrossProjectLocalMediaCwd } from "./chatMarkdownFileLinks";
+import { openFileAfterLookup } from "../rightPanel/openFileAfterLookup";
+import { usePanelThreadRef } from "../rightPanel/panelThreadContext";
 import { resolvePullRequestPreviewTarget } from "@goat2/client/runtime/changeRequestLinks";
 import { sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
 import { useOpenChangeRequestLink } from "~/forge/openPullRequestLink";
@@ -459,7 +461,10 @@ function useChatMarkdownState({
   const openPreview = useAtomCommand(previewEnvironment.open, {
     reportFailure: false,
   });
-  const rightPanelRef = panelThreadRef ?? threadRef;
+  const mountedPanelRef = usePanelThreadRef(threadRef);
+  const rightPanelRef = panelThreadRef ?? mountedPanelRef;
+  // Beside a Side Chat the panel is on screen, so its media links open as tabs there; elsewhere they open the lightbox.
+  const chatIsInPanel = threadRef !== undefined && rightPanelRef !== undefined && rightPanelRef.threadId !== threadRef.threadId;
   const pullRequestLinking = usePullRequestLinking(threadRef?.environmentId);
   const environmentId = threadRef?.environmentId ?? explicitEnvironmentId ?? null;
   const canOperateHost = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
@@ -642,7 +647,7 @@ function useChatMarkdownState({
     );
   };
   const openChangeRequestLink = useOpenChangeRequestLink(threadRef, pullRequestPanelRef ?? rightPanelRef);
-  const openDeferredMarkdownLink = useOpenLink(threadRef);
+  const openDeferredMarkdownLink = useOpenLink(rightPanelRef);
   // Subscribe so hydrated settings apply before the anchor synchronously decides whether to intercept _blank.
   const linkTargetPreference = useClientSettings((settings) => settings.browserLinkTarget);
   const mathEnabled = useClientSettings((settings) => settings.mathRenderingEnabled);
@@ -759,29 +764,23 @@ function useChatMarkdownState({
       projects.find(
         (project) => project.environmentId === environmentId && project.id === shell?.projectId,
       )?.workspaceRoot;
-    const openAt = (path: string) =>
-      useRightPanelStore
-        .getState()
-        .openFile(
-          rightPanelRef,
-          cwd && panelRoot !== undefined && cwd !== panelRoot
-            ? resolveWorkspaceFilePath(path, cwd)
-            : path,
-          fileLinkMeta.line,
-        );
+    const inPanel = (path: string) =>
+      cwd && panelRoot !== undefined && cwd !== panelRoot ? resolveWorkspaceFilePath(path, cwd) : path;
     if (
       fileLinkMeta.workspaceLookupPath === null ||
       !cwd ||
       workspaceLinkLookupQuery(panelPath, cwd) === null
     ) {
-      openAt(panelPath);
+      useRightPanelStore.getState().openFile(rightPanelRef, inPanel(panelPath), fileLinkMeta.line);
       return;
     }
-    void (async () => {
-      const match = await findWorkspaceFileMatch(fileLinkMeta);
-      if (!isLatestLookup()) return;
-      openAt(match ?? panelPath);
-    })();
+    void openFileAfterLookup({
+      panelRef: rightPanelRef,
+      written: inPanel(panelPath),
+      line: fileLinkMeta.line,
+      lookup: findWorkspaceFileMatch(fileLinkMeta).then((match) => (match === null ? null : inPanel(match))),
+      isLatest: isLatestLookup,
+    });
   };
   const fileLinkChip = (
     fileLinkMeta: MarkdownFileLinkMeta,
@@ -855,7 +854,7 @@ function useChatMarkdownState({
         }}
         onOpenInPanel={(path) => openFileInPanel(fileLinkMeta, path)}
         onOpenMedia={
-          threadRef && canPreviewMedia
+          threadRef && canPreviewMedia && !(chatIsInPanel && panelPath !== null)
             ? () => openMarkdownMedia(mediaPath, fileLinkMeta.filePath)
             : undefined
         }

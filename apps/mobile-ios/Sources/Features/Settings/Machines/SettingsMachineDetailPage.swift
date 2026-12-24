@@ -123,6 +123,31 @@ public struct SettingsMachineDetailPage: View {
                     }
                 }
 
+                if model.showsSecretProviders {
+                    Section {
+                        Button { model.openSecretProviders() } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "key")
+                                    .font(.body)
+                                    .foregroundStyle(palette.icon.color)
+                                    .frame(width: 24)
+                                    .accessibilityHidden(true)
+                                Text(SecretProvidersL10n.title)
+                                    .font(.body)
+                                    .foregroundStyle(palette.foreground.color)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(palette.iconMuted.color)
+                                    .accessibilityHidden(true)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(palette.card.color)
+                    }
+                }
+
                 if let error = model.actionError {
                     Section {
                         Text(error)

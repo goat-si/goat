@@ -13,7 +13,7 @@
 //! never touch the cache.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -458,7 +458,7 @@ impl Drop for Contained {
 /// Reads `op://` references with the 1Password CLI (v1 `readOnePassword`). Each provider name (the
 /// reference's `provider`) maps to the 1Password account it reads from.
 pub struct OnePasswordReader {
-    accounts: HashMap<String, String>,
+    accounts: Accounts,
     program: String,
     run: Arc<dyn Run>,
     /// The process-wide read gate (its own in tests); every read takes it, so calling this
@@ -475,8 +475,11 @@ impl std::fmt::Debug for OnePasswordReader {
 }
 
 /// Maximum size of `<data_dir>/secret-providers.json` read when configuring 1Password accounts.
-const MAX_PROVIDERS_FILE_BYTES: u64 = 64 * 1024;
-const PROVIDERS_FILE: &str = "secret-providers.json";
+pub(crate) const MAX_PROVIDERS_FILE_BYTES: u64 = 64 * 1024;
+pub(crate) const PROVIDERS_FILE: &str = "secret-providers.json";
+pub(crate) const ONE_PASSWORD_KIND: &str = "one_password";
+/// The provider name that clients sent before accounts could be chosen. It never named an entry.
+pub const UNNAMED_PROVIDER: &str = "1password";
 
 #[derive(serde::Deserialize)]
 pub(crate) struct SecretProviderEntry {
@@ -488,6 +491,43 @@ pub(crate) struct SecretProviderEntry {
 #[derive(serde::Deserialize)]
 struct OnePasswordEntryConfig {
     account: String,
+    #[serde(default)]
+    vault: Option<String>,
+}
+
+/// An account to read from, and the vault for references that name none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfiguredAccount {
+    pub account: String,
+    pub vault: Option<String>,
+}
+
+enum Accounts {
+    Fixed(HashMap<String, ConfiguredAccount>),
+    /// Read for each secret, so an edit in Settings counts at once.
+    DataDir(PathBuf),
+}
+
+impl Accounts {
+    fn get(&self, provider: &str) -> Option<ConfiguredAccount> {
+        let read;
+        let accounts = match self {
+            Self::Fixed(accounts) => accounts,
+            Self::DataDir(dir) => {
+                read = load_accounts_from_data_dir(dir);
+                &read
+            }
+        };
+        if let Some(account) = accounts.get(provider) {
+            return Some(account.clone());
+        }
+        // With several accounts it would be a guess.
+        let mut all = accounts.values();
+        match (all.next(), all.next()) {
+            (Some(only), None) if provider == UNNAMED_PROVIDER => Some(only.clone()),
+            _ => None,
+        }
+    }
 }
 
 pub(crate) fn is_provider_slug(value: &str) -> bool {
@@ -541,17 +581,20 @@ pub(crate) fn read_provider_entries(data_dir: &Path) -> HashMap<String, SecretPr
 
 /// Loads configured 1Password provider accounts from `<data_dir>/secret-providers.json` (entries of
 /// kind `one_password` with `config.account`); see [read_provider_entries].
-pub fn load_accounts_from_data_dir(data_dir: &Path) -> HashMap<String, String> {
+pub fn load_accounts_from_data_dir(data_dir: &Path) -> HashMap<String, ConfiguredAccount> {
     let mut accounts = HashMap::new();
     for (slug, entry) in read_provider_entries(data_dir) {
-        if entry.kind == "one_password"
+        if entry.kind == ONE_PASSWORD_KIND
             && is_provider_slug(&slug)
             && let Some(cfg) = entry
                 .config
                 .and_then(|config| serde_json::from_value::<OnePasswordEntryConfig>(config).ok())
             && is_account(&cfg.account)
         {
-            accounts.insert(slug, cfg.account);
+            let vault =
+                (cfg.vault).filter(|vault| super::provider_accounts::is_default_vault(vault));
+            let account = cfg.account;
+            accounts.insert(slug, ConfiguredAccount { account, vault });
         }
     }
     accounts
@@ -563,16 +606,23 @@ impl OnePasswordReader {
         Self::with_run(accounts, "op", Arc::new(BoundedRun::default()))
     }
 
-    /// Loads configured 1Password accounts from `<data_dir>/secret-providers.json` (empty map when
-    /// none are configured, so unknown providers fail closed without starting `op`).
+    /// Uses the accounts in `<data_dir>/secret-providers.json`. An unknown provider fails closed without starting `op`.
     pub fn from_data_dir(data_dir: &Path) -> Self {
-        Self::new(load_accounts_from_data_dir(data_dir))
+        let mut reader = Self::new(HashMap::new());
+        reader.accounts = Accounts::DataDir(data_dir.to_owned());
+        reader
     }
 
     /// [Self::new] with another program and runner (tests).
     pub fn with_run(accounts: HashMap<String, String>, program: &str, run: Arc<dyn Run>) -> Self {
+        let accounts = (accounts.into_iter())
+            .map(|(id, account)| {
+                let vault = None;
+                (id, ConfiguredAccount { account, vault })
+            })
+            .collect();
         Self {
-            accounts,
+            accounts: Accounts::Fixed(accounts),
             program: program.to_owned(),
             run,
             admission: shared_admission(),
@@ -589,9 +639,11 @@ impl OnePasswordReader {
 
     /// One read, without the gate: only through [Unadmitted] under the gate.
     async fn read_unadmitted(&self, reference: &SecretReference) -> Result<SecretValue, ()> {
-        let account = self.accounts.get(&reference.provider).ok_or(())?;
+        let ConfiguredAccount { account, vault } =
+            self.accounts.get(&reference.provider).ok_or(())?;
+        let path = with_default_vault(&reference.reference, vault.as_deref()).map_err(|_| ())?;
         // Checked before any process starts, so neither can become an option.
-        if !is_account(account) || !is_one_password_reference(&reference.reference) {
+        if !is_account(&account) || !is_one_password_reference(&path) {
             return Err(());
         }
         let args = [
@@ -599,7 +651,7 @@ impl OnePasswordReader {
             "read".to_owned(),
             format!("--account={account}"),
             "--no-newline".to_owned(),
-            reference.reference.clone(),
+            path,
         ];
         let output = self.run.run(&self.program, &args).await?;
         // Not UTF-8 is refused (v1 decoded lossily; a changed secret is never handed on).
@@ -619,9 +671,16 @@ impl OnePasswordReader {
         reference: &SecretReference,
         options: &ReadOptions,
     ) -> Result<SecretValue, ReadFailure> {
-        let path = with_default_vault(&reference.reference, options.one_password_vault.as_deref())?;
+        let configured = match options.one_password_account {
+            Some(_) => None,
+            None => self.accounts.get(&reference.provider),
+        };
+        let configured = configured.as_ref();
+        let vault = (options.one_password_vault.as_deref())
+            .or_else(|| configured.and_then(|configured| configured.vault.as_deref()));
+        let path = with_default_vault(&reference.reference, vault)?;
         let account = (options.one_password_account.as_deref())
-            .or_else(|| self.accounts.get(&reference.provider).map(String::as_str));
+            .or_else(|| configured.map(|configured| configured.account.as_str()));
         // Checked before any process starts, so neither can become an option.
         if account.is_some_and(|account| !is_account(account)) {
             return Err(ReadFailure::invalid_reference(

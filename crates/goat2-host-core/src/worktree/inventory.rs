@@ -95,14 +95,6 @@ pub async fn host_list_worktrees(
     host: &crate::core::Host,
     repo: Option<&Path>,
 ) -> Result<goat2_contracts::WorktreeInventory, InventoryError> {
-    use goat2_contracts::{
-        InventoryReason, InventoryTitle, IsoDateTime, McpThreadStatus, ProjectText, SafeInteger,
-        ThreadId, WorktreeInventory, WorktreeInventoryCleanup, WorktreeInventoryRow,
-        WorktreeInventoryThread, WorktreeSnapshotRow, limits::WORKTREE_INVENTORY_MAX_BYTES,
-    };
-    const MAX_ROWS: usize = 1000;
-    const MAX_THREADS: usize = 200;
-    const MAX_PATH: usize = 4096;
     let ctx = host_context(host)?;
     let git = Git::default();
     let facts = scan(&git, &ctx, repo).await?;
@@ -123,44 +115,13 @@ pub async fn host_list_worktrees(
         .collect();
     let artifacts =
         super::build_artifacts::scan_many(&git, items, std::time::Duration::from_secs(1)).await;
-    let cleanup_by_path: HashMap<PathBuf, WorktreeInventoryCleanup> =
-        if let Some(rules) = super::cleanup_run::rules(&host.inner.settings.get()) {
-            let reason = |raw: &str| -> InventoryReason {
-                let mut s = String::new();
-                let mut units = 0;
-                for c in raw.chars() {
-                    let n = c.len_utf16();
-                    if units + n > 512 {
-                        break;
-                    }
-                    units += n;
-                    s.push(c);
-                }
-                if s.is_empty() {
-                    s.push_str("kept");
-                }
-                InventoryReason(s)
-            };
-            super::cleanup_run::plan_facts(host, &git, &ctx, &facts, &rules, now)
-                .await
-                .into_iter()
-                .map(|d| {
-                    let cleanup = match d.remove {
-                        Some(why) => WorktreeInventoryCleanup {
-                            planned: true,
-                            reason: reason(&why),
-                        },
-                        None => WorktreeInventoryCleanup {
-                            planned: false,
-                            reason: reason(&d.keep),
-                        },
-                    };
-                    (d.facts.entry.path, cleanup)
-                })
-                .collect()
-        } else {
-            HashMap::new()
-        };
+    let cleanup_by_path = if let Some(rules) = super::cleanup_run::rules(&host.inner.settings.get())
+    {
+        let decisions = super::cleanup_run::plan_facts(host, &git, &ctx, &facts, &rules, now).await;
+        goat2_host_ports::core::worktree_inventory::cleanup_by_path(decisions)
+    } else {
+        HashMap::new()
+    };
     let projects: Vec<(PathBuf, goat2_contracts::ProjectId)> = match host.inner.forge.projects() {
         Ok(projects) => projects
             .list(false)
@@ -172,162 +133,23 @@ pub async fn host_list_worktrees(
             Vec::new()
         }
     };
-    let exact = |p: &Path| -> Option<ProjectText> {
-        let s = p.to_string_lossy();
-        if s.encode_utf16().count() > MAX_PATH {
-            return None;
-        }
-        ProjectText::parse(&s).ok().filter(|t| t.as_str() == s)
-    };
-    let title = |raw: &str, id: &str| -> InventoryTitle {
-        let trimmed = raw.trim();
-        let base = if trimmed.is_empty() { id } else { trimmed };
-        let mut out = String::new();
-        let mut units = 0;
-        for c in base.chars() {
-            let n = c.len_utf16();
-            if units + n > 255 {
-                out = out.trim_end().to_string();
-                out.push('…');
-                return InventoryTitle(out);
-            }
-            units += n;
-            out.push(c);
-        }
-        InventoryTitle(out)
-    };
-    let status = |raw: &str| -> McpThreadStatus {
-        // The card says needs_you where v1's shell said waiting.
-        let wire = if raw == "needs_you" { "waiting" } else { raw };
-        serde_json::from_value(serde_json::Value::String(wire.to_string()))
-            .unwrap_or(McpThreadStatus::Unknown(wire.to_string()))
-    };
-    let mut truncated = false;
-    let mut budget = WORKTREE_INVENTORY_MAX_BYTES.saturating_sub(64 * 1024);
-    let mut worktrees = Vec::new();
-    for fact in &facts {
-        let e = &fact.entry;
-        let (Some(path), Some(repository)) = (exact(&e.path), exact(&e.repository)) else {
-            truncated = true;
-            continue;
-        };
-        if worktrees.len() >= MAX_ROWS {
-            truncated = true;
-            break;
-        }
-        let repo_real = real(&e.repository);
-        let row = WorktreeInventoryRow {
-            path,
-            repository,
-            // A branch the row type cannot carry unchanged is left out like a path (cc-02 P3), never
-            // shown as "no branch" without saying so.
-            branch: match e.branch.as_deref() {
-                None => None,
-                Some(b) => match ProjectText::parse(b).ok().filter(|t| t.as_str() == b) {
-                    Some(t) => Some(t),
-                    None => {
-                        truncated = true;
-                        None
-                    }
-                },
-            },
-            main: e.main,
-            missing: e.missing,
-            managed: e.managed,
-            threads: {
-                truncated |= e.threads.len() > MAX_THREADS;
-                e.threads
-                    .iter()
-                    .take(MAX_THREADS)
-                    .map(|t| WorktreeInventoryThread {
-                        thread_id: ThreadId::from(t.thread_id.as_str()),
-                        title: title(&t.title, &t.thread_id),
-                        status: status(&t.status),
-                        archived: t.archived,
-                        busy: t.busy,
-                    })
-                    .collect()
-            },
-            dirty_count: e.dirty_count.map(SafeInteger),
-            ahead_count: e.ahead_count.map(SafeInteger),
-            project_id: projects
-                .iter()
-                .find(|(root, _)| *root == repo_real)
-                .map(|(_, id)| id.clone()),
-            size_bytes: sizes.get(&e.path).map(|u| SafeInteger(u.bytes)),
-            last_used_at: last_used
-                .get(&e.path)
-                .copied()
-                .map(|ms| IsoDateTime(iso(ms))),
-            cleanup: cleanup_by_path.get(&e.path).cloned(),
-            build_artifacts: artifacts.get(&e.path).map(|found| found.to_contract()),
-        };
-        let size = serde_json::to_vec(&row)
-            .map(|v| v.len())
-            .unwrap_or(usize::MAX);
-        if size > budget {
-            truncated = true;
-            break;
-        }
-        budget -= size;
-        worktrees.push(row);
-    }
-    let mut snapshots = Vec::new();
     let ledger = host
         .inner
         .forge
         .worktree_snapshots()
         .rows()
         .map_err(InventoryError::Unavailable)?;
-    for row in ledger.iter().rev() {
-        if snapshots.len() >= MAX_ROWS {
-            truncated = true;
-            break;
-        }
-        let path = row.worktree_path.to_string_lossy().into_owned();
-        if path.encode_utf16().count() > MAX_PATH {
-            truncated = true;
-            continue;
-        }
-        let snapshot: Result<goat2_contracts::WorktreeSnapshot, _> =
-            serde_json::from_value(serde_json::json!({
-                "threadId": row.thread_id,
-                "worktreePath": path,
-                "branch": row.branch,
-                "baseRef": row.base_ref,
-                "headSha": row.head_sha,
-                "snapshotRef": row.snapshot_ref,
-                "snapshotSha": row.snapshot_sha,
-                "createdAt": iso(row.created_at),
-                "reason": row.reason,
-            }));
-        let Ok(snapshot) = snapshot else {
-            truncated = true;
-            continue;
-        };
-        let item = WorktreeSnapshotRow {
-            snapshot,
-            restored_at: row.restored_at.map(|ms| IsoDateTime(iso(ms))),
-        };
-        let size = serde_json::to_vec(&item)
-            .map(|v| v.len())
-            .unwrap_or(usize::MAX);
-        if size > budget {
-            truncated = true;
-            break;
-        }
-        budget -= size;
-        snapshots.push(item);
-    }
-    Ok(WorktreeInventory {
-        worktrees,
-        snapshots,
-        truncated,
-    })
-}
-
-fn iso(ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms)
-        .unwrap_or_default()
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    Ok(
+        goat2_host_ports::core::worktree_inventory::build_worktree_inventory(
+            goat2_host_ports::core::worktree_inventory::WorktreeInventoryInputs {
+                facts: &facts,
+                projects: &projects,
+                sizes: &sizes,
+                last_used: &last_used,
+                cleanup_by_path: &cleanup_by_path,
+                artifacts: &artifacts,
+                ledger: &ledger,
+            },
+        ),
+    )
 }

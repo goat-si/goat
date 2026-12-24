@@ -43,6 +43,14 @@ interface PairingHost {
     suspend fun runPenPairing(request: PenPairingRequest, onView: (PenPairingView) -> Unit): PenPairingOutcome =
         PenPairingOutcome.Failed(NOT_ATTACHED)
 
+    /**
+     * The same for a code whose origin matters. [scanned] is true only for a code that the camera read. [confirmNewKeys] is asked with
+     * the computer's name before a confirmed computer gets other keys.
+     */
+    suspend fun runPenPairing(
+        request: PenPairingRequest, scanned: Boolean, confirmNewKeys: suspend (machine: String) -> Boolean, onView: (PenPairingView) -> Unit,
+    ): PenPairingOutcome = runPenPairing(request, onView)
+
     /** RN `penController.identified()` after a paired view (ConnectionsNewRouteScreen.tsx:446-452). */
     suspend fun awaitPenIdentity(): PenIdentityOutcome = PenIdentityOutcome.PENDING
 

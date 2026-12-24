@@ -1801,6 +1801,7 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
     assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
     unlisted_srv.abort();
 
+    const PAIRED_KEY: &str = "iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg";
     // 2. Same-account verified browser client (unlisted in Phones) is admitted on /ws with Owner scopes.
     let verified = Arc::new(PhoneDeliveryClient::Client(ServiceClient {
         id: "web-acct:0123456789abcdef".into(),
@@ -1837,6 +1838,34 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
     .unwrap();
     assert!(session.frame_allowed(&allowed_frame));
     assert!(!session.frame_allowed(&denied_frame));
+    // Both are for a phone with its own pairing. This browser has only the account.
+    let own_phone = PhoneSession {
+        client: Arc::new(PhoneDeliveryClient::Client(ServiceClient {
+            id: "paired".into(),
+            noise_pub: PAIRED_KEY.into(),
+            account_verified: false,
+        })),
+        phones: phones.clone(),
+        temp_web: temp_web.clone(),
+        membership: phones.watch_membership(),
+        temp_web_rev: temp_web.watch_revocations(),
+        gate: gate.subscribe(),
+        mobile_live_view: MobileLiveView::Off,
+        seal_target: None,
+        _guard: None,
+        _temp_guard: None,
+    };
+    for (kind, op) in [("machine_check", "start"), ("secret_providers", "list")] {
+        let frame: ClientFrame = serde_json::from_value(json!({
+            "type": kind, "reqId": "r1", "clientRequestId": "c1", "request": { "op": op }
+        }))
+        .unwrap();
+        assert!(!session.frame_allowed(&frame), "{kind}");
+        assert!(!own_phone.frame_allowed(&frame), "{kind} before pairing");
+        phones.add_phone_for_test("paired", PAIRED_KEY);
+        assert!(own_phone.frame_allowed(&frame), "{kind}");
+        let _ = phones.remove(&["paired".to_owned()]).await;
+    }
 
     let verified_router =
         phone_router(host, phones, gate, WsOptions::default()).layer(axum::middleware::from_fn({

@@ -373,6 +373,17 @@ public final class SettingsMachineDetailViewModel {
         onOpen(SettingsRouteRequest(.settingsEnvironmentNew, params: ["routeFor": environmentID]))
     }
 
+    /// Only a machine that says it can has this row.
+    public var showsSecretProviders: Bool {
+        isMachineOnline && canOpen(.settingsSecretProviders)
+            && (providerClient as? any SecretProvidersClient)?.canLoadSecretProviders(at: .machine(environmentID)) == true
+    }
+
+    public func openSecretProviders() {
+        guard showsSecretProviders else { return }
+        onOpen(SettingsRouteRequest(.settingsSecretProviders, params: ["environmentId": environmentID]))
+    }
+
     public func openMemory() {
         guard showsMemoryEntry else { return }
         onOpen(SettingsRouteRequest(.settingsMemory, params: ["environmentId": environmentID]))

@@ -96,6 +96,8 @@ pub enum HostFrameRouteKind {
     PhonePairing,
     PhonePairingEnded,
     PhoneInviteEnded,
+    MachineCheckCode,
+    MachineCheckEnded,
     NotificationDismissed,
     TemporaryWebSessionAlert,
     PhoneAlert,
@@ -142,8 +144,8 @@ pub enum HostFrameRouteKind {
     BoardUpdate,
 }
 
-/// All 87 canonical [`HostFrameRouteKind`] variants in contract declaration order.
-pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 87] = [
+/// All canonical [`HostFrameRouteKind`] variants in contract declaration order.
+pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 89] = [
     HostFrameRouteKind::Projects,
     HostFrameRouteKind::ThreadGroups,
     HostFrameRouteKind::Providers,
@@ -188,6 +190,8 @@ pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 87] = [
     HostFrameRouteKind::PhonePairing,
     HostFrameRouteKind::PhonePairingEnded,
     HostFrameRouteKind::PhoneInviteEnded,
+    HostFrameRouteKind::MachineCheckCode,
+    HostFrameRouteKind::MachineCheckEnded,
     HostFrameRouteKind::NotificationDismissed,
     HostFrameRouteKind::TemporaryWebSessionAlert,
     HostFrameRouteKind::PhoneAlert,
@@ -281,6 +285,8 @@ impl HostFrameRouteKind {
             Self::PhonePairing => "phone_pairing",
             Self::PhonePairingEnded => "phone_pairing_ended",
             Self::PhoneInviteEnded => "phone_invite_ended",
+            Self::MachineCheckCode => "machine_check_code",
+            Self::MachineCheckEnded => "machine_check_ended",
             Self::NotificationDismissed => "notification_dismissed",
             Self::TemporaryWebSessionAlert => "temporary_web_session_alert",
             Self::PhoneAlert => "phone_alert",
@@ -366,7 +372,9 @@ impl HostFrameRouteKind {
             Self::Phones
             | Self::PhonePairing
             | Self::PhonePairingEnded
-            | Self::PhoneInviteEnded => HostFrameDomain::Phones,
+            | Self::PhoneInviteEnded
+            | Self::MachineCheckCode
+            | Self::MachineCheckEnded => HostFrameDomain::Phones,
             Self::NotificationDismissed
             | Self::TemporaryWebSessionAlert
             | Self::PhoneAlert

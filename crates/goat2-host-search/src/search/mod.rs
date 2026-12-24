@@ -1164,6 +1164,29 @@ impl SearchIndex {
         }
     }
 
+    /// Replace every row of a thread by what its log says now, after a purge rewrote the log.
+    pub(crate) fn replace_thread(
+        &self,
+        store: &dyn ThreadStore,
+        id: &ThreadId,
+    ) -> SearchResult<()> {
+        delete_thread_rows(&lock(&self.write), id.as_str())?;
+        self.reconcile_thread(store, id, 0)
+    }
+
+    /// Clear what deleted rows left in the file: a contentless FTS table keeps their terms until
+    /// its segments merge, and SQLite keeps their pages. False when a reader kept the database busy.
+    pub(crate) fn scrub(&self) -> SearchResult<bool> {
+        let conn = lock(&self.write);
+        conn.execute_batch(
+            "INSERT INTO message_search(message_search) VALUES ('optimize');
+             INSERT INTO pair_search(pair_search) VALUES ('optimize');
+             VACUUM;",
+        )?;
+        let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+        Ok(busy == 0)
+    }
+
     /// Drop a deleted thread's rows unless the thread exists again: checked under the index lock,
     /// so a late delete never removes the rows of a thread made again under the same id. True
     /// when the rows went.

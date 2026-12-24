@@ -20,7 +20,7 @@ async function dismissDock(page: Page) {
 test("Providers lists the added providers with their state; every local kind is listed or in the catalog", async ({ page }) => {
   await page.goto("/?fake=1PBB-2");
   const rows: Array<[string, string]> = [
-    ["codex", "Codex · PersonalReady · ChatGPT Pro"], ["codex-2", "Codex · WorkReady · ChatGPT Team"], ["claudeAgent", "ClaudeNeeds sign-in"],
+    ["codex", "CodexReady · 2 accounts"], ["claudeAgent", "ClaudeNeeds sign-in"],
     ["cursor", "CursorReady · Cursor account"], ["opencode", "OpenCodeReady · 3 providers"], ["antigravity", "AntigravityNeeds sign-in"],
     ["pi", "PiReady"], ["omo", "OmONeeds repair"], ["acp-kimi-code", "Kimi CodeReady"], ["acp-kilo", "KiloInstalling · 62%"],
   ];
@@ -188,11 +188,12 @@ test("another account: a separate Codex instance (own home on the host); other d
   await main(page).getByRole("button", { name: "Add another account" }).click();
   await page.getByRole("dialog").getByLabel("Account name").fill("Side");
   await page.keyboard.press("Enter");
-  await expect(row(page, "codex-3")).toContainText("Codex · Side");
+  await expect(row(page, "codex")).toContainText("3 accounts");
   expect(await sent(page, "set_provider_instance")).toEqual([expect.objectContaining({ instanceId: "codex-3", driver: "codex", enabled: true, displayName: "Side" })]);
   await page.evaluate(() => (window as unknown as { __goat2FakeProviders: { completeAuth(id: string, email: string): void } }).__goat2FakeProviders.completeAuth("codex-3", "side@example.com"));
   await page.getByRole("dialog").getByRole("button", { name: "Done" }).click();
   await expect(main(page).getByRole("heading")).toHaveText("Codex · Side");
+  await expect(row(page, "codex")).toHaveAttribute("aria-current", "page");
   // Claude and Antigravity keep a home per instance too (goat2 2fcdd7d).
   await row(page, "claudeAgent").click();
   await expect(main(page).getByRole("button", { name: "Add another account" })).toBeEnabled();

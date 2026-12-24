@@ -108,7 +108,7 @@ function restore(view: ClosedView, hasWorkspace: boolean): boolean {
       panels.openBrowser(ref, null);
       return true;
     case "file":
-      if (surface.attachment) panels.openAttachment(ref, surface.attachment);
+      if (surface.attachment) panels.openAttachment(ref, surface.attachment, surface.threadId);
       else {
         panels.openFile(ref, surface.relativePath, surface.revealLine ?? undefined);
         if (typeof surface.folderTrail === "string") panels.navigateFolder(ref, surface.id, surface.relativePath, surface.folderTrail);
@@ -130,7 +130,10 @@ function restore(view: ClosedView, hasWorkspace: boolean): boolean {
       panels.openPullRequest(ref, surface);
       return true;
     case "agents":
-      panels.openAgents(ref, surface.selectedAgentKey);
+      panels.openAgents(ref, surface.selectedAgentKey, surface.threadId);
+      return true;
+    case "diff":
+      panels.openDiff(ref, surface.threadId);
       return true;
     case "media":
       panels.openMedia(ref, { threadId: surface.threadId, attachmentId: surface.attachmentId, title: surface.title });

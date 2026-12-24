@@ -32,6 +32,7 @@ pub mod paths;
 pub mod repository_identity;
 pub mod script_lifecycle;
 pub mod scripts;
+pub mod secret_providers;
 pub mod service;
 pub mod task_folder;
 

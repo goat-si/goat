@@ -228,7 +228,7 @@ impl Goat2PhoneAdapter {
     /// Finds the first denied app among those a live read named and keeps it as the last known
     /// foreground, so a later read that names no app still refuses the Home escape. The next
     /// observation replaces it.
-    async fn remember_denied_bundle(
+    pub(super) async fn remember_denied_bundle(
         &self,
         device_id: &str,
         method: &str,

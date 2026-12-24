@@ -288,6 +288,14 @@ pub fn render_json_schemas() -> Files {
     schema_file::<VaultSkipReason>(&mut files, "VaultSkipReason");
     schema_file::<VaultChoiceSummary>(&mut files, "VaultChoiceSummary");
     schema_file::<SecretIntakeReply>(&mut files, "SecretIntakeReply");
+    schema_file::<MachineCheckRequest>(&mut files, "MachineCheckRequest");
+    schema_file::<MachineCheckReply>(&mut files, "MachineCheckReply");
+    schema_file::<OnePasswordAccount>(&mut files, "OnePasswordAccount");
+    schema_file::<SecretProviderTestResult>(&mut files, "SecretProviderTestResult");
+    schema_file::<SecretProviderUseKind>(&mut files, "SecretProviderUseKind");
+    schema_file::<SecretProviderUse>(&mut files, "SecretProviderUse");
+    schema_file::<SecretProvidersRequest>(&mut files, "SecretProvidersRequest");
+    schema_file::<SecretProvidersReply>(&mut files, "SecretProvidersReply");
     schema_file::<SecretRequestAnswerInput>(&mut files, "SecretRequestAnswerInput");
     schema_file::<SecretRequestFailureReason>(&mut files, "SecretRequestFailureReason");
     schema_file::<McpAppRequestErrorReason>(&mut files, "McpAppRequestErrorReason");
@@ -480,6 +488,10 @@ pub fn render_json_schemas() -> Files {
     schema_file::<BotConnectorBindings>(&mut files, "BotConnectorBindings");
     schema_file::<StandingGrantRecord>(&mut files, "StandingGrantRecord");
     schema_file::<StarterCatalogEntry>(&mut files, "StarterCatalogEntry");
+    schema_file::<GoogleDisconnectPreview>(&mut files, "GoogleDisconnectPreview");
+    schema_file::<GoogleDisconnectPreviewRequest>(&mut files, "GoogleDisconnectPreviewRequest");
+    schema_file::<GoogleDisconnectPurgeRequest>(&mut files, "GoogleDisconnectPurgeRequest");
+    schema_file::<GoogleDisconnectResult>(&mut files, "GoogleDisconnectResult");
     schema_file::<ConnectorFailureHint>(&mut files, "ConnectorFailureHint");
     schema_file::<ConnectorApprovalPreview>(&mut files, "ConnectorApprovalPreview");
     schema_file::<ConnectorsSnapshot>(&mut files, "ConnectorsSnapshot");

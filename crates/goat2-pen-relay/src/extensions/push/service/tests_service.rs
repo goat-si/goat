@@ -33,6 +33,7 @@ fn reg(account: &str, device: &str, ts_ms: i64) -> Registration {
         token: format!("tok-{device}"),
         owner: [0; 32],
         ts_ms,
+        erasures: 0,
     }
 }
 

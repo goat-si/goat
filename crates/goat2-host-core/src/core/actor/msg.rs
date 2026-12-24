@@ -318,6 +318,12 @@ pub enum Msg {
     Delete(Reply<()>),
     /// Person or MCP deletion: refuse while work is live.
     DeleteIdle(Reply<()>),
+    /// A confirmed connector disconnect rewrites this thread next: end its run and its engine
+    /// session. With `clear` the thread no longer names that session.
+    StopForPurge {
+        clear: bool,
+        reply: Reply<()>,
+    },
     /// After [Msg::Delete]: the store delete is done (or failed) and the host forgets this actor;
     /// it ends once no engine start is still to be answered.
     Forget,
@@ -454,6 +460,7 @@ pub enum Msg {
 impl std::fmt::Debug for Msg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Msg::StopForPurge { .. } => "stop_for_purge",
             Msg::AcquireForkHead { .. } => "acquire_fork_head",
             Msg::ReleaseForkHead { .. } => "release_fork_head",
             Msg::Input(..)

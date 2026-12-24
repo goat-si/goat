@@ -265,6 +265,16 @@ struct AddEnvironmentAlerts: ViewModifier {
             } message: { prompt in
                 Text(prompt.message)
             }
+            .alert(
+                viewModel.replacePrompt.map(CheckedMachineReplacementCopy.title) ?? "",
+                isPresented: Binding(get: { viewModel.replacePrompt != nil }, set: { _ in }),
+                presenting: viewModel.replacePrompt
+            ) { _ in
+                Button(CheckedMachineReplacementCopy.keep, role: .cancel) { viewModel.answerReplacement(replace: false) }
+                Button(CheckedMachineReplacementCopy.replace, role: .destructive) { viewModel.answerReplacement(replace: true) }
+            } message: { prompt in
+                Text(CheckedMachineReplacementCopy.message(prompt))
+            }
             .alert(viewModel.leaveConfirmation?.title ?? GoatL10n.sourceText("Cancel pairing?", locale: effectiveLocale), isPresented: $showsLeaveConfirm) {
                 Button(GoatL10n.sourceText("Keep waiting", locale: effectiveLocale), role: .cancel) {}
                 Button(GoatL10n.string(.pairingCancel, locale: effectiveLocale), role: .destructive) {

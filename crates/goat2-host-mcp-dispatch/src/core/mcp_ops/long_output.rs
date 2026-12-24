@@ -1,12 +1,11 @@
 //! Long tool output: what is shown of it, and the file that keeps the whole.
 
-use goat2_host_kit::output_spill::{INLINE_TEXT_BYTES, SavedOutput, head_tail, save};
+use goat2_host_kit::output_spill::{
+    INLINE_TEXT_BYTES, SavedOutput, head_tail, save, thread_folder,
+};
 use serde_json::{Value, json};
 
 use super::*;
-
-/// The folder under the data folder that holds one folder of saved outputs per thread.
-const OUTPUT_FOLDER: &str = "tool-output";
 
 impl McpSurface {
     /// Whether the thread's agent may read this machine's files: a local thread in full access. Any
@@ -29,13 +28,7 @@ impl McpSurface {
         if !self.may_read_saved_files(thread) || self.mcp_state().has_private_cells(thread) {
             return None;
         }
-        let folder: String = thread
-            .as_str()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .take(80)
-            .collect();
-        let folder = self.options().data_dir.join(OUTPUT_FOLDER).join(folder);
+        let folder = thread_folder(&self.options().data_dir, thread.as_str());
         match save(
             &folder,
             &new_id("output"),

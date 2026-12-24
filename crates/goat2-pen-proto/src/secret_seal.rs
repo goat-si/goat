@@ -202,10 +202,11 @@ pub fn device_key_id(sign_pub: &[u8; 32]) -> [u8; 16] {
     id
 }
 
-struct Writer(Vec<u8>);
+/// Also builds the bytes of [crate::machine_check].
+pub(crate) struct Writer(Vec<u8>);
 
 impl Writer {
-    fn new(purpose: &str) -> Result<Self, SealError> {
+    pub(crate) fn new(purpose: &str) -> Result<Self, SealError> {
         let mut writer = Self(Vec::with_capacity(512));
         writer.sized(purpose.as_bytes())?;
         Ok(writer)
@@ -218,7 +219,11 @@ impl Writer {
         Ok(())
     }
 
-    fn field(&mut self, number: u8, value: Option<&[u8]>) -> Result<(), SealError> {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub(crate) fn field(&mut self, number: u8, value: Option<&[u8]>) -> Result<(), SealError> {
         self.0
             .extend_from_slice(&[number, u8::from(value.is_some())]);
         self.sized(value.unwrap_or_default())
@@ -380,8 +385,55 @@ pub fn verify_offer(offer: Offer, expected: &Expected<'_>) -> Result<VerifiedOff
     Ok(VerifiedOffer(offer))
 }
 
-/// Device: encrypt plain for the offer. sign gets the bytes to sign, so the signing key can stay in the device's
-/// keychain. Its answer is checked before anything is returned.
+/// A sealed value without its signature. It holds ciphertext only.
+pub struct PreparedEnvelope {
+    envelope: Envelope,
+    device_sign_pub: [u8; 32],
+    signed: Vec<u8>,
+}
+
+impl std::fmt::Debug for PreparedEnvelope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.envelope.fmt(f)
+    }
+}
+
+impl PreparedEnvelope {
+    pub fn bytes_to_sign(&self) -> &[u8] {
+        &self.signed
+    }
+
+    /// Refuses an offer that ended while the person was asked, and a signature that does not match.
+    pub fn finish(self, signature: [u8; 64], now_ms: i64) -> Result<Envelope, SealError> {
+        if self.envelope.meta.expires_at <= now_ms {
+            return Err(SealError::Expired);
+        }
+        self.sign(signature)
+    }
+
+    fn sign(mut self, signature: [u8; 64]) -> Result<Envelope, SealError> {
+        verify_ed25519(&self.device_sign_pub, &self.signed, &signature)?;
+        self.envelope.device_sig = signature;
+        Ok(self.envelope)
+    }
+}
+
+/// Device: encrypt plain for the offer. The signing key can stay in the device's keychain, and its prompt may take as
+/// long as the offer lasts.
+pub fn prepare(
+    offer: &VerifiedOffer,
+    device_id: &str,
+    device_sign_pub: &[u8; 32],
+    plain: &[u8],
+) -> Result<PreparedEnvelope, SealError> {
+    let mut secret = Zeroizing::new([0u8; 32]);
+    let mut nonce = [0u8; 12];
+    fill_random(secret.as_mut())?;
+    fill_random(&mut nonce)?;
+    prepare_with(offer, device_id, device_sign_pub, plain, &secret, nonce)
+}
+
+/// [prepare] and the signature in one step, for a signer that answers at once.
 pub fn seal(
     offer: &VerifiedOffer,
     device_id: &str,
@@ -389,30 +441,32 @@ pub fn seal(
     plain: &[u8],
     sign: impl FnOnce(&[u8]) -> Result<[u8; 64], SealError>,
 ) -> Result<Envelope, SealError> {
-    let mut secret = Zeroizing::new([0u8; 32]);
-    let mut nonce = [0u8; 12];
-    fill_random(secret.as_mut())?;
-    fill_random(&mut nonce)?;
-    seal_with(
-        offer,
-        device_id,
-        device_sign_pub,
-        plain,
-        sign,
-        &secret,
-        nonce,
-    )
+    let prepared = prepare(offer, device_id, device_sign_pub, plain)?;
+    let signature = sign(&prepared.signed)?;
+    prepared.sign(signature)
 }
 
-fn seal_with(
+/// [prepare] with fixed numbers, to compare with vector_v1.json. Never for a real value.
+#[cfg(any(test, feature = "test-support"))]
+pub fn prepare_fixed(
     offer: &VerifiedOffer,
     device_id: &str,
     device_sign_pub: &[u8; 32],
     plain: &[u8],
-    sign: impl FnOnce(&[u8]) -> Result<[u8; 64], SealError>,
     secret: &[u8; 32],
     nonce: [u8; 12],
-) -> Result<Envelope, SealError> {
+) -> Result<PreparedEnvelope, SealError> {
+    prepare_with(offer, device_id, device_sign_pub, plain, secret, nonce)
+}
+
+fn prepare_with(
+    offer: &VerifiedOffer,
+    device_id: &str,
+    device_sign_pub: &[u8; 32],
+    plain: &[u8],
+    secret: &[u8; 32],
+    nonce: [u8; 12],
+) -> Result<PreparedEnvelope, SealError> {
     let mut envelope = Envelope {
         meta: offer.0.meta.clone(),
         device_id: device_id.to_owned(),
@@ -434,9 +488,11 @@ fn seal_with(
         .map_err(|_| SealError::TooLong)?;
     envelope.ciphertext = std::mem::take(&mut *buffer);
     let signed = device_bytes(&envelope)?;
-    envelope.device_sig = sign(&signed)?;
-    verify_ed25519(device_sign_pub, &signed, &envelope.device_sig)?;
-    Ok(envelope)
+    Ok(PreparedEnvelope {
+        envelope,
+        device_sign_pub: *device_sign_pub,
+        signed,
+    })
 }
 
 /// Host: check the envelope against the signing key registered for its device.
