@@ -200,6 +200,11 @@ fn every_event_type_is_written_and_reencodes_byte_for_byte() {
         data(&["gmail", "google-drive"], false),
         Some(vec!["gmail".to_owned(), "google-drive".to_owned()])
     );
+    // Lists sort and page by this time, and looking through an old thread is not activity in it.
+    assert_eq!(
+        store.card(&p).unwrap().unwrap().updated_at,
+        branched.card.updated_at
+    );
     let text = log_text(dir.path(), "p");
     let mut tags = std::collections::BTreeSet::new();
     for raw in text.lines().skip(1) {

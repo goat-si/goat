@@ -609,6 +609,9 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
         }
     }
     card.applied_seq = line.seq;
-    card.updated_at = line.at.clone();
+    // Marking what a thread holds is bookkeeping: an old thread keeps its place in every list.
+    if !matches!(line.event, LogEvent::GoogleWorkspaceData(_)) {
+        card.updated_at = line.at.clone();
+    }
     refresh_status(card, fold);
 }

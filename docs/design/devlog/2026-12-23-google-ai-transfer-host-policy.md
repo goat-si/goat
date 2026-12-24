@@ -273,6 +273,8 @@ Merged with `goat2` at `6e566d5b856a2eff1b0b6cdc97b5883adae3a36e`. New here:
   `stop_on_signals` to `goat2-host-service`, `cua_event_lines` to `goat2-host-screen`, `portable_fork_input` and
   `unoffered_model` to `goat2-host-ports`.
 - Memory keeps the person's own words from a chat with Google data, and still none of the answers.
+- Looking through an old thread no longer changes its `updatedAt`. It moved old chats to the top of
+  every list, and a list from another machine skipped a thread between two pages.
 
 ## Audit log
 
