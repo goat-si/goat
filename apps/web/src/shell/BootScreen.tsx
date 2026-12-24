@@ -4,6 +4,7 @@
 // clock below keeps the fade-ins on the page's own timeline, and the motion controller (motion/motionClock.ts) puts the
 // infinite hairline sweep on start time 0 like every ambient loop, so the handoff neither blinks nor jumps.
 import { useState, type CSSProperties, type ReactNode } from "react";
+import { startWebLanguage } from "../i18n.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { GoatWordmark } from "../components/GoatWordmark.tsx";
 
@@ -48,6 +49,7 @@ export function BootScreen({
   readonly children?: ReactNode;
   readonly retry?: (() => void) | undefined;
 }) {
+  startWebLanguage();
   const t = useWebT();
   const clock = useBootClock();
   return (
