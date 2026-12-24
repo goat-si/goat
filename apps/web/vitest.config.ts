@@ -68,6 +68,7 @@ const COMPILED_UNIT_TESTS = [
   "src/inbox/InboxScreen.test.tsx",
   "src/navigationBridge.test.tsx",
   "src/palette/branchDelete.test.tsx",
+  "src/perf/idleWork.test.tsx",
   "src/preview-sessions/livePictureSource.test.tsx",
   "src/rightPanel/V1ThreadRightPanelPolish.test.tsx",
   "src/skillsMcpRemote.test.tsx",

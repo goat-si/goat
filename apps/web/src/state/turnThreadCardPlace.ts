@@ -6,6 +6,7 @@ import { createContext, useContext, useSyncExternalStore } from "react";
 import type { FleetSnapshot, MachineRef, ThreadCard } from "@goat2/contracts-rs";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { EnvironmentId, type ScopedThreadRef, ThreadId } from "@goat2/contracts";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
 import { findThreadCard, machineForNode, resolveThreadOpenKey, threadKey } from "../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -149,7 +150,7 @@ export function useTurnThreadCardPlace(place: TurnThreadPlace | null, localEnvir
   const known = knownMachinesOfFleet(fleetSnapshot);
   // A primitive snapshot: the card re-renders when its key or machine changes, not on every card frame.
   const token = useSyncExternalStore(
-    client?.subscribe ?? NO_SUBSCRIBE,
+    client ? cardsSubscribeOf(client) : NO_SUBSCRIBE,
     () => (client && present ? JSON.stringify(lookupTurnThreadCard(client.getSnapshot().state.cards, { threadId, host, nodeId }, contextNodeId, known)) : null),
     () => null,
   );

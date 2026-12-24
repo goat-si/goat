@@ -15,7 +15,7 @@ import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { formatFilePathForClipboard } from "./clipboardPath";
 import { ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 import { resolvePathLinkTarget } from "../pathLinkTarget";
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
 import type { PreviewSessionSnapshot } from "@goat2/contracts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
@@ -68,10 +68,8 @@ import { PARENT_STATUS_KEYS, sideChatParentStatus } from "../components/sideChat
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { useSideChatUnread } from "./sideChatUnread";
 import { retainViewedRightPanelThread } from "./viewedRightPanelThreads";
-import {
-  listArchivedSideChatThreads,
-  sideChatAutoSummary,
-} from "../sideChat/sideChatTabs";
+import { listArchivedSideChatThreads } from "../sideChat/sideChatTabs";
+import { useSideChatSummaries } from "./sideChatSummaries.ts";
 import { readPermanentSideChatLabels, restoreSideChat } from "../sideChat/sideChatPort";
 import {
   goat2PreviewSnapshot,
@@ -199,50 +197,6 @@ const sideChatThreadId = (surface: RightPanelSurface): string | null =>
   surface.kind === "side-chat" && "threadId" in surface ? surface.threadId : null;
 
 const NO_CARDS: Readonly<Record<string, ThreadCard>> = {};
-const NOOP_SUBSCRIBE = () => () => {};
-const EMPTY_SUMMARIES: Readonly<Record<string, string>> = {};
-
-function shallowEqualSummaries(
-  a: Readonly<Record<string, string>>,
-  b: Readonly<Record<string, string>>,
-): boolean {
-  if (a === b) return true;
-  const keysA = Object.keys(a);
-  const keysB = Object.keys(b);
-  if (keysA.length !== keysB.length) return false;
-  for (const key of keysA) {
-    if (a[key] !== b[key]) return false;
-  }
-  return true;
-}
-
-/** Subscribes only to this parent's side-chat 40-char summaries with shallow equality so streaming ticks never re-render the right panel. */
-function useOptionalSideChatSummaries(
-  client: ReturnType<typeof useOptionalHostClient>,
-  parentCardId: string | null,
-  parentCards: Readonly<Record<string, ThreadCard>>,
-): Readonly<Record<string, string>> {
-  const lastRef = useRef<Readonly<Record<string, string>>>(EMPTY_SUMMARIES);
-  const read = () => {
-    if (parentCardId === null) return EMPTY_SUMMARIES;
-    const threads = client?.getSnapshot().state.threads;
-    const next: Record<string, string> = {};
-    let hasAny = false;
-    for (const card of Object.values(parentCards)) {
-      if (card.sideChatOf !== parentCardId) continue;
-      const summary = sideChatAutoSummary(card, threads?.[card.id]?.lines);
-      if (summary !== null) {
-        next[card.id] = summary;
-        hasAny = true;
-      }
-    }
-    const candidate = hasAny ? next : EMPTY_SUMMARIES;
-    if (shallowEqualSummaries(lastRef.current, candidate)) return lastRef.current;
-    lastRef.current = candidate;
-    return candidate;
-  };
-  return useSyncExternalStore(client ? client.subscribe : NOOP_SUBSCRIBE, read);
-}
 
 export function V1ThreadRightPanel(props: V1ThreadRightPanelProps) {
   const panel = useThreadRightPanel(props.threadId, props.fullPane === true);
@@ -365,7 +319,7 @@ function PresentRightPanel(
   );
   const parentCards = props.sideChatParent?.cards ?? NO_CARDS;
   const parentCardId = props.sideChatParent?.card.id ?? null;
-  const sideChatSummariesByThreadId = useOptionalSideChatSummaries(client, parentCardId, parentCards);
+  const sideChatSummariesByThreadId = useSideChatSummaries(client, parentCardId, parentCards);
   const archivedSideChatCards =
     parentCardId !== null ? listArchivedSideChatThreads(parentCards, parentCardId) : [];
   const sideChatPermanentLabels =
