@@ -10,7 +10,7 @@ enum WindowPlacementError: String, Error {
   case fullScreen = "window_fullscreen"
   case minimized = "window_minimized"
   case fixed = "window_not_movable"
-  /// The window may have moved; the host reads it again.
+  /// Not known: the app did not answer in time. The window may have moved; the host reads it again.
   case unconfirmed = "internal"
 }
 
@@ -25,21 +25,21 @@ protocol PlaceableWindow {
 }
 
 enum WindowPlacement {
-  static func frame(of window: PlaceableWindow?) -> Result<CGRect, WindowPlacementError> {
-    guard let window, let frame = window.frame else { return .failure(.gone) }
+  static func frame(of window: PlaceableWindow) -> Result<CGRect, WindowPlacementError> {
+    guard let frame = window.frame else { return .failure(.unconfirmed) }
     if window.isFullScreen { return .failure(.fullScreen) }
     if window.isMinimized { return .failure(.minimized) }
     return .success(frame)
   }
 
   /// Answers where the window really is afterwards: an app may round or limit its size.
-  static func place(_ window: PlaceableWindow?, at target: CGRect) -> Result<CGRect, WindowPlacementError> {
+  static func place(_ window: PlaceableWindow, at target: CGRect) -> Result<CGRect, WindowPlacementError> {
     let before: CGRect
     switch frame(of: window) {
     case .success(let frame): before = frame
     case .failure(let error): return .failure(error)
     }
-    guard let window, window.isMovable else { return .failure(.fixed) }
+    guard window.isMovable else { return .failure(.fixed) }
     // Size first, so a large window fits where it goes; size again, because macOS limits it to the display
     // the window was on.
     let moved = window.setSize(target.size) && window.setOrigin(target.origin) && window.setSize(target.size)

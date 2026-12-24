@@ -8,6 +8,7 @@
   "desktop.approvalSummary.read": "이름으로 보면 정보를 찾습니다.",
   "desktop.approvalSummary.run": "이름으로 보면 무언가를 실행합니다.",
   "desktop.approvalSummary.send": "이름으로 보면 무언가를 보냅니다.",
+  "desktop.approvalSummary.toolOnly": "“{tool}” 도구를 쓰려고 해요.",
   "desktop.approvalSummary.unknown": "GOAT은 이름만으로 무엇을 하는지 알 수 없습니다.",
   "desktop.backgroundFailure": "GOAT 2를 백그라운드에서 계속 실행하지 못했어요",
   "desktop.backgroundFailureDetail": "중단된 작업은 없어요. 작업을 중지하려면 다시 종료하거나 앱을 열어 두세요.",

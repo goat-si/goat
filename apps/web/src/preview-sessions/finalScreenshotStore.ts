@@ -27,7 +27,7 @@ export interface FinalScreenshotDeps {
 }
 
 export interface FinalScreenshotStore {
-  /** Follows the client's runs while anything listens with it; null only listens. */
+  /** Follows the client from now on, so a stop also counts while no thread is open; null only listens. */
   subscribe(client: FollowedClient | null, listener: () => void): () => void;
   get(threadId: string): FinalScreenshot | null;
   dismiss(threadId: string): void;
@@ -42,7 +42,7 @@ export function createFinalScreenshotStore(deps: FinalScreenshotDeps): FinalScre
   const usedDesktop = new Map<string, string>();
   const waiting = new Map<string, unknown>();
   const listeners = new Set<() => void>();
-  const followed = new Map<FollowedClient, { holders: number; stop: () => void }>();
+  const followed = new WeakSet<FollowedClient>();
 
   const changed = () => {
     for (const listener of [...listeners]) listener();
@@ -130,33 +130,24 @@ export function createFinalScreenshotStore(deps: FinalScreenshotDeps): FinalScre
       }
       if (any) changed();
     };
-    const stops = [
-      client.subscribeAgentCursor(({ threadId, snapshot: cursor }) => {
-        const card = client.getSnapshot().state.cards[threadId];
-        // A thread on another machine: its host has the picture, and this route does not reach it.
-        if (!card || card.machine || card.activeRunId !== cursor.identity.runId) return;
-        if (isDesktopComputerUseCursor(cursor)) usedDesktop.set(threadId, cursor.identity.runId);
-      }),
-      client.subscribe(onSnapshot),
-    ];
-    return () => {
-      for (const stop of stops) stop();
-    };
+    client.subscribeAgentCursor(({ threadId, snapshot: cursor }) => {
+      const card = client.getSnapshot().state.cards[threadId];
+      // A thread on another machine: its host has the picture, and this route does not reach it.
+      if (!card || card.machine || card.activeRunId !== cursor.identity.runId) return;
+      if (isDesktopComputerUseCursor(cursor)) usedDesktop.set(threadId, cursor.identity.runId);
+    });
+    client.subscribe(onSnapshot);
   };
 
   return {
     subscribe(client, listener) {
       listeners.add(listener);
-      if (client === null) return () => { listeners.delete(listener); };
-      const entry = followed.get(client) ?? { holders: 0, stop: follow(client) };
-      entry.holders += 1;
-      followed.set(client, entry);
+      if (client !== null && !followed.has(client)) {
+        followed.add(client);
+        follow(client);
+      }
       return () => {
         listeners.delete(listener);
-        entry.holders -= 1;
-        if (entry.holders > 0) return;
-        entry.stop();
-        followed.delete(client);
       };
     },
     get: (threadId) => pictures.get(threadId) ?? null,

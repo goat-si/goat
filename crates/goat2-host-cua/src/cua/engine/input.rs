@@ -15,6 +15,7 @@ impl CuaAppEngine {
     ) -> Result<AppReply, AppError> {
         let grouped = batch_info.is_some_and(|(_, size)| size > 1);
         let is_batch_end = batch_info.is_some_and(|(idx, size)| size > 1 && idx + 1 >= size);
+        self.retire_moved_windows(inner);
         let (app, target_pid, target_window_id) = {
             let bound = Self::bound_window(inner, ctx)?;
             (

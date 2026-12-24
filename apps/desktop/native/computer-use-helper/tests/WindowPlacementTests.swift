@@ -57,7 +57,11 @@ enum WindowPlacementTests {
         "a \(name) window is left alone",
         failed(WindowPlacement.place(still, at: target), error) && still.calls == 0 && still.rect == start)
     }
-    check("a missing window is gone", failed(WindowPlacement.place(nil, at: target), .gone))
+    let silent = FakeWindow(nil)
+    check(
+      "an app that does not answer is unknown, never gone",
+      failed(WindowPlacement.place(silent, at: target), .unconfirmed)
+        && failed(WindowPlacement.frame(of: silent), .unconfirmed) && silent.calls == 0)
     let stuck = FakeWindow(start)
     stuck.refusesOrigin = true
     check(

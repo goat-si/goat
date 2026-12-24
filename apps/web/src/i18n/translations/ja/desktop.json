@@ -8,6 +8,7 @@
   "desktop.approvalSummary.read": "名前から判断すると、情報を検索します。",
   "desktop.approvalSummary.run": "名前から判断すると、何かを実行します。",
   "desktop.approvalSummary.send": "名前から判断すると、何かを送信します。",
+  "desktop.approvalSummary.toolOnly": "「{tool}」の使用を求めています。",
   "desktop.approvalSummary.unknown": "GOAT は名前から動作を判断できません。",
   "desktop.backgroundFailure": "GOAT 2 をバックグラウンドで実行し続けることができませんでした",
   "desktop.backgroundFailureDetail": "何も停止されませんでした。作業を停止するには再度終了するか、アプリを開いたままにしてください。",

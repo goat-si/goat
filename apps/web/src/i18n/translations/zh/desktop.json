@@ -8,6 +8,7 @@
   "desktop.approvalSummary.read": "从名称看，它会查找信息。",
   "desktop.approvalSummary.run": "从名称看，它会运行某些内容。",
   "desktop.approvalSummary.send": "从名称看，它会发送内容。",
+  "desktop.approvalSummary.toolOnly": "它请求使用“{tool}”。",
   "desktop.approvalSummary.unknown": "GOAT 无法从名称判断其作用。",
   "desktop.backgroundFailure": "GOAT 2 无法在后台继续运行",
   "desktop.backgroundFailureDetail": "没有工作被停止。请再次退出以停止工作，或保持应用打开。",

@@ -54,16 +54,22 @@ impl ForegroundSlot {
         *self.lock() = Some(mark);
     }
 
-    pub(super) fn clear(&self) {
-        *self.lock() = None;
-    }
-
     pub(super) fn subscribe(&self) -> watch::Receiver<Option<ForegroundWindow>> {
         self.shown.subscribe()
     }
 
-    /// Tells subscribers which window is held, only when that changed.
-    pub(super) fn show(&self, window: Option<ForegroundWindow>) {
+    /// Tells subscribers which window is held while its thread is active, only when that changed. An
+    /// inactive engine ends the hold for good. Read and told under one lock, so a slow caller never tells
+    /// a window that another one has dropped meanwhile.
+    pub(super) fn publish(&self, active: bool, thread_active: impl Fn(&ThreadId) -> bool) {
+        let mut slot = self.lock();
+        if !active {
+            *slot = None;
+        }
+        let window = slot
+            .as_ref()
+            .filter(|mark| thread_active(&mark.thread))
+            .map(|mark| mark.window);
         self.shown.send_if_modified(|cur| {
             let changed = *cur != window;
             *cur = window;

@@ -91,6 +91,7 @@ async function waitForHelperReadyPid(
   stagingDir: string,
   swapGeneration: string,
   timeoutMs: number,
+  ended: () => boolean = () => false,
 ): Promise<number | null> {
   const readyPath = join(stagingDir, "helper.ready");
   const prefix = `${swapGeneration}:`;
@@ -105,9 +106,21 @@ async function waitForHelperReadyPid(
     } catch {
       // Not written yet.
     }
+    if (ended()) return null;
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   return null;
+}
+
+/** Ends a helper that never reported ready. True once it is certainly gone, so another one may take its place. */
+async function endUnreadyHelper(pid: number, deps: InPlaceUpdateDeps): Promise<boolean> {
+  if (!deps.isProcessAlive) return false;
+  try { deps.killProcess?.(pid); } catch { /* Already gone. */ }
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    if (!deps.isProcessAlive(pid)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return false;
 }
 
 /**
@@ -227,11 +240,13 @@ export async function handoffPreparedUpdate(
       : supervisor !== null ? ["--handoff-v1", ...shArgs] : shArgs;
 
     let spawnedPid: number | undefined;
+    let supervised = supervisor !== null && !useSystemd;
     try {
       try {
         spawnedPid = await deps.spawnDetached(spawnFile, spawnArgs, helperEnvironment(request.env));
       } catch (error) {
         if (supervisor === null) throw error;
+        supervised = false;
         spawnedPid = await deps.spawnDetached("/bin/sh", shArgs, helperEnvironment(request.env));
       }
     } catch (error) {
@@ -246,11 +261,15 @@ export async function handoffPreparedUpdate(
     const requireReady = useSystemd || deps.waitForHelperReady === true;
     let helperPid: number | undefined = spawnedPid;
     if (requireReady) {
-      const readyPid = await waitForHelperReadyPid(
-        handle.stagingDir,
-        swapGeneration,
-        request.helperReadyTimeoutMs ?? 5_000,
-      );
+      const readyTimeoutMs = request.helperReadyTimeoutMs ?? 5_000;
+      const supervisorPid = supervised ? spawnedPid : undefined;
+      let readyPid = await waitForHelperReadyPid(handle.stagingDir, swapGeneration, readyTimeoutMs, () =>
+        supervisorPid !== undefined && deps.isProcessAlive?.(supervisorPid) === false);
+      if (readyPid === null && supervisorPid !== undefined && await endUnreadyHelper(supervisorPid, deps)) {
+        // The supervisor only adds following a moved app: without it the script does its work as before.
+        spawnedPid = await deps.spawnDetached("/bin/sh", shArgs, helperEnvironment(request.env));
+        readyPid = await waitForHelperReadyPid(handle.stagingDir, swapGeneration, readyTimeoutMs);
+      }
       if (readyPid === null) {
         if (!useSystemd && spawnedPid !== undefined) {
           try { deps.killProcess?.(spawnedPid); } catch { /* best effort */ }

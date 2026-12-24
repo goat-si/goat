@@ -35,7 +35,7 @@ function rig(area = AREA) {
   };
   const host = {
     frames: [] as StageFrame[],
-    place: async (_target: ForegroundWindow, frame: StageFrame): Promise<StageFrame | null> => frame,
+    place: async (_target: ForegroundWindow, frame: StageFrame): Promise<StageFrame | "busy" | null> => frame,
     restores: [] as (RestoreStatus | null)[],
   };
   const stage = createAutoStageCoordinator({
@@ -196,6 +196,49 @@ describe("auto stage", () => {
     for (const { goat, calls } of [off, quit]) {
       assert.deepEqual(goat.now, HOME);
       assert.deepEqual(calls.slice(2), ["goat back", "restore"]);
+    }
+  });
+
+  it("stages the next window when the one before it was refused meanwhile", async () => {
+    const { stage, host, calls, advance } = rig();
+    let refuse = () => {};
+    host.place = (target, frame) =>
+      target.pid === NOTES.pid ? new Promise((resolve) => (refuse = () => resolve(null))) : Promise.resolve(frame);
+    stage.setForeground(NOTES);
+    void advance(STAGE_SETTLE_MS);
+    stage.setForeground(MAIL);
+    void advance(STAGE_SETTLE_MS);
+    refuse();
+    await stage.idle();
+    assert.deepEqual(calls, ["place 42", "restore", "place 43", "goat"]);
+  });
+
+  it("asks a busy host again, but not for ever", async () => {
+    const { stage, host, calls, advance } = rig();
+    host.place = async (_target, frame) => (calls.length < 3 ? "busy" : frame);
+    stage.setForeground(NOTES);
+    await advance(STAGE_SETTLE_MS);
+    await advance(1_000);
+    await advance(1_000);
+    assert.deepEqual(calls, ["place 42", "place 42", "place 42", "goat"]);
+    const stuck = rig();
+    stuck.host.place = async () => "busy";
+    stuck.stage.setForeground(NOTES);
+    for (let i = 0; i < 20; i += 1) await stuck.advance(1_000);
+    assert.equal(stuck.calls.filter((call) => call === "place 42").length, 5);
+  });
+
+  it("leaves GOAT alone when the person moved it or made it full screen while the app was placed", async () => {
+    for (const change of ["moved", "full screen"]) {
+      const { stage, goat, host, calls, advance } = rig();
+      host.place = async (_target, frame) => {
+        if (change === "moved") goat.now = { ...HOME, x: 500 };
+        else goat.movable = false;
+        return frame;
+      };
+      stage.setForeground(NOTES);
+      await advance(STAGE_SETTLE_MS);
+      assert.deepEqual(calls, ["place 42", "restore"], change);
     }
   });
 });

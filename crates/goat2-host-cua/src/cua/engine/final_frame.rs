@@ -8,7 +8,8 @@ use super::*;
 use crate::cua::desktop::ephemeral_screenshot::EphemeralWindowFrame;
 use std::time::Instant;
 
-const CAPTURE_LIMIT: Duration = Duration::from_secs(4);
+/// Longer than this and there is no picture: the next call waits for the engine meanwhile.
+const CAPTURE_LIMIT: Duration = Duration::from_secs(2);
 const MAX_THREADS: usize = 256;
 
 /// Why a read may look at the window.
@@ -58,7 +59,7 @@ impl CuaAppEngine {
         let Some(mut ctx) = last.and_then(|thread| inner.last_input.remove(&thread)) else {
             return;
         };
-        if !self.final_capture_ready(inner, &ctx) {
+        if !self.final_capture_ready(inner, &ctx).await {
             return;
         }
         ctx.deadline = tokio::time::Instant::now() + CAPTURE_LIMIT;
@@ -82,8 +83,11 @@ impl CuaAppEngine {
     }
 
     /// Everything a read would otherwise ask for or repair. Any doubt means no picture.
-    fn final_capture_ready(&self, inner: &mut Inner, ctx: &AppCallCtx) -> bool {
+    async fn final_capture_ready(&self, inner: &mut Inner, ctx: &AppCallCtx) -> bool {
         self.drain_revocations(inner);
+        if self.desk.plan_mode(&ctx.thread).await {
+            return false;
+        }
         if !self.may_show_final_frame()
             || self.pause().is_paused()
             || self.is_stop_fenced()
@@ -100,6 +104,12 @@ impl CuaAppEngine {
             return false;
         };
         let app = bound.bundle_id.as_deref().unwrap_or(&bound.app_id);
+        if matches!(
+            self.desk.answer(&ctx.thread, &ctx.run_id, app).await,
+            Some(AppAnswer::Deny)
+        ) {
+            return false;
+        }
         let person = inner
             .person_runs
             .get(&(ctx.thread.clone(), ctx.run_id.clone()))

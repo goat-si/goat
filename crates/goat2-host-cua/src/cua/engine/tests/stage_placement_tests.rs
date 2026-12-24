@@ -11,6 +11,8 @@ struct FakeStage {
     calls: std::sync::Mutex<Vec<&'static str>>,
     /// The helper answers nothing to this call, though it did the work.
     lost: std::sync::Mutex<Option<&'static str>>,
+    /// The helper refuses every call with this code.
+    refuses: std::sync::Mutex<Option<&'static str>>,
     /// The helper is gone.
     dead: std::sync::atomic::AtomicBool,
     /// The first read waits for this.
@@ -59,6 +61,12 @@ impl stage_placement::StageRpc for FakeStage {
             return Err(ServiceCallError::NotSent("no helper".into()));
         }
         self.calls.lock().unwrap().push(method);
+        if let Some(code) = *self.refuses.lock().unwrap() {
+            return Err(ServiceCallError::Refused {
+                code: code.into(),
+                message: String::new(),
+            });
+        }
         assert_eq!(params["apps"], json!(["com.apple.TextEdit"]));
         if first && let Some(gate) = &self.gate {
             self.reading.notify_one();
@@ -81,6 +89,7 @@ async fn stage_rig(gate: Option<Arc<tokio::sync::Notify>>) -> (FreezeRig, Arc<Fa
         window: std::sync::Mutex::new(HOME_FRAME),
         calls: std::sync::Mutex::default(),
         lost: std::sync::Mutex::default(),
+        refuses: std::sync::Mutex::default(),
         dead: std::sync::atomic::AtomicBool::new(false),
         gate,
         reading: tokio::sync::Notify::new(),
@@ -190,4 +199,55 @@ async fn turning_computer_use_off_puts_the_window_back_first() {
     rig.engine.stage_place(BESIDE_GOAT).await;
     rig.engine.stop_for_disabled().await;
     assert_eq!((stage.frame(), stage.held()), (HOME_FRAME, 0));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn only_a_window_that_is_gone_ends_the_record() {
+    let (rig, stage) = stage_rig(None).await;
+    raise(&rig, "run-1").await.expect("raised");
+    rig.engine.stage_place(BESIDE_GOAT).await;
+    for code in ["internal", "window_minimized", "window_fullscreen", "ax_timeout"] {
+        *stage.refuses.lock().unwrap() = Some(code);
+        assert_eq!(rig.engine.stage_restore().await, StageAnswer::Pending, "{code}");
+    }
+    *stage.refuses.lock().unwrap() = None;
+    assert_eq!(rig.engine.stage_restore().await, StageAnswer::Restored);
+    rig.engine.stage_place(BESIDE_GOAT).await;
+    *stage.refuses.lock().unwrap() = Some("window_gone");
+    assert_eq!(rig.engine.stage_restore().await, StageAnswer::Left);
+    assert_eq!(stage.held(), 0);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn half_a_move_is_undone_too() {
+    let (rig, stage) = stage_rig(None).await;
+    raise(&rig, "run-1").await.expect("raised");
+    *stage.lost.lock().unwrap() = Some("placeWindow");
+    assert_eq!(rig.engine.stage_place(BESIDE_GOAT).await, StageAnswer::Unknown);
+    // The size changed, the place did not.
+    *stage.window.lock().unwrap() = StageFrame { w: BESIDE.w, h: BESIDE.h, ..HOME_FRAME };
+    assert_eq!(rig.engine.stage_restore().await, StageAnswer::Pending);
+    *stage.lost.lock().unwrap() = None;
+    assert_eq!(rig.engine.stage_restore().await, StageAnswer::Restored);
+    assert_eq!(stage.frame(), HOME_FRAME);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_restore_beside_a_running_call_retires_what_that_call_read() {
+    let (rig, _stage) = stage_rig(None).await;
+    raise(&rig, "run-1").await.expect("raised");
+    rig.engine.stage_place(BESIDE_GOAT).await;
+    rig.engine
+        .call(startup_ctx_from(bound_ctx()), AppMethod::GetWindowState, json!({}))
+        .await
+        .expect("read");
+    let read = |inner: &Inner| inner.bound.values().any(|b| b.elements_by_token.is_some());
+    let mut inner = rig.engine.inner.lock().await;
+    assert!(read(&inner));
+    assert_eq!(rig.engine.stage_restore().await, StageAnswer::Restored);
+    rig.engine.retire_moved_windows(&mut inner);
+    assert!(!read(&inner));
 }

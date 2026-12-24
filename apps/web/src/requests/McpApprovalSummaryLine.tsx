@@ -9,5 +9,5 @@ export function McpApprovalSummaryLine({ kind, detail, reason, appName }: { read
     delete: "desktop.approvalSummary.delete", run: "desktop.approvalSummary.run", send: "desktop.approvalSummary.send",
     change: "desktop.approvalSummary.change", read: "desktop.approvalSummary.read", unknown: "desktop.approvalSummary.unknown",
   } as const;
-  return <span className="block text-sm text-foreground">{t("desktop.approvalSummary.intro", { app: summary.app, tool: summary.tool })} {t(categoryKey[summary.category])}</span>;
+  return <span className="block text-sm text-foreground">{summary.app === null ? t("desktop.approvalSummary.toolOnly", { tool: summary.tool }) : t("desktop.approvalSummary.intro", { app: summary.app, tool: summary.tool })} {t(categoryKey[summary.category])}</span>;
 }

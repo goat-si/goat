@@ -145,9 +145,13 @@ describe("final screenshots", () => {
     expect(r.store.get("a")).toBeNull();
   });
 
-  it("follows a client only while something listens", () => {
+  it("drops the pictures at a stop while no thread is open", async () => {
     const r = rig();
+    await r.finish("a", 10);
     r.leave();
-    expect(r.onSnapshot.size).toBe(0);
+    r.stop();
+    expect(r.store.get("a")).toBeNull();
+    r.store.subscribe(null, () => {});
+    expect(r.onSnapshot.size).toBe(1);
   });
 });

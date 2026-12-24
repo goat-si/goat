@@ -8,6 +8,7 @@
   "desktop.approvalSummary.read": "By its name, it looks things up.",
   "desktop.approvalSummary.run": "By its name, it runs something.",
   "desktop.approvalSummary.send": "By its name, it sends something.",
+  "desktop.approvalSummary.toolOnly": "It asks to use “{tool}”.",
   "desktop.approvalSummary.unknown": "GOAT cannot tell what it does from its name.",
   "desktop.backgroundFailure": "GOAT 2 could not keep running in the background",
   "desktop.backgroundFailureDetail": "Nothing was stopped. Quit again to stop the work, or keep the app open.",

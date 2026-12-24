@@ -8,6 +8,7 @@
   "desktop.approvalSummary.read": "Dem Namen nach sucht es nach Informationen.",
   "desktop.approvalSummary.run": "Dem Namen nach führt es etwas aus.",
   "desktop.approvalSummary.send": "Dem Namen nach sendet es etwas.",
+  "desktop.approvalSummary.toolOnly": "Es soll „{tool}“ verwendet werden.",
   "desktop.approvalSummary.unknown": "GOAT kann anhand des Namens nicht erkennen, was es tut.",
   "desktop.backgroundFailure": "GOAT 2 konnte nicht im Hintergrund weiterlaufen",
   "desktop.backgroundFailureDetail": "Es wurde nichts gestoppt. Beenden Sie die App erneut, um die Arbeit zu stoppen, oder lassen Sie sie geöffnet.",

@@ -168,7 +168,8 @@ impl ActivityHandle {
             && !emergency_stopped
             && !session_locked
             && (in_flight || has_session || has_lease);
-        self.foreground.show(self.held_window(active));
+        self.foreground
+            .publish(active, |thread| self.is_thread_active(thread));
         let state = CuaActivityState {
             active,
             emergency_stopped,
@@ -179,16 +180,6 @@ impl ActivityHandle {
             audit_error: self.desk.audit_error_code(),
         };
         (state, next_expiry)
-    }
-
-    /// The held window while its own thread is active. An inactive snapshot ends the hold for good.
-    fn held_window(&self, active: bool) -> Option<ForegroundWindow> {
-        if !active {
-            self.foreground.clear();
-            return None;
-        }
-        let mark = self.foreground.get()?;
-        self.is_thread_active(&mark.thread).then_some(mark.window)
     }
 
     pub(super) fn snapshot(&self) -> CuaActivityState {

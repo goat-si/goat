@@ -128,6 +128,15 @@ if parent == (oldTarget as NSString).deletingLastPathComponent {
   log("following the renamed app")
   rewriteTarget(); runScript()
 }
+let movedAlong = (parent as NSString).appendingPathComponent((args[stagedIndex] as NSString).lastPathComponent)
+if identityAt(args[stagedIndex]) != args[stagedIdentityIndex], identityAt(movedAlong) == args[stagedIdentityIndex] {
+  // The folder that holds the app moved, and the staged copy with it.
+  log("following the moved folder")
+  args[stagedIndex] = movedAlong
+  args[newIndex] = movedAlong
+  args[backupIndex] = (parent as NSString).appendingPathComponent((args[backupIndex] as NSString).lastPathComponent)
+  rewriteTarget(); runScript()
+}
 guard decision == .relocate, let sibling = relocatedSibling(originalSibling: args[newIndex], oldTarget: oldTarget, newTarget: current) else {
   log("relocation cannot move staged update; refusing swap")
   rewriteTarget(); runScript()

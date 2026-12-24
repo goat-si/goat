@@ -26,6 +26,7 @@ import { HostErrorText } from "../i18n/HostErrorText.tsx";
 import { Chevron, FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
 import { syncHostAgentCursorSettings } from "../surfaces.ts";
 import { ComputerUseAllowedAppsCard } from "./ComputerUseAllowedAppsCard.tsx";
+import { finalScreenshots } from "../preview-sessions/finalScreenshotStore.ts";
 import { AutoStageCard } from "../cua/AutoStageCard.tsx";
 import { ComputerUseCursorSettingsCard } from "./ComputerUseCursorSettingsCard.tsx";
 import { ComputerUseInputGuardsCard } from "./ComputerUseInputGuardsCard.tsx";
@@ -315,6 +316,7 @@ export function ComputerUseSettingsMain({
         }
         if (result.ok) {
           setLiveSettings((prev) => (prev ? { ...prev, computerUseEnabled: next } : prev));
+          if (!next && !isRemoteScopeRef.current) finalScreenshots.clear();
           setPendingEnabled(null);
           // Turning it on with a grant or the driver still missing opens the setup checklist;
           // when everything is ready the switch simply turns on.
@@ -667,7 +669,10 @@ export function ComputerUseSettingsMain({
             unavailableReason={unavailableReason}
             scopeGeneration={scopeGeneration}
             savePatch={savePatch}
-            onPatchSaved={(patch) => setLiveSettings((prev) => (prev ? { ...prev, ...patch } : prev))}
+            onPatchSaved={(patch) => {
+              setLiveSettings((prev) => (prev ? { ...prev, ...patch } : prev));
+              if (patch.enableComputerScreenCapture === false && !isRemoteScope) finalScreenshots.clear();
+            }}
             cardStyle={CARD_STYLE}
           />
         </div>

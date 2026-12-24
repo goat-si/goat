@@ -8,6 +8,7 @@
   "desktop.approvalSummary.read": "D’après son nom, cela recherche des informations.",
   "desktop.approvalSummary.run": "D’après son nom, cela exécute quelque chose.",
   "desktop.approvalSummary.send": "D’après son nom, cela envoie quelque chose.",
+  "desktop.approvalSummary.toolOnly": "Une utilisation de « {tool} » est demandée.",
   "desktop.approvalSummary.unknown": "GOAT ne peut pas déterminer son rôle d’après son nom.",
   "desktop.backgroundFailure": "GOAT 2 n'a pas pu continuer à fonctionner en arrière-plan",
   "desktop.backgroundFailureDetail": "Rien n’a été arrêté. Quittez à nouveau pour arrêter le travail ou laissez l’application ouverte.",

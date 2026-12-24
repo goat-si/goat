@@ -11,7 +11,7 @@ const MAX_LINE = 4_096;
 export interface StageHostLink {
   /** null, or watch false, ends the subscription and reports no window. */
   update(host: CuaHostTarget | null, watch: boolean): void;
-  place(target: ForegroundWindow, frame: StageFrame): Promise<StageFrame | null>;
+  place(target: ForegroundWindow, frame: StageFrame): Promise<StageFrame | "busy" | null>;
   restore(): Promise<RestoreStatus | null>;
 }
 
@@ -125,6 +125,7 @@ export function createStageHostLink(deps: StageHostLinkDeps): StageHostLink {
     },
     async place(target, frame) {
       const answer = await post("/place", { ...target, frame });
+      if (answer?.["status"] === "refused" && answer["code"] === "busy") return "busy";
       return answer?.["status"] === "placed" ? parseFrame(answer["frame"]) : null;
     },
     async restore() {

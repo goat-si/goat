@@ -17,7 +17,8 @@ const PLACE: &str = "placeWindow";
 const FEATURE: &str = "placeWindow";
 /// How long a request may wait for its turn. The shell gives up after 5 s.
 const TURN_LIMIT: Duration = Duration::from_secs(3);
-const RPC_LIMIT: Duration = Duration::from_secs(4);
+/// Well above the helper's own 2.5 s for one call: running out here costs every thread the helper connection.
+const RPC_LIMIT: Duration = Duration::from_secs(6);
 const RPC_WAIT: Duration = Duration::from_millis(500);
 /// Points a window may differ by and still count as where GOAT put it.
 const TOLERANCE: f64 = 4.0;
@@ -147,8 +148,8 @@ impl Placement {
     fn put_there_by_goat(&self, now: &StageFrame) -> bool {
         match &self.applied {
             Some(applied) => now.matches(applied),
-            // An app may round or limit its size, so without an answer the place decides.
-            None => now.same_place(&self.requested),
+            // Without an answer the window may have only its new size or only its new place, rounded by its app.
+            None => now.same_place(&self.requested) || now.same_place(&self.previous),
         }
     }
 }
@@ -173,6 +174,8 @@ pub(super) struct StageState {
     placed: tokio::sync::Mutex<Option<Placement>>,
     /// Raised by every restore: a placement that started before it must not move the window any more.
     withdrawn: AtomicU64,
+    /// Windows moved while an agent's call held the engine. What it read of them is wrong.
+    moved: std::sync::Mutex<Vec<u64>>,
 }
 
 impl CuaAppEngine {
@@ -261,7 +264,8 @@ impl CuaAppEngine {
             *placed = None;
             return refused("withdrawn");
         }
-        retire_window_reads(&mut inner, request.window_id);
+        self.note_moved_window(request.window_id);
+        self.retire_moved_windows(&mut inner);
         drop(inner);
         self.mark_staged_window(Some(request.window_id));
         match answer.ok().as_ref().and_then(frame_of) {
@@ -280,43 +284,79 @@ impl CuaAppEngine {
         else {
             return StageAnswer::Pending;
         };
-        let Some(placement) = placed.as_ref() else {
+        let Some(placement) = placed.as_mut() else {
             return StageAnswer::None;
         };
         // An input in progress finishes first when it is quick. A stopped engine never blocks the way back.
         let mut inner = tokio::time::timeout(Duration::from_secs(1), self.inner.lock())
             .await
             .ok();
-        let call = |method, frame| {
-            self.stage_rpc
-                .call(&placement.helper, method, placement.params(frame), &|| true)
+        let now = match self.stage_call(placement, FRAME, None).await {
+            Ok(answer) => frame_of(&answer),
+            // Only a window that is certainly gone ends this. An app that does not answer, a minimized or a
+            // full-screen window is tried again.
+            Err(ServiceCallError::Refused { code, .. }) if code == "window_gone" => {
+                *placed = None;
+                self.mark_staged_window(None);
+                return StageAnswer::Left;
+            }
+            Err(_) => None,
         };
-        let answer = match call(FRAME, None).await {
-            Ok(now) => match frame_of(&now) {
-                Some(now) if now.matches(&placement.previous) => StageAnswer::Restored,
-                Some(now) if placement.put_there_by_goat(&now) => {
-                    match call(PLACE, Some(placement.previous)).await {
-                        Ok(_) => StageAnswer::Restored,
-                        Err(_) => StageAnswer::Pending,
-                    }
+        let answer = match now {
+            None => return StageAnswer::Pending,
+            Some(now) if now.matches(&placement.previous) => StageAnswer::Restored,
+            Some(now) if placement.put_there_by_goat(&now) => {
+                // Until the helper confirms, the window may be anywhere between the two places.
+                placement.requested = now;
+                placement.applied = None;
+                self.note_moved_window(placement.window_id);
+                let moved = self
+                    .stage_call(placement, PLACE, Some(placement.previous))
+                    .await;
+                if moved.is_err() {
+                    return StageAnswer::Pending;
                 }
-                Some(_) => StageAnswer::Left,
-                None => StageAnswer::Pending,
-            },
-            // The window or its app is gone, or the person took it full screen.
-            Err(ServiceCallError::Refused { code, .. }) if code != "internal" => StageAnswer::Left,
-            Err(_) => StageAnswer::Pending,
+                StageAnswer::Restored
+            }
+            Some(_) => StageAnswer::Left,
         };
-        if answer == StageAnswer::Pending {
-            return answer;
-        }
         if let Some(inner) = inner.as_mut() {
-            retire_window_reads(inner, placement.window_id);
+            self.retire_moved_windows(inner);
         }
         drop(inner);
         *placed = None;
         self.mark_staged_window(None);
         answer
+    }
+
+    async fn stage_call(
+        &self,
+        placement: &Placement,
+        method: &'static str,
+        frame: Option<StageFrame>,
+    ) -> Result<Value, ServiceCallError> {
+        self.stage_rpc
+            .call(&placement.helper, method, placement.params(frame), &|| true)
+            .await
+    }
+
+    fn note_moved_window(&self, window_id: u64) {
+        self.stage
+            .moved
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(window_id);
+    }
+
+    /// Every input starts with this, so none uses a position read before GOAT moved the window.
+    pub(super) fn retire_moved_windows(&self, inner: &mut Inner) {
+        let moved =
+            std::mem::take(&mut *self.stage.moved.lock().unwrap_or_else(|e| e.into_inner()));
+        for bound in inner.bound.values_mut() {
+            if moved.contains(&bound.window_id) {
+                input_reply::retire_driver_reads(bound);
+            }
+        }
     }
 
     /// The staged window keeps its border while it is staged, whatever the border setting says.
@@ -326,16 +366,5 @@ impl CuaAppEngine {
             .unwrap_or_else(|e| e.into_inner())
             .set_staged(window_id);
         self.sync_overlay_settings();
-    }
-}
-
-/// A moved window makes every earlier read of it wrong.
-fn retire_window_reads(inner: &mut Inner, window_id: u64) {
-    for bound in inner
-        .bound
-        .values_mut()
-        .filter(|b| b.window_id == window_id)
-    {
-        input_reply::retire_driver_reads(bound);
     }
 }

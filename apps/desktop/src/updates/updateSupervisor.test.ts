@@ -30,7 +30,7 @@ test("only a regular executable with no group or other write bit is accepted", a
 });
 
 test("handoff selects the supervisor only on macOS and falls back on missing or failed spawn", async (t) => {
-  for (const scenario of ["missing", "present", "spawn failure", "linux"] as const) {
+  for (const scenario of ["missing", "present", "spawn failure", "dies before ready", "hangs before ready", "linux"] as const) {
     await t.test(scenario, async () => {
       const dir = await mkdtemp(join(tmpdir(), "goat-supervisor-handoff-"));
       try {
@@ -44,10 +44,33 @@ test("handoff selects the supervisor only on macOS and falls back on missing or 
         const handle: PreparedUpdateHandle = { version: "1", downloadedFile: "", method: "mac-zip", targetPath: target, targetDevIno: oldStat, stagedPath: staged, stagedDevIno: stagedStat, stagingDir: staging, backupPath: join(dir, "backup"), keepBackup: false, relaunchKind: "open", relaunchPath: target, oldRelaunchPath: target, expectedSealSha256: "", expectedTreeManifestSha256: await computeTreeManifestSha256(staged), preStaged: true, preparedAtMs: oldStat.mtimeMs, releaseStagingClaim: () => {} };
         const request: InPlaceUpdateRequest = { platform: scenario === "linux" ? "linux" : "darwin", downloadedFile: "", updatesDir: updates, processId: process.pid, isPackaged: false, execPath, env: { PATH: "/bin:/usr/bin", GOAT2_HOST_TOKEN: "secret" } };
         const calls: Array<{ file: string; args: readonly string[]; env: NodeJS.ProcessEnv }> = [];
-        const deps: InPlaceUpdateDeps = { execFile: async () => ({ stdout: "", stderr: "" }), spawnDetached: async (file, args, env) => { calls.push({ file, args, env }); if (scenario === "spawn failure" && file === supervisor) throw new Error("spawn failure"); return 42; } };
-        assert.equal((await handoffPreparedUpdate(handle, request, deps)).kind, "helper-spawned");
-        assert.equal(calls[0]?.file, scenario === "present" || scenario === "spawn failure" ? supervisor : "/bin/sh");
-        if (scenario === "spawn failure") { assert.equal(calls.length, 2); assert.equal(calls[1]?.file, "/bin/sh"); }
+        const unready = scenario.endsWith("before ready");
+        let supervisorAlive = scenario === "hangs before ready";
+        const killed: number[] = [];
+        const deps: InPlaceUpdateDeps = {
+          execFile: async () => ({ stdout: "", stderr: "" }),
+          spawnDetached: async (file, args, env) => {
+            calls.push({ file, args, env });
+            if (scenario === "spawn failure" && file === supervisor) throw new Error("spawn failure");
+            if (unready && file === "/bin/sh") {
+              const { generation } = JSON.parse(await readFile(join(updates, "swap.lock"), "utf8")) as { generation: string };
+              await writeFile(join(staging, "helper.ready"), `${generation}:43`);
+              return 43;
+            }
+            return 42;
+          },
+          killProcess: (pid) => { killed.push(pid); supervisorAlive = false; },
+          isProcessAlive: (pid) => pid === 42 && supervisorAlive,
+          ...(unready ? { waitForHelperReady: true } : {}),
+        };
+        const result = await handoffPreparedUpdate(handle, { ...request, helperReadyTimeoutMs: 200 }, deps);
+        assert.equal(result.kind, "helper-spawned");
+        if (unready) {
+          assert.equal(result.kind === "helper-spawned" ? result.helperPid : null, 43);
+          assert.deepEqual(killed, [42]);
+        }
+        assert.equal(calls[0]?.file, ["present", "spawn failure"].includes(scenario) || unready ? supervisor : "/bin/sh");
+        if (scenario === "spawn failure" || unready) { assert.equal(calls.length, 2); assert.equal(calls[1]?.file, "/bin/sh"); }
         const shellCall = calls.at(-1)!;
         assert.equal(shellCall.args[0], scenario === "present" ? "--handoff-v1" : "-c");
         assert.equal(shellCall.env.GOAT2_HOST_TOKEN, undefined);
@@ -69,7 +92,7 @@ test("real supervisor and swap script follow and safely refuse bundle moves", { 
     assert.equal(JSON.parse(execFileSync(binary, ["--probe"], { encoding: "utf8", env: cleanHostTestEnv() })).version, 1);
     assert.equal(spawnSync(binary, ["--invalid-arg"], { env: cleanHostTestEnv() }).status, 64);
     assert.equal(spawnSync(binary, ["--handoff-v1", "-c"], { env: cleanHostTestEnv() }).status, 64);
-    for (const scenario of ["unchanged", "moved", "renamed", "trash", "unwritable", "cancelled", "replaced", "replaced after delete", "replaced after move", "replaced without marker", "collision", "host", "timeout"] as const) {
+    for (const scenario of ["unchanged", "moved", "renamed", "trash", "unwritable", "cancelled", "replaced", "replaced after delete", "replaced after move", "replaced without marker", "collision", "folder moved", "host", "timeout"] as const) {
       await t.test(scenario, async (t) => {
         // Bounded: the file proves that its writer got there.
         const waitFor = (path: string) => t.waitFor(() => lstat(path), { interval: 20, timeout: 10_000 });
@@ -79,7 +102,8 @@ test("real supervisor and swap script follow and safely refuse bundle moves", { 
         try {
           const oldParent = join(root, "old"), newParent = join(root, ["trash", "replaced", "replaced without marker"].includes(scenario) ? ".Trash" : "new");
           const target = join(oldParent, "Old.app"), staged = join(oldParent, ".Old.app.goat2-update-new-abcd");
-          const newTarget = scenario === "renamed" || scenario === "collision" ? join(oldParent, "Renamed.app") : join(newParent, "Moved.app");
+          const movedFolder = join(root, "elsewhere");
+          const newTarget = scenario === "folder moved" ? join(movedFolder, "Old.app") : scenario === "renamed" || scenario === "collision" ? join(oldParent, "Renamed.app") : join(newParent, "Moved.app");
           const staging = join(root, "staging"), lock = join(root, "swap.lock"), log = join(root, "helper.log"), relaunch = join(root, "relaunched");
           await Promise.all([mkdir(target, { recursive: true }), mkdir(staged, { recursive: true }), mkdir(newParent, { recursive: true }), mkdir(staging, { recursive: true })]);
           const quoted = `'${relaunch.replaceAll("'", "'\\''")}'`;
@@ -102,6 +126,7 @@ test("real supervisor and swap script follow and safely refuse bundle moves", { 
           const result = new Promise<number | null>((resolve, reject) => { helper.once("error", reject); helper.once("exit", resolve); });
           await waitFor(join(staging, "helper.ready"));
           if (scenario === "replaced after delete") await rm(target, { recursive: true });
+          else if (scenario === "folder moved") await rename(oldParent, movedFolder);
           else if (!["unchanged", "cancelled", "host", "timeout"].includes(scenario)) await rename(target, newTarget);
           if (scenario === "collision") await mkdir(join(oldParent, ".Renamed.app.goat2-update-new-abcd"));
           if (scenario === "unwritable") await chmod(newParent, 0o555);
@@ -119,7 +144,7 @@ test("real supervisor and swap script follow and safely refuse bundle moves", { 
           const code = await result;
           if (scenario === "unwritable") await chmod(newParent, 0o755);
           const installed = ["unchanged", "cancelled", "host", "timeout"].includes(scenario) ? target : newTarget;
-          const expected = ["unchanged", "moved", "renamed", "collision", "replaced after move", "host"].includes(scenario) ? "new" : "old";
+          const expected = ["unchanged", "moved", "renamed", "collision", "folder moved", "replaced after move", "host"].includes(scenario) ? "new" : "old";
           if (scenario !== "replaced after delete") assert.equal(await readFile(join(installed, "content"), "utf8"), expected);
           if (replacement !== null) {
             assert.equal(await readFile(join(target, "content"), "utf8"), "replacement");
@@ -127,8 +152,9 @@ test("real supervisor and swap script follow and safely refuse bundle moves", { 
           }
           // Without the marker the script never runs, so its lock ages out as after a crash.
           assert.equal(await lstat(lock).then(() => true, () => false), scenario === "replaced without marker", "lock released");
-          assert.equal(await lstat(staged).then(() => true, () => false), false, "staged copy removed");
-          if (["unchanged", "moved", "renamed", "collision", "replaced after move", "unwritable", "host"].includes(scenario)) {
+          const stagedNow = scenario === "folder moved" ? join(movedFolder, ".Old.app.goat2-update-new-abcd") : staged;
+          assert.equal(await lstat(stagedNow).then(() => true, () => false), false, "staged copy removed");
+          if (["unchanged", "moved", "renamed", "collision", "folder moved", "replaced after move", "unwritable", "host"].includes(scenario)) {
             await waitFor(relaunch);
             assert.equal((await readFile(relaunch, "utf8")).trim(), join(installed, "recorder"));
           }

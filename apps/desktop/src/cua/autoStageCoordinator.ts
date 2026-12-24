@@ -31,8 +31,9 @@ export interface AutoStageDeps {
   /** null while GOAT's window is hidden, minimized, full screen, maximized or tiled by the person. */
   readonly goatWindow: () => GoatWindowPort | null;
   readonly workAreaFor: (bounds: DesktopWindowBounds) => DisplayBounds;
-  /** The frame the app's window really took, or null when it was refused or the answer is unknown. */
-  readonly place: (target: ForegroundWindow, frame: StageFrame) => Promise<StageFrame | null>;
+  /** The frame the app's window really took, null when it was refused or the answer is unknown, "busy" when the host
+   *  did not get to it and nothing moved. */
+  readonly place: (target: ForegroundWindow, frame: StageFrame) => Promise<StageFrame | "busy" | null>;
   /** null when the host did not answer. */
   readonly restore: () => Promise<RestoreStatus | null>;
   readonly setTimer: (callback: () => void, delayMs: number) => unknown;
@@ -52,6 +53,8 @@ export const STAGE_SETTLE_MS = 150;
 /** An agent that lets go and takes the window again keeps the stage. */
 export const STAGE_RELEASE_MS = 400;
 const RESTORE_RETRY_MS = [2_000, 10_000] as const;
+const BUSY_RETRY_MS = 1_000;
+const BUSY_TRIES = 5;
 /** Points an app may round its size by. */
 const TOLERANCE = 8;
 
@@ -70,6 +73,7 @@ export function createAutoStageCoordinator(deps: AutoStageDeps): AutoStageCoordi
   let retries = 0;
   /** A window that could not be placed is left alone until another one is in front. */
   let refused: string | null = null;
+  let busy = 0;
   let timer: unknown = null;
   let running: Promise<void> | null = null;
 
@@ -116,8 +120,15 @@ export function createAutoStageCoordinator(deps: AutoStageDeps): AutoStageCoordi
     owed = true;
     retries = 0;
     const taken = await deps.place(target, { x, y, w: width, h: height }).catch(() => null);
-    // An app that cannot get this narrow would cover GOAT or leave the screen.
-    if (taken === null || taken.w > width + TOLERANCE) {
+    if (taken === "busy" && ++busy < BUSY_TRIES) {
+      owed = false;
+      schedule(BUSY_RETRY_MS);
+      return;
+    }
+    // An app that cannot get this narrow would cover GOAT or leave the screen. GOAT itself may have been moved,
+    // tiled or made full screen while the app was placed: then it stays with the person.
+    const now = deps.goatWindow();
+    if (taken === null || taken === "busy" || taken.w > width + TOLERANCE || now === null || !same(now.bounds(), before)) {
       refused = keyOf(target);
       await undo();
       return;
@@ -138,7 +149,9 @@ export function createAutoStageCoordinator(deps: AutoStageDeps): AutoStageCoordi
       }
       if (target === null || key === refused) return;
       await stage(target);
-      if (staged === null) return;
+      // Another window may have come to the front meanwhile; its own timer found this pass running.
+      const next = wanted();
+      if (staged === null && (owed || (next === null ? null : keyOf(next)) === key)) return;
     }
   };
 
@@ -163,6 +176,7 @@ export function createAutoStageCoordinator(deps: AutoStageDeps): AutoStageCoordi
       if (before === after) return;
       refused = null;
       retries = 0;
+      busy = 0;
       schedule(next === null ? STAGE_RELEASE_MS : STAGE_SETTLE_MS);
     },
     async idle() {

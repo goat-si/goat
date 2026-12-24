@@ -20,6 +20,11 @@ Planned against `f87a5d84591`, rebased onto `2dabcb1fe3`. Read in the code at th
 - The swap script compares the old bundle's identity only when it looks for leftover processes. A different bundle put at the
   installed path was replaced by the update.
 
+The code review of the first version found 5 blocking points (a hostile approval text that froze the window, a server that
+could name another app, a failed picture that restarted the shared driver, a helper call longer than the host's limit, and two
+ways to lose the record of a moved window), 5 lesser and 4 minor ones. All 14 are fixed, each with a test of its sequence where
+it can be driven without a real window.
+
 An independent plan audit found 9 blocking points in round 1 and 2 in round 2. All were taken into the design before the
 code they concern was written.
 
@@ -39,19 +44,21 @@ code they concern was written.
 5. **The held window has its own stream**, `GET /api/computer-use/stage/foreground`, because the activity state is built field by
    field in host-core.
 6. **The last picture** is taken after a run whose input was admitted, with the driver it used. It asks nobody, starts nothing
-   and gives up when a stop, a lock, another thread or an unhealthy driver is in the way. The host shelf is 16 MiB for 60 s and
+   and gives up when a stop, a lock, Plan mode, a denial, another thread or an unhealthy driver is in the way, or after 2 s. A
+   picture that fails marks, repairs and restarts nothing: the next call finds the driver as it was. The host shelf is 16 MiB for 60 s and
    gives each picture out once. The app keeps 16 MiB, one per thread, in memory only. The next run, a dismissal or an
-   emergency stop drops it. A run that failed or was interrupted gets a picture too: that hook does not know the outcome.
+   emergency stop drops it, also while no thread is open. A run that failed or was interrupted gets a picture too: that hook does not know the outcome.
 7. **The update notice** floats under the title bar like the other status notices. As a full-width row it pushed the composer
    out of the window and stood under the macOS window buttons. It shows for "install on quit" (the default) and "restart when
    idle", never for "paused" or over a recovery notice. Restart ignores clicks for 500 ms. Later hides that version in every
    window for 24 h, in memory.
-8. **The approval line** says what the tool's name suggests and says so. The original request stays complete below it, now also
+8. **The approval line** says what the tool's name suggests and says so. It takes the riskiest word of the whole name. A server's
+   own message never decides which app the line names, and only the first 600 characters are read, in linear time. The original request stays complete below it, now also
    when the provider process is gone. Names lose control, direction and invisible characters and are shown as text.
 9. **The update supervisor** waits for the app and its host, follows a bundle that moved on the same volume, and then becomes
    the unchanged swap script. When another bundle stands at the installed path and the tracked one is gone or in the Trash, it
-   makes the script discard the update, so that bundle is never touched. A missing or failing supervisor falls back to the
-   script alone. It is built and signed with the app's other helpers.
+   makes the script discard the update, so that bundle is never touched. A supervisor that is missing, does not start or ends
+   before it reports ready is replaced by the script alone, once it is certainly gone. It is built and signed with the app's other helpers.
 10. The routes live in `goat2-host-ws`, because the `goat2-host` facade may only shrink.
 
 An admin-hold notice from the roadmap entry is not part of this: no such state exists in the app.
@@ -71,7 +78,7 @@ On the rebased branch:
 - `cargo clippy -p goat2-host-cua -p goat2-host-ws -p goat2-host --all-targets -- -D warnings`, `cargo fmt --check`: clean.
 - `scripts/test-computer-use-helper.sh`: all suites pass, no private system symbols.
 - `node --test apps/desktop/src/updates/updateSupervisor.test.ts`: compiles the real supervisor and runs the real swap script
-  against 13 moves. One case failed about once in 14 runs because its fixture created a file before writing it. With an atomic
+  against 14 moves. One case failed about once in 14 runs because its fixture created a file before writing it. With an atomic
   write it passed 18 of 18.
 - Web and desktop typecheck, `pnpm check:ratchets`, `check:parity`, `check:i18n` (9 languages), `scripts/check-discipline.ts`: clean.
 - New behaviour was written test first. The new-module tests of the banner, the summary and the desktop coordinator first failed

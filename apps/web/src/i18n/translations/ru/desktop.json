@@ -8,6 +8,7 @@
   "desktop.approvalSummary.read": "Судя по названию, оно ищет информацию.",
   "desktop.approvalSummary.run": "Судя по названию, оно что-то запускает.",
   "desktop.approvalSummary.send": "Судя по названию, оно что-то отправляет.",
+  "desktop.approvalSummary.toolOnly": "Запрашивается использование «{tool}».",
   "desktop.approvalSummary.unknown": "GOAT не может определить действие по названию.",
   "desktop.backgroundFailure": "GOAT 2 не мог продолжать работать в фоновом режиме.",
   "desktop.backgroundFailureDetail": "Ничего не было остановлено. Выйдите еще раз, чтобы остановить работу, или оставьте приложение открытым.",

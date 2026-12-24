@@ -144,3 +144,36 @@ async fn a_stop_or_the_next_input_drops_the_waiting_picture() {
     engine.resume_emergency_stop().await;
     assert!(engine.take_final_frame(&thread).await.is_none(), "gone for good");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_picture_leaves_the_driver_as_it_was() {
+    for trouble in ["gone", "slow"] {
+        let (engine, rig) = final_rig().await;
+        rig.click(&engine, "run-1").await;
+        let marker = rig.dir.path().join(format!("thawed-{trouble}"));
+        std::fs::write(&marker, "").unwrap();
+        engine.end_run("run-1").await;
+        std::fs::remove_file(&marker).unwrap();
+        let thread = bound_ctx().thread;
+        assert!(engine.take_final_frame(&thread).await.is_none(), "{trouble}");
+        assert!(!engine.inner.lock().await.timeout_suspect, "{trouble}");
+        let mut reader = startup_ctx_from(bound_ctx());
+        reader.run_id = RunId::new("run-2");
+        engine
+            .call(reader, AppMethod::GetWindowState, json!({}))
+            .await
+            .expect("the next call works");
+        assert_eq!(rig.calls("start_session"), 1, "{trouble}: same driver");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_denial_after_the_last_input_means_no_picture() {
+    let (engine, rig) = final_rig().await;
+    rig.click(&engine, "run-1").await;
+    *rig.desk.answer.lock().unwrap() = Some(AppAnswer::Deny);
+    engine.end_run("run-1").await;
+    assert!(engine.take_final_frame(&bound_ctx().thread).await.is_none());
+}
