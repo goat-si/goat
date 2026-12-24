@@ -23,7 +23,7 @@ const GUARD_OS_FONT_STACK: Readonly<Record<HostOs, string>> = {
   linux: '"Inter", "Noto Sans KR", "Noto Sans CJK KR", system-ui, sans-serif',
 };
 
-function buildGuardCss(os: HostOs): string {
+export function buildGuardCss(os: HostOs): string {
   const font = GUARD_OS_FONT_STACK[os];
   const smoothing = os === "darwin" ? "-webkit-font-smoothing: antialiased;" : "-webkit-font-smoothing: auto;";
   return `

@@ -108,5 +108,8 @@
   "settings.appearance.reset.description": "移除代理主题、调色板和布局，恢复 GOAT 默认外观。当前外观会保留在“最近的主题”中。",
   "settings.appearance.reset.title": "重置为默认",
   "settings.appearance.storageWarning": "主题已应用于本次会话，但这台设备无法使用浏览器存储。",
+  "settings.appearance.studio.description": "编辑颜色、标记、CSS、背景图片和侧边栏条目，并立即看到应用的变化。",
+  "settings.appearance.studio.open": "打开工作室",
+  "settings.appearance.studio.title": "主题工作室",
   "settings.appearance.themeSection": "主题"
 }

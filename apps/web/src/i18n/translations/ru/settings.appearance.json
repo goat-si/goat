@@ -108,5 +108,8 @@
   "settings.appearance.reset.description": "Удаляет тему агента, палитру и макет и возвращает стандартный вид GOAT. Текущий вид останется в «Недавних темах».",
   "settings.appearance.reset.title": "Сбросить по умолчанию",
   "settings.appearance.storageWarning": "Тема применена для этого сеанса, но хранилище браузера на устройстве недоступно.",
+  "settings.appearance.studio.description": "Меняйте цвета, выделение, CSS, фон и строки боковой панели и сразу смотрите результат в приложении.",
+  "settings.appearance.studio.open": "Открыть студию",
+  "settings.appearance.studio.title": "Студия тем",
   "settings.appearance.themeSection": "Тема"
 }

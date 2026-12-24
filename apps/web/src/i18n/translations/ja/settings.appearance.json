@@ -108,5 +108,8 @@
   "settings.appearance.reset.description": "エージェントのテーマ、パレット、レイアウトを削除し、GOAT の既定の外観に戻します。現在の外観は「最近のテーマ」に残ります。",
   "settings.appearance.reset.title": "既定に戻す",
   "settings.appearance.storageWarning": "このセッションではテーマを適用しましたが、このデバイスではブラウザーのストレージを利用できません。",
+  "settings.appearance.studio.description": "色、マーク、CSS、背景画像、サイドバーの行を編集し、アプリの変化をその場で確かめられます。",
+  "settings.appearance.studio.open": "スタジオを開く",
+  "settings.appearance.studio.title": "テーマスタジオ",
   "settings.appearance.themeSection": "テーマ"
 }

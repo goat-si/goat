@@ -35,7 +35,8 @@ function withStore<T>(mode: IDBTransactionMode, work: (store: IDBObjectStore) =>
 /** Keeps an image on this device for a theme and returns the URL its record carries. */
 export async function storeDeviceBackground(themeId: string, image: Blob): Promise<string> {
   await withStore("readwrite", (store) => store.put(image, themeId));
-  return DEVICE_SCHEME + themeId;
+  // A new address each time, so a replaced image is drawn again.
+  return `${DEVICE_SCHEME}${themeId}#${Date.now()}`;
 }
 
 export async function deleteDeviceBackground(themeId: string): Promise<void> {
@@ -49,7 +50,7 @@ let objectUrl: string | null = null;
 async function displayUrl(url: string): Promise<string | null> {
   if (url.startsWith("blob:")) return url;
   if (url.startsWith(DEVICE_SCHEME)) {
-    const image = await withStore<unknown>("readonly", (store) => store.get(url.slice(DEVICE_SCHEME.length)));
+    const image = await withStore<unknown>("readonly", (store) => store.get(url.slice(DEVICE_SCHEME.length).split("#")[0] ?? ""));
     return image instanceof Blob ? URL.createObjectURL(image) : null;
   }
   if (!HOST_URL.test(url)) return null;

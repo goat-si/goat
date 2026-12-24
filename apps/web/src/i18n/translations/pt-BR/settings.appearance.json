@@ -108,5 +108,8 @@
   "settings.appearance.reset.description": "Remove o tema do agente, a paleta e o layout e volta à aparência padrão do GOAT. A aparência atual fica em Temas recentes.",
   "settings.appearance.reset.title": "Redefinir para o padrão",
   "settings.appearance.storageWarning": "Tema aplicado nesta sessão, mas o armazenamento do navegador não está disponível neste dispositivo.",
+  "settings.appearance.studio.description": "Edite cores, marcas, CSS, imagem de fundo e linhas da barra lateral, e veja o app mudar na hora.",
+  "settings.appearance.studio.open": "Abrir estúdio",
+  "settings.appearance.studio.title": "Estúdio de temas",
   "settings.appearance.themeSection": "Tema"
 }

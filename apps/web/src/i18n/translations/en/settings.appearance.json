@@ -108,5 +108,8 @@
   "settings.appearance.reset.description": "Removes the agent theme, palette and layout and goes back to GOAT's default look. The current look stays in Recent themes.",
   "settings.appearance.reset.title": "Reset to default",
   "settings.appearance.storageWarning": "Theme applied for this session, but browser storage is unavailable on this device.",
+  "settings.appearance.studio.description": "Edit colors, marks, CSS, the background image and sidebar rows, and watch the app change as you go.",
+  "settings.appearance.studio.open": "Open studio",
+  "settings.appearance.studio.title": "Theme Studio",
   "settings.appearance.themeSection": "Theme"
 }

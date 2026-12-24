@@ -11,6 +11,8 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/boardSlash.json",
     // groups/boardTab.ts
     "!./translations/en/boardTab.json",
+    // groups/themeStudio.ts
+    "!./translations/en/themeStudio.json",
     // groups/marks.ts
     "!./translations/en/marks.json",
     // groups/contextUsage.ts

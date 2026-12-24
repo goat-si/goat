@@ -67,6 +67,7 @@ import { ThemeSearchRow } from "./ThemeSearchRow.tsx";
 import { isImeComposingEvent } from "./ui-state/ime.ts";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import { AppearanceHistoryRows, AppearancePromptRow } from "./appearance/AppearanceCustomizeRows.tsx";
+import { ThemeStudioRow } from "./appearance/ThemeStudioRow.tsx";
 import { AppearanceAgentFontsRow } from "./appearance/AppearanceAgentFontsRow.tsx";
 
 function ThemePreviewArtwork({ mode }: { readonly mode: ThemeMode }) {
@@ -715,6 +716,8 @@ export function AppearanceSettingsScreen() {
                 })}
               </div>
             </SettingsRow>
+
+            <ThemeStudioRow />
 
             <ThemeImportRow
               resolvedTheme={resolvedTheme}
