@@ -168,6 +168,12 @@ impl McpSurface {
         )
     }
 
+    /// Whether the caller's run comes from a scheduled firing (unreadable counts as yes).
+    async fn runs_for_schedule(&self, caller: &Caller) -> bool {
+        outside_client_for_caller(caller).is_none()
+            && crate::mcp::remote_dispatch::is_scheduled_run(&self.0, caller).await
+    }
+
     /// The [McpHost::thread_organize] effect.
     pub(super) async fn mcp_thread_organize(
         &self,
@@ -176,6 +182,13 @@ impl McpSurface {
     ) -> SurfaceResult {
         use crate::thread_actions::OrganizeOp;
         use goat2_contracts::ThreadOrganizeInput as In;
+        if matches!(args, In::Detach { .. }) && self.runs_for_schedule(caller).await {
+            return err(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "A scheduled run cannot detach a thread: the link says who started its work.",
+            );
+        }
         match crate::mcp::remote_dispatch::resolve_target_host(
             self,
             args.host().map(|h| h.as_str()),
@@ -220,6 +233,21 @@ impl McpSurface {
                     Some(&ceiling),
                     parent.map(|_| &ceiling),
                 );
+            }
+            Ok(organize::OrganizeTarget::Detach { id, ceiling }) => {
+                if self.is_caller_in_plan_mode(caller) {
+                    return crate::core::plan_mode_read_only_error("thread.organize");
+                }
+                // detach_thread takes the old owner's locks in their own order, and the caller may
+                // be that owner (or the thread itself, whose actor needs this fence to end a run).
+                drop(fenced);
+                return match self.detach_thread(&id, Some(ceiling)).await {
+                    Ok(card) => SurfaceResult::ok(json!({ "sequence": card.applied_seq })),
+                    Err(r) => {
+                        let e = crate::api::command_error(r.code, r.message);
+                        SurfaceResult::err(e.code, e.reason, e.message, e.retryable)
+                    }
+                };
             }
             Ok(organize::OrganizeTarget::Thread { id, own }) => (id, own),
             Err(error) => return *error,

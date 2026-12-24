@@ -1,0 +1,16 @@
+{
+  "themeGuard.css.dismiss": "Закрыть уведомление о CSS темы",
+  "themeGuard.css.invalid": "CSS этой темы не поддерживается, поэтому применены только её цвета.",
+  "themeGuard.css.resource": "CSS темы не может загружать изображения, поэтому применены только цвета этой темы.",
+  "themeGuard.exitSafe": "Выйти из безопасного режима",
+  "themeGuard.keep": "Оставить",
+  "themeGuard.layoutChange": "Изменение макета",
+  "themeGuard.resetDefault": "Сбросить по умолчанию",
+  "themeGuard.reviewDetail": "{name} отменится через {seconds} с, если не оставить.",
+  "themeGuard.reviewTitle": "Оставить этот вид?",
+  "themeGuard.safeCrashLoop": "GOAT трижды не смог запуститься с пользовательским видом, поэтому запущен со стандартным.",
+  "themeGuard.safeRequested": "Пользовательские темы и макет отключены в этом сеансе.",
+  "themeGuard.safeTitle": "Безопасный вид",
+  "themeGuard.savePreset": "Сохранить пресет",
+  "themeGuard.undo": "Отменить"
+}

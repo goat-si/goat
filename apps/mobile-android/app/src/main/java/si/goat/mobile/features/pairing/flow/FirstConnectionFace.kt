@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import si.goat.mobile.core.push.PhoneAlertQuestion
 import si.goat.mobile.designsystem.components.rememberSystemReduceMotionEnabled
+import si.goat.mobile.designsystem.l10n.appCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.bots.face.BotFaceCues
 import si.goat.mobile.features.bots.face.BotFacePlace
@@ -165,7 +166,7 @@ internal fun FirstConnectionHero(state: PairingRouteUiState, isUsingPage: Boolea
     Column(closer.fillMaxWidth().padding(top = size.roomForJumps), horizontalAlignment = Alignment.CenterHorizontally) {
         FirstConnectionFace(state, isUsingPage, size.face, Modifier.testTag("first-connection-face"))
         Text(
-            state.copy.title,
+            appCopy()(state.copy.title),
             Modifier.padding(top = size.titleGap).semantics { heading() },
             style = PairingText.title,
             color = GoatTheme.colors.foreground,

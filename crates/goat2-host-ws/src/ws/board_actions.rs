@@ -305,6 +305,12 @@ async fn list_for_thread(
             // A folder that holds no readable board (removed meanwhile, or not a board) is skipped;
             // a storage failure is the caller's error, never a silently shorter list.
             Err(error) if error.code() == BoardErrorCode::NotFound => continue,
+            // Another thread's board that goes with its thread right now is no failure of this list.
+            Err(error)
+                if error.code() == BoardErrorCode::Busy && runtime.store().is_going(&board_id) =>
+            {
+                continue;
+            }
             Err(error) => return Err(error),
         };
         let Some(membership) = members

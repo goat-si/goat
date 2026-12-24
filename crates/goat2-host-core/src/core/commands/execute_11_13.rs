@@ -99,6 +99,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
             )
             .map_err(|e| Refused::from(schedule_command_error(e)))?;
             let req = crate::scheduled_tasks::CreateTaskRequest {
+                creator_project_id: Some(resolved_project_id.clone()),
                 project_id: resolved_project_id,
                 title: resolved_title,
                 prompt,

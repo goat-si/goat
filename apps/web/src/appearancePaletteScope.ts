@@ -5,7 +5,7 @@
 // The stylesheet exists only while a palette is active; the default look and safe mode never create it.
 
 import type { ThemeAppearance } from "@goat2/client/theme-palettes";
-import { parseColorToRgba } from "./appearanceColorParse.ts";
+import { parseColorToRgba } from "./lib/cssColorParse.ts";
 
 const SCOPE_STYLE_ID = "goat2-palette-scope";
 

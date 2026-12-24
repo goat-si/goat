@@ -1,4 +1,4 @@
-// Reads the CSS colours a theme may carry (hex, rgb(), hsl(), oklch()) into 0..1 sRGB channels with alpha.
+// Reads the CSS colors a theme may use into channels of 0..1. Pure: theme import, theme CSS and the studio share it.
 export interface RgbTuple {
   readonly r: number;
   readonly g: number;
@@ -228,4 +228,12 @@ export function parseColorToRgba(raw: string): RgbaTuple | null {
   }
 
   return null;
+}
+
+/** The WCAG contrast of two colors, read as opaque. */
+export function contrastRatio(one: RgbTuple, other: RgbTuple): number {
+  const channel = (value: number) => (value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4));
+  const luminance = ({ r, g, b }: RgbTuple) => 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+  const [low = 0, high = 0] = [luminance(one), luminance(other)].sort((a, b) => a - b);
+  return (high + 0.05) / (low + 0.05);
 }

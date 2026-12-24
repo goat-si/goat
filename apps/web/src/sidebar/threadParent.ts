@@ -12,6 +12,19 @@ export function hasDisplayParent(card: Card): boolean {
   return card.organizedParentThreadId === undefined ? !!card.launchedBy : card.organizedParentThreadId !== null;
 }
 
+/** Has a parent or launcher on its own machine that a detach (#7242) cuts. A launch from another machine stays linked. */
+export function canDetachThread(card: Pick<Card, "parent" | "sideChatOf" | "launchedBy">): boolean {
+  return card.sideChatOf == null && (card.parent != null || (card.launchedBy != null && card.launchedBy.environmentId == null));
+}
+
+/** The frame that detaches a thread on the machine that owns it. */
+export function detachThreadFrame(card: Pick<Card, "id" | "machine">) {
+  return {
+    type: "set_thread_parent" as const, threadId: card.id, parentThreadId: null, detach: true,
+    ...(card.machine ? { machine: card.machine } : {}),
+  };
+}
+
 export function canNestThread(source: Card, target: Card, lookup: (id: string) => Card | undefined, localNodeId?: string | null): boolean {
   if (!isParentRow(source) || !isParentRow(target)) return false;
   const seen = new Set([source.id]);

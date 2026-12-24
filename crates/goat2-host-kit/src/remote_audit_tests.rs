@@ -5,6 +5,46 @@ use serde_json::json;
 
 use super::*;
 
+/// #7004's rule for the audit log: a file with the one entry its private folder gives reads as
+/// private, but every record was refused. It moves into a new private file with its lines.
+#[cfg(windows)]
+#[test]
+fn an_audit_log_with_an_inherited_entry_is_rewritten() {
+    use crate::owner_acl::{Kind, Pinned, Verdict, current_user_sid};
+    let verdict = |path: &Path| {
+        let pinned = Pinned::open_readonly(path, Kind::File).unwrap();
+        pinned.verdict().unwrap()
+    };
+    let input = || RemoteAuditInput {
+        surface: RemoteAuditSurface::PeerRpc,
+        caller_node_id: "node-alpha".into(),
+        caller_role: "worker".into(),
+        action: "launch_thread".into(),
+        target_thread_id: None,
+        target_project_id: None,
+        outcome: RemoteAuditOutcome::Ok,
+        error_code: None,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let logger = RemoteAuditLogger::for_data_dir(dir.path());
+    logger.record(input()).unwrap();
+    let path = logger.active_path().to_path_buf();
+    let old = fs::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, old).unwrap();
+    // An elevated test process would make Administrators the owner.
+    let out = std::process::Command::new("icacls")
+        .arg(&path)
+        .args(["/setowner", &format!("*{}", current_user_sid().unwrap())])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "icacls failed");
+    assert_eq!(verdict(&path), Verdict::Inherited);
+    logger.record(input()).unwrap();
+    assert_eq!(verdict(&path), Verdict::Exact);
+    assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2);
+}
+
 #[test]
 fn audit_log_creates_private_dir_and_0600_file_and_rewrites_wider_legacy_file() {
     let dir = tempfile::tempdir().unwrap();

@@ -1,9 +1,9 @@
 // Helper for Appearance settings: built-in palette selection, editor/native theme JSON import,
 // localStorage cache persistence, strict WCAG contrast & alpha checks, and live CSS custom property
 // syncing across both lifted [data-v1] tokens and GOAT 2 --goat2-* shell chrome variables.
+import { clamp01, parseColorToRgba, type RgbTuple, type RgbaTuple } from "./lib/cssColorParse.ts";
 import { getDarkBrightness } from "./hooks/useDarkBrightness.ts";
 import { isSafeAppearance } from "./appearanceSafeMode.ts";
-import { clamp01, parseColorToRgba, type RgbTuple, type RgbaTuple } from "./appearanceColorParse.ts";
 import { syncPaletteScope } from "./appearancePaletteScope.ts";
 import { DEFAULT_THEME_COLOR, paletteDeclarations, syncThemeColorMeta, toHexColor } from "./appearancePaletteTokens.ts";
 import {
@@ -17,6 +17,7 @@ import {
   GOAT_LIGHT_THEME_COLORS,
 } from "./lib/themePaletteColors.ts";
 import { THEME_CSS_MAX_LENGTH } from "@goat2/contracts";
+import { readThemeExtras, type ThemeExtras } from "./appearance/themeExtras.ts";
 import { __resetThemeCssForTests, syncThemeCss } from "./themeCss.ts";
 
 export { parseColorToRgba };
@@ -30,7 +31,7 @@ export const THEME_IMPORT_MAX_BYTES = 256 * 1024;
 
 export const MIN_IMPORT_CONTRAST = 4.5;
 
-export interface ImportedThemePalette {
+export interface ImportedThemePalette extends ThemeExtras {
   readonly id: string;
   readonly label: string;
   readonly appearance: ThemeAppearance;
@@ -341,6 +342,7 @@ export function readNativeThemeJson(parsed: Readonly<Record<string, unknown>>, f
       appearance,
       colors: fullColors,
       ...(css ? { css } : {}),
+      ...readThemeExtras(parsed),
       source: "native-json",
     },
   };
@@ -376,6 +378,8 @@ export function sanitizeThemeColorMap(
   if (!isRecord(rawColors)) return null;
   const safeColors: Record<string, string> = {};
   for (const [key, value] of Object.entries(rawColors)) {
+    // A mode's marks sit beside its colors (themeExtras.ts).
+    if (key === "marks") continue;
     if (typeof value !== "string" || !isSafeCssColor(value)) {
       return null;
     }
@@ -416,6 +420,7 @@ export function parseStoredTheme(item: unknown): ImportedThemePalette | null {
     colors: safeColors,
     ...(variants ? { variants } : {}),
     ...(css ? { css } : {}),
+    ...readThemeExtras(item),
     source:
       item["source"] === "native-json"
         ? "native-json"
@@ -453,7 +458,9 @@ export function writeStoredCustomThemes(themes: ReadonlyArray<ImportedThemePalet
     }
     return true;
   } catch {
-    return false;
+    // Storage is full: the colors still have to be here on the next start, and the host keeps the CSS.
+    const colors = themes.map(({ css: _css, ...theme }) => theme);
+    return themes.some((theme) => theme.css) && writeStoredCustomThemes(colors);
   }
 }
 

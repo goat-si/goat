@@ -88,7 +88,8 @@ public struct StreamingMessageTailView: View {
                 ? streamingTail.isInsideOpenFence
                 : ThreadRichFenceRoute.endsInsideOpenFence(sanitized)
             if !sanitized.isEmpty {
-                ThreadMarkdownRendererView(blocks: blocks, trailingFenceOpen: isStreaming && open)
+                let shown = isStreaming ? blocks.holdingBackMarks(in: sanitized) : blocks
+                ThreadMarkdownRendererView(blocks: shown, trailingFenceOpen: isStreaming && open)
                     .environment(\.threadMarkdownIsTransient, isStreaming)
             }
         }
@@ -351,7 +352,7 @@ public struct ThreadMessageCardView: View, Equatable {
                     }
                     .accessibilityAction(named: Text(localized("Select text"))) {
                         let trimmed = messageText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmed.isEmpty { selectedTextForSheet = messageText }
+                        if !trimmed.isEmpty { selectedTextForSheet = InlineMarkScanner.strip(messageText) }
                     }
             }
             .sheet(isPresented: Binding(get: { selectedTextForSheet != nil }, set: { if !$0 { selectedTextForSheet = nil } })) {
@@ -398,7 +399,7 @@ public struct ThreadMessageCardView: View, Equatable {
             }
             .accessibilityAction(named: Text(localized("Select text"))) {
                 let trimmed = sanitizedBody.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !message.isStreaming, !trimmed.isEmpty { selectedTextForSheet = sanitizedBody }
+                if !message.isStreaming, !trimmed.isEmpty { selectedTextForSheet = InlineMarkScanner.strip(sanitizedBody) }
             }
             .sheet(isPresented: Binding(get: { selectedTextForSheet != nil }, set: { if !$0 { selectedTextForSheet = nil } })) {
                 GoatBotSelectTextSheet(text: selectedTextForSheet ?? "") { selectedTextForSheet = nil }
@@ -429,7 +430,8 @@ public struct ThreadMessageCardView: View, Equatable {
     }
 
     @ViewBuilder
-    private func messageContextMenuItems(role: ThreadMessageRole, actionText: String) -> some View {
+    private func messageContextMenuItems(role: ThreadMessageRole, actionText source: String) -> some View {
+        let actionText = InlineMarkScanner.strip(source)
         let editRunID = role == .user && branchHost?.canUseBranchControls == true
             ? branchHost?.branchEditRunID(forMessageID: message.id) : nil
         let actions = ThreadMessageContextMenuSpec.actions(
@@ -465,7 +467,7 @@ public struct ThreadMessageCardView: View, Equatable {
             case .readAloud:
                 ThreadReadAloudMenuButton(messageID: message.id, threadID: branchHost?.threadID, text: actionText)
             case .copyPromptLink:
-                if let link = ThreadPromptLink.link(forMessage: actionText) {
+                if let link = ThreadPromptLink.link(forMessage: source) {
                     Button(localized("Copy prompt link"), systemImage: "link") { copyMessageText(link) }
                 }
             case .editMessage:
@@ -551,7 +553,7 @@ public struct ThreadMessageCardView: View, Equatable {
                     isStreaming: message.isStreaming
                 )
             } else if message.isStreaming, message.role == .assistant {
-                ThreadMarkdownRendererView(blocks: MarkdownBlockParser.parseCached(displayBody),
+                ThreadMarkdownRendererView(blocks: MarkdownBlockParser.parseCached(InlineMarkScanner.live(displayBody)),
                                            trailingFenceOpen: ThreadRichFenceRoute.endsInsideOpenFence(displayBody))
             } else if !displayBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ThreadMarkdownRendererView(

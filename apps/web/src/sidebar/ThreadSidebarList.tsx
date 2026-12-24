@@ -170,7 +170,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
 const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: ShownProps) {
   const { cards, activeThreadId, localNodeId } = props;
   const tl = useWebT();
-  const { layout: rowLayout, detailLine } = useEffectiveSidebarRows();
+  const { layout: rowLayout, detailLine, slots: rowSlots } = useEffectiveSidebarRows();
   const openedChild = openSubagent(cards, activeThreadId);
   const openChildShell = openedChild ? cardShell(openedChild.child, cards, localNodeId) : null;
   const shellsData = deriveSidebarShells(cards, keyOf, { localNodeId });
@@ -588,6 +588,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           isStoppingOpenSubagent={openedChild?.ownerId === threadKey(card.id, card.machine) && openChildShell !== null && stoppingDelegatedChildKey === keyOf(openChildShell)}
           variant={rowVariant}
           detailLine={detailLine && rowVariant === "card"}
+          rowSlots={rowVariant === "card" ? rowSlots : undefined}
           navigationParent={parentKey ?? (section === "settled" || section === "snoozed" ? `shelf:${section}` : undefined)}
           variantAction={variantAction}
           settlementSupported
@@ -901,7 +902,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             renderThreadRow={renderRow}
             launchAnchor={launchAnchor}
             onShowMore={more}
-            extraData={{ rowLayout, detailLine, launchSummaryByParentKey, activeKey, openedChildKey: openedChild ? threadKey(openedChild.child.id, openedChild.child.machine) : null, stoppingDelegatedChildKey, renaming, pinDrop, pinContextDrag, canMarkAllRead, canClearRead, providerEntries, timestampFormat, remoteHueKey: remoteHues.key }}
+            extraData={{ rowLayout, detailLine, rowSlots, launchSummaryByParentKey, activeKey, openedChildKey: openedChild ? threadKey(openedChild.child.id, openedChild.child.machine) : null, stoppingDelegatedChildKey, renaming, pinDrop, pinContextDrag, canMarkAllRead, canClearRead, providerEntries, timestampFormat, remoteHueKey: remoteHues.key }}
           />
         ) : (
         <ul ref={attachList} role="presentation" data-goat2-thread-list="" data-sidebar-view="activity" className="relative flex min-w-0 flex-1 flex-col gap-px px-1">

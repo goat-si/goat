@@ -99,7 +99,7 @@ public enum ThreadRemoteReportsParser {
     }
 
     public static func previewText(for body: String, maxChars: Int = 160) -> String {
-        let plain = body.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n").map { raw -> String in
+        let plain = InlineMarkScanner.strip(body).replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n").map { raw -> String in
             var line = String(raw)
             if let r = markdownMarkerRegex { line = r.stringByReplacingMatches(in: line, range: NSRange(line.startIndex..., in: line), withTemplate: "") }
             if let r = markdownLinkRegex { line = r.stringByReplacingMatches(in: line, range: NSRange(line.startIndex..., in: line), withTemplate: "$1") }

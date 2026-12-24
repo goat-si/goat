@@ -273,7 +273,7 @@ private fun InboxContent(
                         val open = expanded == item.id
                         val kindLabel = if (item.kind == InboxQueueKind.HANDOFF && item.desktopHandoff)
                             stringResource(R.string.inbox_queue_desktop_handoff) else inboxKindLabel(item.kind, false)
-                        GoatInboxRow(item.title, "$kindLabel · ${item.threadTitle}", kindLabel, open) {
+                        GoatInboxRow(inboxItemTitle(item), "$kindLabel · ${item.threadTitle}", kindLabel, open) {
                             expanded = state.toggleRow(item.id).expandedId
                             if (expanded != null) actions.updatePresentation { current ->
                                 val unresolved = queue.checkingItem?.id?.takeIf { it != item.id }
