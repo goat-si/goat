@@ -2,7 +2,8 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { act, type ComponentProps, type ReactNode } from "react";
+import type { MediaLibraryItem } from "@goat2/contracts-rs";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connectionLabel } from "../components/fleet/FleetGraph.tsx";
@@ -123,8 +124,14 @@ it("writes dates in the interface language and with the person's time format", a
     expect(formatExpiryDisplay(afternoon, "ko")).toBe("15:04");
     const status = await shown(<MachineConnectionStatus status={{ enabled: true, link: { phase: "reconnecting", retryAt: afternoon } } as never} />);
     expect(status).toContain("15시 4분");
-    const item = { id: "m", kind: "image", attachmentId: "a", threadId: "t", prompt: "p", createdAtMs: Date.parse(afternoon) };
-    expect(await shown(<MediaInspector {...({ item } as unknown as ComponentProps<typeof MediaInspector>)} />)).toContain("15:04");
+    const item: MediaLibraryItem = {
+      id: "ml_a", kind: "image", operation: "generate_image", origin: "thread", provider: "google", model: "nano", prompt: "p",
+      mimeType: "image/png", sizeBytes: 1, sha256: "x", createdAtMs: Date.parse(afternoon), saved: false, threadId: "t", attachmentId: "a",
+      inputPath: "/data/ml_a.png", fileName: "ml_a.png",
+    };
+    const unused = () => undefined;
+    const actions = { onToggleSaved: unused, onDelete: unused, onEdit: unused, onReuse: unused, onReference: unused };
+    expect(await shown(<MediaInspector item={item} actions={actions} />)).toContain("15:04");
   } finally {
     settings[Symbol.dispose]();
   }
