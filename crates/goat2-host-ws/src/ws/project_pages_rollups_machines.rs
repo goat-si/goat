@@ -427,19 +427,11 @@ impl View {
         let mut full = rows.rows.len() >= GROUP_ROLLUP_ROWS_MAX;
         let room = GROUP_ROLLUP_ROWS_MAX.saturating_sub(rows.rows.len());
         if room > 0 && !self.owners_due.is_empty() {
-            let mut owned = hub.owner_rollups(node, &self.owners_due);
-            // more rows than fit: all of these owners again with the next frame
-            full |= owned.len() > room;
-            if owned.len() <= room {
-                self.owners_due.clear();
-            } else if rows.rows.is_empty() {
-                owned.truncate(room);
-                self.owners_due.clear();
-                full = false;
-            } else {
-                owned.clear();
-            }
-            add_rows(&mut rows.rows, owned);
+            // an owner has one row at most; those that do not fit wait for the next frame
+            let later = self.owners_due.split_off(self.owners_due.len().min(room));
+            let owners = std::mem::replace(&mut self.owners_due, later);
+            full |= !self.owners_due.is_empty();
+            add_rows(&mut rows.rows, hub.owner_rollups(node, &owners));
         }
         if rows.rows.is_empty() && !reset && rows.stale == self.stale && rows.at == self.rows_at {
             return false;

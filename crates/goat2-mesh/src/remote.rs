@@ -351,11 +351,16 @@ impl RemoteCards {
             .is_some_and(|entry| entry.cards.leaves_out(id))
     }
 
-    /// The held card of a thread, and the number a card of this machine fetched now goes out with.
-    pub fn numbered(&self, node_id: &str, id: &ThreadId) -> Option<(Option<Arc<ThreadCard>>, u64)> {
-        let machines = self.lock();
-        let entry = machines.get(node_id)?;
-        Some((entry.cards.card(id), entry.cards.seq()))
+    /// The held card of a thread. None when the machine is not linked.
+    pub fn held_card(&self, node_id: &str, id: &ThreadId) -> Option<Option<Arc<ThreadCard>>> {
+        Some(self.lock().get(node_id)?.cards.card(id))
+    }
+
+    /// Whether the machine told of a later change than its own `remote_seq` to a thread that is left out.
+    pub fn is_behind(&self, node_id: &str, id: &ThreadId, remote_seq: u64) -> bool {
+        self.lock()
+            .get(node_id)
+            .is_some_and(|entry| entry.cards.is_behind(id, remote_seq))
     }
 
     /// The number of the last change of a machine's cards here: a held card above it changed later.

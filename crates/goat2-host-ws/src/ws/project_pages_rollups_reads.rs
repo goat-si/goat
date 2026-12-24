@@ -162,24 +162,33 @@ pub(in crate::ws) fn group_page(
     };
     let (host, tx) = (host.clone(), tx.clone());
     tokio::spawn(async move {
-        let mut frames = Vec::new();
-        let asked_at = hub.card_seq(&machine.node_id);
-        let asked = ask_owner(&host, &machine, &frame, |answer| {
-            let last = matches!(
-                &answer,
-                HostFrame::CardPage { .. } | HostFrame::Error { .. }
-            );
-            frames.push(answer);
-            last
-        })
-        .await;
-        if let Err(refusal) = asked {
-            let (code, message) = refused(refusal, &machine);
-            error(&tx, Some(sub_id), None, code, message);
-            return;
-        }
+        let mut again = true;
+        let (frames, asked_at) = loop {
+            let mut frames = Vec::new();
+            let asked_at = hub.card_seq(&machine.node_id);
+            let asked = ask_owner(&host, &machine, &frame, |answer| {
+                let last = matches!(
+                    &answer,
+                    HostFrame::CardPage { .. } | HostFrame::Error { .. }
+                );
+                frames.push(answer);
+                last
+            })
+            .await;
+            if let Err(refusal) = asked {
+                let (code, message) = refused(refusal, &machine);
+                error(&tx, Some(sub_id), None, code, message);
+                return;
+            }
+            // From here on the client hears of every later change. One that came before this and after the answer
+            // was made is only known to the owner, which is asked once more.
+            if !keep_fresh(&frames, &hub, &machine.node_id, &feeds) || !again {
+                break (frames, asked_at);
+            }
+            again = false;
+        };
         for answer in frames {
-            if let Some(answer) = from_owner(answer, &hub, &machine, asked_at, &sub_id, &feeds) {
+            if let Some(answer) = from_owner(answer, &hub, &machine, asked_at, &sub_id) {
                 send(&tx, answer);
             }
         }
@@ -187,35 +196,51 @@ pub(in crate::ws) fn group_page(
     Ok(())
 }
 
-/// A frame of the owner's page as this host's clients get it: its cards under this host's numbering of that machine,
-/// and watched, so later changes reach the client although the hub may not hold the card.
-/// `asked_at`: the hub's number for that machine when the owner was asked.
+/// Have later changes of a page's threads reach the client, although the hub may not hold their cards. True when the
+/// hub already heard of a later change to one of them than the page has.
+fn keep_fresh(
+    frames: &[HostFrame],
+    hub: &RemoteCards,
+    node: &str,
+    feeds: &[project_pages::Hidden],
+) -> bool {
+    let mut behind = false;
+    for frame in frames {
+        let HostFrame::CardChanged { card, .. } = frame else {
+            continue;
+        };
+        for feed in feeds {
+            feed.show(Some(node), &card.id);
+        }
+        hub.watch_threads(node, [card.id.clone()]);
+        behind |= hub.is_behind(node, &card.id, card.card_seq);
+    }
+    behind
+}
+
+/// A frame of the owner's page as this host's clients get it: its cards under this host's numbering of that machine.
+/// `asked_at`: the hub's number for that machine when the owner was asked. A change since then has a higher one, so a
+/// client that already got it keeps it.
 fn from_owner(
     frame: HostFrame,
     hub: &RemoteCards,
     machine: &Arc<MachineRef>,
     asked_at: u64,
     sub_id: &str,
-    feeds: &[project_pages::Hidden],
 ) -> Option<HostFrame> {
     let node = machine.node_id.as_str();
     let sub_id = sub_id.to_owned();
     match frame {
         HostFrame::CardChanged { mut card, .. } => {
-            hub.watch_threads(node, [card.id.clone()]);
-            let (held, seq) = hub.numbered(node, &card.id)?;
-            if let Some(held) = held {
+            if let Some(held) = hub.held_card(node, &card.id)? {
                 // The owner's card list can be sent before it looked through a history, so a copy held since before
                 // the question may lack its unread state. The answer has it. A copy that changed since is newer.
                 let answered = (held.card_seq <= asked_at).then_some(card.unread);
                 *card = (*held).clone();
                 card.unread = answered.unwrap_or(card.unread);
             } else {
-                card.card_seq = seq;
+                card.card_seq = asked_at;
                 card.machine = Some((**machine).clone());
-            }
-            for feed in feeds {
-                feed.show(Some(node), &card.id);
             }
             Some(HostFrame::CardChanged { sub_id, card })
         }

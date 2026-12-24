@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use goat2_contracts::{Epoch, GroupKind, GroupRollupCounts, GroupRollupSummary, ThreadId};
 
 /// Threads one machine's projection watches for clients that paged them in.
-pub const MAX_WATCHED: usize = 4096;
+pub const MAX_WATCHED: usize = 65_536;
 
 /// One `group_rollups` frame of a linked machine.
 #[derive(Debug, Clone, PartialEq, Eq)]

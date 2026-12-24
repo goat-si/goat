@@ -469,6 +469,16 @@ impl MachineCards {
         self.omitted.contains(id)
     }
 
+    /// Whether the machine told of a later change than `remote_seq` to a thread that is left out.
+    pub fn is_behind(&self, id: &ThreadId, remote_seq: u64) -> bool {
+        !self.held.contains_key(id)
+            && self
+                .fences
+                .last
+                .get(id)
+                .is_some_and(|last| *last > remote_seq)
+    }
+
     fn report_watched(&mut self, mut card: ThreadCard) {
         if !self.held.contains_key(&card.id) && self.watched.contains(&card.id) {
             card.card_seq = self.next();
