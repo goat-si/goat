@@ -238,7 +238,6 @@
     <string name="b23_conn_oauth_state">OAuth state 参数</string>
     <string name="b23_conn_auth_code">授权码</string>
     <string name="b23_conn_complete_sign_in">完成登录</string>
-    <string name="b23_conn_cta_source_control">打开源代码管理</string>
     <string name="b23_conn_cta_channels">打开频道</string>
     <string name="b23_conn_built_in">内置</string>
     <string name="b23_conn_not_connected">未连接</string>

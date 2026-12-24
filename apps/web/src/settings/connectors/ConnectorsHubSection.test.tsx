@@ -290,12 +290,25 @@ describe("ConnectorsHubSection & SettingsMode /settings/connectors alias", () =>
     expect(addBtn?.disabled).toBe(true);
   });
 
-  it("surfaces built-in GitHub with brand SVG chip and jumps straight to Source Control", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify(MOCK_SNAPSHOT), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      }),
+  it("never lists GitHub as an app to connect, even when an older host still sends it", async () => {
+    const builtin = (id: string, displayName: string): ConnectorsSnapshot["catalog"][number] => ({
+      id,
+      displayName,
+      category: "first_party_channel",
+      tier: "tier1_mcp",
+      availability: "ready",
+      authMode: "first_party_channel",
+      requiresAppRegistration: false,
+      description: displayName + " is built in.",
+      transport: "builtin",
+      oauthSupported: false,
+      byoClientIdSupported: false,
+      requiresDraftToSendApproval: false,
+      macosOnly: false,
+      channelPlatform: id,
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({ ...MOCK_SNAPSHOT, catalog: [builtin("github", "GitHub"), builtin("slack", "Slack")] }),
     );
     const opened: string[] = [];
     const el = mount(
@@ -310,16 +323,38 @@ describe("ConnectorsHubSection & SettingsMode /settings/connectors alias", () =>
       await Promise.resolve();
       await Promise.resolve();
     });
-    const ghRow = el.querySelector("[data-connector-channel=\"github\"]");
-    expect(ghRow).not.toBeNull();
-    expect(ghRow?.querySelector("[data-connector-brand-chip=\"github\"] svg")).not.toBeNull();
-    const openBtn = el.querySelector<HTMLButtonElement>("[data-connector-channel-open=\"github\"]");
-    expect(openBtn).not.toBeNull();
-    expect(openBtn?.textContent).toContain("Open Source Control");
-    act(() => {
-      openBtn?.click();
+    const listed = [...el.querySelectorAll("[data-connector-channel]")].map((row) => row.getAttribute("data-connector-channel"));
+    expect(listed).toEqual(["slack", "discord", "telegram"]);
+    act(() => el.querySelector<HTMLButtonElement>("[data-connector-channel-open=\"slack\"]")?.click());
+    expect(opened).toEqual(["slack"]);
+
+    act(() => el.querySelector<HTMLButtonElement>("[data-connectors-add-btn]")?.click());
+    const search = document.querySelector<HTMLInputElement>("[data-connector-catalog-dialog] input");
+    expect(search).not.toBeNull();
+    const found = (query: string) => {
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(search, query);
+        search?.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      return [...document.querySelectorAll("[data-catalog-entry]")].map((entry) => entry.getAttribute("data-catalog-entry"));
+    };
+    expect(found("slack")).toEqual(["slack"]);
+    expect(found("github")).toEqual([]);
+  });
+
+  it("keeps an MCP server a person named github, with its brand chip", async () => {
+    const own = { ...MOCK_SNAPSHOT.connectors[0], id: "github", displayName: "My GitHub server", origin: "chat_drafted", catalogPresetId: "github" };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({ ...MOCK_SNAPSHOT, connectors: [own] }),
+    );
+    const el = mount(<ConnectorsHubSection remoteMachineId={null} targetLabel="This Mac" isLive={true} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
     });
-    expect(opened).toEqual(["github"]);
+    const card = el.querySelector("[data-connector-card=\"github\"]");
+    expect(card?.textContent).toContain("My GitHub server");
+    expect(card?.querySelector("[data-connector-brand-chip=\"github\"] svg")).not.toBeNull();
   });
 
   it("mounts sidecar slot status for a sidecar-tier connector", async () => {

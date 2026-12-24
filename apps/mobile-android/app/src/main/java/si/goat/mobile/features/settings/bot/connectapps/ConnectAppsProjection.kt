@@ -25,7 +25,7 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
             appOf(CatalogApp(channel.platform, channel.name, authMode = ConnectorAuthMode.CHANNEL, channelPlatform = channel.platform), null, channel, input, local)
         }
         val listed = known + channels
-        // A connector can carry the name of a channel, such as "github". It is an app of its own and gets an ID of its own.
+        // A connector can carry the name of a channel, such as "slack". It is an app of its own and gets an ID of its own.
         val others = input.installed.filter { it.id !in taken }.distinctBy { it.id }.map { app ->
             appOf(null, app, null, input, local, id = if (listed.any { it.id == app.id }) "connector:${app.id}" else app.id)
         }
@@ -171,7 +171,7 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
     /** Apps that cannot be connected on a computer too old to say so: their provider has not approved GOAT, or they are not released. */
     private val KNOWN_UNAVAILABLE = setOf("figma", "apple-apps")
     private val KNOWN_RECOMMENDED = listOf("gmail", "google-calendar", "notion")
-    private val KNOWN_FEATURED = listOf("google-drive", "slack", "github", "linear")
+    private val KNOWN_FEATURED = listOf("google-drive", "slack", "linear")
 }
 
 /** What the person narrowed the list to. */
