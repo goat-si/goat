@@ -252,6 +252,7 @@ async fn a_child_result_sent_to_a_fenced_parent_is_reported_once_it_is_back() {
         })
         .await;
         // Long enough for a second report from the child's own recovery.
+        // discipline-allow: test-fixed-sleep shows that nothing more comes; a late one only makes the test weaker
         tokio::time::sleep(Duration::from_millis(2_500)).await;
         assert_eq!(count(&t, &parent, "child.reported"), 1);
         let wakes = events(&t, &parent)

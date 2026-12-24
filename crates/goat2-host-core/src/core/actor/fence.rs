@@ -92,10 +92,10 @@ impl Actor {
             && self.pending_goal_control.is_none()
     }
 
-    /// The message that carries a due retry was not admitted (a bot thread whose writes are
-    /// frozen): wait again, so the thread never stays stopped for want of a timer.
+    /// A message was not admitted (a bot thread whose writes are frozen), so nothing is recovered
+    /// now: wait again when no retry is still to come, so the thread never stays stopped.
     pub(super) fn keep_fence_retry(&mut self) {
-        if self.is_fenced() && self.fence_retry_at.is_some_and(|at| at <= Instant::now()) {
+        if self.is_fenced() && self.fence_retry_at.is_none_or(|at| at <= Instant::now()) {
             self.arm_fence_retry();
         }
     }

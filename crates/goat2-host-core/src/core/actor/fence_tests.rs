@@ -62,16 +62,39 @@ async fn a_fenced_bot_thread_comes_back_after_its_writes_were_frozen() {
     store.set_faults(StoreFaults::default());
     host.bot_admission().freeze(dir.path()).unwrap();
     // Past the first retry, which is refused.
+    // discipline-allow: test-fixed-sleep a refused retry leaves nothing to poll; a late one only makes the test weaker
     tokio::time::sleep(Duration::from_millis(2_600)).await;
     assert!(fenced(), "nothing is recovered while writes are frozen");
     host.bot_admission().thaw(dir.path()).unwrap();
     tokio::time::timeout(Duration::from_secs(15), async {
         while fenced() {
+            // discipline-allow: test-fixed-sleep poll interval of a wait bounded by the timeout around it
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
     .expect("the thread comes back without another message");
+    host.shutdown().await;
+}
+
+/// The write that stops a bot thread can fail while its message is being refused: no retry was set
+/// yet, so one is set then, and a retry still to come is kept.
+#[tokio::test]
+async fn a_thread_stopped_by_a_refused_message_waits_to_come_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, _store) = host_on(dir.path()).await;
+    let id = create(&host, "stopped", "user", None);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let card = host.store().card(&id).unwrap();
+    let (mut actor, _) = super::spawn::new_actor(host.clone(), card, tx);
+    actor.keep_fence_retry();
+    assert!(actor.fence_retry_at.is_none(), "not stopped");
+    actor.trip_fence();
+    actor.keep_fence_retry();
+    let first = actor.fence_retry_at;
+    assert!(first.is_some());
+    actor.keep_fence_retry();
+    assert_eq!(actor.fence_retry_at, first);
     host.shutdown().await;
 }
 

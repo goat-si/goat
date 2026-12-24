@@ -37,9 +37,8 @@ impl Actor {
                 .is_some_and(|card| card.kind != ThreadKind::Bot && self.engine_steers_now(&card))
     }
     pub(super) fn append(&self, events: Vec<LogEvent>) -> Option<crate::store::Appended> {
-        // Host-built lines with no caller to answer: the actor's own state has already moved on
-        // (an engine event taken, a run ended), so a refused line leaves the log disagreeing with
-        // it, and the fence is the safe stop for that as for a failed write.
+        // Host-built lines with no caller to answer. A failed write fences the thread. A line refused
+        // for its size is left out and the thread goes on.
         let ends_run = events.iter().any(|e| matches!(e, LogEvent::RunFinished(_)));
         let written = self.host.append(&self.id, events);
         written
@@ -56,8 +55,8 @@ impl Actor {
     /// A write a command or the run depends on: refused while the thread is fenced, and any
     /// failure fences it (every actor write goes through [Self::append], this, or
     /// [Self::write_durable]). Many of these follow an engine side effect (a steer the engine
-    /// took, an answer it received), so even a line the store refused leaves the log disagreeing
-    /// with the engine: the fence stops the thread until a restart settles it.
+    /// took, an answer it received), so a failed write leaves the log disagreeing with the
+    /// engine: the fence stops the thread until its recovery settles it. Not for a refused size.
     pub(super) fn write(&self, events: Vec<LogEvent>) -> Result<crate::store::Appended, Refusal> {
         self.write_with(events, false, OnRefused::Fence)
     }

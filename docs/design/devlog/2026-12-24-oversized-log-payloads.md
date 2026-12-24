@@ -37,7 +37,8 @@ An independent plan audit (Opus 5.6, high) found no P0 and six P1s; decisions 5 
 2. **The cut** (`blob/fit.rs`). Free text keeps its start and end around a marker that names the bytes
    left out, on UTF-8 boundaries. Lists keep their first entries. The secret rules read each text
    whole before it is cut. The matches over events and items are exhaustive, so a new kind has to
-   decide. Ids, statuses, decisions and answer values are never cut.
+   decide. Ids, statuses, decisions and option values are never cut. Answers over the limit are refused
+   before they are logged; the cut covers their copy in `request.resolved` as a last resort.
 3. **Other events.** Cut the same way: `goal.updated`, `thread.changed` (the report), `request.opened`,
    `request.resolved`, `run.finished`, `child.started`, `child.reported`, `user.notified`. Never cut, and
    refused before any effect: `input.accepted`, `input.changed`, `thread.created`, `provider.switched`,
@@ -64,7 +65,10 @@ An independent plan audit (Opus 5.6, high) found no P0 and six P1s; decisions 5 
     stopped without a timer. A child result found by a recovery is dropped by the parent when its log
     already has it. Also from that review: a run whose last lines are refused for size is ended by the
     fence's recovery, and a recovery that fails after finishing a compaction can be tried again.
-11. The notice says GOAT is trying again, in all nine languages. It no longer asks for a restart.
+11. **The second review** (Opus 5.6, high, commit `7d173709`) found no P0 or P1. Its two P2s are fixed: a
+    thread stopped while its message is refused sets a retry timer, and a child result that reaches a
+    stopped parent is posted on the parent's board only by the recovery.
+12. The notice says GOAT is trying again, in all nine languages. It no longer asks for a restart.
 
 ## Verification Proofs
 
