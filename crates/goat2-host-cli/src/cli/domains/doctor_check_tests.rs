@@ -193,7 +193,7 @@ fn the_running_host_and_this_terminal_are_compared() {
         ),
         (
             Vec::new(),
-            missing,
+            missing.clone(),
             Status::Fail,
             "turned on in GOAT and not installed",
             "npm install -g @openai/codex@latest",
@@ -227,6 +227,21 @@ fn the_running_host_and_this_terminal_are_compared() {
             Status::Ok,
             "GOAT finds it",
             "",
+        ),
+        // The CLI updated itself after the host's last check.
+        (
+            here(),
+            json!({"version": "0.170.0", "binaryPath": "/a/codex"}),
+            Status::Ok,
+            "",
+            "",
+        ),
+        (
+            vec![copy("/c/codex", false, None)],
+            missing,
+            Status::Fail,
+            "/c/codex does not start",
+            "--version",
         ),
         (
             here(),

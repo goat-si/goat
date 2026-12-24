@@ -165,7 +165,13 @@ fn failures_are_summaries_naming_what_is_missing() {
 #[test]
 fn the_installed_binary_is_found_in_the_user_folders_too() {
     let home = tempfile::tempdir().unwrap();
-    let bin = home.path().join(".opencode/bin");
+    // Windows starts only a launcher with an extension, and OpenCode is an npm package there.
+    let (folder, launcher) = if cfg!(windows) {
+        (".local/bin", "opencode.cmd")
+    } else {
+        (".opencode/bin", "opencode")
+    };
+    let bin = home.path().join(folder);
     std::fs::create_dir_all(&bin).unwrap();
     let recipe = recipe_for("opencode").expect("opencode recipe");
     let mut dirs = search_dirs(
@@ -175,7 +181,7 @@ fn the_installed_binary_is_found_in_the_user_folders_too() {
     // This machine's own folders (Homebrew's, BUN_INSTALL's) may hold a real OpenCode.
     dirs.retain(|dir| dir.starts_with(home.path()));
     assert!(find_installed(recipe, &dirs).is_none());
-    let program = bin.join("opencode");
+    let program = bin.join(launcher);
     std::fs::write(&program, "#!/bin/sh\n").unwrap();
     #[cfg(unix)]
     {

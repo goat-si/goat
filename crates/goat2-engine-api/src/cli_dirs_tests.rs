@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(unix)]
 fn none(_: &str) -> Option<OsString> {
     None
 }

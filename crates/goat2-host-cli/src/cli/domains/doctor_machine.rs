@@ -68,6 +68,9 @@ fn on_path(name: &str) -> Option<PathBuf> {
 fn answer(program: &Path, args: &[&str]) -> Option<String> {
     let mut cmd = std::process::Command::new(program);
     goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
+    // As for an installer: Windows PowerShell cannot load its own cmdlets with PowerShell 7's module path.
+    #[cfg(windows)]
+    cmd.env_remove("PSModulePath");
     if let Some(path) = installer_path() {
         cmd.env("PATH", path);
     }
@@ -295,7 +298,7 @@ fn powershell_policy(said: Option<&str>) -> Check {
         None => check(
             "powershell",
             Status::Warn,
-            "Windows PowerShell does not start. GOAT runs every provider's installer with it.".to_owned(),
+            "Windows PowerShell does not start, or took too long to answer. GOAT runs every provider's installer with it.".to_owned(),
         )
         .fix("Run powershell.exe in a terminal to see why."),
         Some(said) if said.split_whitespace().any(blocked) => check(

@@ -70,9 +70,11 @@ fn copies(cli: &Cli, entries: &[&ServerProviderEntry]) -> Check {
         }
         None => "Install it in Settings > Providers.".to_owned(),
     };
-    let first = cli.copies.iter().find(|copy| copy.on_path);
     let works = |copy: &&Copy| copy.version.is_some();
     let working = cli.copies.iter().find(works);
+    // One that is there and does not start is never called missing, wherever it is.
+    let first = (cli.copies.iter().find(|copy| copy.on_path))
+        .or_else(|| cli.copies.first().filter(|_| working.is_none()));
     let version = |copy: &Copy| copy.version.clone().unwrap_or_default();
     match (first, working) {
         (Some(first), _) if first.version.is_some() => {
@@ -201,7 +203,11 @@ fn instance(cli: &Cli, entry: &ServerProviderEntry) -> Option<Check> {
     let (Some(host), Some(here)) = (&probe.version, usable.and_then(|c| c.version.as_ref())) else {
         return None;
     };
-    (host != here).then(|| {
+    // One copy with two versions was updated after GOAT's last check, which the next one sees.
+    let runs = probe.binary_path.as_deref().map(std::path::Path::new);
+    let real = |path: &std::path::Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
+    let same = runs.is_some_and(|runs| usable.is_some_and(|copy| real(&copy.path) == real(runs)));
+    (host != here && !same).then(|| {
         let path = probe.binary_path.as_deref().unwrap_or("another folder");
         check(
             "version",

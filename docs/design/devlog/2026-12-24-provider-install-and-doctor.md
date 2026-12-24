@@ -120,10 +120,28 @@ Code review, round 2, of `25dd66f5a8`: approved, no P0 or P1, two P2 and eleven 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_provider_install_doctor` | provider install lane | this entry | in progress |
+| `goat2_provider_install_doctor` | provider install lane | this entry | see the pull request |
 
 ## Verification Proofs
-In progress.
+Linux, macOS (27.0, arm64) and Windows 11 (PowerShell 5.1, npm 11.17.0) runs. npm runs used a scratch prefix and cache.
+
+| What | Where | Result |
+|---|---|---|
+| Red first: six recovery and lock tests on the baseline | Linux | failed as expected, pass now |
+| npm into a `\\?\C:\...` prefix | Windows | exit 1, 'Maximum call stack size exceeded' (npm 10.9.11, 11.17.0, 12.2.3) |
+| The script at `0414c0d766` updates a real Codex | Windows | 0.170.0 to 0.180.0, exit 0 |
+| Update while codex.exe runs, then again once it stopped | Windows, `0414c0d766` | exit 0 twice, no folder left |
+| Second update while the old codex.exe still runs | Windows, `0414c0d766` | failed 3 of 3 (EBUSY, files of two versions), which led to the last part of decision 3 |
+| npm killed half way, then the script without and with a network | Linux (npm 10.9.9), macOS (npm 10.9.4) | old version kept and starting, then the latest, no leftover |
+| Cancel half way through an update | Linux | exit 143, old version starts |
+| Library tests of eight crates, `electron_run_as_node`, Clippy, fmt | macOS, `25dd66f5a8` | 3023 passed, 0 failed, 2 ignored; 1 passed; clean |
+| `goat2 doctor` on real data folders | Linux, macOS, Windows | 0.5 to 5 s on a quiet machine, no file made in the data folder |
+
+What real doctor runs corrected: Grok's `agent` as a broken Cursor, a CLI GOAT uses reported as missing, Node.js looked for on PATH only, 'PowerShell does not
+start' caused by PowerShell 7's module path, and a version warning for a CLI that had updated itself since GOAT's last check.
 
 ## Open Gaps
-In progress.
+- A leftover of an npm that runs in a terminal at the same time was tried with real npm on Linux only.
+- NOT RUN: an install started from the app's own window on Windows and macOS. The scripts and the host's functions were run directly.
+- NOT RUN: a real AppImage. Its variables are covered by unit tests.
+- The doctor asks each CLI for its version. Codex writes a small folder under `~/.codex/tmp` when asked.

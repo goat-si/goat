@@ -166,6 +166,13 @@ fn version_command(path: &Path, lead: &[std::ffi::OsString]) -> Command {
     // A PATH binary of unknown origin: it never sees the host's identity or bridge tokens, and runs
     // in its own process group so a timed-out probe takes anything it started down with it.
     goat2_engine_api::process::scrub_inherited_env_for_child_tool(&mut cmd);
+    // A CLI that is a Node.js program needs node, which this process's PATH may lack: a terminal's doctor.
+    let home = goat2_engine_api::home::home_dir();
+    let dirs = goat2_engine_api::cli_dirs::on_this_machine(home.as_deref());
+    let path = std::env::var_os("PATH");
+    if let Some(path) = goat2_engine_api::cli_dirs::appended(path.as_deref(), &dirs) {
+        cmd.env("PATH", path);
+    }
     // A version manager's shim must answer or fail, never download a tool to answer with.
     cmd.envs(goat2_engine_acp::probe::support::PROVIDER_PROBE_ENVIRONMENT);
     #[cfg(unix)]
