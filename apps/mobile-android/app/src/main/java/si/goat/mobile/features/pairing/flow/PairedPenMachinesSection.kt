@@ -24,6 +24,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.features.pairing.pairing.PenMachine
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.l10n.appCopy
 
 private data class MachineSubtitle(
     val text: String,
@@ -75,6 +76,7 @@ fun PairedPenMachinesSection(
     onRetryIdentity: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     if (!loading && error.isNullOrEmpty() && machines.isEmpty()) {
         return
     }
@@ -83,7 +85,7 @@ fun PairedPenMachinesSection(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        PairingSectionLabel(text = "Paired machines")
+        PairingSectionLabel(text = tr("Paired machines"))
         if (loading && machines.isEmpty()) {
             PairingCard(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
@@ -99,7 +101,7 @@ fun PairedPenMachinesSection(
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = "Loading paired machines…",
+                        text = tr("Loading paired machines…"),
                         style = PairingText.sm,
                         color = colors.foregroundMuted,
                     )
@@ -151,7 +153,7 @@ fun PairedPenMachinesSection(
                                         color = colors.foreground,
                                     )
                                     Text(
-                                        text = status.text,
+                                        text = tr(status.text),
                                         style = PairingText.sm,
                                         color = if (status.isRefused) colors.danger else colors.foregroundMuted,
                                     )
@@ -159,7 +161,7 @@ fun PairedPenMachinesSection(
                             }
                             if (status.needsIdentityRetry && onRetryIdentity != null) {
                                 PairingPill(
-                                    label = if (retrying) "Retrying…" else "Retry",
+                                    label = if (retrying) tr("Retrying…") else tr("Retry"),
                                     onClick = onRetryIdentity,
                                     tone = PairingPillTone.Secondary,
                                     enabled = !retrying,
@@ -172,7 +174,7 @@ fun PairedPenMachinesSection(
         }
         if (!error.isNullOrEmpty()) {
             PairingCaption(
-                text = error,
+                text = tr(error),
                 color = colors.danger,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )

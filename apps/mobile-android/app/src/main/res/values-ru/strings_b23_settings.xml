@@ -1011,7 +1011,7 @@
     <string name="b23_set_fleet_value">%1$s · всего в парке: %2$s</string>
     <string name="b23_set_unknown_device">Неизвестное устройство</string>
     <string name="b23_set_memory_on_device">Память · %1$s</string>
-    <string name="b23_set_goat_connect_unavailable">GOAT Connect · Недоступно</string>
+    <string name="b23_set_goat_connect_unavailable">Удалённое подключение недоступно</string>
     <string name="b23_set_connect_tailscale_for_now">Пока что подключайтесь через Tailscale.</string>
     <string name="b23_set_no_results">Ничего не найдено</string>
     <string name="b23_set_no_settings_match">По запросу «%1$s» настроек не найдено.</string>

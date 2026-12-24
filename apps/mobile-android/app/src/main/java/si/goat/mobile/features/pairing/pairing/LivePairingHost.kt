@@ -124,7 +124,7 @@ internal class LivePairingHost(
     ): HubConnectResult {
         val trimmed = pairingUrl.trim()
         if (trimmed.isEmpty()) {
-            return HubConnectResult.Failed("Enter a GOAT 2 pairing link or QR code.", diagnosis = null)
+            return HubConnectResult.Failed("Enter a GOAT2 pairing link or QR code.", diagnosis = null)
         }
         val compiledRelays = pairingController.compiledRelaysForParsing()
         return when (val parsed = PairingLinkParser.parse(trimmed, compiledRelays, clockMs() / 1000L)) {
@@ -157,10 +157,10 @@ internal class LivePairingHost(
                     }
                 }
                 is ParsedPairingPayload.DirectHostUrl -> HubConnectResult.Unsupported(
-                    "Direct HTTP/HTTPS pairing requires a GOAT 2 Pen QR payload from your computer.",
+                    "Direct HTTP/HTTPS pairing requires a GOAT2 Pen QR payload from your computer.",
                 )
                 is ParsedPairingPayload.ManualCode -> HubConnectResult.Failed(
-                    "GOAT 2 pairs via QR code or goat2://pair link (the 6-digit code confirms an active pairing).",
+                    "GOAT2 pairs via QR code or goat2://pair link (the 6-digit code confirms an active pairing).",
                     diagnosis = null,
                 )
                 is ParsedPairingPayload.PenTokenLink -> HubConnectResult.Failed(

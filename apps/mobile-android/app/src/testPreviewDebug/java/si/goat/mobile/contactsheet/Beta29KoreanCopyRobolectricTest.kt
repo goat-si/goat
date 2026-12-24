@@ -1,0 +1,108 @@
+package si.goat.mobile.contactsheet
+
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.Composable
+import org.junit.After
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.android.controller.ActivityController
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.prs.list.PullRequestMenuNode
+import si.goat.mobile.features.prs.list.PullRequestNestedMenu
+import si.goat.mobile.features.prs.ui.PullRequestEmptyState
+import si.goat.mobile.features.threads.list.DeleteThreadConfirmDialog
+import si.goat.mobile.features.threads.list.ThreadRowContextMenu
+import si.goat.mobile.features.threads.list.ThreadRowMenuEntry
+import si.goat.mobile.features.threads.list.formatThreadDeletionMessage
+import si.goat.mobile.navigation.HomeFloatingBottomDock
+import si.goat.mobile.navigation.WorkspaceTab
+
+/** On a Korean phone, text that the logic files write in English is shown in Korean, and names stay as they are. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "ko-rKR-w411dp-h891dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class Beta29KoreanCopyRobolectricTest {
+    private val ui = ComposeWindowDriver()
+    private lateinit var controller: ActivityController<ComponentActivity>
+
+    @After
+    fun close() {
+        controller.pause().stop().destroy()
+    }
+
+    private fun show(content: @Composable () -> Unit) {
+        controller = Robolectric.buildActivity(ComponentActivity::class.java).create()
+        controller.get().setContent { GoatNativeTheme(darkTheme = false) { content() } }
+        controller.start().resume().visible()
+        ui.settle()
+    }
+
+    @Test
+    fun anEmptyPullRequestListSpeaksKorean() {
+        show { PullRequestEmptyState(title = "Couldn't load labels", detail = "Try another name.") }
+        ui.assertShows("라벨을 불러오지 못했어요")
+        ui.assertAbsent("Try another name.")
+    }
+
+    @Test
+    fun aFilterMenuTranslatesItsRowsAndKeepsNames() {
+        show {
+            PullRequestNestedMenu(
+                expanded = true,
+                nodes = listOf(
+                    PullRequestMenuNode("clear", "Clear saved views"),
+                    PullRequestMenuNode("apply:1", "Open", isName = true),
+                    PullRequestMenuNode("apply:2", "Bugs and chores", isName = true),
+                ),
+                onDismiss = {},
+                onSelect = {},
+            )
+        }
+        ui.assertAbsent("Clear saved views")
+        ui.assertShows("Open")
+        ui.assertShows("Bugs and chores")
+    }
+
+    @Test
+    fun aThreadMenuTranslatesItsRowsAndKeepsGroupNames() {
+        show {
+            ThreadRowContextMenu(
+                expanded = true,
+                entries = listOf(
+                    ThreadRowMenuEntry(id = "archive", title = "Archive", action = null),
+                    ThreadRowMenuEntry(id = "group", title = "In 2 hours", action = null, titleIsName = true),
+                    ThreadRowMenuEntry(id = "snooze", title = "In 3 hours", action = null),
+                ),
+                onDismiss = {},
+                onAction = {},
+            )
+        }
+        ui.assertShows("보관")
+        ui.assertShows("In 2 hours")
+        ui.assertShows("3시간 후")
+    }
+
+    @Test
+    fun deletingAThreadNamesItInKorean() {
+        show {
+            DeleteThreadConfirmDialog(
+                message = formatThreadDeletionMessage("Fix login", isRemoteMachine = false, remoteMachineName = null, softDeleteReceipts = true),
+                onDismiss = {},
+                onConfirm = {},
+            )
+        }
+        ui.assertShows("“Fix login”이(가) 최근 삭제됨으로 이동해요.")
+        ui.assertAbsent("Delete thread?")
+    }
+
+    @Test
+    fun theHomeDockSpeaksKorean() {
+        show { HomeFloatingBottomDock(selectedTab = WorkspaceTab.BOTS, needsYouCount = 2, onSelectTab = {}, onCreateNewThread = {}, onMessageGoat = {}) }
+        ui.assertShows("GOAT에게 메시지 보내기")
+    }
+}

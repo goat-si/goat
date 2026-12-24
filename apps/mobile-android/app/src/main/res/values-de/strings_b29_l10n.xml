@@ -1,0 +1,1090 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Composer placeholders and account copy. -->
+    <string name="b29_composer_ask_anything">Frag irgendetwas</string>
+    <string name="b29_composer_decline_with_feedback">Mit Feedback ablehnen</string>
+    <string name="b29_composer_connect_host">Verbinde einen Host, um zu schreiben</string>
+    <string name="b29_account_add_another">Weiteres Konto hinzufügen</string>
+    <string name="b29_account_edit">Konto bearbeiten</string>
+    <string name="b29_account_automatic_color">Automatische Farbe</string>
+    <string name="b29_account_color_on_phone">Die Farbe wird auf diesem Telefon gespeichert.</string>
+    <string name="b29_account_name_taken">Ein anderes Konto hat bereits diesen Namen.</string>
+    <string name="b29_account_save_failed">Das Konto konnte nicht gespeichert werden.</string>
+    <string name="b29_account_added">Das Konto wurde hinzugefügt. Melde dich über die Liste an, sobald es bereit ist.</string>
+    <string name="b29_account_delete_detail">Löscht die Einstellungen und die Anmeldung des Kontos auf %1$s.</string>
+    <string name="b29_account_use">Konto %1$s verwenden</string>
+    <string name="b29_home_message_goat">Nachricht an GOAT</string>
+    <string name="b29_home_needs_attention">%1$d Einträge brauchen deine Aufmerksamkeit</string>
+    <string name="b29_new_task_in_project">in %1$s?</string>
+    <string name="b29_new_task_on_machine">auf %1$s</string>
+    <string-array name="b29_copy_text">
+        <item>* bei Abrechnung zum vollen API-Tarif</item>
+        <item>1 hinzugefügt, {0} gelöscht</item>
+        <item>1 Fehler beim Laden der Pull Requests</item>
+        <item>2-stelliger Zahlenabgleich</item>
+        <item>6-stelliger Bestätigungscode</item>
+        <item>Konto</item>
+        <item>In {0} Sitzung</item>
+        <item>In {0} Sitzungen</item>
+        <item>Die Aktion ist unerwartet fehlgeschlagen. Versuche es erneut.</item>
+        <item>Aktionen</item>
+        <item>Aktionen nutzen möglicherweise weitergehende Quellcodeverwaltungs-Berechtigungen als die ursprüngliche Umgebung.</item>
+        <item>Füge in den Einstellungen eine Umgebung hinzu, um ihre Pull Requests zu sehen.</item>
+        <item>Vorhandenen Ordner hinzufügen</item>
+        <item>Stattdessen vorhandenen Ordner hinzufügen</item>
+        <item>Lokalen Ordner hinzufügen</item>
+        <item>Neues Projekt hinzufügen</item>
+        <item>Projekt hinzufügen</item>
+        <item>Review-Kommentar hinzufügen</item>
+        <item>Route hinzufügen</item>
+        <item>Füge das Projekt auf {0} von einem Computer aus hinzu</item>
+        <item>Thread zur Gruppe hinzufügen</item>
+        <item>Thread hinzufügen …</item>
+        <item>Gib Feedback ein und prüfe deine Berechtigungen, bevor du sendest.</item>
+        <item>Admin</item>
+        <item>Alle</item>
+        <item>Alle PRs</item>
+        <item>Alle Autoren</item>
+        <item>Alle Prüfungen</item>
+        <item>Alle Entwürfe</item>
+        <item>Alle Umgebungen</item>
+        <item>Alle Labels</item>
+        <item>Alle Projekte</item>
+        <item>Alle Reviews</item>
+        <item>Alle Status</item>
+        <item>Gesamter Zeitraum</item>
+        <item>Einmal erlauben</item>
+        <item>Für Sitzung erlauben</item>
+        <item>In dieser Sitzung immer erlauben</item>
+        <item>Eine frühere Version dieser Aufgabe wurde möglicherweise schon gestartet. Prüfe die Threads, bevor du erneut sendest.</item>
+        <item>Ein Fehler ist aufgetreten.</item>
+        <item>Antworten als: {0}</item>
+        <item>Beantwortet</item>
+        <item>Beantwortet: {0}</item>
+        <item>Beantwortet: {0} · {1}</item>
+        <item>Antigravity-Modell nicht verfügbar</item>
+        <item>Archivierte Threads werden aus GOAT gelöscht. Anbietersitzungen bleiben erhalten.</item>
+        <item>App-Zugriff</item>
+        <item>App-Berechtigung</item>
+        <item>Genehmigung</item>
+        <item>Freigabe erforderlich</item>
+        <item>Freigaben</item>
+        <item>Genehmigen</item>
+        <item>Temporären Webzugriff genehmigen</item>
+        <item>Neuen Computer genehmigen</item>
+        <item>Beitritt eines neuen Computers zu Ihrem GOAT2-Mesh genehmigen</item>
+        <item>Auf {0} genehmigen</item>
+        <item>Schreibgeschützte temporäre Web-Sitzung auf GOAT2 genehmigen</item>
+        <item>Temporäre Web-Anmeldung genehmigen</item>
+        <item>Mit Biometrie genehmigen</item>
+        <item>Apps</item>
+        <item>Archivieren</item>
+        <item>{0} archivieren</item>
+        <item>Bitte GOAT Bot, sich eine dauerhafte Regel zu merken.</item>
+        <item>Frag alles</item>
+        <item>Anhang nicht verfügbar</item>
+        <item>Autor</item>
+        <item>Automatisches Abschließen</item>
+        <item>Verfügbar</item>
+        <item>Nach der ersten Nachricht verfügbar</item>
+        <item>Zurück</item>
+        <item>Balken</item>
+        <item>Basis-Branch: {0}</item>
+        <item>Bevor dieses Telefon Freigaben signieren kann, registriere seinen biometrischen Schlüssel auf {0} und bestätige einmal am Desktop.</item>
+        <item>Abrechnung im Leerlauf · auf {0} stoppen</item>
+        <item>Binärdatei wird nicht angezeigt.</item>
+        <item>Telefon-Genehmigungsschlüssel binden</item>
+        <item>Biometrische Freigabe abgebrochen.</item>
+        <item>Die biometrische Bestätigung wurde abgebrochen.</item>
+        <item>Biometrische Daten wurden geändert. Binde den Freigabeschlüssel neu</item>
+        <item>Blockiert</item>
+        <item>Board</item>
+        <item>Branch geändert</item>
+        <item>Branch geändert · Tippen, um eine neue Zeile zu wählen</item>
+        <item>Branch: {0}</item>
+        <item>Ordner durchsuchen</item>
+        <item>{0} durchsuchen</item>
+        <item>Browser</item>
+        <item>Nach Rechner</item>
+        <item>Nach Modell</item>
+        <item>Nach Geschwindigkeit</item>
+        <item>Nach Typ</item>
+        <item>Von dir</item>
+        <item>Cache-Lesevorgang</item>
+        <item>Cache-Schreibvorgang</item>
+        <item>Der Kamerazugriff wird erst angefordert, wenn du auf den Scanner tippst, um einen Kopplungs-QR-Code zu lesen.</item>
+        <item>Kamerazugriff ist eingeschränkt</item>
+        <item>Der Kamerazugriff ist durch eine Geräterichtlinie eingeschränkt. Fügen Sie stattdessen einen Kopplungslink aus GOAT Desktop ein.</item>
+        <item>Kamerazugriff ist deaktiviert</item>
+        <item>Kamera auf diesem Gerät nicht verfügbar</item>
+        <item>Abbrechen</item>
+        <item>Eigenen Zeitpunkt abbrechen</item>
+        <item>Kopplung abbrechen?</item>
+        <item>Scan abbrechen</item>
+        <item>Setup abbrechen</item>
+        <item>Funktionen</item>
+        <item>Kategorien</item>
+        <item>Dateien ändern</item>
+        <item>Hub ändern</item>
+        <item>Gerät wechseln</item>
+        <item>Geänderte Dateien sind auf diesem Host nicht verfügbar.</item>
+        <item>Änderungen</item>
+        <item>Zum Ändern von Labels brauchst du Triage-Zugriff auf dieses Repository.</item>
+        <item>Diagramm</item>
+        <item>Geteilte ChatGPT-Nutzung</item>
+        <item>Erneut prüfen</item>
+        <item>Vor der Genehmigung prüfen</item>
+        <item>SSH-Hosts und Cloud-Maschinen werden geprüft…</item>
+        <item>Gespeicherte Umgebungen auf diesem Gerät werden geprüft.</item>
+        <item>Prüfungen</item>
+        <item>Prüfungen fehlgeschlagen</item>
+        <item>Prüfungen bestanden</item>
+        <item>Prüfungen ausstehend</item>
+        <item>Wähle einen Basis-Branch, bevor du einen Worktree erstellst.</item>
+        <item>Wähle ein Datum und eine Uhrzeit in der Zukunft.</item>
+        <item>Wähle zuerst einen übergeordneten Ordner.</item>
+        <item>Branch auswählen</item>
+        <item>Umgebung wählen, {0}, verbunden</item>
+        <item>Umgebung wählen, {0}, offline</item>
+        <item>Wählen Sie vertrauenswürdige Umgebungen aus, die PR-Daten teilen und gegenseitig Quellcodeverwaltungs-Zugriff nutzen dürfen. Aktivieren Sie beide Umgebungen. Dies gilt nur für diesen Client.</item>
+        <item>Wähle, wie du ein Projekt auf deinem verbundenen Computer hinzufügst.</item>
+        <item>Projekt auswählen</item>
+        <item>Pull-Request-Umgebung wählen</item>
+        <item>Zeitpunkt zum Zurückstellen von {0} wählen</item>
+        <item>Leeren</item>
+        <item>Gespeicherte Ansichten löschen</item>
+        <item>Gespeicherte Ansichten löschen?</item>
+        <item>Client nicht unterstützt</item>
+        <item>Die Zwischenablage ist leer. Kopieren Sie zuerst einen Kopplungslink aus GOAT Desktop.</item>
+        <item>Klonen</item>
+        <item>Git-Repository klonen (Desktop)</item>
+        <item>Repository klonen</item>
+        <item>Git-Repositorys klonst du in GOAT auf deinem Computer. Auf dem Telefon kannst du einen vorhandenen Ordner hinzufügen oder einen neuen erstellen.</item>
+        <item>Schließen</item>
+        <item>Details zu {0} einklappen</item>
+        <item>Datei einklappen</item>
+        <item>Klappt die {0} Threads ein.</item>
+        <item>Befehl</item>
+        <item>Befehle</item>
+        <item>Kommentieren</item>
+        <item>Die Kommentardetails fehlen.</item>
+        <item>{0*} kommentieren</item>
+        <item>Änderungen committen</item>
+        <item>Computer</item>
+        <item>Computer genehmigt</item>
+        <item>Computersteuerung</item>
+        <item>Freigabe für Computer Use</item>
+        <item>Computer Use pausiert</item>
+        <item>Berechtigung für Computer Use</item>
+        <item>Bestätige die Schlüsselbindung auf {0}</item>
+        <item>Bestätigen Sie zuerst den biometrischen Genehmigungsschlüssel dieses Telefons auf Ihrem Computer.</item>
+        <item>Bestätigen Sie Ihren biometrischen Genehmigungsschlüssel für GOAT2</item>
+        <item>Wird bestätigt…</item>
+        <item>Verbinden</item>
+        <item>Verbinde einen aktiven Host, um Projekte hinzuzufügen.</item>
+        <item>Verbinde einen aktiven Host, um Ordner zu durchsuchen.</item>
+        <item>Verbinde einen aktiven Host, um Ordner zu erstellen.</item>
+        <item>Verbinden Sie zuerst einen gekoppelten GOAT2-Computer.</item>
+        <item>Umgebung verbinden</item>
+        <item>Verbinde eine Umgebung, um die Nutzung zu sehen.</item>
+        <item>Hub verbinden</item>
+        <item>Mit Google verbinden</item>
+        <item>Hub verbinden</item>
+        <item>Verbinde deinen Hub, bevor du eine Aufgabe erstellst.</item>
+        <item>Verbunden</item>
+        <item>Verbundene Rechner</item>
+        <item>Mit dem neuen Hub verbunden, aber {0} konnte nicht entfernt werden. Entferne ihn unter „Umgebungen“.</item>
+        <item>Verbindung wird aufgebaut</item>
+        <item>Verbindung zur Umgebung wird hergestellt</item>
+        <item>Verbindung wird hergestellt…</item>
+        <item>Verbindungsfehler</item>
+        <item>Verbindung fehlgeschlagen</item>
+        <item>Weiter</item>
+        <item>Fahre nur fort, wenn du diese Einladung erwartet hast. Prüfe den Code auf diesem Gerät, bevor du die Kopplung bestätigst.</item>
+        <item>Kopplung fortsetzen</item>
+        <item>Anmeldung fortsetzen</item>
+        <item>Weiter mit Google</item>
+        <item>Notiztext kopiert.</item>
+        <item>Anfrage an GOAT Bot kopiert.</item>
+        <item>Kopiert · wird in 60 s gelöscht</item>
+        <item>Kopieren</item>
+        <item>Befehl kopieren</item>
+        <item>Diagnose kopieren</item>
+        <item>Zeile kopieren</item>
+        <item>Thread kopieren</item>
+        <item>Thread-ID kopieren</item>
+        <item>Trace-ID kopieren</item>
+        <item>Kosten</item>
+        <item>Die Anfrage konnte nicht beantwortet werden. Versuche es erneut.</item>
+        <item>PR-Ansicht konnte nicht angewendet werden</item>
+        <item>Thread konnte nicht archiviert werden</item>
+        <item>Thread konnte nicht geändert werden</item>
+        <item>Genehmigung konnte nicht abgeschlossen werden.</item>
+        <item>Thread konnte nicht gelöscht werden</item>
+        <item>Entwurf konnte nicht verworfen werden</item>
+        <item>Der Schlüsselbundzugriff für Cursor konnte nicht aktiviert werden.</item>
+        <item>Thread konnte nicht abgezweigt werden</item>
+        <item>Geteilte Inhalte konnten nicht importiert werden</item>
+        <item>Entscheidungen konnten nicht geladen werden. Tippe auf Aktualisieren.</item>
+        <item>Filteroptionen konnten nicht geladen werden.</item>
+        <item>Speicher konnte nicht geladen werden</item>
+        <item>Gekoppelte Computer konnten nicht geladen werden.</item>
+        <item>Die Nutzung von {0} konnte nicht geladen werden.</item>
+        <item>Nutzungsdaten konnten nicht geladen werden.</item>
+        <item>Thread konnte nicht als gelesen markiert werden</item>
+        <item>Thread konnte nicht verschoben werden</item>
+        <item>Link konnte nicht geöffnet werden</item>
+        <item>Seitenchat konnte nicht geöffnet werden.</item>
+        <item>Die Anmeldeseite konnte nicht geöffnet werden.</item>
+        <item>Diese Übergabe konnte nicht geöffnet werden. Prüfe ihren Status und deine Berechtigungen.</item>
+        <item>{0} konnte nicht geöffnet werden</item>
+        <item>Bild konnte nicht eingefügt werden</item>
+        <item>Thread konnte nicht angeheftet werden</item>
+        <item>Aufgabe konnte nicht eingereiht werden</item>
+        <item>Zwischenablage konnte nicht gelesen werden. Fügen Sie den Link manuell unter Erweitert ein.</item>
+        <item>Umgebung konnte nicht neu verbunden werden</item>
+        <item>Das Reset-Guthaben konnte nicht eingelöst werden.</item>
+        <item>Titel konnte nicht neu erstellt werden</item>
+        <item>Umgebung konnte nicht entfernt werden</item>
+        <item>Thread konnte nicht umbenannt werden</item>
+        <item>PR-Ansichten konnten nicht gespeichert werden</item>
+        <item>Berechtigung für Pull-Request-Routing konnte nicht gespeichert werden</item>
+        <item>Ansicht konnte nicht gespeichert werden</item>
+        <item>Die Antwort konnte nicht gesendet werden.</item>
+        <item>Thread konnte nicht abgeschlossen werden</item>
+        <item>Thread konnte nicht zurückgestellt werden</item>
+        <item>Thread konnte auf {0} nicht gestartet werden</item>
+        <item>Thread konnte nicht gestoppt werden</item>
+        <item>Zweig konnte nicht gewechselt werden</item>
+        <item>Thread konnte nicht in ein Projekt umgewandelt werden</item>
+        <item>Thread konnte nicht wieder geöffnet werden</item>
+        <item>Thread-Aktion konnte nicht rückgängig gemacht werden</item>
+        <item>Thread konnte nicht losgelöst werden</item>
+        <item>Automatisches Abschließen konnte nicht geändert werden</item>
+        <item>Umgebung konnte nicht aktualisiert werden</item>
+        <item>Angesehene Dateien konnten nicht aktualisiert werden.</item>
+        <item>Thread konnte nicht geweckt werden</item>
+        <item>Die Liste konnte nicht fortgesetzt werden. Versuche es erneut.</item>
+        <item>Beobachtung konnte nicht geändert werden</item>
+        <item>Verknüpfen nicht möglich ({0*})</item>
+        <item>Die Dateien von GOAT Bot konnten nicht geladen werden.</item>
+        <item>Labels konnten nicht geladen werden</item>
+        <item>Weitere Pull Requests konnten nicht geladen werden.</item>
+        <item>Pull Requests konnten nicht geladen werden</item>
+        <item>Pull Requests konnten nicht geladen werden.</item>
+        <item>Prüfer konnten nicht geladen werden</item>
+        <item>Dieser Diff konnte nicht geladen werden. Zum Wiederholen tippen.</item>
+        <item>{0*} konnte nicht geladen werden.</item>
+        <item>{0*} konnte nicht geladen werden</item>
+        <item>{0} ist nicht erreichbar: {1}</item>
+        <item>Die Nutzung der anderen Rechner konnte nicht gelesen werden. Versuche es erneut.</item>
+        <item>Die Nutzung von {0} konnte nicht gelesen werden. Versuche es erneut.</item>
+        <item>Der neue Hub konnte nicht gespeichert werden.</item>
+        <item>Host konnte nicht durchsucht werden</item>
+        <item>Benutzer konnten auf dem Host nicht gesucht werden</item>
+        <item>Verknüpfung nicht lösbar ({0*})</item>
+        <item>Dieses Label konnte nicht aktualisiert werden. Versuche es erneut.</item>
+        <item>Diese Review-Anfrage konnte nicht aktualisiert werden. Versuch es erneut.</item>
+        <item>Aktualisieren fehlgeschlagen: {0*}</item>
+        <item>Einmal gezählt für Umgebungen mit gemeinsamem Transkriptordner: {0}</item>
+        <item>Erstellen</item>
+        <item>Erstelle Labels beim Anbieter, um sie hier zu verwenden.</item>
+        <item>Neues Projekt erstellen</item>
+        <item>{0} erstellt</item>
+        <item>Eigener Zeitpunkt</item>
+        <item>Benutzerdefiniert…</item>
+        <item>Die tägliche Nutzung nach Modell ist noch nicht verfügbar. Dies zeigt den Gesamtwert für den Zeitraum.</item>
+        <item>Datum</item>
+        <item>Datum und Uhrzeit</item>
+        <item>Tage</item>
+        <item>Entscheidung</item>
+        <item>Entscheidungsverlauf</item>
+        <item>Entscheidungen</item>
+        <item>Entscheidungen</item>
+        <item>Entscheidungen, die Agenten auf diesem Gerät anfordern, erscheinen hier.</item>
+        <item>Entscheidungen, die deine Agenten angefragt haben. Offene beantwortest du im Tab Inbox.</item>
+        <item>Ablehnen</item>
+        <item>Dauer verringern</item>
+        <item>Löschen</item>
+        <item>Entwurf löschen</item>
+        <item>Gruppe löschen</item>
+        <item>Gruppe „{0}“ löschen? Die Threads darin bleiben erhalten.</item>
+        <item>Diesen Entwurf löschen?</item>
+        <item>Thread löschen?</item>
+        <item>Ansicht löschen</item>
+        <item>Thread gelöscht</item>
+        <item>Löscht alle {0} Checkout-Einträge und ihre Threads auf jedem Gerät. Dateien auf der Festplatte bleiben unberührt.</item>
+        <item>Löscht den Projekteintrag und seine Threads. Dateien auf dem Datenträger bleiben unverändert.</item>
+        <item>Löscht die Checkout-Einträge des ausgewählten Computers und ihre Threads. Andere Computer und Dateien auf dem Datenträger bleiben unberührt.</item>
+        <item>Desktop</item>
+        <item>Zielordner</item>
+        <item>Gerät</item>
+        <item>Keine Antwort: vielleicht offline oder im Ruhezustand</item>
+        <item>Diff-Zeile</item>
+        <item>Diff-Optionen</item>
+        <item>Der Diff hat das Größenlimit des Servers erreicht. Der verfügbare Ausschnitt wird angezeigt.</item>
+        <item>Für dieses Dateiformat gibt es keine Diff-Vorschau.</item>
+        <item>Der Diff ist zu groß, um hier angezeigt zu werden.</item>
+        <item>Der Diff ist zu groß für die Anzeige. Zum Laden tippen.</item>
+        <item>Diff nicht verfügbar</item>
+        <item>Der Diff wurde abgeschnitten und konnte nicht vollständig gelesen werden. Der Rohausschnitt wird angezeigt.</item>
+        <item>Direktes Koppeln über HTTP/HTTPS erfordert einen GOAT2-Pen-QR-Code von deinem Computer.</item>
+        <item>Direktanmeldung</item>
+        <item>Verwerfen</item>
+        <item>Entwurf verwerfen, {0}</item>
+        <item>Entwurf verwerfen?</item>
+        <item>Getrennt · gespeicherte Nutzung angezeigt</item>
+        <item>Aus Thread ausblenden</item>
+        <item>Entwürfe</item>
+        <item>Nur Entwürfe</item>
+        <item>Dauer</item>
+        <item>Jeder Rechner, mit dem sich dieses Telefon verbindet</item>
+        <item>Review-Kommentar bearbeiten</item>
+        <item>Aktivieren</item>
+        <item>Aktivieren Sie den Kamerazugriff in den Einstellungen, um QR-Codes zu scannen, oder fügen Sie stattdessen einen Kopplungslink ein.</item>
+        <item>{0} aktivieren</item>
+        <item>Wird aktiviert…</item>
+        <item>Im Browser angezeigte 2-stellige Zahl eingeben</item>
+        <item>6-stelligen Code vom neuen Computer eingeben</item>
+        <item>Gib einen GOAT2-Kopplungslink oder QR-Code ein.</item>
+        <item>Gib einen Ordner auf {0} ein. Dort wird der Thread gestartet.</item>
+        <item>Ordnerpfad eingeben</item>
+        <item>Vollständigen Ordnerpfad eingeben</item>
+        <item>Gib eine Gerätebezeichnung ein.</item>
+        <item>Gib einen Namen für diese Ansicht ein.</item>
+        <item>Gib eine Dauer größer als null ein.</item>
+        <item>Gib einen Projekttitel oder Ordnerpfad ein.</item>
+        <item>Gib einen gültigen Ordnernamen ein.</item>
+        <item>Geben Sie alle 6 auf dem neuen Computer angezeigten Bestätigungsziffern ein.</item>
+        <item>Link manuell eingeben</item>
+        <item>Geben Sie die im Browser angezeigte 2-stellige Zahl ein.</item>
+        <item>Umgebung</item>
+        <item>Umgebung offline</item>
+        <item>Umgebung nicht verfügbar</item>
+        <item>Umgebung: {0}</item>
+        <item>Umgebungen</item>
+        <item>Fehler</item>
+        <item>Jeder Rechner, den ein verbundener Host erreicht</item>
+        <item>Beendet</item>
+        <item>Details zu {0} ausklappen</item>
+        <item>Datei ausklappen</item>
+        <item>Klappt die {0} Threads aus.</item>
+        <item>Abgelaufen</item>
+        <item>Läuft ab</item>
+        <item>Läuft ab: {0}</item>
+        <item>Für die Genehmigung müssen Face ID oder Geräte-Biometrie aktiviert sein.</item>
+        <item>Kopplung mit der Umgebung fehlgeschlagen.</item>
+        <item>Kopplung mit diesem Computer fehlgeschlagen.</item>
+        <item>Projekt konnte nicht entfernt werden</item>
+        <item>Fehlgeschlagen</item>
+        <item>Fehlgeschlagene Prüfungen</item>
+        <item>Schnell</item>
+        <item>Dateikommentar</item>
+        <item>Dateien</item>
+        <item>Nach Autor filtern</item>
+        <item>Nach Beteiligung filtern</item>
+        <item>Nach Label filtern</item>
+        <item>Nach Status filtern</item>
+        <item>Filter</item>
+        <item>Filter, {0} aktiv</item>
+        <item>Branch suchen</item>
+        <item>Angemeldete Geräte automatisch finden</item>
+        <item>Fingerabdruck</item>
+        <item>Anmeldung im Browser abschließen</item>
+        <item>Abgeschlossen</item>
+        <item>Geräteeinrichtung wird abgeschlossen…</item>
+        <item>Flotte</item>
+        <item>Die Flotte zeigt Threads, die auf den mit diesem Telefon verbundenen Maschinen laufen. Prüfe dein Netzwerk oder verbinde dich unter Verbindungen erneut.</item>
+        <item>Fokus</item>
+        <item>Ordnerpfad</item>
+        <item>Ordner</item>
+        <item>Ordner in {0}</item>
+        <item>Einstellungen folgen</item>
+        <item>Stopp erzwingen</item>
+        <item>Thread zwangsweise stoppen?</item>
+        <item>Entfernt {0} und die zwischengespeicherten Threads von diesem Gerät.</item>
+        <item>Thread abzweigen</item>
+        <item>Thread in neuem Worktree abzweigen</item>
+        <item>Thread im selben Worktree abzweigen</item>
+        <item>Fr</item>
+        <item>Freitag</item>
+        <item>Von PR #{0}</item>
+        <item>Von {0}</item>
+        <item>Von {0} (remote)</item>
+        <item>Vollzugriff überspringt Freigaben, aber eine Nachfrageregel in den eigenen Einstellungen des Agenten passt auf diese Aktion, daher fragt er trotzdem. Entferne die Regel oder grenze sie ein, um diese Abfragen zu beenden.</item>
+        <item>Vollzugriff überspringt Freigaben, aber der Agent hält bei einigen eigenen Sicherheitsprüfungen an, die keine Einstellung überspringen kann, etwa beim Löschen eines Pfads, den er nicht prüfen kann. GOAT kann sie nicht abschalten. Prüfe die Anfrage und gib sie frei, wenn sie deinen Erwartungen entspricht.</item>
+        <item>GOAT Bot verwendet Notizen ab der nächsten Gesprächssitzung. Notizen werden mit Slack und iMessage geteilt.</item>
+        <item>GOAT2 koppelt per QR-Code oder goat2://pair-Link (der 6-stellige Code bestätigt eine laufende Kopplung).</item>
+        <item>GitHub</item>
+        <item>Zugriff auf Computer gewähren</item>
+        <item>Gruppenaktionen</item>
+        <item>Gruppenname</item>
+        <item>Gruppiert</item>
+        <item>Heatmap</item>
+        <item>Ausblenden</item>
+        <item>Verbindungsdetails für {0} ausblenden</item>
+        <item>Entwürfe ausblenden</item>
+        <item>Stunde</item>
+        <item>Stunden</item>
+        <item>Hub</item>
+        <item>Hub nicht erreichbar</item>
+        <item>Leerlauf</item>
+        <item>Wenn dein Serveranbieter einen Host-Schlüssel anzeigt, prüfe, ob er übereinstimmt.</item>
+        <item>Bilder können PNG, JPEG, GIF, WebP, HEIC, AVIF, BMP, TIFF oder SVG sein, bis zu 10 MB.</item>
+        <item>„{0}“ sofort stoppen und die Warteschlange anhalten?</item>
+        <item>In 1 Tag</item>
+        <item>In 1 Stunde</item>
+        <item>In 1 Minute</item>
+        <item>Öffne in GOAT Desktop Einstellungen › Geräte › Geräte, die sich verbinden können › Gerät koppeln und scanne den QR-Code.</item>
+        <item>In {0} Tagen</item>
+        <item>In {0} Stunden</item>
+        <item>In {0} Minuten</item>
+        <item>Upstream-Repos einschließen</item>
+        <item>Dauer erhöhen</item>
+        <item>Inline-Review-Kommentar</item>
+        <item>Eingabe</item>
+        <item>\@{0} einfügen</item>
+        <item>Ungültiges Linkformat. Scanne einen neuen GOAT2-Kopplungscode.</item>
+        <item>Ungültiger Kopplungslink. Scanne den QR-Code erneut.</item>
+        <item>Beteiligung</item>
+        <item>Meine Version behalten</item>
+        <item>Pausiert lassen</item>
+        <item>Quellcodeverwaltungs-Anfragen in dieser Umgebung belassen.</item>
+        <item>Weiter warten</item>
+        <item>{0} behalten</item>
+        <item>Bezeichnung</item>
+        <item>Labels</item>
+        <item>Labels {0}</item>
+        <item>Großer Diff</item>
+        <item>Große Diffs werden standardmäßig nicht angezeigt.</item>
+        <item>Wenn Sie jetzt verlassen, wird dieser Kopplungsversuch abgebrochen.</item>
+        <item>Wenn Sie jetzt abbrechen, verfällt dieser Bestätigungscode. Für die Kopplung benötigen Sie einen neuen QR-Code aus GOAT Desktop.</item>
+        <item>Weniger</item>
+        <item>Limit erreicht, lösche zuerst eine Ansicht</item>
+        <item>Linie</item>
+        <item>Zeile {0}</item>
+        <item>Zeilen {0}–{1}</item>
+        <item>Verknüpfen</item>
+        <item>{0*} verknüpfen</item>
+        <item>Prompt aus dem Link ist bereit. Entwurf ersetzen?</item>
+        <item>Verknüpfte {0*}</item>
+        <item>Live</item>
+        <item>Live-Thread-Schnappschüsse</item>
+        <item>Diff laden</item>
+        <item>Laden fehlgeschlagen · Erneut versuchen</item>
+        <item>Weitere Pull Requests laden</item>
+        <item>Wird geladen</item>
+        <item>Änderungen werden geladen</item>
+        <item>Umgebungen werden geladen</item>
+        <item>Host-Speicher wird geladen...</item>
+        <item>Weitere Dateien werden geladen…</item>
+        <item>Weitere Pull Requests werden geladen</item>
+        <item>Gekoppelte Geräte werden geladen…</item>
+        <item>Projekte werden aus der gespeicherten Umgebung geladen.</item>
+        <item>Nutzung wird geladen…</item>
+        <item>Lokal</item>
+        <item>Gerät hat diesen Schlüssel abgelehnt. Scanne den QR-Code erneut.</item>
+        <item>Gerät nicht erreichbar</item>
+        <item>Nicht abgefragte Rechner: {0}</item>
+        <item>Betreuer</item>
+        <item>Nutzung verwalten</item>
+        <item>{0} verwalten</item>
+        <item>Als gelesen markieren</item>
+        <item>Als ungelesen markieren</item>
+        <item>Als nicht angesehen markieren</item>
+        <item>Als angesehen markieren</item>
+        <item>{0} als gelesen markieren</item>
+        <item>Vergleiche diesen 6-stelligen Code auf deinem Computer und klicke auf Genehmigen.</item>
+        <item>Ich</item>
+        <item>Mitglied</item>
+        <item>Benutzer erwähnen</item>
+        <item>Merge Request</item>
+        <item>Minute</item>
+        <item>Minuten</item>
+        <item>Modell nicht verfügbar</item>
+        <item>Modell für dieses Projekt deaktiviert</item>
+        <item>Mo</item>
+        <item>Montag</item>
+        <item>Weitere Filter</item>
+        <item>Mehr Infos</item>
+        <item>Es treffen mehr Prüfer zu, als der Anbieter zurückgegeben hat. Tippe weiter, um die Suche einzugrenzen.</item>
+        <item>Nach unten</item>
+        <item>Entwurf auf diese Zeile verschieben</item>
+        <item>Auf oberste Ebene verschieben</item>
+        <item>Unter Thread verschieben</item>
+        <item>Unter Thread verschieben…</item>
+        <item>Nach oben</item>
+        <item>Mein MacBook</item>
+        <item>Zurück</item>
+        <item>Eingriff nötig</item>
+        <item>Eingriff nötig</item>
+        <item>Netzwerk</item>
+        <item>Netzwerk gewechselt. Verbindung mit GOAT Desktop wird geprüft…</item>
+        <item>Nie</item>
+        <item>Genehmigen Sie niemals einen Code, den Ihnen jemand per Chat, E-Mail oder Screenshot gesendet hat.</item>
+        <item>Details zum neuen Computer</item>
+        <item>Name des neuen Ordners</item>
+        <item>Neues Projekt</item>
+        <item>Neuer Thread</item>
+        <item>Neuer Thread auf Branch</item>
+        <item>Neue Formulierung</item>
+        <item>Neuer Worktree</item>
+        <item>Neueste zuerst</item>
+        <item>Nächste Wiederverbindung: {0}</item>
+        <item>Nächste Woche</item>
+        <item>{0*} nächster Woche</item>
+        <item>Keine Aktivität in diesem Zeitraum.</item>
+        <item>Keine Branches verfügbar</item>
+        <item>Kein Browser kann die Anmeldung öffnen. Aktiviere oder installiere einen Browser wie Chrome und versuche es dann erneut.</item>
+        <item>Noch keine Entscheidungen.</item>
+        <item>Noch keine Umgebungen verbunden.\nTippe auf +, um ein Gerät zu koppeln.</item>
+        <item>Für diesen Zeitraum wurde keine Nutzung der Geräte erfasst.</item>
+        <item>Nichts verknüpft ({0*}).</item>
+        <item>Keine Maschine verbunden</item>
+        <item>Keine passenden Autoren</item>
+        <item>Keine passenden Branches</item>
+        <item>Keine passenden Labels</item>
+        <item>Keine passenden Pull Requests</item>
+        <item>Keine passenden Prüfer</item>
+        <item>Keine passenden Benutzer</item>
+        <item>Für dieses Konto wurden noch keine Online-Geräte gefunden. Melde dich mit demselben Konto in GOAT Desktop an oder scanne unten einen QR-Code.</item>
+        <item>Keine offenen Entscheidungen.</item>
+        <item>Kein QR-Code zum Koppeln erkannt.</item>
+        <item>Kein Projekt</item>
+        <item>Keine Projekte gefunden</item>
+        <item>Keine Projekte auf {0}</item>
+        <item>Noch keine Projekte</item>
+        <item>Kein Anbieter in den ausgewählten Umgebungen meldet Abonnementlimits.</item>
+        <item>Kein Messwert</item>
+        <item>Keine Repositorys gefunden</item>
+        <item>Kein Zurücksetzungs-Credit mehr übrig.</item>
+        <item>Keine Ergebnisse</item>
+        <item>Keine Prüfer verfügbar</item>
+        <item>Keine Reviews</item>
+        <item>Keine Auswahl</item>
+        <item>Für dieses Projekt wurde kein unterstütztes Git-Remote gefunden.</item>
+        <item>Kein Text-Diff für diese Datei.</item>
+        <item>Auf deinem {0} Gerät läuft kein Thread.</item>
+        <item>Auf deinen {0} Geräten läuft kein Thread.</item>
+        <item>Keine Threads in dieser Gruppe.</item>
+        <item>Keine Threads, unter die er verschoben werden kann.</item>
+        <item>Keine Threads zum Hinzufügen.</item>
+        <item>Für diesen Zeitraum wurde keine Nutzung erfasst.</item>
+        <item>Keine Nutzung für {0} gemeldet.</item>
+        <item>Keine Textdatei</item>
+        <item>Keines der Projekte in den ausgewählten Umgebungen hat ein unterstütztes Git-Repository.</item>
+        <item>Kein GOAT-Kopplungscode. Öffne in GOAT Desktop „Einstellungen › Maschinen › Geräte, die sich verbinden können › Gerät koppeln“.</item>
+        <item>Nicht alle Anhänge konnten hochgeladen werden. Prüfe sie und versuche es erneut.</item>
+        <item>Nicht verbunden</item>
+        <item>Jetzt nicht</item>
+        <item>Nicht ausgewählt</item>
+        <item>Nicht gesendet</item>
+        <item>Nichts aktiv</item>
+        <item>Derzeit gibt es nichts zurückzusetzen.</item>
+        <item>Aus</item>
+        <item>Offline</item>
+        <item>Alte Zeile {0}</item>
+        <item>Älter</item>
+        <item>Älteste Aktualisierung</item>
+        <item>Ein falscher Code bricht diese QR-Anfrage sofort ab.</item>
+        <item>In deinem Konto online</item>
+        <item>Genehmigen Sie nur, wenn Sie diesen QR-Code gerade direkt vor sich auf Ihrem eigenen Computer gescannt haben.</item>
+        <item>Es werden nur gelistete Prüfer abgeglichen: Die Anbietersuche ist fehlgeschlagen.</item>
+        <item>Es werden nur gelistete Prüfer abgeglichen: Die Anbietersuche ist fehlgeschlagen. {0}</item>
+        <item>Nur du siehst diese Details. Der Agent sieht sie nie.</item>
+        <item>Verbindungen öffnen</item>
+        <item>Im Browser öffnen</item>
+        <item>Merge Request öffnen</item>
+        <item>Pull Request öffnen</item>
+        <item>Anmeldeseite öffnen</item>
+        <item>Öffne den Link nach dem Klonen erneut, um den Prompt zu erhalten.</item>
+        <item>Öffne {0*} beim Anbieter, um die Änderungen anzuzeigen.</item>
+        <item>{0*} öffnen</item>
+        <item>Browser wird geöffnet…</item>
+        <item>{0} wird geöffnet</item>
+        <item>Öffnet eine sichere Anmeldung im Browser und bringt dich danach zu GOAT zurück. Neue Telefone müssen am Desktop einmal bestätigt werden. Das Koppeln per QR-Code unten funktioniert immer ohne Konto.</item>
+        <item>Öffnet die Kamera zum Scannen eines Kopplungs-QR-Codes aus GOAT Desktop.</item>
+        <item>Öffnet die Projektauswahl</item>
+        <item>Bediener</item>
+        <item>Oder einen Pen-Kopplungslink einfügen</item>
+        <item>Sonstiges</item>
+        <item>Andere Einträge dieses gruppierten Projekts sind nicht betroffen.</item>
+        <item>Weitere Maschinen</item>
+        <item>Ergebnis unbekannt</item>
+        <item>Ausgabe</item>
+        <item>Eigentümer</item>
+        <item>Gerät koppeln</item>
+        <item>Weiteres Gerät koppeln</item>
+        <item>Per Link koppeln</item>
+        <item>Mit diesem Gerät koppeln?</item>
+        <item>Gekoppelte Geräte</item>
+        <item>Gekoppelt · Tailscale oder gleiches Netzwerk</item>
+        <item>Gekoppelt. Benennung wird bei der nächsten Verbindung abgeschlossen.</item>
+        <item>Das Kopplungstoken fehlt oder ist ungültig. Erzeuge den QR-Code auf deinem Host neu.</item>
+        <item>Kopplung wurde auf dem Gerät abgelehnt.</item>
+        <item>Erfolgreich</item>
+        <item>Erfolgreiche Prüfungen</item>
+        <item>Letzte 30 Tage</item>
+        <item>Letzte 7 Tage</item>
+        <item>Füge einen Link im Format goat2://pair?pen=… aus GOAT Desktop ein, um einen 6-stelligen Code ohne Kamera zu bestätigen.</item>
+        <item>Fügen Sie einen aus GOAT Desktop kopierten Kopplungslink ein oder geben Sie ihn unten manuell ein.</item>
+        <item>Füge die URL zum {0*} ein oder gib 123 / #123 für das Repository dieses Threads ein.</item>
+        <item>Kopplungslink einfügen</item>
+        <item>Pfad: {0}</item>
+        <item>Pausiert</item>
+        <item>Pen 2 E2EE</item>
+        <item>Pen-Link</item>
+        <item>Vormittag/Nachmittag</item>
+        <item>Telefon</item>
+        <item>Anheften</item>
+        <item>Kamera auf den QR-Code in GOAT Desktop richten</item>
+        <item>Kommentar veröffentlichen</item>
+        <item>Vorschau nicht verfügbar. Zum Neuladen tippen.</item>
+        <item>Verarbeitete Token</item>
+        <item>Projekt</item>
+        <item>Projekt existiert bereits</item>
+        <item>Projekttitel</item>
+        <item>Projekte auf deinen verbundenen Computern erscheinen hier nach der Synchronisierung.</item>
+        <item>Projekte auf {0}</item>
+        <item>Prompt aus einem Link</item>
+        <item>Proxy</item>
+        <item>Pull Request</item>
+        <item>Pull Request bereit</item>
+        <item>Pull Requests</item>
+        <item>Für dieses Projekt sind keine Pull Requests verfügbar.</item>
+        <item>Hier erscheinen Pull Requests aus Projekten der ausgewählten Umgebungen.</item>
+        <item>QR-Code-Scanner aktiv. Richten Sie die Kamera auf GOAT Desktop.</item>
+        <item>Der QR-Code ist zu groß für einen GOAT2-Kopplungslink.</item>
+        <item>Frage</item>
+        <item>Fragen</item>
+        <item>Nachricht einreihen</item>
+        <item>In der Warteschlange</item>
+        <item>Schnellaktionen</item>
+        <item>Rohe Token-Kosten</item>
+        <item>Gelesen</item>
+        <item>PRs lesen</item>
+        <item>Datei lesen</item>
+        <item>Lesen und ausführen</item>
+        <item>Gelesen über {0}</item>
+        <item>Nur Lesen</item>
+        <item>Der schreibgeschützte temporäre Zugriff ist bis zu 2 Stunden lang aktiv. Sie können ihn jederzeit unter Einstellungen &gt; Konto widerrufen.</item>
+        <item>Schreibgeschützter temporärer Zugriff · max. 2 Stunden</item>
+        <item>Zwischenablage wird gelesen…</item>
+        <item>Alle Rechner werden gelesen…</item>
+        <item>Threads werden gelesen…</item>
+        <item>{0} wird gelesen…</item>
+        <item>Bereit</item>
+        <item>Bereit zum Verbinden</item>
+        <item>Zuletzt aktualisiert</item>
+        <item>Umgebung neu verbinden</item>
+        <item>Jetzt neu verbinden</item>
+        <item>Stelle die Verbindung wieder her, um Labels zu ändern.</item>
+        <item>Stelle die Verbindung wieder her, um Pull Requests zu laden, die nicht auf diesem Gerät gespeichert sind.</item>
+        <item>Stelle die Verbindung wieder her, um Änderungen zu speichern.</item>
+        <item>Stelle die Verbindung wieder her, um auf {0} einen Thread zu starten.</item>
+        <item>Verbindung wird wiederhergestellt</item>
+        <item>Hub wird erneut verbunden…</item>
+        <item>Verbindung zu {0} wird wiederhergestellt</item>
+        <item>Verbindung wird wiederhergestellt…</item>
+        <item>Titel neu erstellen</item>
+        <item>Wird neu erstellt …</item>
+        <item>Relay</item>
+        <item>Änderungen neu laden</item>
+        <item>Verbleibend</item>
+        <item>Entfernen</item>
+        <item>Entferne Anhänge, bis höchstens {0} übrig sind.</item>
+        <item>Checkout entfernen</item>
+        <item>Checkout „{0}“ entfernen und seinen Thread löschen?</item>
+        <item>Checkout „{0}“ entfernen und seine Threads löschen?</item>
+        <item>Checkout „{0}“ entfernen und seine {1} Threads löschen?</item>
+        <item>Checkout „{0}“ entfernen?</item>
+        <item>Umgebung entfernen</item>
+        <item>Von diesem Gerät entfernen?</item>
+        <item>Projekt entfernen</item>
+        <item>Projekt „{0}“ entfernen und seinen Thread löschen?</item>
+        <item>Projekt „{0}“ entfernen und seine Threads löschen?</item>
+        <item>Projekt „{0}“ entfernen und seine {1} Threads löschen?</item>
+        <item>Projekt „{0}“ entfernen?</item>
+        <item>Review-Anfrage entfernen</item>
+        <item>Review-Anfrage für Team {0} entfernen</item>
+        <item>Review-Anfrage für {0} entfernen</item>
+        <item>Entferne etwas Kontext aus dem Entwurf und versuche es erneut.</item>
+        <item>Dieses Projekt überall entfernen</item>
+        <item>Thread aus Gruppe entfernen</item>
+        <item>Thread entfernen …</item>
+        <item>{0} entfernen?</item>
+        <item>Vom Gerät entfernt</item>
+        <item>Umbenennen</item>
+        <item>PR-Ansicht umbenennen</item>
+        <item>Gruppe umbenennen</item>
+        <item>Thread umbenennen</item>
+        <item>Thread-Titel ändern</item>
+        <item>Ansicht umbenennen…</item>
+        <item>Ersetzen</item>
+        <item>Gemeldet</item>
+        <item>Schlüsselbindung anfordern</item>
+        <item>Änderungen anfordern</item>
+        <item>Review von Team {0} anfragen</item>
+        <item>Review von {0} anfragen</item>
+        <item>Angefragt</item>
+        <item>Für Review-Anfragen sind Schreibrechte und ein offener {0*} erforderlich.</item>
+        <item>Wird angefordert…</item>
+        <item>Zurücksetzung angewendet. Deine Zeitfenster wurden geleert.</item>
+        <item>Filter zurücksetzen</item>
+        <item>Wiederherstellen ist über diese Verbindung nicht möglich.</item>
+        <item>Ergebnisse sind möglicherweise unvollständig</item>
+        <item>Fortsetzen</item>
+        <item>Computer Use fortsetzen</item>
+        <item>Erneut versuchen</item>
+        <item>Genehmigung wiederholen</item>
+        <item>Erneut versuchen, weitere Pull Requests zu laden</item>
+        <item>Laden verbleibender Dateien wiederholen</item>
+        <item>Neuer Versuch · Versuch {0}</item>
+        <item>Erneuter Versuch…</item>
+        <item>Anzeigen</item>
+        <item>Review</item>
+        <item>Review-Kommentar</item>
+        <item>Für diesen {0*} sind keine Review-Anfragen möglich.</item>
+        <item>Review erforderlich</item>
+        <item>Review-Zusammenfassung</item>
+        <item>Prüfer</item>
+        <item>Prüfer-ID</item>
+        <item>Prüfer-Login oder -ID</item>
+        <item>Befehl ausführen</item>
+        <item>Führe dies in deinem eigenen Terminal auf dem Computer aus, auf dem GOAT läuft. Falls der Server nach einem Passwort fragt, gib es dort ein; GOAT sieht es nie.</item>
+        <item>Wird ausgeführt</item>
+        <item>Läuft mit einer älteren Version, die ihre Nutzung nicht teilt</item>
+        <item>Ausführungsrechte</item>
+        <item>Samstag</item>
+        <item>Speichern</item>
+        <item>PR-Ansicht speichern</item>
+        <item>Aktuelle Ansicht speichern…</item>
+        <item>Entwurf speichern</item>
+        <item>Gespeicherte Kommentare bleiben privat, bis du dein Review absendest.</item>
+        <item>Gespeicherte Umgebung</item>
+        <item>Gespeicherte Pull-Request-Ansichten</item>
+        <item>Gespeicherte Ansichten konnten nicht gelesen werden.</item>
+        <item>Neuen QR scannen</item>
+        <item>Scanne den Code von goat pair oder öffne in GOAT Desktop Einstellungen › Geräte › Geräte, die sich verbinden können › Gerät koppeln und scanne den QR-Code.</item>
+        <item>Anbieterprotokolle werden gescannt…</item>
+        <item>Autoren suchen</item>
+        <item>Autoren suchen…</item>
+        <item>Labels suchen</item>
+        <item>Labels suchen…</item>
+        <item>Personen und Teams mit Zugriff auf dieses Repository suchen.</item>
+        <item>Suche auf den Hosts der Repositorys nach Name oder Benutzername.</item>
+        <item>Pull Requests durchsuchen</item>
+        <item>Prüfer suchen</item>
+        <item>Durchsuche die Labels der Repositorys in dieser Liste.</item>
+        <item>Threads durchsuchen</item>
+        <item>Benutzer werden gesucht …</item>
+        <item>Wähle eine aktuelle Zeile und dann im Menü „Entwurf auf diese Zeile verschieben“.</item>
+        <item>Wähle eine Umgebung aus, um Limits zu sehen.</item>
+        <item>Wähle eine Umgebung aus, um die Nutzung zu sehen.</item>
+        <item>Ausgewählt</item>
+        <item>Nachricht senden</item>
+        <item>Server</item>
+        <item>Richte Antigravity im Web oder am Desktop ein oder wähle ein anderes Modell.</item>
+        <item>Erledigen</item>
+        <item>{0} erledigen</item>
+        <item>Erledigt</item>
+        <item>PR-Daten mit anderen aktivierten Umgebungen teilen.</item>
+        <item>Geteilter Pool</item>
+        <item>Beantwortete und abgelaufene anzeigen</item>
+        <item>Verbindungsdetails für {0} anzeigen</item>
+        <item>Mehr anzeigen ({0})</item>
+        <item>Nur offene anzeigen</item>
+        <item>Nutzung anzeigen von: {0}</item>
+        <item>{0} weitere anzeigen</item>
+        <item>{0} weitere von {1} gestarteten Threads anzeigen</item>
+        <item>Zeige {0}</item>
+        <item>Anmelden</item>
+        <item>Erneut anmelden</item>
+        <item>Melde dich am Computer bei {0} an oder wähle ein anderes Modell.</item>
+        <item>Abmelden</item>
+        <item>Die Anmeldung konnte nicht abgeschlossen werden.</item>
+        <item>Die Anmeldung ist noch nicht abgeschlossen</item>
+        <item>Skills</item>
+        <item>Zurückstellen</item>
+        <item>Zurückstellen bis</item>
+        <item>Zurückgestellt</item>
+        <item>Thread zurückgestellt</item>
+        <item>Einige Dateiinhalte sind nicht verfügbar. Alle Änderungen siehst du beim Anbieter ({0*}).</item>
+        <item>Einige gespeicherte Ansichten werden nicht angezeigt.</item>
+        <item>Standard</item>
+        <item>Vom Remote-Stand starten</item>
+        <item>Hier starten</item>
+        <item>Starte in einem neuen Worktree von diesem Branch aus oder wechsle zuerst auf {0} den Branch.</item>
+        <item>In einem beliebigen Ordner auf {0} starten</item>
+        <item>Im Standardordner auf {0} starten</item>
+        <item>Starte auf einem anderen Gerät oder versuche es, wenn es wieder da ist.</item>
+        <item>Starte den Worktree-Thread, bevor du Git änderst.</item>
+        <item>Beginne mit /, ~ oder einem Laufwerksbuchstaben wie C:\\.</item>
+        <item>Starte ohne Projekt oder mit einem Ordnerpfad, oder füge ein Projekt hinzu.</item>
+        <item>Gestartet von {0}</item>
+        <item>Thread wird gestartet…</item>
+        <item>Status</item>
+        <item>Stopp</item>
+        <item>Nicht mehr beobachten</item>
+        <item>Mit Fehler gestoppt</item>
+        <item>Wird gestoppt…</item>
+        <item>Wird gesendet …</item>
+        <item>Fasse dein Review zusammen …</item>
+        <item>Zusammenfassung</item>
+        <item>Zusammenfassung nötig, um Änderungen anzufordern …</item>
+        <item>Sonntag</item>
+        <item>Schalte sie stattdessen aus, um sie zu behalten.</item>
+        <item>Synchronisierung…</item>
+        <item>Tippe jemanden an, um ein Review anzufragen. Tippe auf einen angefragten Prüfer, um die Anfrage zu entfernen.</item>
+        <item>Zum Bearbeiten tippen</item>
+        <item>Zum Scannen tippen</item>
+        <item>Aufgabe wurde möglicherweise gestartet</item>
+        <item>Temporäre Web-Anmeldung genehmigt</item>
+        <item>Dieser Computer gehört bereits zu einem anderen Mesh oder hat gekoppelte Geräte.</item>
+        <item>Dieser Credit wurde bereits eingelöst.</item>
+        <item>Das sieht nach einem 6-stelligen Bestätigungscode aus. Scannen Sie zuerst den QR-Code oder fügen Sie den Kopplungslink ein. Der 6-stellige Code erscheint nach der Verbindung.</item>
+        <item>Dieser Zeitpunkt ist bereits vorbei. Wähle einen anderen.</item>
+        <item>Der 6-stellige Code stimmt nicht überein. Zeigen Sie einen neuen QR-Code an und versuchen Sie es erneut.</item>
+        <item>Der Browser-Tab des Agenten</item>
+        <item>Der Arbeitsbereich des Agenten</item>
+        <item>Der Branch hat sich seit deinem Kommentar geändert. Wähle vor dem Senden die aktuelle Zeile.</item>
+        <item>Der Branch hat sich geändert. Lade die Änderungen neu, bevor du Zeilenkommentare hinzufügst.</item>
+        <item>Der Branch hat sich geändert. Kehre zum aktuellen Diff zurück und wähle die Zeile erneut.</item>
+        <item>Der Branch konnte nicht ausgecheckt werden.</item>
+        <item>Der Branch konnte nicht erstellt werden.</item>
+        <item>Das gewählte Modell ist nicht mehr verfügbar. Wähle ein anderes und sende erneut.</item>
+        <item>Der Computer, auf dem GOAT läuft</item>
+        <item>Das verbundene Gerät</item>
+        <item>Die verbundene Umgebung hat keine Projekte gemeldet.</item>
+        <item>Der verbundene Host</item>
+        <item>Das Gerät konnte deine Filter nicht speichern. Versuche es erneut.</item>
+        <item>Das Gerät konnte deine Ansichten nicht speichern. Versuche es erneut.</item>
+        <item>Die Geräteschlüssel vom Server stimmen nicht mit dem gescannten QR-Code überein.</item>
+        <item>Die Umgebung konnte nicht neu verbunden werden.</item>
+        <item>Die Umgebung konnte nicht entfernt werden.</item>
+        <item>Die Umgebung konnte nicht aktualisiert werden.</item>
+        <item>Der Ordnerpfad darf nicht leer sein.</item>
+        <item>Der Host hat nicht geantwortet. Versuche es gleich noch einmal.</item>
+        <item>Der neue Computer kann nun Ihrem GOAT2-Mesh beitreten. Sie können den Zugriff jederzeit unter Einstellungen &gt; Konto widerrufen.</item>
+        <item>Der neue Hub ist verbunden. {0*}</item>
+        <item>Der Prompt öffnet sich in einer neuen Aufgabe, sobald das Klonen beginnt.</item>
+        <item>Der Anbieter konnte diese Aktion nicht abschließen. Versuche es erneut.</item>
+        <item>Der Anbieter hat mehr Prüfer als hier aufgeführt. Suche, um sie zu finden.</item>
+        <item>Der Anbieter hat mehr Prüfer als zurückgegeben. Weitere Prüfer findest du direkt beim Anbieter.</item>
+        <item>Der Anbieter hat die Änderung abgelehnt.</item>
+        <item>Das gewünschte Modell ist nicht verfügbar, daher wird dein Standardmodell verwendet.</item>
+        <item>Die gespeicherte Umgebung ist offline. Prüfe die URL oder starte die Umgebung und versuch es erneut.</item>
+        <item>Geteilte Inhalte konnten nicht gespeichert werden.</item>
+        <item>Die Aufgabe konnte nicht im Postausgang gespeichert werden.</item>
+        <item>{0*} konnte nicht geöffnet werden.</item>
+        <item>Dieser GOAT-Kopplungslink ist unvollständig. Kopieren Sie den vollständigen Link oder zeigen Sie einen neuen QR-Code in GOAT Desktop an.</item>
+        <item>Dieser QR-Code ist abgelaufen. Zeigen Sie einen neuen QR-Code an und scannen Sie erneut.</item>
+        <item>Dieser QR-Code wurde nach einem falschen Code abgebrochen. Zeigen Sie einen neuen QR-Code an und versuchen Sie es erneut.</item>
+        <item>Diese Aktion kann nicht rückgängig gemacht werden.</item>
+        <item>Diese Aktion ist für diesen {0*} nicht verfügbar.</item>
+        <item>Diese Aktion erfordert einen gespeicherten Thread.</item>
+        <item>Heute Nachmittag</item>
+        <item>Dieser Genehmigungs-QR-Code ist ungültig oder wurde aus Sicherheitsgründen abgelehnt. Zeigen Sie einen neuen QR-Code an und scannen Sie erneut.</item>
+        <item>Diese App ist älter als der Server auf {0}. Dessen Nutzung wird nicht mitgezählt.</item>
+        <item>Über diese Verbindung können Threads nicht geändert werden.</item>
+        <item>Diese Entscheidung kann nicht mehr beantwortet werden. Öffne den Thread, um fortzufahren.</item>
+        <item>Dieses Gerät</item>
+        <item>Dieser Gerätegenehmigungs-QR-Code ist abgelaufen. Aktualisieren Sie den QR-Code auf dem neuen Computer und scannen Sie erneut.</item>
+        <item>Dieses Gerät darf die Versionsverwaltung in dieser Umgebung nicht ändern.</item>
+        <item>Heute Abend</item>
+        <item>Dieser Link enthält keinen Prompt.</item>
+        <item>Dieser Link ist kein GOAT-Kopplungslink. Öffne in GOAT Desktop „Einstellungen › Maschinen › Geräte, die sich verbinden können › Gerät koppeln“.</item>
+        <item>Dieser Link nennt einen Pull Request, den GOAT nicht lesen kann.</item>
+        <item>Dieser Link nennt ein Repository, das GOAT nicht lesen kann.</item>
+        <item>Dieses Gerät hat bereits die maximale Anzahl gekoppelter Telefone erreicht.</item>
+        <item>Heute Morgen</item>
+        <item>Dieser Kopplungscode ist abgelaufen. Zeige auf deinem Gerät einen neuen QR-Code an.</item>
+        <item>Dieser Kopplungscode ist für GOAT 2 Dev, nicht für GOAT2. Öffnen Sie GOAT2 auf Ihrem Computer oder scannen Sie mit GOAT 2 Dev auf diesem Telefon.</item>
+        <item>Dieser Kopplungscode ist für GOAT2, nicht für GOAT 2 Dev. Öffnen Sie GOAT 2 Dev auf Ihrem Computer oder scannen Sie mit GOAT2 auf diesem Telefon.</item>
+        <item>Dieses Telefon fügt Projekte nur auf gekoppelten Geräten hinzu. Füge es auf {0} über GOAT am Computer hinzu oder kopple dieses Telefon mit {1}.</item>
+        <item>Dieses Telefon ist offline. Verbinden Sie sich erneut mit WLAN oder Mobilfunk, um die Kopplung abzuschließen.</item>
+        <item>Dieser Prompt stammt aus einem Link. Lies ihn vor dem Senden.</item>
+        <item>Dieser Prompt enthielt versteckte Zeichen und könnte schädlich sein. Sie wurden entfernt. Lies ihn vor dem Senden.</item>
+        <item>Dieser Prompt enthielt nur versteckte Zeichen und könnte schädlich sein. GOAT hat ihn nicht geöffnet.</item>
+        <item>Dieser Prompt ist länger als 8.000 Zeichen, deshalb hat GOAT ihn nicht geöffnet.</item>
+        <item>Dieser Anbieter akzeptiert eine Prüfer-ID, kann aber keine Kandidaten auflisten.</item>
+        <item>Dieser Anbieter unterstützt das Ändern von Labels nicht.</item>
+        <item>Nur die Projekteinträge werden entfernt, nicht die Dateien auf der Festplatte.</item>
+        <item>Dadurch werden die unlesbaren gespeicherten Ansichten entfernt.</item>
+        <item>Entfernt {0} gruppierte Projekteinträge.</item>
+        <item>Dieses Repository hat mehr Labels als hier angezeigt. Vergib die übrigen beim Anbieter.</item>
+        <item>Dieses Repository hat keine Labels</item>
+        <item>Diese Aufgabe wurde möglicherweise schon gestartet. Prüfe die Threads, bevor du sie erneut sendest.</item>
+        <item>Diese Aufgabe muss geprüft werden. Öffne sie und sende erneut.</item>
+        <item>Dieser QR-Code für die temporäre Web-Anmeldung ist abgelaufen. Fordern Sie im Browser einen neuen QR-Code an und scannen Sie erneut.</item>
+        <item>Dieser Thread startet noch. Versuche es erneut, sobald er läuft.</item>
+        <item>Dieser Thread wartet auf dich. Beantworte die offene Anfrage, bevor du ihn zurückstellst.</item>
+        <item>Dieser Website-Ursprung ist für die temporäre Web-Anmeldung nicht zulässig.</item>
+        <item>Diese Woche</item>
+        <item>Diese und alle archivierten Threads werden aus GOAT gelöscht. Anbietersitzungen bleiben erhalten.</item>
+        <item>Thread</item>
+        <item>Thread-Gruppe</item>
+        <item>Thread-Gruppe ({0})</item>
+        <item>Thread-Gruppen</item>
+        <item>Thread-Titel</item>
+        <item>Der Thread-Titel darf nicht leer sein.</item>
+        <item>Threads</item>
+        <item>Donnerstag</item>
+        <item>Titel</item>
+        <item>Um über Tailscale zu koppeln, schalte Tailscale auf diesem Handy und auf dem Gerät ein, angemeldet im selben Tailnet.</item>
+        <item>Heute</item>
+        <item>Heute, nach Stunden</item>
+        <item>Token</item>
+        <item>Token &amp; Kosten</item>
+        <item>Morgen</item>
+        <item>Zu viele QR-Genehmigungsversuche. Warten Sie einige Minuten und versuchen Sie es erneut.</item>
+        <item>Zu viele Anhänge</item>
+        <item>Zu viele Kontextelemente</item>
+        <item>Summen</item>
+        <item>Trace-ID:</item>
+        <item>Versuch es mit einem Projektnamen, Ordner oder Computer.</item>
+        <item>Versuchen Sie es erneut, bevor Sie diesen Bildschirm verlassen.</item>
+        <item>Versuche einen anderen Namen.</item>
+        <item>Dienstag</item>
+        <item>In Projekt umwandeln</item>
+        <item>Aktiviere es im Web oder am Desktop wieder oder wähle ein anderes Modell.</item>
+        <item>Taschenlampe ausschalten</item>
+        <item>Taschenlampe einschalten</item>
+        <item>Ultraschnell</item>
+        <item>Wieder öffnen</item>
+        <item>{0} wieder öffnen</item>
+        <item>Es konnten nicht alle Einträge als gelesen markiert werden.</item>
+        <item>{0*} kann nicht geöffnet werden</item>
+        <item>Der Posteingang konnte nicht aktualisiert werden.</item>
+        <item>Threads konnten nicht aktualisiert werden.</item>
+        <item>Nicht verfügbar. Verbinde dich vorerst über Tailscale.</item>
+        <item>Ungecachte Eingabe</item>
+        <item>Ohne Datum</item>
+        <item>Verknüpfung mit Thread lösen</item>
+        <item>Loslösen</item>
+        <item>Thread losgelöst</item>
+        <item>Ohne Preis</item>
+        <item>Unbekannter QR-Code. Scanne den GOAT2-Kopplungscode in der Desktop-App.</item>
+        <item>Nicht gesendet</item>
+        <item>Nicht gesendet ({0})</item>
+        <item>Nicht unterstützter QR-Link. Nur GOAT2- und vertrauenswürdige HTTPS-Kopplungslinks werden akzeptiert.</item>
+        <item>Nicht unterstütztes Diff-Format. Der Roh-Patch wird angezeigt.</item>
+        <item>Nicht unterstützter Kopplungspfad. Scanne einen neuen GOAT2-Kopplungscode.</item>
+        <item>Thread ohne Titel</item>
+        <item>Nicht vertrauenswürdiger Host. Scanne einen QR-Code von deinem GOAT2-Desktop-Host.</item>
+        <item>Nicht verifiziertes Gerät · {0}</item>
+        <item>Aktualisieren</item>
+        <item>Gespeicherte Ansicht aktualisieren</item>
+        <item>Nutzung wird aktualisiert…</item>
+        <item>{0} Anbieter werden aktualisiert …</item>
+        <item>{0} wird aktualisiert …</item>
+        <item>Nutzungsdiagramm, {0} Intervalle, Spitze {1}</item>
+        <item>Nutzung aktuell</item>
+        <item>Verwende eine URL ({0*}), 123 oder #123.</item>
+        <item>Ohne Projekt verwenden</item>
+        <item>Verwende höchstens {0} Zeichen.</item>
+        <item>Bestätigungscode</item>
+        <item>Verifizierungscodes stimmten nicht überein.</item>
+        <item>Verifizierter Website-Ursprung</item>
+        <item>QR-Anfragedetails werden überprüft…</item>
+        <item>Name der Ansicht</item>
+        <item>Ansichten</item>
+        <item>Warte auf Verbindung…</item>
+        <item>Warte auf Host-Status</item>
+        <item>Aufwecken</item>
+        <item>Thread aufwecken</item>
+        <item>{0} jetzt aufwecken</item>
+        <item>Änderungen beobachten</item>
+        <item>Die QR-Details für die Web-Anmeldung wurden noch nicht geladen.</item>
+        <item>Mi</item>
+        <item>Mittwoch</item>
+        <item>Was sollen wir bauen</item>
+        <item>Woran sollen wir arbeiten?</item>
+        <item>Lösungsvorschläge</item>
+        <item>Wenn ein Agent eine Auswahl oder Genehmigung benötigt, erscheint sie hier und im Posteingang.</item>
+        <item>Zurückgezogen</item>
+        <item>Ohne Konto bekommt dieses Handy Benachrichtigungen nur, solange GOAT darauf geöffnet ist.</item>
+        <item>Lokal arbeiten</item>
+        <item>An {0} arbeiten</item>
+        <item>Worker</item>
+        <item>Arbeitet</item>
+        <item>Worktree</item>
+        <item>Kommentar schreiben …</item>
+        <item>Feedback zu dieser Zeile schreiben…</item>
+        <item>In Markdown schreiben …</item>
+        <item>Du bist zu GOAT zurückgekehrt, bevor die Anmeldung abgeschlossen war. Mach dort weiter, wo du aufgehört hast, oder brich ab.</item>
+        <item>Zeilenkommentare sind hier nicht mehr möglich ({0*}). Deine Entwürfe bleiben erhalten.</item>
+        <item>Du kannst diesen Kommentar nicht bearbeiten.</item>
+        <item>Bearbeiten nicht möglich: {0*}.</item>
+        <item>Du hast {0} nicht</item>
+        <item>Dein Standardgerät {0} ist nicht verfügbar</item>
+        <item>Dein Entwurf ist auf diesem Gerät gespeichert. Verbinde dich mit einer Umgebung, um ein Modell zu wählen.</item>
+        <item>Dein Entwurf ist auf diesem Gerät gespeichert. Auf {0} ist kein Modell verfügbar. Installiere dort einen Anbieter oder melde dich an.</item>
+        <item>Deine anderen Review-Kommentare bleiben erhalten.</item>
+        <item>Dein Review</item>
+        <item>Dein Review ist angefragt</item>
+        <item>Änderungsanfrage</item>
+        <item>Änderungsanfragen</item>
+        <item>inkl. {0} Reasoning</item>
+        <item>den ursprünglichen Computer</item>
+        <item>memory.md ist größer als 64 KB, daher zeigt die Liste nur vollständige Notizen aus den neuesten 64 KB. Der Rest der Datei bleibt unverändert.</item>
+        <item>Merge Requests</item>
+        <item>keine bekannten Tarife · {0} Token</item>
+        <item>der Einträge, von Kosten ausgenommen</item>
+        <item>Pull Request</item>
+        <item>Pull Requests</item>
+        <item>dieser Umgebung</item>
+        <item>unbekannter Autor</item>
+        <item>ggü. vollen Eingabetarifen</item>
+        <item>warte auf Host-Status</item>
+        <item>{0*} Gespeicherte Summen werden angezeigt.</item>
+        <item>{0*} Dein aktuelles Gerät wird von diesem Telefon entfernt, sobald das neue verbunden ist.</item>
+        <item>{0} aktiver Tag</item>
+        <item>{0} aktive Tage</item>
+        <item>{0} hinzugefügt, 1 gelöscht</item>
+        <item>{0} hinzugefügt, {1} gelöscht</item>
+        <item>{0} Cache-Schreibvorgänge</item>
+        <item>Verbindungsdiagnose für {0}</item>
+        <item>{0} hat nicht geantwortet.</item>
+        <item>{0} hat nicht geantwortet. Versuche es erneut.</item>
+        <item>{0} hat nicht geantwortet. Vielleicht ist der Rechner offline oder im Ruhezustand.</item>
+        <item>{0} Fehler beim Laden der Pull Requests</item>
+        <item>{0} ist auf dem Computer nicht verfügbar. Wähle ein anderes Modell.</item>
+        <item>{0} ist auf dem Computer nicht installiert. Installiere es dort oder wähle ein anderes Modell.</item>
+        <item>{0} ist offline</item>
+        <item>{0} ist noch archiviert. Versuche es später erneut.</item>
+        <item>{0} Start auf SSH-Hosts laut letzter Meldung</item>
+        <item>{0} Starts auf SSH-Hosts laut letzter Meldung</item>
+        <item>{0} Zeilen ausgewählt</item>
+        <item>{0} warten auf dich</item>
+        <item>{0} nicht verbunden</item>
+        <item>{0} der Kosten · {1} Token</item>
+        <item>{0} der erfassten Eingabe</item>
+        <item>{0} der Token · keine bekannten Tarife</item>
+        <item>{0} der Token · {1}</item>
+        <item>{0} ausstehender Zeilenkommentar</item>
+        <item>{0} ausstehende Zeilenkommentare</item>
+        <item>{0} pro aktivem Tag</item>
+        <item>{0} pro aktiver Stunde</item>
+        <item>{0} Aufpreis</item>
+        <item>Pull-Request-Routing für {0}</item>
+        <item>{0} aktiv</item>
+        <item>{0} läuft mit einer älteren Version, die die Nutzung anderer Rechner nicht lesen kann. Aktualisiere GOAT dort, um sie zu sehen.</item>
+        <item>{0} läuft mit einer älteren Version, die ihre Nutzung nicht teilt. Aktualisiere GOAT dort, um sie zu sehen.</item>
+        <item>{0} nutzt eine ältere Serverversion und wird nicht mitgezählt.</item>
+        <item>{0} bleibt auf seinem Branch</item>
+        <item>{0} Subagent</item>
+        <item>{0} Subagenten</item>
+        <item>{0} Tests ausgeblendet</item>
+        <item>{0} der Rohkosten</item>
+        <item>{0} Thread</item>
+        <item>{0} Threads</item>
+        <item>{0}. Trace-ID {1} kopieren. Zum Kopieren lange drücken</item>
+        <item>{0}. Öffne ChatGPT mit dem verbundenen Konto.</item>
+        <item>„{0}“ und der Gesprächsverlauf werden endgültig gelöscht.</item>
+        <item>„{0}“ kann nicht mehr gelesen werden. Entferne den Anhang und füge ihn erneut hinzu.</item>
+        <item>„{0}“ wird möglicherweise endgültig gelöscht: Der gekoppelte Host hat nicht mitgeteilt, ob er gelöschte Threads 7 Tage aufbewahrt.</item>
+        <item>„{0}“ wird nach „Zuletzt gelöscht“ verschoben. Du kannst ihn 7 Tage lang unter Einstellungen › Archivierte Threads auf diesem Telefon wiederherstellen.</item>
+        <item>„{0}“ wird entfernt.</item>
+    </string-array>
+</resources>

@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /** apps/mobile/src/components/ui/Dialog.android.tsx:81-83 and
  * apps/mobile/src/features/settings/SettingsProjectOverviewRouteScreen.tsx:477,497.
@@ -39,6 +40,7 @@ fun ProjectsManagerScreen(
     viewModel: CloudAndProjectsViewModel,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(viewModel) { viewModel.loadProjects() }
@@ -47,18 +49,18 @@ fun ProjectsManagerScreen(
         AlertDialog(
             onDismissRequest = { if (!state.removing) viewModel.cancelRemoval() },
             title = {
-                Text(pending.title, color = colors.foreground, style = MaterialTheme.typography.titleMedium)
+                Text(tr(pending.title), color = colors.foreground, style = MaterialTheme.typography.titleMedium)
             },
             text = {
-                Text(pending.message, color = colors.foreground, style = MaterialTheme.typography.bodyMedium)
+                Text(pending.message.lines().joinToString("\n") { tr(it) }, color = colors.foreground, style = MaterialTheme.typography.bodyMedium)
             },
             confirmButton = {
                 TextButton(
                     onClick = viewModel::confirmRemoval,
                     enabled = !state.removing,
-                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = pending.confirmLabel },
+                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = tr(pending.confirmLabel) },
                 ) {
-                    Text(pending.confirmLabel, color = colors.danger, style = MaterialTheme.typography.labelMedium)
+                    Text(tr(pending.confirmLabel), color = colors.danger, style = MaterialTheme.typography.labelMedium)
                 }
             },
             dismissButton = {
@@ -79,10 +81,10 @@ fun ProjectsManagerScreen(
         AlertDialog(
             onDismissRequest = viewModel::dismissAlert,
             title = {
-                Text(alert.title, color = colors.foreground, style = MaterialTheme.typography.titleMedium)
+                Text(tr(alert.title), color = colors.foreground, style = MaterialTheme.typography.titleMedium)
             },
             text = {
-                Text(alert.message, color = colors.foreground, style = MaterialTheme.typography.bodyMedium)
+                Text(tr(alert.message), color = colors.foreground, style = MaterialTheme.typography.bodyMedium)
             },
             confirmButton = {
                 val okLabel = stringResource(R.string.action_ok)
@@ -114,12 +116,12 @@ fun ProjectsManagerScreen(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    "No projects yet",
+                    tr("No projects yet"),
                     color = colors.foreground,
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Text(
-                    "Projects on your connected computers will appear here once synced.",
+                    tr("Projects on your connected computers will appear here once synced."),
                     color = colors.foregroundMuted,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -144,6 +146,7 @@ private fun ProjectGroupCard(
     onRemoveGroup: () -> Unit,
     onRemoveCheckout: (CheckoutKey) -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val shape = RoundedCornerShape(GoatTokens.CardRadius)
     val danger = ProjectRemovalPlanner.dangerRow(group)
@@ -205,7 +208,7 @@ private fun ProjectGroupCard(
             TextButton(
                 onClick = onRemoveGroup,
                 enabled = canRemoveGroup,
-                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = danger.label },
+                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = tr(danger.label) },
             ) {
                 Text(
                     danger.label,
@@ -213,7 +216,7 @@ private fun ProjectGroupCard(
                     style = MaterialTheme.typography.labelMedium,
                 )
             }
-            Text(danger.description, color = colors.foregroundMuted, style = MaterialTheme.typography.bodySmall)
+            Text(tr(danger.description), color = colors.foregroundMuted, style = MaterialTheme.typography.bodySmall)
         }
     }
 }

@@ -34,6 +34,7 @@ import si.goat.mobile.features.prs.data.PullRequestReviewDraftStore
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Full-screen modal for composing or editing an inline diff review comment draft.
@@ -109,6 +110,7 @@ internal fun PullRequestInlineCommentBody(
     onSave: () -> Unit,
     onDeleteDraft: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     var fieldValue by remember { mutableStateOf(TextFieldValue(state.body, TextRange(state.body.length))) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -128,7 +130,7 @@ internal fun PullRequestInlineCommentBody(
         fullScreen = true,
         footer = {
             PullRequestPrimaryButton(
-                label = if (state.busy) "Saving…" else "Save draft",
+                label = if (state.busy) tr("Saving…") else tr("Save draft"),
                 enabled = state.canSave,
                 loading = state.busy,
                 onClick = onSave,
@@ -171,8 +173,8 @@ internal fun PullRequestInlineCommentBody(
                 fieldValue = next
                 onBodyChange(next)
             },
-            placeholder = "Write feedback on this line…",
-            accessibilityLabel = "Inline review comment",
+            placeholder = tr("Write feedback on this line…"),
+            accessibilityLabel = tr("Inline review comment"),
             enabled = state.draftReady && !state.busy,
             singleLine = false,
             minHeight = 128.dp,
@@ -181,14 +183,14 @@ internal fun PullRequestInlineCommentBody(
         )
 
         Text(
-            text = "Saved comments are private until you submit your review.",
+            text = tr("Saved comments are private until you submit your review."),
             style = MaterialTheme.typography.bodySmall,
             color = colors.foregroundMuted,
         )
 
         if (state.stale) {
             Text(
-                text = "The branch changed. Return to the current diff and select the line again.",
+                text = tr("The branch changed. Return to the current diff and select the line again."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.danger,
             )
@@ -198,7 +200,7 @@ internal fun PullRequestInlineCommentBody(
         if (errorText != null) {
             SelectionContainer {
                 Text(
-                    text = errorText,
+                    text = tr(errorText),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.danger,
                 )
@@ -214,7 +216,7 @@ internal fun PullRequestInlineCommentBody(
                     .heightIn(min = GoatTokens.MinTouchTarget),
             ) {
                 Text(
-                    text = "Delete draft",
+                    text = tr("Delete draft"),
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.danger,
                 )
@@ -228,14 +230,14 @@ internal fun PullRequestInlineCommentBody(
             containerColor = colors.card,
             title = {
                 Text(
-                    text = "Delete this draft?",
+                    text = tr("Delete this draft?"),
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.foreground,
                 )
             },
             text = {
                 Text(
-                    text = "Your other review comments will be kept.",
+                    text = tr("Your other review comments will be kept."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
@@ -243,7 +245,7 @@ internal fun PullRequestInlineCommentBody(
             dismissButton = {
                 TextButton(onClick = { confirmDelete = false }) {
                     Text(
-                        text = "Cancel",
+                        text = tr("Cancel"),
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.foreground,
                     )
@@ -257,7 +259,7 @@ internal fun PullRequestInlineCommentBody(
                     },
                 ) {
                     Text(
-                        text = "Delete",
+                        text = tr("Delete"),
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.danger,
                     )

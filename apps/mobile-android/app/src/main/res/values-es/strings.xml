@@ -125,7 +125,7 @@
     <string name="library_no_paired_machines">Aún no hay equipos vinculados. Vincula una computadora para sincronizar bots e hilos.</string>
 
     <!-- Pairing -->
-    <string name="pairing_title">Vincular un host de GOAT 2</string>
+    <string name="pairing_title">Vincular un host de GOAT2</string>
     <string name="pairing_add_host">Añadir host</string>
     <string name="pairing_scan_qr">Escanear código QR</string>
     <string name="pairing_paste_link">Pegar enlace de emparejamiento</string>

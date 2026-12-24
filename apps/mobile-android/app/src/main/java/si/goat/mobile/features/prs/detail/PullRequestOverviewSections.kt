@@ -296,7 +296,7 @@ internal fun PullRequestStackCard(
                     title = layer.title ?: layer.headBranch,
                     icon = Icons.Rounded.Layers,
                     iconTint = toneColor,
-                    value = tr(if (isCurrent) "Current" else status.label),
+                    value = tr(if (isCurrent) tr("Current") else status.label),
                     detail = "#${layer.number} \u00B7 " + tr("${index + 1} of $total"),
                     onClick = if (openable) ({ onOpenLayer(layer.number) }) else null,
                     showDivider = index < stack.layers.lastIndex,

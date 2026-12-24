@@ -44,6 +44,7 @@ import si.goat.mobile.navigation.GoatRouteParams
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Review and comment submission sheet.
@@ -160,6 +161,7 @@ internal fun PullRequestReviewSheetBody(
     resolvePendingRoute: (PendingReviewComment, Boolean) -> GoatRoute?,
     onOpenPendingRoute: (GoatRoute) -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     var fieldValue by remember { mutableStateOf(TextFieldValue(state.body, TextRange(state.body.length))) }
     LaunchedEffect(state.body) {
@@ -194,7 +196,7 @@ internal fun PullRequestReviewSheetBody(
         }
 
         Text(
-            text = if (state.reviewing) "Summary" else "Comment",
+            text = if (state.reviewing) tr("Summary") else tr("Comment"),
             style = MaterialTheme.typography.bodySmall,
             color = colors.foregroundMuted,
             modifier = Modifier.padding(horizontal = 4.dp),
@@ -208,9 +210,9 @@ internal fun PullRequestReviewSheetBody(
         )
 
         val placeholder = when {
-            !state.reviewing -> "Write a comment…"
-            state.summaryRequired -> "Summary required to request changes…"
-            else -> "Summarize your review…"
+            !state.reviewing -> tr("Write a comment…")
+            state.summaryRequired -> tr("Summary required to request changes…")
+            else -> tr("Summarize your review…")
         }
         PullRequestFormTextField(
             value = fieldValue,
@@ -219,7 +221,7 @@ internal fun PullRequestReviewSheetBody(
                 onBodyChange(next)
             },
             placeholder = placeholder,
-            accessibilityLabel = if (state.reviewing) "Review summary" else "Comment",
+            accessibilityLabel = if (state.reviewing) tr("Review summary") else tr("Comment"),
             enabled = state.draftReady && !state.busy,
             singleLine = false,
             minHeight = 144.dp,
@@ -231,7 +233,7 @@ internal fun PullRequestReviewSheetBody(
             val count = state.pendingComments.size
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "$count pending line ${if (count == 1) "comment" else "comments"}",
+                    text = tr("$count pending line ${if (count == 1) "comment" else "comments"}"),
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                     color = colors.foreground,
                 )
@@ -239,9 +241,9 @@ internal fun PullRequestReviewSheetBody(
                     val outdated = comment.headSha != state.detail?.headSha
                     val destination = resolvePendingRoute(comment, outdated)
                     val hint = when {
-                        outdated && destination != null -> "Branch changed · Tap to choose a new line"
-                        outdated -> "Branch changed"
-                        destination != null -> "Tap to edit"
+                        outdated && destination != null -> tr("Branch changed · Tap to choose a new line")
+                        outdated -> tr("Branch changed")
+                        destination != null -> tr("Tap to edit")
                         else -> null
                     }
                     Column(
@@ -275,7 +277,7 @@ internal fun PullRequestReviewSheetBody(
                         )
                         if (hint != null) {
                             Text(
-                                text = hint,
+                                text = tr(hint),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.foregroundMuted,
                             )
@@ -287,14 +289,14 @@ internal fun PullRequestReviewSheetBody(
 
         if (state.reviewing && state.stale) {
             Text(
-                text = "The branch changed since you wrote a comment. Choose its current line before submitting.",
+                text = tr("The branch changed since you wrote a comment. Choose its current line before submitting."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.danger,
             )
         }
         if (state.reviewing && !state.canSubmitComments) {
             Text(
-                text = "You can no longer submit line comments on this ${state.terminology.singular}. Your drafts are kept here.",
+                text = tr("You can no longer submit line comments on this ${state.terminology.singular}. Your drafts are kept here."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.danger,
             )
@@ -303,7 +305,7 @@ internal fun PullRequestReviewSheetBody(
         if (errorText != null) {
             SelectionContainer {
                 Text(
-                    text = errorText,
+                    text = tr(errorText),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.danger,
                 )

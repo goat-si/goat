@@ -1,0 +1,1090 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Composer placeholders and account copy. -->
+    <string name="b29_composer_ask_anything">随便问点什么</string>
+    <string name="b29_composer_decline_with_feedback">拒绝并提供反馈</string>
+    <string name="b29_composer_connect_host">连接主机后即可发送消息</string>
+    <string name="b29_account_add_another">添加其他账号</string>
+    <string name="b29_account_edit">编辑账号</string>
+    <string name="b29_account_automatic_color">自动颜色</string>
+    <string name="b29_account_color_on_phone">颜色仅保存在此手机上。</string>
+    <string name="b29_account_name_taken">已有其他账号使用此名称。</string>
+    <string name="b29_account_save_failed">无法保存账号。</string>
+    <string name="b29_account_added">账号已添加。准备就绪后，请从列表中登录。</string>
+    <string name="b29_account_delete_detail">这会删除 %1$s 上此账号的设置和登录信息。</string>
+    <string name="b29_account_use">使用账号 %1$s</string>
+    <string name="b29_home_message_goat">给 GOAT 发消息</string>
+    <string name="b29_home_needs_attention">%1$d 项需要你处理</string>
+    <string name="b29_new_task_in_project">在 %1$s 中？</string>
+    <string name="b29_new_task_on_machine">在 %1$s 上</string>
+    <string-array name="b29_copy_text">
+        <item>* 按完整 API 费率计费估算</item>
+        <item>新增 1 行，删除 {0} 行</item>
+        <item>加载拉取请求时出现 1 个错误</item>
+        <item>2 位数字匹配</item>
+        <item>6 位验证码</item>
+        <item>账号</item>
+        <item>共 {0} 个会话</item>
+        <item>共 {0} 个会话</item>
+        <item>操作意外失败。请重试。</item>
+        <item>操作</item>
+        <item>操作可能会使用比原环境更广泛的源代码管理权限。</item>
+        <item>在设置中添加环境即可浏览其拉取请求。</item>
+        <item>添加现有文件夹</item>
+        <item>改为添加现有文件夹</item>
+        <item>添加本地文件夹</item>
+        <item>添加新项目</item>
+        <item>添加项目</item>
+        <item>添加审查评论</item>
+        <item>添加路由</item>
+        <item>请在电脑上为 {0} 添加项目</item>
+        <item>将线程添加到分组</item>
+        <item>添加线程…</item>
+        <item>提交前请添加反馈并检查权限。</item>
+        <item>管理员</item>
+        <item>全部</item>
+        <item>所有 PR</item>
+        <item>所有作者</item>
+        <item>所有检查</item>
+        <item>所有草稿</item>
+        <item>所有环境</item>
+        <item>所有标签</item>
+        <item>所有项目</item>
+        <item>所有评审</item>
+        <item>所有状态</item>
+        <item>全部时间</item>
+        <item>仅允许本次</item>
+        <item>本会话均允许</item>
+        <item>本次会话始终允许</item>
+        <item>此任务的早期版本可能已启动。重新发送前请查看“线程”。</item>
+        <item>发生错误。</item>
+        <item>审批角色：{0}</item>
+        <item>已回答</item>
+        <item>已回答：{0}</item>
+        <item>已回答：{0} · {1}</item>
+        <item>Antigravity 模型不可用</item>
+        <item>所有已归档线程将从 GOAT 中删除。提供方会话会保留。</item>
+        <item>应用访问</item>
+        <item>应用权限</item>
+        <item>审批</item>
+        <item>需要审批</item>
+        <item>审批</item>
+        <item>批准</item>
+        <item>批准临时网页访问</item>
+        <item>批准新电脑</item>
+        <item>批准新电脑加入您的 GOAT2 mesh</item>
+        <item>在 {0} 上批准</item>
+        <item>批准 GOAT2 上的只读临时网页会话</item>
+        <item>批准临时网页登录</item>
+        <item>使用生物识别批准</item>
+        <item>应用</item>
+        <item>归档</item>
+        <item>归档 {0}</item>
+        <item>让 GOAT Bot 记住一条长期规则。</item>
+        <item>随便问点什么</item>
+        <item>附件不可用</item>
+        <item>作者</item>
+        <item>自动整理方式</item>
+        <item>可用</item>
+        <item>发送第一条消息后可用</item>
+        <item>返回</item>
+        <item>柱状</item>
+        <item>基准分支：{0}</item>
+        <item>此手机签署审批前，请先在 {0} 上注册其生物识别审批密钥，并在桌面端确认一次。</item>
+        <item>空闲计费中 · 请在 {0} 中停止</item>
+        <item>不显示二进制文件。</item>
+        <item>绑定手机批准密钥</item>
+        <item>生物识别审批已取消。</item>
+        <item>生物识别确认已取消。</item>
+        <item>生物识别信息已更改，请重新绑定审批密钥</item>
+        <item>已阻止</item>
+        <item>看板</item>
+        <item>分支已更改</item>
+        <item>分支已更改 · 点按选择新行</item>
+        <item>分支：{0}</item>
+        <item>浏览文件夹</item>
+        <item>浏览 {0}</item>
+        <item>浏览器</item>
+        <item>按机器</item>
+        <item>按模型</item>
+        <item>按速度</item>
+        <item>按类型</item>
+        <item>由你创建</item>
+        <item>缓存读取</item>
+        <item>缓存写入</item>
+        <item>仅在您点击扫描器读取配对二维码时，才会请求相机权限。</item>
+        <item>相机访问受限</item>
+        <item>设备策略限制了相机访问。请改为粘贴从 GOAT Desktop 复制的配对链接。</item>
+        <item>相机访问权限已关闭</item>
+        <item>此设备上无法使用相机</item>
+        <item>取消</item>
+        <item>取消自定义延后</item>
+        <item>取消配对？</item>
+        <item>取消扫描</item>
+        <item>取消设置</item>
+        <item>功能</item>
+        <item>类别</item>
+        <item>更改文件</item>
+        <item>更换中心节点</item>
+        <item>更换设备</item>
+        <item>此主机上无法查看已更改的文件。</item>
+        <item>更改</item>
+        <item>更改标签需要此仓库的分类权限。</item>
+        <item>图表</item>
+        <item>ChatGPT 共享使用量</item>
+        <item>重新检查</item>
+        <item>批准前请仔细核对</item>
+        <item>正在检查 SSH 主机和云端设备…</item>
+        <item>正在检查此设备上保存的环境。</item>
+        <item>检查</item>
+        <item>检查失败</item>
+        <item>检查通过</item>
+        <item>检查等待中</item>
+        <item>请先选择基准分支，再创建工作树。</item>
+        <item>请选择将来的日期和时间。</item>
+        <item>请先选择上级文件夹。</item>
+        <item>选择分支</item>
+        <item>选择环境，{0}，已连接</item>
+        <item>选择环境，{0}，离线</item>
+        <item>选择您信任以共享 PR 数据并互相使用源代码管理访问权限的环境。请同时启用两个环境。此设置仅适用于此客户端。</item>
+        <item>选择在已连接的电脑上添加项目的方式。</item>
+        <item>选择项目</item>
+        <item>选择拉取请求环境</item>
+        <item>选择延后 {0} 的时间</item>
+        <item>清除</item>
+        <item>清除已保存的视图</item>
+        <item>清除已保存的视图？</item>
+        <item>不支持的客户端</item>
+        <item>剪贴板为空。请先从 GOAT Desktop 复制配对链接。</item>
+        <item>克隆</item>
+        <item>克隆 Git 仓库（桌面端）</item>
+        <item>克隆仓库</item>
+        <item>克隆 Git 仓库需在电脑上的 GOAT 中进行。你可以在手机上添加现有文件夹或创建新文件夹。</item>
+        <item>关闭</item>
+        <item>收起 {0} 的详情</item>
+        <item>收起文件</item>
+        <item>收起 {0} 个线程。</item>
+        <item>命令</item>
+        <item>命令</item>
+        <item>发表评论</item>
+        <item>缺少评论信息。</item>
+        <item>评论 {0*}</item>
+        <item>提交更改</item>
+        <item>电脑</item>
+        <item>已批准电脑</item>
+        <item>电脑操作</item>
+        <item>电脑操作审批</item>
+        <item>电脑操作已暂停</item>
+        <item>电脑操作权限</item>
+        <item>请在 {0} 上确认密钥绑定请求</item>
+        <item>请先在您的电脑上确认此手机的生物识别批准密钥。</item>
+        <item>确认您的 GOAT2 生物识别批准密钥</item>
+        <item>正在确认…</item>
+        <item>连接</item>
+        <item>请连接在线主机以添加项目。</item>
+        <item>请连接在线主机以浏览文件夹。</item>
+        <item>请连接在线主机以创建文件夹。</item>
+        <item>请先连接已配对的 GOAT2 电脑。</item>
+        <item>连接一个环境</item>
+        <item>连接一个环境以查看用量。</item>
+        <item>连接中心节点</item>
+        <item>使用 Google 连接</item>
+        <item>连接你的中枢</item>
+        <item>创建任务前请先连接你的中枢。</item>
+        <item>已连接</item>
+        <item>已连接的机器</item>
+        <item>已连接到新中枢，但无法移除 {0}。请在“环境”中将其移除。</item>
+        <item>正在连接</item>
+        <item>正在连接到环境</item>
+        <item>正在连接…</item>
+        <item>连接错误</item>
+        <item>连接失败</item>
+        <item>继续</item>
+        <item>仅在您预期收到此邀请时继续。批准前，请在该设备上核对代码。</item>
+        <item>继续配对</item>
+        <item>继续登录</item>
+        <item>使用 Google 继续</item>
+        <item>已复制笔记文本。</item>
+        <item>已复制给 GOAT Bot 的请求。</item>
+        <item>已复制 · 60 秒后清除</item>
+        <item>复制</item>
+        <item>复制命令</item>
+        <item>复制诊断信息</item>
+        <item>复制行</item>
+        <item>复制线程</item>
+        <item>复制线程 ID</item>
+        <item>复制跟踪 ID</item>
+        <item>费用</item>
+        <item>无法回答该请求。请重试。</item>
+        <item>无法应用 PR 视图</item>
+        <item>无法归档线程</item>
+        <item>无法更改线程</item>
+        <item>无法完成批准。</item>
+        <item>无法删除线程</item>
+        <item>无法放弃草稿</item>
+        <item>无法启用 Cursor 钥匙串访问。</item>
+        <item>无法分叉线程</item>
+        <item>无法导入共享内容</item>
+        <item>无法加载决策。请点“刷新”重试。</item>
+        <item>无法加载筛选选项。</item>
+        <item>无法加载记忆</item>
+        <item>无法加载已配对的设备。</item>
+        <item>无法从 {0} 加载用量。</item>
+        <item>无法加载用量数据。</item>
+        <item>无法将线程标记为已读</item>
+        <item>无法移动线程</item>
+        <item>无法打开链接</item>
+        <item>无法打开侧边聊天。</item>
+        <item>无法打开登录页面。</item>
+        <item>无法打开此交接请求。请检查其状态和你的权限。</item>
+        <item>无法打开 {0}</item>
+        <item>无法粘贴图片</item>
+        <item>无法置顶线程</item>
+        <item>无法将任务加入队列</item>
+        <item>无法读取剪贴板。请在“高级”中手动粘贴链接。</item>
+        <item>无法重新连接环境</item>
+        <item>无法使用重置额度。</item>
+        <item>无法重新生成标题</item>
+        <item>无法移除环境</item>
+        <item>无法重命名线程</item>
+        <item>无法保存 PR 视图</item>
+        <item>无法保存拉取请求路由权限</item>
+        <item>无法保存视图</item>
+        <item>无法发送回答。</item>
+        <item>无法整理线程</item>
+        <item>无法延后线程</item>
+        <item>无法在 {0} 上启动线程</item>
+        <item>无法停止线程</item>
+        <item>无法切换分支</item>
+        <item>无法将线程转为项目</item>
+        <item>无法取消整理线程</item>
+        <item>无法撤销线程操作</item>
+        <item>无法取消置顶线程</item>
+        <item>无法更新自动整理</item>
+        <item>无法更新环境</item>
+        <item>无法更新已查看的文件。</item>
+        <item>无法唤醒线程</item>
+        <item>无法继续加载列表。请重试。</item>
+        <item>无法更改关注状态</item>
+        <item>无法关联此{0*}</item>
+        <item>无法加载 GOAT Bot 的文件。</item>
+        <item>无法加载标签</item>
+        <item>无法加载更多拉取请求。</item>
+        <item>无法加载拉取请求</item>
+        <item>无法加载拉取请求。</item>
+        <item>无法加载审查者</item>
+        <item>无法加载此差异。点按重试。</item>
+        <item>无法加载此 {0*}。</item>
+        <item>无法加载 {0*}</item>
+        <item>无法连接 {0}：{1}</item>
+        <item>无法读取其他机器的用量。请重试。</item>
+        <item>无法读取 {0} 的用量。请重试。</item>
+        <item>无法保存新中枢。</item>
+        <item>无法搜索主机</item>
+        <item>无法在主机上搜索用户</item>
+        <item>无法取消关联此{0*}</item>
+        <item>无法更新此标签。请重试。</item>
+        <item>无法更新此审查请求，请重试。</item>
+        <item>无法更新此{0*}</item>
+        <item>共享记录目录的环境仅计算一次：{0}</item>
+        <item>创建</item>
+        <item>请先在提供方处创建标签，才能在这里使用。</item>
+        <item>创建新项目</item>
+        <item>已创建 {0}</item>
+        <item>自定义延后</item>
+        <item>自定义…</item>
+        <item>按模型统计的每日用量暂不可用。当前显示该时间段的总量。</item>
+        <item>日期</item>
+        <item>日期和时间</item>
+        <item>天</item>
+        <item>决策</item>
+        <item>决策历史</item>
+        <item>决策收件箱</item>
+        <item>决策</item>
+        <item>此设备上的代理请求的决策将显示在这里。</item>
+        <item>你的代理请求的决策。请在 Inbox 标签中回答未决的决策。</item>
+        <item>拒绝</item>
+        <item>减少时长</item>
+        <item>删除</item>
+        <item>删除草稿</item>
+        <item>删除分组</item>
+        <item>删除分组“{0}”？其中的线程会保留。</item>
+        <item>删除此草稿？</item>
+        <item>删除线程？</item>
+        <item>删除视图</item>
+        <item>已删除线程</item>
+        <item>删除所有设备上的全部 {0} 个检出条目及其线程。不会改动磁盘上的文件。</item>
+        <item>删除项目记录及其线程。磁盘上的文件不受影响。</item>
+        <item>删除所选设备上的检出记录及其线程。其他设备和磁盘上的文件不受影响。</item>
+        <item>桌面</item>
+        <item>目标文件夹</item>
+        <item>设备</item>
+        <item>未响应：可能已离线或处于睡眠状态</item>
+        <item>差异行</item>
+        <item>差异选项</item>
+        <item>差异输出达到服务器大小上限。仅显示可用部分。</item>
+        <item>此文件格式不支持差异预览。</item>
+        <item>差异过大，无法在此显示。</item>
+        <item>差异过大，未显示。点按加载。</item>
+        <item>差异不可用</item>
+        <item>差异被截断，无法完整解析。正在显示原始片段。</item>
+        <item>直接 HTTP/HTTPS 配对需要电脑上的 GOAT2 Pen 二维码。</item>
+        <item>直接登录</item>
+        <item>丢弃</item>
+        <item>放弃草稿，{0}</item>
+        <item>放弃草稿？</item>
+        <item>已断开 · 显示已保存的用量</item>
+        <item>从线程中移除</item>
+        <item>草稿</item>
+        <item>仅草稿</item>
+        <item>时长</item>
+        <item>此手机连接的每台机器</item>
+        <item>编辑评审评论</item>
+        <item>启用</item>
+        <item>请在“设置”中开启相机权限以扫描二维码，或直接粘贴配对链接。</item>
+        <item>启用 {0}</item>
+        <item>正在启用…</item>
+        <item>输入浏览器中显示的 2 位数字</item>
+        <item>输入新电脑上的 6 位验证码</item>
+        <item>请输入 GOAT2 配对链接或二维码。</item>
+        <item>输入 {0} 上的文件夹。线程将在该文件夹中启动。</item>
+        <item>输入文件夹路径</item>
+        <item>输入完整的文件夹路径</item>
+        <item>请输入设备名称。</item>
+        <item>请输入视图名称。</item>
+        <item>请输入大于 0 的时长。</item>
+        <item>请输入项目标题或文件夹路径。</item>
+        <item>请输入有效的文件夹名称。</item>
+        <item>请输入新电脑上显示的全部 6 位验证数字。</item>
+        <item>手动输入链接</item>
+        <item>请输入浏览器中显示的 2 位数字。</item>
+        <item>环境</item>
+        <item>环境离线</item>
+        <item>环境不可用</item>
+        <item>环境：{0}</item>
+        <item>环境</item>
+        <item>错误</item>
+        <item>已连接主机可访问的所有机器</item>
+        <item>已退出</item>
+        <item>展开 {0} 的详情</item>
+        <item>展开文件</item>
+        <item>展开 {0} 个线程。</item>
+        <item>已过期</item>
+        <item>过期时间</item>
+        <item>过期时间：{0}</item>
+        <item>必须启用面容 ID 或设备生物识别才能批准。</item>
+        <item>无法与该环境配对。</item>
+        <item>无法与此设备配对。</item>
+        <item>无法移除项目</item>
+        <item>失败</item>
+        <item>失败的检查</item>
+        <item>快速</item>
+        <item>文件评论</item>
+        <item>文件</item>
+        <item>按作者筛选</item>
+        <item>按参与方式筛选</item>
+        <item>按标签筛选</item>
+        <item>按状态筛选</item>
+        <item>筛选</item>
+        <item>筛选，已启用 {0} 项</item>
+        <item>查找分支</item>
+        <item>自动查找已登录的设备</item>
+        <item>指纹</item>
+        <item>在浏览器中完成登录</item>
+        <item>已完成</item>
+        <item>正在完成设备设置…</item>
+        <item>机群</item>
+        <item>机群会列出此手机所连接设备上正在运行的线程。请检查网络，或在“连接”中重新连接。</item>
+        <item>专注</item>
+        <item>文件夹路径</item>
+        <item>文件夹</item>
+        <item>{0} 中的文件夹</item>
+        <item>跟随设置</item>
+        <item>强制停止</item>
+        <item>强制停止线程？</item>
+        <item>从此设备中移除 {0} 及其缓存的线程。</item>
+        <item>分叉线程</item>
+        <item>在新工作树中分叉线程</item>
+        <item>在同一工作树中分叉线程</item>
+        <item>周五</item>
+        <item>星期五</item>
+        <item>来自 PR #{0}</item>
+        <item>来自 {0}</item>
+        <item>来自 {0}（远程）</item>
+        <item>完全访问会跳过审批，但智能体自身设置中的询问规则与此操作匹配，因此仍会询问。移除或缩小该规则即可停止这些提示。</item>
+        <item>完全访问会跳过审批，但智能体仍会因自身的一些安全检查而停下，例如无法验证路径的删除操作，任何设置都不能跳过这些检查。GOAT 无法关闭它们，请检查请求，符合预期再批准。</item>
+        <item>GOAT Bot 会从下一次对话会话开始使用笔记。笔记与 Slack 和 iMessage 共享。</item>
+        <item>GOAT2 通过二维码或 goat2://pair 链接配对（6 位代码用于确认正在进行的配对）。</item>
+        <item>GitHub</item>
+        <item>授权访问电脑</item>
+        <item>分组操作</item>
+        <item>组名称</item>
+        <item>分组</item>
+        <item>热力图</item>
+        <item>隐藏</item>
+        <item>隐藏 {0} 的连接详情</item>
+        <item>隐藏草稿</item>
+        <item>时</item>
+        <item>小时</item>
+        <item>中心</item>
+        <item>无法连接中枢</item>
+        <item>空闲</item>
+        <item>如果你的服务器服务商显示了主机密钥，请核对两者是否一致。</item>
+        <item>图片可为 PNG、JPEG、GIF、WebP、HEIC、AVIF、BMP、TIFF 或 SVG，最大 10 MB。</item>
+        <item>立即停止“{0}”并保留其队列？</item>
+        <item>1 天后</item>
+        <item>1 小时后</item>
+        <item>1 分钟后</item>
+        <item>在 GOAT Desktop 中打开“设置 › 设备 › 可连接的设备 › 配对设备”，然后扫描二维码。</item>
+        <item>{0} 天后</item>
+        <item>{0} 小时后</item>
+        <item>{0} 分钟后</item>
+        <item>包含上游仓库</item>
+        <item>增加时长</item>
+        <item>行内评审评论</item>
+        <item>输入</item>
+        <item>插入 @{0}</item>
+        <item>配对链接格式无效。请扫描新的 GOAT2 配对二维码。</item>
+        <item>无效的配对链接。请重新扫描二维码。</item>
+        <item>参与方式</item>
+        <item>保留我的版本</item>
+        <item>保持暂停</item>
+        <item>将源代码管理请求保留在此环境中。</item>
+        <item>继续等待</item>
+        <item>保留 {0}</item>
+        <item>名称</item>
+        <item>标签</item>
+        <item>标签 {0}</item>
+        <item>大型差异</item>
+        <item>默认不显示大型差异。</item>
+        <item>现在离开将取消本次配对尝试。</item>
+        <item>现在离开将取消此验证码。重新配对需要在 GOAT Desktop 上显示新的二维码。</item>
+        <item>少</item>
+        <item>已达上限，请先删除一个视图</item>
+        <item>折线</item>
+        <item>第 {0} 行</item>
+        <item>第 {0}-{1} 行</item>
+        <item>关联</item>
+        <item>关联{0*}</item>
+        <item>链接中的提示词已就绪。替换草稿？</item>
+        <item>已关联的{0*}</item>
+        <item>实时</item>
+        <item>实时线程快照</item>
+        <item>加载差异</item>
+        <item>加载失败 · 重试</item>
+        <item>加载更多拉取请求</item>
+        <item>加载中</item>
+        <item>正在加载更改</item>
+        <item>正在加载环境</item>
+        <item>正在加载主机记忆...</item>
+        <item>正在加载更多文件…</item>
+        <item>正在加载更多拉取请求</item>
+        <item>正在加载已配对设备…</item>
+        <item>正在从已保存的环境中加载项目。</item>
+        <item>正在加载用量…</item>
+        <item>本地</item>
+        <item>设备拒绝了此密钥。请重新扫描二维码。</item>
+        <item>无法连接设备</item>
+        <item>未询问的机器：{0}</item>
+        <item>维护者</item>
+        <item>管理使用量</item>
+        <item>管理 {0}</item>
+        <item>标为已读</item>
+        <item>标为未读</item>
+        <item>标记为未查看</item>
+        <item>标记为已查看</item>
+        <item>将 {0} 标记为已读</item>
+        <item>在电脑上核对此 6 位验证码并点击“批准”。</item>
+        <item>我</item>
+        <item>成员</item>
+        <item>提及用户</item>
+        <item>合并请求</item>
+        <item>分</item>
+        <item>分钟</item>
+        <item>模型不可用</item>
+        <item>此项目已关闭该模型</item>
+        <item>周一</item>
+        <item>星期一</item>
+        <item>更多筛选</item>
+        <item>了解更多</item>
+        <item>匹配的审查者多于提供商返回的数量。请继续输入以缩小范围。</item>
+        <item>下移</item>
+        <item>将草稿移至此行</item>
+        <item>移到顶层</item>
+        <item>移到线程下</item>
+        <item>移到线程下…</item>
+        <item>上移</item>
+        <item>我的 MacBook</item>
+        <item>返回</item>
+        <item>待你处理</item>
+        <item>待你处理</item>
+        <item>网络</item>
+        <item>网络已切换。正在检查与 GOAT Desktop 的连接…</item>
+        <item>永不</item>
+        <item>切勿批准他人通过聊天、电子邮件或截图发送给您的代码。</item>
+        <item>新电脑详情</item>
+        <item>新文件夹名称</item>
+        <item>新建项目</item>
+        <item>新线程</item>
+        <item>在此分支新建线程</item>
+        <item>新表述</item>
+        <item>新工作树</item>
+        <item>最新创建</item>
+        <item>下次重新连接：{0}</item>
+        <item>下周</item>
+        <item>下{0*}</item>
+        <item>此时间范围内无活动。</item>
+        <item>没有可用分支</item>
+        <item>没有可以打开登录页面的浏览器。请启用或安装 Chrome 等浏览器，然后重试。</item>
+        <item>还没有决策。</item>
+        <item>尚未连接任何环境。\n点按 + 配对设备。</item>
+        <item>此期间没有所有设备的用量记录。</item>
+        <item>没有关联的{0*}。</item>
+        <item>没有已连接的设备</item>
+        <item>没有匹配的作者</item>
+        <item>没有匹配的分支</item>
+        <item>没有匹配的标签</item>
+        <item>没有匹配的拉取请求</item>
+        <item>没有匹配的审查者</item>
+        <item>没有匹配的用户</item>
+        <item>此账号下暂未找到在线设备。请使用同一账号登录 GOAT Desktop，或在下方扫描二维码。</item>
+        <item>没有未决的决策。</item>
+        <item>未检测到配对二维码。</item>
+        <item>无项目</item>
+        <item>未找到项目</item>
+        <item>{0} 上没有项目</item>
+        <item>还没有项目</item>
+        <item>所选环境中没有报告订阅限额的提供商。</item>
+        <item>无数据</item>
+        <item>未找到仓库</item>
+        <item>没有剩余的重置额度。</item>
+        <item>无结果</item>
+        <item>没有可用的审查者</item>
+        <item>无评审</item>
+        <item>未选择</item>
+        <item>未找到此项目受支持的 Git 远程仓库。</item>
+        <item>此文件没有文本差异。</item>
+        <item>你的 {0} 台设备上没有正在运行的线程。</item>
+        <item>你的 {0} 台设备上没有正在运行的线程。</item>
+        <item>此分组中没有线程。</item>
+        <item>没有可移至其下的线程。</item>
+        <item>没有可添加的线程。</item>
+        <item>此期间没有用量记录。</item>
+        <item>{0} 没有报告用量。</item>
+        <item>非文本文件</item>
+        <item>所选环境的项目都没有受支持的 Git 仓库。</item>
+        <item>这不是 GOAT 配对码。请在 GOAT 桌面端打开“设置 › 设备 › 可连接的设备 › 配对设备”。</item>
+        <item>部分附件无法上传。请检查附件后重试。</item>
+        <item>未连接</item>
+        <item>暂不</item>
+        <item>未选择</item>
+        <item>未发送</item>
+        <item>无运行中任务</item>
+        <item>当前没有可重置的内容。</item>
+        <item>关闭</item>
+        <item>离线</item>
+        <item>旧第 {0} 行</item>
+        <item>更早</item>
+        <item>最早更新</item>
+        <item>输入错误一次将立即取消此二维码验证。</item>
+        <item>已在你的账号上线</item>
+        <item>仅当您刚刚在面前的自己电脑上扫描此二维码时才予以批准。</item>
+        <item>仅匹配已列出的审查者：提供商搜索失败。</item>
+        <item>仅匹配已列出的审查者：提供商搜索失败。{0}</item>
+        <item>只有你能看到这些详情，智能体永远看不到。</item>
+        <item>打开连接</item>
+        <item>在浏览器中打开</item>
+        <item>打开合并请求</item>
+        <item>打开拉取请求</item>
+        <item>打开登录页面</item>
+        <item>克隆后请再次打开链接以获取提示词。</item>
+        <item>请在提供商处打开此 {0*} 以查看更改。</item>
+        <item>打开 {0*}</item>
+        <item>正在打开浏览器…</item>
+        <item>正在打开 {0}</item>
+        <item>将打开安全的浏览器登录，完成后返回 GOAT。新手机需要在桌面端点按一次批准。下方的二维码配对无需账号即可使用。</item>
+        <item>打开相机以扫描 GOAT Desktop 上的配对二维码。</item>
+        <item>打开项目选择器</item>
+        <item>操作员</item>
+        <item>或粘贴 Pen 配对链接</item>
+        <item>其他</item>
+        <item>此分组项目中的其他条目不受影响。</item>
+        <item>其他设备</item>
+        <item>结果未知</item>
+        <item>输出</item>
+        <item>所有者</item>
+        <item>配对设备</item>
+        <item>配对其他设备</item>
+        <item>使用链接配对</item>
+        <item>要与此设备配对吗？</item>
+        <item>已配对设备</item>
+        <item>已配对 · Tailscale 或同一网络</item>
+        <item>已配对。下次连接时将完成命名。</item>
+        <item>配对令牌缺失或无效。请在主机上重新生成二维码。</item>
+        <item>配对已在设备上被拒绝。</item>
+        <item>通过</item>
+        <item>通过的检查</item>
+        <item>过去 30 天</item>
+        <item>过去 7 天</item>
+        <item>粘贴来自 GOAT Desktop 的 goat2://pair?pen=… 链接，无需相机即可验证 6 位代码。</item>
+        <item>粘贴从 GOAT Desktop 复制的配对链接，或在下方手动输入。</item>
+        <item>粘贴{0*}的 URL，或输入此线程仓库中的编号 123 / #123。</item>
+        <item>粘贴配对链接</item>
+        <item>路径：{0}</item>
+        <item>已暂停</item>
+        <item>Pen 2 E2EE</item>
+        <item>Pen 链接</item>
+        <item>上午/下午</item>
+        <item>手机</item>
+        <item>置顶</item>
+        <item>将相机对准 GOAT Desktop 上的二维码</item>
+        <item>发布评论</item>
+        <item>预览不可用。点按重新加载。</item>
+        <item>已处理 Token</item>
+        <item>项目</item>
+        <item>项目已存在</item>
+        <item>项目标题</item>
+        <item>已连接电脑上的项目同步后会显示在这里。</item>
+        <item>{0} 上的项目</item>
+        <item>来自链接的提示词</item>
+        <item>代理</item>
+        <item>拉取请求</item>
+        <item>拉取请求已就绪</item>
+        <item>拉取请求</item>
+        <item>此项目无法使用拉取请求。</item>
+        <item>所选环境中项目的拉取请求会显示在这里。</item>
+        <item>二维码扫描器已开启。请将相机对准 GOAT Desktop。</item>
+        <item>二维码内容过大，不是 GOAT2 配对链接。</item>
+        <item>问题</item>
+        <item>问题</item>
+        <item>将消息加入队列</item>
+        <item>排队中</item>
+        <item>快捷操作</item>
+        <item>原始 Token 费用</item>
+        <item>已读</item>
+        <item>读取 PR</item>
+        <item>读取文件</item>
+        <item>读取并操作</item>
+        <item>通过 {0} 读取</item>
+        <item>只读</item>
+        <item>只读临时访问权限最多有效 2 小时。您可以随时在“设置 &gt; 账户”中撤销。</item>
+        <item>只读临时访问 · 最长 2 小时</item>
+        <item>正在读取剪贴板…</item>
+        <item>正在读取所有机器…</item>
+        <item>正在读取线程…</item>
+        <item>正在读取 {0}…</item>
+        <item>就绪</item>
+        <item>准备就绪，可连接</item>
+        <item>最近更新</item>
+        <item>重新连接环境</item>
+        <item>立即重新连接</item>
+        <item>请重新连接以更改标签。</item>
+        <item>重新连接以加载未保存在此设备上的拉取请求。</item>
+        <item>请重新连接以保存更改。</item>
+        <item>请重新连接以在 {0} 上启动线程。</item>
+        <item>正在重新连接</item>
+        <item>正在重新连接中枢…</item>
+        <item>正在重新连接到 {0}</item>
+        <item>正在重新连接…</item>
+        <item>重新生成标题</item>
+        <item>正在重新生成…</item>
+        <item>中继</item>
+        <item>重新加载更改</item>
+        <item>剩余额度</item>
+        <item>移除</item>
+        <item>请删除部分附件，最多可保留 {0} 个。</item>
+        <item>移除检出</item>
+        <item>移除检出“{0}”并删除其 1 个线程？</item>
+        <item>移除检出“{0}”并删除其线程？</item>
+        <item>移除检出“{0}”并删除其 {1} 个线程？</item>
+        <item>移除检出“{0}”？</item>
+        <item>移除环境</item>
+        <item>从此设备移除？</item>
+        <item>移除项目</item>
+        <item>移除项目“{0}”并删除其 1 个线程？</item>
+        <item>移除项目“{0}”并删除其线程？</item>
+        <item>移除项目“{0}”并删除其 {1} 个线程？</item>
+        <item>移除项目“{0}”？</item>
+        <item>移除审查请求</item>
+        <item>取消对团队 {0} 的审查请求</item>
+        <item>取消对 {0} 的审查请求</item>
+        <item>请从草稿中移除部分上下文后重试。</item>
+        <item>从所有位置移除此项目</item>
+        <item>从分组中移除线程</item>
+        <item>移除线程…</item>
+        <item>确定移除 {0} 吗？</item>
+        <item>已从设备移除</item>
+        <item>重命名</item>
+        <item>重命名 PR 视图</item>
+        <item>重命名分组</item>
+        <item>重命名线程</item>
+        <item>重命名线程标题</item>
+        <item>重命名视图…</item>
+        <item>替换</item>
+        <item>已上报</item>
+        <item>请求绑定批准密钥</item>
+        <item>请求更改</item>
+        <item>请求团队 {0} 审查</item>
+        <item>请求 {0} 审查</item>
+        <item>已请求</item>
+        <item>请求审查需要写入权限且该 {0*} 处于打开状态。</item>
+        <item>正在请求…</item>
+        <item>已应用重置，你的额度窗口已清空。</item>
+        <item>重置筛选</item>
+        <item>此连接不支持恢复。</item>
+        <item>结果可能不完整</item>
+        <item>继续</item>
+        <item>恢复电脑操作</item>
+        <item>重试</item>
+        <item>重试批准</item>
+        <item>重试加载更多拉取请求</item>
+        <item>重试加载其余文件</item>
+        <item>正在重试 · 第 {0} 次</item>
+        <item>正在重试…</item>
+        <item>显示</item>
+        <item>审查</item>
+        <item>评审评论</item>
+        <item>此{0*}无法请求审查。</item>
+        <item>需要评审</item>
+        <item>审查摘要</item>
+        <item>审查者</item>
+        <item>审查者 ID</item>
+        <item>审查者登录名或 ID</item>
+        <item>运行命令</item>
+        <item>请在运行 GOAT 的计算机上打开你自己的终端运行此命令。如果服务器要求输入密码，请直接在终端中输入；GOAT 永远不会看到它。</item>
+        <item>运行中</item>
+        <item>运行的旧版本不共享用量</item>
+        <item>运行权限</item>
+        <item>星期六</item>
+        <item>保存</item>
+        <item>保存 PR 视图</item>
+        <item>保存当前视图…</item>
+        <item>保存草稿</item>
+        <item>在您提交评审之前，已保存的评论仅自己可见。</item>
+        <item>已保存的环境</item>
+        <item>已保存的拉取请求视图</item>
+        <item>无法读取已保存的视图。</item>
+        <item>扫描新二维码</item>
+        <item>扫描 goat pair 显示的二维码，或在 GOAT Desktop 中打开“设置 › 设备 › 可连接的设备 › 配对设备”并扫描二维码。</item>
+        <item>正在扫描提供商记录…</item>
+        <item>搜索作者</item>
+        <item>搜索作者…</item>
+        <item>搜索标签</item>
+        <item>搜索标签…</item>
+        <item>搜索有权访问此仓库的人员和团队。</item>
+        <item>按姓名或用户名在仓库所在平台搜索人员。</item>
+        <item>搜索拉取请求</item>
+        <item>搜索审查者</item>
+        <item>搜索此列表所含仓库的标签。</item>
+        <item>搜索线程</item>
+        <item>正在搜索用户…</item>
+        <item>先选择当前行，然后在其菜单中选择“将草稿移至此行”。</item>
+        <item>选择一个环境以查看限额。</item>
+        <item>选择一个环境以查看用量。</item>
+        <item>已选择</item>
+        <item>发送消息</item>
+        <item>服务器</item>
+        <item>请在网页端或桌面端设置 Antigravity，或选择其他模型。</item>
+        <item>完结</item>
+        <item>完结 {0}</item>
+        <item>已处理</item>
+        <item>与其他已启用的环境共享 PR 数据。</item>
+        <item>共享池</item>
+        <item>显示已回答和已过期</item>
+        <item>显示 {0} 的连接详情</item>
+        <item>显示更多 ({0})</item>
+        <item>仅显示未决</item>
+        <item>显示用量：{0}</item>
+        <item>再显示 {0} 项</item>
+        <item>再显示 {0} 个已启动线程（共 {1} 个）</item>
+        <item>正在显示 {0}</item>
+        <item>登录</item>
+        <item>重新登录</item>
+        <item>请在电脑上登录 {0}，或选择其他模型。</item>
+        <item>退出登录</item>
+        <item>无法完成登录。</item>
+        <item>登录尚未完成</item>
+        <item>技能</item>
+        <item>延后</item>
+        <item>延后至</item>
+        <item>已稍后提醒</item>
+        <item>已延后线程</item>
+        <item>部分文件内容不可用。请在提供方处打开{0*}查看完整更改。</item>
+        <item>部分已保存的视图未显示。</item>
+        <item>标准</item>
+        <item>从远程分支开始</item>
+        <item>在此启动</item>
+        <item>从此分支在新的 worktree 中开始，或先在 {0} 上切换分支。</item>
+        <item>在 {0} 的任意文件夹中启动</item>
+        <item>在 {0} 的默认文件夹中启动</item>
+        <item>请在其他设备上开始，或等它恢复后重试。</item>
+        <item>请先启动工作树线程，再更改 Git。</item>
+        <item>请以 /、~ 或 C:\\ 等驱动器号开头。</item>
+        <item>选择无项目或文件夹路径启动，或者添加项目。</item>
+        <item>由 {0} 启动</item>
+        <item>正在启动线程…</item>
+        <item>状态</item>
+        <item>停止</item>
+        <item>停止关注</item>
+        <item>因错误停止</item>
+        <item>正在停止…</item>
+        <item>正在提交…</item>
+        <item>概述你的审查…</item>
+        <item>摘要</item>
+        <item>请求更改需要填写摘要…</item>
+        <item>星期日</item>
+        <item>如需保留，请改为将其关闭。</item>
+        <item>同步中…</item>
+        <item>点击成员即可请求审查；点击已请求的审查者可取消请求。</item>
+        <item>点按编辑</item>
+        <item>点击扫描</item>
+        <item>任务可能已启动</item>
+        <item>已批准临时网页登录</item>
+        <item>该电脑已属于另一个 mesh 或已有配对设备。</item>
+        <item>该重置额度已被兑换。</item>
+        <item>这看起来像是一个 6 位验证码。请先扫描二维码或粘贴配对链接，连接后才会出现 6 位验证码。</item>
+        <item>该延后时间已过。请选择其他时间。</item>
+        <item>6 位验证码不匹配。请显示新的二维码后重试。</item>
+        <item>智能体的浏览器标签页</item>
+        <item>智能体的工作区</item>
+        <item>你撰写评论后分支已更改。提交前请选择当前对应的行。</item>
+        <item>分支已更改。添加行评论前请先重新加载。</item>
+        <item>分支已更改。请返回当前差异并重新选择该行。</item>
+        <item>无法检出该分支。</item>
+        <item>无法创建该分支。</item>
+        <item>所选模型已不可用。请选择其他模型后重新发送。</item>
+        <item>运行 GOAT 的电脑</item>
+        <item>已连接的设备</item>
+        <item>已连接的环境未返回任何项目。</item>
+        <item>已连接的主机</item>
+        <item>设备无法保存筛选条件。请重试。</item>
+        <item>设备无法保存视图。请重试。</item>
+        <item>服务器返回的设备密钥与扫描的二维码不匹配。</item>
+        <item>无法重新连接该环境。</item>
+        <item>无法移除该环境。</item>
+        <item>无法更新该环境。</item>
+        <item>文件夹路径不能为空。</item>
+        <item>主机没有响应。请稍后重试。</item>
+        <item>新电脑现在可以加入您的 GOAT2 mesh。您可以随时在“设置 &gt; 账户”中撤销其访问权限。</item>
+        <item>新中心节点已连接。{0*}</item>
+        <item>克隆开始后，提示词会在新任务中打开。</item>
+        <item>提供方无法完成此操作。请重试。</item>
+        <item>提供商拥有的审查者多于此处列出的数量。请搜索查找。</item>
+        <item>提供商拥有的审查者多于返回的数量。请在提供商处查找其他审查者。</item>
+        <item>提供方拒绝了此更改。</item>
+        <item>请求的模型不可用，因此使用你的默认模型。</item>
+        <item>已保存的环境处于离线状态。请检查 URL 或启动该环境后重试。</item>
+        <item>无法保存共享内容。</item>
+        <item>无法将任务保存到发件箱。</item>
+        <item>无法打开该{0*}。</item>
+        <item>此 GOAT 配对链接不完整。请复制完整链接或在 GOAT Desktop 上显示新的二维码。</item>
+        <item>此二维码已过期。请显示新的二维码并重新扫描。</item>
+        <item>由于代码错误，此二维码已取消。请显示新二维码后重试。</item>
+        <item>此操作无法撤销。</item>
+        <item>此{0*}无法执行该操作。</item>
+        <item>此操作需要已保存的线程。</item>
+        <item>今天下午</item>
+        <item>此批准二维码无效或因安全原因被拒绝。请显示新的二维码并重新扫描。</item>
+        <item>此客户端的版本低于 {0} 上的服务器，其用量未计入总数。</item>
+        <item>此连接无法更改线程。</item>
+        <item>此决定已无法回答。请打开其线程继续。</item>
+        <item>此设备</item>
+        <item>此设备批准二维码已过期。请在新电脑上刷新二维码并重新扫描。</item>
+        <item>此设备无权更改该环境的源代码管理。</item>
+        <item>今天晚上</item>
+        <item>此链接没有提示词。</item>
+        <item>这不是 GOAT 配对链接。请在 GOAT 桌面端打开“设置 › 设备 › 可连接的设备 › 配对设备”。</item>
+        <item>此链接指向 GOAT 无法读取的拉取请求。</item>
+        <item>此链接指向 GOAT 无法读取的仓库。</item>
+        <item>此设备已达到可配对手机数量上限。</item>
+        <item>今天早上</item>
+        <item>此配对码已过期。请在您的设备上显示新的二维码。</item>
+        <item>此配对码适用于 GOAT 2 Dev，而非 GOAT2。请在电脑上打开 GOAT2，或使用此手机上的 GOAT 2 Dev 扫描。</item>
+        <item>此配对码适用于 GOAT2，而非 GOAT 2 Dev。请在电脑上打开 GOAT 2 Dev，或使用此手机上的 GOAT2 扫描。</item>
+        <item>此手机只能在已配对的设备上添加项目。请在电脑上的 GOAT 中将其添加到 {0}，或将此手机与 {1} 配对。</item>
+        <item>此手机处于离线状态。请重新连接 Wi-Fi 或蜂窝网络以完成配对。</item>
+        <item>此提示词来自链接。发送前请阅读。</item>
+        <item>此提示词包含隐藏字符，可能是恶意内容。隐藏字符已移除。发送前请阅读。</item>
+        <item>此提示词只包含隐藏字符，可能是恶意内容。GOAT 未打开。</item>
+        <item>此提示词超过 8,000 个字符，GOAT 未打开。</item>
+        <item>此提供商支持输入审查者 ID，但无法列出候选人。</item>
+        <item>此提供方不支持更改标签。</item>
+        <item>仅移除项目条目，不会删除磁盘上的文件。</item>
+        <item>这将删除无法读取的已保存视图。</item>
+        <item>这将移除 {0} 个分组的项目条目。</item>
+        <item>此仓库的标签多于此处列出的数量。其余标签请在提供方处应用。</item>
+        <item>此仓库没有标签</item>
+        <item>此任务可能已启动。重新发送前请查看“线程”。</item>
+        <item>此任务需要再检查一下。请打开并重新发送。</item>
+        <item>此临时网页登录二维码已过期。请在浏览器中请求新二维码并重新扫描。</item>
+        <item>此线程仍在启动。请在其运行后重试。</item>
+        <item>此线程正在等待你。请先回应待处理的请求，再将其暂缓。</item>
+        <item>此网站来源不允许用于临时网页登录。</item>
+        <item>本周</item>
+        <item>这些线程以及所有已归档线程将从 GOAT 中删除。提供方会话会保留。</item>
+        <item>对话</item>
+        <item>线程组</item>
+        <item>线程组 ({0})</item>
+        <item>线程组</item>
+        <item>线程标题</item>
+        <item>线程标题不能为空。</item>
+        <item>线程</item>
+        <item>星期四</item>
+        <item>标题</item>
+        <item>要通过 Tailscale 配对，请在这部手机和电脑上都开启 Tailscale，并登录同一个 tailnet。</item>
+        <item>今天</item>
+        <item>今天（按小时）</item>
+        <item>Token</item>
+        <item>Token 与费用</item>
+        <item>明天</item>
+        <item>二维码批准尝试次数过多。请等待几分钟后重试。</item>
+        <item>附件过多</item>
+        <item>上下文项过多</item>
+        <item>总计</item>
+        <item>跟踪 ID：</item>
+        <item>请尝试输入项目名称、文件夹或主机名。</item>
+        <item>离开此页面前请重试。</item>
+        <item>请换个名称试试。</item>
+        <item>星期二</item>
+        <item>转为项目</item>
+        <item>请在网页端或桌面端重新开启，或选择其他模型。</item>
+        <item>关闭手电筒</item>
+        <item>打开手电筒</item>
+        <item>极速</item>
+        <item>取消完结</item>
+        <item>取消完结 {0}</item>
+        <item>无法将所有项目标记为已读。</item>
+        <item>无法打开 {0*}</item>
+        <item>无法刷新收件箱。</item>
+        <item>无法刷新线程。</item>
+        <item>暂不可用。请先通过 Tailscale 连接。</item>
+        <item>未缓存输入</item>
+        <item>无日期</item>
+        <item>取消与线程的关联</item>
+        <item>取消置顶</item>
+        <item>已取消置顶线程</item>
+        <item>未定价</item>
+        <item>无法识别的二维码。请扫描桌面应用中的 GOAT2 配对二维码。</item>
+        <item>未发送</item>
+        <item>未发送（{0}）</item>
+        <item>不支持的二维码链接类型。仅接受 GOAT2 和受信任的 HTTPS 配对链接。</item>
+        <item>不支持的差异格式。正在显示原始补丁。</item>
+        <item>不支持的配对路径。请扫描新的 GOAT2 配对二维码。</item>
+        <item>无标题线程</item>
+        <item>不受信任的配对主机。请扫描由你的 GOAT2 桌面主机生成的二维码。</item>
+        <item>未经验证的设备 · {0}</item>
+        <item>更新</item>
+        <item>更新已保存的视图</item>
+        <item>正在更新用量…</item>
+        <item>正在更新 {0} 个提供方…</item>
+        <item>正在更新 {0}…</item>
+        <item>用量图表，{0} 个区间，峰值 {1}</item>
+        <item>用量已是最新</item>
+        <item>请使用{0*} URL、123 或 #123。</item>
+        <item>不使用项目</item>
+        <item>请使用不超过 {0} 个字符。</item>
+        <item>验证码</item>
+        <item>验证码不匹配。</item>
+        <item>已验证的网站来源</item>
+        <item>正在验证二维码请求详情…</item>
+        <item>视图名称</item>
+        <item>视图</item>
+        <item>等待连接…</item>
+        <item>正在等待主机状态</item>
+        <item>唤醒</item>
+        <item>唤醒线程</item>
+        <item>立即唤醒 {0}</item>
+        <item>关注更改</item>
+        <item>网页登录二维码详情尚未加载。</item>
+        <item>周三</item>
+        <item>星期三</item>
+        <item>我们要构建什么</item>
+        <item>我们要做什么？</item>
+        <item>尝试步骤</item>
+        <item>当代理需要你做出选择或审批时，会显示在此处和收件箱标签页中。</item>
+        <item>已撤回</item>
+        <item>没有账户时，只有在这部手机上打开 GOAT 时才会收到提醒。</item>
+        <item>在本地工作</item>
+        <item>处理 {0}</item>
+        <item>工作者</item>
+        <item>正在处理</item>
+        <item>工作树</item>
+        <item>撰写评论…</item>
+        <item>针对此行撰写反馈…</item>
+        <item>使用 Markdown 编写…</item>
+        <item>登录完成前你已返回 GOAT。可以从中断处继续，或者取消。</item>
+        <item>你无法再对此{0*}提交行评论。草稿会保留在这里。</item>
+        <item>你无法编辑此评论。</item>
+        <item>你无法编辑此{0*}。</item>
+        <item>你没有 {0}</item>
+        <item>你的默认设备 {0} 不可用</item>
+        <item>草稿已保存在此设备上。请连接到环境以选择模型。</item>
+        <item>草稿已保存在此设备上。{0} 没有可用模型。请在该设备上安装或登录提供方后再选择。</item>
+        <item>您的其他评审评论将会保留。</item>
+        <item>你的评审</item>
+        <item>请求你审查</item>
+        <item>变更请求</item>
+        <item>变更请求</item>
+        <item>含推理 {0}</item>
+        <item>原设备</item>
+        <item>memory.md 超过 64 KB，因此此列表仅显示最新 64 KB 中的完整笔记。文件其余部分未更改。</item>
+        <item>合并请求</item>
+        <item>无已知费率 · {0} tokens</item>
+        <item>的记录，未计入费用</item>
+        <item>拉取请求</item>
+        <item>拉取请求</item>
+        <item>此环境</item>
+        <item>未知作者</item>
+        <item>相比完整输入费率</item>
+        <item>正在等待主机状态</item>
+        <item>{0*} 正在显示已保存的总数。</item>
+        <item>{0*} 新设备连接后，当前设备会从此手机中移除。</item>
+        <item>{0} 个活跃日</item>
+        <item>{0} 个活跃日</item>
+        <item>新增 {0} 行，删除 1 行</item>
+        <item>新增 {0} 行，删除 {1} 行</item>
+        <item>{0} 缓存写入</item>
+        <item>{0} 连接诊断</item>
+        <item>{0} 没有响应。</item>
+        <item>{0} 没有响应。请重试。</item>
+        <item>{0} 未响应。可能已离线或处于睡眠状态。</item>
+        <item>加载拉取请求时出现 {0} 个错误</item>
+        <item>{0} 在电脑上不可用。请选择其他模型。</item>
+        <item>电脑上未安装 {0}。请在电脑上安装，或选择其他模型。</item>
+        <item>{0} 已离线</item>
+        <item>{0} 仍处于归档状态。请稍后重试。</item>
+        <item>SSH 主机上次报告的启动数：{0}</item>
+        <item>SSH 主机上次报告的启动数：{0}</item>
+        <item>已选择 {0} 行</item>
+        <item>{0} 项需要您处理</item>
+        <item>{0} 台未连接</item>
+        <item>占费用 {0} · {1} tokens</item>
+        <item>占观测输入的 {0}</item>
+        <item>占 Token {0} · 无已知费率</item>
+        <item>占 Token {0} · {1}</item>
+        <item>{0} 条待提交的行评论</item>
+        <item>{0} 条待提交的行评论</item>
+        <item>每活跃天 {0}</item>
+        <item>每活跃小时 {0}</item>
+        <item>额外费用 {0}</item>
+        <item>{0} 拉取请求路由</item>
+        <item>{0} 个运行中</item>
+        <item>{0} 运行的旧版本无法读取其他机器的用量。请在该机器上更新 GOAT 后查看。</item>
+        <item>{0} 运行的旧版本不共享用量。请在该机器上更新 GOAT 后查看。</item>
+        <item>{0} 运行的服务器版本较旧，未计入总数。</item>
+        <item>{0} 保持当前分支</item>
+        <item>{0} 个子智能体</item>
+        <item>{0} 个子智能体</item>
+        <item>已隐藏 {0} 个测试</item>
+        <item>原始费用的 {0}</item>
+        <item>{0} 个线程</item>
+        <item>{0} 个线程</item>
+        <item>{0}。复制跟踪 ID {1}。长按可复制跟踪 ID</item>
+        <item>{0}。请使用你连接的账号打开 ChatGPT。</item>
+        <item>“{0}”及其对话记录将被永久删除。</item>
+        <item>无法再读取“{0}”。请移除后重新添加。</item>
+        <item>“{0}”可能会被永久删除：已配对的主机未说明是否将已删除的线程保留 7 天。</item>
+        <item>“{0}”将移至“最近删除”。你可以在此手机的“设置 › 已归档线程”中于 7 天内恢复。</item>
+        <item>“{0}”将被移除。</item>
+    </string-array>
+</resources>

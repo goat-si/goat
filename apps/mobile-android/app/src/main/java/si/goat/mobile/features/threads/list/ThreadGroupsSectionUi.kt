@@ -46,6 +46,7 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.R
 import si.goat.mobile.features.settings.bot.AutomationPillButton
 import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.designsystem.l10n.appCopy
 
 @Composable
 internal fun rememberGroupsKorean(): Boolean {
@@ -109,6 +110,7 @@ internal fun ThreadGroupsSection(
     /** Names the machine when several have groups. */
     machineLabel: String? = null,
 ) {
+    val tr = appCopy()
     if (shownGroups.isEmpty()) return
     val colors = GoatTheme.colors
     val ko = rememberGroupsKorean()
@@ -125,7 +127,7 @@ internal fun ThreadGroupsSection(
             label = when {
                 machineLabel != null -> stringResource(R.string.b22_list_groups_on_machine, machineLabel)
                 ko -> "스레드 그룹"
-                else -> "Thread groups"
+                else -> tr("Thread groups")
             },
             modifier = Modifier.semantics { heading() },
         )
@@ -183,11 +185,11 @@ internal fun ThreadGroupsSection(
 
     renamingGroup?.let { target ->
         GroupTitleInputDialog(
-            title = if (ko) "그룹 이름 변경" else "Rename group",
+            title = if (ko) "그룹 이름 변경" else tr("Rename group"),
             initialValue = target.title.orEmpty(),
-            confirmLabel = if (ko) "저장" else "Save",
-            cancelLabel = if (ko) "취소" else "Cancel",
-            placeholder = if (ko) "그룹 이름" else "Group title",
+            confirmLabel = if (ko) "저장" else tr("Save"),
+            cancelLabel = if (ko) "취소" else tr("Cancel"),
+            placeholder = if (ko) "그룹 이름" else tr("Group title"),
             onDismiss = { renamingGroup = null },
             onConfirm = { newTitle ->
                 renamingGroup = null
@@ -204,11 +206,11 @@ internal fun ThreadGroupsSection(
             tonalElevation = 0.dp,
             titleContentColor = colors.foreground,
             textContentColor = colors.foregroundMuted,
-            title = { Text(if (ko) "그룹 삭제" else "Delete group") },
+            title = { Text(if (ko) "그룹 삭제" else tr("Delete group")) },
             text = {
                 Text(
                     if (ko) "\"$label\" 그룹을 삭제할까요? 안의 스레드는 삭제되지 않습니다."
-                    else "Delete group \"$label\"? Threads inside it are kept.",
+                    else tr("Delete group \"$label\"? Threads inside it are kept."),
                 )
             },
             confirmButton = {
@@ -218,13 +220,13 @@ internal fun ThreadGroupsSection(
                         deletingGroup = null
                         onDeleteGroup(target.groupId, target.revision)
                     },
-                ) { Text(if (ko) "삭제" else "Delete", color = colors.danger) }
+                ) { Text(if (ko) "삭제" else tr("Delete"), color = colors.danger) }
             },
             dismissButton = {
                 TextButton(
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                     onClick = { deletingGroup = null },
-                ) { Text(if (ko) "취소" else "Cancel", color = colors.foreground) }
+                ) { Text(if (ko) "취소" else tr("Cancel"), color = colors.foreground) }
             },
         )
     }
@@ -236,11 +238,11 @@ internal fun ThreadGroupsSection(
             tonalElevation = 0.dp,
             titleContentColor = colors.foreground,
             textContentColor = colors.foregroundMuted,
-            title = { Text(if (ko) "스레드를 강제 중지할까요?" else "Force stop thread?") },
+            title = { Text(if (ko) "스레드를 강제 중지할까요?" else tr("Force stop thread?")) },
             text = {
                 Text(
                     if (ko) "\"${target.title}\" 실행을 즉시 중지하고 대기열을 보류합니다."
-                    else "Immediately stop \"${target.title}\" and hold its queue?",
+                    else tr("Immediately stop \"${target.title}\" and hold its queue?"),
                 )
             },
             confirmButton = {
@@ -250,13 +252,13 @@ internal fun ThreadGroupsSection(
                         confirmForceStop = null
                         onForceStop(target.threadId, target.machineId, target.ownerMachine)
                     },
-                ) { Text(if (ko) "강제 중지" else "Force stop", color = colors.danger) }
+                ) { Text(if (ko) "강제 중지" else tr("Force stop"), color = colors.danger) }
             },
             dismissButton = {
                 TextButton(
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                     onClick = { confirmForceStop = null },
-                ) { Text(if (ko) "취소" else "Cancel", color = colors.foreground) }
+                ) { Text(if (ko) "취소" else tr("Cancel"), color = colors.foreground) }
             },
         )
     }
@@ -283,6 +285,7 @@ private fun ThreadGroupCardSection(
     onRequestMemberEdit: ((ThreadGroupMemberEdit) -> Unit)?,
     onRequestForceStop: (threadId: String, title: String, machineId: String) -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     var menuOpen by remember { mutableStateOf(false) }
     val resolvedMembers = group.members.map { member ->
@@ -292,7 +295,7 @@ private fun ThreadGroupCardSection(
     val runningCount = resolvedMembers.count { it.second?.isRunning == true }
     val openPrCount = resolvedMembers.sumOf { it.second?.openPrCount ?: 0 }
     val urgentMembers = resolvedMembers.filter { (_, card) -> card?.isRunning == true || card?.needsYou == true }
-    val label = group.title?.takeIf { it.isNotBlank() } ?: if (ko) "스레드 그룹 (${group.members.size})" else "Thread group (${group.members.size})"
+    val label = group.title?.takeIf { it.isNotBlank() } ?: if (ko) "스레드 그룹 (${group.members.size})" else tr("Thread group (${group.members.size})")
     val subtitleParts = buildList {
         add(if (ko) "스레드 ${group.members.size}개" else "${group.members.size} threads")
         if (runningCount > 0) add(if (ko) "실행 중 $runningCount" else "$runningCount running")
@@ -341,13 +344,13 @@ private fun ThreadGroupCardSection(
                 ),
                 modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget).semantics { selected = boardOpen },
             ) {
-                Text(if (ko) "보드" else "Board", style = MaterialTheme.typography.labelMedium)
+                Text(if (ko) "보드" else tr("Board"), style = MaterialTheme.typography.labelMedium)
             }
             Box {
                 IconButton(onClick = { menuOpen = true }, enabled = !busy) {
                     Icon(
                         imageVector = Icons.Outlined.MoreVert,
-                        contentDescription = if (ko) "그룹 메뉴" else "Group actions",
+                        contentDescription = if (ko) "그룹 메뉴" else tr("Group actions"),
                         tint = colors.foregroundMuted,
                     )
                 }
@@ -359,33 +362,33 @@ private fun ThreadGroupCardSection(
                     shadowElevation = 0.dp,
                 ) {
                     DropdownMenuItem(
-                        text = { Text(if (ko) "이름 변경" else "Rename") },
+                        text = { Text(if (ko) "이름 변경" else tr("Rename")) },
                         onClick = { menuOpen = false; onRequestRename() },
                     )
                     DropdownMenuItem(
-                        text = { Text(if (ko) "위로 이동" else "Move up") },
+                        text = { Text(if (ko) "위로 이동" else tr("Move up")) },
                         enabled = index > 0,
                         onClick = { menuOpen = false; onMoveUp() },
                     )
                     DropdownMenuItem(
-                        text = { Text(if (ko) "아래로 이동" else "Move down") },
+                        text = { Text(if (ko) "아래로 이동" else tr("Move down")) },
                         enabled = index < totalGroups - 1,
                         onClick = { menuOpen = false; onMoveDown() },
                     )
                     if (onRequestMemberEdit != null) {
                         DropdownMenuItem(
-                            text = { Text(if (ko) "스레드 추가…" else "Add thread…") },
+                            text = { Text(if (ko) "스레드 추가…" else tr("Add thread…")) },
                             onClick = { menuOpen = false; onRequestMemberEdit(ThreadGroupMemberEdit.ADD) },
                         )
                         DropdownMenuItem(
-                            text = { Text(if (ko) "스레드 제거…" else "Remove thread…") },
+                            text = { Text(if (ko) "스레드 제거…" else tr("Remove thread…")) },
                             enabled = group.members.isNotEmpty(),
                             onClick = { menuOpen = false; onRequestMemberEdit(ThreadGroupMemberEdit.REMOVE) },
                         )
                     }
                     HorizontalDivider(color = colors.divider)
                     DropdownMenuItem(
-                        text = { Text(if (ko) "삭제" else "Delete", color = colors.danger) },
+                        text = { Text(if (ko) "삭제" else tr("Delete"), color = colors.danger) },
                         onClick = { menuOpen = false; onRequestDelete() },
                     )
                 }
@@ -394,7 +397,7 @@ private fun ThreadGroupCardSection(
 
         val rowsToShow = if (collapsed) urgentMembers else resolvedMembers
         rowsToShow.forEach { (member, card) ->
-            val memberTitle = card?.title?.takeIf { it.isNotBlank() } ?: if (ko) "제목 없는 스레드" else "Untitled thread"
+            val memberTitle = card?.title?.takeIf { it.isNotBlank() } ?: if (ko) "제목 없는 스레드" else tr("Untitled thread")
             val stopping = member.threadId in stoppingThreadIds
             Row(
                 modifier = Modifier
@@ -424,8 +427,8 @@ private fun ThreadGroupCardSection(
                 if (boardOpen && card?.canForceStop == true) {
                     AutomationPillButton(
                         label = when {
-                            stopping -> if (ko) "중지 중…" else "Stopping…"
-                            else -> if (ko) "강제 중지" else "Force stop"
+                            stopping -> if (ko) "중지 중…" else tr("Stopping…")
+                            else -> if (ko) "강제 중지" else tr("Force stop")
                         },
                         modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                         destructive = true,
@@ -437,7 +440,7 @@ private fun ThreadGroupCardSection(
         }
         if (!collapsed && resolvedMembers.isEmpty()) {
             Text(
-                text = if (ko) "이 그룹에 스레드가 없습니다." else "No threads in this group.",
+                text = if (ko) "이 그룹에 스레드가 없습니다." else tr("No threads in this group."),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
                 modifier = Modifier.padding(start = GROUP_MEMBER_START_DP.dp, end = 20.dp, bottom = 8.dp),

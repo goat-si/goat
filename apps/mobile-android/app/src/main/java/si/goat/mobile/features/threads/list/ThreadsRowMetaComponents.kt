@@ -65,6 +65,7 @@ import si.goat.mobile.designsystem.components.GoatSwipeActionSpec
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 @Composable
 internal fun StatusWordBadge(
@@ -311,10 +312,11 @@ internal fun ThreadListV2PendingRow(
     onSwipeRevealedChange: (Boolean) -> Unit = {},
     unsentCount: Int = 0,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val draft = entry.draft
     var menuExpanded by remember(entry.key) { mutableStateOf(false) }
-    val deleteLabel = if (draft.isDraft) "Discard" else "Delete"
+    val deleteLabel = if (draft.isDraft) tr("Discard") else tr("Delete")
     val deleteSwipe = remember(onDiscardDraft, deleteLabel, draft.title) {
         onDiscardDraft?.let { discard ->
             GoatSwipeActionSpec(
@@ -359,7 +361,7 @@ internal fun ThreadListV2PendingRow(
             .background(colors.screen),
     ) {
         if (entry.showPendingDivider) {
-            GoatListSectionHeader(label = if (unsentCount > 0) "Unsent ($unsentCount)" else "Unsent")
+            GoatListSectionHeader(label = if (unsentCount > 0) tr("Unsent ($unsentCount)") else tr("Unsent"))
         }
         GoatSwipeActionRow(
             enabled = deleteSwipe != null,
@@ -404,7 +406,7 @@ internal fun ThreadListV2PendingRow(
                             modifier = Modifier.weight(1f),
                         )
                         Text(
-                            text = if (draft.isDraft) "Draft" else "Queued",
+                            text = if (draft.isDraft) tr("Draft") else tr("Queued"),
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.foregroundMuted,
                             maxLines = 1,

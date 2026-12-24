@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Recessed concentric full-capsule segmented control matching RN SettingsUsage--default.png
@@ -50,6 +51,7 @@ fun <T> UsageSegmentedControl(
     accessibilityLabelOf: (T) -> String = labelOf,
     compact: Boolean = false,
 ) {
+    val tr = appCopy()
     if (options.isEmpty()) return
     val colors = GoatTheme.colors
     val capsuleShape = RoundedCornerShape(999.dp)
@@ -79,7 +81,7 @@ fun <T> UsageSegmentedControl(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = minHeight - 6.dp)
-                        .semantics { contentDescription = accessibilityLabelOf(option) }
+                        .semantics { contentDescription = tr.phrase(accessibilityLabelOf(option)) }
                         .selectable(selected = isSelected, role = Role.Tab, onClick = { onSelect(option) }),
                 ) {
                     Box(
@@ -90,7 +92,7 @@ fun <T> UsageSegmentedControl(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = labelOf(option),
+                            text = tr.phrase(labelOf(option)),
                             style = baseStyle.copy(
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                 fontFeatureSettings = GoatTokens.TabularFontFeature,
@@ -156,6 +158,7 @@ fun UsageCenteredMessage(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(
         modifier = modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 48.dp),
@@ -163,7 +166,7 @@ fun UsageCenteredMessage(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
-            text = message,
+            text = tr(message),
             style = MaterialTheme.typography.bodyLarge,
             color = colors.foregroundMuted,
             textAlign = TextAlign.Center,
@@ -224,8 +227,9 @@ internal fun UsageTitledCard(
     title: String,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val tr = appCopy()
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        UsageSectionHeader(title = title)
+        UsageSectionHeader(title = tr.phrase(title))
         UsageInsetCard(content = content)
     }
 }
@@ -288,11 +292,12 @@ internal fun UsageScopePickerRow(
     onSelectFleet: () -> Unit,
     onSelectMachine: (nodeId: String, name: String) -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     var expanded by remember { mutableStateOf(false) }
     val allMachinesLabel = stringResource(R.string.fleet_all_machines)
     val currentLabel = when (scope) {
-        UsageScope.Connected -> "Connected machines"
+        UsageScope.Connected -> tr("Connected machines")
         UsageScope.Fleet -> allMachinesLabel
         is UsageScope.Machine -> scope.name.ifBlank { scope.nodeId }
     }
@@ -312,7 +317,7 @@ internal fun UsageScopePickerRow(
                     modifier = Modifier
                         .heightIn(min = GoatTokens.MinTouchTarget)
                         .clip(RoundedCornerShape(12.dp))
-                        .semantics { contentDescription = "Show usage of: $currentLabel" }
+                        .semantics { contentDescription = tr("Show usage of: $currentLabel") }
                         .clickable(role = Role.Button) { expanded = true },
                 ) {
                     Row(
@@ -325,11 +330,11 @@ internal fun UsageScopePickerRow(
                     }
                 }
                 DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, containerColor = colors.card) {
-                    ScopePickerItem("Connected machines", "Each machine this phone connects to", scope == UsageScope.Connected) {
+                    ScopePickerItem(tr("Connected machines"), tr("Each machine this phone connects to"), scope == UsageScope.Connected) {
                         expanded = false
                         onSelectConnected()
                     }
-                    ScopePickerItem(allMachinesLabel, "Every machine a connected host reaches", scope == UsageScope.Fleet) {
+                    ScopePickerItem(allMachinesLabel, tr("Every machine a connected host reaches"), scope == UsageScope.Fleet) {
                         expanded = false
                         onSelectFleet()
                     }
@@ -343,7 +348,7 @@ internal fun UsageScopePickerRow(
             }
         }
         if (scope != UsageScope.Connected && !viaHostLabel.isNullOrBlank()) {
-            Text("Read through $viaHostLabel", style = MaterialTheme.typography.bodySmall, color = colors.foregroundTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(tr("Read through $viaHostLabel"), style = MaterialTheme.typography.bodySmall, color = colors.foregroundTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -374,10 +379,11 @@ internal fun UsageScopedNoticeCard(
     onRetry: (() -> Unit)?,
     onShowAllMachines: (() -> Unit)?,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     UsageInsetCard(modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(notice.message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+            Text(tr(notice.message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
             if (onRetry != null || onShowAllMachines != null) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (onRetry != null) UsageTonalButton(stringResource(R.string.action_try_again), onRetry)

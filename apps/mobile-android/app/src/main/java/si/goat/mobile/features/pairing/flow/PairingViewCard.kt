@@ -27,6 +27,7 @@ import si.goat.mobile.features.pairing.pairing.NotificationStatus
 import si.goat.mobile.features.pairing.pairing.PenIdentityState
 import si.goat.mobile.features.pairing.pairing.PenPairingView
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /** The pairing state keeps English sentences, and the card shows them in the person's language. */
 private val PAIRING_REASON_TEXT: Map<String, Int> = mapOf(
@@ -47,7 +48,7 @@ private val PAIRING_REASON_TEXT: Map<String, Int> = mapOf(
 )
 
 @Composable
-internal fun localizedPairingReason(message: String): String = PAIRING_REASON_TEXT[message]?.let { stringResource(it) } ?: message
+internal fun localizedPairingReason(message: String): String = PAIRING_REASON_TEXT[message]?.let { stringResource(it) } ?: appCopy()(message)
 
 /**
  * Pen pairing status, SAS verification code, identity setup, and recovery card.
@@ -361,6 +362,7 @@ private fun PairingProgressContent(
     showsSpinner: Boolean,
     onCancelPairing: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
@@ -373,7 +375,7 @@ private fun PairingProgressContent(
                 modifier = Modifier.size(20.dp),
             )
             Text(
-                text = message,
+                text = tr(message),
                 style = PairingText.base,
                 color = colors.foreground,
                 modifier = Modifier.weight(1f),
@@ -381,7 +383,7 @@ private fun PairingProgressContent(
         }
         if (!networkNotice.isNullOrEmpty()) {
             Text(
-                text = networkNotice,
+                text = tr(networkNotice),
                 style = PairingText.sm,
                 color = colors.foregroundMuted,
             )
@@ -395,6 +397,7 @@ private fun PairingProgressContent(
 
 @Composable
 private fun PairingInfoRow(message: String) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Row(
         verticalAlignment = Alignment.Top,
@@ -407,7 +410,7 @@ private fun PairingInfoRow(message: String) {
             modifier = Modifier.size(22.dp),
         )
         Text(
-            text = message,
+            text = tr(message),
             style = PairingText.sm,
             color = colors.foregroundMuted,
             modifier = Modifier.weight(1f),

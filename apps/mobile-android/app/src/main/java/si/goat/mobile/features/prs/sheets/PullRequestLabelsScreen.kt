@@ -62,6 +62,7 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.components.GoatSearchField
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Searchable label picker, pushed as a card on Android (`Stack.tsx:754-766`,
@@ -100,6 +101,7 @@ internal fun PullRequestLabelsBody(
     onToggleLabel: (PullRequestLabelCandidate) -> Unit,
     onRetry: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(
         modifier = Modifier
@@ -121,11 +123,11 @@ internal fun PullRequestLabelsBody(
         ) {
             PullRequestCircleButton(
                 icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Back",
+                contentDescription = tr("Back"),
                 onClick = onBack,
             )
             Text(
-                text = "Labels",
+                text = tr("Labels"),
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.foreground,
                 maxLines = 1,
@@ -144,7 +146,7 @@ internal fun PullRequestLabelsBody(
         ) {
             GoatSearchField(
                 query = state.query,
-                placeholder = "Search labels",
+                placeholder = tr("Search labels"),
                 onQueryChange = onQueryChange,
             )
         }
@@ -165,7 +167,7 @@ internal fun PullRequestLabelsBody(
                     ) {
                         state.readOnlyReason?.let { reason ->
                             Text(
-                                text = reason,
+                                text = tr(reason),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.foregroundMuted,
                             )
@@ -173,7 +175,7 @@ internal fun PullRequestLabelsBody(
                         state.actionError?.let { err ->
                             SelectionContainer {
                                 Text(
-                                    text = err,
+                                    text = tr(err),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.danger,
                                 )
@@ -202,16 +204,16 @@ internal fun PullRequestLabelsBody(
                         val needle = state.query.trim()
                         PullRequestEmptyState(
                             title = when {
-                                state.loadError != null -> "Couldn't load labels"
-                                needle.isNotEmpty() -> "No matching labels"
-                                else -> "This repository has no labels"
+                                state.loadError != null -> tr("Couldn't load labels")
+                                needle.isNotEmpty() -> tr("No matching labels")
+                                else -> tr("This repository has no labels")
                             },
                             detail = state.loadError ?: if (needle.isNotEmpty()) {
-                                "Try another name."
+                                tr("Try another name.")
                             } else {
-                                "Create labels on the provider to use them here."
+                                tr("Create labels on the provider to use them here.")
                             },
-                            actionLabel = if (state.loadError != null) "Retry" else null,
+                            actionLabel = if (state.loadError != null) tr("Retry") else null,
                             onAction = if (state.loadError != null) onRetry else null,
                         )
                     }
@@ -235,7 +237,7 @@ internal fun PullRequestLabelsBody(
             if (state.truncated) {
                 item(key = "truncated") {
                     Text(
-                        text = "This repository has more labels than are listed here. Apply the rest on the provider.",
+                        text = tr("This repository has more labels than are listed here. Apply the rest on the provider."),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                         modifier = Modifier.padding(vertical = 16.dp),
@@ -259,6 +261,7 @@ private fun LabelChoiceRow(
     isLast: Boolean,
     onChoose: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val shape = RoundedCornerShape(
         topStart = if (isFirst) GoatTokens.ExpandedCardRadius else 0.dp,
@@ -280,7 +283,7 @@ private fun LabelChoiceRow(
                 .alpha(if (allowed) 1f else 0.45f)
                 .semantics(mergeDescendants = true) {
                     this.selected = selected
-                    stateDescription = if (selected) "Selected" else "Not selected"
+                    stateDescription = if (selected) tr("Selected") else tr("Not selected")
                 }
                 .clickable(enabled = allowed, role = Role.Checkbox, onClick = onChoose)
                 .padding(horizontal = 16.dp, vertical = 12.dp),

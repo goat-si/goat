@@ -66,6 +66,8 @@ import kotlin.math.sin
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.CopyTranslator
+import si.goat.mobile.designsystem.l10n.appCopy
 
 private const val MAX_ORBIT_NODES = 8
 
@@ -79,6 +81,7 @@ fun UsageFleetPane(
     onNewThread: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val fleet = state.snapshot?.fleetOverview ?: UsageFleetOverview()
     val peers = state.snapshot?.peers.orEmpty()
@@ -115,7 +118,7 @@ fun UsageFleetPane(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "Showing ${selectedMachine.label}",
+                        text = tr("Showing ${selectedMachine.label}"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foreground,
                         maxLines = 1,
@@ -137,9 +140,9 @@ fun UsageFleetPane(
         if (fleet.machineCount == 0 || (selectedMachine == null && busyMachines.isEmpty() && fleet.answeringCount == 0)) {
             item(key = "fleet-empty-disconnected") {
                 FleetEmptyCard(
-                    title = "No machine connected",
-                    detail = "Fleet lists the threads running on the machines this phone is connected to. Check your network, or reconnect in Connections.",
-                    actionLabel = "Open Connections",
+                    title = tr("No machine connected"),
+                    detail = tr("Fleet lists the threads running on the machines this phone is connected to. Check your network, or reconnect in Connections."),
+                    actionLabel = tr("Open Connections"),
                     onAction = onOpenConnections,
                 )
             }
@@ -148,8 +151,8 @@ fun UsageFleetPane(
                 val count = fleet.answeringCount
                 val noun = if (count == 1) "machine" else "machines"
                 FleetEmptyCard(
-                    title = "Nothing running",
-                    detail = "No thread is running on your $count $noun.",
+                    title = tr("Nothing running"),
+                    detail = tr("No thread is running on your $count $noun."),
                     actionLabel = stringResource(R.string.action_new_thread),
                     onAction = onNewThread,
                 )
@@ -166,7 +169,7 @@ fun UsageFleetPane(
                 val title = when {
                     selectedMachine != null -> if (selectedMachine.answering) "Nothing running" else stringResource(R.string.threads_status_not_connected)
                     busyMachines.isEmpty() -> stringResource(R.string.fleet_machines)
-                    else -> "Other machines"
+                    else -> tr("Other machines")
                 }
                 QuietMachinesSection(title, quietMachines, { state.snapshot?.remainingLimitsOn(it).orEmpty() }, onOpenConnections)
             }
@@ -179,6 +182,7 @@ private fun PeerTokenShortcutsCard(
     peers: List<UsagePeerMachine>,
     onSelectPeerTokens: (nodeId: String, name: String) -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     UsageInsetCard {
         peers.forEachIndexed { index, peer ->
@@ -201,7 +205,7 @@ private fun PeerTokenShortcutsCard(
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = if (peer.online) "Tokens & cost" else stringResource(R.string.common_offline),
+                    text = if (peer.online) tr("Tokens & cost") else stringResource(R.string.common_offline),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                 )
@@ -213,18 +217,19 @@ private fun PeerTokenShortcutsCard(
 
 @Composable
 private fun FleetSummaryCard(fleet: UsageFleetOverview, stackVertically: Boolean) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val stats = listOf(
-        "Running" to fleet.runningTotal,
-        "Need you" to fleet.attentionTotal,
+        tr("Running") to fleet.runningTotal,
+        tr("Need you") to fleet.attentionTotal,
         stringResource(R.string.fleet_machines) to fleet.machineCount,
     )
     val footnotes = buildList {
-        if (fleet.disconnectedCount > 0) add("${fleet.disconnectedCount} not connected")
+        if (fleet.disconnectedCount > 0) add(tr("${fleet.disconnectedCount} not connected"))
         if (fleet.sshLaunchCount > 0) {
-            add("${fleet.sshLaunchCount} ${if (fleet.sshLaunchCount == 1) "launch" else "launches"} on SSH hosts as last reported")
+            add(tr("${fleet.sshLaunchCount} ${if (fleet.sshLaunchCount == 1) "launch" else "launches"} on SSH hosts as last reported"))
         }
-        if (fleet.checkingRemoteHosts) add("Checking SSH hosts and cloud machines…")
+        if (fleet.checkingRemoteHosts) add(tr("Checking SSH hosts and cloud machines…"))
     }
     val valueStyle = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = GoatTokens.TabularFontFeature)
 
@@ -265,6 +270,7 @@ private fun UsageFleetGraph(
     selectedMachineId: String?,
     onToggleMachine: (String) -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val visible = machines.take(MAX_ORBIT_NODES)
 
@@ -308,7 +314,7 @@ private fun UsageFleetGraph(
                         .size(GoatTokens.MinTouchTarget)
                         .semantics {
                             selected = isSelected
-                            contentDescription = "${machine.label}, ${fleetMachineWorkSummary(machine)}"
+                            contentDescription = "${machine.label}, ${fleetMachineWorkSummary(machine, tr)}"
                         }
                         .clickable(role = Role.Button) { onToggleMachine(machine.id) },
                 ) {
@@ -345,18 +351,19 @@ private fun HubNoticeCard(
     notice: UsageHubAccessNotice,
     onOpenScanQr: ((environmentId: String) -> Unit)?,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     UsageInsetCard {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(notice.environmentLabel, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-            Text(notice.message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+            Text(tr(notice.message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
             if (onOpenScanQr != null) {
                 Button(
                     onClick = { onOpenScanQr(notice.environmentId) },
                     colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
-                    Text("Scan new QR", style = MaterialTheme.typography.labelLarge)
+                    Text(tr("Scan new QR"), style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -370,6 +377,7 @@ private fun FleetEmptyCard(
     actionLabel: String,
     onAction: (() -> Unit)?,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     UsageInsetCard {
         Column(
@@ -377,15 +385,15 @@ private fun FleetEmptyCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(title, style = MaterialTheme.typography.titleMedium, color = colors.foreground, textAlign = TextAlign.Center)
-            Text(detail, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted, textAlign = TextAlign.Center)
+            Text(tr(title), style = MaterialTheme.typography.titleMedium, color = colors.foreground, textAlign = TextAlign.Center)
+            Text(tr(detail), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted, textAlign = TextAlign.Center)
             if (onAction != null) {
                 Button(
                     onClick = onAction,
                     colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
-                    Text(actionLabel, style = MaterialTheme.typography.labelLarge)
+                    Text(tr(actionLabel), style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -398,12 +406,13 @@ private fun BusyMachineSection(
     limitLine: String?,
     onOpenThread: ((environmentId: String, threadId: String) -> Unit)?,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         UsageSectionHeader(
             title = machine.label,
             trailing = {
-                Text(fleetMachineWorkSummary(machine), style = MaterialTheme.typography.bodySmall.tabular(), color = colors.foregroundMuted)
+                Text(fleetMachineWorkSummary(machine, tr), style = MaterialTheme.typography.bodySmall.tabular(), color = colors.foregroundMuted)
             },
         )
         UsageInsetCard {
@@ -435,12 +444,13 @@ private fun FleetThreadRow(
     thread: UsageFleetThread,
     onOpenThread: ((environmentId: String, threadId: String) -> Unit)?,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val meta = buildList {
-        add(thread.state.label)
+        add(tr.phrase(thread.state.label))
         if (thread.agentLabel.isNotBlank()) add(thread.agentLabel)
         if (thread.subagentCount > 0) {
-            add("${thread.subagentCount} ${if (thread.subagentCount == 1) "subagent" else "subagents"}")
+            add(tr("${thread.subagentCount} ${if (thread.subagentCount == 1) "subagent" else "subagents"}"))
         }
     }.joinToString(" · ")
     val envId = thread.environmentId
@@ -463,6 +473,7 @@ private fun CloudRunsSection(
     runs: List<UsageFleetCloudRun>,
     onOpenThread: ((environmentId: String, threadId: String) -> Unit)?,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val running = runs.count { it.isRunning }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -470,7 +481,7 @@ private fun CloudRunsSection(
             title = providerLabel,
             trailing = {
                 Text(
-                    text = if (running > 0) "$running running" else "Idle",
+                    text = if (running > 0) tr("$running running") else tr("Idle"),
                     style = MaterialTheme.typography.bodySmall.tabular(),
                     color = colors.foregroundMuted,
                 )
@@ -481,7 +492,7 @@ private fun CloudRunsSection(
                 if (index > 0) HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
                 val envId = run.environmentId
                 val threadId = run.threadId
-                val meta = listOf(run.statusLabel, run.holderLabel, "by ${run.launcherLabel}")
+                val meta = listOf(tr.phrase(run.statusLabel), run.holderLabel, tr("Started by ${run.launcherLabel}"))
                     .filter { it.isNotBlank() }
                     .joinToString(" · ")
                 FleetListRow(
@@ -513,6 +524,7 @@ private fun QuietMachinesSection(
     limitsOn: (UsageFleetMachine) -> List<Pair<UsageProviderKind, Int>>,
     onOpenConnections: (() -> Unit)?,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         UsageSectionHeader(title = title)
@@ -521,11 +533,11 @@ private fun QuietMachinesSection(
                 if (index > 0) HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
                 val limitLine = fleetLimitLine(limitsOn(machine))
                 val meta = buildList {
-                    add(if (machine.answering) "Idle" else machine.connectionLabel.ifBlank { "Not connected" })
+                    add(if (machine.answering) tr("Idle") else machine.connectionLabel.ifBlank { tr("Not connected") })
                     machine.subtitle?.takeIf { it.isNotBlank() }?.let(::add)
                     limitLine?.let(::add)
                     machine.idleBillingOwner?.takeIf { it.isNotBlank() }?.let {
-                        add("Billing while idle · stop it from $it")
+                        add(tr("Billing while idle · stop it from $it"))
                     }
                 }.joinToString(" · ")
                 FleetListRow(
@@ -574,10 +586,10 @@ private fun machineToneColor(machine: UsageFleetMachine, colors: GoatColorTokens
     else -> colors.foregroundTertiary
 }
 
-private fun fleetMachineWorkSummary(machine: UsageFleetMachine): String {
+private fun fleetMachineWorkSummary(machine: UsageFleetMachine, tr: CopyTranslator): String {
     val parts = buildList {
-        if (machine.runningCount > 0) add("${machine.runningCount} running")
-        if (machine.attentionCount > 0) add("${machine.attentionCount} need you")
+        if (machine.runningCount > 0) add(tr("${machine.runningCount} running"))
+        if (machine.attentionCount > 0) add(tr("${machine.attentionCount} need you"))
     }
-    return if (parts.isNotEmpty()) parts.joinToString(" · ") else if (machine.answering) "Idle" else "Not connected"
+    return if (parts.isNotEmpty()) parts.joinToString(" · ") else tr(if (machine.answering) "Idle" else "Not connected")
 }

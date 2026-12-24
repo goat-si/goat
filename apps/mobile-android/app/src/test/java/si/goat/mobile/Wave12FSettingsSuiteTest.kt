@@ -215,7 +215,7 @@ class Wave12FSettingsSuiteTest {
         val connect = SettingsSurface.resolve(listOf(v1), SettingsScope())
         assertTrue(connect.showGoatConnectComingSoonRow)
         val connectRow = row(SettingsHub.build(connect, SettingsHubInputs()), "goat-connect")
-        assertEquals("GOAT Connect · Unavailable", connectRow.label)
+        assertEquals("Remote connection unavailable", connectRow.label)
         assertEquals("Connect with Tailscale for now.", connectRow.value)
         assertEquals("https://tailscale.com/kb/1017/install", connectRow.externalUrl)
 

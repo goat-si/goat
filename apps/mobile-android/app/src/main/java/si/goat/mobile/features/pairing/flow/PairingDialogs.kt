@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /** The RN `Dialog.alert` / `Dialog.confirm` calls of the pairing page, as Material alert dialogs (Dialog.android.tsx). */
 @Composable
@@ -17,12 +18,13 @@ internal fun PairingDialogs(
     onOpenSettings: () -> Unit,
     onConfirmCancelPairing: () -> Unit,
 ) {
+    val tr = appCopy()
     when (dialog) {
         null -> Unit
         is PairingDialog.RemoveOldHub -> PairingAlert(
-            title = "Remove ${dialog.hubLabel}?",
-            message = "The new hub is connected. ${dialog.notice}",
-            dismissLabel = "Keep ${dialog.hubLabel}",
+            title = tr("Remove ${dialog.hubLabel}?"),
+            message = tr("The new hub is connected. ${dialog.notice}"),
+            dismissLabel = tr("Keep ${dialog.hubLabel}"),
             onDismiss = { onConfirmRemoveOldHub(false) },
             confirmLabel = stringResource(R.string.action_remove),
             destructive = true,
@@ -45,13 +47,13 @@ internal fun PairingDialogs(
             onConfirm = onOpenSettings,
         )
         is PairingDialog.CancelPairing -> PairingAlert(
-            title = "Cancel pairing?",
+            title = tr("Cancel pairing?"),
             message = if (dialog.inCodeOrChecking) {
-                "Leaving now will cancel this verification code. You will need a new QR code from GOAT Desktop to pair."
+                tr("Leaving now will cancel this verification code. You will need a new QR code from GOAT Desktop to pair.")
             } else {
-                "Leaving now will cancel this pairing attempt."
+                tr("Leaving now will cancel this pairing attempt.")
             },
-            dismissLabel = "Keep waiting",
+            dismissLabel = tr("Keep waiting"),
             onDismiss = onDismiss,
             confirmLabel = stringResource(R.string.pairing_cancel),
             destructive = true,
@@ -70,6 +72,7 @@ private fun PairingAlert(
     onConfirm: () -> Unit,
     destructive: Boolean = false,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -78,13 +81,13 @@ private fun PairingAlert(
         containerColor = colors.card,
         confirmButton = {
             TextButton(onClick = onConfirm) {
-                Text(confirmLabel, style = PairingText.smMedium, color = if (destructive) colors.danger else colors.foreground)
+                Text(tr(confirmLabel), style = PairingText.smMedium, color = if (destructive) colors.danger else colors.foreground)
             }
         },
         dismissButton = dismissLabel?.let { label ->
             {
                 TextButton(onClick = onDismiss) {
-                    Text(label, style = PairingText.smMedium, color = colors.foreground)
+                    Text(tr(label), style = PairingText.smMedium, color = colors.foreground)
                 }
             }
         },

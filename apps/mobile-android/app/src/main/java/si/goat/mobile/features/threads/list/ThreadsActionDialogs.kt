@@ -52,6 +52,7 @@ import java.util.Locale
 import si.goat.mobile.designsystem.components.GoatSegmentedControl
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 private enum class CustomSnoozeDateSubPicker {
     DATE,
@@ -69,6 +70,7 @@ internal fun RenameThreadDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     var draft by remember(initialTitle) { mutableStateOf(initialTitle) }
     var localError by remember(initialTitle, externalError) { mutableStateOf(externalError) }
@@ -79,7 +81,7 @@ internal fun RenameThreadDialog(
         shape = RoundedCornerShape(24.dp),
         title = {
             Text(
-                text = "Rename thread",
+                text = tr("Rename thread"),
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.foreground,
             )
@@ -93,7 +95,7 @@ internal fun RenameThreadDialog(
                         localError = null
                     },
                     singleLine = true,
-                    placeholder = { Text("Thread title", color = colors.foregroundTertiary) },
+                    placeholder = { Text(tr("Thread title"), color = colors.foregroundTertiary) },
                     isError = localError != null,
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -107,11 +109,11 @@ internal fun RenameThreadDialog(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .semantics { contentDescription = "Rename thread title" },
+                        .semantics { contentDescription = tr("Rename thread title") },
                 )
                 if (!localError.isNullOrBlank()) {
                     Text(
-                        text = localError.orEmpty(),
+                        text = tr(localError.orEmpty()),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.danger,
                     )
@@ -120,7 +122,7 @@ internal fun RenameThreadDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = colors.foregroundMuted)
+                Text(tr("Cancel"), color = colors.foregroundMuted)
             }
         },
         confirmButton = {
@@ -128,7 +130,7 @@ internal fun RenameThreadDialog(
                 onClick = {
                     when (val res = resolveThreadTitleRename(draft, initialTitle)) {
                         ThreadTitleRenameResolution.RejectEmpty -> {
-                            localError = "Thread title cannot be empty."
+                            localError = tr("Thread title cannot be empty.")
                         }
                         ThreadTitleRenameResolution.Noop -> onDismiss()
                         is ThreadTitleRenameResolution.Rename -> onConfirm(res.title)
@@ -136,7 +138,7 @@ internal fun RenameThreadDialog(
                 },
             ) {
                 Text(
-                    text = "Rename",
+                    text = tr("Rename"),
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.foreground,
                 )
@@ -155,6 +157,7 @@ internal fun DeleteThreadConfirmDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -162,27 +165,27 @@ internal fun DeleteThreadConfirmDialog(
         shape = RoundedCornerShape(24.dp),
         title = {
             Text(
-                text = "Delete thread?",
+                text = tr("Delete thread?"),
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.foreground,
             )
         },
         text = {
             Text(
-                text = message,
+                text = tr(message),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
             )
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = colors.foregroundMuted)
+                Text(tr("Cancel"), color = colors.foregroundMuted)
             }
         },
         confirmButton = {
             TextButton(onClick = onConfirm) {
                 Text(
-                    text = "Delete",
+                    text = tr("Delete"),
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.danger,
                 )
@@ -205,6 +208,7 @@ internal fun CustomSnoozeDialog(
     zoneId: ZoneId = ZoneId.systemDefault(),
     locale: Locale = Locale.getDefault(),
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val is24Hour = remember(context) { runCatching { DateFormat.is24HourFormat(context) }.getOrDefault(false) }
@@ -276,7 +280,7 @@ internal fun CustomSnoozeDialog(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Text(
-                        text = "Custom snooze",
+                        text = tr("Custom snooze"),
                         style = MaterialTheme.typography.titleLarge,
                         color = colors.foreground,
                     )
@@ -349,7 +353,7 @@ internal fun CustomSnoozeDialog(
                                 ),
                                 modifier = Modifier
                                     .size(GoatTokens.MinTouchTarget)
-                                    .semantics { contentDescription = "Decrease duration" },
+                                    .semantics { contentDescription = tr("Decrease duration") },
                             ) {
                                 Text("−", style = MaterialTheme.typography.titleLarge)
                             }
@@ -370,7 +374,7 @@ internal fun CustomSnoozeDialog(
                                 ),
                                 modifier = Modifier
                                     .size(GoatTokens.MinTouchTarget)
-                                    .semantics { contentDescription = "Increase duration" },
+                                    .semantics { contentDescription = tr("Increase duration") },
                             ) {
                                 Text("+", style = MaterialTheme.typography.titleLarge)
                             }
@@ -394,7 +398,7 @@ internal fun CustomSnoozeDialog(
                 ) {
                     if (!errorMessage.isNullOrBlank()) {
                         Text(
-                            text = errorMessage.orEmpty(),
+                            text = tr(errorMessage.orEmpty()),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.danger,
                         )
@@ -404,7 +408,7 @@ internal fun CustomSnoozeDialog(
                         horizontalArrangement = Arrangement.End,
                     ) {
                         TextButton(onClick = onDismiss) {
-                            Text("Cancel", color = colors.foregroundMuted)
+                            Text(tr("Cancel"), color = colors.foregroundMuted)
                         }
                         TextButton(
                             onClick = {
@@ -429,7 +433,7 @@ internal fun CustomSnoozeDialog(
                             },
                         ) {
                             Text(
-                                text = "Snooze",
+                                text = tr("Snooze"),
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.foreground,
                             )
@@ -448,6 +452,7 @@ internal fun ThreadsActionAlertDialog(
     message: String,
     onDismiss: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -462,7 +467,7 @@ internal fun ThreadsActionAlertDialog(
         },
         text = {
             Text(
-                text = message,
+                text = tr(message),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
             )

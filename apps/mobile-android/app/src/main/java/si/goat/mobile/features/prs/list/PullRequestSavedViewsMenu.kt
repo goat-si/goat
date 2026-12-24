@@ -21,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Port of `apps/mobile/src/features/pull-requests/PullRequestSavedViewsMenu.tsx:21-196`.
@@ -35,6 +36,7 @@ fun PullRequestSavedViewsChip(
     onDeleteView: (PullRequestSavedView) -> Unit,
     onRequestClearUnreadable: () -> Unit,
 ) {
+    val tr = appCopy()
     var expanded by remember { mutableStateOf(false) }
     val scope = PullRequestSavedViewScope(
         environmentId = uiState.selectedEnvironmentId,
@@ -48,11 +50,11 @@ fun PullRequestSavedViewsChip(
 
     val nodes = buildList {
         if (uiState.savedViewsStatus == SavedViewsStatus.OVERFLOW) {
-            add(PullRequestMenuNode("overflow-notice", "Some saved views are not shown.", enabled = false))
+            add(PullRequestMenuNode("overflow-notice", tr("Some saved views are not shown."), enabled = false))
         }
         if (uiState.savedViewsStatus == SavedViewsStatus.UNREADABLE) {
-            add(PullRequestMenuNode("unreadable-notice", "Saved views could not be read.", enabled = false))
-            add(PullRequestMenuNode("clear", "Clear saved views", destructive = true, enabled = !disabledAll))
+            add(PullRequestMenuNode("unreadable-notice", tr("Saved views could not be read."), enabled = false))
+            add(PullRequestMenuNode("clear", tr("Clear saved views"), destructive = true, enabled = !disabledAll))
         }
         uiState.savedViews.forEach { view ->
             add(
@@ -61,6 +63,7 @@ fun PullRequestSavedViewsChip(
                     title = view.name,
                     checked = selectedView?.id == view.id && !modified,
                     enabled = !disabledAll,
+                    isName = true,
                 ),
             )
         }
@@ -68,35 +71,35 @@ fun PullRequestSavedViewsChip(
         add(
             PullRequestMenuNode(
                 id = "save",
-                title = if (limitReached) "Limit reached, delete a view first" else "Save current view…",
+                title = if (limitReached) tr("Limit reached, delete a view first") else tr("Save current view…"),
                 enabled = !disabledAll && uiState.savedViewsStatus != SavedViewsStatus.UNREADABLE && !limitReached,
             ),
         )
         if (selectedView != null) {
             if (modified) {
-                add(PullRequestMenuNode("update", "Update saved view", enabled = !disabledAll))
+                add(PullRequestMenuNode("update", tr("Update saved view"), enabled = !disabledAll))
             }
-            add(PullRequestMenuNode("rename", "Rename view…", enabled = !disabledAll))
-            add(PullRequestMenuNode("delete", "Delete view", destructive = true, enabled = !disabledAll))
+            add(PullRequestMenuNode("rename", tr("Rename view…"), enabled = !disabledAll))
+            add(PullRequestMenuNode("delete", tr("Delete view"), destructive = true, enabled = !disabledAll))
         }
     }
 
     val chipLabel = if (selectedView != null) {
         "${selectedView.name}${if (modified) " *" else ""}"
     } else {
-        "Views"
+        tr("Views")
     }
 
     Box {
         PullRequestFilterChip(
             label = chipLabel,
             selected = selectedView != null,
-            accessibilityLabel = "Saved pull request views",
+            accessibilityLabel = tr("Saved pull request views"),
             onClick = { expanded = true },
         )
         PullRequestNestedMenu(
             expanded = expanded,
-            title = "Saved pull request views",
+            title = tr("Saved pull request views"),
             nodes = nodes,
             onDismiss = { expanded = false },
             onSelect = { id ->
@@ -123,6 +126,7 @@ fun PullRequestSavedViewNameDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
+    val tr = appCopy()
     var text by remember(initialValue) { mutableStateOf(initialValue) }
     val colors = GoatTheme.colors
     AlertDialog(
@@ -130,7 +134,7 @@ fun PullRequestSavedViewNameDialog(
         containerColor = colors.card,
         shape = RoundedCornerShape(GoatTokens.CardRadius),
         title = {
-            Text(title, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+            Text(tr(title), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
         },
         text = {
             Column {
@@ -139,7 +143,7 @@ fun PullRequestSavedViewNameDialog(
                     onValueChange = { text = it.take(PULL_REQUEST_VIEW_NAME_MAX_LENGTH + 10) },
                     singleLine = true,
                     placeholder = {
-                        Text("View name", color = colors.foregroundTertiary)
+                        Text(tr("View name"), color = colors.foregroundTertiary)
                     },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = colors.focus,
@@ -173,17 +177,18 @@ fun PullRequestConfirmDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.card,
         shape = RoundedCornerShape(GoatTokens.CardRadius),
-        title = { Text(title, style = MaterialTheme.typography.titleMedium, color = colors.foreground) },
-        text = { Text(message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
+        title = { Text(tr(title), style = MaterialTheme.typography.titleMedium, color = colors.foreground) },
+        text = { Text(tr(message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
         confirmButton = {
             TextButton(onClick = onConfirm) {
                 Text(
-                    confirmText,
+                    tr(confirmText),
                     style = MaterialTheme.typography.labelLarge,
                     color = if (destructive) colors.danger else colors.foreground,
                 )
@@ -203,13 +208,14 @@ fun PullRequestAlertDialog(
     message: String,
     onDismiss: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.card,
         shape = RoundedCornerShape(GoatTokens.CardRadius),
-        title = { Text(title, style = MaterialTheme.typography.titleMedium, color = colors.foreground) },
-        text = { Text(message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
+        title = { Text(tr(title), style = MaterialTheme.typography.titleMedium, color = colors.foreground) },
+        text = { Text(tr(message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
         confirmButton = {
             TextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.action_ok), style = MaterialTheme.typography.labelLarge, color = colors.foreground)

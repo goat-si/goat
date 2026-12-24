@@ -30,6 +30,7 @@ import si.goat.mobile.features.library.GoatMemoryClient
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.designsystem.l10n.appCopy
 
 enum class BotNoteHeldBackReason { ALIKE, TRUNCATED }
 
@@ -115,6 +116,7 @@ internal fun BotMemoryFooter(
     connected: Boolean,
     onDraftToBot: ((String) -> Unit)? = null,
 ) {
+    val tr = appCopy()
     val scope = rememberCoroutineScope()
     val navigator = LocalGoatNavigator.current
     val clipboard = LocalClipboardManager.current
@@ -131,7 +133,7 @@ internal fun BotMemoryFooter(
             navigator.navigate(GoatRoute.GoatBot(botId = null, rosterEnvironmentId = environmentId))
         } else {
             clipboard.setText(AnnotatedString(draft))
-            feedback = "Copied request for GOAT Bot."
+            feedback = tr("Copied request for GOAT Bot.")
         }
     }
 
@@ -139,7 +141,7 @@ internal fun BotMemoryFooter(
     DisposableEffect(controller, connected) { onDispose { controller.cancel() } }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("GOAT Bot uses notes from its next conversation session. Notes are shared with Slack and iMessage.", style = MaterialTheme.typography.bodyMedium)
+        Text(tr("GOAT Bot uses notes from its next conversation session. Notes are shared with Slack and iMessage."), style = MaterialTheme.typography.bodyMedium)
         feedback?.let { msg ->
             Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         }
@@ -157,13 +159,13 @@ internal fun BotMemoryFooter(
                 val heldBackByIndex = remember(result) { computeBotNotesHeldBack(result.notes, result.truncated) }
                 var showReplaced by remember(environmentId) { mutableStateOf(false) }
                 if (result.truncated) {
-                    Text("memory.md is larger than 64 KB, so this list shows only complete notes from its newest 64 KB. The rest of the file is unchanged.")
+                    Text(tr("memory.md is larger than 64 KB, so this list shows only complete notes from its newest 64 KB. The rest of the file is unchanged."))
                 }
                 if (result.notes.isEmpty()) {
                     if (result.truncated) Text(libraryText("No complete note fits in the newest 64 KB of memory.md."))
                     else {
                         Text(libraryText("No notes yet"), style = MaterialTheme.typography.titleMedium)
-                        Text("Ask GOAT Bot to remember a standing rule.")
+                        Text(tr("Ask GOAT Bot to remember a standing rule."))
                     }
                 } else if (current.isEmpty()) {
                     Text(libraryText("No current notes."))
@@ -175,7 +177,7 @@ internal fun BotMemoryFooter(
                         onDraft = sendDraft,
                         onCopy = { copied ->
                             clipboard.setText(AnnotatedString(copied))
-                            feedback = "Copied note text."
+                            feedback = tr("Copied note text.")
                         },
                     )
                 }
@@ -190,7 +192,7 @@ internal fun BotMemoryFooter(
                 if (showReplaced) {
                     replaced.forEach { note ->
                         Column {
-                            Text(note.date ?: "Undated")
+                            Text(note.date ?: tr("Undated"))
                             note.sourceLabel?.let { Text(it) }
                             Text(note.text)
                             val replacement = result.notes.firstOrNull { it.index == note.replacedBy }
@@ -213,10 +215,11 @@ private fun BotMemoryNoteRow(
     onDraft: (String) -> Unit,
     onCopy: (String) -> Unit,
 ) {
+    val tr = appCopy()
     var editingWording by remember(note.index, note.text) { mutableStateOf<String?>(null) }
     var forgettingHeldBack by remember(note.index, note.text) { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(note.date ?: "Undated", style = MaterialTheme.typography.bodySmall)
+        Text(note.date ?: tr("Undated"), style = MaterialTheme.typography.bodySmall)
         note.sourceLabel?.let { Text(it) }
         Text(note.text)
         note.replaces?.let { Text(libraryFormat("Replaces: “{text}”", "text" to it)) }
@@ -254,7 +257,7 @@ private fun BotMemoryNoteRow(
                     onValueChange = { editingWording = it },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .semantics { contentDescription = "New wording" },
+                        .semantics { contentDescription = tr("New wording") },
                     minLines = 1,
                     maxLines = 4,
                 )

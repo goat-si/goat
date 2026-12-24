@@ -24,6 +24,7 @@ import si.goat.mobile.designsystem.components.GoatInboxQuestionOption
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.bots.botPlainLine
 import si.goat.mobile.features.bots.RoutedMarkdown
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /** RN InboxTabScreen.tsx:1115-1200, 1375-1584. */
 @Composable
@@ -38,6 +39,7 @@ fun InboxRequestBody(
     decisionsRoute: Boolean = false,
     onOpenSideChat: ((threadId: String) -> Unit)? = null,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     InboxRequestEffect(item, actions)
     val busy = item.responding || item.id in state.busy
@@ -48,15 +50,15 @@ fun InboxRequestBody(
             InboxQueueKind.APPROVAL -> {
                 if (focus) {
                     val (badge, title) = inboxFocusApprovalHeading(item)
-                    Text(badge, style = MaterialTheme.typography.labelMedium, color = colors.attention)
-                    Text(title, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+                    Text(tr.phrase(badge), style = MaterialTheme.typography.labelMedium, color = colors.attention)
+                    Text(tr.phrase(title), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                 }
                 item.detail?.let { Text(it, color = colors.foreground, style = MaterialTheme.typography.bodyMedium) }
                 item.approvalReason?.let { Text(it, color = colors.foregroundMuted, style = MaterialTheme.typography.bodySmall) }
                 if (focus) item.approvalFullAccessOverride?.let { reason ->
                     var expanded by remember(item.id, item.requestId) { mutableStateOf(false) }
                     GoatInboxLink(stringResource(R.string.inbox_queue_full_access_question), expanded = expanded) { expanded = !expanded }
-                    if (expanded) Text(inboxFullAccessExplanation(reason), style = MaterialTheme.typography.bodySmall,
+                    if (expanded) Text(tr.phrase(inboxFullAccessExplanation(reason)), style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted)
                 }
                 val capability = item.isApprovalLive(grouped = !focus)
@@ -67,7 +69,7 @@ fun InboxRequestBody(
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     options.forEach { option ->
-                        val label = if (!focus) groupedApprovalLabel(option) else option.label
+                        val label = if (!focus) groupedApprovalLabel(option) else tr.phrase(option.label)
                         GoatInboxActionPill(label, option.decision == "accept", enabled = enabled && capability) { onApprove(option.decision) }
                     }
                 }
@@ -140,7 +142,7 @@ fun InboxRequestBody(
                 ) { actions.secret(item, InboxSecretReply.Decline()) }
             }
         }
-        state.errors[item.id]?.let { GoatInboxError(it) }
+        state.errors[item.id]?.let { GoatInboxError(tr.phrase(it)) }
         if (!focus && onOpenThread != null) GoatInboxLink(stringResource(R.string.inbox_queue_open_thread), onClick = onOpenThread)
     }
 }

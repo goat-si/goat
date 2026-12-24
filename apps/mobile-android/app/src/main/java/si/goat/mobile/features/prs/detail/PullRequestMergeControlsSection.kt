@@ -74,25 +74,25 @@ internal fun PullRequestMergeControls(
     )
     val checkingStack = state.connected && state.supportsStackActions && !state.stackFresh && state.stackError == null
     val reason = when {
-        !state.connected -> "Reconnect to merge."
+        !state.connected -> tr("Reconnect to merge.")
         else -> PullRequestActionsLogic.mergeUnavailableReason(pr, state.permissions.canWrite, terminology)
             ?: when {
                 state.stack != null -> when {
-                    !state.supportsStackActions -> "This environment can display stacks but cannot merge them."
-                    !state.stackFresh -> "Refresh the stack before merging."
+                    !state.supportsStackActions -> tr("This environment can display stacks but cannot merge them.")
+                    !state.stackFresh -> tr("Refresh the stack before merging.")
                     else -> scope?.reason
                 }
                 !canMergeSingle -> if (state.stackError != null) {
-                    "Couldn't check stack membership. Refresh before merging."
+                    tr("Couldn't check stack membership. Refresh before merging.")
                 } else {
-                    "Checking stack membership\u2026"
+                    tr("Checking stack membership\u2026")
                 }
                 else -> null
             }
     }
     val canMerge = !state.mergeBusy && method != null && reason == null
     val label = when {
-        method == null -> "Merge unavailable"
+        method == null -> tr("Merge unavailable")
         scope != null && scope.layers.size > 1 ->
             "${PullRequestActionsLogic.mergeMethodTitle(method)} stack (${scope.layers.size})"
         else -> PullRequestActionsLogic.mergeMethodTitle(method)
@@ -120,8 +120,8 @@ internal fun PullRequestMergeControls(
         PullRequestActionsLogic.canPerform(pr, autoAction)
 
     val buttonLabel = when {
-        state.mergeBusy || state.actionBusy -> "Working\u2026"
-        !state.connected -> "Reconnect to merge"
+        state.mergeBusy || state.actionBusy -> tr("Working\u2026")
+        !state.connected -> tr("Reconnect to merge")
         status != null -> status.label
         else -> label
     }

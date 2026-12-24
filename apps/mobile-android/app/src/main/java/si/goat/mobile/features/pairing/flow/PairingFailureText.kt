@@ -15,6 +15,7 @@ import si.goat.mobile.features.pairing.pairing.PAIRING_TAILNET_UNREACHABLE_COPY
 import si.goat.mobile.features.pairing.pairing.PairingDiagnosis
 import si.goat.mobile.features.pairing.pairing.PairingDiagnosticStepId
 import si.goat.mobile.features.pairing.pairing.PairingDiagnosticStepState
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /** The pairing state keeps English sentences, and the screen shows them in the person's language. */
 private val PAIRING_FAILURE_TEXT: Map<String, Int> = mapOf(
@@ -29,7 +30,7 @@ private val PAIRING_FAILURE_TEXT: Map<String, Int> = mapOf(
 )
 
 @Composable
-internal fun localizedPairingFailure(message: String): String = PAIRING_FAILURE_TEXT[message]?.let { stringResource(it) } ?: message
+internal fun localizedPairingFailure(message: String): String = PAIRING_FAILURE_TEXT[message]?.let { stringResource(it) } ?: appCopy()(message)
 
 @StringRes
 internal fun pairingStepTitleRes(id: PairingDiagnosticStepId, tailnet: Boolean): Int = when (id) {

@@ -124,7 +124,7 @@ enum class NewTaskFleetStatus(val label: String) {
     CONNECTING("Connecting"),
     OFFLINE("Offline"),
     SWITCHED_OFF("Switched off"),
-    UPDATE_NEEDED("Needs a GOAT 2 update"),
+    UPDATE_NEEDED("Needs a GOAT2 update"),
     ;
 
     /** RN newTaskFleetMachineSelectable: only an online or connecting machine can be picked. */
