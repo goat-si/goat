@@ -20,42 +20,48 @@ const CARD_STYLE: CSSProperties = {
   width: "100%",
 };
 
+/** The machine map's height for its width (fleetGraphSize in @goat2/client) and the 36px legend under it, so the machine
+ * list below does not move. */
+const FLEET_MAP_HEIGHT = "calc(clamp(340px, 42cqw, 420px) + 36px)";
+
 export function FleetLoadingSkeleton() {
   const tr = useWebT();
   return (
     <div
       role="status"
       aria-busy="true"
-      aria-label={tr("fleet.status.loadingAria")}
       data-fleet-loading=""
-      style={{ display: "flex", flexDirection: "column", gap: 16, width: "100%" }}
+      style={{ display: "flex", flexDirection: "column", width: "100%" }}
     >
       <span className="sr-only">{tr("fleet.status.loadingAria")}</span>
       <div
         data-goat-skeleton-delay=""
         aria-hidden="true"
-        style={{ display: "flex", flexDirection: "column", gap: 16, width: "100%" }}
+        style={{ display: "flex", flexDirection: "column", containerType: "inline-size", gap: 20, width: "100%" }}
       >
         <div
           style={{
             ...STRIP_SURFACE,
             display: "flex",
             gap: 16,
-            padding: "10px 14px",
+            alignItems: "center",
+            boxSizing: "border-box",
+            height: 36,
+            padding: "0 14px",
           }}
         >
           <span className="goat2-skeleton-bar" style={{ height: 14, width: 120 }} />
           <span className="goat2-skeleton-bar" style={{ height: 14, width: 148 }} />
         </div>
 
-        <div style={{ ...CARD_STYLE, display: "flex", flexDirection: "column", gap: 14, minHeight: 168 }}>
+        <div style={{ ...CARD_STYLE, display: "flex", flexDirection: "column", gap: 14, height: FLEET_MAP_HEIGHT }}>
           <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between", gap: 12 }}>
             <span className="goat2-skeleton-bar" style={{ height: 14, width: 136 }} />
-            <span className="goat2-skeleton-bar" style={{ height: 24, width: 88, borderRadius: 8 }} />
+            <span className="goat2-skeleton-bar" style={{ height: 24, width: 88, borderRadius: "var(--radius-control)" }} />
           </div>
           <div style={{ alignItems: "center", display: "flex", flex: 1, justifyContent: "center", gap: 28, paddingBlock: 16 }}>
-            <span className="goat2-skeleton-bar" style={{ borderRadius: 12, height: 48, width: 124 }} />
-            <span className="goat2-skeleton-bar" style={{ borderRadius: 12, height: 48, width: 124 }} />
+            <span className="goat2-skeleton-bar" style={{ borderRadius: "var(--radius-row)", height: 48, width: 124 }} />
+            <span className="goat2-skeleton-bar" style={{ borderRadius: "var(--radius-row)", height: 48, width: 124 }} />
           </div>
         </div>
 
@@ -73,7 +79,7 @@ export function FleetLoadingSkeleton() {
               }}
             >
               <div style={{ alignItems: "center", display: "flex", gap: 10, flex: 1, minWidth: 0 }}>
-                <span className="goat2-skeleton-bar" style={{ borderRadius: 8, flexShrink: 0, height: 28, width: 28 }} />
+                <span className="goat2-skeleton-bar" style={{ borderRadius: "var(--radius-control)", flexShrink: 0, height: 28, width: 28 }} />
                 <div style={{ display: "flex", flexDirection: "column", gap: 6, flex: 1, maxWidth: 220 }}>
                   <span className="goat2-skeleton-bar" style={{ height: 13, width: index === 0 ? "66%" : "52%" }} />
                   <span className="goat2-skeleton-bar" style={{ height: 11, width: index === 0 ? "48%" : "38%" }} />

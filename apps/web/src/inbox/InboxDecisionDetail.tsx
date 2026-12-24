@@ -534,7 +534,7 @@ export function InboxDetail({
   const hasActiveFilter = filter !== "all" || query.trim().length > 0;
 
   if (selectedEntry === null) {
-    if (snapshot.isLoading) {
+    if (snapshot.isLoading || (source.loading && !hasUnfilteredItems)) {
       return <InboxDetailLoadingSkeleton />;
     }
 
