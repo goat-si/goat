@@ -586,7 +586,7 @@ function ImageTab({ theme, webT, onChange }: TabProps) {
             className="settings-slider min-w-0 flex-1"
             style={{ ["--settings-slider-progress" as string]: `${Math.round(opacity * 100)}%` }}
           />
-          <output className="w-10 text-end text-xs tabular-nums">{Math.round(opacity * 100)}%</output>
+          <output className="theme-studio-percent w-10 text-xs tabular-nums">{Math.round(opacity * 100)}%</output>
         </label>
       ) : null}
       {error ? <p role="alert" className="m-0 text-xs text-destructive">{error}</p> : null}
