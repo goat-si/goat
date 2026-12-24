@@ -437,6 +437,14 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
         const bots = options.readBots?.() ?? {};
         const bot = options.rows.find((row) => row.threadId === event.threadId);
         const pool = options.readPool?.();
+        // P15: a remote thread docked back from a popout before its card arrived opens on that machine by inference;
+        // RemoteThreadPending may move it to the machine locate_thread names, as a link opened in the thread would.
+        // #5910: a link to a thread this app does not hold shows not-found, never the new-thread composer.
+        const markUnknown = () => {
+          if (cards[event.threadId] !== undefined) return;
+          if (threadKeyNodeId(event.threadId) !== null) markInferredThreadKey(event.threadId);
+          markLinkedThreadKey(event.threadId);
+        };
         const host = event.panel || event.panelTab !== undefined ? rightPanelHost() : null;
         if (host) {
           // A tab clicked in another window, saved (web) or handed over (desktop): the thread opens with its panel, a
@@ -444,15 +452,12 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
           const ref = rightPanelThreadRef(event.threadId);
           const surface = event.panelTab === undefined ? null : decodePanelTab(ref, event.panelTab);
           if (surface) useRightPanelStore.getState().showSurface(ref, surface);
+          if (!bot) markUnknown();
           host.openThread(ref);
         } else if (bot && !pool) {
           setUi({ mode: "bots", botId: bot.botId, panelThreadId: null });
         } else {
-          // P15: a remote thread docked back from a popout before its card arrived opens on that machine by inference;
-          // RemoteThreadPending may move it to the machine locate_thread names, as a link opened in the thread would.
-          if (cards[event.threadId] === undefined && threadKeyNodeId(event.threadId) !== null) markInferredThreadKey(event.threadId);
-          // #5910: a link to a thread this app does not hold shows not-found, never the new-thread composer.
-          if (cards[event.threadId] === undefined) markLinkedThreadKey(event.threadId);
+          markUnknown();
           setUi(openThreadPatch(event.threadId, { cards, bots }, pool));
         }
         revealWindow();

@@ -550,7 +550,8 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     } else {
       useDiffPanelStore.getState().selectTurn(threadRef, hostRunId, filePath);
     }
-    showDiffTab(sourceItem ? null : { runId: hostRunId, filePath });
+    // Another window does not know which edit was picked, so there the turn's diff opens at that file.
+    showDiffTab({ runId: hostRunId, filePath });
     onShowTurnDiff?.();
   });
   const effectiveOpenTurnDiff = onOpenTurnDiffProp !== undefined || ((variant === "thread" || onShowTurnDiff !== undefined) && Boolean(cwd))

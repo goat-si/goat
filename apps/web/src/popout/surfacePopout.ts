@@ -2,7 +2,7 @@
 // Kept intentionally tiny (leaf imports only) so entry points in FileViewMenu, DiffPanelShell, and
 // ThreadTerminalDrawer add zero heavy dependencies to the main entry or terminal first-frame bundles.
 import { createContext, useContext } from "react";
-import { pointReservedTab, type ReservedTab } from "../auth/browserTab.ts";
+import { closeReservedTab, type ReservedTab } from "../auth/browserTab.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import { threadPopoutRefOfKey, threadPopoutsBridge } from "../desktop/threadPopouts.ts";
 import { hostAuthToken } from "../host/hostHttpBase.ts";
@@ -153,6 +153,18 @@ function sameHostUrl(path: string, loc: Pick<Location, "origin" | "search">, aut
   return url.toString();
 }
 
+/** Points a tab opened during the click at this app's own page. It keeps its opener, which Return to main goes back to. */
+function pointOwnTab(tab: ReservedTab | null | undefined, url: string): boolean {
+  if (!tab || tab.closed) return false;
+  try {
+    tab.location.replace(url);
+    return true;
+  } catch {
+    closeReservedTab(tab);
+    return false;
+  }
+}
+
 function popupBlocked(): void {
   toastManager.add({
     type: "info",
@@ -167,7 +179,7 @@ export function openThreadInNewTab(key: string, options?: { readonly panel?: boo
   const url = new URL(threadAppLinkUrl({ kind: "origin", origin: window.location.origin }, threadId, machineId));
   if (options?.panel) url.searchParams.set("panel", "1");
   const target = sameHostUrl(url.pathname + url.search, window.location, hostAuthToken());
-  if (pointReservedTab(options?.into ?? null, target)) return;
+  if (pointOwnTab(options?.into, target)) return;
   if (window.open(target, "_blank") === null) popupBlocked();
 }
 
@@ -223,7 +235,7 @@ export async function popOutSurface(input: SurfacePopoutOpenInput): Promise<bool
     const url = buildWebSurfacePopoutUrl(ref, window.location, hostAuthToken());
     const size = WEB_POPOUT_SIZES[ref.surface];
     // Same-origin popup: omit noopener so popup-blocking returns null reliably and Return-to-main can focus opener.
-    if (pointReservedTab(input.into ?? null, url)) return true;
+    if (pointOwnTab(input.into, url)) return true;
     const popup = input.asTab ? window.open(url, "_blank") : window.open(url, webPopoutWindowName(ref), `popup=yes,width=${size.width},height=${size.height}`);
     if (popup === null) {
       popupBlocked();

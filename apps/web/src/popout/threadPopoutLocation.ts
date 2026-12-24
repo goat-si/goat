@@ -192,6 +192,8 @@ export function parseThreadPopoutLocation(pathname: string | undefined, search: 
       parsed.terminalId ?? "",
       parsed.diffScope ?? "",
       parsed.turnId ?? "",
+      // Added only when set, so a window opened before keeps its key.
+      ...(parsed.line === undefined && parsed.baseRef === undefined ? [] : [parsed.line ?? "", parsed.baseRef ?? ""]),
     ]),
   );
   return {

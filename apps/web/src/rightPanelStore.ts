@@ -749,7 +749,10 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => {
             const next = upsertSurface(current, surface);
-            return { ...next, surfaces: next.surfaces.map((entry) => (entry.id === surface.id ? surface : entry)) };
+            const existing = current.surfaces.find((entry) => entry.id === surface.id);
+            // The other window counts its own reveals; this one's viewer scrolls only for a new number.
+            const shown = surface.kind === "file" && existing?.kind === "file" ? { ...surface, revealRequestId: existing.revealRequestId + 1 } : surface;
+            return { ...next, surfaces: next.surfaces.map((entry) => (entry.id === surface.id ? shown : entry)) };
           }),
         ),
       openDiff: (ref, sourceThreadId) =>

@@ -16,12 +16,14 @@ const reveal = vi.fn();
 const openThread = vi.fn();
 const open = vi.fn();
 let here: typeof shown | null = shown;
+let view = { key: "overview", panel: false };
 let uninstall = () => {};
 
 beforeEach(() => {
   here = shown;
+  view = { key: "overview", panel: false };
   useRightPanelStore.setState({ byThreadKey: {}, userActionRevisionByThreadKey: {} });
-  uninstall = installRightPanelHost({ panelRef: () => here, reveal, openThread });
+  uninstall = installRightPanelHost({ panelRef: () => here, reveal, view: () => view, openThread });
   vi.stubGlobal("open", open.mockReturnValue({ focus: () => {} }));
 });
 afterEach(() => {
@@ -74,6 +76,35 @@ it("a search that answers after the person went to another thread opens nothing 
   expect(openThread).not.toHaveBeenCalled();
   expect(reveal).not.toHaveBeenCalled();
   expect(panel(shown).activeSurfaceId).toBe("file:src/http.ts");
+});
+
+it("a search that answers after the person opened a worker leaves the worker on screen", async () => {
+  let answer = (_path: string | null) => {};
+  const lookup = new Promise<string | null>((resolve) => { answer = resolve; });
+  const done = openFileAfterLookup({ panelRef: shown, written: "http.ts", line: 2, lookup, isLatest: () => true });
+  view = { key: "worker", panel: false };
+  answer("src/http.ts");
+  await done;
+  expect(reveal).not.toHaveBeenCalled();
+  expect(panel(shown).surfaces).toEqual([]);
+});
+
+it("web: a tab waiting for its file closes when the thread was opened here meanwhile", async () => {
+  const close = vi.fn();
+  open.mockReturnValue({ closed: false, opener: null, location: { replace: vi.fn() }, close });
+  const done = openFileAfterLookup({ panelRef: other, written: "http.ts", line: 2, lookup: Promise.resolve("src/http.ts"), isLatest: () => true });
+  here = other;
+  await done;
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(panel(other).activeSurfaceId).toBe("file:src/http.ts");
+});
+
+it("a handed-over file scrolls again in a window that already shows it", () => {
+  const store = useRightPanelStore.getState();
+  store.openFile(shown, "a.ts", 3);
+  const before = panel(shown).surfaces[0] as { revealRequestId: number };
+  store.showSurface(shown, { id: "file:a.ts", kind: "file", relativePath: "a.ts", revealLine: 90, revealRequestId: before.revealRequestId });
+  expect(panel(shown).surfaces).toMatchObject([{ revealLine: 90, revealRequestId: before.revealRequestId + 1 }]);
 });
 
 it("web: a searched file's tab is opened during the click and pointed at the match", async () => {

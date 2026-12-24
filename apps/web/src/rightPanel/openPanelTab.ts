@@ -3,7 +3,7 @@
 // itself with the tab open (a new browser tab on the web, the main window on Desktop). Web links have their own
 // fallback, the system browser (browser/useOpenLink.ts).
 import type { RunId, ScopedThreadRef } from "@goat2/contracts";
-import type { ReservedTab } from "../auth/browserTab.ts";
+import { closeReservedTab, type ReservedTab } from "../auth/browserTab.ts";
 import { threadPopoutsBridge } from "../desktop/threadPopouts.ts";
 import { isValidSurfaceTargetPath, openThreadInNewTab, popOutSurface } from "../popout/surfacePopout.ts";
 import { useRightPanelStore } from "../rightPanelStore.ts";
@@ -16,7 +16,11 @@ export function openPanelTab(ref: ScopedThreadRef, open: (store: PanelStore) => 
   const shown = canShowRightPanel(ref);
   open(useRightPanelStore.getState());
   const host = rightPanelHost();
-  if (shown) host?.reveal();
+  if (shown) {
+    // The person opened this thread here while the tab waited for its file.
+    closeReservedTab(into ?? null);
+    host?.reveal();
+  }
   else if (threadPopoutsBridge() === null) openThreadInNewTab(ref.threadId, { panel: true, into });
   else host?.openThread(ref);
 }

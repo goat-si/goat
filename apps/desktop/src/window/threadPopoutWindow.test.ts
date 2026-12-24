@@ -14,6 +14,7 @@ import {
 import {
   createThreadPopoutManager,
   MAX_THREAD_POPOUTS,
+  parsePopoutDock,
   parseThreadPopoutRef,
   parseThreadPopoutRequest,
   THREAD_POPOUT_CASCADE,
@@ -618,5 +619,14 @@ describe("file windows at a line and diff windows per turn", () => {
     assert.equal(key({ ...file, line: 10 }), key({ ...file, line: 10 }));
     assert.notEqual(key({ ...diff, turnId: "run-1" }), key({ ...diff, turnId: "run-2" }));
     assert.notEqual(key({ ...diff, diffScope: "branch", baseRef: "main" }), key({ ...diff, diffScope: "branch", baseRef: "dev" }));
+  });
+});
+
+describe("handing a tab from a popout to the main window", () => {
+  it("keeps the popout only while docking, and takes a tab only as bounded text", () => {
+    assert.deepEqual(parsePopoutDock({ dock: true }), { dock: true, keepOpen: false, tab: {} });
+    assert.deepEqual(parsePopoutDock({ keepOpen: true }), { dock: false, keepOpen: false, tab: {} });
+    assert.deepEqual(parsePopoutDock({ dock: true, keepOpen: true, panelTab: "{}" }), { dock: true, keepOpen: true, tab: { panelTab: "{}" } });
+    for (const panelTab of [{}, 1, "x".repeat(16_385)]) assert.deepEqual(parsePopoutDock({ dock: true, panelTab }).tab, {});
   });
 });

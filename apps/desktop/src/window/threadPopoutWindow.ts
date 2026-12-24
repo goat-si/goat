@@ -211,6 +211,20 @@ export function parseThreadPopoutRef(raw: unknown): ThreadPopoutRef | null {
   };
 }
 
+/** A handed right panel tab is one surface's JSON; the main page checks it (apps/web rightPanel/panelHandoff.ts). */
+const MAX_PANEL_TAB_LENGTH = 16_384;
+
+/** What a popout's close request asks besides closing: dock shows the thread in the main window, keepOpen (only with it)
+ * leaves the popout, and tab is the right panel tab the main window opens with the thread. */
+export function parsePopoutDock(raw: unknown): { readonly dock: boolean; readonly keepOpen: boolean; readonly tab: { readonly panelTab?: string } } {
+  const { dock, keepOpen, panelTab } = raw as Record<string, unknown>;
+  return {
+    dock: dock === true,
+    keepOpen: dock === true && keepOpen === true,
+    tab: typeof panelTab === "string" && panelTab.length <= MAX_PANEL_TAB_LENGTH ? { panelTab } : {},
+  };
+}
+
 const finite = (value: unknown, min: number, max: number): value is number =>
   typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
 

@@ -235,7 +235,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const responsiveRightPanel = useResponsiveSidebar(ui.panelOpen, toggleDesktopRightPanel, () => setUi({ panelOpen: true }), { query: botPanelQuery, sheetSelector: BOT_PANEL_SHEET_SELECTOR });
   const toggleBotRightPanel = responsiveRightPanel.toggle;
   const closeRightPanelOverlay = responsiveRightPanel.closeOverlay;
-  const { showBotThreadPanel, installPanelHost, botAgentsSurface } = useWorkspacePanelHost({ ui, setUi, rows, bot, botPanelThreadId, client, setBotDiffThreadId, openOverlay: responsiveRightPanel.openOverlay });
+  const { showBotThreadPanel, installPanelHost, botAgentsSurface } = useWorkspacePanelHost({ ui, setUi, rows, bot, botPanelThreadId, client, botDiffThreadId, setBotDiffThreadId, openOverlay: responsiveRightPanel.openOverlay });
   const splitThreadId = ui.splitThreadId;
   // Switching the thread of an open split keeps the message the split was first opened from: Close returns there.
   const openSplitDialog = useStableCallback(() => {

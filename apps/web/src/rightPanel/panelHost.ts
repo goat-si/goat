@@ -10,6 +10,8 @@ export interface RightPanelHost {
   readonly panelRef: () => ScopedThreadRef | null;
   /** Shows that panel. The thread view follows the store by itself; Bot Chat swaps its overview for it. */
   readonly reveal: () => void;
+  /** What the person is looking at: `key` changes when they go elsewhere, `panel` says that panel is on screen. */
+  readonly view: () => { readonly key: string; readonly panel: boolean };
   /** Shows this thread with its panel in the app's main window. */
   readonly openThread: (ref: ScopedThreadRef) => void;
 }

@@ -36,7 +36,7 @@ const UNSAVED = { getItem: () => null, setItem: () => undefined, removeItem: () 
 
 export function installPopoutPanelHost(): () => void {
   if (threadPopoutsBridge() !== null) useRightPanelStore.persist.setOptions({ storage: UNSAVED });
-  const uninstall = installRightPanelHost({ panelRef: () => null, reveal: () => undefined, openThread: openThreadWithTab });
+  const uninstall = installRightPanelHost({ panelRef: () => null, reveal: () => undefined, view: () => ({ key: "popout", panel: false }), openThread: openThreadWithTab });
   setGoat2Navigator(({ to }) => {
     const match = /^\/([^/]+)\/([^/]+)$/.exec(to ?? "");
     if (!match?.[1] || !match[2] || match[1] === "settings") return;

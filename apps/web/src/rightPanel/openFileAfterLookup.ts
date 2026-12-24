@@ -40,7 +40,11 @@ export async function openFileAfterLookup(input: {
   const panel = () => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, panelRef);
   // Another tab the person opens or picks while the search runs, or a panel they close, is where they want to be.
   const clicked = panel();
-  const stillHere = () => isLatest() && panel().activeSurfaceId === clicked.activeSurfaceId && panel().isOpen === clicked.isOpen;
+  const view = () => (canShowRightPanel(panelRef) ? rightPanelHost()?.view() : undefined);
+  const clickedView = view();
+  // In Bot Chat the panel shares its place with the overview, a worker and a thread beside the chat.
+  const wentElsewhere = () => view() !== undefined && view()?.key !== clickedView?.key;
+  const stillHere = () => isLatest() && !wentElsewhere() && panel().activeSurfaceId === clicked.activeSurfaceId && panel().isOpen === clicked.isOpen;
   let early: { readonly surfaceId: string | null; readonly added: boolean } | null = null;
   const timer = setTimeout(() => {
     if (!stillHere()) return;
@@ -58,6 +62,6 @@ export async function openFileAfterLookup(input: {
     return;
   }
   // The person closed the tab or went elsewhere meanwhile: a late answer never moves them.
-  if (match === null || match === written || !panel().isOpen || panel().activeSurfaceId !== opened.surfaceId) return;
+  if (match === null || match === written || view()?.panel === false || !panel().isOpen || panel().activeSurfaceId !== opened.surfaceId) return;
   openHere(match, opened.added ? opened.surfaceId : null);
 }

@@ -14,7 +14,7 @@ import type { useUi } from "../ui-state/uiState.ts";
 
 type PanelRef = ReturnType<typeof rightPanelThreadRef>;
 
-export function useWorkspacePanelHost({ ui, setUi, rows, bot, botPanelThreadId, client, setBotDiffThreadId, openOverlay }: {
+export function useWorkspacePanelHost({ ui, setUi, rows, bot, botPanelThreadId, client, botDiffThreadId, setBotDiffThreadId, openOverlay }: {
   readonly ui: ReturnType<typeof useUi>[0];
   readonly setUi: ReturnType<typeof useUi>[1];
   readonly rows: ReadonlyArray<BotRowData>;
@@ -23,6 +23,7 @@ export function useWorkspacePanelHost({ ui, setUi, rows, bot, botPanelThreadId, 
   readonly botPanelThreadId: string | null;
   readonly client: HostClient;
   /** The bot thread whose own panel shows in place of the overview. */
+  readonly botDiffThreadId: string | null;
   readonly setBotDiffThreadId: (threadId: string | null) => void;
   readonly openOverlay: () => void;
 }) {
@@ -49,6 +50,11 @@ export function useWorkspacePanelHost({ ui, setUi, rows, bot, botPanelThreadId, 
   const reveal = useStableCallback(() => {
     if (ui.mode === "bots") showBotThreadPanel();
   });
+  const view = useStableCallback(() => {
+    if (ui.mode !== "bots") return { key: JSON.stringify([ui.mode, ui.threadId]), panel: true };
+    const place = ui.splitThreadId ?? ui.panelThreadId ?? (bot?.threadId && botDiffThreadId === bot.threadId ? "panel" : "overview");
+    return { key: JSON.stringify([ui.mode, botPanelThreadId, place]), panel: place === "panel" };
+  });
   const openThread = useStableCallback((ref: PanelRef) => {
     const owner = rows.find((row) => row.threadId && botThreadKey(row) === ref.threadId);
     if (!owner?.threadId) {
@@ -61,7 +67,7 @@ export function useWorkspacePanelHost({ ui, setUi, rows, bot, botPanelThreadId, 
   });
   // A ref callback runs before the effects that replay a queued deep link, which may ask for the host.
   const installPanelHost = useStableCallback((node: HTMLDivElement | null) =>
-    node ? installRightPanelHost({ panelRef, reveal, openThread }) : undefined);
+    node ? installRightPanelHost({ panelRef, reveal, view, openThread }) : undefined);
   /** The Agents tab of the bot's panel: an agent with a thread opens as a worker does, a native one in thread view. */
   const botAgentsSurface = (key: string | undefined, revision: number | undefined, sourceThreadId: string | undefined) => {
     const threadId = sourceThreadId ?? botPanelThreadId;
