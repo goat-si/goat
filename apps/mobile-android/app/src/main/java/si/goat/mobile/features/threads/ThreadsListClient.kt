@@ -1,10 +1,12 @@
 package si.goat.mobile.features.threads
 
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.ThreadMessageSearchMatch
 import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.features.threads.launched.LaunchedThreadsClient
 import si.goat.mobile.features.threads.list.LaunchPageSourceSnapshot
 import si.goat.mobile.features.threads.list.THREAD_LIST_V2_LAUNCH_PAGE
 
@@ -186,6 +188,9 @@ interface ThreadsListClient {
 
     val pendingThreadDrafts: StateFlow<List<PendingThreadDraft>>
 
+    /** Groups of launched threads and external jobs. Null until a client that has them is ready. */
+    val launchedThreads: StateFlow<LaunchedThreadsClient?> get() = NoLaunchedThreads
+
     /** Live `launch_pages/1` & `launch_pages/2` snapshots from `card_page` frames, if available. */
     fun currentLaunchPageSources(): List<LaunchPageSourceSnapshot> = emptyList()
 
@@ -207,3 +212,5 @@ interface ThreadsListClient {
     /** RN `summarizeRustShellMachines` / `shell_summary` (`useFleetMachines.ts:316-341`, `rustShellQueries.ts:229-234`). */
     suspend fun loadShellSummaryCounts(): CoreValueResult<Map<String, ThreadsShellMachineCounts>>
 }
+
+private val NoLaunchedThreads: StateFlow<LaunchedThreadsClient?> = MutableStateFlow(null)

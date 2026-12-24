@@ -176,6 +176,9 @@ internal class LiveGoatCoreClientFrames(
     private val localNodeIdToEnvId = ConcurrentHashMap<String, String>()
     private val cardDigests = LiveGoatCoreClientCardDigests(::localNodeIdToEnvironmentIdSnapshot)
     internal val cardRoutes = LiveGoatCoreClientCardRoutes()
+    @Volatile internal var sendFrame: (String, JSONObject) -> Boolean = { _, _ -> false }
+    @Volatile internal var firstCards: LiveCardsFirstRequest? = null
+    internal val groupsAndJobs = LiveGroupsAndJobs(::localNodeIdToEnvironmentIdSnapshot, { env, frame -> sendFrame(env, frame) })
 
     internal fun localNodeIdToEnvironmentIdSnapshot(): Map<String, String> {
         val map = LinkedHashMap<String, String>(localNodeIdToEnvId.size + 8)
@@ -222,7 +225,7 @@ internal class LiveGoatCoreClientFrames(
     }
     fun onEnvironmentDisconnected(environmentId: String) {
         cardDigests.clearEnvironment(environmentId)
-        cardsStore.onEnvironmentDisconnected(environmentId)
+        cardsStore.onEnvironmentDisconnected(environmentId); groupsAndJobs.disconnect(environmentId)
         inbox.onDisconnected(environmentId)
         onEnvironmentDisconnectedCallback?.invoke(environmentId)
     }
@@ -321,7 +324,7 @@ internal class LiveGoatCoreClientFrames(
     }
 
     fun clearEnvironment(environmentId: String) {
-        cardsStore.clearEnvironment(environmentId)
+        cardsStore.clearEnvironment(environmentId); groupsAndJobs.clearEnvironment(environmentId); firstCards?.clearEnvironment(environmentId)
         threadFrames.clearEnvironment(environmentId)
         memoryStatusByEnv.remove(environmentId)
         hostSettingsByEnv.remove(environmentId)
@@ -372,6 +375,7 @@ internal class LiveGoatCoreClientFrames(
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return routed?.wireType ?: fastType
         val type = routed?.wireType?.ifBlank { null } ?: root.optString("type", "")
         val targetEnv = resolveFrameScopeEnv(environmentId, root, routed?.machineNodeId)
+        if (groupsAndJobs.take(environmentId, socketId, type, root, rawJson)) return type
         when (type) {
             "cards_caught_up" -> {
                 val existing = botRoster.machines.value[environmentId]
@@ -385,7 +389,7 @@ internal class LiveGoatCoreClientFrames(
                 botRoster.accept(environmentId, socketId, root)
         }
         when (type) {
-            "phone_hello" -> { ThreadHostAccessStore.acceptFrame(environmentId, root); HostLiveFeatureFrameBus.dispatch(targetEnv, root); handlePhoneHello(environmentId, socketId, root) }
+            "phone_hello" -> { firstCards?.noteHello(environmentId, socketId, root); ThreadHostAccessStore.acceptFrame(environmentId, root); HostLiveFeatureFrameBus.dispatch(targetEnv, root); handlePhoneHello(environmentId, socketId, root) }
             "projects" -> {
                 cardDigests.clearEnvironment(environmentId)
                 cardsStore.handleProjectsFrame(environmentId, root)
@@ -408,19 +412,19 @@ internal class LiveGoatCoreClientFrames(
             "card_changed", "cards_changed" -> {
                 val list = if (type == "card_changed") listOfNotNull(root.optJSONObject("card"))
                 else collectJsonObjects(root.optJSONArray("cards") ?: return type)
-                cardRoutes.dispatch(list)
+                cardRoutes.dispatch(list); firstCards?.noteCards(environmentId, list)
                 val changed = cardDigests.changed(environmentId, list, rawJson, if (type == "card_changed") "card" else "cards")
                 if (changed.isNotEmpty()) cardsStore.upsertSerializedCards(environmentId, changed)
             }
             "card_page" -> cardsStore.handleCardPageFrame(environmentId, root)
             "card_removed" -> {
                 val threadId = (routed?.threadId ?: root.optNullableString("threadId"))?.trim().orEmpty()
-                if (threadId.isNotEmpty()) {
-                    cardDigests.invalidate(HostScopedThreadId.format(targetEnv, threadId))
-                    cardsStore.removeCard(environmentId, targetEnv, threadId)
-                }
+                if (threadId.isNotEmpty()) { cardDigests.invalidate(HostScopedThreadId.format(targetEnv, threadId)); cardsStore.removeCard(environmentId, targetEnv, threadId) }
             }
-            "cards_caught_up" -> cardsStore.handleCardsCaughtUp(environmentId, root)
+            "cards_caught_up" -> {
+                firstCards?.leftOut(environmentId, root)?.forEach { cardDigests.invalidate(it.compositeId); cardsStore.removeCard(environmentId, it.environmentId, it.threadId) }
+                cardsStore.handleCardsCaughtUp(environmentId, root)
+            }
             "terminal_status", "terminal_exited", "terminal_opened", "terminal_closed",
             "terminal_removed", "terminal_changed", "terminals", "terminals_snapshot", "terminal_resume" -> {
                 when (type) {
@@ -621,8 +625,7 @@ internal class LiveGoatCoreClientFrames(
     }
 
     private fun handleMemoryStatusFrame(environmentId: String, root: JSONObject) {
-        val s = root.optJSONObject("status") ?: root
-        memoryStatusByEnv[environmentId] = MemoryStatus(s.optInt("fileCount", 0).coerceAtLeast(0), s.optInt("conflictCount", 0).coerceAtLeast(0), s.optBoolean("syncEnabled", false))
+        val s = root.optJSONObject("status") ?: root; memoryStatusByEnv[environmentId] = MemoryStatus(s.optInt("fileCount", 0).coerceAtLeast(0), s.optInt("conflictCount", 0).coerceAtLeast(0), s.optBoolean("syncEnabled", false))
     }
 
     private fun resolveFrameScopeEnv(transportEnvId: String, root: JSONObject, routedMachineNodeId: String? = null): String {
@@ -670,6 +673,6 @@ internal class LiveGoatCoreClientFrames(
             DirectWave19RoutingAndDeliveryUniFfi.knownHostFrameWireTypes()?.takeIf { it.isNotEmpty() } ?: ALL_HOST_FRAME_WIRE_TYPES
 
         internal val HANDLED_FRAME_TYPES: Set<String> =
-            (ALL_HOST_FRAME_WIRE_TYPES - NON_SUBSCRIPTION_HOST_FRAMES).toSet() + LEGACY_FRAME_ALIASES
+            (ALL_HOST_FRAME_WIRE_TYPES - NON_SUBSCRIPTION_HOST_FRAMES).toSet() + LEGACY_FRAME_ALIASES + setOf("group_rollups", "external_jobs")
     }
 }

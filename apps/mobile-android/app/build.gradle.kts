@@ -349,6 +349,7 @@ val threadGroupsRequiredUniFfiExports = listOf(
     "func_group_summary_parts",
     "func_initial_cards_page_json",
     "func_group_page_json",
+    "func_sheet_page_sub_id",
     "func_external_job_detail_params_json",
     "constructor_threadgroupshandle_new",
     "method_threadgroupshandle_apply_frame_json",

@@ -8,6 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.HostConnectionSummary
+import si.goat.mobile.core.ffi.DirectThreadGroupsUniFfi
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -174,8 +175,8 @@ internal object LiveGoatCoreClientRuntimeRouting {
     /**
      * Builds canonical `subscribe_cards` params matching RN `shellMethod.ts:852-857` and Rust
      * `crates/goat2-host-ws/src/ws/connection/dispatch.rs:39`:
-     * - When `cursor` (`after`) is null/blank: sends bounded `projectPage: {"kind":"initial","sort":"settled","launchChildren":true}`
-     *   (unless an explicit page request like `next`/`list` is already present in [existingParamsJson]).
+     * - When `cursor` (`after`) is null/blank: asks for the bounded first page every host knows, unless [existingParamsJson] has a page.
+     *   [LiveCardsFirstRequest] adds what the hello of the host announced.
      * - When `cursor` is non-null: ALWAYS strips `projectPage` so the host never rejects the frame with `bad_frame`.
      */
     fun buildSubscribeCardsParams(
@@ -191,13 +192,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
         }
         if (cursor.isNullOrBlank()) {
             if (!obj.has("projectPage")) {
-                obj.put(
-                    "projectPage",
-                    JSONObject()
-                        .put("kind", "initial")
-                        .put("sort", "settled")
-                        .put("launchChildren", true),
-                )
+                obj.put("projectPage", JSONObject(DirectThreadGroupsUniFfi.initialCardsPageJson(emptyList())))
             }
         } else {
             obj.remove("projectPage")

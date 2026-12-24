@@ -35,6 +35,8 @@ internal object DirectThreadGroupsUniFfi : ThreadGroupsFfi {
         .put("kind", "group").put("groupKey", groupKey).put("filter", filter.name.lowercase()).put("limit", PAGE_SIZE)
         .put("before", before ?: JSONObject.NULL).apply { nodeId?.let { put("nodeId", it) } }.toString()
 
+    override fun sheetPageSubId(unique: String): String = "sheet:$unique"
+
     override fun jobDetailParamsJson(jobId: String, completedCursor: String?): String =
         JSONObject().put("jobId", jobId).apply { completedCursor?.let { put("completedCursor", it) } }.toString()
 

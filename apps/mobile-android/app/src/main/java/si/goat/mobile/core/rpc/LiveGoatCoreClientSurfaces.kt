@@ -567,6 +567,7 @@ internal class LiveGoatCoreClientSurfaces :
             }
             return rustPendingDrafts
         }
+    override val launchedThreads get() = threadsAndFleet.launchedThreads
     override fun currentLaunchPageSources() = threadsAndFleet.currentLaunchPageSources()
     override suspend fun loadLaunchChildrenPage(parentKey: String, limit: Int) =
         threadsAndFleet.loadLaunchChildrenPage(parentKey, limit)

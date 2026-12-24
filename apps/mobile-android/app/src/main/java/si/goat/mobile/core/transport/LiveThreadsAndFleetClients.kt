@@ -3,7 +3,6 @@ package si.goat.mobile.core.transport
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import org.json.JSONObject
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.library.GoatRemoteMachinesSource
@@ -21,6 +20,8 @@ import si.goat.mobile.features.threads.ThreadsIndexPageRequest
 import si.goat.mobile.features.threads.ThreadsIndexPageResult
 import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.ThreadsShellMachineCounts
+import si.goat.mobile.features.threads.launched.LaunchedThreadsClient
+import si.goat.mobile.features.threads.launched.ThreadReadPlan
 import si.goat.mobile.features.threads.list.LaunchPageSnapshot
 import si.goat.mobile.features.threads.list.LaunchPageSourceSnapshot
 
@@ -35,6 +36,9 @@ internal class LiveThreadsAndFleetClients(
     private val switchActiveHost: suspend (String) -> CoreActionResult,
     private val loadMoreThreadsAction: suspend () -> CoreActionResult,
 ) : ThreadsListClient, FleetHubClient, GoatRemoteMachinesSource {
+
+    private val launched = LiveLaunchedThreads(runtime, actions)
+    override val launchedThreads: StateFlow<LaunchedThreadsClient?> = MutableStateFlow(launched)
 
     override val threadsListMetadata: StateFlow<Map<String, ThreadListItemMetadata>>
         get() = runtime.frames.threadsListMetadata
@@ -202,27 +206,9 @@ internal class LiveThreadsAndFleetClients(
         threadIds: List<String>,
         visitedAtEpochMs: Long,
     ): CoreActionResult {
-        if (threadIds.isEmpty()) return CoreActionResult.Accepted
-        var lastFailure: CoreActionResult? = null
-        var anyAccepted = false
-        for (rawId in threadIds) {
-            val scoped = runtime.resolveScopedThreadId(rawId)
-            val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(
-                targetEnvironmentId = scoped.environmentId.ifBlank { null },
-            )
-            val params = JSONObject()
-                .put("threadId", scoped.threadId)
-                .put("seq", runtime.latestSeqForThread(scoped.compositeId))
-                .apply { machineRef?.let { put("machine", it) } }
-            val res = actions.rpcToAction(transportEnv, LiveGoatCoreClient.METHOD_MARK_READ, params)
-            if (res == CoreActionResult.Accepted) {
-                anyAccepted = true
-                runtime.frames.markThreadVisitedLocally(scoped.compositeId, visitedAtEpochMs)
-            } else {
-                lastFailure = res
-            }
-        }
-        return if (anyAccepted || lastFailure == null) CoreActionResult.Accepted else lastFailure
+        // Everything is noted before the first request goes, so news that arrives in between stays unread.
+        val results = launched.noteReads(ThreadReadPlan(threadIds)).map { it.send(visitedAtEpochMs) }
+        return results.lastOrNull { it != CoreActionResult.Accepted } ?: CoreActionResult.Accepted
     }
 
     override suspend fun acknowledgeThreadWoke(

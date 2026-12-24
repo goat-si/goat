@@ -14,6 +14,9 @@ interface ThreadGroupsFfi {
     /** `projectPage` for one page of a group. [nodeId] only names a linked machine. */
     fun groupPageJson(groupKey: String, nodeId: String?, filter: RustGroupPageFilter, before: String?): String
 
+    /** The `subId` for a page of an open sheet. The shared core does not save the cards that answer it. */
+    fun sheetPageSubId(unique: String): String
+
     /** Parameters of `external_job_detail`. */
     fun jobDetailParamsJson(jobId: String, completedCursor: String?): String
 

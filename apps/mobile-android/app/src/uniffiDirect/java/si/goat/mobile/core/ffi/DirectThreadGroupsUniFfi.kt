@@ -16,6 +16,7 @@ import expo.modules.goatpenrs.core.externalJobDetailParamsJson as nativeJobDetai
 import expo.modules.goatpenrs.core.groupPageJson as nativeGroupPageJson
 import expo.modules.goatpenrs.core.groupSummaryParts as nativeGroupSummaryParts
 import expo.modules.goatpenrs.core.initialCardsPageJson as nativeInitialCardsPageJson
+import expo.modules.goatpenrs.core.sheetPageSubId as nativeSheetPageSubId
 
 /** thread_groups_ffi.rs and external_jobs_ffi.rs through the generated bindings. */
 internal object DirectThreadGroupsUniFfi : ThreadGroupsFfi {
@@ -35,6 +36,8 @@ internal object DirectThreadGroupsUniFfi : ThreadGroupsFfi {
 
     override fun groupPageJson(groupKey: String, nodeId: String?, filter: RustGroupPageFilter, before: String?): String =
         nativeGroupPageJson(groupKey, nodeId, FfiGroupPageFilter.valueOf(filter.name), before)
+
+    override fun sheetPageSubId(unique: String): String = nativeSheetPageSubId(unique)
 
     override fun jobDetailParamsJson(jobId: String, completedCursor: String?): String = nativeJobDetailParamsJson(jobId, completedCursor)
 
