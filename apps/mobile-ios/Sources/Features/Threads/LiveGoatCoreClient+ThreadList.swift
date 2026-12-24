@@ -207,38 +207,8 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
     /// Marks a thread read on the host (`ClientFrame::MarkRead`) and advances the local `visitedAt`
     /// watermark ONLY after the host accepts the RPC (clearing both unread and Woke indicators).
     public func markThreadRead(threadID: String, visitedAt: Date?) async throws {
-        // The unread mark lives on this phone, so it goes whatever the host answers.
-        let wasMarked = frames.threadList.facts.manualUnread.clear([threadID])
-        // A thread that is unread only on this phone leaves the host nothing to do, and an older host could refuse the call.
-        if wasMarked, let card = frames.threadList.lifecycleRecord(forScopedID: threadID), !card.unread,
-           !frames.threadList.buildThreadListLifecycle(forScopedID: threadID, hasLocalOutboxSend: false, isConnected: true, now: Date()).isWoke {
-            notifyWorkspaceChanged()
-            return
-        }
-        let target = try resolveThreadListTarget(for: threadID, remoteCapability: \.remoteMarkRead)
-        let scoped = HostScopedThreadID.format(
-            environmentID: target.remoteMachineNodeID ?? target.transportEnvironmentID,
-            threadID: target.rawThreadID
-        )
-        frames.threadList.facts.manualUnread.clear([scoped])
-        let cardSeq = frames.threadList.lifecycleRecord(forScopedID: scoped)?.appliedSeq
-            ?? frames.threadList.lifecycleRecord(forScopedID: threadID)?.appliedSeq
-        let cachedMaxSeq = lock.withLock { maxSeqByScopedThread[scoped] ?? maxSeqByScopedThread[threadID] }
-        let observedSeq = max(cardSeq ?? 0, cachedMaxSeq ?? 0)
-
-        let wireSeq: UInt64
-        if target.remoteMachineWire != nil {
-            // Matches RN `commandMethod.ts:1230-1240`: remote mark_read requires an observed sequence.
-            guard observedSeq > 0 else {
-                throw GoatCoreError.rpcFailure(
-                    message: "Cannot mark remote thread read before its latest activity is observed."
-                )
-            }
-            wireSeq = observedSeq
-        } else {
-            wireSeq = observedSeq > 0 ? observedSeq : UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger)
-        }
-
+        guard let mark = try prepareReadMark(threadID: threadID) else { return }
+        let target = mark.target, scoped = mark.scoped, wireSeq = mark.seq
         var params: [String: Any] = [
             "threadId": target.rawThreadID,
             "seq": wireSeq,
@@ -293,19 +263,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
             return created
         }
         try await task.value
-
-        let rec = frames.threadList.lifecycleRecord(forScopedID: scoped)
-            ?? frames.threadList.lifecycleRecord(forScopedID: threadID)
-        let effectiveVisitedMs: Int64
-        if let visitedAt {
-            effectiveVisitedMs = Int64(visitedAt.timeIntervalSince1970 * 1000.0)
-        } else {
-            // Prefer host timestamps (`wokeAt`, `updatedAt`) to avoid device clock-skew suppression.
-            let hostTimes = [rec?.wokeAtMs, rec?.updatedAtMs].compactMap { $0 }.filter { $0 > 0 }
-            effectiveVisitedMs = hostTimes.max() ?? Int64(Date().timeIntervalSince1970 * 1000.0)
-        }
-        frames.markCardLocallyRead(scopedID: scoped, visitedAtMs: effectiveVisitedMs)
-        notifyWorkspaceChanged()
+        finishReadMark(mark, visitedAt: visitedAt)
     }
 
     /// Marks every unread or woke thread read on connected hosts (RN "Mark all as read" / Clear read).
@@ -331,7 +289,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
             }
         }
 
-        var firstError: (any Error)?
+        var eligibleIDs: [String] = []
         var seen = Set<String>()
         for id in candidateIDs where seen.insert(id).inserted {
             let rec = frames.threadList.lifecycleRecord(forScopedID: id)
@@ -342,13 +300,10 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
                     continue
                 }
             }
-            do {
-                try await markThreadRead(threadID: id, visitedAt: visitedAt)
-            } catch {
-                if firstError == nil { firstError = error }
-            }
+            eligibleIDs.append(id)
         }
-        if let firstError {
+        let failures = await markThreadsRead(threadIDs: eligibleIDs, visitedAt: visitedAt)
+        if let firstError = eligibleIDs.lazy.compactMap({ failures[$0] }).first {
             throw firstError
         }
     }

@@ -198,32 +198,10 @@ internal class LiveThreadsAndFleetClients(
         )
     }
 
-    override suspend fun markThreadsRead(
-        threadIds: List<String>,
-        visitedAtEpochMs: Long,
-    ): CoreActionResult {
-        if (threadIds.isEmpty()) return CoreActionResult.Accepted
-        var lastFailure: CoreActionResult? = null
-        var anyAccepted = false
-        for (rawId in threadIds) {
-            val scoped = runtime.resolveScopedThreadId(rawId)
-            val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(
-                targetEnvironmentId = scoped.environmentId.ifBlank { null },
-            )
-            val params = JSONObject()
-                .put("threadId", scoped.threadId)
-                .put("seq", runtime.latestSeqForThread(scoped.compositeId))
-                .apply { machineRef?.let { put("machine", it) } }
-            val res = actions.rpcToAction(transportEnv, LiveGoatCoreClient.METHOD_MARK_READ, params)
-            if (res == CoreActionResult.Accepted) {
-                anyAccepted = true
-                runtime.frames.markThreadVisitedLocally(scoped.compositeId, visitedAtEpochMs)
-            } else {
-                lastFailure = res
-            }
-        }
-        return if (anyAccepted || lastFailure == null) CoreActionResult.Accepted else lastFailure
-    }
+    private val readMarks = ThreadReadMarks(runtime, actions)
+
+    override suspend fun markThreadsRead(threadIds: List<String>, visitedAtEpochMs: Long): CoreActionResult =
+        readMarks.send(threadIds, visitedAtEpochMs)
 
     override suspend fun acknowledgeThreadWoke(
         threadId: String,

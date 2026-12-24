@@ -322,22 +322,25 @@ internal fun buildMarkAllReadPlan(
 ): PriorityReadPlan {
     val markIds = linkedSetOf<String>()
     val releaseKeys = linkedSetOf<String>()
+    val restoreKeys = HashMap<String, String>()
     for (root in priorityRoots) {
         val meta = metaMap[root.id]
         val canOperate = meta?.canOperate ?: true
         if (canOperate && (isThreadUnread(root, meta) || isThreadWoke(meta))) {
             markIds += root.id
+            restoreKeys[root.id] = threadScopeKey(root)
             releaseKeys += threadScopeKey(root)
         }
         for (child in collectFoldedDescendants(root.id, childrenByParentId)) {
             val childMeta = metaMap[child.id]
             if ((childMeta?.canOperate ?: true) && isThreadUnread(child, childMeta)) {
                 markIds += child.id
+                restoreKeys[child.id] = threadScopeKey(root)
                 releaseKeys += threadScopeKey(root)
             }
         }
     }
-    return PriorityReadPlan(markIds.toList(), releaseKeys.toList())
+    return PriorityReadPlan(markIds.toList(), releaseKeys.toList(), restoreKeys)
 }
 
 internal fun buildClearReadPlan(
@@ -348,6 +351,7 @@ internal fun buildClearReadPlan(
 ): PriorityReadPlan {
     val markIds = linkedSetOf<String>()
     val releaseKeys = linkedSetOf<String>()
+    val restoreKeys = HashMap<String, String>()
     for (root in priorityRoots) {
         val meta = metaMap[root.id]
         val rank = resolvePriorityRank(root, meta, liftByThreadId[root.id])
@@ -357,6 +361,7 @@ internal fun buildClearReadPlan(
             null -> releaseKeys += key
             2 -> if (canOperate) {
                 if (isThreadUnread(root, meta) || isThreadWoke(meta)) markIds += root.id
+                restoreKeys[root.id] = key
                 releaseKeys += key
             }
         }
@@ -364,10 +369,11 @@ internal fun buildClearReadPlan(
             val childMeta = metaMap[child.id]
             if ((childMeta?.canOperate ?: true) && isThreadUnread(child, childMeta)) {
                 markIds += child.id
+                restoreKeys[child.id] = threadScopeKey(root)
             }
         }
     }
-    return PriorityReadPlan(markIds.toList(), releaseKeys.toList())
+    return PriorityReadPlan(markIds.toList(), releaseKeys.toList(), restoreKeys)
 }
 
 internal fun applyTrailingDividers(entries: List<ThreadListV2Entry>): List<ThreadListV2Entry> =

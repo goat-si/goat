@@ -289,6 +289,8 @@ data class ThreadListV2PagingState(
 data class PriorityReadPlan(
     val markReadThreadIds: List<String>,
     val releaseKeys: List<String>,
+    /** The row to restore when a thread's read fails: its own, or the row a folded child sits under. */
+    val restoreKeyByThreadId: Map<String, String> = emptyMap(),
 )
 
 data class ThreadListV2PartitionResult(

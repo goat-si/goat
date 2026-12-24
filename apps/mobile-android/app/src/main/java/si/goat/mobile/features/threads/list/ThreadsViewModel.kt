@@ -457,9 +457,12 @@ class ThreadsViewModel(
         scope.launch {
             val result = client.markThreadsRead(plan.markReadThreadIds, clockEpochMs())
             if (result !is CoreActionResult.Accepted) {
+                // Only the rows whose read failed come back; null: every read failed.
+                val failedKeys = (result as? CoreActionResult.Rejected)?.failedThreadIds?.mapNotNullTo(HashSet()) { plan.restoreKeyByThreadId[it] }
                 partitionLocal.update { state ->
                     val rolledBack = HashMap(state.priorityReleaseVersions)
                     for ((key, prev) in previousVersions) {
+                        if (failedKeys != null && key !in failedKeys) continue
                         if (rolledBack[key] == releaseVersion) {
                             if (prev == null) rolledBack.remove(key) else rolledBack[key] = prev
                         }

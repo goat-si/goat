@@ -110,6 +110,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var earlyRPCResponses: [String: Result<String?, any Error>] = [:], earlyRPCOrder: [String] = []
     var inFlightMarkReadTasks: [String: Task<Void, any Error>] = [:]
     var markReadBackpressureRetryDelaysNs: [UInt64] = [150_000_000, 350_000_000]
+    /// Machines that refused `mark_read_many`, as host and machine id: they get single marks while the app runs.
+    var unbatchedReadMarkRoutes: Set<String> = []
     var subscriptionRetryDelaysNs: [UInt64] = [250_000_000, 500_000_000, 1_000_000_000]
 
     var notificationPrivacy: NotificationPrivacyMode = .safeGeneric

@@ -202,6 +202,69 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
         assertTrue((gated as GoatBotLibraryClient).listBotLibraryFiles("host-mac-lan").files.isNotEmpty())
     }
 
+    private fun hubSecretStore() = InMemorySecretStore().apply {
+        putString(
+            LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
+            JSONArray().put(
+                JSONObject()
+                    .put("environmentId", "env-hub-1")
+                    .put("label", "Mac Studio")
+                    .put("nodeId", "node-hub-1")
+                    .put("remoteNoisePubB64", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+                    .put("deviceId", "dev-1")
+                    .put("relays", JSONArray().put("wss://relay.example"))
+                    .put("direct", JSONArray()),
+            ).toString(),
+        )
+    }
+
+    /** mark_read_many: one command for all threads of the host, a missing thread fails alone, an older machine gets single marks. */
+    @Test
+    fun markThreadsReadSendsOneBatchReportsPartialFailureAndFallsBackToSingleMarks() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        val live = attachLiveClient(bridge, dispatcher, secretStore = hubSecretStore())
+        runCurrent()
+        val ids = (1..600).map { "env-hub-1::t-$it" }
+        fun marks(method: String) = bridge.sentRpcs.filter { it.method == method }
+        fun entries(paramsJson: String) = JSONObject(paramsJson).getJSONArray("entries")
+        bridge.rpcResponder = { rpc ->
+            true to if (rpc.method == "mark_read_many") """{"markReadMany":{"failed":[]}}""" else "{}"
+        }
+
+        // The host has not said it takes the batch: single marks.
+        assertEquals(CoreActionResult.Accepted, live.markThreadsRead(ids.take(3), 1L))
+        assertEquals(3, marks("mark_read").size)
+        assertEquals(0, marks("mark_read_many").size)
+
+        bridge.emitInboundFrame("env-hub-1", "pen-env-hub-1-1", """{"type":"host_status","markReadMany":true}""")
+        runCurrent()
+        bridge.sentRpcs.clear()
+        assertEquals(CoreActionResult.Accepted, live.markThreadsRead(ids, 1L))
+        assertEquals(listOf(500, 100), marks("mark_read_many").map { entries(it.paramsJson).length() })
+        assertEquals("t-1", entries(marks("mark_read_many").first().paramsJson).getJSONObject(0).getString("threadId"))
+        assertEquals(0, marks("mark_read").size)
+
+        // One thread is gone: only that one is reported.
+        bridge.rpcResponder = { true to """{"markReadMany":{"failed":[{"threadId":"t-2","code":"not_found","reason":"thread_not_found"}]}}""" }
+        val partial = live.markThreadsRead(ids.take(3), 1L) as CoreActionResult.Rejected
+        assertEquals(setOf("env-hub-1::t-2"), partial.failedThreadIds)
+
+        // An answer without the per-thread result marks nothing.
+        bridge.rpcResponder = { true to "{}" }
+        val unknown = live.markThreadsRead(ids.take(3), 1L) as CoreActionResult.Rejected
+        assertNull(unknown.failedThreadIds)
+
+        // The batch is refused: single marks now, and no further batch there.
+        bridge.sentRpcs.clear()
+        bridge.rpcErrorCode = "remote_outdated"
+        bridge.rpcResponder = { rpc -> (rpc.method == "mark_read") to "{}" }
+        assertEquals(CoreActionResult.Accepted, live.markThreadsRead(ids.take(3), 1L))
+        assertEquals(CoreActionResult.Accepted, live.markThreadsRead(ids.take(3), 1L))
+        assertEquals(1, marks("mark_read_many").size)
+        assertEquals(6, marks("mark_read").size)
+    }
+
     @Test
     fun liveThreadsListFleetHubLibraryMemoryBotLibraryAndRemoteMachinesWorkEndToEnd() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)

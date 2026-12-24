@@ -37,6 +37,8 @@ struct LiveThreadCardLifecycleRecord: Sendable {
 
 struct LiveHostStatusCapabilities: Sendable, Equatable {
     var remoteMarkRead = false
+    /// One command marks many threads of one machine read (`mark_read_many`).
+    var markReadMany = false
     var remoteThreadCommands = false
     var remoteDeleteArchive = false
     var remoteMoreThreadCommands = false
@@ -161,6 +163,7 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
     func updateHostStatus(from root: [String: Any], environmentID: String) -> Bool {
         var caps = LiveHostStatusCapabilities(
             remoteMarkRead: (root["remoteMarkRead"] as? Bool) ?? false,
+            markReadMany: (root["markReadMany"] as? Bool) ?? false,
             remoteThreadCommands: (root["remoteThreadCommands"] as? Bool) ?? false,
             remoteDeleteArchive: (root["remoteDeleteArchive"] as? Bool) ?? false,
             remoteMoreThreadCommands: (root["remoteMoreThreadCommands"] as? Bool) ?? false,

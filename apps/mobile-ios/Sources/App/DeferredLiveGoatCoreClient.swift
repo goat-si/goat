@@ -85,6 +85,13 @@ extension DeferredLiveGoatCoreClient: ThreadListActionsClient {
     func deleteThread(threadID: String) async throws { try await threadListClient("deleteThread").deleteThread(threadID: threadID) }
     func markThreadUnread(threadID: String) async throws { try await threadListClient("markThreadUnread").markThreadUnread(threadID: threadID) }
     func markThreadRead(threadID: String, visitedAt: Date?) async throws { try await threadListClient("markThreadRead").markThreadRead(threadID: threadID, visitedAt: visitedAt) }
+    func markThreadsRead(threadIDs: [String], visitedAt: Date?) async -> [String: any Error] {
+        do {
+            return try await threadListClient("markThreadsRead").markThreadsRead(threadIDs: threadIDs, visitedAt: visitedAt)
+        } catch {
+            return Dictionary(threadIDs.map { ($0, error) }, uniquingKeysWith: { first, _ in first })
+        }
+    }
     func moveThread(threadID: String, direction: ThreadListMoveDirection) async throws { try await threadListClient("moveThread").moveThread(threadID: threadID, direction: direction) }
     func setThreadAutoSettle(threadID: String, enabled: Bool) async throws { try await threadListClient("setThreadAutoSettle").setThreadAutoSettle(threadID: threadID, enabled: enabled) }
     func turnThreadIntoProject(threadID: String) async throws { try await threadListClient("turnThreadIntoProject").turnThreadIntoProject(threadID: threadID) }

@@ -16,10 +16,37 @@ public protocol ThreadListActionsClient: Sendable {
     func markThreadUnread(threadID: String) async throws
     /// RN `threadEnvironment.visit`; `visitedAt` nil visits now.
     func markThreadRead(threadID: String, visitedAt: Date?) async throws
+    /// Marks many threads read; the threads that failed, with their errors.
+    func markThreadsRead(threadIDs: [String], visitedAt: Date?) async -> [String: any Error]
     func moveThread(threadID: String, direction: ThreadListMoveDirection) async throws
     func setThreadAutoSettle(threadID: String, enabled: Bool) async throws
     func turnThreadIntoProject(threadID: String) async throws
     func regenerateThreadTitle(threadID: String) async throws
+}
+
+extension ThreadListActionsClient {
+    public func markThreadsRead(threadIDs: [String], visitedAt: Date?) async -> [String: any Error] {
+        await markThreadsReadOneByOne(threadIDs: threadIDs, visitedAt: visitedAt)
+    }
+
+    /// One call per thread. A full outbound queue stops the rest: more calls would only fill it again.
+    func markThreadsReadOneByOne(threadIDs: [String], visitedAt: Date?) async -> [String: any Error] {
+        var failures: [String: any Error] = [:]
+        var queueFull: (any Error)?
+        for id in threadIDs {
+            if let queueFull {
+                failures[id] = queueFull
+                continue
+            }
+            do {
+                try await markThreadRead(threadID: id, visitedAt: visitedAt)
+            } catch {
+                failures[id] = error
+                if GoatCoreError.isTransportBackpressure(error) { queueFull = error }
+            }
+        }
+        return failures
+    }
 }
 
 public enum ThreadListClientResolver {
@@ -81,6 +108,19 @@ extension CutoverGatedGoatCoreClient: ThreadListActionsClient {
 
     public func markThreadRead(threadID: String, visitedAt: Date?) async throws {
         try await forward("mark threads read") { try await $0.markThreadRead(threadID: threadID, visitedAt: visitedAt) }
+    }
+
+    public func markThreadsRead(threadIDs: [String], visitedAt: Date?) async -> [String: any Error] {
+        do {
+            return try await gated("mark threads read") { underlying in
+                guard let client = underlying as? any ThreadListActionsClient else {
+                    throw GoatCoreError.rpcFailure(message: "This machine cannot mark threads read yet.")
+                }
+                return await client.markThreadsRead(threadIDs: threadIDs, visitedAt: visitedAt)
+            }
+        } catch {
+            return Dictionary(threadIDs.map { ($0, error) }, uniquingKeysWith: { first, _ in first })
+        }
     }
 
     public func moveThread(threadID: String, direction: ThreadListMoveDirection) async throws {

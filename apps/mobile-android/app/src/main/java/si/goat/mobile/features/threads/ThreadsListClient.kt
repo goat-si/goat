@@ -198,7 +198,10 @@ interface ThreadsListClient {
     /** RN `useRustShellThreadListQuery` + `projectCardPagerFor(id).next` (`usePagedThreadList.ts:227-238`). */
     suspend fun loadThreadsIndexPage(request: ThreadsIndexPageRequest): CoreValueResult<ThreadsIndexPageResult>
 
-    /** RN `threadEnvironment.visit` (`thread-list-v2-priority-header.tsx:40,66-69`). */
+    /**
+     * RN `threadEnvironment.visit` (`thread-list-v2-priority-header.tsx:40,66-69`). When only some threads fail, the
+     * answer is [CoreActionResult.Rejected] with their ids.
+     */
     suspend fun markThreadsRead(threadIds: List<String>, visitedAtEpochMs: Long): CoreActionResult
 
     /** RN `threadEnvironment.visit` for Woke acknowledgement (`thread-list-v2-items.tsx:1106-1115`). */

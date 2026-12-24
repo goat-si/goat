@@ -674,26 +674,15 @@ public final class ThreadsViewModel {
         guard !plan.markReadIDs.isEmpty, let list = ThreadListClientResolver.resolve(client) else { return }
         let start = now()
         let visitedAt = shown.compactMap { lifecycle.lifecycle(for: $0).wokeAt }.filter { $0 > start }.max()
-        var anyVisited = false
-        var haltedForBackpressure = false
-        for id in plan.markReadIDs {
-            if haltedForBackpressure {
-                priorityHolds[id] = released[id] ?? lifecycle.lifecycle(for: id).settled
-                continue
-            }
-            do {
-                try await list.markThreadRead(threadID: id, visitedAt: visitedAt)
-                anyVisited = true
-            } catch {
-                priorityHolds[id] = released[id] ?? lifecycle.lifecycle(for: id).settled
-                let message = GoatCoreError.userFacingMessage(for: error, fallback: ThreadOrganizeCopy.tryAgain)
-                alert = ThreadsAlert(title: GoatL10n.sourceText("Mark thread as read"), message: message)
-                if GoatCoreError.isTransportBackpressure(error) {
-                    haltedForBackpressure = true
-                }
-            }
+        let failures = await list.markThreadsRead(threadIDs: plan.markReadIDs, visitedAt: visitedAt)
+        for id in plan.markReadIDs where failures[id] != nil {
+            priorityHolds[id] = released[id] ?? lifecycle.lifecycle(for: id).settled
         }
-        if anyVisited {
+        if let error = plan.markReadIDs.lazy.compactMap({ failures[$0] }).first {
+            let message = GoatCoreError.userFacingMessage(for: error, fallback: ThreadOrganizeCopy.tryAgain)
+            alert = ThreadsAlert(title: GoatL10n.sourceText("Mark thread as read"), message: message)
+        }
+        if failures.count < plan.markReadIDs.count {
             effects.lightImpact()
             await refresh()
         }

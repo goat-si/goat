@@ -200,6 +200,55 @@ final class M3IntiOSThreadList6718Tests: XCTestCase {
         XCTAssertFalse(lifeAfterAll.lifecycle(for: "env-mbp::thr-woke-2").isWoke)
     }
 
+    /// `mark_read_many`: one command for all threads of the host, a missing thread fails alone, an older machine gets
+    /// single marks, and an answer without the per-thread result marks nothing.
+    func testMarkThreadsReadSendsOneBatchReportsPartialFailureAndFallsBack() async throws {
+        let (client, bridge) = try await makeConnectedClient()
+        let socketID = bridge.openedSockets.last?.socketID ?? "pen-env-mbp-1"
+        let ids = (1 ... 600).map { "env-mbp::thr-\($0)" }
+        func sent(_ method: String) -> [[String: Any]] {
+            bridge.recordedRPCs.filter { $0.method == method }.map { decodeJSON($0.paramsJSON) }
+        }
+        func entryCounts() -> [Int] { sent("mark_read_many").compactMap { ($0["entries"] as? [Any])?.count } }
+        bridge.rpcResponder = { method, _ in (true, method == "mark_read_many" ? #"{"markReadMany":{"failed":[]}}"# : "{}", nil) }
+
+        // The host has not said it takes the batch: single marks.
+        let single = await client.markThreadsRead(threadIDs: Array(ids.prefix(3)), visitedAt: nil)
+        XCTAssertTrue(single.isEmpty)
+        XCTAssertEqual(sent("mark_read").count, 3)
+        XCTAssertEqual(entryCounts(), [])
+
+        bridge.emitInboundFrame(environmentID: "env-mbp", socketID: socketID, rawJSON: #"{"type":"host_status","markReadMany":true}"#)
+        await client.waitForDrainIdle()
+        let all = await client.markThreadsRead(threadIDs: ids, visitedAt: nil)
+        XCTAssertTrue(all.isEmpty)
+        XCTAssertEqual(entryCounts(), [500, 100])
+        XCTAssertEqual(sent("mark_read").count, 3)
+
+        // One thread is gone: only that one is reported.
+        bridge.rpcResponder = { _, _ in
+            (true, #"{"markReadMany":{"failed":[{"threadId":"thr-2","code":"not_found","reason":"thread_not_found"}]}}"#, nil)
+        }
+        let partial = await client.markThreadsRead(threadIDs: Array(ids.prefix(3)), visitedAt: nil)
+        XCTAssertEqual(Set(partial.keys), ["env-mbp::thr-2"])
+
+        bridge.rpcResponder = { _, _ in (true, "{}", nil) }
+        let unknown = await client.markThreadsRead(threadIDs: Array(ids.prefix(3)), visitedAt: nil)
+        XCTAssertEqual(unknown.count, 3)
+
+        // The batch is refused: single marks now, and no further batch there.
+        let batches = entryCounts().count
+        bridge.rpcStructuredResponder = { method, _ in
+            method == "mark_read_many" ? (false, nil, "remote_outdated", "Update GOAT 2") : (true, "{}", nil, nil)
+        }
+        for _ in 0 ..< 2 {
+            let fallback = await client.markThreadsRead(threadIDs: Array(ids.prefix(3)), visitedAt: nil)
+            XCTAssertTrue(fallback.isEmpty)
+        }
+        XCTAssertEqual(entryCounts().count, batches + 1)
+        XCTAssertEqual(sent("mark_read").count, 9)
+    }
+
     func testProviderDriverBackPatchAndBotOwnershipLineageFields() async throws {
         let (client, bridge) = try await makeConnectedClient()
         let socketID = bridge.openedSockets.last?.socketID ?? "pen-env-mbp-1"
