@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Request body for `POST /api/connectors/google-disconnect-preview`.",
+  "properties": {
+    "connectorId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "connectorId"
+  ],
+  "title": "GoogleDisconnectPreviewRequest",
+  "type": "object"
+}

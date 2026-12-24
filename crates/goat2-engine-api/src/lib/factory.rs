@@ -158,6 +158,16 @@ pub trait EngineFactory: Send + Sync + 'static {
         let _ = spec;
         Err(EngineError::Unsupported("fork".into()))
     }
+    /// Remove one session from the engine's own store, unless it holds a turn GOAT did not start.
+    /// The host stopped the session first. An error leaves the outcome open, and the call can be
+    /// repeated.
+    async fn remove_session(
+        &self,
+        removal: crate::SessionRemoval,
+    ) -> Result<crate::SessionRemoved, EngineError> {
+        let _ = removal;
+        Ok(crate::SessionRemoved::Unsupported)
+    }
     /// Prepare the interactive CLI for an already-owned native session, without starting it.
     /// `engine` is the thread's engine settings, so the CLI resumes with the configuration GOAT's
     /// engine runs with. May touch the file system (an instance home): call it off the runtime.

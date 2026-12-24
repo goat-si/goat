@@ -238,6 +238,11 @@ impl FakeEngine {
         self.shared.lock().expect("fake").text_panic = panic;
     }
 
+    /// The sessions [crate::engine::EngineFactory::remove_session] was called for.
+    pub fn removed_sessions(&self) -> Vec<crate::engine::SessionRemoval> {
+        self.shared.lock().expect("fake").removed_sessions.clone()
+    }
+
     pub fn calls(&self) -> Vec<FakeCall> {
         self.shared.lock().expect("fake").calls.clone()
     }

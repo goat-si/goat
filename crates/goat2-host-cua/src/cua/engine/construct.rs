@@ -119,6 +119,7 @@ impl CuaAppEngine {
                 bound: HashMap::new(),
                 foreground_ended: HashSet::new(),
                 foreground_window_leases: HashSet::new(),
+                batch_step: None,
                 last_driver_resolve_ms: None,
                 stale_targets: HashMap::new(),
                 cell_trackers: HashMap::new(),

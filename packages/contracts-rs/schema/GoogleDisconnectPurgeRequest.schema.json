@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Request body for `POST /api/connectors/google-disconnect-purge`.",
+  "properties": {
+    "confirmPurge": {
+      "default": false,
+      "description": "The person saw the preview and confirmed. Anything but `true` changes nothing.",
+      "type": "boolean"
+    },
+    "connectorId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "connectorId"
+  ],
+  "title": "GoogleDisconnectPurgeRequest",
+  "type": "object"
+}

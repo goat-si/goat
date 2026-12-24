@@ -18,6 +18,7 @@ layer = 3
 goat2-contracts.workspace = true
 goat2-engine-api.workspace = true
 goat2-secret-redaction.workspace = true
+goat2-thread-store.workspace = true
 goat2-host-api.workspace = true
 goat2-host-gateway.workspace = true
 goat2-host-kit.workspace = true
