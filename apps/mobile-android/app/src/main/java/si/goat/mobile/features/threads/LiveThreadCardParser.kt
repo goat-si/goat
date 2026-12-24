@@ -7,6 +7,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.bots.face.ThreadFaceFacts
 import si.goat.mobile.features.bots.string
+import si.goat.mobile.features.threads.launched.ExternalJobRef
 
 /**
  * Pure `ThreadCard` JSON parser extracted from [LiveGoatCoreClientFrames] to keep every Kotlin
@@ -221,6 +222,7 @@ internal object LiveThreadCardParser {
             isSettled = isSettled,
             snoozedUntilEpochMs = snoozedUntilMs,
             providerId = providerId,
+            externalJob = obj.optNonNullString("externalJobId").trim().ifEmpty { null }?.let { ExternalJobRef(environmentId, it) },
             face = faceFacts(obj, envId, rawStatus, isFenced || isFailedStartHold, localNodeIdToEnvId),
         ) to rawProjectId
     }

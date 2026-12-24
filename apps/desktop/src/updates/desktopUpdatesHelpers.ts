@@ -263,6 +263,18 @@ export function buildDownloadReadyPatch(options: {
   };
 }
 
+export function buildRefreshFailedPatch(message: string): Partial<DesktopUpdateState> {
+  return { restart: null, message, errorContext: "install", canRetry: true };
+}
+
+/** A stall of the stop is no license to interrupt a swap an installer helper owns. */
+export function buildSwappingPatch(restart: DesktopUpdateState["restart"], escapeHatch: boolean): Partial<DesktopUpdateState> {
+  return {
+    status: "restarting_swapping",
+    restart: restart ? { ...restart, stoppingStep: "swapping", ...(escapeHatch ? {} : { stalled: false }) } : null,
+  };
+}
+
 export function buildUnlinkedBundlePatch(updateLogPath?: string): Partial<DesktopUpdateState> {
   const message = desktopText("updateArtifactSwap");
   return {

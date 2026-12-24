@@ -664,3 +664,35 @@ fn p1_cut_generation_isolation_initial_gap_and_epoch_reconnect_reset() {
     assert_eq!(ep2_res.state, LiveVoiceState::Speaking);
     assert!(ep2_res.audio_playback_active);
 }
+
+#[test]
+fn the_shared_approval_frames_are_read_and_a_damaged_payload_is_refused() {
+    let golden: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/live-v2-approval.json"
+    ))
+    .expect("golden frames");
+    let binding = LiveV2SessionBinding {
+        session_id: "s1".to_owned(),
+        epoch: "e1".to_owned(),
+        scope_revision: 1,
+    };
+    let parse =
+        |frame: &serde_json::Value| parse_live_v2_server_frame(&frame.to_string(), &binding);
+    for name in ["withApproval", "snapshotWithApproval", "withoutApproval"] {
+        let frame = parse(&golden[name]).expect(name);
+        assert_eq!(
+            serde_json::to_value(&frame).expect("frame")["payload"],
+            golden[name]["payload"]
+        );
+    }
+    for (field, value) in [
+        ("text", json!(" ")),
+        ("digest", json!("")),
+        ("action", json!("x".repeat(257))),
+        ("note", json!("unknown")),
+    ] {
+        let mut bad = golden["withApproval"].clone();
+        bad["payload"]["approval"][field] = value;
+        assert!(parse(&bad).is_err(), "{field}");
+    }
+}

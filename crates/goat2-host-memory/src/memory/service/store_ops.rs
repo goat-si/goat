@@ -482,6 +482,7 @@ impl MemoryService {
                 } else {
                     s.forget(req)?
                 };
+                scope_versions::forget(s.root());
                 if let Some(guard) = mutation.as_ref() {
                     guard.record_batch(&res.updated_files, &res.removed_files);
                 }

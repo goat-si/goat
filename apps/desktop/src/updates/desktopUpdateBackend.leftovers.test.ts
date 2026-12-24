@@ -56,7 +56,7 @@ interface Harness {
 async function macHarness(
   fakeOptions: (paths: { readonly dir: string; readonly updatesDir: string; readonly cacheDir: string }) => FakeInPlaceOptions = () => ({}),
   platform: NodeJS.Platform = "darwin",
-  options: Partial<Pick<CreateDesktopUpdaterBackendOptions, "hostHandoff" | "hostCore" | "rendererRestart" | "hostProcessId" | "runningWork" | "autoDownload" | "hasLiveWindow" | "openVerifiedArtifact" | "ipcMain" | "awayRecheckMs">> = {},
+  options: Partial<Pick<CreateDesktopUpdaterBackendOptions, "hostHandoff" | "hostCore" | "rendererRestart" | "hostProcessId" | "runningWork" | "autoDownload" | "hasLiveWindow" | "openVerifiedArtifact" | "ipcMain" | "awayRecheckMs" | "quitLimit" | "updateWindowDate">> = {},
   fileName = "goat2-1.2.0-arm64.dmg",
 ): Promise<Harness> {
   const dir = await makeTempDir();
@@ -549,5 +549,74 @@ describe("startup sweep of update leftovers", () => {
     } finally {
       h.backend.dispose();
     }
+  });
+});
+
+describe("the quit of an unattended update has an end (#7237)", () => {
+  const recorded = () => {
+    const calls: string[] = [];
+    return { calls, quitLimit: { arm: (version: string) => { calls.push("arm " + version); }, disarm: () => { calls.push("disarm"); } } };
+  };
+  const ready = async (quitLimit: NonNullable<CreateDesktopUpdaterBackendOptions["quitLimit"]>) => {
+    const h = await macHarness(undefined, "darwin", { quitLimit, hostHandoff: handoff() });
+    h.backend.updates.configure();
+    await h.backend.updates.check();
+    await h.backend.updates.download();
+    return h;
+  };
+
+  it("arms the limit for an automatic install and disarms when the quit is taken back", async () => {
+    const { calls, quitLimit } = recorded();
+    const h = await ready(quitLimit);
+    h.backend.updates.setInstallPolicy("restart-when-idle");
+    calls.length = 0;
+    await h.backend.adapter.quitAndInstall({ automatic: true });
+    assert.equal(h.quitCalls(), 1);
+    assert.deepEqual(calls, ["arm 1.2.0"]);
+    await h.backend.cancelHandOff();
+    assert.deepEqual(calls, ["arm 1.2.0", "disarm"]);
+  });
+
+  it("stops the work inside the update window, and neither once the window closed nor once updates are paused", async () => {
+    const stops: unknown[][] = [];
+    let open: string | null = "2026-12-24";
+    const stopping = handoff();
+    const h = await macHarness(undefined, "darwin", {
+      updateWindowDate: () => open,
+      runningWork: { count: () => 2, subscribe: () => () => undefined },
+      hostHandoff: { ...stopping, stop: async (...args) => { stops.push(args); return { kind: "stopped" }; } },
+    });
+    h.backend.updates.configure();
+    await h.backend.updates.check();
+    await h.backend.updates.download();
+    h.backend.updates.setInstallPolicy("paused");
+    assert.equal(await h.backend.adapter.quitAndInstall({ automatic: true, force: true }), "deferred");
+    h.backend.updates.setInstallPolicy("install-on-quit");
+    open = null;
+    assert.equal(await h.backend.adapter.quitAndInstall({ automatic: true, force: true }), "deferred");
+    assert.deepEqual(stops, []);
+    assert.equal(h.quitCalls(), 0);
+    open = "2026-12-24";
+    await h.backend.adapter.quitAndInstall({ automatic: true, force: true });
+    assert.deepEqual(stops, [["1.2.0", true, true]]);
+    assert.equal(h.quitCalls(), 1);
+  });
+
+  it("arms the limit for an install the person left to run when work finishes", async () => {
+    const { calls, quitLimit } = recorded();
+    const h = await ready(quitLimit);
+    calls.length = 0;
+    await h.backend.adapter.quitAndInstall({ waited: true });
+    assert.equal(h.quitCalls(), 1);
+    assert.deepEqual(calls, ["arm 1.2.0"]);
+  });
+
+  it("leaves an update the person started alone", async () => {
+    const { calls, quitLimit } = recorded();
+    const h = await ready(quitLimit);
+    calls.length = 0;
+    await h.backend.adapter.quitAndInstall({});
+    assert.equal(h.quitCalls(), 1);
+    assert.deepEqual(calls, []);
   });
 });

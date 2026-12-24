@@ -374,7 +374,7 @@ pub(super) fn created(title: &str, project: Option<&str>) -> ThreadCreated {
     }
 }
 
-fn input(id: &str, text: &str) -> LogEvent {
+pub(super) fn input(id: &str, text: &str) -> LogEvent {
     LogEvent::InputAccepted(InputAccepted {
         context_records: Vec::new(),
         created_by: None,
@@ -394,7 +394,7 @@ fn input(id: &str, text: &str) -> LogEvent {
     })
 }
 
-fn run_started(run: &str, inputs: &[&str]) -> LogEvent {
+pub(super) fn run_started(run: &str, inputs: &[&str]) -> LogEvent {
     LogEvent::RunStarted(RunStarted {
         run_id: RunId::from(run),
         input_ids: inputs.iter().map(|i| InputId::from(*i)).collect(),
@@ -420,7 +420,7 @@ fn answer(thread: &ThreadId, run: &str, text: &str) -> LogEvent {
     }))
 }
 
-fn run_finished(run: &str) -> LogEvent {
+pub(super) fn run_finished(run: &str) -> LogEvent {
     LogEvent::RunFinished(RunFinished {
         run_id: RunId::from(run),
         outcome: RunOutcome::Completed,

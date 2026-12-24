@@ -61,7 +61,6 @@ pub(crate) async fn ui_thread_control(
             "The remote machine identity changed",
         ));
     }
-    use goat2_host_peer::peer::{MESH_CAP_REMOTE_VAULT, MESH_CAP_UI_OFFLOAD};
     use goat2_host_peer::thread_commands::{
         ThreadCommandKind as Kind, clear_thread_command_machine,
     };
@@ -115,11 +114,8 @@ pub(crate) async fn ui_thread_control(
             client.supports_ui_secret_envelopes,
             remote_to("send it sealed answers from here"),
         ),
-        Some(kind @ (Kind::RemoteVault | Kind::Offload)) => (
-            client.supports(match kind {
-                Kind::Offload => MESH_CAP_UI_OFFLOAD,
-                _ => MESH_CAP_REMOTE_VAULT,
-            }),
+        Some(Kind::RemoteVault) => (
+            client.supports(goat2_host_peer::peer::MESH_CAP_REMOTE_VAULT),
             format!("Update GOAT 2 on {}", client.peer_name),
         ),
         Some(Kind::MoreCommand) => (
@@ -140,7 +136,10 @@ pub(crate) async fn ui_thread_control(
             client.supports_ui_branch,
             to("edit earlier messages and switch versions of its threads from another machine"),
         ),
-        Some(_) => (true, String::new()),
+        Some(kind) => (
+            (kind.capability()).is_none_or(|cap| client.supports(cap)),
+            format!("Update GOAT 2 on {}", client.peer_name),
+        ),
         None => {
             return Err(crate::api::command_error(
                 crate::api::Reason::InvalidRequest,

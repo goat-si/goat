@@ -24,6 +24,8 @@ export interface InPlaceUpdateDeps {
   readonly spawnDetached: (file: string, args: readonly string[], env: NodeJS.ProcessEnv) => Promise<number | undefined>;
   /** Ends a helper that never proved it started (Windows ready marker). */
   readonly killProcess?: (pid: number) => void;
+  /** Whether a helper this app started still runs. */
+  readonly isProcessAlive?: (pid: number) => boolean;
   /** Test seams for staging the update beside the installed app (default: node:fs). */
   readonly rename?: (from: string, to: string) => Promise<void>;
   readonly freeBytes?: (dir: string) => Promise<number>;

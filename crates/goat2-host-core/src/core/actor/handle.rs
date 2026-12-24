@@ -69,13 +69,13 @@ impl Actor {
                 Msg::BotReceipt(_, _, inner) | Msg::Fenced(_, inner) | Msg::Ceiling(_, inner) => {
                     drop(inner)
                 }
-                msg @ (Msg::Delete(_) | Msg::DeleteIdle(_)) => {
-                    let (idle_only, reply) = match msg {
-                        Msg::Delete(reply) => (false, reply),
-                        Msg::DeleteIdle(reply) => (true, reply),
+                msg @ (Msg::Delete(_) | Msg::DeleteIdle(..)) => {
+                    let (idle, reply) = match msg {
+                        Msg::Delete(reply) => (None, reply),
+                        Msg::DeleteIdle(idle, reply) => (Some(idle), reply),
                         _ => unreachable!(),
                     };
-                    if idle_only {
+                    if let Some(idle) = idle {
                         let busy = !matches!(self.phase, Phase::Idle)
                             || self.preparing
                             || !self.fork_holds.is_empty()
@@ -93,7 +93,8 @@ impl Actor {
                         let linked_child = self.host.inner.store.cards().iter().any(|card| {
                             card.id != self.id && self.host.is_owned_child_or_launch(&self.id, card)
                         });
-                        if busy || linked_child {
+                        let seq = self.host.inner.store.last_seq(&self.id);
+                        if busy || linked_child || idle.at_seq.is_some_and(|at| seq != Some(at)) {
                             let _ = reply.send(Err(Refusal::passing(
                                 Reason::NotAllowed,
                                 "Stop the thread and remove or detach its linked children before deleting it",

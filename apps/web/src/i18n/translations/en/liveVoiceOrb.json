@@ -1,7 +1,9 @@
 {
   "liveVoiceOrb.approveElsewhere": "The exact request can't be shown here yet. Open the thread to review it.",
+  "liveVoiceOrb.approveQueue": "Sent after its current work",
   "liveVoiceOrb.approveSend": "Send",
   "liveVoiceOrb.approveSendTitle": "Send to {thread}?",
+  "liveVoiceOrb.approveSteer": "Joins its current work now",
   "liveVoiceOrb.callAgain": "Call again",
   "liveVoiceOrb.cancelJob": "Cancel",
   "liveVoiceOrb.cardAccepted": "Received",

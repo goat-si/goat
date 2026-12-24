@@ -28,7 +28,6 @@ import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.features.threads.LaunchGroupKindCounts
 import si.goat.mobile.features.threads.SubagentCallPayload
 import si.goat.mobile.features.threads.SubagentRunStatus
 import si.goat.mobile.features.threads.ThreadChildKind
@@ -53,7 +52,6 @@ import si.goat.mobile.features.threads.detail.TurnThreadCardTarget
 import si.goat.mobile.features.threads.detail.TurnThreadCardVia
 import si.goat.mobile.features.threads.detail.TurnThreadCardsView
 import si.goat.mobile.features.threads.detail.deriveThreadSubagentPill
-import si.goat.mobile.features.threads.formatLaunchGroupSummary
 import si.goat.mobile.features.threads.list.ThreadListV2Entry
 import si.goat.mobile.features.threads.list.ThreadListV2Input
 import si.goat.mobile.features.threads.list.buildThreadListV2Partition
@@ -138,7 +136,6 @@ class Beta20SubagentRnParityTest {
             ThreadListV2Input(
                 threads = listOf(root, workerSubagent, nestedSubagent, localDelegate, launchedBySubagent, directLaunched),
                 metadataByThreadId = meta,
-                launchGroupsExpanded = mapOf("hub:${root.id}" to true),
             ),
         )
 
@@ -147,18 +144,14 @@ class Beta20SubagentRnParityTest {
         assertFalse("Lineage subagent must NEVER appear in Threads List", nestedSubagent.id in visibleIds)
         assertFalse("Local delegate_task subagent must NEVER appear in Threads List", localDelegate.id in visibleIds)
         assertTrue("Root thread must appear", root.id in visibleIds)
-        assertTrue("Thread launched by hidden subagent must bridge up to root", launchedBySubagent.id in visibleIds)
-        assertTrue("Direct launched thread must fold under root", directLaunched.id in visibleIds)
+        assertEquals("Threads of hidden subagents bridge up to the root", setOf(launchedBySubagent.id, directLaunched.id), result.startedBy(root.id).toSet())
 
         val threadRows = result.entries.filterIsInstance<ThreadListV2Entry.ThreadRow>()
-        val childRows = threadRows.filter { it.depth == 1 }
-        assertEquals(setOf(launchedBySubagent.id, directLaunched.id), childRows.map { it.thread.id }.toSet())
         assertTrue("Home Threads List rows must NEVER render childKind badges", threadRows.all { it.childKind == null })
 
         val group = result.entries.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().single()
-        assertEquals(2, group.kindCounts.totalCount)
-        assertEquals(0, group.kindCounts.subagentCount)
-        assertEquals("2 threads · 1 running · 1 needs you", group.label)
+        assertEquals("2 threads · 1 needs you · 1 running", group.words())
+        assertEquals("스레드 2개 · 확인 필요 1개 · 실행 중 1개", group.words("ko"))
 
         // Search must also strictly exclude subagents.
         val searchResult = buildThreadListV2Partition(
@@ -172,48 +165,6 @@ class Beta20SubagentRnParityTest {
         assertFalse(workerSubagent.id in searchIds)
         assertFalse(nestedSubagent.id in searchIds)
         assertFalse(localDelegate.id in searchIds)
-    }
-
-    // ---- 2. Home Threads List: Pure RN `launchGroupSummaryText` Formatting (EN & KO) ----
-
-    @Test
-    fun formatLaunchGroupSummaryMatchesPureRnLaunchGroupSummaryTextInEnAndKo() {
-        assertEquals("1 thread", formatLaunchGroupSummary(LaunchGroupKindCounts(totalCount = 1), Locale.US))
-        assertEquals(
-            "3 threads · 1 running · 1 needs you",
-            formatLaunchGroupSummary(
-                LaunchGroupKindCounts(totalCount = 3, subthreadCount = 2, subagentCount = 1, workingCount = 1, attentionCount = 1),
-                Locale.US,
-            ),
-        )
-        assertEquals(
-            "5 threads · 2 running · 2 need you",
-            formatLaunchGroupSummary(
-                LaunchGroupKindCounts(totalCount = 5, subthreadCount = 3, subagentCount = 2, workingCount = 2, attentionCount = 2),
-                Locale.US,
-            ),
-        )
-        assertEquals(
-            "스레드 1",
-            formatLaunchGroupSummary(LaunchGroupKindCounts(totalCount = 1), Locale.KOREA),
-        )
-        assertEquals(
-            "스레드 3 · 1개 실행 중 · 1건 확인 필요",
-            formatLaunchGroupSummary(
-                LaunchGroupKindCounts(totalCount = 3, subthreadCount = 2, subagentCount = 1, workingCount = 1, attentionCount = 1),
-                Locale.KOREA,
-            ),
-        )
-        val en = formatLaunchGroupSummary(
-            LaunchGroupKindCounts(totalCount = 4, subthreadCount = 2, subagentCount = 2, workingCount = 1, attentionCount = 1),
-            Locale.US,
-        )
-        val ko = formatLaunchGroupSummary(
-            LaunchGroupKindCounts(totalCount = 4, subthreadCount = 2, subagentCount = 2, workingCount = 1, attentionCount = 1),
-            Locale.KOREA,
-        )
-        assertFalse("EN fold summary must never mention subthread/subagent: $en", en.contains("subthread", true) || en.contains("subagent", true))
-        assertFalse("KO fold summary must never mention 하위 스레드/서브에이전트: $ko", ko.contains("하위 스레드") || ko.contains("서브에이전트"))
     }
 
     // ---- 3. Floating Capsule & ThreadAgentsSheet: Strict RN `deriveThreadTurnSubagents` (No 1/419 Dump!) ----

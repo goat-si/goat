@@ -22,6 +22,8 @@
   "settings.computerUse.allowedApps.revokeError": "Não foi possível revogar o acesso ao aplicativo.",
   "settings.computerUse.allowedApps.revoking": "Revogando…",
   "settings.computerUse.allowedApps.title": "Aplicativos permitidos",
+  "settings.computerUse.autoStage.description": "Quando um agente traz um app para a frente, o GOAT passa a ocupar 38% da tela e o app usa o restante. As duas janelas voltam ao lugar quando o agente termina. Desativado por padrão. Requer uma tela com pelo menos 1280 pontos de largura.",
+  "settings.computerUse.autoStage.title": "GOAT ao lado do app",
   "settings.computerUse.browser.access": "Permitir que os agentes usem o navegador",
   "settings.computerUse.browser.accessOff": "Os agentes não podem usar o navegador: as abas abertas deles são fechadas e toda solicitação de navegador de um agente é recusada.",
   "settings.computerUse.browser.accessOn": "Os agentes podem abrir e controlar as próprias abas. Suas abas nunca são afetadas.",

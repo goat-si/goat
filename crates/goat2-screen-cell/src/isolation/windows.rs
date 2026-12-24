@@ -496,6 +496,10 @@ pub(super) fn close_inherited_handles(process: Handle) -> io::Result<()> {
             return Err(os_error("SetHandleInformation"));
         }
     }
+    no_inheritable_handles(process)
+}
+
+fn no_inheritable_handles(process: Handle) -> io::Result<()> {
     let left = handle_table(process)?
         .iter()
         .filter(|entry| entry.handle_attributes & OBJ_INHERIT != 0)
@@ -506,6 +510,39 @@ pub(super) fn close_inherited_handles(process: Handle) -> io::Result<()> {
         )));
     }
     Ok(())
+}
+
+/// Read everything back once all steps are done. An AppContainer without capabilities has no network and its own
+/// names for shared memory, so the token is what proves both.
+fn verify(process: Handle) -> io::Result<()> {
+    verify_token(process)?;
+    verify_job(process)?;
+    verify_child_process_policy(process)?;
+    let active = |kind, name: &str, step: fn(u32) -> Result<MitigationStep, String>| match step(
+        mitigation(process, kind, name)?,
+    ) {
+        Ok(MitigationStep::Active) => Ok(()),
+        _ => Err(io::Error::other(format!("{name}: not active"))),
+    };
+    active(
+        PROCESS_DYNAMIC_CODE_POLICY,
+        "ProcessDynamicCodePolicy",
+        policy::dynamic_code_step,
+    )?;
+    active(
+        PROCESS_STRICT_HANDLE_CHECK_POLICY,
+        "ProcessStrictHandleCheckPolicy",
+        |flags| Ok(policy::strict_handle_step(flags)),
+    )?;
+    active(
+        PROCESS_EXTENSION_POINT_DISABLE_POLICY,
+        "ProcessExtensionPointDisablePolicy",
+        |flags| Ok(policy::extension_point_step(flags)),
+    )?;
+    if !environment_names()?.is_empty() {
+        return Err(io::Error::other("the environment is not empty"));
+    }
+    no_inheritable_handles(process)
 }
 
 fn harden_delayed_mitigations(process: Handle) {
@@ -558,7 +595,7 @@ pub(super) fn apply() -> io::Result<()> {
     enforce_runtime_mitigations(process)?;
     close_inherited_handles(process).map_err(|e| step("close handles", e))?;
     harden_delayed_mitigations(process);
-    Ok(())
+    verify(process).map_err(|e| step("self-check", e))
 }
 
 /// The steps that do not need the host's AppContainer, for this crate's Windows tests.

@@ -173,6 +173,15 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "runSetupScript",
             "continuationPrompt",
         ],
+        Some("delete_finished_threads") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "cursor",
+            "threads",
+            "includeUnsaved",
+        ],
         Some("offload_thread") => &[
             "type",
             "reqId",

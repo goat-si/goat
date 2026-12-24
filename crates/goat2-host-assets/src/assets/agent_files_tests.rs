@@ -1,17 +1,12 @@
 use super::*;
 use std::fs;
 
-fn policy_none() -> impl Fn(&Path) -> bool {
-    |_p: &Path| false
-}
-
 fn hold(paths: &[(&Path, RootKind)]) -> Roots {
-    let raw = policy_none();
     let policy = BoundaryPolicy {
         home: None,
         data_dirs: &[],
         managed_worktrees: &[],
-        is_raw_tmp: &raw,
+        temp_roots: &[],
     };
     let candidates: Vec<_> = paths
         .iter()
@@ -182,13 +177,13 @@ fn workspace_roots_that_are_too_broad_or_secret_are_dropped() {
     let home_real = fs::canonicalize(&home).unwrap();
     let data_real = fs::canonicalize(&data).unwrap();
     let wt_real = data_real.join("worktrees");
-    let tmp_marker = fs::canonicalize(&ws).unwrap();
-    let is_tmp = move |p: &Path| p == tmp_marker.as_path();
+    // As the host passes it: canonical, which on Windows is the verbatim form.
+    let temp_roots = [fs::canonicalize(&ws).unwrap()];
     let policy = BoundaryPolicy {
         home: Some(&home_real),
         data_dirs: std::slice::from_ref(&data_real),
         managed_worktrees: std::slice::from_ref(&wt_real),
-        is_raw_tmp: &is_tmp,
+        temp_roots: &temp_roots,
     };
     let held = |p: &Path| {
         !Roots::hold(
@@ -206,6 +201,9 @@ fn workspace_roots_that_are_too_broad_or_secret_are_dropped() {
     assert!(!held(&ssh), "credential store");
     assert!(!held(&data.join("threads")), "GOAT data dir");
     assert!(!held(&ws), "raw temp (marked by the test)");
+    let below_temp = ws.join("checkout");
+    fs::create_dir(&below_temp).unwrap();
+    assert!(held(&below_temp), "a folder inside a raw temp");
     assert!(held(&worktree), "managed worktree inside the data dir");
 }
 
@@ -474,12 +472,11 @@ fn a_root_swapped_for_a_link_before_holding_is_judged_by_where_it_leads() {
     fs::remove_file(&ws).unwrap();
     symlink(&home, &ws).unwrap();
     let real_home = fs::canonicalize(&home).unwrap();
-    let raw = policy_none();
     let policy = BoundaryPolicy {
         home: Some(&real_home),
         data_dirs: &[],
         managed_worktrees: &[],
-        is_raw_tmp: &raw,
+        temp_roots: &[],
     };
     let roots = Roots::hold(
         &[RootCandidate {

@@ -4,6 +4,7 @@
 //! - **What is found:** thread titles and finished messages: a person's input once it reached the
 //!   engine (`run.started` / accepted `input.delivered`; a queued input is not yet a message and a
 //!   cancelled one never is) and assistant messages that finished streaming. Tool output never.
+//!   The text of PDF and Office files a message carries is found under that message ([documents]).
 //! - **When it is indexed:** [SearchingStore] wraps the thread store; every create / append /
 //!   delete hands its own lines (and the waiting inputs' texts read before it) to one indexer
 //!   thread right after they are written, and never waits for the index or fails the write. A
@@ -27,6 +28,7 @@
 //!   catch-up, backfill), which v1's newest-first limits rely on.
 
 pub mod backfill;
+pub mod documents;
 pub mod embedding_fallback;
 pub mod federated;
 mod peer_scope;
@@ -60,6 +62,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::store::{Appended, ThreadStore};
 pub use backfill::{LoadPressure, Pressure, Step};
+use documents::queue::enqueue;
+use documents::source::{DocumentRef, attached, named};
 pub use sqlite::SearchStorageCompaction;
 #[cfg(test)]
 use sqlite::is_trigram_table;
@@ -431,13 +435,15 @@ pub struct SearchIndex {
     /// Counts mutating index operations between best-effort incremental vacuum + WAL checkpoints.
     writes_since_maintenance: AtomicU64,
     /// One flag per FTS table. The idle indexer stops probing a table after a no-op.
-    merge_pending: [AtomicBool; 2],
+    merge_pending: [AtomicBool; sqlite::FTS_TABLES],
     /// True when a pre-existing DB opened with `auto_vacuum != INCREMENTAL` and has not yet had
     /// a one-time background migration attempt recorded in `meta`.
     needs_auto_vacuum_migration: AtomicBool,
     /// Index writes [SearchingStore] handed to its indexer, and how many it finished: a search
     /// waits (bounded) for the writes made before it.
     handoff: Handoff,
+    /// The documents messages carry and the thread that reads them.
+    documents: documents::queue::Documents,
 }
 
 /// How long a search waits for index writes handed off before it (a held index lock, a burst).
@@ -534,6 +540,7 @@ fn write_row(
     old_meta_seq: Option<u64>,
 ) -> SearchResult<()> {
     let id = card.id.as_str();
+    documents::queue::set_epoch(conn, id, card.epoch.as_str())?;
     if old_meta_seq.is_some_and(|seq| seq > card.applied_seq) {
         conn.execute(
             "UPDATE threads SET indexed_seq = max(indexed_seq, ?2), missing_to = ?3
@@ -695,6 +702,7 @@ impl SearchIndex {
         let pair_table_exists = tables.contains("pair_search");
         write.execute_batch("BEGIN IMMEDIATE")?;
         write.execute_batch(SCHEMA)?;
+        write.execute_batch(documents::queue::SCHEMA)?;
         // A missing derived table is rebuilt from messages, without reading thread bodies.
         if existing && !pair_table_exists {
             write.execute(
@@ -703,6 +711,7 @@ impl SearchIndex {
             )?;
         }
         if !existing {
+            documents::queue::mark_new_index(&write)?;
             write.execute(
                 "INSERT INTO meta (key, value) VALUES ('pairs_complete', '1')",
                 [],
@@ -804,6 +813,7 @@ impl SearchIndex {
             merge_pending: std::array::from_fn(|_| AtomicBool::new(existing)),
             needs_auto_vacuum_migration: AtomicBool::new(needs_auto_vacuum_migration),
             handoff: Handoff::default(),
+            documents: documents::queue::Documents::default(),
             peer_search: std::sync::OnceLock::new(),
         })
     }
@@ -1045,6 +1055,9 @@ impl SearchIndex {
             [if complete { "1" } else { "0" }],
         )?;
         self.complete.store(complete, Ordering::SeqCst);
+        if complete {
+            self.documents.wake();
+        }
         Ok(())
     }
 
@@ -1147,6 +1160,7 @@ impl SearchIndex {
             }
             write_row(&tx, &live, indexed_seq, missing_to, row.map(|r| r.meta_seq))?;
             tx.commit()?;
+            self.documents.wake_for(&conn);
             self.maybe_maintain_locked(&conn);
             return Ok(count);
         }
@@ -1181,9 +1195,10 @@ impl SearchIndex {
         let conn = lock(&self.write);
         conn.execute_batch(
             "INSERT INTO message_search(message_search) VALUES ('optimize');
-             INSERT INTO pair_search(pair_search) VALUES ('optimize');
-             VACUUM;",
+             INSERT INTO pair_search(pair_search) VALUES ('optimize');",
         )?;
+        conn.execute_batch(documents::queue::OPTIMIZE)?;
+        conn.execute_batch("VACUUM;")?;
         let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
         Ok(busy == 0)
     }
@@ -1256,6 +1271,7 @@ impl SearchIndex {
             })?
             .collect::<Result<_, _>>()?
         };
+        documents::queue::remove_orphans(&lock(&self.write))?;
         let complete = self.is_complete();
         let live: HashSet<&str> = cards.iter().map(|c| c.id.as_str()).collect();
         for gone in rows.keys().filter(|id| !live.contains(id.as_str())) {
@@ -1330,6 +1346,7 @@ impl SearchIndex {
                 [],
             )?;
             tx.execute("DELETE FROM messages", [])?;
+            tx.execute_batch(documents::queue::CLEAR)?;
             tx.execute_batch(PAIR_TRIGGER_SCHEMA)?;
             tx.execute("INSERT INTO meta(key, value) VALUES ('pairs_complete', '1') ON CONFLICT(key) DO UPDATE SET value='1'", [])?;
             tx.execute("DELETE FROM meta WHERE key = 'pairs_cursor'", [])?;
@@ -1447,7 +1464,11 @@ pub fn delivered_texts(fold: &goat2_contracts::Fold) -> Delivered {
 /// What one log line does to the index.
 enum Op {
     /// A person's input entered the mailbox: kept aside until it reaches the engine.
-    Accept { id: String, text: String },
+    Accept {
+        id: String,
+        text: String,
+        attached: Vec<DocumentRef>,
+    },
     /// A queued input was edited.
     Edit { id: String, text: String },
     /// A queued input was cancelled (or became a placeholder).
@@ -1462,6 +1483,7 @@ enum Op {
         run: String,
         role: &'static str,
         text: String,
+        attached: Vec<DocumentRef>,
     },
 }
 
@@ -1481,6 +1503,7 @@ fn ops_of(
         LogEvent::InputAccepted(input) if input.from.is_human() => vec![Op::Accept {
             id: input.input_id.to_string(),
             text: rules::indexed_text(&input.text),
+            attached: attached(&input.attachments),
         }],
         LogEvent::InputChanged(change) => {
             let id = change.input_id.to_string();
@@ -1500,19 +1523,32 @@ fn ops_of(
             vec![deliver(&d.input_id)]
         }
         LogEvent::ItemCompleted(done) => {
-            let (role, message_id, text, run) = match &done.item.body {
+            let (role, message_id, text, run, attached) = match &done.item.body {
                 TurnItemBody::AssistantMessage {
                     message_id,
                     text,
                     streaming: false,
                     ..
-                } => ("assistant", message_id, text, done.run_id.to_string()),
+                } => (
+                    "assistant",
+                    message_id,
+                    text,
+                    done.run_id.to_string(),
+                    Vec::new(),
+                ),
                 TurnItemBody::UserMessage {
                     created_by: Actor::User,
                     message_id,
                     text,
+                    attachments,
                     ..
-                } => ("user", message_id, text, String::new()),
+                } => (
+                    "user",
+                    message_id,
+                    text,
+                    String::new(),
+                    attached(attachments),
+                ),
                 _ => return Ok(vec![]),
             };
             let full = match &done.blob {
@@ -1522,7 +1558,7 @@ fn ops_of(
                 }
                 None => text.clone(),
             };
-            if rules::is_placeholder(&full) || full.trim().is_empty() {
+            if attached.is_empty() && !is_message_text(&full) {
                 vec![]
             } else {
                 vec![Op::Finished {
@@ -1530,6 +1566,7 @@ fn ops_of(
                     run,
                     role,
                     text: rules::indexed_text(&full),
+                    attached,
                 }]
             }
         }
@@ -1541,7 +1578,7 @@ fn ops_of(
 fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> SearchResult<()> {
     for op in ops {
         match op {
-            Op::Accept { id, text } => {
+            Op::Accept { id, text, attached } => {
                 let exists = tx
                     .query_row(
                         "SELECT 1 FROM messages WHERE thread_id = ?1 AND message_id = ?2
@@ -1561,6 +1598,7 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> Search
                      VALUES (?1, ?2, ?3, 'user', ?4, ?5, 0)",
                     params![rowid, thread, id, at, text],
                 )?;
+                enqueue(tx, thread, id, "", "user", at, attached, false)?;
             }
             Op::Edit { id, text } => {
                 tx.execute(
@@ -1575,19 +1613,29 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> Search
                        AND run_id = '' AND indexed = 0",
                     params![thread, id],
                 )?;
+                documents::queue::cancel(tx, thread, id)?;
             }
             Op::Deliver { id, text } => {
-                let row: Option<(i64, String, bool)> = tx
+                let row: Option<(i64, String, bool, String)> = tx
                     .query_row(
-                        "SELECT rowid, text, indexed FROM messages WHERE thread_id = ?1
+                        "SELECT rowid, text, indexed, created_at FROM messages WHERE thread_id = ?1
                            AND message_id = ?2 AND run_id = ''",
                         params![thread, id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                     )
                     .optional()?;
+                documents::queue::deliver(tx, thread, id)?;
+                let named = match &row {
+                    Some((_, _, true, _)) => Vec::new(),
+                    Some((_, pending, false, _)) => named(pending),
+                    None => text.as_deref().map(named).unwrap_or_default(),
+                };
+                // With the time of its message, which is when the input was accepted.
+                let sent = row.as_ref().map_or(at, |(_, _, _, sent)| sent);
+                enqueue(tx, thread, id, "", "user", sent, &named, true)?;
                 match row {
-                    Some((_, _, true)) => {}
-                    Some((rowid, pending, false)) => {
+                    Some((_, _, true, _)) => {}
+                    Some((rowid, pending, false, _)) => {
                         if is_message_text(&pending) {
                             tx.execute(
                                 "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
@@ -1627,8 +1675,19 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> Search
                 run,
                 role,
                 text,
+                attached,
             } => {
                 delete_message(tx, thread, id, run)?;
+                if *role == "user" {
+                    documents::queue::deliver(tx, thread, id)?;
+                } else {
+                    documents::queue::remove_of_message(tx, thread, id, run)?;
+                }
+                enqueue(tx, thread, id, run, role, at, attached, true)?;
+                enqueue(tx, thread, id, run, role, at, &named(text), true)?;
+                if !is_message_text(text) {
+                    continue;
+                }
                 let rowid = alloc_rowid(tx, at)?;
                 let bigrams = index_pairs(tx, rowid, text)?;
                 tx.execute(
@@ -1677,6 +1736,7 @@ fn delete_thread_rows(conn: &Connection, id: &str) -> SearchResult<()> {
         [id],
     )?;
     conn.execute("DELETE FROM messages WHERE thread_id = ?1", [id])?;
+    documents::queue::remove_of_thread(conn, id)?;
     conn.execute("DELETE FROM threads WHERE thread_id = ?1", [id])?;
     Ok(())
 }

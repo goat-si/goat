@@ -99,6 +99,7 @@ pub fn is_local_only_control_plane(path: &str, effect: Option<&str>) -> bool {
             | "project.delete"
             | "project.clone"
             | "thread.delete"
+            | "thread.delete_finished"
     )
 }
 

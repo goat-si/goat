@@ -175,14 +175,10 @@ extension ThreadsViewModel {
 
         /// Lazily materializes foldable descendants for `roots` while computing exact per-launcher
         /// `ThreadLauncherCountRollup` totals (PR #6838 + PR #6404 OPT-19):
-        /// - Collapsed groups cap quiet finished children at `collapsedQuietPreviewCap` (8 dots) while
-        ///   keeping all urgent/unseen/selected-path children so Priority lift and unread clear stay exact.
-        /// - Expanded groups lazily materialize active-first `limit` rows (25 initial, +25 per Show more).
+        /// quiet finished children stop at `collapsedQuietPreviewCap`, while all urgent, unseen and selected-path children stay, so
+        /// Priority lift and unread clear stay exact. The sheet of a group lists the others.
         func lazyFoldableDescendants(
             of roots: [ThreadSummary],
-            expandedLaunchGroups: [String: Bool],
-            launchGroupLimits: [String: Int],
-            routeCollapsedLaunchGroups: Set<String>,
             selectedThreadID: String?,
             lifecycle: ThreadListLifecycleSnapshot,
             hiddenThreadIDs: Set<String> = []
@@ -213,21 +209,12 @@ extension ThreadsViewModel {
             }
 
             var selectedPathIDs = Set<String>()
-            var selectedAncestors = Set<String>()
             if let selectedThreadID {
                 selectedPathIDs.insert(selectedThreadID)
                 var cursorID = parentOf(selectedThreadID)
-                while let parentID = cursorID, selectedAncestors.insert(parentID).inserted {
-                    selectedPathIDs.insert(parentID)
+                while let parentID = cursorID, selectedPathIDs.insert(parentID).inserted {
                     cursorID = parentOf(parentID)
                 }
-            }
-
-            func isGroupExpanded(_ parentID: String) -> Bool {
-                if selectedAncestors.contains(parentID) {
-                    return !routeCollapsedLaunchGroups.contains(parentID)
-                }
-                return expandedLaunchGroups[parentID] == true
             }
 
             func ownUrgencyRank(_ thread: ThreadSummary) -> Int {
@@ -352,10 +339,7 @@ extension ThreadsViewModel {
                     includesPinnedOrDetached: false
                 )
 
-                let expanded = isGroupExpanded(parentID)
-                let cap = expanded
-                    ? max(launchGroupLimits[parentID] ?? LaunchFoldConstants.page, LaunchFoldConstants.page)
-                    : ThreadLaunchPageResolver.collapsedQuietPreviewCap
+                let cap = ThreadLaunchPageResolver.collapsedQuietPreviewCap
                 let parentSettled = lifecycle.lifecycle(for: parentID).settled
 
                 let chosenOffsets: [Int]

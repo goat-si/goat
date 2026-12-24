@@ -107,7 +107,7 @@ async fn bound_send_replays_only_its_own_turn_and_survives_disconnect() {
     let event = id("send");
     let w = port.propose(&scope, &event, &goal).await.unwrap();
     assert_eq!(w.state, State::NeedsConfirmation);
-    assert_eq!(w.summary.unwrap().as_str(), "synthetic question");
+    assert_eq!(w.summary.as_ref().unwrap().as_str(), "synthetic question");
     assert_eq!(
         port.propose(&scope, &event, &goal).await.unwrap().job_id,
         w.job_id
@@ -118,14 +118,14 @@ async fn bound_send_replays_only_its_own_turn_and_survives_disconnect() {
             .is_err()
     );
     assert!(fake.turn_attempts().is_empty());
-    let request = w.request_id.unwrap();
+    let request = w.request_id.clone().unwrap();
     let accepted = port
-        .decide(&scope, &id("approval"), &request, true)
+        .decide(&scope, &id("approval"), &request, yes(&w))
         .await
         .unwrap();
     assert_eq!(accepted.state, State::Accepted);
     assert!(
-        port.decide(&scope, &id("duplicate"), &request, true)
+        port.decide(&scope, &id("duplicate"), &request, yes(&w))
             .await
             .is_err()
     );
@@ -146,7 +146,12 @@ async fn bound_send_replays_only_its_own_turn_and_survives_disconnect() {
         .await
         .unwrap();
     let queued = port
-        .decide(&scope, &id("queue-ok"), &queued.request_id.unwrap(), true)
+        .decide(
+            &scope,
+            &id("queue-ok"),
+            queued.request_id.as_ref().unwrap(),
+            yes(&queued),
+        )
         .await
         .unwrap();
     assert_eq!(queued.state, State::Accepted);
@@ -215,9 +220,14 @@ async fn bound_send_replays_only_its_own_turn_and_survives_disconnect() {
         Err(LiveV2Code::ScopeChanged)
     );
     assert!(
-        port.decide(&changed, &id("late"), &pending.request_id.unwrap(), true)
-            .await
-            .is_err()
+        port.decide(
+            &changed,
+            &id("late"),
+            pending.request_id.as_ref().unwrap(),
+            yes(&pending)
+        )
+        .await
+        .is_err()
     );
     assert!(
         port.read(&changed, LiveRead::CheckWork(w.job_id))
@@ -336,8 +346,8 @@ async fn queued_send_sees_prior_question_and_rejects_edited_cancellation() {
         port.decide(
             &scope,
             &id(&format!("ok-{key}")),
-            &w.request_id.unwrap(),
-            true,
+            w.request_id.as_ref().unwrap(),
+            yes(&w),
         )
         .await
         .unwrap()
@@ -425,8 +435,8 @@ async fn declined_steers_keep_their_job_through_cancellation_and_followup() {
         port.decide(
             &s,
             &id(&format!("confirm-{key}")),
-            &p.request_id.unwrap(),
-            true,
+            p.request_id.as_ref().unwrap(),
+            yes(&p),
         )
         .await
         .unwrap()
@@ -494,3 +504,7 @@ async fn declined_steers_keep_their_job_through_cancellation_and_followup() {
 mod live_v2;
 #[path = "pen_support/pen_client.rs"]
 mod pen_client;
+
+fn yes(work: &goat2_contracts::LiveV2Work) -> LiveDecision {
+    LiveDecision::Approve(work.approval.as_ref().map(|a| a.digest.clone()))
+}

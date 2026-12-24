@@ -315,6 +315,9 @@ impl ClientFrame {
             | Self::HandoffWorktree {
                 client_request_id, ..
             }
+            | Self::DeleteFinishedThreads {
+                client_request_id, ..
+            }
             | Self::OffloadThread {
                 client_request_id, ..
             }
