@@ -52,7 +52,7 @@ it("detaches a launched thread from the row menu", async () => {
           foldOpen={false} onFoldOpenChange={noop} snoozedOpen={false} onSnoozedOpenChange={noop}
           onOpenThread={noop} onPin={noop} onUnpin={noop} onReorderPinned={async () => true} onRename={noop} onSettle={noop}
           onUnsettle={noop} onSnooze={noop} onUnsnooze={noop} onSetAutoSettle={noop} onArchive={noop} onRegenerateTitle={noop}
-          onDelete={noop} onError={noop} onMarkRead={async () => true} />
+          onDelete={noop} onError={noop} onMarkThreadsRead={async () => new Set<string>()} />
       </V1I18n>
     </HostProvider>));
   const row = () => host.querySelector<HTMLElement>('[data-sidebar-row$=":lane"]');
