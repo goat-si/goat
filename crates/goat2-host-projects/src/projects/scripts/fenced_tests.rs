@@ -51,6 +51,23 @@ impl Place {
     }
 }
 
+impl Drop for Place {
+    /// Each start makes the scratch folder of its worktree in the person's home folder.
+    fn drop(&mut self) {
+        let home = goat2_engine_api::home::home_dir();
+        let worktrees = self.dir.path().join("data/worktrees");
+        let work = self.work();
+        let scratch = crate::worktree::directory::resolve_worktree_scratch_dir(
+            home.as_deref(),
+            &worktrees,
+            &work,
+        );
+        if let Ok(scratch) = scratch {
+            let _ = std::fs::remove_dir(scratch);
+        }
+    }
+}
+
 fn thread() -> ThreadId {
     ThreadId::new("t1")
 }
@@ -168,12 +185,11 @@ async fn a_start_that_nobody_waits_for_any_more_is_ended_and_forgotten() {
 #[tokio::test]
 async fn the_older_sandbox_and_the_fence_are_not_mixed() {
     let mut place = Place::new();
-    place.scripts = place
-        .scripts
-        .with_sandbox(crate::sandbox::HostSandboxConfig {
-            mode: crate::sandbox::SandboxExecutionMode::Enforce,
-            ..Default::default()
-        });
+    let enforced = crate::sandbox::HostSandboxConfig {
+        mode: crate::sandbox::SandboxExecutionMode::Enforce,
+        ..Default::default()
+    };
+    place.scripts = ProjectScripts::open(&place.dir.path().join("data")).with_sandbox(enforced);
     let (fence, _seen) = FakeFence::working().on_this_thread();
     let error = place.start("touch ran", false).await.err().unwrap();
     assert!(error.to_string().contains("Vault fence"), "{error}");
@@ -267,9 +283,6 @@ fn facts_of(mut before: std::process::Command, place: &Place) -> Vec<String> {
     let output = before.output().unwrap();
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.ends_with("null\nleads\n1\n"), "{text}");
-    if let Some(scratch) = scratch {
-        let _ = std::fs::remove_dir(scratch);
-    }
     text.lines().map(str::to_owned).collect()
 }
 
