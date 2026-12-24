@@ -3,7 +3,8 @@
 //! checks, the launch-argument tokenizer (v1 cliArgs.ts), and private files.
 //!
 //! Paths and environment values never reach the providers frame, goat.jsonl or tracing: the
-//! frame lists key and variable names only, and errors name keys, never values.
+//! frame lists key and variable names only, and errors name keys, never values. Two settings that
+//! hold no path or secret are also sent by value: `codeMode` and Claude's `autoCompactWindow`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -157,6 +158,18 @@ pub fn code_mode_of(config: &BTreeMap<String, String>) -> goat2_contracts::Provi
     } else {
         goat2_contracts::ProviderCodeMode::Auto
     }
+}
+
+/// The saved Claude `autoCompactWindow` in tokens; None when unset, invalid or for another driver.
+pub fn auto_compact_window_of(driver: &str, config: &BTreeMap<String, String>) -> Option<u32> {
+    if driver != "claudeAgent" {
+        return None;
+    }
+    config
+        .get(AUTO_COMPACT_WINDOW)
+        .map(|value| value.trim())
+        .filter(|value| is_valid_auto_compact_window(value))
+        .and_then(|value| value.parse().ok())
 }
 
 fn is_path_key(key: &str) -> bool {
@@ -876,6 +889,22 @@ mod tests {
         let err =
             apply_config("codex", true, &BTreeMap::new(), &patch(Some("300000"))).unwrap_err();
         assert!(err.contains(AUTO_COMPACT_WINDOW), "{err}");
+    }
+
+    #[test]
+    fn saved_auto_compact_window_is_read_for_claude_only() {
+        let saved = |value: &str| BTreeMap::from([(AUTO_COMPACT_WINDOW.to_owned(), value.into())]);
+        assert_eq!(
+            auto_compact_window_of("claudeAgent", &saved("300000")),
+            Some(300_000)
+        );
+        assert_eq!(
+            auto_compact_window_of("claudeAgent", &BTreeMap::new()),
+            None
+        );
+        // A value edited into the settings file by hand that the launch would ignore is not shown as set.
+        assert_eq!(auto_compact_window_of("claudeAgent", &saved("300k")), None);
+        assert_eq!(auto_compact_window_of("codex", &saved("300000")), None);
     }
 
     #[test]
