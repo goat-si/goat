@@ -119,4 +119,17 @@ names with spaces in the alert, and a machine asked for by `host` named by its i
 
 ## Status
 
-Audit answered, code written, checks running.
+Done 2026-12-24 on a 4-core Linux host with two build jobs.
+
+- `cargo test --lib`: goat2-host-api 48, goat2-fleet 127, goat2-host-ports 642, goat2-host-mcp 394, goat2-host-mcp-dispatch 736
+  (1 ignored), goat2-host-core 39 (filters `instructions`, `board_wake`, `capabilities`). goat2-host-mcp-catalog 42.
+- goat2-host integration tests: core_behaviour 390, remote_dispatch_pen2 146, pen_links_two_hosts 62, board_actor_wake 35,
+  mcp_client_tokens 13, live_action_bridge 10, mcp_provider 3. goat2-contracts bot_session_capabilities 3.
+- `cargo clippy --all-targets -- -D warnings` on the seven changed crates below goat2-host, and on goat2-host with its lib and
+  the mcp_provider test. `cargo fmt --check`, `check-ratchets`, `check-discipline` and `check:parity` pass.
+- Sizes for 20 hosts of test data: `host.status` 106,087 B to 3,405 B, `provider.list` 256,496 B to 1,949 B. `thread.status`
+  for 50 threads: 25,912 B.
+- Seen failing first: the capability and options decoding (`missing field personalMemory`) and `threadIds` (`unknown field`).
+- Three existing tests asserted what the request changes (an options map is refused, thread.status has one argument form) and
+  were updated: `shapes.rs`, `mcp_client_tokens.rs` and the registry tests of goat2-host-mcp.
+- NOT RUN: a live fleet of real machines, a real engine, macOS and Windows, `cargo test --workspace`, the opt-in CI jobs.
