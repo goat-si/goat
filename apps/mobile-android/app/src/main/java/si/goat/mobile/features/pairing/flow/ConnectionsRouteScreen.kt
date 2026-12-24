@@ -212,7 +212,7 @@ fun ConnectionsRouteScreen(
             centered = true,
             actions = listOf(
                 PairingHeaderAction(
-                    contentDescription = connectHubEntryLabel(snapshot.environments),
+                    contentDescription = tr(connectHubEntryLabel(snapshot.environments)),
                     icon = Icons.Rounded.Add,
                     circled = true,
                     onClick = onAddConnection,

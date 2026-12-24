@@ -41,7 +41,7 @@ export function goalBannerItem(input: Goat2GoalBannerInput): ComposerBannerStack
             disabled={disabled}
             onClick={() => void onGoalControl("pause", webT("composer.goal.pauseFailed"))}
           >
-            {webT("settings.routines.pauseButton")}
+            {webT("thread.persistence.pause")}
           </Button>
         ) : null}
         {canResume ? (
@@ -51,7 +51,7 @@ export function goalBannerItem(input: Goat2GoalBannerInput): ComposerBannerStack
             disabled={disabled}
             onClick={() => void onGoalControl("resume", webT("composer.goal.resumeFailed"))}
           >
-            {webT("settings.routines.resumeButton")}
+            {webT("thread.persistence.resume")}
           </Button>
         ) : null}
         <Button

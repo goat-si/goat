@@ -1,0 +1,16 @@
+{
+  "themeGuard.css.dismiss": "Dismiss theme CSS notice",
+  "themeGuard.css.invalid": "This theme's CSS is not supported, so only its colors are applied.",
+  "themeGuard.css.resource": "Theme CSS cannot load images, so only this theme's colors are applied.",
+  "themeGuard.exitSafe": "Exit safe mode",
+  "themeGuard.keep": "Keep",
+  "themeGuard.layoutChange": "The layout change",
+  "themeGuard.resetDefault": "Reset to default",
+  "themeGuard.reviewDetail": "{name} goes back in {seconds}s unless you keep it.",
+  "themeGuard.reviewTitle": "Keep this look?",
+  "themeGuard.safeCrashLoop": "GOAT did not finish starting three times with a custom look, so it started with the default look.",
+  "themeGuard.safeRequested": "Custom themes and layout are off for this session.",
+  "themeGuard.safeTitle": "Safe appearance",
+  "themeGuard.savePreset": "Save preset",
+  "themeGuard.undo": "Undo"
+}

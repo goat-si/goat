@@ -299,7 +299,7 @@ internal fun SettingsConnectorsScreen(
 
         item { ConnectorSectionLabel(localizedSettingsText("BUILT-IN INTEGRATIONS")) }
 
-        val builtInIntegrations = builtInIntegrationsFor(snapshot, details?.githubConnected)
+        val builtInIntegrations = builtInIntegrationsFor(snapshot)
         builtInIntegrations.forEach { integration ->
             item(key = "builtin-${integration.id}") {
                 val target = SettingsTarget.Page(integration.route)
@@ -336,16 +336,12 @@ internal data class BuiltInIntegrationItem(
     val route: SettingsRoute,
 )
 
-/** [github] is the computer's own word on its GitHub sign-in, which is no connector. */
-internal fun builtInIntegrationsFor(snapshot: SettingsSuiteSnapshot, github: Boolean? = null): List<BuiltInIntegrationItem> {
+/** The channels. GitHub is signed in to under Source Control, so it is not one of them. */
+internal fun builtInIntegrationsFor(snapshot: SettingsSuiteSnapshot): List<BuiltInIntegrationItem> {
     fun channelConnected(platform: SettingsChannelPlatform): Boolean =
         snapshot.channels.any { it.platform == platform && it.connected && it.status != SettingsChannelStatus.DISABLED }
 
-    val githubConnected = github ?: snapshot.connectors.any {
-        it.id.contains("github", ignoreCase = true) && it.status == SettingsConnectorStatus.CONNECTED
-    }
     return listOf(
-        BuiltInIntegrationItem("github", "GitHub", githubConnected, "Open Source Control", SettingsRoute.SOURCE_CONTROL),
         BuiltInIntegrationItem("slack", "Slack", channelConnected(SettingsChannelPlatform.SLACK), "Open Channels", SettingsRoute.CHANNELS),
         BuiltInIntegrationItem("discord", "Discord", channelConnected(SettingsChannelPlatform.DISCORD), "Open Channels", SettingsRoute.CHANNELS),
         BuiltInIntegrationItem("telegram", "Telegram", channelConnected(SettingsChannelPlatform.TELEGRAM), "Open Channels", SettingsRoute.CHANNELS),

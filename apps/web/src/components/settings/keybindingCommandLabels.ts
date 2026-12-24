@@ -36,6 +36,7 @@ const NAMED_COMMAND_LABELS: Record<NamedCommand, string> = {
   "workspace.focusPrevious": msg("Focus Previous Workspace Area"),
   "sidebar.toggle": msg("Sidebar: Toggle"),
   "sidebar.toggleActivity": msg("Sidebar: Toggle Activity"),
+  "sidebar.toggleSections": "Sidebar: Collapse or Expand All Sections",
   "navigation.back": msg("Navigation: Back"),
   "navigation.forward": msg("Navigation: Forward"),
   "terminal.toggle": msg("Terminal: Toggle"),

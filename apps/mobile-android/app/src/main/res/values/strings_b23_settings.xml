@@ -238,7 +238,6 @@
     <string name="b23_conn_oauth_state">OAuth state</string>
     <string name="b23_conn_auth_code">Authorization code</string>
     <string name="b23_conn_complete_sign_in">Complete sign-in</string>
-    <string name="b23_conn_cta_source_control">Open Source Control</string>
     <string name="b23_conn_cta_channels">Open Channels</string>
     <string name="b23_conn_built_in">Built-in</string>
     <string name="b23_conn_not_connected">Not connected</string>

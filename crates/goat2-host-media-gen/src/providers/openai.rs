@@ -43,6 +43,9 @@ pub async fn run_image(
         if let Some(size) = &req.resolution {
             form = form.text("size", size.clone());
         }
+        if let Some(quality) = &req.quality {
+            form = form.text("quality", quality.clone());
+        }
         for (idx, img) in references.iter().enumerate() {
             let part = Part::bytes(img.bytes.clone())
                 .file_name(format!("ref_{idx}.png"))
@@ -80,6 +83,9 @@ pub async fn run_image(
         }
         if let Some(size) = &req.resolution {
             body["size"] = json!(size);
+        }
+        if let Some(quality) = &req.quality {
+            body["quality"] = json!(quality);
         }
         client
             .post(format!("{base}/v1/images/generations"))

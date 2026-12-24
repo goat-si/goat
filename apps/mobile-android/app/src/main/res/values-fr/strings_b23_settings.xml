@@ -43,7 +43,7 @@
     <string name="b23_mem_filter_reverts">Annulations</string>
     <string name="b23_mem_kind_revert">Annulation</string>
     <string name="b23_mem_kind_edit">Modification</string>
-    <string name="b23_mem_retention_never">Jamais</string>
+    <string name="b23_mem_retention_never">Ne jamais supprimer</string>
     <string name="b23_mem_retention_30">30 jours</string>
     <string name="b23_mem_retention_90">90 jours</string>
     <string name="b23_mem_group_core">Essentiel</string>
@@ -238,7 +238,6 @@
     <string name="b23_conn_oauth_state">State OAuth</string>
     <string name="b23_conn_auth_code">Code d’autorisation</string>
     <string name="b23_conn_complete_sign_in">Terminer la connexion</string>
-    <string name="b23_conn_cta_source_control">Ouvrir la gestion de source</string>
     <string name="b23_conn_cta_channels">Ouvrir les canaux</string>
     <string name="b23_conn_built_in">Natif</string>
     <string name="b23_conn_not_connected">Non connecté</string>

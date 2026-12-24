@@ -2,6 +2,7 @@ package si.goat.mobile.core.rpc
 
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.DirectMobileWireUniFfi
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.threads.InlineApprovalPayload
 import si.goat.mobile.features.threads.InlineAskPayload
 import si.goat.mobile.features.threads.InlineDecisionState
@@ -516,7 +517,7 @@ internal object LiveGoatCoreClientFeedParser {
     /** Reduces markdown and inline HTML to plain words on one line (`N13-306`). */
     fun plainLine(markdown: String): String {
         if (markdown.isBlank()) return ""
-        return markdown
+        return InlineMarkScanner.strip(markdown)
             .replace(CODE_FENCE_REGEX, " ")
             .replace(HTML_BLOCK_TAG_REGEX, " ")
             .replace(HTML_TAG_REGEX, "")

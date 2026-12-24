@@ -425,10 +425,15 @@ internal object LiveSettingsSuiteParsers {
         return ConnectorsSnapshot(connectors, approvals, parseConnectorGrants(root), surfaceHashes, apps.copy(approvals = approvals))
     }
 
+    /** GitHub is signed in to under Source Control, so it is no app to connect. An older computer still lists it. */
+    private fun isSourceControl(platform: String?) = platform == "github"
+
     /** The catalog next to what is installed. Fields an older computer leaves out stay null or false, so nothing is promised for it. */
     fun parseConnectApps(root: JSONObject, approvals: List<SettingsConnectorApproval>, core: ConnectAppsCore = ConnectAppsCore.of(root)) = ConnectAppsInput(
         catalog = root.optJSONArray("catalog").mapObjects { c ->
             val id = c.optNonBlank("id").ifBlank { return@mapObjects null }
+            val channelPlatform = c.optNullableString("channelPlatform")?.lowercase(Locale.US)
+            if (isSourceControl(channelPlatform)) return@mapObjects null
             CatalogApp(
                 id = id,
                 name = c.optNonBlank("displayName", "name").ifBlank { id },
@@ -436,7 +441,7 @@ internal object LiveSettingsSuiteParsers {
                 authMode = ConnectorAuthMode.of(c.optNullableString("authMode")),
                 ready = (c.optNullableString("availability") ?: "ready") == "ready",
                 macOnly = c.optBoolean("macosOnly", false),
-                channelPlatform = c.optNullableString("channelPlatform")?.lowercase(Locale.US),
+                channelPlatform = channelPlatform,
                 topic = ConnectAppTopic.of(c.optNullableString("topic")),
                 featured = if (c.has("featured") && !c.isNull("featured")) c.optBoolean("featured") else null,
                 managedClient = c.optBoolean("managedOauthClient", false),
@@ -468,6 +473,7 @@ internal object LiveSettingsSuiteParsers {
         },
         channels = root.optJSONArray("channels").mapObjects { c ->
             val platform = c.optNullableString("platform")?.lowercase(Locale.US) ?: return@mapObjects null
+            if (isSourceControl(platform)) return@mapObjects null
             AppChannel(platform, c.optNonBlank("displayName").ifBlank { platform }, c.optBoolean("connected", false))
         },
         approvals = approvals,

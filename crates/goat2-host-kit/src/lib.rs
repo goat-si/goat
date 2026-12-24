@@ -77,6 +77,7 @@ pub mod stranded_queue;
 pub mod stream_retry_recovery;
 #[cfg(test)]
 mod stream_retry_recovery_tests;
+pub mod streamed_file;
 pub mod swap_exchange;
 pub mod thermal;
 pub mod title_messages;

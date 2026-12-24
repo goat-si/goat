@@ -37,7 +37,7 @@ internal fun InboxRequestPlaceholder(item: InboxQueueItem, actions: InboxQueueVi
     val colors = GoatTheme.colors
     val machine = item.machineLabel.ifBlank { item.machineId }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(item.title, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+        Text(inboxItemTitle(item), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
         Text(
             when (item.requestState) {
                 InboxPhase.UNREACHABLE -> stringResource(R.string.b26_inbox_failed, machine)

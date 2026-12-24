@@ -365,6 +365,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
         override suspend fun reopenClosedChat() = gatedM4c { svc(it).reopenClosedChat() }
         override suspend fun closeChatTab(threadId: String) = gatedM4c { svc(it).closeChatTab(threadId) }
         override suspend fun selectChatTab(tabId: String, threadId: String) = gatedM4c { svc(it).selectChatTab(tabId, threadId) }
+        override suspend fun openChat(threadId: String) = gatedM4c { svc(it).openChat(threadId) }
         override suspend fun loadProactiveBriefings(limit: Int) = gatedM4c { svc(it).loadProactiveBriefings(limit) }
         override suspend fun runProactiveNow(forceIncludeRecent: Boolean) = gatedM4c { svc(it).runProactiveNow(forceIncludeRecent) }
         override suspend fun dismissProactiveBriefing(briefingId: String) = gatedM4c { svc(it).dismissProactiveBriefing(briefingId) }

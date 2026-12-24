@@ -90,6 +90,12 @@ internal class Beta25TestScreen(content: @Composable () -> Unit) {
         generateSequence(node) { it.parent }.firstOrNull { it.config.getOrNull(SemanticsActions.OnClick) != null }
     } ?: error("nothing to tap for $label in ${texts()}")
 
+    /** Every text in the rows that say they are chosen. */
+    fun chosenRows(): List<String> = nodes().filter { it.config.getOrNull(SemanticsProperties.Selected) == true }.flatMap { row ->
+        generateSequence(listOf(row)) { level -> level.flatMap { it.children }.ifEmpty { null } }.flatten()
+            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }.toList()
+    }
+
     fun isEnabled(label: String) = control(label).config.getOrNull(SemanticsProperties.Disabled) == null
 
     fun click(label: String) {

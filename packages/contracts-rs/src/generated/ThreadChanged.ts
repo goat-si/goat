@@ -5,6 +5,7 @@ import type { ExecutionFence } from "./ExecutionFence.ts";
 import type { FollowUpMode } from "./FollowUpMode.ts";
 import type { ForkedFrom } from "./ForkedFrom.ts";
 import type { LastTitleRegeneration } from "./LastTitleRegeneration.ts";
+import type { LaunchLineage } from "./LaunchLineage.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
 import type { ParentRef } from "./ParentRef.ts";
 import type { ProviderInstanceId } from "./ProviderInstanceId.ts";
@@ -63,6 +64,10 @@ lastSnoozeWakeAt?: string | null, settledAt?: string | null, unsettledAt?: strin
  * Detached or updated parent link; `Some(None)` promotes a child thread into a top-level thread.
  */
 parent?: ParentRef | null,
+/**
+ * Null cuts the thread off its launcher (a detach); absent keeps it.
+ */
+launchedBy?: LaunchLineage | null,
 /**
  * Updated thread kind (e.g., promoting a `worker` child thread to `user`).
  */

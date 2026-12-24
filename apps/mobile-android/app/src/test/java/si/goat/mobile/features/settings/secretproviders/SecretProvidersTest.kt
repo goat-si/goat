@@ -1,7 +1,8 @@
 package si.goat.mobile.features.settings.secretproviders
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import java.io.File
-import java.util.Locale
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.After
@@ -12,6 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.settings.SettingsSuiteRoutes
@@ -73,8 +75,10 @@ class SecretProvidersTest {
         val reply = parseSecretProvidersReply(json)!!
         assertEquals(listOf("work"), reply.accounts.map { it.id })
         assertEquals(ProviderTestResult.FAILED, reply.test)
-        for ((locale, server) in mapOf(Locale.KOREAN to "MCP 서버 · files", Locale.ENGLISH to "MCP server · files")) {
-            assertEquals(listOf("Rover", server), reply.uses!!.map(SecretProvidersText.of(locale)::use))
+        for ((locale, server) in mapOf("ko" to "MCP 서버 · files", "en" to "MCP server · files", "ja" to "MCP サーバー · files")) {
+            RuntimeEnvironment.setQualifiers(locale)
+            val text = SecretProvidersText(ApplicationProvider.getApplicationContext<Context>().resources)
+            assertEquals(listOf("Rover", server), reply.uses!!.map(text::use))
         }
         assertNull(parseSecretProvidersReply(JSONObject("{}")))
     }

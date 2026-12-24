@@ -58,7 +58,7 @@ import si.goat.mobile.navigation.GoatRouteName
 
 /**
  * Focused unit tests for Wave 2A Android Settings RN 1:1 parity fixes:
- * - Built-in integrations (GitHub, Slack, Discord, Telegram) always present on Connectors
+ * - Built-in integrations (Slack, Discord, Telegram) always present on Connectors
  * - Hub devices dedicated presentation model (outdated hub, normal hub, helper copy)
  * - Diagnostics thread streams registry + ViewModel wiring
  * - Environment detail direct connection / direct addresses / inline edit mutations
@@ -85,13 +85,11 @@ class Wave2ASettingsParityTest {
     }
 
     @Test
-    fun connectorsBuiltInIntegrationsAlwaysExposeFourEntriesAndReflectChannelStatus() {
+    fun connectorsBuiltInIntegrationsAlwaysExposeTheChannelsAndReflectTheirStatus() {
         val emptyChannels = SettingsSuiteFixtures.snapshot().copy(channels = emptyList())
         val items = builtInIntegrationsFor(emptyChannels)
-        assertEquals(listOf("GitHub", "Slack", "Discord", "Telegram"), items.map { it.title })
-        assertEquals("Open Source Control", items[0].ctaLabel)
-        assertEquals(SettingsRoute.SOURCE_CONTROL, items[0].route)
-        assertTrue(items.drop(1).all { it.ctaLabel == "Open Channels" && it.route == SettingsRoute.CHANNELS })
+        assertEquals("GitHub is under Source Control", listOf("Slack", "Discord", "Telegram"), items.map { it.title })
+        assertTrue(items.all { it.ctaLabel == "Open Channels" && it.route == SettingsRoute.CHANNELS })
         assertTrue(items.none { it.connected })
 
         val withSlack = emptyChannels.copy(

@@ -14,6 +14,7 @@ export type DailyShortcutAction =
   | { readonly type: "open_command_palette" }
   | { readonly type: "toggle_sidebar" }
   | { readonly type: "toggle_sidebar_activity" }
+  | { readonly type: "toggle_sidebar_sections" }
   | { readonly type: "new_thread" }
   | { readonly type: "jump_slot"; readonly index: number }
   | { readonly type: "jump_rail"; readonly index: number }
@@ -231,6 +232,7 @@ export function resolveDailyShortcut(
         case "sidebar.toggleActivity":
           if (ctx.hasOverlay || ctx.inTerminal) return null;
           return { type: "toggle_sidebar_activity" };
+        case "sidebar.toggleSections": return ctx.hasOverlay || ctx.inTerminal ? null : { type: "toggle_sidebar_sections" };
         case "navigation.back":
         case "navigation.forward":
           if (ctx.hasOverlay || ctx.inTerminal || ctx.inBrowserSurface) return null;

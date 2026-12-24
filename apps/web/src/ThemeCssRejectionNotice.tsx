@@ -45,12 +45,12 @@ export function ThemeCssRejectionNotice() {
       className="fixed right-4 top-4 z-[100] flex max-w-sm items-start gap-2 rounded-md border bg-background p-3 text-sm text-foreground shadow-lg"
     >
       <p role="alert" className="m-0 min-w-0 flex-1">
-        {t(rejected === "resource" ? "settings.appearance.themeCss.resource" : "settings.appearance.themeCss.invalid")}
+        {t(rejected === "resource" ? "themeGuard.css.resource" : "themeGuard.css.invalid")}
       </p>
       <button
         type="button"
         data-theme-css-rejection-dismiss=""
-        aria-label={t("settings.appearance.themeCss.dismiss")}
+        aria-label={t("themeGuard.css.dismiss")}
         onClick={dismiss}
         className="-m-1 inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
       >

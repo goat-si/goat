@@ -229,7 +229,6 @@ internal val SETTINGS_TEXT_CATALOG_1: Map<String, Int> = hashMapOf(
     "OAuth state" to R.string.b23_conn_oauth_state,
     "Authorization code" to R.string.b23_conn_auth_code,
     "Complete sign-in" to R.string.b23_conn_complete_sign_in,
-    "Open Source Control" to R.string.b23_conn_cta_source_control,
     "Open Channels" to R.string.b23_conn_cta_channels,
     "Built-in" to R.string.b23_conn_built_in,
     "Not connected" to R.string.b23_conn_not_connected,

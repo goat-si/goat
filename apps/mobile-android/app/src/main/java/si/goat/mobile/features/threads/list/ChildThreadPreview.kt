@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads.list
 
 import si.goat.mobile.core.rpc.Beta18NoReplySuppression
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 
 /** A card holds the last answer on one line, so the text an agent leaked after its marker follows it after a space. */
 private val FLATTENED_MARKER = Regex("""^(?:NO_REPLY|\[SILENT])\s+(?=(?:user|assistant|model|system)\b|<|\[GOAT\b)""")
@@ -9,5 +10,5 @@ private val FLATTENED_MARKER = Regex("""^(?:NO_REPLY|\[SILENT])\s+(?=(?:user|ass
 internal fun childThreadPreview(lastAnswer: String?): String? {
     val text = lastAnswer?.trim().orEmpty()
     if (text.isEmpty() || FLATTENED_MARKER.containsMatchIn(text) || Beta18NoReplySuppression.isSuppressedSettledAssistant(text)) return null
-    return text
+    return InlineMarkScanner.strip(text)
 }

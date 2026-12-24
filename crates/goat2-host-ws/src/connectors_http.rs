@@ -25,7 +25,7 @@ use goat2_contracts::{
     CONNECTORS_SNAPSHOT_PATH, CONNECTORS_STANDING_GRANT_REVOKE_PATH, CONNECTORS_UNINSTALL_PATH,
     CONNECTORS_UPDATE_PATH, CONNECTORS_VAULT_SECRET_PATH, ConnectorAccountRef,
     ConnectorApprovalDecisionRequest, ConnectorOnboardingState, ConnectorPlacement,
-    ForgeAuthStatus, ForgeGithubAppState, is_valid_connector_account_id, is_valid_connector_id,
+    is_valid_connector_account_id, is_valid_connector_id,
 };
 use goat2_host_ports::connectors::ConnectorService;
 use goat2_host_ports::connectors::provenance::ApprovalActor;
@@ -339,36 +339,6 @@ fn reject_remote_mutation(
     Ok(())
 }
 
-async fn resolve_builtin_github_connected(
-    forge: Option<&goat2_host_ports::forge::host::ForgeHost>,
-) -> bool {
-    let Some(forge) = forge else {
-        return false;
-    };
-    if let Some(app) = forge.github_app()
-        && app
-            .status()
-            .hosts
-            .iter()
-            .any(|h| h.state == ForgeGithubAppState::SignedIn)
-    {
-        return true;
-    }
-    if !forge.serves_forge() {
-        return false;
-    }
-    match tokio::time::timeout(Duration::from_millis(1500), forge.forge_providers(None)).await {
-        Ok(Ok(providers)) => providers.iter().any(|p| {
-            p.kind.eq_ignore_ascii_case("github")
-                && (p.auth.status == ForgeAuthStatus::Authenticated
-                    || p.publish_auth
-                        .as_ref()
-                        .is_some_and(|a| a.status == ForgeAuthStatus::Authenticated))
-        }),
-        _ => false,
-    }
-}
-
 /// For another host. It asks on its own behalf, so no client capability comes with it.
 async fn get_local_snapshot_only(
     State(s): State<ConnectorsHttpState>,
@@ -391,14 +361,7 @@ async fn local_snapshot(
         .this_machine()
         .map(|m| m.node_id)
         .unwrap_or_else(|| "local".to_owned());
-    let mut channels = s.host.connector_channel_summaries();
-    let github_connected = resolve_builtin_github_connected(s.host.forge().as_deref()).await;
-    if !channels.iter().any(|c| c.platform == "github") {
-        channels.insert(
-            0,
-            goat2_host_ports::connectors::catalog::builtin_github_summary(github_connected),
-        );
-    }
+    let channels = s.host.connector_channel_summaries();
     let mut snap = svc.snapshot(machine_id, true, Some(channels));
     snap.google_disconnect_purge_supported =
         crate::google_disconnect_http::purge_supported(&*s.host, query);
@@ -1901,13 +1864,10 @@ mod tests {
                 .unwrap_or("")
                 .contains("githubcopilot.com")
         }));
-        let gh_builtin = snap
-            .channels
-            .iter()
-            .find(|c| c.platform == "github")
-            .expect("snapshot channels must include built-in github");
-        assert_eq!(gh_builtin.settings_path, "/settings/source-control");
-        assert!(!gh_builtin.connected);
+        // GitHub belongs to Settings > Source Control, so App Connections never lists it.
+        assert!(snap.catalog.iter().all(|c| c.id != "github"));
+        let platforms: Vec<&str> = snap.channels.iter().map(|c| c.platform.as_str()).collect();
+        assert_eq!(platforms, ["slack", "discord", "telegram"]);
 
         // Write-only vault secret never echoes secret value back AND sets no-store
         let canary = "sk-live-canary-9876543210abcdef";
@@ -2141,8 +2101,7 @@ mod tests {
         let rv_json: serde_json::Value = remote_vault.json().await.unwrap();
         assert_eq!(rv_json["code"], "remote_mutation_unsupported");
 
-        // Built-in GitHub integration is surfaced in snapshot channels (Settings > Source Control)
-        // and cannot be installed as a duplicate external MCP server from the starter catalog.
+        // An older client can still ask to install GitHub. It is told that GitHub is built in.
         let gh_install = client
             .post(format!("{base}{CONNECTORS_INSTALL_PATH}"))
             .bearer_auth("tok-secret")

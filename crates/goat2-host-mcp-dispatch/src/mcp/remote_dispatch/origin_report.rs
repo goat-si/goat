@@ -439,15 +439,40 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
                     &caller.run_id,
                     host.store().last_seq(&caller.thread_id),
                 );
-                match crate::mcp::agent_attachments::deliver(
-                    host,
-                    &binding.launcher_thread_id,
-                    wake,
-                    files,
-                    crate::mcp::agent_attachments::Delivery::Wake,
-                )
-                .await
+                dispatch
+                    .pause_point(&format!("local-report-admit:{}", binding.correlation_id))
+                    .await;
+                // Checked and enqueued under the launcher's wake admission lock: once a detach
+                // answered, no report reaches the old launcher. Only files keep it to the end.
+                let admission = dispatch.wake_admission(&binding.launcher_thread_id);
+                let admitted = admission.lock().await;
+                if (dispatch.local_launch(&caller.thread_id))
+                    .is_none_or(|b| b.correlation_id != binding.correlation_id)
                 {
+                    return no_origin();
+                }
+                let sent = if files.is_empty() {
+                    let sent =
+                        crate::core::commands::ask_send(host, &binding.launcher_thread_id, |tx| {
+                            crate::core::actor::Msg::Wake(wake, tx)
+                        });
+                    drop(admitted);
+                    match sent {
+                        Ok(reply) => reply.await,
+                        Err(refusal) => Err(refusal),
+                    }
+                    .map_err(crate::mcp::agent_attachments::DeliverError::Refused)
+                } else {
+                    crate::mcp::agent_attachments::deliver(
+                        host,
+                        &binding.launcher_thread_id,
+                        wake,
+                        files,
+                        crate::mcp::agent_attachments::Delivery::Wake,
+                    )
+                    .await
+                };
+                match sent {
                     Ok(_) => {}
                     Err(crate::mcp::agent_attachments::DeliverError::Surface(refusal)) => {
                         return refusal;
@@ -503,6 +528,10 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
         }));
     }
 
+    no_origin()
+}
+
+fn no_origin() -> SurfaceResult {
     SurfaceResult::err(
         ErrorCode::NotFound,
         "thread_not_found",

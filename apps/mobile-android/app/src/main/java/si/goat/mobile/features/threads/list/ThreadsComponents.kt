@@ -233,6 +233,7 @@ private fun ThreadListV2CardRow(
     val navigator = LocalGoatNavigator.current
     val nestPad = (entry.depth * ROW_NESTING_INDENT_DP).dp
     val prControl = entry.prControl?.takeIf { navigator.canDraw(it.route) }
+    val slots = LocalThreadRowSlots.current
 
     Column(
         modifier = modifier
@@ -249,9 +250,16 @@ private fun ThreadListV2CardRow(
                     onClick = onOpenThread,
                     onLongClick = onLongPress,
                 )
+                .describeHiddenSlots(slots, entry, prControl, onOpenPullRequest)
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            if (slots != null) {
+                SlottedThreadRowLines(slots, entry, prControl, colors, onOpenPullRequest) {
+                    CardTrailingCluster(entry, colors, onDismissWoke, liveTickNowMs, hidesTime = true)
+                }
+                return@Column
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -303,6 +311,7 @@ private fun CardTrailingCluster(
     colors: GoatColorTokens,
     onDismissWoke: (() -> Unit)?,
     liveTickNowMs: Long? = null,
+    hidesTime: Boolean = false,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -373,7 +382,7 @@ private fun CardTrailingCluster(
                 )
             }
 
-            entry.timeLabel.isNotEmpty() -> Text(
+            entry.timeLabel.isNotEmpty() && !hidesTime -> Text(
                 text = entry.timeLabel,
                 style = GoatTokens.TabularNumericStyle,
                 color = colors.foregroundTertiary,

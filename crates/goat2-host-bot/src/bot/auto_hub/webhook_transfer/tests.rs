@@ -438,6 +438,7 @@ fn task(id: &str, gated: bool) -> TaskRecord {
         creator_model_selection: None,
         creator_runtime_mode: None,
         creator_cwd: None,
+        creator_project_id: None,
         gate_script: gated.then(|| "exit 0".into()),
         gate_timeout_ms: None,
         timing: StoredTiming::default(),

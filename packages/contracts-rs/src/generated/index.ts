@@ -865,6 +865,7 @@ export type * from "./MediaLibraryPage.ts";
 export type * from "./MediaLibraryUpdateArgs.ts";
 export type * from "./MediaModelCapability.ts";
 export type * from "./MediaOperation.ts";
+export type * from "./MediaOutputSize.ts";
 export type * from "./MediaProviderChoice.ts";
 export type * from "./MediaProviderCircuitState.ts";
 export type * from "./MediaProviderCircuitStatus.ts";
