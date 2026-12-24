@@ -27,6 +27,8 @@ interface Case {
    * then, with every pixel there painted over.
    */
   readonly secretAt?: string;
+  /** Runs when the helper is in the page and before the shadow roots are found. */
+  readonly beforeRoots?: string;
   /** Runs after the shadow roots were found and before the page is read. */
   readonly beforeRead?: string;
   /** Runs after the frames were listed and before the helper is installed. */
@@ -62,7 +64,7 @@ const PUBLIC: ReadonlyArray<Case> = [
   },
   { name: "an API page with an example key that stands still", html: "<pre>" + KEY + "</pre>", change: ["void 0"] },
   { name: "a counter on a page with a closed sign-in dialog", html: "<dialog><input type=password name=password></dialog><p id=t>1</p>", change: ["t.textContent = '2'"] },
-  { name: "words that only look like the start of a secret", html: "<p id=t></p>", change: ["t.textContent = 'Open http://localhost:3000'", "t.textContent = 'Use Bearer tokens'", "t.textContent = 'Basic plan \u002e.. sk-learn 1.5'", "t.textContent = 'Order 6000 0000'", "t.textContent = '2222 3333 people'"] },
+  { name: "words that only look like the start of a secret", html: "<p id=t></p>", change: ["t.textContent = 'Open http://localhost:3000'", "t.textContent = 'Use Bearer tokens'", "t.textContent = 'Basic plan \u002e.. sk-learn 1.5'", "t.textContent = 'Order 6000 0000'", "t.textContent = '2222 3333 people'", "t.textContent = 'npm_config_registry hf_hub_download(repo)'"] },
   { name: "a block that is replaced with every tick", html: "<main id=m><div><p>1</p></div></main>", change: ["m.innerHTML = '<div><p>2</p></div>'", "m.innerHTML = '<div><p>3</p></div>'"] },
   { name: "the name React takes from an input and puts back", html: "<input id=e type=range name=limit value=1>", change: ["e.name = ''; e.setAttribute('value', '2'); e.name = 'limit'"] },
   { name: "text that ticks beside an iframe while it is set up", html: "<p id=t>1</p><iframe srcdoc='<p>map</p>'></iframe>", beforeFrame: "t.textContent = '2'", change: ["t.textContent = '3'", "t.textContent = '4'"] },
@@ -158,6 +160,15 @@ const SECRET: ReadonlyArray<Case> = [
   { name: "a grouped card number before an underscore cursor", html: "<p id=t></p>", change: ["t.textContent = '4111-1111-1111-111_'", "t.textContent = ''"] },
   { name: "a card number in a path", html: "<p id=t></p>", change: ["t.textContent = '/pay/411111111111111/next'", "t.textContent = ''"] },
   { name: "an access key before an underscore cursor", html: "<p id=t></p>", change: ["t.textContent = 'AKIAIOSFODNN7EXAMPL_'", "t.textContent = ''"] },
+  { name: "two halves of a key joined by a class on the element before it", html: "<style>b{display:block}.i + p b{display:inline}</style><i id=x></i><p id=t></p>", change: ["t.innerHTML = '<b>sk-proj</b><b>-A1b2C3d4E5f6G7h8I9j0</b>'", "x.className = 'i'"] },
+  { name: "two halves of a key joined by a class further away", html: "<style>b{display:block}body:has(.i) p b{display:inline}</style><i id=x></i><p id=t></p>", change: ["t.innerHTML = '<b>sk-proj</b><b>-A1b2C3d4E5f6G7h8I9j0</b>'", "x.className = 'i'"] },
+  { name: "two halves of a key joined by a checkbox", html: "<style>b{display:block}:checked + p b{display:inline}</style><input id=x type=checkbox><p id=t></p>", change: ["t.innerHTML = '<b>sk-proj</b><b>-A1b2C3d4E5f6G7h8I9j0</b>'", "x.checked = true"] },
+  { name: "two halves of a key joined by an attribute nothing watches", html: "<style>b{display:block}[data-i] + p b{display:inline}</style><i id=x></i><p id=t></p>", change: ["t.innerHTML = '<b>sk-proj</b><b>-A1b2C3d4E5f6G7h8I9j0</b>'", "x.dataset.i = '1'"] },
+  { name: "two halves of a key joined by a stylesheet edit", html: "<style>b{display:block}</style><style id=x></style><p id=t></p>", change: ["t.innerHTML = '<b>sk-proj</b><b>-A1b2C3d4E5f6G7h8I9j0</b>'", "x.textContent = 'b{display:inline}'"] },
+  { name: "a password label that starts to describe a field", html: "<label id=l>Nick</label> <input id=t name=nick value=zebra-lamp-orbit>", change: ["l.textContent = 'Password'", "l.htmlFor = 't'"] },
+  { name: "a card number right before a sign", html: "<p id=t></p>", change: ["t.textContent = '411111111111111#'", "t.textContent = ''"] },
+  { name: "a card number right before Korean text", html: "<p id=t></p>", change: ["t.textContent = '4111 1111 1111 111\uc785\ub825'", "t.textContent = ''"] },
+  { name: "a closed shadow root is emptied before it is found", html: "<div id=h></div><p id=t>1</p><script>window.r = h.attachShadow({ mode: 'closed' }); r.innerHTML = '<input type=password value=zebra-lamp-orbit>'</script>", beforeRoots: "t.textContent = r.firstChild.value; r.replaceChildren()", change: ["void 0"], secretAt: "t" },
   { name: "a password typed during the capture is copied into text", html: "<input id=p type=password><p id=t>1</p>", change: ["p.value = 'zebra-lamp-orbit'; t.textContent = p.value", "t.textContent = '1'"] },
   { name: "a password typed into a closed dialog is copied into text", html: "<dialog><input id=p type=password></dialog><p id=t>1</p>", change: ["p.value = 'zebra-lamp-orbit'; t.textContent = p.value", "p.value = ''; t.textContent = '1'"] },
   { name: "a code in an iframe is copied into the page", html: "<iframe id=f srcdoc='<input name=cvc autocomplete=cc-csc value=482>'></iframe><p id=t>1</p>", change: ["t.textContent = 'Code ' + f.contentDocument.querySelector('input').value", "t.textContent = '1'"] },
@@ -217,7 +228,7 @@ describe("screenshots of pages that change while they are taken", { skip: TEST_C
     })`);
     let redaction: CaptureRedaction | undefined;
     const hooks = new Map<string, string | undefined>([
-      ["DOM.getFrameOwner", item.beforeFrame], ["Page.createIsolatedWorld", item.beforeInstall], ["].collect(", item.beforeRead], ["].apply(", item.beforeDecision],
+      ["DOM.getFrameOwner", item.beforeFrame], ["Page.createIsolatedWorld", item.beforeInstall], ["DOM.getDocument", item.beforeRoots], ["].collect(", item.beforeRead], ["].apply(", item.beforeDecision],
     ].filter(([, script]) => script !== undefined) as Array<[string, string]>);
     let worlds = 0;
     const debuggee: RedactionDebuggee = {

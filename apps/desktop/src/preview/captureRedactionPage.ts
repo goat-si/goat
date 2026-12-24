@@ -151,6 +151,7 @@ export function captureRedactionPage(
   const lookAtFrozen = (): void => {
     if (captureFrozen === null) return;
     revalidateShownFields();
+    if (!notes?.hides()) notes?.readAgain();
     if (!nudging && !sampleMotion(collectMaskGeometry(), false)) animDriftedSinceFreeze = true;
   };
   const resumeAnimations = (): void => {
@@ -918,6 +919,7 @@ export function captureRedactionPage(
       if (pending.length > 0) onMutations(pending);
       pruneDisconnectedRoots();
       revalidateShownFields();
+      if (!isLive && phase === "decided" && !notes?.hides()) notes?.readAgain();
       if (!isLive && captureFrozen === null) freezeAnimations();
       const geom = collectMaskGeometry();
       let failures = geom.failures, drifted = false;

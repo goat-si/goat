@@ -48,6 +48,11 @@ export interface CaptureChanges {
   readonly seeFields: (root: Document | ShadowRoot) => void;
   /** Main has decided: a field that held a value and is not shown with one now was hidden or emptied since. */
   readonly checkSeenFields: (holdsValue: (el: Element) => boolean) => void;
+  /**
+   * Reads the noted blocks and the shown fields again. A stylesheet, an attribute nothing watches or a state such as a
+   * checkbox can join their text or make it hidden, and a label can start to describe a field.
+   */
+  readonly readAgain: () => void;
   /** Whether a change before main's decision may have shown or taken away something hidden. */
   readonly mattersEarly: (record: MutationRecord) => boolean;
   /** Every text run and shown field that changed since the helper was installed. A thaw keeps them. */
@@ -70,6 +75,8 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
   const filled = new Set<Element>();
   /** Blocks whose text changed: a style or class write may join their runs with others. */
   const noted = new Set<Node>();
+  /** How each field was described when main decided. */
+  const described = new Map<Element, string>();
   let used = 0, group = 0, judged = true, hidden = false;
   type Run = Array<Omit<CollectedText, "index" | "groupId">>;
 
@@ -89,6 +96,7 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
     group += 1;
     for (const item of run) changed.texts.push({ ...item, index: changed.texts.length, groupId: group });
   };
+  const describe = (element: Element): string => JSON.stringify(page.describeField(element, 0));
   const noteField = (element: Element): void => {
     if (!shownElements.has(element)) return;
     const field = page.describeField(element, changed.fields.length);
@@ -214,7 +222,19 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
       page.maskAllText() || page.maskedTextNodes.size > 0 || maskedElements.size > 0 || page.allFields().some((el) => !shownElements.has(el) && !drawsNothing(el) && !holdsNoText(el))),
     setHides: () => { hidden = true; },
     seeFields: (root) => { for (const el of root.querySelectorAll(page.FIELDS)) if (!drawsNothing(el) && !holdsNoText(el) && page.valueOf(el) !== "") filled.add(el); },
-    checkSeenFields: (holdsValue) => { for (const el of filled) if (!el.isConnected || !holdsValue(el)) hidden = true; },
+    checkSeenFields: (holdsValue) => {
+      for (const el of filled) if (!el.isConnected || !holdsValue(el)) hidden = true;
+      for (const el of page.allFields()) described.set(el, describe(el));
+    },
+    readAgain: () => {
+      try {
+        judged = true;
+        const blocks = new Set<Node>();
+        for (const block of [...noted]) if (block.isConnected) { noteRuns(block, null); noteBlockOf(block, blocks); }
+        for (const [el, before] of described) if (shownElements.has(el) && describe(el) !== before) noteField(el);
+        if (!judged) hidden = true;
+      } catch { hidden = true; }
+    },
     mattersEarly: (record) =>
       !page.isNodeInsideSkipped(record.target) &&
       (record.type !== "attributes" || (["style", "class"].includes(record.attributeName ?? "") ? false : isField(record.target) && !holdsNoText(record.target as Element)) || record.attributeName === "contenteditable"),

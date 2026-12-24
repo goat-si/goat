@@ -181,6 +181,8 @@ const secretStarts = (text: string): ReadonlyArray<string> => {
       add(index + word.length);
       add(index + endOf(word, SECRET_CHARACTER));
       add(index + endOf(word, LETTER_OR_DIGIT));
+      // Digits of a card number end where anything else follows.
+      if (/[0-9]{12}/.test(word) || /^[0-9]{4,6}$/.test(before)) for (const { index: at } of word.matchAll(/[0-9](?![0-9])/g)) add(index + at + 1);
       for (const { index: at } of word.matchAll(/["'`,;()[\]{}<>/_]/g)) add(index + at);
     }
     before = word;
@@ -197,8 +199,8 @@ const endsInsideSecret = (typed: string): boolean => {
     const redacted = redactText(whole);
     return redacted !== whole && !redacted.startsWith(typed);
   };
-  // "Bearer tokens", "Basic plan", "sk-learn": a few letters after a name that is a word too.
-  const prose = /(?:^|[^A-Za-z0-9_-])(?:(?:bearer|basic)\s+|sk-)[a-z]{1,10}$/i.test(typed);
+  // "Bearer tokens", "Basic plan", "sk-learn", "npm_config": a few letters after a name that is a word too.
+  const prose = /(?:^|[^A-Za-z0-9_-])(?:(?:bearer|basic)\s+|sk-|npm_|hf_|gsk_)[a-z]{1,10}$/i.test(typed);
   if (!prose && SECRET_ENDINGS.some((ending) => reachesInto(typed + ending))) return true;
   // An address that ends in a port could go on into a password as well.
   if (!prose && !/:\/\/[^\s@:]*:[0-9]{1,5}$/.test(typed) && reachesInto(typed + PASSWORD_IN_URL_ENDING)) return true;

@@ -35,13 +35,15 @@ as `https://trygoat.ai/ko/`. A page that shows a secret is still masked or refus
   style or class of a masked field, a changed value of a text field, typing into a shown field, a replaced document, a
   node that came from another frame, a page with a form whose inputs hide DOM methods, and any exception.
 - **The whole inline run is read**, also after something was removed, blanked or hidden, once with its hidden parts and
-  once as it is seen, and again after a style or class write that may join noted blocks. New attribute values are judged
-  as text, as a stylesheet can show them.
+  once as it is seen. New attribute values are judged as text, as a stylesheet can show them.
+- **Noted blocks and shown fields are read again** before every paint and at every check. A stylesheet, an attribute nothing
+  watches or a checkbox can join two harmless blocks, and a label can start to describe a field.
 - **The rule, and what it gives up.** The base refuses every text change, whatever it shows, and it shows the same text
   once the page stands still. A page may tick only if some of those changes are let through. So the measure is not "what
-  the base refuses" but "what the base would mask on a page that stands still": a change that would be masked at rest, or
-  that is part of such a secret, is refused. A page that hides nothing and writes a password into plain text that no rule
-  recognises is accepted, as it is a moment later on the base.
+  the base refuses" but "what the base would mask on a page that stands still". A page that hides nothing and shows a
+  password or a code in no known format as plain text is accepted. The base shows it too once the page stands still. On
+  a page that never stands still, such as one with a fast counter, the base never showed it. That protection was an
+  accident of the refusal and is gone.
 - **Nothing is judged once the tab hid something.** Changes are then masked before the freeze and refuse after it, as on
   the base. This lasts for the capture. It starts with masked text, a masked field that may hold a value, a field that
   held a value when the helper first saw it and is gone, emptied or hidden when main decides, a change that cannot be
@@ -105,6 +107,9 @@ NOT RUN: the packaged app, macOS, Windows, a Retina display.
 - Review round 4, by the reviewer of round 3, on `0336dce166`: 0 P0, 3 P1, 3 P2. What a page hid when the helper was
   installed and took away before main decided, the same before the helper reached a frame or a shadow root, and card
   numbers before an underscore or after `order1-`. Early masks are never dropped since then.
+- Review round 5, by the same reviewer, on `3bff39691d`: 0 P0, 2 P1, 4 P2. Halves of a key joined by a style change outside
+  their block, and a label that starts to describe a field. The reviewer listed the pages the base refuses only because
+  something changed separately, found none that should block, and agreed with the measure above.
 - Each P1 was a page that shows a secret the base masks or refuses. Each has a test that failed before its fix.
 
 ## Known limits
@@ -112,14 +117,14 @@ NOT RUN: the packaged app, macOS, Windows, a Retina display.
 - **Wider than before:** the open P2 of `2026-12-23-desktop-preview-oopif-crash-coordinates.md` (a page moves a masked
   field through a stylesheet in a second round of its own `ResizeObserver` callbacks and back before the next frame) was
   hidden by a refusal when the page also changed text. Such a page is now judged like one without the text change.
-- **Wider than before:** two noted halves of a secret that a stylesheet edit, an attribute the helper does not watch or a
-  slot puts side by side are not read again. The base refuses the text change and accepts the rest.
 - The first 11 digits of a card number, and up to ten letters after `Bearer`, `Basic` or `sk-`, are not taken for the start
   of a secret, as counters and prose look the same.
 - The value of an `<input type="hidden">` that a page copies into text is judged by the rules only, so a short code passes.
   The base refuses the change and accepts the same text at rest. Most forms carry such a field.
-- A page that clears a password before the helper is there, or in the same task, and later shows it as plain text is judged
-  by the rules only.
+- A page that clears a password before the helper is there, in the same task, or in a closed dialog without an event before
+  the page is frozen, and later shows it as plain text, is judged by the rules only.
+- Some ordinary words are refused when they change, as they look like the start of a secret: a UUID, an IBAN, a number of
+  12 digits. The base refuses every change.
 - A page that changes text during the set-up of the capture, a few milliseconds on a small page and about 165 ms on one
   with 300 components, is refused if it changes again during the capture.
 - Still refused, as on the base: changing text on a page that masks something, for example an API page with an example key
