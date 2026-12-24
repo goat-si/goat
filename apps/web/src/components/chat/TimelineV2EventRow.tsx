@@ -18,7 +18,7 @@ import {
   SubagentElapsed,
   V2LifecycleRow,
 } from "./V2LifecycleRow";
-import { SecretRequestCard } from "./SecretRequestCard";
+import { SecretRequestCard } from "../../secrets/deferredSecretRequestCard.tsx";
 import { HandoffCard } from "./HandoffCard";
 import { TimelineRowCtx, type TimelineRow } from "./timelineRowContext";
 import { v2EventPresentation, subagentGroupTiming } from "./TimelineV2EventRow.logic";

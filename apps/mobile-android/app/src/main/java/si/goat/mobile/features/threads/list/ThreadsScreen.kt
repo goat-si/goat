@@ -67,6 +67,7 @@ import si.goat.mobile.designsystem.components.LocalGoatHaptics
 import si.goat.mobile.designsystem.components.NoOpGoatHapticEngine
 import si.goat.mobile.designsystem.components.fleet.rememberFleetSelectionStore
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Explicit Compose `LazyColumn` slot content types so `CARD` and `SLIM` thread rows never thrash
@@ -214,6 +215,7 @@ fun ThreadsScreen(
     immediateHubBanner: Boolean = false,
     scrollToTopNonce: Int = 0,
 ) {
+    val tr = appCopy()
     val activeViewModel = viewModel ?: rememberLocalThreadsViewModel(coreClient)
     val state by activeViewModel.uiState.collectAsStateWithLifecycle()
     LifecycleStartEffect(activeViewModel) {
@@ -576,7 +578,7 @@ fun ThreadsScreen(
                         if (state.feedbackMessage != null) {
                             item(key = "threads-feedback", contentType = ThreadsListItemContentType.FEEDBACK) {
                                 GoatFeedbackBanner(
-                                    message = state.feedbackMessage.orEmpty(),
+                                    message = tr.message(state.feedbackMessage.orEmpty()),
                                     isWarning = true,
                                     onDismiss = activeViewModel::dismissFeedback,
                                 )
@@ -710,7 +712,7 @@ fun ThreadsScreen(
         // RN features/home/ThreadUndoNotice.tsx:73-99 — floating bottom undo toast clearing the FAB.
         state.rowActions.undoNotice?.let { notice ->
             GoatUndoToast(
-                message = notice.message,
+                message = tr.message(notice.message),
                 onAction = activeViewModel::undoLastAction,
                 onDismiss = activeViewModel::dismissUndoNotice,
                 modifier = Modifier
@@ -749,8 +751,8 @@ fun ThreadsScreen(
 
         state.rowActions.alert?.let { alert ->
             ThreadsActionAlertDialog(
-                title = alert.title,
-                message = alert.message,
+                title = tr(alert.title),
+                message = tr.message(alert.message),
                 onDismiss = activeViewModel::dismissActionAlert,
             )
         }

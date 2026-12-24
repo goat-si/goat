@@ -300,6 +300,10 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 secret_intake: bool,
+                /// This host takes `remote_vault`.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_vault: bool,
                 /// This host takes `machine_check` from its paired phones and shows the digits in its window.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]

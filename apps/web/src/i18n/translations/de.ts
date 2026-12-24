@@ -22,6 +22,7 @@ import ns_changes from "./de/changes.json";
 import ns_chart from "./de/chart.json";
 import ns_chat from "./de/chat.json";
 import ns_childApprovals from "./de/childApprovals.json";
+import ns_cloudAgents from "./de/cloudAgents.json";
 import ns_codeCell from "./de/codeCell.json";
 import ns_codexHooks from "./de/codexHooks.json";
 import ns_composer from "./de/composer.json";
@@ -94,6 +95,7 @@ import ns_rail from "./de/rail.json";
 import ns_rail_hostPressureAgents from "./de/rail.hostPressureAgents.json";
 import ns_relay from "./de/relay.json";
 import ns_remote from "./de/remote.json";
+import ns_remoteVault from "./de/remoteVault.json";
 import ns_residency from "./de/residency.json";
 import ns_rightPanel from "./de/rightPanel.json";
 import ns_rollback from "./de/rollback.json";
@@ -186,6 +188,7 @@ const catalog = {
   ...ns_chart,
   ...ns_chat,
   ...ns_childApprovals,
+  ...ns_cloudAgents,
   ...ns_codeCell,
   ...ns_codexHooks,
   ...ns_composer,
@@ -258,6 +261,7 @@ const catalog = {
   ...ns_rail_hostPressureAgents,
   ...ns_relay,
   ...ns_remote,
+  ...ns_remoteVault,
   ...ns_residency,
   ...ns_rightPanel,
   ...ns_rollback,

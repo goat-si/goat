@@ -51,12 +51,12 @@
     <string name="b22_update_check_error">无法检查更新。</string>
     <string name="b22_update_runtimes">有可用的运行时更新：%1$s</string>
     <string name="b22_update_runtime_failed">无法检查：%1$s</string>
-    <string name="b22_update_host_too_old">%1$s 运行的是旧版 GOAT 2，无法在这里报告其更新。请直接在 %1$s 上更新 GOAT 2，然后再检查一次。</string>
+    <string name="b22_update_host_too_old">%1$s 运行的是旧版 GOAT2，无法在这里报告其更新。请直接在 %1$s 上更新 GOAT2，然后再检查一次。</string>
     <string name="b22_update_relay_slow">%1$s 通过 Pen 中继连接，没有及时响应更新检查。中继可能较慢；请再检查一次。</string>
-    <string name="b22_update_no_answer">%1$s 没有及时响应更新检查。那里的 GOAT 2 可能正忙或正在重启；请再检查一次。</string>
+    <string name="b22_update_no_answer">%1$s 没有及时响应更新检查。那里的 GOAT2 可能正忙或正在重启；请再检查一次。</string>
     <string name="b22_update_still_checking">%1$s 仍在检查其运行时，完成后会显示在这里。</string>
     <string name="b22_update_unreachable">现在无法通过 Pen 连接到 %1$s。请确认它已开机并已连接，然后再检查一次。</string>
-    <string name="b22_update_on_machine">请在 %1$s 上更新它：在那里打开 GOAT 2 并选择“更新”，或保持其自动更新开启。</string>
+    <string name="b22_update_on_machine">请在 %1$s 上更新它：在那里打开 GOAT2 并选择“更新”，或保持其自动更新开启。</string>
     <!-- Settings a phone may only read -->
     <string name="b22_host_only_note">请在电脑上更改。手机上只能查看。</string>
     <!-- Pairing, failure messages and the diagnosis card -->

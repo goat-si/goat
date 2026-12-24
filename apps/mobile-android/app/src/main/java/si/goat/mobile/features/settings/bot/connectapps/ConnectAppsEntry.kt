@@ -32,7 +32,7 @@ import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatType
 
-/** The row that opens Connect apps, on the Connectors page and under the bots. */
+/** The row that opens Connect apps from the Connectors page. The Bots tab has it in its header. */
 @Composable
 internal fun ConnectAppsEntry(showReauthDot: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val colors = GoatTheme.colors

@@ -9,10 +9,8 @@ export { VISIBLE_CARDS_INTERVAL_MS } from "./useSidebarListProps.ts";
 import { goat2PerfHook } from "../host/perfHook.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { cardSnoozed } from "../host/cardSnooze.ts";
-import { useOptionalHostClient, useOptionalHostSelector } from "../host/HostProvider.tsx";
-import { cardsSettled } from "../host/store.ts";
-import { EmptyList } from "../components/ui/empty.tsx";
-import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { usePublishFoldedOutOfSight } from "./useFoldedOutOfSight.ts";
@@ -77,6 +75,8 @@ import { SidebarThreadUndoNotice } from "../components/sidebar/SidebarThreadUndo
 import { buildSidebarVirtualItems, providerEntriesOf, SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow, SIDEBAR_VIRTUALIZE_THRESHOLD, SidebarSnoozedRow, ThreadSidebarVirtualList, topOfPinnedRunOrderKey, virtualItemsAreEqual, windowRows, type Goat2SidebarProvider, type SidebarVirtualModel } from "./ThreadSidebarVirtualList.tsx";
 import { useWebT } from "../i18n/index.ts";
 export { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, SIDEBAR_VIRTUALIZE_THRESHOLD, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider };
+import { CloudSessionsSlot } from "../cloud-agents/CloudSlots.tsx";
+import { SidebarEmptyList } from "./SidebarEmptyList.tsx";
 import "./sidebar.css";
 
 const DND_MODIFIERS = [restrictToVerticalAxis, restrictToFirstScrollableAncestor];
@@ -193,8 +193,6 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const isSearching = search.query.trim().length > 0;
   const [shownMessageOrder, setShownMessageOrder] = useState<ShownOrder | null>(null);
   const hostClient = useOptionalHostClient();
-  // An empty list says so only once the host has sent every card, never while they are still arriving.
-  const cardsArrived = useOptionalHostSelector(hostClient, (s) => cardsSettled(s.state), false, Object.is);
   const threadParent = useThreadParent(hostClient, cards, cardByKey, localNodeId, props.onError, props.onOpenThread);
   const pager = hostClient?.projectPages;
   const pages = useSidebarPages(pager);
@@ -973,8 +971,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             : tl(effectiveGroupMode === "project" ? "sidebar.organize.group.project" : effectiveGroupMode === "status" ? "sidebar.organize.group.status" : "sidebar.organize.group.none")}
         />
       ) : null}
-      {cardsArrived && !isSearching && !archivedOnly && !isGroupedNonActivity && rootCount + shelf.count + snoozedRows.length === 0
-        ? <EmptyList style={{ flexShrink: 0, "--empty-list-inset": "14px" } as CSSProperties}>{tl("sidebar.status.empty")}</EmptyList> : null}
+      {!isSearching && !archivedOnly && !isGroupedNonActivity && rootCount + shelf.count + snoozedRows.length === 0
+        ? <SidebarEmptyList client={hostClient} /> : null}
       {usesOwnScroller ? (
         listContent
       ) : (
@@ -987,6 +985,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         </div>
       )}
     </DndContext>
+    {isSearching || archivedOnly ? null : <CloudSessionsSlot client={hostClient} />}
     {isSearching || isGroupedNonActivity || archivedOnly ? <SidebarThreadUndoNotice className="mx-0.5 mt-1 shrink-0 bg-sidebar surface-grain" /> : null}
     {/* v1's Custom snooze dialog, mounted once for every sidebar row's context menu. */}
     <CustomSnoozeDialogHost />

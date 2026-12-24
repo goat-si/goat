@@ -558,6 +558,11 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Whether a paired phone with this grant ([Phones::session_grant]) may act for the person on this machine.
+pub fn may_operate(trust: &PhoneTrustLevel, scopes: &[String]) -> bool {
+    *trust == PhoneTrustLevel::Owner && scopes.iter().any(|s| s == "orchestration:operate")
+}
+
 impl Phones {
     /// Reads "<data dir>/mesh/phones.json" (see the module doc for an unreadable file).
     pub fn load(data_dir: &Path) -> Self {

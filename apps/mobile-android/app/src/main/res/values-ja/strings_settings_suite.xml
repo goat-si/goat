@@ -86,7 +86,7 @@
     <string name="settings_suite_account_unbinding_mesh">メッシュ解除中…</string>
     <string name="settings_suite_account_delete_subtitle">GOAT Cloud アカウント、リレー権限、紐付けを完全に削除します。</string>
     <string name="settings_suite_account_no_machine_title">ペアリング済みマシンが未接続です</string>
-    <string name="settings_suite_account_no_machine_detail">アカウント確認やメッシュ管理を行うには、まず GOAT 2 コンピュータをペアリングしてください。アカウントの削除はコンピュータがなくてもできます。</string>
+    <string name="settings_suite_account_no_machine_detail">アカウント確認やメッシュ管理を行うには、まず GOAT2 コンピュータをペアリングしてください。アカウントの削除はコンピュータがなくてもできます。</string>
     <string name="settings_suite_account_pair_machine">マシンをペアリング</string>
     <string name="settings_suite_account_checking">アカウント状態を確認中…</string>
     <string name="settings_suite_account_load_error">アカウント状態を読み込めませんでした。</string>

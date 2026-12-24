@@ -165,6 +165,11 @@ pub(crate) async fn ui_thread_control(
                 "Update the remote machine to send it sealed answers from here",
             ));
         }
+        Some(ThreadCommandKind::RemoteVault)
+            if !client.supports(goat2_host_peer::peer::MESH_CAP_REMOTE_VAULT) =>
+        {
+            return Err(outdated(&format!("Update GOAT 2 on {}", client.peer_name)));
+        }
         Some(ThreadCommandKind::MoreCommand) if !client.supports_ui_more_thread_commands => {
             return Err(outdated(&format!(
                 "Update GOAT 2 on {} to reorder its pinned threads or stop its held Codex turns from another machine",

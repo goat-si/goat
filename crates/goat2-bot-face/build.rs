@@ -215,6 +215,10 @@ impl Tables {
                 ("round", maybe(&cue["round"], literal)),
                 ("home", literal(or(&cue["home"], &Value::Bool(false)))),
                 ("play", maybe(&cue["play"], |play| move_name(name(play)))),
+                (
+                    "after_big",
+                    maybe(&cue["afterBig"], |play| move_name(name(play))),
+                ),
             ];
             object("Cue", cue, &own)
         };

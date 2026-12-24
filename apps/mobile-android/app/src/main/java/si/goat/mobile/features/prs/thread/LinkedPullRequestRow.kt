@@ -59,6 +59,7 @@ import si.goat.mobile.features.prs.ui.PullRequestMenu
 import si.goat.mobile.features.prs.ui.PullRequestMenuItem
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Row composable for [ThreadPullRequestsSheet].
@@ -74,6 +75,7 @@ internal fun LinkedPullRequestRow(
     onOpen: () -> Unit,
     onSelectMenu: (PullRequestMenuItem) -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val link = line.link
     val snapshot = link.snapshot
@@ -92,7 +94,7 @@ internal fun LinkedPullRequestRow(
 
     val spokenLabel = buildString {
         append("${term.singular.capitalizeTerm()} ${link.number}, ")
-        append(snapshot?.title ?: "waiting for host state")
+        append(snapshot?.title ?: tr("waiting for host state"))
         if (status != null) append(", ${status.label}")
         if (conflict != null) append(", ${conflict.lowercase()}")
         append(", ${link.repository}")
@@ -109,8 +111,8 @@ internal fun LinkedPullRequestRow(
                 .clip(RoundedCornerShape(12.dp))
                 .combinedClickable(
                     role = Role.Button,
-                    onClickLabel = if (canOpen) "Open ${term.singular}" else "Actions",
-                    onLongClickLabel = "Actions",
+                    onClickLabel = if (canOpen) tr("Open ${term.singular}") else tr("Actions"),
+                    onLongClickLabel = tr("Actions"),
                     onClick = { if (canOpen) onOpen() else if (menuItems.isNotEmpty()) menuExpanded = true },
                     onLongClick = { if (menuItems.isNotEmpty()) menuExpanded = true },
                 )
@@ -243,7 +245,7 @@ internal fun LinkedPullRequestRow(
                         }
                     }
                     Text(
-                        text = snapshot?.title ?: "Waiting for host state",
+                        text = snapshot?.title ?: tr("Waiting for host state"),
                         style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                         color = colors.foreground,
                         maxLines = 2,

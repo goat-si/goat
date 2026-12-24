@@ -18,6 +18,7 @@ use super::service_cmd::{ServicePlatform, validate_label};
 mod access;
 mod accounts;
 mod board;
+mod cloud;
 mod connect;
 mod domains;
 mod history;
@@ -33,6 +34,8 @@ use accounts::parse_provider_accounts;
 pub use accounts::{PolicyChange, ProviderCommand, SignInHandoff, provider_help};
 pub use board::BoardCommand;
 use board::*;
+pub use cloud::CloudCommand;
+use cloud::*;
 use connect::*;
 use domains::*;
 use history::*;
@@ -130,6 +133,15 @@ Commands:
   ssh forget <alias>
   channel list
   channel status
+  cloud capabilities
+  cloud preflight --provider <id> --repo <url> [--branch <name>]... [--account <id>] [--refresh] [--alternatives]
+  cloud start --provider <id> (--prompt <text> | --prompt-file <path>) [--repo <url> [--branch <name>]]... [--account <id>] [--title <text>] [--model <id>] [--effort <level>] [--vm <id>] [--os <name>] [--max-cost-cents <n>] [--request-id <id>]
+  cloud list [--limit <n>] [--cursor <cursor>]
+  cloud status [<session_id> [--refresh]]
+  cloud sleep|stop <session_id> [--request-id <id>]
+  cloud wake <session_id> --allow-wake [--request-id <id>]
+  cloud keep-awake <session_id> [--off] [--request-id <id>]
+  cloud raise-budget <session_id> --max-cost-cents <n> --allow-wake [--request-id <id>]
   doctor --reindex-threads    (GOAT 2 must not be running on the data folder)
   doctor --storage [--dry-run] [--days <n>]
   storage audit [--days <n>] [--cache-dir <path>]
@@ -478,6 +490,8 @@ pub enum CliCommand {
     Schedule(ScheduleCommand),
     Ssh(SshCommand),
     Channel(ChannelCommand),
+    /// `goat2 cloud`: agents on a provider's machines.
+    Cloud(CloudCommand),
     Auth(AuthCommand),
     Repl(ReplCommand),
     ThreadWait(ThreadWaitArgs),
@@ -699,6 +713,7 @@ fn parse_command(
         "board" | "boards" => parse_board(tail, json),
         "doctor" => parse_doctor(tail, json),
         "storage" => parse_storage(tail, json),
+        "cloud" => parse_cloud(tail, json),
         "import" | "migrate" => parse_import(tail, json),
         other if other.starts_with('-') => Err(ParseError::new(
             "invalid_arguments",

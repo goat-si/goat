@@ -41,11 +41,14 @@ export function hashSeed(seed: string): number {
   return hash >>> 0 || 1;
 }
 
-/** Multiplicative generator modulo 2^31 - 1. Every product stays below 2^53, so it is exact in both languages. */
+/**
+ * Multiplicative generator modulo 2^31 - 1. Every product stays below 2^53, so it is exact in both languages. A multiple of
+ * the modulus would give 0 for ever, so it counts as 1.
+ */
 export class Random {
   private seed: number;
   constructor(seed: number) {
-    this.seed = seed;
+    this.seed = seed % 2147483647 || 1;
   }
   between(low: number, high: number): number {
     this.seed = (this.seed * 16807) % 2147483647;

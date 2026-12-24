@@ -2,6 +2,7 @@ package si.goat.mobile.features.threads.list
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Web `groupHoldsCard` (`apps/web/src/features/orchestration/sections.ts:19-22`). A group names a member by the
@@ -41,17 +42,18 @@ internal fun ThreadGroupMemberPicker(
     onAddMember: (groupId: String, member: ThreadGroupMemberInputSpec, expectedRevision: Long) -> Unit,
     onRemoveMember: (groupId: String, member: ThreadGroupMemberRefSpec, expectedRevision: Long) -> Unit,
 ) {
+    val tr = appCopy()
     val group = groups.firstOrNull { it.groupId == target.groupId } ?: return
     val ko = rememberGroupsKorean()
-    val detail = group.title ?: if (ko) "스레드 그룹" else "Thread group"
+    val detail = group.title ?: if (ko) "스레드 그룹" else tr("Thread group")
     when (target.edit) {
         ThreadGroupMemberEdit.ADD -> {
             val candidates = remember(cards, group) { cards.filter { it.canJoinGroup && group.memberOf(it) == null } }
             ThreadPickerDialog(
-                title = if (ko) "그룹에 스레드 추가" else "Add thread to group",
+                title = if (ko) "그룹에 스레드 추가" else tr("Add thread to group"),
                 detail = detail,
                 options = candidates.map { ThreadPickerOption(it.threadId, it.title.orEmpty()) },
-                emptyText = if (ko) "추가할 수 있는 스레드가 없습니다." else "No threads to add.",
+                emptyText = if (ko) "추가할 수 있는 스레드가 없습니다." else tr("No threads to add."),
                 onDismiss = onDismiss,
                 onPick = { id ->
                     onDismiss()
@@ -64,13 +66,13 @@ internal fun ThreadGroupMemberPicker(
         ThreadGroupMemberEdit.REMOVE -> {
             val lookup = remember(cards) { threadGroupCardLookup(cards) }
             ThreadPickerDialog(
-                title = if (ko) "그룹에서 스레드 제거" else "Remove thread from group",
+                title = if (ko) "그룹에서 스레드 제거" else tr("Remove thread from group"),
                 detail = detail,
                 options = group.members.map { member ->
                     val card = lookup["${member.machineId}:${member.threadId}"] ?: lookup[":${member.threadId}"]
                     ThreadPickerOption(member.pickerId, card?.title.orEmpty())
                 },
-                emptyText = if (ko) "이 그룹에 스레드가 없습니다." else "No threads in this group.",
+                emptyText = if (ko) "이 그룹에 스레드가 없습니다." else tr("No threads in this group."),
                 onDismiss = onDismiss,
                 onPick = { id ->
                     onDismiss()

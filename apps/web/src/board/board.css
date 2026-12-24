@@ -23,7 +23,7 @@
   padding: 0 3px;
   box-sizing: border-box;
   border: 1px solid var(--border-subtle);
-  border-radius: 8px;
+  border-radius: var(--radius-mark);
   background: var(--surface-well);
   font-size: 12px;
   line-height: 14px;
@@ -44,7 +44,7 @@
   height: 24px;
   padding: 0 6px;
   border: 1px solid var(--border-subtle);
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   background: transparent;
   color: var(--fg-secondary);
   font: inherit;
@@ -157,7 +157,7 @@
   gap: 6px;
   padding: 4px 2px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   background: none;
   color: inherit;
   font: inherit;
@@ -198,7 +198,7 @@
 .board-goal-card {
   padding: 14px 16px;
   border: 1px solid var(--border-subtle);
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--surface-code-well);
   gap: 10px;
 }
@@ -272,7 +272,7 @@
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border-subtle);
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--surface-well);
   overflow: clip;
 }
@@ -492,7 +492,7 @@
 .board-calm {
   padding: 10px 14px;
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: var(--surface-code-well);
 }
 .board-held {
@@ -502,7 +502,7 @@
   gap: 8px;
   padding: 8px 12px;
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: var(--surface-code-well);
   color: var(--fg-secondary);
 }
@@ -519,7 +519,7 @@
   gap: 10px;
   padding: 12px 14px;
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: var(--surface-code-well);
   min-width: 0;
   transition: border-color 90ms ease, background-color 90ms ease;
@@ -536,7 +536,7 @@
   height: 22px;
   padding: 0 5px;
   box-sizing: border-box;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   background: var(--surface-well);
   border: 1px solid var(--border-subtle);
   color: var(--fg-muted);
@@ -559,7 +559,7 @@
   align-items: center;
   height: 21px;
   padding: 0 7px;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   background: var(--surface-well);
   border: 1px solid var(--border-subtle);
   color: var(--fg-secondary);
@@ -579,7 +579,7 @@
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border-subtle);
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--surface-well);
 }
 .board-member {
@@ -592,12 +592,12 @@
   transition: background-color 90ms ease;
 }
 .board-member:first-child {
-  border-top-left-radius: 11px;
-  border-top-right-radius: 11px;
+  border-top-left-radius: calc(var(--radius-card) - 1px);
+  border-top-right-radius: calc(var(--radius-card) - 1px);
 }
 .board-member:last-child {
-  border-bottom-left-radius: 11px;
-  border-bottom-right-radius: 11px;
+  border-bottom-left-radius: calc(var(--radius-card) - 1px);
+  border-bottom-right-radius: calc(var(--radius-card) - 1px);
 }
 .board-member:hover {
   background: var(--surface-row-hover);
@@ -675,7 +675,7 @@
   height: 28px;
   padding: 0 10px;
   border: 1px solid var(--border-bevel-inner);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background: var(--surface-bevel-inner);
   font-size: 12px;
   font-weight: 500;
@@ -705,7 +705,7 @@
   width: 28px;
   height: 28px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background: transparent;
   color: var(--fg-secondary);
 }
@@ -737,7 +737,7 @@
   position: absolute;
   z-index: 5;
   border: 1px solid var(--border-bevel-inner);
-  border-radius: 10px;
+  border-radius: var(--radius-menu);
   background: var(--surface-popover);
   box-shadow: var(--composer-float);
 }
@@ -752,7 +752,7 @@
 .board-menu__item {
   padding: 6px 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background: transparent;
   text-align: left;
   font-size: 13px;
@@ -795,7 +795,7 @@
   box-sizing: border-box;
   padding: 7px 10px;
   border: 1px solid var(--border-bevel-inner);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background: var(--surface-well);
   color: var(--fg-primary);
   font: inherit;
@@ -822,7 +822,7 @@
   gap: 8px;
   padding: 12px;
   border: 1px dashed var(--border-strong);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: var(--surface-well);
   color: var(--fg-muted);
 }
@@ -867,7 +867,7 @@
   gap: 14px;
   padding: 12px 14px;
   border: 1px solid var(--border-subtle);
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--surface-well);
 }
 .board-group {
@@ -908,7 +908,7 @@
 .board-event {
   padding: 5px 8px;
   margin: 0 -8px;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   transition: background-color 180ms ease;
 }
 .board-event[data-highlighted="true"] {
@@ -947,7 +947,7 @@
   height: 20px;
   padding: 0 6px;
   border: 1px solid var(--border-bevel-inner);
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   color: var(--fg-secondary);
   font-size: 12px;
 }
@@ -979,7 +979,7 @@
   align-items: center;
   padding: 0 5px;
   border: 1px solid var(--border-subtle);
-  border-radius: 5px;
+  border-radius: var(--radius-mark);
   background: var(--surface-code-well);
   color: var(--fg-secondary);
   font-family: var(--font-mono);
@@ -1039,7 +1039,7 @@
   gap: 6px;
   height: 28px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   padding-inline: 8px;
   background: transparent;
   color: var(--fg-muted);
@@ -1078,7 +1078,7 @@
   height: 18px;
   line-height: 16px;
   padding-inline: 5px;
-  border-radius: 5px;
+  border-radius: var(--radius-mark);
   background: var(--surface-code-well);
   border: 1px solid var(--border-subtle);
   color: var(--fg-secondary);

@@ -300,7 +300,9 @@ describe("Phase 05 SidebarThreadRow keycap and INV-08 4-state separation", () =>
     );
     expect(sidebarCss).toContain('[data-testid="sidebar-settled-header"] button > span[aria-hidden].h-px');
     expect(sidebarCss).toContain("visibility: hidden;");
-    expect(sidebarCss).toContain("background-color: var(--surface-row-active);");
+    // One selected row in every list: a fill, no white keycap (DESIGN.md §2.3).
+    expect(sidebarCss).toMatch(/\[aria-current="page"\] \{\s*background-color: var\(--surface-row-selected\);\s*\}/);
+    expect(sidebarCss).not.toContain("--surface-row-active");
     expect(sidebarCss).toContain("border-radius: var(--radius-row);");
     expect(sidebarCss).toContain("background-color: var(--signal-unread);");
   });

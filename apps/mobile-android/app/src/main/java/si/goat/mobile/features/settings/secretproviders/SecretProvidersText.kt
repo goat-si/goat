@@ -69,7 +69,7 @@ class SecretProvidersText internal constructor(private val ko: Boolean) {
 
     fun problem(problem: ProvidersProblem, machine: String) = when (problem) {
         ProvidersProblem.OFFLINE -> t("${machine}에 연결되어 있지 않아요.", "$machine is not connected.")
-        ProvidersProblem.NOT_SUPPORTED -> t("${machine}의 GOAT 2를 업데이트하면 여기에서 관리할 수 있어요.", "Update GOAT 2 on $machine to manage its accounts here.")
+        ProvidersProblem.NOT_SUPPORTED -> t("${machine}의 GOAT2를 업데이트하면 여기에서 관리할 수 있어요.", "Update GOAT2 on $machine to manage its accounts here.")
         ProvidersProblem.NOT_ALLOWED -> t("이 폰은 ${machine}의 설정을 바꿀 수 없어요.", "This phone may not change the settings of $machine.")
         ProvidersProblem.CHANGED ->
             t("다른 곳에서 계정을 바꿨거나 이 이름을 이미 써요. 새 목록을 확인하고 다시 해 주세요.", "The accounts were changed elsewhere, or the name is taken. Check the new list and try again.")

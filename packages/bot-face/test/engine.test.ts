@@ -5,6 +5,8 @@ import { Face } from "../src/engine/engine.ts";
 import { RIM } from "../src/engine/eyes.ts";
 import { createFaceEngine, FACE_RIG, FACE_STATES, faceSizeRule } from "../src/engine/index.ts";
 import { hashSeed, Random } from "../src/engine/math.ts";
+import { MemberHead } from "../src/engine/member.ts";
+import { newPose } from "../src/engine/motion.ts";
 import type { FaceMove, FaceRigId, FaceState } from "../src/engine/types.ts";
 import { SHAPES } from "../src/shapes.ts";
 import { contours, distanceInside } from "./raster.ts";
@@ -116,6 +118,40 @@ describe("eyes", () => {
         const frame = { ...make(state, rig).rest(), transform: [1, 0, 0, 1, 0, 0] as const };
         const body = contours(frame, ["body"])[0]!;
         for (const point of contours(frame, ["eyes"]).flat()) expect(distanceInside(body, point), rig + " " + state).toBeGreaterThan(RIM);
+      }
+    }
+  });
+
+  it("keep clear of the outline in every direction and in dragged poses", () => {
+    for (const shape of Object.keys(SHAPES) as (keyof typeof SHAPES)[]) {
+      const member = FACE_RIG.member.shapes[shape];
+      const head = new MemberHead(FACE_RIG, member);
+      const out = head.picture();
+      for (let yaw = 0; yaw < 360; yaw += 24) {
+        for (let pitch = -64; pitch <= 64; pitch += 32) {
+          const pose = { ...newPose(), headYaw: yaw, gazeYaw: yaw, headPitch: pitch, gazePitch: pitch };
+          out.clear();
+          head.draw(out, FACE_RIG.art.finished, pose);
+          out.finish();
+          const frame = { transform: [1, 0, 0, 1, 0, 0] as const, layers: out.layers, lift: 0 };
+          const body = contours(frame, ["body"])[0]!;
+          for (let i = 0; i < 90; i++) {
+            const [dx, dy] = [Math.cos((i * Math.PI) / 45), Math.sin((i * Math.PI) / 45)];
+            [head.x, head.y] = [member.centre[0] + 30 * dx, member.centre[1] + 30 * dy];
+            head.hold();
+            // What a search over all points of the outline gives, so none that matters is left out.
+            let edge = Infinity;
+            for (const [x, y] of body) {
+              const [px, py] = [x - member.centre[0], y - member.centre[1]];
+              const along = px * dx + py * dy;
+              const room = RIM * RIM - (px * dy - py * dx) ** 2;
+              if (room > 0 && along > 0) edge = Math.min(edge, along - Math.sqrt(room));
+            }
+            expect(Math.hypot(head.x - member.centre[0], head.y - member.centre[1]), shape + " " + yaw + " " + pitch).toBeCloseTo(edge, 4);
+          }
+          // Steep sides and notches make the rim narrower than RIM. docs/MOTION.md names the least, 0.17.
+          for (const point of contours(frame, ["eyes"]).flat()) expect(distanceInside(body, point), shape + " " + yaw + " " + pitch).toBeGreaterThan(0.17);
+        }
       }
     }
   });
@@ -449,6 +485,24 @@ describe("states", () => {
       }
     }
   }, 60_000);
+
+  it("never put the call of a waiting bot right after a big move", () => {
+    const opened = { hop: 0, nod: 0 };
+    for (let bot = 0; bot < 200; bot++) {
+      const face = make("working", "goat", 96, "thr-" + bot);
+      const work = moves(face, () => run(face, 20 + (bot % 40)));
+      const call = moves(face, () => {
+        face.setState("waiting");
+        run(face, 0.5);
+      })[0]![0];
+      const last = work.at(-1)![0];
+      const wasBig = FACE_RIG.moves[last as "hop"]?.big === true;
+      expect(call, "after " + last).toBe(wasBig ? "nod" : "hop");
+      opened[call as "hop" | "nod"]++;
+    }
+    expect(opened.nod).toBeGreaterThan(10);
+    expect(opened.hop).toBeGreaterThan(100);
+  });
 
   it("give two bots a different order and the same bot the same one", () => {
     const path = (seed: string) => {
@@ -835,6 +889,12 @@ describe("random numbers", () => {
     expect(hashSeed("")).toBe(2166136261);
     expect(hashSeed("a")).toBe(0xe40c292c);
     expect(hashSeed("고트")).toBe(2358571397);
+  });
+  it("keep going for a bot id that hashes to a multiple of the modulus", () => {
+    expect(hashSeed("9ooytm") % 2147483647).toBe(0);
+    const face = make("working", "goat", 96, "9ooytm");
+    const names = new Set(moves(face, () => run(face, 600)).map(([name]) => name));
+    expect([...names].sort()).toEqual([...new Set(FACE_RIG.states.working.bag)].sort());
   });
   it("follow the generator of the reference build", () => {
     const random = new Random(1);

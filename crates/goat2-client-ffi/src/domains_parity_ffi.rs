@@ -8,6 +8,7 @@
 pub mod artifacts;
 mod bot_roster;
 pub mod bot_session;
+mod cloud_agents;
 mod connectors;
 mod conversation_find;
 mod git_write;

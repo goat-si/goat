@@ -88,7 +88,7 @@
   line-height: 18px;
 }
 
-/* Single-rim tactile keycap (KEYCAP-DEPTH-01) and zero-lag asymmetric hover (MOTION-HOVER-01). Two-line rows take
+/* The open row is one fill without border or shadow (DESIGN.md §2.3), with zero-lag asymmetric hover (MOTION-HOVER-01). Two-line rows take
    --radius-row, one-line rows --radius-control (DESIGN.md §2.3). */
 :where([data-goat2-thread-list]) :is([data-sidebar-row], [data-top-member]) {
   border: 1px solid transparent;
@@ -102,14 +102,9 @@
   transition-duration: 0ms;
 }
 :where([data-goat2-thread-list]) :is([data-sidebar-row], [data-top-member])[aria-current="page"] {
-  background-color: var(--surface-row-active);
-  border-color: var(--border-bevel-inner);
-  box-shadow: inset 0 1px 0 var(--bevel-highlight), 0 1px 2px var(--bevel-contact-shadow);
+  background-color: var(--surface-row-selected);
 }
 /* Selected-Row Promotion Rule (DESIGN.md §2.2): promote secondary metadata from --fg-faint to --fg-muted inside --surface-row-selected. */
-:where([data-goat2-thread-list]) [data-sidebar-row][data-row-selected="true"]:not([aria-current="page"]) {
-  border-color: var(--border-subtle);
-}
 :where([data-goat2-thread-list]) [data-sidebar-row][data-row-selected="true"] :is(.text-secondary-label, .text-muted-foreground) {
   color: var(--fg-muted);
 }

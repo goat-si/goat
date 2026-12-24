@@ -168,6 +168,7 @@ mod launch;
 mod lifecycle;
 pub mod mcp_list;
 mod refresh;
+mod registry_agents;
 pub mod routes;
 mod secrets_wal;
 pub mod settings;
@@ -184,6 +185,7 @@ use instances::{
 use launch::plan_mode_support;
 pub use lifecycle::SetupRefusal;
 use refresh::{is_timed_out_marker, row_skills, unknown_auth};
+pub use registry_agents::{InstalledCommand, RegistryAgents};
 use usage::{forget_usage, wire_usage_in};
 use workspace::{WorkspaceInventory, merge_workspace};
 
@@ -208,48 +210,6 @@ pub fn model_price_and_context(model: &str) -> (Option<f64>, Option<u64>) {
 /// v1 `ProviderDriverKind` of registry agents: an instance names its agent with `acpAgentId`.
 #[doc(hidden)]
 pub const ACP_REGISTRY: &str = "acpRegistry";
-
-/// Where `acpRegistry` instances get their factory, one per agent id (built in `engine::acp`).
-pub trait RegistryAgents: Send + Sync {
-    fn factory(&self, agent_id: &str) -> Arc<dyn EngineFactory>;
-    /// Whether `agent_id` is a well-formed registry agent id.
-    fn valid_agent_id(&self, agent_id: &str) -> bool;
-    /// The instance's sign-in waiting for the person's consent (v1 `auth.action`).
-    fn url_auth_action(&self, instance_id: &str) -> Option<AcpRegistryUrlAuthAction>;
-    /// The setup flags of instance `instance_id` of agent `agent_id` (v1 builds one driver per
-    /// instance, so two instances of one agent never share them).
-    fn setup(&self, agent_id: &str, instance_id: &str) -> goat2_contracts::ProviderSetup;
-    /// Forget the instance's setup flags (a turned-off instance cannot sign in, v1
-    /// driverSnapshots.ts:71-78).
-    fn clear_setup(&self, agent_id: &str, instance_id: &str);
-    /// The factory for one `acpRegistry` instance (registry agent, local preset, or custom local
-    /// command). Defaults to looking up by `acp_agent_id`.
-    fn factory_for_instance(&self, instance: &ProviderInstance) -> Option<Arc<dyn EngineFactory>> {
-        let agent_id = instance.acp_agent_id.as_deref().filter(|a| !a.is_empty())?;
-        Some(self.factory(agent_id))
-    }
-    /// Record or update an `acpRegistry` instance's settings (source, commandPath, commandArgs,
-    /// authMethodId, distribution, readMiniMaxCodeQuota).
-    fn sync_instance(&self, _instance: &ProviderInstance) {}
-    /// Setup flags for one `acpRegistry` instance (works for both registry and local commands).
-    fn setup_for_instance(&self, instance: &ProviderInstance) -> goat2_contracts::ProviderSetup {
-        self.setup(
-            instance.acp_agent_id.as_deref().unwrap_or_default(),
-            &instance.instance_id,
-        )
-    }
-    /// Forget setup flags for one `acpRegistry` instance.
-    fn clear_setup_for_instance(&self, instance: &ProviderInstance) {
-        self.clear_setup(
-            instance.acp_agent_id.as_deref().unwrap_or_default(),
-            &instance.instance_id,
-        );
-    }
-    /// Forget cached per-instance registry settings, setup, and quota state on delete.
-    fn remove_instance(&self, instance: &ProviderInstance) {
-        self.clear_setup_for_instance(instance);
-    }
-}
 
 /// v1 settings `providerInstances` entry.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

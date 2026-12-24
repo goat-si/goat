@@ -11,6 +11,8 @@
   "sidebar.childMenu.deleteFailed": "No se pudo eliminar el hilo: {reason}",
   "sidebar.childMenu.open": "Abrir",
   "sidebar.childMenu.stop": "Detener",
+  "sidebar.cloud.busy": "Espera a que el hilo deje de trabajar.",
+  "sidebar.cloud.continue": "Continuar en la nube…",
   "sidebar.copied.branch": "Rama copiada",
   "sidebar.copied.other": "Copiado",
   "sidebar.copied.path": "Ruta copiada",

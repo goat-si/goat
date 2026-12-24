@@ -82,6 +82,7 @@ class ThreadViewModel(
     internal val presentationProjectionCountForTests: Int get() = legacyRows.projectionCount
 
     private val chrome = MutableStateFlow(ThreadChromeUiState())
+    internal val composerSends = ThreadComposerSends()
 
     init {
         refreshPreferences()
@@ -532,6 +533,7 @@ class ThreadViewModel(
         val reservation = store.tryReserveSend(threadId) ?: return
         val selection = currentState.composerSelection
         val resolvedDispatch = dispatchMode ?: currentState.sendPresentation.action
+        composerSends.sending()
         val contextRecords = triggerCoordinator.collectContextRecordsForText(reservation.draftText)
         chrome.update { it.copy(feedbackMessage = null) }
         val secrets = ComposerSecretMessage.forThread(triggerCoordinator.resolveEnvironmentAndRawThreadId())
@@ -563,6 +565,7 @@ class ThreadViewModel(
             } catch (error: Throwable) {
                 showFeedback(say(ThreadNotice.SEND_FAILED))
             } finally {
+                if (!shouldClearDraft) composerSends.forget()
                 store.finishSend(threadId, reservation, clearDraftIfUnchanged = shouldClearDraft)
             }
         }

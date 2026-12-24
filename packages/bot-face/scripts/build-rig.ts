@@ -410,7 +410,7 @@ const states: Record<FaceState, RigState> = {
   waiting: {
     ...STILL,
     blink: true,
-    enter: [[{ at: 0.1, play: "hop" }]],
+    enter: [[{ at: 0.1, play: "hop", afterBig: "nod" }]],
     bag: ["leanLeft", "leanLeft", "leanLeft", "leanRight", "leanRight", "leanRight", "nod", "nod", "headbutt"],
     first: [1.1, 1.1],
     pause: [1.1, 1.1],

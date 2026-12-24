@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.features.threads.InlineDecisionState
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.ComposerFileAttachmentCapability
@@ -63,10 +64,42 @@ private fun ThreadFeedUiState.composerSlice() = ThreadComposerFeedSlice(
     canOperateThread = canOperateThread,
     heldTurnId = heldTurnId,
     hasUsageLimitCard = usageLimitRecovery != null,
-    link = presentation.link,
+    // The time is shown only next to a problem, and it moves with every answer of the computer.
+    link = presentation.link.let { if (it.state in LINKS_WITHOUT_A_TIME) it.copy(savedAtMs = null) else it },
     hasMessages = presentation is ThreadContentPresentation.Ready,
     canReceive = (presentation as? ThreadContentPresentation.Unavailable)?.problem.let { it != ThreadLoadProblem.DELETED && it != ThreadLoadProblem.SIGN_IN },
 )
+
+private val LINKS_WITHOUT_A_TIME = setOf(ThreadLinkState.QUIET, ThreadLinkState.LOADING, ThreadLinkState.SYNCING, ThreadLinkState.FAILED)
+
+/**
+ * What the composer needs of the thread. [ui] is without the messages and what is made from them: those change with every tool call and
+ * every word of an answer, and typing must not wait for that.
+ */
+internal data class ThreadComposerUiState(val ui: ThreadUiState, val hasMessages: Boolean, val declinedCompaction: Boolean)
+
+internal fun ThreadUiState.forComposer() = ThreadComposerUiState(
+    ui = copy(
+        items = emptyList(), runBoundaries = emptyList(), presentationRows = emptyList(), subagentPill = null, unreadBelowCount = 0,
+        expandedToolCallIds = emptySet(), expandedRunFoldIds = emptySet(), expandedWorkGroupIds = emptySet(), expandedSubagentGroupIds = emptySet(),
+        showStatusSheet = false, statusSnapshot = null, isSyncing = false,
+        hasPendingApproval = hasPendingApproval || items.any { it.approval?.decisionState == InlineDecisionState.PENDING },
+        // While the computer is connected this is the time of the newest change, and nothing shows it.
+        snapshotCapturedAtMs = snapshotCapturedAtMs.takeIf { connectionPhase != ComposerConnectionPhase.CONNECTED },
+    ),
+    hasMessages = items.isNotEmpty(),
+    declinedCompaction = declinedCompaction(items),
+)
+
+/** For the bars that do read the messages. They follow every change without the composer. */
+@Composable
+private fun WithWholeState(viewModel: ThreadViewModel, content: @Composable (ThreadUiState) -> Unit) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    content(state)
+}
+
+/** Counts compositions of [ThreadComposerSection] in tests. Always null in production. */
+internal var onThreadComposerSectionComposeForTests: (() -> Unit)? = null
 
 @Composable
 internal fun ThreadComposerSection(
@@ -86,7 +119,10 @@ internal fun ThreadComposerSection(
     /** The cards of open requests. They share the height of the other bars. */
     requests: @Composable () -> Unit = {},
 ) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    onThreadComposerSectionComposeForTests?.invoke()
+    val composerFlow = remember(viewModel) { viewModel.uiState.map { it.forComposer() }.distinctUntilChanged() }
+    val composer by composerFlow.collectAsStateWithLifecycle(initialValue = remember(viewModel) { viewModel.uiState.value.forComposer() })
+    val state = composer.ui
     val feedSliceFlow = remember(feedController) {
         feedController.uiState
             .map { it.composerSlice() }
@@ -109,9 +145,9 @@ internal fun ThreadComposerSection(
         return
     }
     val compactFirst = rememberCompactBeforeSend(
-        coreClient, threadKey, scope, state,
+        coreClient, threadKey, scope, state.composerSelection, composer.declinedCompaction,
         isIdle = state.hasSnapshot && !state.isOffline && !state.isStreaming && !state.isSending && state.outbox.isEmpty() &&
-            !feedSlice.hasOpenRequest && feedSlice.heldTurnId == null && feedSlice.canOperateThread && state.items.isNotEmpty(),
+            !feedSlice.hasOpenRequest && feedSlice.heldTurnId == null && feedSlice.canOperateThread && composer.hasMessages,
     )
 
     val secrets = rememberThreadComposerSecrets(ref.environmentId, ref.threadId)
@@ -203,35 +239,39 @@ internal fun ThreadComposerSection(
         hasOpenRequest = feedSlice.hasOpenRequest,
         notices = {
             requests()
-            ThreadWorkspaceBannerSlot(
-                coreClient = coreClient,
-                threadKey = threadKey,
-                isOnline = !state.isOffline,
-                canOperateThread = feedSlice.canOperateThread,
-                turnEpoch = state.runBoundaries.lastOrNull(),
-            )
-            ThreadComputerUseGrantSlot(
-                coreClient = coreClient, threadKey = threadKey, isActive = state.isStreaming && !state.isOffline, canOperateThread = feedSlice.canOperateThread,
-                turnEpoch = state.runBoundaries.lastOrNull()?.runId, newestUse = remember(state.items) { newestComputerUse(state.items) },
-                onProblem = viewModel::showFeedback,
-            )
-            ThreadOperationalBanners(
-                operations = operations,
-                coreClient = coreClient,
-                ref = ref,
-                state = state,
-                canOperateThread = feedSlice.canOperateThread,
-                hasOpenRequest = feedSlice.hasOpenRequest,
-                showsUsageLimitCard = feedSlice.hasUsageLimitCard,
-                onChangeModel = viewModel::openModelPicker,
-                onStop = viewModel::stopRun,
-            )
+            WithWholeState(viewModel) { whole ->
+                ThreadWorkspaceBannerSlot(
+                    coreClient = coreClient,
+                    threadKey = threadKey,
+                    isOnline = !whole.isOffline,
+                    canOperateThread = feedSlice.canOperateThread,
+                    turnEpoch = whole.runBoundaries.lastOrNull(),
+                )
+                ThreadComputerUseGrantSlot(
+                    coreClient = coreClient, threadKey = threadKey, isActive = whole.isStreaming && !whole.isOffline, canOperateThread = feedSlice.canOperateThread,
+                    turnEpoch = whole.runBoundaries.lastOrNull()?.runId, newestUse = remember(whole.items) { newestComputerUse(whole.items) },
+                    onProblem = viewModel::showFeedback,
+                )
+                ThreadOperationalBanners(
+                    operations = operations,
+                    coreClient = coreClient,
+                    ref = ref,
+                    state = whole,
+                    canOperateThread = feedSlice.canOperateThread,
+                    hasOpenRequest = feedSlice.hasOpenRequest,
+                    showsUsageLimitCard = feedSlice.hasUsageLimitCard,
+                    onChangeModel = viewModel::openModelPicker,
+                    onStop = viewModel::stopRun,
+                )
+            }
         },
         line = {
-            ThreadStatusLineSlot(
-                operations = operations, coreClient = coreClient, ref = ref, state = state,
-                canOperateThread = feedSlice.canOperateThread, navigator = si.goat.mobile.navigation.LocalGoatNavigator.current,
-            )
+            WithWholeState(viewModel) { whole ->
+                ThreadStatusLineSlot(
+                    operations = operations, coreClient = coreClient, ref = ref, state = whole,
+                    canOperateThread = feedSlice.canOperateThread, navigator = si.goat.mobile.navigation.LocalGoatNavigator.current,
+                )
+            }
         },
         queue = {
             ThreadQueueStripSlot(
@@ -292,7 +332,7 @@ internal fun ThreadComposerSection(
             sendAllowed = feedSlice.canOperateThread && feedSlice.canReceive,
             hasPendingApproval = feedSlice.hasPendingApproval,
             // "Decline with feedback" would promise an answer that is not given yet.
-            placeholder = if (feedSlice.isCheckingApproval) ComposerCopy.placeholderAskAnything() else null,
+            placeholder = if (feedSlice.isCheckingApproval) ComposerPlaceholder.ASK_ANYTHING else null,
             onStartLiveVoice = liveVoice?.let { entry -> entry::open },
             liveVoiceActive = rememberLiveVoiceCallRunning(),
         )

@@ -39,7 +39,7 @@
   border: 1px solid transparent;
   background: transparent;
   color: var(--fg-muted);
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   height: calc(var(--spacing) * 6);
   min-width: calc(var(--spacing) * 6);
   flex: none;
@@ -82,7 +82,7 @@
   max-width: 56rem;
   width: calc(100% - 48px);
   border: var(--hairline-width, 1px) solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background-color: var(--surface-code-well);
   overflow: hidden;
 }
@@ -109,7 +109,7 @@
   font-weight: 500;
   cursor: pointer;
   padding: 2px 4px;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
 }
 
 .goat2-md-frontmatter-toggle:hover {
@@ -260,7 +260,7 @@
   font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
   font-size: max(12px, 0.87em);
   padding: 1px 5px;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   background-color: var(--surface-code-well);
   border: var(--hairline-width, 1px) solid var(--border-subtle);
 }
@@ -268,7 +268,7 @@
 .goat2-md-wysiwyg-canvas pre {
   margin: 0.8em 0;
   padding: 12px 14px;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background-color: var(--surface-code-well);
   border: var(--hairline-width, 1px) solid var(--border-subtle);
   overflow-x: auto;
@@ -286,7 +286,7 @@
   margin: 0.75em 0;
   padding: 0.625em 1em;
   border: 1px solid var(--border-strong);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background-color: var(--surface-code-well);
   color: var(--fg-secondary);
 }
@@ -302,7 +302,7 @@
   font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
   font-size: max(12px, 0.86em);
   padding: 0 5px;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   background-color: var(--surface-code-well);
   border: 1px dashed var(--border-bevel-inner);
   color: var(--fg-muted);
@@ -313,7 +313,7 @@
   position: relative;
   margin: 0.85em 0;
   border: var(--hairline-width, 1px) solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background-color: var(--surface-code-well);
   overflow: hidden;
 }
@@ -334,7 +334,7 @@
   border: 1px solid transparent;
   background: transparent;
   color: var(--fg-muted);
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   padding: 2px 7px;
   font-family: inherit;
   font-size: 12px;

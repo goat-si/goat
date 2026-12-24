@@ -6,4 +6,8 @@ import type { SecretSourceKind } from "./SecretSourceKind.ts";
  * Metadata-only descriptor for a host-managed secret.
  * Structurally omits raw secret bytes so values can never be serialized onto the wire.
  */
-export type ManagedSecretEntry = { id: string, name: string, scope: SecretScope, domain?: string, projectTitle?: string, description?: string, source: SecretSourceKind, providerHint?: string, createdAt: string, rotatedAt?: string, lastUsedAt?: string, };
+export type ManagedSecretEntry = { id: string, name: string, scope: SecretScope, domain?: string, projectTitle?: string, description?: string, source: SecretSourceKind, providerHint?: string, createdAt: string, rotatedAt?: string, lastUsedAt?: string,
+/**
+ * The person allowed this item to be sent to another machine without a tap, when both machines are protected.
+ */
+allowCrossMachineAutoTransfer?: boolean, };

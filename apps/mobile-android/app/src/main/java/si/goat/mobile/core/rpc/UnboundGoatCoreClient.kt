@@ -94,7 +94,7 @@ class UnboundGoatCoreClient(
 
     override suspend fun refreshWorkspace() = unavailable()
     override suspend fun submitPairingLink(rawLink: String) =
-        if (rawLink.isBlank()) CoreActionResult.Rejected("Enter a GOAT 2 pairing link or code.") else unavailable()
+        if (rawLink.isBlank()) CoreActionResult.Rejected("Enter a GOAT2 pairing link or code.") else unavailable()
     override suspend fun switchActiveHost(hostId: String) = unavailable()
     override suspend fun reconnectActiveHost() = unavailable()
     override suspend fun disconnectHost(hostId: String) = unavailable()

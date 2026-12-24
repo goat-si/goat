@@ -3,7 +3,7 @@
     <string name="decisions_target_notice">Aus deiner Benachrichtigung</string>
     <string name="decisions_target_missing">Diese Anfrage steht nicht mehr aus oder ihr Computer ist nicht erreichbar.</string>
     <string name="decisions_target_open_task">Aufgabe öffnen</string>
-    <string name="decisions_notice_update_machine">GOAT 2 auf %1$s aktualisieren</string>
+    <string name="decisions_notice_update_machine">GOAT2 auf %1$s aktualisieren</string>
     <string name="decisions_notice_machine_settings">Geräteeinstellungen</string>
     <string name="decisions_notice_check_again">Erneut prüfen</string>
     <string name="decisions_notice_unreadable">%1$s konnte die Anfragen dieses Threads nicht lesen.</string>

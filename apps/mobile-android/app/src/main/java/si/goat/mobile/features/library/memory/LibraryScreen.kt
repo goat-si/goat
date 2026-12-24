@@ -36,6 +36,7 @@ import si.goat.mobile.designsystem.components.GoatFilterPill
 import si.goat.mobile.designsystem.components.GoatLibraryChip
 import si.goat.mobile.designsystem.components.fleet.FleetSwitcherSheet
 import si.goat.mobile.designsystem.components.fleet.rememberFleetSelectionStore
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /** RN features/workspace/LibraryTabScreen.tsx:325-334. */
 @Composable
@@ -172,6 +173,7 @@ fun LibraryScreen(
 /** RN features/workspace/LibraryTabScreen.tsx:547-627. */
 @Composable
 private fun LibraryFiles(filtered: List<LibraryProject>, count: Int, machine: String?, remote: Boolean, query: String, loading: Boolean, onPair: (() -> Unit)?, onOpen: ((LibraryProject) -> Unit)?, botClient: GoatBotLibraryClient?, environmentId: String?, connected: Boolean, supportsBotLibrary: Boolean) {
+    val tr = appCopy()
     val bottomClearance = si.goat.mobile.navigation.LocalWorkspaceDockClearance.current
     LazyColumn(contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = bottomClearance + 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (loading) items(3) {
@@ -184,7 +186,7 @@ private fun LibraryFiles(filtered: List<LibraryProject>, count: Int, machine: St
             }
         }
         else if (filtered.isNotEmpty()) items(filtered, key = { it.environmentId + ":" + it.projectId }) { project ->
-            GoatLibraryRow(project.projectName, "${project.workspaceRoot} · ${project.threadCount} ${if (project.threadCount == 1) "thread" else "threads"}", modifier = if (onOpen == null) Modifier else Modifier.semantics { contentDescription = "Browse ${project.projectName}" }, onClick = onOpen?.let { { it(project) } }) {
+            GoatLibraryRow(project.projectName, "${project.workspaceRoot} · ${appCopy()("${project.threadCount} ${if (project.threadCount == 1) "thread" else "threads"}")}", modifier = if (onOpen == null) Modifier else Modifier.semantics { contentDescription = tr("Browse ${project.projectName}") }, onClick = onOpen?.let { { it(project) } }) {
                 Icon(Icons.Rounded.Folder, contentDescription = null)
             }
         } else item {

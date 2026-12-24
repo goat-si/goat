@@ -24,6 +24,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 internal data class ThreadPickerOption(val id: String, val title: String, val subtitle: String = "")
 
@@ -45,6 +46,7 @@ internal fun ThreadPickerDialog(
     onDismiss: () -> Unit,
     onPick: (id: String) -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val ko = rememberGroupsKorean()
     var query by remember { mutableStateOf("") }
@@ -69,14 +71,14 @@ internal fun ThreadPickerDialog(
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        label = { Text(if (ko) "스레드 검색" else "Search threads") },
+                        label = { Text(if (ko) "스레드 검색" else tr("Search threads")) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
                 if (matches.isEmpty()) {
                     Text(
-                        text = if (options.isEmpty()) emptyText else if (ko) "검색 결과가 없습니다." else "No results",
+                        text = if (options.isEmpty()) emptyText else if (ko) "검색 결과가 없습니다." else tr("No results"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )
@@ -92,7 +94,7 @@ internal fun ThreadPickerDialog(
                                 verticalArrangement = Arrangement.spacedBy(2.dp, androidx.compose.ui.Alignment.CenterVertically),
                             ) {
                                 Text(
-                                    text = option.title.ifBlank { if (ko) "제목 없는 스레드" else "Untitled thread" },
+                                    text = option.title.ifBlank { if (ko) "제목 없는 스레드" else tr("Untitled thread") },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.foreground,
                                     maxLines = 1,
@@ -116,7 +118,7 @@ internal fun ThreadPickerDialog(
         confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget)) {
-                Text(if (ko) "취소" else "Cancel", color = colors.foregroundMuted)
+                Text(if (ko) "취소" else tr("Cancel"), color = colors.foregroundMuted)
             }
         },
     )

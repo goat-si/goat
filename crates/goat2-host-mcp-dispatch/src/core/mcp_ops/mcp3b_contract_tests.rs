@@ -2515,6 +2515,10 @@ async fn isolated_bot_cannot_send_to_personal_bot() {
         ("skill.list", json!({"scope":"global"})),
         ("secret.list", json!({})),
         (
+            "secret.locate_peer_vault",
+            json!({"origin": "https://a.example"}),
+        ),
+        (
             "secret.fetch",
             json!({"secret":"K", "url":"https://api.example.com/", "headers":{"Authorization":"Bearer {{secret}}"}}),
         ),

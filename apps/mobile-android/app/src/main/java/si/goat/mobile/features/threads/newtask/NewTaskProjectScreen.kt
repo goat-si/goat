@@ -53,6 +53,7 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.components.GoatSearchField
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * RN `NewTaskProject` (NewTaskRouteScreen.tsx, Stack.tsx:825-829): "Choose project". No project and Folder path
@@ -66,6 +67,7 @@ fun NewTaskProjectScreen(
     store: NewTaskFlowStore,
     threadDrafts: ThreadDraftStore,
 ) {
+    val tr = appCopy()
     val navigator = LocalGoatNavigator.current
     val colors = GoatTheme.colors
     val live by coreClient.newTaskCatalog.collectAsStateWithLifecycle()
@@ -100,8 +102,8 @@ fun NewTaskProjectScreen(
     val onAddProject: (() -> Unit)? = when {
         fleetLabel != null -> ({
             alert = NewTaskAlert(
-                "Add the project on $fleetLabel from a computer",
-                "This phone adds projects only on machines it is paired with. Add it on $fleetLabel from GOAT on a computer, or pair this phone with $fleetLabel.",
+                tr("Add the project on $fleetLabel from a computer"),
+                tr("This phone adds projects only on machines it is paired with. Add it on $fleetLabel from GOAT on a computer, or pair this phone with $fleetLabel."),
             )
         })
         catalog.hasReadyEnvironment && navigator.canOpen(GoatRouteName.AddProject) -> ({ navigator.push(addProject) })
@@ -132,7 +134,7 @@ fun NewTaskProjectScreen(
 
     Column(Modifier.fillMaxSize().background(colors.screen)) {
         NewTaskScreenHeader(
-            title = "Choose project",
+            title = tr("Choose project"),
             subtitle = chooser.subtitle,
             onBack = { navigator.goBack() },
             actions = listOfNotNull(onAddProject?.let { NewTaskHeaderAction(Icons.Rounded.Add, addProjectLabel, it) }),
@@ -158,7 +160,7 @@ fun NewTaskProjectScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         CircularProgressIndicator(color = colors.foregroundMuted, modifier = Modifier.size(24.dp))
-                        Text("Opening ${defaultMachine.label}", style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                        Text(tr("Opening ${defaultMachine.label}"), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
                     }
                 }
                 return@LazyColumn
@@ -169,14 +171,14 @@ fun NewTaskProjectScreen(
                     NewTaskGroupedCard {
                         NewTaskNavigationRow(
                             title = noProjectTitle,
-                            subtitle = "Start in the default folder on ${startTarget.label}",
+                            subtitle = tr("Start in the default folder on ${startTarget.label}"),
                             leading = { Icon(Icons.AutoMirrored.Outlined.Chat, null, tint = colors.foregroundMuted, modifier = Modifier.size(22.dp)) },
                             onClick = { selectProject(noProjectStartLocation(startTarget.environmentId)) },
                         )
                         NewTaskRowDivider()
                         NewTaskNavigationRow(
-                            title = "Folder path",
-                            subtitle = "Start in any folder on ${startTarget.label}",
+                            title = tr("Folder path"),
+                            subtitle = tr("Start in any folder on ${startTarget.label}"),
                             leading = { Icon(Icons.Outlined.Folder, null, tint = colors.foregroundMuted, modifier = Modifier.size(22.dp)) },
                             onClick = { folderPromptEnvironment = startTarget.environmentId },
                         )
@@ -188,7 +190,7 @@ fun NewTaskProjectScreen(
                     ProjectEmptyCard(catalog, startTarget?.label, navigator, onAddProject)
                 }
                 visibleRows.isEmpty() -> item("no-match") {
-                    EmptyMessage(noMatchingProjectsTitle, "Try a project name, folder or machine.")
+                    EmptyMessage(noMatchingProjectsTitle, tr("Try a project name, folder or machine."))
                 }
                 else -> item("projects") {
                     NewTaskGroupedCard {
@@ -211,16 +213,16 @@ fun NewTaskProjectScreen(
     folderPromptEnvironment?.let { environmentId ->
         val machine = catalog.environment(environmentId)?.label ?: environmentId
         NewTaskPromptDialog(
-            title = "Folder path",
-            message = "Enter a folder on $machine. The thread starts there.",
+            title = tr("Folder path"),
+            message = tr("Enter a folder on $machine. The thread starts there."),
             placeholder = "~/project",
-            confirmLabel = "Start here",
+            confirmLabel = tr("Start here"),
             onConfirm = { raw ->
                 when (val normalized = normalizeStartFolderPath(raw)) {
                     is FolderPathResult.Valid -> selectProject(folderStartLocation(environmentId, normalized.path))
                     is FolderPathResult.Invalid -> alert = when (normalized.problem) {
-                        FolderPathProblem.EMPTY -> NewTaskAlert("Enter a folder path", "The folder path cannot be empty.")
-                        FolderPathProblem.NOT_ABSOLUTE -> NewTaskAlert("Enter a full folder path", "Start with /, ~ or a drive letter such as C:\\.")
+                        FolderPathProblem.EMPTY -> NewTaskAlert(tr("Enter a folder path"), tr("The folder path cannot be empty."))
+                        FolderPathProblem.NOT_ABSOLUTE -> NewTaskAlert(tr("Enter a full folder path"), tr("Start with /, ~ or a drive letter such as C:\\."))
                     }
                 }
             },
@@ -232,6 +234,7 @@ fun NewTaskProjectScreen(
 
 @Composable
 private fun ProjectEmptyCard(catalog: NewTaskCatalog, startMachine: String?, navigator: GoatNavigator, onAddProject: (() -> Unit)?) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val empty = deriveProjectEmptyState(catalog)
     val onMachine = startMachine != null && !empty.loading
@@ -242,15 +245,15 @@ private fun ProjectEmptyCard(catalog: NewTaskCatalog, startMachine: String?, nav
     ) {
         if (empty.loading) CircularProgressIndicator(color = colors.foregroundMuted, modifier = Modifier.size(24.dp))
         EmptyMessage(
-            title = if (onMachine) "No projects on $startMachine" else empty.title,
-            detail = if (onMachine) "Start with No project or a folder path, or add a project." else empty.detail,
+            title = if (onMachine) tr("No projects on $startMachine") else empty.title,
+            detail = if (onMachine) tr("Start with No project or a folder path, or add a project.") else empty.detail,
         )
         // RN Android: Add new project with a ready machine, else the hub entry (NewTaskRouteScreen.tsx:575-590).
         val (label, action) = if (catalog.hasReadyEnvironment) {
             "Add new project" to onAddProject
         } else {
             val hasHub = catalog.environments.isNotEmpty()
-            (if (hasHub) "Change hub" else "Connect hub") to
+            (if (hasHub) tr("Change hub") else tr("Connect hub")) to
                 GoatRoute.ConnectionsNew().takeIf { navigator.canOpen(GoatRouteName.ConnectionsNew) }?.let { route -> { navigator.navigate(route); Unit } }
         }
         if (action != null) {
@@ -264,6 +267,7 @@ private fun ProjectEmptyCard(catalog: NewTaskCatalog, startMachine: String?, nav
 
 @Composable
 private fun EmptyMessage(title: String, detail: String) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
@@ -271,7 +275,7 @@ private fun EmptyMessage(title: String, detail: String) {
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = colors.foreground, textAlign = TextAlign.Center)
-        Text(detail, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted, textAlign = TextAlign.Center)
+        Text(tr.message(detail), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted, textAlign = TextAlign.Center)
     }
 }
 
@@ -296,6 +300,7 @@ private fun PromptLinkEffect(
     targets: PromptLinkTargets,
     onAlert: (NewTaskAlert?) -> Unit,
 ) {
+    val tr = appCopy()
     val linkParams = promptLinkParams(route.params.values) ?: return
     var handled by rememberSaveable(linkParams) { mutableStateOf(false) }
     val waiting = promptLinkWaitsForMachines(catalog)
@@ -323,7 +328,7 @@ private fun PromptLinkEffect(
         }
         onAlert(null)
         when (resolution) {
-            is PromptLinkResolution.Refused -> onAlert(NewTaskAlert("Could not open link", resolution.message))
+            is PromptLinkResolution.Refused -> onAlert(NewTaskAlert(tr("Could not open link"), resolution.message))
             is PromptLinkResolution.OpenCachedThread ->
                 openLinkedThread(PullRequestLinkPlan.OpenThread(resolution.thread, resolution.prompt), targets, onAlert)
             is PromptLinkResolution.OpenDraft -> open(resolution)
@@ -335,19 +340,19 @@ private fun PromptLinkEffect(
                 val clone = cloneRoute(resolution, catalog)?.takeIf { navigator.canOpen(GoatRouteName.AddProjectDestination) }
                 onAlert(
                     NewTaskAlert(
-                        title = "You don't have ${resolution.repository.fullName}",
+                        title = tr("You don't have ${resolution.repository.fullName}"),
                         message = null,
                         buttons = listOfNotNull(
-                            NewTaskAlertButton("Cancel"),
-                            withoutProject?.let { NewTaskAlertButton("Use without project") { scope.launch { open(it) } } },
+                            NewTaskAlertButton(tr("Cancel")),
+                            withoutProject?.let { NewTaskAlertButton(tr("Use without project")) { scope.launch { open(it) } } },
                             clone?.let { destination ->
-                                NewTaskAlertButton("Clone") {
+                                NewTaskAlertButton(tr("Clone")) {
                                     val notice = promptLinkCloneNotice(request)
                                     if (notice != null) {
                                         val pushClone = { navigator.push(destination); Unit }
                                         onAlert(
                                             NewTaskAlert(
-                                                "Prompt from a link",
+                                                tr("Prompt from a link"),
                                                 notice,
                                                 listOf(NewTaskAlertButton("OK") { pushClone() }),
                                                 onDismiss = { pushClone() },

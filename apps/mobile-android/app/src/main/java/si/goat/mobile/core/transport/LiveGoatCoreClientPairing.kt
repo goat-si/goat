@@ -275,7 +275,7 @@ internal class LiveGoatCoreClientPairing(
                 is ParsedPairingPayload.PenQr -> pairWithPenQr(payload.qr)
 
                 is ParsedPairingPayload.ManualCode -> {
-                    val msg = "GOAT 2 pairs via QR code or goat2://pair link (the 6-digit code confirms an active pairing)."
+                    val msg = "GOAT2 pairs via QR code or goat2://pair link (the 6-digit code confirms an active pairing)."
                     onPairingState(PairingState.Failed(msg))
                     CoreActionResult.Rejected(msg)
                 }
@@ -287,7 +287,7 @@ internal class LiveGoatCoreClientPairing(
                 }
 
                 is ParsedPairingPayload.DirectHostUrl -> {
-                    val msg = "Direct HTTP/HTTPS pairing requires a GOAT 2 Pen QR payload from your MacBook Pro."
+                    val msg = "Direct HTTP/HTTPS pairing requires a GOAT2 Pen QR payload from your MacBook Pro."
                     onPairingState(PairingState.Failed(msg))
                     CoreActionResult.Rejected(msg)
                 }

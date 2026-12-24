@@ -61,7 +61,7 @@ import {
 } from "./DockQueueChrome.tsx";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { HandoffCard, type HandoffResolveAction } from "../components/chat/HandoffCard.tsx";
-import { SecretRequestCard } from "../components/chat/SecretRequestCard.tsx";
+import { SecretRequestCard } from "../secrets/deferredSecretRequestCard.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { CodeCellApprovalMeta } from "@goat2/contracts-rs";
 import {
@@ -622,6 +622,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const pagerHeader =
     activeEntry !== null ? (
       <DockQueueHeader
+        activeKind={activeEntry.kind}
         activeIndex={activeIndex}
         total={queue.length}
         activeTypeLabel={activeTypeLabel}

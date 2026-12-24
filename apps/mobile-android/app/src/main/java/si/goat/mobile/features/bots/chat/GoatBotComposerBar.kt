@@ -90,6 +90,8 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.voice.VoiceTranscriber
 import si.goat.mobile.features.voice.live.LiveVoiceTriggerButton
 import si.goat.mobile.features.voice.live.rememberLiveVoiceCallRunning
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
 
 /**
  * Resolves the active [ComposerModelOption] for the GOAT Bot composer chip so the real active
@@ -152,8 +154,16 @@ internal fun goatBotComposerPlaceholder(state: GoatBotFullUiState): String {
             row.entry is GoatBotEntry.Approval &&
             row.entry.request.requestId !in state.closedApprovalIds
     }
-    return if (hasPendingApproval) "Decline with feedback" else "Ask anything"
+    return if (hasPendingApproval) DECLINE_PLACEHOLDER else "Ask anything"
 }
+
+private const val DECLINE_PLACEHOLDER = "Decline with feedback"
+
+/** The state keeps the English sentence, and the field shows it in the person's language. */
+@Composable
+private fun localizedComposerPlaceholder(placeholder: String): String = stringResource(
+    if (placeholder == DECLINE_PLACEHOLDER) R.string.b29_composer_decline_with_feedback else R.string.b29_composer_ask_anything,
+)
 
 /**
  * GOAT Bot chat composer matching RN `GoatBotComposer.tsx:310-420` and `GoatBotComposerMenu.tsx:37-61`
@@ -435,7 +445,7 @@ private fun GoatBotComposerBarContent(
                         visualTransformation = rememberMentionLabels(),
                         reviseEdit = ComposerMentionLinks::keepWhole,
                         onValueChange = triggers.onTextEdited,
-                        placeholder = slice.placeholder,
+                        placeholder = localizedComposerPlaceholder(slice.placeholder),
                         enabled = slice.canType,
                         externalRevision = externalRevision + triggers.triggerRevision,
                         resetKey = slice.conversationKey,
@@ -458,6 +468,7 @@ private fun GoatBotComposerBarContent(
                                 selection = activeSelection,
                                 model = modelOption,
                                 onClick = { if (hasModelPicker && canSend) viewModel.openModelPicker() },
+                                modifier = Modifier.weight(1f, fill = false),
                             )
                         } else {
                             ComposerCompactModelTrigger(
@@ -465,6 +476,7 @@ private fun GoatBotComposerBarContent(
                                 model = modelOption,
                                 enabled = hasModelPicker && canSend,
                                 onClick = viewModel::openModelPicker,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
                         }
                     }

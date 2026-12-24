@@ -32,7 +32,7 @@ Not in this work: `apps/mobile` (being removed), the app icon and brand mark (st
 
 ### 3.2 Head
 - At rest the face matches today's web art for every state (`goatBotSplitEyeArt` and `apps/web/src/face/faceArt.ts`). iOS and Android move to that art. The one exception is sleeping, see 3.4. Pixel difference against the current art is at most 0.5 percent of the filled area.
-- The eyes lie on a ball. Turned away, they pass the edge and disappear. The engine clips every eye contour 0.36 units inside the body outline, so a rim of the body colour stays around it.
+- The eyes lie on a ball. Turned away, they pass the edge and disappear. The engine clips every eye contour 0.36 units inside the body outline, so a rim of the body colour stays around it. Steep sides and notches make it narrower, 0.17 units at the least (the cat, dragged to look far up or down).
 - GOAT's horns and ears are solid parts. They pass in front of and behind the head. Ears lag and flap when the head moves, jumps or lands.
 - Member shapes are treated as a puffed-up outline with a depth of 0.8 of their width. Turning narrows them, and the back shows the mirrored outline. Shapes without ears get no ear motion.
 
@@ -58,13 +58,13 @@ Member bots replace the headbutt with a bump of the whole body (1.15 s: draws ba
 | idle | Glances, looks up, inspects, flicks an ear. One move in 13 each is a nod, a head shake, a hop and a headbutt. Completely still between moves, no breathing |
 | reading | Reads a line in four steps and drops to the next line |
 | working | Looks around, inspects, tilts, nods. Now and then a headbutt, hop, flip or spin |
-| waiting | Hops once to call, then tilts and nods while it waits. One move in nine is a headbutt toward the person |
+| waiting | Hops once to call, or nods when the last move was a big one, then tilts and nods while it waits. One move in nine is a headbutt toward the person |
 | finished | One of five celebrations: hop and spin, flip and nod, hop and headbutt, two hops, nod and hop. Never the same twice in a row, and none with a full turn within 15 s of the last one. Goes to idle after the current 4 s window |
 | failed | Ears droop, head goes down with one slow shake, then still |
 | sleeping | No z marks (owner decision, 2026-12-23). The face itself sleeps: eyelids closed in a downward curve, head tilted 6 degrees and lowered 9, body slightly settled, ears hanging. It breathes twice (about 10 s), then stays still. An ear flick or shiver about once a minute. At 56 px and up a small round mouth opens and closes with the breaths. Captures: `reference/sleep.png`, rows A and B |
 | connecting | Half-closed eyes, still |
 
-- Each state draws moves from a shuffled bag, so the same move never repeats back to back. Two big moves (spin, flip, headbutt, bump, hop) never follow each other without a small one between them, except inside a celebration. The bot id seeds the order on iOS and Android, so two bots do not move together. On web a face starts anew more often, so each start takes the next of a short list of seeds that bring a working bot no full turn in the first 8 s. The seed is FNV-1a (32 bit) over the UTF-16 units of the id, and 1 when the result is 0.
+- Each state draws moves from a shuffled bag, so the same move never repeats back to back. Two big moves (spin, flip, headbutt, bump, hop) never follow each other without a small one between them. A celebration is the exception: its first move may follow a big one, and it may hold two. The bot id seeds the order on iOS and Android, so two bots do not move together. On web a face starts anew more often, so each start takes the next of a short list of seeds that bring a working bot no full turn in the first 8 s. The seed is FNV-1a (32 bit) over the UTF-16 units of the id, and 1 when the result is 0. The generator takes it modulo 2^31 - 1, again with 1 for 0, or such a bot would draw the same number for ever.
 - Only a run that the thread card calls completed (`latestRunOutcome`) leads to finished. A run that a person stopped, that was interrupted, or whose end is unknown leaves the face at rest, also when part of the answer has arrived. A stopped worker still counts as the newest end, so an older success is not celebrated in its place. Failed follows the card's status.
 - Full turns (spin, flip) happen at most once every 15 s by themselves, across state changes. A turn the person asks for by touch is not limited.
 - After 60 s in one state, pauses between moves become three times longer. In working they become eight times longer, and its small bob stops too.
