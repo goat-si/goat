@@ -200,8 +200,10 @@ Merged `goat2` ad85f5ca06 into 8e20eac2c2 (a merge, so the PR keeps its history)
   dropped the icons. This picker's segments keep `min-width: auto`. The fit check also follows the segments, because the
   chosen label is now heavier. The new German browser test failed before the change.
 - #7249 removed the `.ms-seg-btn:focus-visible` line together with the rule's body, so on goat2 a focused pill, Generate button,
-  model row or shape took the rules of `.ms-dock` (position absolute, half the page wide) and showed no ring. The rule
+  model row or shape took the rules of `.ms-dock` (position absolute and the dock's width) and showed no ring. The rule
   is back with `--goat2-focus-ring`. The new browser test failed before the change (`position` was `absolute`).
 - The notice, the Options sheet and its Close button use the corner tokens, and their focus ring uses `--goat2-focus-ring`.
   Chosen options in the menus and in the sheet use `--raised-row-selected` (DESIGN.md 2.3).
 - The Quality, Format, Transparent and Resolution chips keep `.ms-pill` with its full rounding, as #7249 left that class on goat2.
+- The review of the merge found that the Options sheet still slid in when only the system asks for reduced motion. It is now in
+  both reduced-motion lists.
