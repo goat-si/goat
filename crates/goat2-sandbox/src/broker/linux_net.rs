@@ -170,6 +170,11 @@ fn listen(address: SocketAddr, early: bool) -> io::Result<TcpListener> {
     Ok(TcpListener::from(socket))
 }
 
+/// Two connected sockets between processes of the launcher. On Linux they are close-on-exec from the start.
+pub(crate) fn link() -> Result<(UnixStream, UnixStream), SandboxError> {
+    UnixStream::pair().map_err(failed)
+}
+
 /// Room for the ancillary data of [MAX_LISTENERS] descriptors, aligned for its header.
 type Ancillary = [u64; 80];
 
@@ -427,7 +432,7 @@ fn namespace_inode(path: &str) -> Result<u64, SandboxError> {
 fn listen_beside(child: libc::pid_t, ports: &[u16]) -> Result<Vec<TcpListener>, SandboxError> {
     let network = std::fs::File::open(format!("/proc/{child}/ns/net")).map_err(failed)?;
     let own_user = namespace_inode("/proc/self/ns/user")?;
-    let (here, there) = UnixStream::pair().map_err(failed)?;
+    let (here, there) = link()?;
     // SAFETY: the helper still has one thread here.
     let visitor = unsafe { libc::fork() };
     if visitor < 0 {

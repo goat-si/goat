@@ -262,9 +262,7 @@ fn close_on_exec(fd: i32) -> std::io::Result<()> {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn run(args: CliArgs) -> Result<(), String> {
-    use std::os::unix::process::CommandExt;
     use std::path::Path;
-    use std::process::Command;
 
     use goat2_sandbox::confinement::{
         Confinement, Side, probe, split_for_self_check, verify_launch,
@@ -491,14 +489,25 @@ fn run(args: CliArgs) -> Result<(), String> {
         write_status(fd, "exec\n");
     }
     let _ = restore_default_sigpipe();
-    let mut cmd = Command::new(&program);
-    cmd.arg0(&effective_argv0)
-        .args(&program_args)
-        .env_clear()
-        .envs(&scrubbed_env);
-    let err = cmd.exec();
-
+    let err = become_program(&program, &effective_argv0, &program_args, &scrubbed_env);
     Err(format!("exec failed for {program:?}: {err}"))
+}
+
+/// Replace this process with the program. It returns only when that failed.
+#[cfg(unix)]
+fn become_program(
+    program: &std::ffi::OsStr,
+    argv0: &std::ffi::OsStr,
+    args: &[OsString],
+    environment: &std::collections::BTreeMap<String, String>,
+) -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    std::process::Command::new(program)
+        .arg0(argv0)
+        .args(args)
+        .env_clear()
+        .envs(environment)
+        .exec()
 }
 
 /// The file the program's name leads to, links followed. None if there is none, which exec reports.

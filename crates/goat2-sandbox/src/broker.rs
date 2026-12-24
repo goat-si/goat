@@ -169,7 +169,6 @@ fn fork_linux(
 ) -> Result<std::os::unix::net::UnixStream, SandboxError> {
     use std::io::Write;
     use std::os::fd::AsRawFd;
-    use std::os::unix::net::UnixStream;
 
     let egress = Egress::for_policy(&policy.network)?;
     let ports = linux_net::ports(&policy.network);
@@ -177,7 +176,7 @@ fn fork_linux(
         egress.set_environment(linux_net::PROXY_PORT, environment);
     }
     let watch = ExitWatch::prepare().map_err(failed)?;
-    let (launcher_end, mut helper_end) = UnixStream::pair().map_err(failed)?;
+    let (launcher_end, mut helper_end) = linux_net::link()?;
     let mut keep = vec![helper_end.as_raw_fd()];
     keep.extend(watch.descriptor());
     keep.extend(source.descriptors());

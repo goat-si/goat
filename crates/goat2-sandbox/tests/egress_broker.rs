@@ -115,6 +115,7 @@ fn the_helper_is_invisible_to_the_program_and_leaves_with_it() {
     {
         let port: u16 = words[1].rsplit(':').next().unwrap().parse().unwrap();
         let gone = (0..60).any(|_| {
+            // discipline-allow: test-fixed-sleep one step of a bounded poll for the proxy's end
             std::thread::sleep(Duration::from_millis(50));
             TcpStream::connect(("127.0.0.1", port)).is_err()
         });

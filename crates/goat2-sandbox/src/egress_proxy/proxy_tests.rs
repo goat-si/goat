@@ -271,6 +271,7 @@ fn waiting_clients_are_limited_and_let_go() {
         .collect();
     let until = Instant::now() + Duration::from_secs(10);
     while proxy.server.active() < MAX_WAITING && Instant::now() < until {
+        // discipline-allow: test-fixed-sleep one step of a bounded poll
         std::thread::sleep(Duration::from_millis(10));
     }
     let auth = credential(&proxy);
@@ -278,6 +279,7 @@ fn waiting_clients_are_limited_and_let_go() {
     assert_eq!(status(&proxy, &ask), "none", "one more is turned away");
     drop(idle);
     while proxy.server.active() > 0 && Instant::now() < until {
+        // discipline-allow: test-fixed-sleep one step of a bounded poll
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(status(&proxy, &ask), "502");
@@ -294,6 +296,7 @@ fn a_dropped_proxy_stops_listening() {
     assert!(!format!("{proxy:?}").contains(&proxy.server.token.hex));
     drop(proxy);
     let gone = (0..100).any(|_| {
+        // discipline-allow: test-fixed-sleep one step of a bounded poll
         std::thread::sleep(Duration::from_millis(20));
         TcpStream::connect(("127.0.0.1", port)).is_err()
     });

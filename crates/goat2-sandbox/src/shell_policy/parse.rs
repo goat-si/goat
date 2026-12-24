@@ -190,7 +190,7 @@ impl Parser<'_> {
             .copied()
     }
 
-    fn expect(&mut self, word: &'static str) -> Read<()> {
+    fn keyword(&mut self, word: &'static str) -> Read<()> {
         self.separators()?;
         if self.reserved() != Some(word) {
             return Err(Unreadable("a compound command is not complete"));
@@ -335,7 +335,7 @@ impl Parser<'_> {
     fn rest_of_if(&mut self) -> Read<()> {
         self.list(Some(&["then"]))?;
         loop {
-            self.expect("then")?;
+            self.keyword("then")?;
             self.list(Some(&["elif", "else", "fi"]))?;
             match self.reserved() {
                 Some("elif") => {
@@ -345,17 +345,17 @@ impl Parser<'_> {
                 Some("else") => {
                     self.at += 4;
                     self.list(Some(&["fi"]))?;
-                    return self.expect("fi");
+                    return self.keyword("fi");
                 }
-                _ => return self.expect("fi"),
+                _ => return self.keyword("fi"),
             }
         }
     }
 
     fn rest_of_loop(&mut self) -> Read<()> {
-        self.expect("do")?;
+        self.keyword("do")?;
         self.list(Some(&["done"]))?;
-        self.expect("done")
+        self.keyword("done")
     }
 
     fn rest_of_for(&mut self) -> Read<()> {
