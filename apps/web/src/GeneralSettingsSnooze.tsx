@@ -3,7 +3,7 @@ import { type TimestampFormat } from "@goat2/contracts/settings";
 import { resolveSnoozePreset, resolveSnoozePresets } from "@goat2/client/snooze-presets";
 import { useState } from "react";
 import { useLatestRef } from "./lib/useLatest.ts";
-import { useWebT, type WebTranslationKey } from "./i18n/index.ts";
+import { useWebLocale, useWebT, type WebTranslationKey } from "./i18n/index.ts";
 import { isImeComposingEvent } from "./ui-state/ime.ts";
 import {
   SettingResetButton,
@@ -53,6 +53,8 @@ import {
   type DurationUnit,
   type GeneralSnoozeSettings,
 } from "./generalSnoozePrefs";
+import { localizeFixedMessage } from "./settings/fixedMessages.ts";
+import { uiDateTimeFormat } from "./uiDateTime.ts";
 
 const UNIT_KEYS: Readonly<Record<DurationUnit, WebTranslationKey>> = {
   minutes: "settings.general.snooze.unit.minutes",
@@ -126,7 +128,7 @@ export function SnoozeSettingsSections({ host }: { readonly host: HostGeneralSet
       toastManager.add({
         type: "error",
         title: webT("settings.general.toast.notSaved"),
-        description: message,
+        description: localizeFixedMessage(message),
       });
     if (useScopedFeed) {
       if (host.status !== "live") {
@@ -519,17 +521,17 @@ function SnoozePresetFields(props: {
           <span className="text-xs text-muted-foreground">
             {webT("settings.general.snooze.atConnector")}
           </span>
-          <SnoozeTimeFields time={preset.time} locale={locale} onChange={(time) => onChange({ ...preset, time })} />
+          <SnoozeTimeFields time={preset.time} onChange={(time) => onChange({ ...preset, time })} />
         </>
       )}
     </div>
   );
 }
 
-function SnoozeTimeFields({ time, locale, onChange }: { readonly time: string; readonly locale: string; readonly onChange: (time: string) => void }) {
+function SnoozeTimeFields({ time, onChange }: { readonly time: string; readonly onChange: (time: string) => void }) {
   const t = useWebT();
   const [hour = "00", minute = "00"] = time.split(":");
-  const formatter = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" });
+  const formatter = uiDateTimeFormat({ hour: "numeric", minute: "2-digit" }, useWebLocale());
   const dateAt = (h: number, m: number) => new Date(2020, 0, 1, h, m);
   const parts = formatter.formatToParts(dateAt(Number(hour), Number(minute)));
   const usesDayPeriod = parts.some((part) => part.type === "dayPeriod");

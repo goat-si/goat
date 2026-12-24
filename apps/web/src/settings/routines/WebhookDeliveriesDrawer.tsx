@@ -11,6 +11,7 @@ import {
   ReplayIcon,
   RotateIcon,
 } from "./WebhookIcons.tsx";
+import { uiDateTimeFormat } from "../../uiDateTime.ts";
 
 export interface WebhookDeliveriesDrawerLabels {
   readonly title: string;
@@ -118,7 +119,7 @@ function formatDeliveryTimestamp(receivedAt: string, locale: WebLocale): string 
   const parsed = new Date(receivedAt);
   if (Number.isNaN(parsed.getTime())) return receivedAt;
   try {
-    return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "medium" }).format(parsed);
+    return uiDateTimeFormat({ dateStyle: "medium", timeStyle: "medium" }, locale).format(parsed);
   } catch {
     return receivedAt;
   }

@@ -13,6 +13,8 @@ import { isHostedWeb } from "../../hosted/hostedHttp.ts";
 import { isHostedBrowserOrigin } from "../../hosted/hostedRuntime.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import { CARD_SURFACE, STRIP_SURFACE } from "../../cardSurface.ts";
+import { uiDateTimeFormat } from "../../uiDateTime.ts";
+import { localizeFixedMessage } from "../fixedMessages.ts";
 
 export const FONT = "var(--font-sans, system-ui, -apple-system, sans-serif)";
 export const INK = "var(--goat2-ink, #0D0D0D)";
@@ -507,7 +509,7 @@ export function MachineSchedulingSection({
       else if (action === "drain") await onDrainMachine(nodeId, true);
       else await onCompleteDrain(nodeId);
     } catch (err: unknown) {
-      const reason = err instanceof Error ? err.message : String(err);
+      const reason = localizeFixedMessage(err instanceof Error ? err.message : String(err));
       setError(webT(action === "finish" ? "fleet.controls.errorFinishDrain" : "fleet.controls.errorMutation", { label, reason }));
     }
     inFlight.current = false;
@@ -752,7 +754,7 @@ export function MachineDetailsDisclosure({
                 const parsed = Date.parse(raw);
                 return Number.isNaN(parsed)
                   ? raw
-                  : new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(parsed);
+                  : uiDateTimeFormat({ dateStyle: "medium", timeStyle: "short" }, locale).format(parsed);
               }
               return current && machine.status.state === "online" ? webT("settings.machines.detailsNow") : "—";
             })()}

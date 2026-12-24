@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import type { BotApiAttemptView, BotApiOp, BotApiResult } from "@goat2/contracts-rs";
 import { useClient, useHostSelector } from "../../host/HostProvider.tsx";
 import { hostHttpBase } from "../../host/hostHttpBase.ts";
-import { useWebT } from "../../i18n/index.ts";
+import { useWebLocale, useWebT, type WebLocale } from "../../i18n/index.ts";
 import { useEscapeLayer } from "../../cua/useEscapeLayer.ts";
 import { Button, Chevron, FAINT, INK, MUTED, Toggle, text } from "../../providers/ui.tsx";
 import {
@@ -16,6 +16,8 @@ import {
   type BotApiHostPort,
 } from "../botApiHostAdapter.ts";
 import { BORDER, BotCard, InlineError, Note, SUBTLE } from "./ui.tsx";
+import { getClientSettings } from "../../hooks/useSettings";
+import { formatFullTimestamp } from "../../timestampFormat.ts";
 
 type WriteOp = "enable" | "rotate_key" | "disable" | "set_acts_as_owner";
 type WriteRequest = Extract<BotApiOp, { readonly op: WriteOp }>;
@@ -65,9 +67,9 @@ function keepDialogTab(event: KeyboardEvent<HTMLDivElement>) {
   }
 }
 
-function formatTime(value: string): string {
+function formatTime(value: string, locale: WebLocale): string {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? value : formatFullTimestamp(value, getClientSettings().timestampFormat, locale);
 }
 
 function OwnerAccessDialog({ allowed, busy, error, onCancel, onConfirm }: {
@@ -150,6 +152,7 @@ function OwnerAccessDialog({ allowed, busy, error, onCancel, onConfirm }: {
 
 export function BotApiCard({ botId, editable, host: override }: BotApiCardProps): ReactNode {
   const tr = useWebT();
+  const locale = useWebLocale();
   const client = useClient();
   const online = useHostSelector((state) => state.connection === "open", Object.is);
   const port = override ?? botApiHostPort(client);
@@ -290,7 +293,7 @@ export function BotApiCard({ botId, editable, host: override }: BotApiCardProps)
             </div>
             {status.issuedAt ? (
               <time dateTime={status.issuedAt} style={text(12, FAINT)}>
-                {tr("settings.bot.api.issued", { time: formatTime(status.issuedAt) })}
+                {tr("settings.bot.api.issued", { time: formatTime(status.issuedAt, locale) })}
               </time>
             ) : null}
           </div>
@@ -375,7 +378,7 @@ export function BotApiCard({ botId, editable, host: override }: BotApiCardProps)
                     {attempts.map((attempt, index) => (
                       <li key={`${attempt.at}:${attempt.code}:${index}`} data-bot-api-attempt="" style={{ backgroundColor: SUBTLE, borderRadius: 8, display: "flex", flexDirection: "column", gap: 5, padding: 10 }}>
                         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-                          <time dateTime={attempt.at} style={{ ...text(12, MUTED), marginRight: "auto" }}>{formatTime(attempt.at)}</time>
+                          <time dateTime={attempt.at} style={{ ...text(12, MUTED), marginRight: "auto" }}>{formatTime(attempt.at, locale)}</time>
                           <span style={text(12, INK, 600)}>{attempt.status} · {codeLabel(attempt.code)}</span>
                           {attempt.asOwner ? <span data-bot-api-attempt-owner="" style={factStyle}>{tr("settings.bot.api.asOwner")}</span> : null}
                           {attempt.count > 1 ? <span style={factStyle}>{tr("settings.bot.api.merged", { count: attempt.count })}</span> : null}

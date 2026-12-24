@@ -17,6 +17,8 @@ import {
   type HostSettingsUpdatePatch,
   type ScopedHostSettingsSaveOutcome,
 } from "./hostSettingsFeed.ts";
+import "./i18n/groups/providerSetup.ts";
+import { webT } from "./i18n/index.ts";
 
 export {
   DEFAULT_HOST_SETTINGS,
@@ -86,7 +88,7 @@ export function validateThreadTitleInstructions(
   if (trimmed.length > THREAD_TITLE_INSTRUCTIONS_MAX_UTF16) {
     return {
       ok: false,
-      error: `Thread title instructions must be at most ${THREAD_TITLE_INSTRUCTIONS_MAX_UTF16} characters.`,
+      error: webT("providerSetup.titleInstructionsTooLong", { count: THREAD_TITLE_INSTRUCTIONS_MAX_UTF16 }),
     };
   }
   return { ok: true, value: trimmed };
@@ -107,7 +109,7 @@ export async function saveHostGeneralSettings(
   if (result.ok) return { ok: true };
   return {
     ok: false,
-    error: result.error?.message || "Could not save this setting on the host.",
+    error: result.error?.message || webT("providerSetup.saveOnHostFailed"),
   };
 }
 
@@ -177,7 +179,7 @@ export function useHostGeneralSettings(options?: { readonly localOnly?: boolean 
     patch: HostGeneralSettingsPatch,
   ): Promise<ScopedHostSettingsSaveOutcome> => {
     if (!client) {
-      const error = "Not connected to the GOAT host.";
+      const error = webT("providerSetup.notConnected");
       setErrors((prev) => ({ ...prev, [field]: error }));
       return { ok: false, error };
     }
