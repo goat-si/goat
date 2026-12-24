@@ -238,7 +238,6 @@
     <string name="b23_conn_oauth_state">OAuth state 값</string>
     <string name="b23_conn_auth_code">인증 코드</string>
     <string name="b23_conn_complete_sign_in">로그인 완료하기</string>
-    <string name="b23_conn_cta_source_control">소스 관리 열기</string>
     <string name="b23_conn_cta_channels">채널 열기</string>
     <string name="b23_conn_built_in">기본 제공</string>
     <string name="b23_conn_not_connected">연결되지 않음</string>

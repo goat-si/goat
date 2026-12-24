@@ -33,7 +33,7 @@ use goat2_contracts::{
 };
 use serde_json::Value;
 
-use crate::catalog::{builtin_github_summary, default_channel_summaries, starter_catalog};
+use crate::catalog::{default_channel_summaries, starter_catalog};
 use crate::health::ConnectorHealthMonitor;
 use crate::peer_proxy::PeerMcpProxyPool;
 use crate::policy::StandingGrantStore;
@@ -177,11 +177,7 @@ impl ConnectorService {
             is_local,
             connectors: self.registry.list(),
             catalog: starter_catalog(),
-            channels: channels.unwrap_or_else(|| {
-                let mut list = vec![builtin_github_summary(false)];
-                list.extend(default_channel_summaries(false, false, false));
-                list
-            }),
+            channels: channels.unwrap_or_else(|| default_channel_summaries(false, false, false)),
             standing_grants: self.standing_grants.list_grants(),
             pending_approvals: self.approvals.list_pending(now),
             bot_connector_scopes_supported: true,
