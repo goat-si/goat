@@ -10,6 +10,8 @@ import { Button } from "../ui/button";
 import { OpenMediaLink } from "./OpenMediaLink";
 import { MediaActions, type MediaActionSource } from "./MediaActions.tsx";
 import { isMediaSourceAvailable } from "./mediaContent";
+import "../../i18n/groups/fileView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 interface MediaVideoPlayerProps {
   readonly src: string | null;
@@ -54,6 +56,7 @@ export function MediaVideoPlayer({
   onRetry,
   actionsSource,
 }: MediaVideoPlayerProps) {
+  const t = useWebT();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [playbackSource, setPlaybackSource] = useState<{
     src: string;
@@ -195,8 +198,8 @@ export function MediaVideoPlayer({
           <span className="inline-flex items-center gap-1.5">
             <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0" />
             {failure?.src === src && failure.format && availableFormatFailure === failure
-              ? "This video format can't be played here"
-              : "Video unavailable"}
+              ? t("fileView.video.unsupported")
+              : t("chat.videoUnavailable")}
             {label ? ` · ${label}` : ""}
           </span>
           <span className="flex flex-wrap items-center justify-center gap-2">
@@ -208,7 +211,7 @@ export function MediaVideoPlayer({
                 onClick={() => void retry()}
               >
                 <RotateCwIcon />
-                {retrying ? "Retrying…" : "Retry video"}
+                {retrying ? t("search.retrying") : t("fileView.video.retry")}
               </Button>
             ) : null}
             <OpenMediaLink originalUrl={originalUrl} src={latestSrc ?? src} fileName={label} />
@@ -219,7 +222,7 @@ export function MediaVideoPlayer({
           key={reload}
           ref={attachVideo}
           src={src}
-          aria-label={label || "Video preview"}
+          aria-label={label || t("fileView.video.preview")}
           aria-hidden={onOpen ? true : undefined}
           autoPlay={onOpen ? false : autoPlay}
           controls={!onOpen}
@@ -322,7 +325,7 @@ export function MediaVideoPlayer({
       ) : (
         <span
           role="status"
-          aria-label={failed ? "Video preview unavailable" : "Loading video"}
+          aria-label={failed ? t("fileView.video.previewUnavailable") : t("fileView.video.loading")}
           className={cn("block aspect-video w-full rounded-lg bg-muted/60", stateClassName)}
           style={style}
         />
@@ -330,7 +333,7 @@ export function MediaVideoPlayer({
       {onOpen ? (
         <button
           type="button"
-          aria-label={label ? `Play ${label}` : "Play video"}
+          aria-label={label ? t("chat.playVideo", { name: label }) : t("fileView.video.play")}
           onClick={onOpen}
           className="absolute inset-0 flex cursor-pointer items-center justify-center rounded-lg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
         >
