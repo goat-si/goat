@@ -1,4 +1,5 @@
 import { orchestrationChangeCommand, type ThreadGroupsFeed } from "../threadGroups.ts";
+import type { GroupRollups } from "../groupRollups.ts";
 import type { OrchestrationRequest } from "@goat2/contracts-rs";
 // HostClient layer 5: providers, thread starts and tracked mutations, storage cleanup, projects, fleet, inbox, machine open state, machine interest and usage.
 // The feed logic is @goat2/client feedCommands.ts; this layer gives it slots over the HostClient fields and the socket.
@@ -60,6 +61,9 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
   }
 
   watchThreadGroups(cb: (feed: ThreadGroupsFeed) => void): () => void { return this.threadGroupsFeed.watch(cb); }
+  watchGroupRollups(cb: (rollups: GroupRollups) => void): () => void { return this.groupRollupsFeed.watch(cb); }
+  /** untilSeq: latestSeq of the row on screen. A refusal is for the person to see, never to repeat with a newer row. */
+  markGroupRead(groupKey: string, untilSeq: number, machine?: MachineRef) { return this.groupRollupsFeed.markRead(groupKey, untilSeq, machine); }
   changeOrchestration(request: OrchestrationRequest, clientRequestId?: string): Promise<CommandResult> { return this.trackedMutation(orchestrationChangeCommand(request), clientRequestId); }
 
   /** Per-machine providers feed on a remote machine (capability-gated by `host_status.remoteSettings`). */

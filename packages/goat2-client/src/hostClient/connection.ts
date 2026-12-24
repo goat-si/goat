@@ -86,6 +86,7 @@ export abstract class HostClientConnection extends HostClientForge {
   }
   protected readonly pageReads = new ProjectReads(
     frame => this.send(frame), this.platform.timers, () => `project-page-${++this.subCounter}`,
+    frame => this.groupRollupsFeed.receive(frame),
   );
   protected readonly pageAnswers: Extract<HostFrame, { type: "card_page" }>[] = [];
   readonly projectPages = new ProjectCardPager(
@@ -162,7 +163,7 @@ export abstract class HostClientConnection extends HostClientForge {
 
   /** The feeds that follow the connection themselves: onOpen subscribes again, onClosed forgets the subscription. */
   private connectionFeeds(): ReadonlyArray<{ onOpen(): void; onClosed(): void }> {
-    return [this.phonesFeed, this.pullRequestRefreshesFeed, this.artifactsFeed, this.memoryFeed, this.fleetUsageFeed, this.attentionFeed, this.remoteProjectsFeed, this.threadGroupsFeed, this.hostStatusFeed, this.remoteSettingsFeeds];
+    return [this.phonesFeed, this.pullRequestRefreshesFeed, this.artifactsFeed, this.memoryFeed, this.fleetUsageFeed, this.attentionFeed, this.remoteProjectsFeed, this.threadGroupsFeed, this.groupRollupsFeed, this.hostStatusFeed, this.remoteSettingsFeeds];
   }
 
   protected onState(s: HostConnectionState) {
