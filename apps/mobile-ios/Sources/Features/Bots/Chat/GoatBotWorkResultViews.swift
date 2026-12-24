@@ -131,7 +131,7 @@ struct GoatBotWorkResultsView: View {
                 )
                 .environment(\.messageSelectionQuote, !viewModel.chatCanSend ? nil : MessageSelectionQuote(
                     title: GoatBotBubbleAction.quoteReply.title(locale: copyLocale), message: work.plainText,
-                    perform: viewModel.quoteReply(text:limit:)
+                    chat: ObjectIdentifier(viewModel), perform: viewModel.quoteReply(text:limit:)
                 ))
             }
             if work.source == .routine {

@@ -340,7 +340,8 @@ extension GoatBotFullViewModel {
         } else {
             parts = GoatBotReplyPart.split(row)
         }
-        cardReplies[row.id] = parts
+        // Every reply on screen reads these, so a piece that changes nothing must not write them.
+        if cardReplies[row.id] != parts { cardReplies[row.id] = parts }
         markdownByRowID[row.id] = row.kind == .bot && parts == nil && !row.isStreaming
             ? MarkdownBlockParser.parseCached(row.text) : nil
     }

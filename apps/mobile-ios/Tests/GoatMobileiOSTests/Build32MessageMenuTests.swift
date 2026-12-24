@@ -64,8 +64,6 @@ extension Build32InlineSelectionTests {
         XCTAssertEqual(words, "a b")
     }
 
-    // MARK: The person's words in Bot Chat
-
     // MARK: The finger
 
     /// The keyboard closed and the feed moved while the finger stood still.
@@ -90,6 +88,8 @@ extension Build32InlineSelectionTests {
         XCTAssertTrue(MessageSelectionTouch.takesHandle(at: CGPoint(x: 198, y: 190), start: start, end: end))
         XCTAssertFalse(MessageSelectionTouch.takesHandle(at: CGPoint(x: 120, y: 140), start: start, end: end), "a scroll from the middle")
     }
+
+    // MARK: The person's words in Bot Chat
 
     func testThePersonsWordsLookAsBeforeAndKeepTheirLinks() async throws {
         let start = GoatBotFullFixtures.referenceDate
@@ -141,6 +141,26 @@ extension Build32InlineSelectionTests {
 
     // MARK: The ellipsis menu
 
+    /// Each piece of a reply that is being written evaluates the messages above it. What did not change is not made again.
+    func testAnUnchangedMessageKeepsItsMenuAndItsQuote() {
+        func menu(_ text: String?, _ actions: [String] = ["copy"], id: String = "a") -> MessageMoreMenu<EmptyView> {
+            MessageMoreMenu(key: text.map { MessageMenuKey(id: id, text: $0, actions: actions, locale: Locale(identifier: "en")) }) { EmptyView() }
+        }
+        XCTAssertTrue(menu("one") == menu("one"))
+        XCTAssertFalse(menu("one") == menu("two"))
+        XCTAssertFalse(menu("one") == menu("one", ["copy", "retry"]))
+        XCTAssertFalse(menu("one") == menu("one", id: "b"), "the message got its ID from the host")
+        XCTAssertFalse(menu(nil) == menu(nil), "without a key it is always made again")
+
+        let here = NSObject(), there = NSObject()
+        func quote(_ message: String, _ chat: NSObject) -> MessageSelectionQuote {
+            MessageSelectionQuote(title: "Quote reply", message: message, chat: ObjectIdentifier(chat)) { _, _ in }
+        }
+        XCTAssertEqual(quote("one", here), quote("one", here))
+        XCTAssertNotEqual(quote("one", here), quote("two", here))
+        XCTAssertNotEqual(quote("one", here), quote("one", there))
+    }
+
     func testEveryBotMessageHasItsMenuInEveryState() async throws {
         let start = GoatBotFullFixtures.referenceDate
         func row(_ id: String, _ kind: GoatBotChatRowKind, delivery: GoatBotDelivery = .sent, streaming: Bool = false, failed: Bool = false) -> GoatBotChatRow {
@@ -159,6 +179,26 @@ extension Build32InlineSelectionTests {
         }
     }
 
+    /// A bubble that is evaluated with every piece makes the lazy stack guess the height of the chat anew, and the chat leaves its end.
+    func testAMessageAboveAGrowingReplyIsNotEvaluatedAgain() async throws {
+        let start = GoatBotFullFixtures.referenceDate
+        let (model, _) = try await botChat([
+            GoatBotChatRow(id: "ask", kind: .user, text: "Which words?", createdAt: start),
+            GoatBotChatRow(id: "live", kind: .bot, text: "First", createdAt: start.addingTimeInterval(60), isStreaming: true),
+        ])
+        let ask = try XCTUnwrap(model.rows.first)
+        nonisolated(unsafe) var isEvaluated = false
+        let actions = withObservationTracking {
+            // What a bubble and a finished reply read of the chat.
+            _ = model.cardReplies["ask"]
+            return GoatBotUserBubbleView.actions(for: ask, viewModel: model)
+        } onChange: { isEvaluated = true }
+        XCTAssertTrue(actions.contains(.copy))
+        model.apply(.appendText(rowID: "live", offset: 5, text: " and more"))
+        XCTAssertEqual(model.rows.last?.text, "First and more")
+        XCTAssertFalse(isEvaluated)
+    }
+
     /// The question, a finished reply in a turn that goes on, and the last reply.
     func testEveryThreadMessageHasItsMenuAlsoWhileTheTurnRuns() async throws {
         let thread = try await thread(1)
@@ -171,9 +211,14 @@ extension Build32InlineSelectionTests {
         ])
         await thread.refresh()
         try await settle(0.6)
-        XCTAssertNotNil(text(holding: "First I look", in: thread.screen.window))
+        let words = try XCTUnwrap(text(holding: "First I look", in: thread.screen.window))
         let buttons = moreButtons(in: thread.screen)
         XCTAssertEqual(buttons.count, 4)
+        // The menu right below these words leaves all of them to the long press.
+        let ends = words.convert(words.bounds, to: nil).maxY
+        let below = try XCTUnwrap(buttons.map(\.accessibilityFrame.minY).min { abs($0 - ends) < abs($1 - ends) })
+        XCTAssertGreaterThanOrEqual(below, ends - 0.5)
+        XCTAssertLessThan(below, ends + 4)
         for button in buttons {
             XCTAssertGreaterThanOrEqual(button.accessibilityFrame.width, 43.9)
             XCTAssertGreaterThanOrEqual(button.accessibilityFrame.height, 43.9)

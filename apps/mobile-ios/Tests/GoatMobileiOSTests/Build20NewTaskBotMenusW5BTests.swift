@@ -396,7 +396,7 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
         let msgSource = try Self.readSource("Features/Threads/Detail/ThreadMessageComponents.swift")
         // A menu on a bubble takes the long press that selects words (Build 32).
         XCTAssertFalse(msgSource.contains(".contextMenu"), "A message must leave the long press to its text")
-        XCTAssertTrue(msgSource.contains("MessageMoreMenu {"), "The actions are in the ellipsis menu")
+        XCTAssertTrue(msgSource.contains("MessageMoreMenu("), "The actions are in the ellipsis menu")
         XCTAssertTrue(msgSource.contains("Select text"), "The menu must include Select text")
 
         let userActions = ThreadMessageContextMenuSpec.actions(

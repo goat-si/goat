@@ -239,7 +239,7 @@ struct GoatBotBotReplyView: View {
                 )
                 .id(viewModel.generation)
             }
-            .goatBotMessageActions(actionText, actions: botActions, alignment: .leading, quote: viewModel.quoteReply(text:limit:)) { time }
+            .goatBotMessageActions(actionText, of: row.id, actions: botActions, alignment: .leading, in: viewModel) { time }
         } else {
             let colors = GoatBotAssistantMessageColors(palette: palette, isFailure: row.isFailure)
             let botActions = GoatBotMessageActionsResolver.actionsForBotMessage(
@@ -281,7 +281,7 @@ struct GoatBotBotReplyView: View {
                     }
                 }
             }
-            .goatBotMessageActions(row.text, actions: botActions, alignment: .leading, quote: viewModel.quoteReply(text:limit:)) { time }
+            .goatBotMessageActions(row.text, of: row.id, actions: botActions, alignment: .leading, in: viewModel) { time }
         }
     }
 
@@ -368,7 +368,7 @@ struct GoatBotUserBubbleView: View {
         GoatBotMessageActionsResolver.actionsForUserMessage(
             row: row,
             canRetry: viewModel.chatCanSend,
-            canEdit: row.attachments.isEmpty && viewModel.canEditMessageAction(rowID: row.id),
+            canEdit: row.attachments.isEmpty && viewModel.canEditMessageAction(row),
             canQuote: viewModel.chatCanSend,
             canCancelQueued: viewModel.chatCanSend || row.id.hasPrefix("local-"),
             canDelete: true
@@ -408,7 +408,7 @@ struct GoatBotUserBubbleView: View {
 
     private func withActions(_ message: some View, _ userActions: [GoatBotBubbleAction]) -> some View {
         message.goatBotMessageActions(
-            row.plainText, actions: userActions, alignment: .trailing, quote: viewModel.quoteReply(text:limit:)
+            row.plainText, of: row.id, actions: userActions, alignment: .trailing, in: viewModel
         ) { action in
             switch action {
             case .retry: viewModel.retryTriggerAware(rowID: row.id)
@@ -461,7 +461,7 @@ struct GoatBotUserBubbleView: View {
                 if rejection == nil && !waiting {
                     captionButton(BotL10n.retry(effectiveLocale), disabled: !viewModel.chatCanCompose) { viewModel.retryTriggerAware(rowID: row.id) }
                 }
-                if viewModel.canEdit(rowID: row.id) {
+                if viewModel.canEdit(row) {
                     captionButton(BotL10n.edit(effectiveLocale)) { viewModel.editTriggerAware(rowID: row.id) }
                 }
                 captionButton(BotL10n.discard(effectiveLocale)) { viewModel.discardTriggerAware(rowID: row.id) }

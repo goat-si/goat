@@ -375,8 +375,10 @@ public struct ThreadMessageCardView: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
+    private static var partSpacing: CGFloat { 10 }
+
     private func flatCanvasBody(sanitizedBody: String) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: Self.partSpacing) {
             messageBodyContent(
                 displayBody: sanitizedBody,
                 isMutedProse: message.role == .system,
@@ -417,7 +419,8 @@ public struct ThreadMessageCardView: View, Equatable {
                 )
             } else if !message.isStreaming {
                 // A reply in the middle of a turn and a system message have no other footer.
-                moreMenu(role: message.role, actionText: sanitizedBody)
+                moreMenu(role: message.role, actionText: sanitizedBody, isBelowWords: true)
+                    .padding(.top, -Self.partSpacing)
             }
         }
         .padding(.vertical, 2)
@@ -436,8 +439,8 @@ public struct ThreadMessageCardView: View, Equatable {
 
     /// Quote reply in the edit menu of selected words, where the message's own menu has it too.
     private func selectionQuote(of text: String) -> MessageSelectionQuote? {
-        guard canQuote, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        return MessageSelectionQuote(title: quoteTitle, message: text) { [weak branchHost, haptics] words, limit in
+        guard canQuote, let branchHost, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return MessageSelectionQuote(title: quoteTitle, message: text, chat: ObjectIdentifier(branchHost)) { [weak branchHost, haptics] words, limit in
             haptics?.selectionTick()
             branchHost?.quoteReply(words, limit: limit)
         }
@@ -465,10 +468,10 @@ public struct ThreadMessageCardView: View, Equatable {
     }
 
     @ViewBuilder
-    private func moreMenu(role: ThreadMessageRole, actionText: String) -> some View {
+    private func moreMenu(role: ThreadMessageRole, actionText: String, isBelowWords: Bool = false) -> some View {
         let actions = menuActions(role: role, actionText: actionText)
         if !actions.isEmpty {
-            MessageMoreMenu { menuItems(actions, role: role, actionText: actionText) }
+            MessageMoreMenu(isBelowWords: isBelowWords) { menuItems(actions, role: role, actionText: actionText) }
         }
     }
 
