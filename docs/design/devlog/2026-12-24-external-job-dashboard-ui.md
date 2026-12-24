@@ -136,15 +136,21 @@ Tests come first and must fail before the change.
 - 2026-12-24: merged `goat2` at `7d4c0c8129`. Rows follow its new weights, radii and unread dot. Mark all read there is one
   batched call, so `jobCallbacks.ts` splits job rows out of it. The panel host there learned about an open job.
 
-### Observed at `03b8d77135` (merge) unless named
+- 2026-12-24: code review round 2 (same reviewer, all 8 screenshots seen) found no P0 and no P1. Four of its five P2 are fixed: a
+  gap between stored pages, reads after a view closed, an error that stayed after recovery, and the colour of the question
+  mark. The fifth is under Known limits.
+
+### Observed at `530a2a5716` unless named
 
 | Check | Result |
 |---|---|
 | Playwright `e2e/external-jobs.spec.ts` | 11 passed |
-| Unit tests in `src/external-jobs` at `0ada58b26b` | 34 passed |
-| Entry JS | 4,596,116 B raw and 1,379,270 B gzip |
+| Unit tests in `src/external-jobs` | 36 passed |
+| All web unit tests, started at `0ada58b26b` | 11,609 passed, 19 failed, 3 skipped. 17 of the 19 fail on `7d4c0c8129` too. The other two hit their 5 s limit in cold runs and passed 3 of 3 runs alone |
+| All client tests | 4,129 passed |
+| Entry JS | 4,596,116 B raw and 1,379,288 B gzip |
 | Entry JS on `goat2` `7d4c0c8129` | 4,597,710 B raw and 1,379,343 B gzip |
-| First-frame JS for threads | 9,158,200 B raw and 2,908,332 B gzip, +29,771 B and +11,231 B, inside its budget |
+| First-frame JS for threads | 9,158,481 B raw and 2,908,454 B gzip, +30,052 B and +11,353 B, inside its budget |
 | Typecheck of web and client | pass |
 | `check:i18n`, `check:frontend`, `check:parity`, `check:regex-linear`, `lint:oxlint` | exit 0 |
 | `check-discipline`, `check-web-flat`, ratchets | no findings |
@@ -160,6 +166,8 @@ NOT RUN: Desktop app build and a real screen reader.
 - Jobs come from the connected host only. A job kept by another machine gets no row in this window.
 - A thread that runs and waits counts under "needs you" on this page. The stop dialog counts it as running, because Stop
   reaches it.
+- On a host with external jobs the client never assumes that it holds every thread. The pane of a deleted thread therefore
+  stays in a Space, and a reconnect reads the cards in full. Hosts with more than one page of threads already behave so.
 - Keys 1 to 9 do not pick an answer in the open question, as in the bot panel.
 
 ## Plan audit

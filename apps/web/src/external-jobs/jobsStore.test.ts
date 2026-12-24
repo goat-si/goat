@@ -178,7 +178,7 @@ test("a job that keeps changing is not read on after its view closed", async () 
   await view.act(() => h.jobs([wire("j1")], ["j1"]));
   await view.end();
   open();
-  await new Promise((done) => setTimeout(done, 20));
+  await vi.waitFor(() => expect(store.readJobThreads(h.client, "j1").loading).toBe(false));
   expect(h.commands).toHaveLength(2);
   const again = await mount(h, "j1");
   expect(h.commands).toHaveLength(3);
