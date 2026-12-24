@@ -20,8 +20,9 @@ const CARD_STYLE: CSSProperties = {
   width: "100%",
 };
 
-/** The machine map with its legend (.fleet-graph and the row under it), so the machine list below it does not move. */
-const FLEET_MAP_HEIGHT = 456;
+/** The machine map's height for its width (fleetGraphSize in @goat2/client) and the 36px legend under it, so the machine
+ * list below does not move. */
+const FLEET_MAP_HEIGHT = "calc(clamp(340px, 42cqw, 420px) + 36px)";
 
 export function FleetLoadingSkeleton() {
   const tr = useWebT();
@@ -36,7 +37,7 @@ export function FleetLoadingSkeleton() {
       <div
         data-goat-skeleton-delay=""
         aria-hidden="true"
-        style={{ display: "flex", flexDirection: "column", gap: 20, width: "100%" }}
+        style={{ display: "flex", flexDirection: "column", containerType: "inline-size", gap: 20, width: "100%" }}
       >
         <div
           style={{
