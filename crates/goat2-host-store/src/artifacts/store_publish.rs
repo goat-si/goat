@@ -18,7 +18,8 @@ impl ArtifactStore {
                 .map_err(io_err("could not write the artifact blob"))?;
             self.fail(FailPoint::BeforeRename)?;
             let _publish = lock(&self.inner.publish);
-            blobs::publish(root, &tmp, sha)
+            let owned = matches!(blob_row(&self.writer(), sha)?, Some((_, _, true)));
+            blobs::publish(root, &tmp, sha, owned, &plan.prepared.compressed)
                 .map_err(io_err("could not publish the artifact blob"))?;
         }
         blobs::sync_chain(root, sha)
@@ -82,10 +83,25 @@ impl ArtifactStore {
                 thread_id,
                 origin,
                 capabilities,
+                labels,
             } => {
                 let version_id = new_version_id();
+                let title_key = schema_v5::title_key(title);
+                let (purpose, purpose_source, rule) = match &labels.purpose {
+                    Some(purpose) => (purpose.clone(), "agent", None),
+                    None => {
+                        let interactive = plan.prepared.interactive || capabilities.storage;
+                        let (purpose, rule) = purpose::classify(&title_key, kind, interactive);
+                        (purpose, "rule", Some(rule))
+                    }
+                };
+                let (source_kind, source_id) = match (&labels.bot_id, thread_id) {
+                    (Some(bot), _) => ("bot", Some(bot.as_str())),
+                    (None, Some(thread)) => ("thread", Some(thread.as_str())),
+                    (None, None) => ("person", None),
+                };
                 tx.execute(
-                    "INSERT INTO artifacts (artifact_id, title, kind, status, project_id, thread_id, latest_version, latest_version_id, capabilities_json, created_at_ms, updated_at_ms, origin, title_key, source_kind, source_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?9, ?10, ?11, ?12, ?6)",
+                    "INSERT INTO artifacts (artifact_id, title, kind, status, project_id, thread_id, latest_version, latest_version_id, capabilities_json, created_at_ms, updated_at_ms, origin, title_key, source_kind, source_id, purpose, purpose_source, purpose_rule) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                     params![
                         artifact_id.as_str(),
                         title,
@@ -97,8 +113,12 @@ impl ArtifactStore {
                         serde_json::to_string(capabilities).unwrap_or_else(|_| "{}".into()),
                         to_i64(now),
                         origin.as_str(),
-                        schema_v5::title_key(title),
-                        if thread_id.is_some() { "thread" } else { "person" },
+                        title_key,
+                        source_kind,
+                        source_id,
+                        purpose.as_str(),
+                        purpose_source,
+                        rule,
                     ],
                 )
                 .map_err(sql)?;
@@ -138,6 +158,10 @@ impl ArtifactStore {
                     params![artifact_id.as_str(), next, version_id.as_str(), to_i64(now)],
                 )
                 .map_err(sql)?;
+                let row = library_write::load_rule_input(&tx, artifact_id)?;
+                if let Some(row) = row {
+                    library_write::store_rule(&tx, &row, plan.prepared.interactive)?;
+                }
                 (artifact_id.clone(), next)
             }
         };

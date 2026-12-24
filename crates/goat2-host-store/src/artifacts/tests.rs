@@ -40,6 +40,7 @@ pub(super) fn create_req(title: &str, text: &str) -> CreateArtifact {
         thread_id: None,
         origin: Default::default(),
         capabilities: Default::default(),
+        labels: Default::default(),
         text: text.into(),
     }
 }

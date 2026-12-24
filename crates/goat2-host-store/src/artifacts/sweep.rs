@@ -1,0 +1,333 @@
+//! The background check of the whole store (`docs/design/artifacts-library.md`, "Sweep"). It runs
+//! after open while the store is used, in steps small enough that a writer hardly waits. A step
+//! moves on before it works, so one that fails is skipped and the next sweep tries it again.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use super::recovery::{count_unknown, entries, io};
+use super::*;
+
+/// Rows or files one step looks at.
+const BATCH: usize = 256;
+/// Blob folders one step looks at; most hold one or two files.
+const FOLDERS: usize = 64;
+/// Artifacts one step of the library stage looks at; it may read the text of each.
+const ARTIFACTS: usize = 64;
+const PAUSE: Duration = Duration::from_millis(5);
+
+enum Stage {
+    /// Blob rows after this hash still need their reference count checked.
+    RefCounts(String),
+    /// First level blob folders to open, and second level ones to look into.
+    BlobFiles(VecDeque<PathBuf>, VecDeque<PathBuf>),
+    /// Artifacts with a storage file (`None` until they are listed).
+    Storage(Option<Vec<ArtifactId>>),
+    Totals,
+    /// Artifacts after this id still need to be filed.
+    Library(String),
+    Done,
+}
+
+/// One pass over the store and what it found so far.
+pub struct Sweep {
+    stage: Stage,
+    pub report: RecoveryReport,
+}
+
+impl Default for Sweep {
+    fn default() -> Self {
+        Self {
+            stage: Stage::RefCounts(String::new()),
+            report: RecoveryReport::default(),
+        }
+    }
+}
+
+impl Sweep {
+    /// The storage files were listed and none was looked at yet.
+    #[cfg(test)]
+    pub(super) fn listed_storage(&self) -> bool {
+        matches!(self.stage, Stage::Storage(Some(_)))
+    }
+
+    pub fn is_done(&self) -> bool {
+        matches!(self.stage, Stage::Done)
+    }
+}
+
+impl ArtifactStore {
+    /// Runs a whole sweep with a pause after every step. Blocking.
+    pub fn sweep_in_background(&self) {
+        let mut sweep = Sweep::default();
+        while !sweep.is_done() {
+            if let Err(error) = self.sweep_step(&mut sweep) {
+                tracing::warn!(
+                    code = error.code.as_str(),
+                    detail = error.detail,
+                    "an artifact store check was skipped"
+                );
+            }
+            std::thread::sleep(PAUSE);
+        }
+        if sweep.report != RecoveryReport::default() {
+            tracing::info!(report = ?sweep.report, "artifact store sweep finished");
+        }
+    }
+
+    /// Runs one step. After an error the sweep goes on with the next one.
+    pub fn sweep_step(&self, sweep: &mut Sweep) -> Result<(), ArtifactStoreError> {
+        let report = &mut sweep.report;
+        let (next, result) = match std::mem::replace(&mut sweep.stage, Stage::Done) {
+            Stage::RefCounts(after) => match self.sweep_ref_counts(&after, report) {
+                Ok(Some(last)) => (Stage::RefCounts(last), Ok(())),
+                done => (
+                    Stage::BlobFiles([blobs::sha_dir(&self.inner.root)].into(), VecDeque::new()),
+                    done.map(|_| ()),
+                ),
+            },
+            Stage::BlobFiles(mut outer, mut inner) => {
+                let result = self.sweep_blob_files(&mut outer, &mut inner, report);
+                let done = outer.is_empty() && inner.is_empty();
+                let next = if done {
+                    Stage::Storage(None)
+                } else {
+                    Stage::BlobFiles(outer, inner)
+                };
+                (next, result)
+            }
+            Stage::Storage(None) => match self.inner.kv.stored_ids() {
+                Ok(ids) => (Stage::Storage(Some(ids)), Ok(())),
+                Err(_) => (
+                    Stage::Totals,
+                    Err(err(
+                        Code::IoError,
+                        "could not list the artifact storage files",
+                    )),
+                ),
+            },
+            Stage::Storage(Some(mut ids)) => {
+                let batch = ids.split_off(ids.len().saturating_sub(BATCH));
+                let result = self.sweep_storage(&batch, report);
+                let next = if ids.is_empty() {
+                    Stage::Totals
+                } else {
+                    Stage::Storage(Some(ids))
+                };
+                (next, result)
+            }
+            Stage::Totals => (Stage::Library(String::new()), self.sweep_totals()),
+            Stage::Library(after) => match self.sweep_library(&after) {
+                Ok(Some(last)) => (Stage::Library(last), Ok(())),
+                done => (Stage::Done, done.map(|_| ())),
+            },
+            Stage::Done => (Stage::Done, Ok(())),
+        };
+        sweep.stage = next;
+        result
+    }
+
+    /// Repairs the reference counts of the next blob rows; answers the last hash it looked at. A
+    /// referenced row carries no grace stamp, and an unreferenced one without a stamp starts its
+    /// grace now.
+    fn sweep_ref_counts(
+        &self,
+        after: &str,
+        report: &mut RecoveryReport,
+    ) -> Result<Option<String>, ArtifactStoreError> {
+        const WRONG: &str =
+            "(SELECT COUNT(*) FROM artifact_versions v WHERE v.blob_sha256 = blobs.blob_sha256)";
+        let mut conn = self.writer();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let last: Option<String> = tx
+            .query_row(
+                "SELECT MAX(blob_sha256) FROM (SELECT blob_sha256 FROM blobs WHERE blob_sha256 > ?1 ORDER BY blob_sha256 LIMIT ?2)",
+                params![after, BATCH as i64],
+                |r| r.get(0),
+            )
+            .map_err(sql)?;
+        let Some(last) = last else { return Ok(None) };
+        let repaired = tx
+            .execute(
+                &format!("UPDATE blobs SET ref_count = {WRONG} WHERE blob_sha256 > ?1 AND blob_sha256 <= ?2 AND ref_count != {WRONG}"),
+                params![after, last],
+            )
+            .map_err(sql)?;
+        tx.execute(
+            "UPDATE blobs SET unreferenced_at_ms = NULL WHERE blob_sha256 > ?1 AND blob_sha256 <= ?2 AND ref_count > 0 AND unreferenced_at_ms IS NOT NULL",
+            params![after, last],
+        )
+        .map_err(sql)?;
+        stamp_unreferenced(&tx, self.now())?;
+        tx.commit().map_err(sql)?;
+        report.ref_counts_repaired += repaired as u64;
+        Ok(Some(last))
+    }
+
+    /// Looks into the next blob folders for files no row names.
+    fn sweep_blob_files(
+        &self,
+        outer: &mut VecDeque<PathBuf>,
+        inner: &mut VecDeque<PathBuf>,
+        report: &mut RecoveryReport,
+    ) -> Result<(), ArtifactStoreError> {
+        let sha_dir = blobs::sha_dir(&self.inner.root);
+        if inner.is_empty() {
+            let Some(dir) = outer.pop_front() else {
+                return Ok(());
+            };
+            if dir == sha_dir {
+                // Other entries directly under blobs/ (besides tmp and sha256).
+                for (entry, kind) in entries(self, &blobs::blobs_dir(&self.inner.root))? {
+                    let name = entry.file_name();
+                    if name != "tmp" && name != "sha256" {
+                        count_unknown(report, &entry, kind);
+                    }
+                }
+            }
+            let to = if dir == sha_dir { outer } else { inner };
+            for (entry, kind) in entries(self, &dir)? {
+                if kind.is_dir() {
+                    to.push_back(entry.path());
+                } else {
+                    count_unknown(report, &entry, kind);
+                }
+            }
+            return Ok(());
+        }
+        let folders: Vec<PathBuf> = inner.drain(..inner.len().min(FOLDERS)).collect();
+        let mut unowned = Vec::new();
+        let mut failed = false;
+        for folder in folders {
+            let Ok(files) = entries(self, &folder) else {
+                failed = true;
+                continue;
+            };
+            let conn = self.reader()?;
+            for (file, kind) in files {
+                let name = file.file_name().to_string_lossy().into_owned();
+                let sha = blobs::sha_of_file_name(&name).filter(|sha| {
+                    kind.is_file() && blobs::final_path(&self.inner.root, sha) == file.path()
+                });
+                match sha {
+                    None => count_unknown(report, &file, kind),
+                    Some(sha) if !hash_in_use(&conn, sha, None)? => unowned.push(sha.to_owned()),
+                    Some(_) => {}
+                }
+            }
+        }
+        for sha in unowned {
+            // A writer names the hash in an intent before it publishes the file and publishes under
+            // this lock, so a file that is still unnamed here belongs to nobody.
+            let _publish = lock(&self.inner.publish);
+            let conn = self.writer();
+            if !hash_in_use(&conn, &sha, None)? {
+                blobs::remove_if_exists(&blobs::final_path(&self.inner.root, &sha))
+                    .map_err(|_| io())?;
+                report.orphan_blobs_removed += 1;
+            }
+        }
+        if failed { Err(io().into()) } else { Ok(()) }
+    }
+
+    /// Removes storage files of artifacts that are gone (a delete whose unlink failed).
+    fn sweep_storage(
+        &self,
+        ids: &[ArtifactId],
+        report: &mut RecoveryReport,
+    ) -> Result<(), ArtifactStoreError> {
+        let gone = |id: &ArtifactId| -> Result<bool, ArtifactStoreError> {
+            self.reader()?
+                .query_row(
+                    "SELECT NOT EXISTS (SELECT 1 FROM artifacts WHERE artifact_id = ?1)",
+                    params![id.as_str()],
+                    |r| r.get(0),
+                )
+                .map_err(sql)
+        };
+        for id in ids {
+            // Ids are never used twice, so an artifact that is gone stays gone: a storage call
+            // checks the artifact under this gate and cannot make the file again.
+            if !gone(id)? {
+                continue;
+            }
+            let _gate = self
+                .inner
+                .kv_gate
+                .write()
+                .unwrap_or_else(|p| p.into_inner());
+            if gone(id)? && self.inner.kv.remove_artifact(id).is_ok() {
+                report.kv_orphans_removed += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Files the next artifacts by the current purpose rules (after a migration or a rule change);
+    /// answers the last id it looked at.
+    fn sweep_library(&self, after: &str) -> Result<Option<String>, ArtifactStoreError> {
+        let ids: Vec<ArtifactId> = {
+            let conn = self.reader()?;
+            let mut stmt = conn
+                .prepare_cached("SELECT artifact_id FROM artifacts WHERE artifact_id > ?1 ORDER BY artifact_id LIMIT ?2")
+                .map_err(sql)?;
+            stmt.query_map(params![after, ARTIFACTS as i64], |r| {
+                r.get::<_, String>(0).map(ArtifactId::new)
+            })
+            .map_err(sql)?
+            .collect::<Result<_, _>>()
+            .map_err(sql)?
+        };
+        let Some(last) = ids.last().map(|id| id.as_str().to_owned()) else {
+            return Ok(None);
+        };
+        let mut filed = Vec::new();
+        for id in &ids {
+            let input = library_write::load_rule_input(&*self.reader()?, id)?;
+            if let Some(input) = input
+                && !input
+                    .rule
+                    .as_deref()
+                    .is_some_and(|rule| rule.starts_with(purpose::VERSION))
+            {
+                let interactive = self.is_interactive(&input);
+                filed.push((input, interactive));
+            }
+        }
+        self.fail(FailPoint::SweepBeforeFiling)?;
+        if !filed.is_empty() {
+            let mut conn = self.writer();
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(sql)?;
+            for (input, interactive) in &filed {
+                library_write::store_rule(&tx, input, *interactive)?;
+            }
+            tx.commit().map_err(sql)?;
+        }
+        Ok(Some(last))
+    }
+
+    /// Compares the running totals with the rows they stand for.
+    fn sweep_totals(&self) -> Result<(), ArtifactStoreError> {
+        const COUNTED: &str = "SELECT (SELECT COUNT(*) FROM artifacts), (SELECT COALESCE(SUM(stored_bytes), 0) FROM blobs), (SELECT COALESCE(SUM(stored_bytes), 0) FROM pending_blob_writes), (SELECT COUNT(*) FROM artifact_search_docs)";
+        let mut conn = self.writer();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let repaired = tx
+            .execute(
+                &format!("UPDATE store_totals SET (artifacts, committed_bytes, reserved_bytes, search_docs) = ({COUNTED}), revision = revision + 1 WHERE (artifacts, committed_bytes, reserved_bytes, search_docs) IS NOT ({COUNTED})"),
+                [],
+            )
+            .map_err(sql)?;
+        tx.commit().map_err(sql)?;
+        if repaired > 0 {
+            tracing::warn!("artifact store totals did not match their rows and were repaired");
+        }
+        Ok(())
+    }
+}

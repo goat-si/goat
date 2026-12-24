@@ -26,6 +26,7 @@ export const HOST_SETTINGS_ABSENT_BY_DEFAULT = [
   "allowedModelProviders",
   "enableComputerScreenCapture",
   "keepAwakeDisplay",
+  "artifactStorageLimitGiB",
   "hubStandbyReplication",
   "hubStandbyMachines",
   // Account settings: left out while at their defaults (automaticAccountSwitching and

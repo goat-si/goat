@@ -5,7 +5,7 @@
   "status.action.switchModel": "Switch model",
   "status.diskFull.detail": "Disk is full (ENOSPC). Local writes are paused to prevent data loss — free space in Storage to resume.",
   "status.diskFull.label": "Disk full",
-  "status.fenced.detail": "This thread stopped writing. Restart GOAT to continue.",
+  "status.fenced.detail": "This thread could not save its log. GOAT is trying again.",
   "status.fenced.label": "Thread stopped",
   "status.hostDisconnected.detail": "Connection to GOAT host was lost. Reconnecting automatically — unsent messages wait safely here.",
   "status.hostDisconnected.detailWithCount": "Connection to GOAT host dropped ({count}x). Reconnecting automatically — unsent messages wait safely here.",

@@ -304,3 +304,30 @@ async fn a_thread_without_history_reaches_what_its_own_worker_made() {
     );
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn library_arguments_never_widen_what_a_thread_may_list() {
+    let (host, _codex, _data) = make_host_with_artifacts().await;
+    let owner = thread(&host, "thr_owner", None);
+    let guest = thread(&host, "thr_guest", Some(Caps::NO_PERSONAL_CAPABILITIES));
+    create(&host, &owner, "Owner plan").await;
+    let (own, _) = create(&host, &guest, "Guest plan").await;
+    for args in [
+        json!({"query":"plan"}),
+        json!({"view":"all"}),
+        json!({"purpose":"plan","sort":"title"}),
+    ] {
+        let listed = ok(&host, &guest, "artifact.list", args.clone()).await;
+        let found = listed["artifacts"].as_array().unwrap();
+        assert_eq!(found.len(), 1, "{args}: {listed}");
+        assert_eq!(found[0]["artifactId"], own);
+        let all = ok(&host, &owner, "artifact.list", args).await;
+        assert_eq!(all["artifacts"].as_array().unwrap().len(), 2, "{all}");
+    }
+    let named = json!({"threadId":"thr_owner","query":"plan"});
+    assert_eq!(
+        refused(&host, &guest, "artifact.list", named).await,
+        denied()
+    );
+    host.shutdown().await;
+}

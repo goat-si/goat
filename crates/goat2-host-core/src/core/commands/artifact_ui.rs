@@ -10,8 +10,8 @@ use goat2_contracts::{
     ARTIFACT_MAX_TEXT_BYTES, ArtifactErrorCode, ArtifactKind, ArtifactOrigin, ThreadId,
 };
 use goat2_host_store::artifacts::{
-    ArtifactEdit, ArtifactStore, ArtifactStoreError, CreateArtifact, DeleteArtifact, ListArtifacts,
-    RequestKey, UpdateArtifact, WriteOutcome,
+    ArtifactEdit, ArtifactLabels, ArtifactStore, ArtifactStoreError, CreateArtifact,
+    DeleteArtifact, ListArtifacts, RequestKey, UpdateArtifact, WriteOutcome,
 };
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
@@ -75,6 +75,20 @@ pub fn project_or_thread_project(
         .and_then(|card| card.project_id.map(|p| p.as_str().to_owned()));
     let derived = from_thread.is_some();
     (from_thread, derived)
+}
+
+/// How an artifact made in `thread_id` is filed: under its bot when the thread is a bot's
+/// conversation, with the purpose the agent named.
+pub fn thread_labels(
+    host: &Host,
+    thread_id: Option<&ThreadId>,
+    purpose: Option<goat2_contracts::ArtifactPurpose>,
+) -> ArtifactLabels {
+    let card = thread_id.and_then(|thread| host.store().card(thread));
+    ArtifactLabels {
+        purpose,
+        bot_id: card.and_then(|card| card.bot_id.map(|bot| bot.as_str().to_owned())),
+    }
 }
 
 /// Runs one store write on a blocking thread and, when it committed (not a replay), publishes it
@@ -239,6 +253,7 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
                 Some(thread) => project_or_thread_project(host, project_id, thread),
                 None => (project_id, false),
             };
+            let labels = thread_labels(host, thread_id.as_ref(), None);
             let request = CreateArtifact {
                 request: Some(key(client_request_id)),
                 title,
@@ -249,6 +264,7 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
                 thread_id,
                 origin: ArtifactOrigin::Local,
                 capabilities: Default::default(),
+                labels,
             };
             let out = committed(host, move || store.create(request), announce_write)
                 .await
@@ -579,6 +595,7 @@ pub async fn promote_with_key(
         thread_id: Some(thread_id.clone()),
         origin: ArtifactOrigin::Imported,
         capabilities: Default::default(),
+        labels: thread_labels(host, Some(thread_id), None),
         text,
     };
     let store = store.clone();

@@ -6,7 +6,68 @@ use goat2_contracts::{
     ArtifactSearchIn, ArtifactSort, ArtifactView, ClientFrame, CommandValue,
 };
 
-use super::{extract, *};
+use super::{extract, purpose as rules, *};
+
+/// What the purpose rules decide from, for an artifact neither a person nor an agent filed.
+pub(super) struct RuleInput {
+    pub artifact_id: ArtifactId,
+    pub version: u32,
+    pub version_id: String,
+    pub title_key: String,
+    pub kind: ArtifactKind,
+    pub storage: bool,
+    pub rule: Option<String>,
+}
+
+/// The artifact as the rules see it; `None` when it is gone or a person or an agent chose.
+pub(super) fn load_rule_input(
+    conn: &Connection,
+    artifact_id: &ArtifactId,
+) -> Result<Option<RuleInput>, ArtifactStoreError> {
+    conn.prepare_cached("SELECT latest_version, latest_version_id, title_key, kind, capabilities_json, purpose_rule FROM artifacts WHERE artifact_id = ?1 AND purpose_source = 'rule'")
+        .and_then(|mut stmt| {
+            stmt.query_row(params![artifact_id.as_str()], |r| {
+                let kind: String = r.get(3)?;
+                let caps: String = r.get(4)?;
+                Ok(RuleInput {
+                    artifact_id: artifact_id.clone(),
+                    version: r.get(0)?,
+                    version_id: r.get(1)?,
+                    title_key: r.get(2)?,
+                    kind: serde_json::from_value(serde_json::Value::String(kind))
+                        .unwrap_or(ArtifactKind::Unknown(String::new())),
+                    storage: serde_json::from_str::<ArtifactCapabilities>(&caps)
+                        .is_ok_and(|caps| caps.storage),
+                    rule: r.get(5)?,
+                })
+            })
+        })
+        .optional()
+        .map_err(sql)
+}
+
+/// Files the artifact by the rules, unless it changed since `input` was read: a person's or an
+/// agent's choice, another title and a newer version all win. Answers whether it was filed.
+pub(super) fn store_rule(
+    conn: &Connection,
+    input: &RuleInput,
+    interactive: bool,
+) -> Result<bool, ArtifactStoreError> {
+    let (purpose, rule) =
+        rules::classify(&input.title_key, &input.kind, interactive || input.storage);
+    conn.prepare_cached("UPDATE artifacts SET purpose = ?4, purpose_rule = ?5 WHERE artifact_id = ?1 AND purpose_source = 'rule' AND latest_version_id = ?2 AND title_key = ?3")
+        .and_then(|mut stmt| {
+            stmt.execute(params![
+                input.artifact_id.as_str(),
+                input.version_id,
+                input.title_key,
+                purpose.as_str(),
+                rule
+            ])
+        })
+        .map(|changed| changed > 0)
+        .map_err(sql)
+}
 
 impl ArtifactStore {
     /// Archives an artifact or brings it back. Archiving twice keeps the first time.
@@ -44,11 +105,41 @@ impl ArtifactStore {
         if purpose.is_some_and(|p| !p.is_known()) {
             return Err(err(Code::InvalidRequest, "unknown artifact purpose"));
         }
-        self.change_library(
+        let person = purpose.is_some();
+        let detail = self.change_library(
             artifact_id,
             "UPDATE artifacts SET purpose = COALESCE(?2, 'other'), purpose_source = IIF(?2 IS NULL, 'rule', 'person'), purpose_rule = NULL WHERE artifact_id = ?1",
             purpose.map(ArtifactPurpose::as_str),
-        )
+        )?;
+        if person {
+            return Ok(detail);
+        }
+        self.apply_rules(artifact_id);
+        self.detail(artifact_id)
+    }
+
+    /// Runs the purpose rules on one artifact whose `purpose_rule` was just cleared. Best effort: a
+    /// row it cannot settle (its text is damaged, or a writer changed it meanwhile) keeps no rule
+    /// id, and the sweep comes back to it.
+    pub(super) fn apply_rules(&self, artifact_id: &ArtifactId) {
+        for _ in 0..2 {
+            let input = self
+                .reader()
+                .and_then(|conn| load_rule_input(&conn, artifact_id));
+            let Ok(Some(input)) = input else { return };
+            let interactive = self.is_interactive(&input);
+            if store_rule(&self.writer(), &input, interactive).unwrap_or(false) {
+                return;
+            }
+        }
+    }
+
+    /// Reads the text only when the rules need it; a damaged one counts as a plain page.
+    pub(super) fn is_interactive(&self, input: &RuleInput) -> bool {
+        rules::needs_text(&input.title_key, &input.kind)
+            && self
+                .read(&input.artifact_id, Some(input.version))
+                .is_ok_and(|content| rules::is_interactive(&input.kind, &content.text))
     }
 
     /// Runs one single-row update; a missing artifact is `not_found` through [Self::detail].

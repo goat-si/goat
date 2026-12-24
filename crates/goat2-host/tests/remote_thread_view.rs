@@ -4976,6 +4976,7 @@ fn create_artifact(host: &Host, text: &str) -> (String, String) {
                 storage: true,
                 ..Default::default()
             },
+            labels: Default::default(),
             text: text.into(),
         })
         .unwrap();

@@ -139,7 +139,7 @@ test("a fenced thread (the host stopped writing it) shows stopped: no Stop, no W
     const card = { ...fake.world.threads[threadId!]!.card, fenced: { at: new Date().toISOString(), reason: "log_write_failed" } };
     for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
   }, id);
-  await expect(page.locator("[data-thread-fenced]")).toContainText("This thread stopped writing. Restart GOAT to continue.");
+  await expect(page.locator("[data-thread-fenced]")).toContainText("This thread could not save its log. GOAT is trying again.");
   await expect(page.getByLabel("Stop")).toHaveCount(0);
   await expect(page.locator('[data-timeline-row-kind="working"]')).toHaveCount(0);
   await expect(page.getByText("Also add a regression test for the sidebar key change")).toHaveCount(0);
@@ -147,7 +147,7 @@ test("a fenced thread (the host stopped writing it) shows stopped: no Stop, no W
   await page.getByLabel("Message", { exact: true }).fill("are you there?");
   await page.getByLabel("Message", { exact: true }).press("Enter");
   await expect(page.getByLabel("Message", { exact: true })).toHaveText("are you there?");
-  await expect(page.getByRole("alert").filter({ hasText: "This thread stopped writing" })).not.toHaveCount(0);
+  await expect(page.getByRole("alert").filter({ hasText: "This thread could not save its log" })).not.toHaveCount(0);
   // Retry does nothing while fenced: the row stays "Not sent" with its Delete.
   await page.locator('[data-outbox="failed"]').getByRole("button", { name: "Retry" }).click();
   await expect(page.locator('[data-outbox="failed"]').getByRole("button", { name: "Delete" })).toBeVisible();
@@ -224,7 +224,7 @@ test("a fenced bot thread takes nothing from bot home: the draft stays with the 
     const card = { ...fake.world.threads["t-reviewer"]!.card, fenced: { at: new Date().toISOString(), reason: "log_write_failed" } };
     for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
   });
-  await expect(page.locator("[data-thread-fenced]")).toContainText("This thread stopped writing. Restart GOAT to continue.");
+  await expect(page.locator("[data-thread-fenced]")).toContainText("This thread could not save its log. GOAT is trying again.");
   const input = page.getByLabel("Message Reviewer");
   await input.fill("still there?");
   await input.press("Enter");

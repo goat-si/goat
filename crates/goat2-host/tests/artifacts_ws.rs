@@ -503,6 +503,20 @@ async fn the_library_answers_pages_counts_and_changes() {
 }
 
 #[tokio::test]
+async fn the_storage_limit_setting_reaches_the_open_store() {
+    let (_dir, host) = open(true).await;
+    let limit = || host.artifact_store().unwrap().byte_limits().0;
+    assert_eq!(limit(), 10 << 30);
+    let (url, server) = serve(&host).await;
+    let mut ws = connect(&url).await;
+    let set = command(&mut ws, json!({"type":"update_settings","reqId":"s","clientRequestId":"s","artifactStorageLimitGiB":3})).await;
+    assert_eq!(set["ok"], true, "{set}");
+    assert_eq!(limit(), 3 << 30);
+    server.abort();
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn ui_artifact_commands_refuse_when_disabled() {
     let (_dir, host) = open(false).await;
     let (url, server) = serve(&host).await;

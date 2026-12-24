@@ -285,6 +285,7 @@ fn prepare_item_scrubs_code_run_and_fail_closes_screen_run_metadata() {
         },
         engine_locator: None,
         blob: None,
+        full_item: None,
     };
     prepare_item(&mut code_item).unwrap();
     assert!(
@@ -389,6 +390,7 @@ fn prepare_item_scrubs_code_run_and_fail_closes_screen_run_metadata() {
         },
         engine_locator: None,
         blob: None,
+        full_item: None,
     };
     prepare_item(&mut screen_item).unwrap();
     assert_eq!(screen_item.item.title.as_deref(), Some("Screen tool"));
@@ -474,6 +476,7 @@ fn sent_item(tool_name: &str, output: Value) -> ItemCompleted {
         },
         engine_locator: None,
         blob: None,
+        full_item: None,
     }
 }
 

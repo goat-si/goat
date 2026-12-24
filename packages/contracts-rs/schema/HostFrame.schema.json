@@ -15846,6 +15846,13 @@
           "maxItems": 128,
           "type": "array"
         },
+        "artifactStorageLimitGiB": {
+          "description": "How much this machine's artifacts may use, in GiB (1 to 1024). A lower limit refuses new\nwrites and deletes nothing. Left out of the JSON at its default of 10. A person's setting:\nonly the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 1024,
+          "minimum": 1,
+          "type": "integer"
+        },
         "autoResumeLimitedThreads": {
           "default": false,
           "description": "Resume a thread that hit a provider usage limit once the limit resets (C5-32; v1\n`autoResumeLimitedThreads`, settings.ts:1266). Default false.",
@@ -17746,6 +17753,17 @@
               "type": "null"
             }
           ]
+        },
+        "fullItem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlobRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set when the item was too large for its line even without that text or output (#7241): the\nline then keeps the start and end of each long text around a marker with the bytes left\nout, and the first entries of each long list. This blob holds the whole item as JSON, with\nwhat `blob` holds left out of it as on the line."
         },
         "item": {
           "$ref": "#/$defs/TurnItem",

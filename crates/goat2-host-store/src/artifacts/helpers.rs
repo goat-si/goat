@@ -93,6 +93,11 @@ pub(super) fn create_payload(req: &CreateArtifact, title: &str) -> String {
     {
         list.push(serde_json::json!(["capabilities", req.capabilities]));
     }
+    if let Some(purpose) = &req.labels.purpose
+        && let Some(list) = fields.as_array_mut()
+    {
+        list.push(serde_json::json!(["purpose", purpose.as_str()]));
+    }
     payload_hash(&fields)
 }
 
@@ -250,11 +255,11 @@ pub(super) fn decode_text(
 
 pub(super) fn usage_of(
     conn: &Connection,
-    limits: &ArtifactLimits,
+    soft_bytes: u64,
 ) -> Result<ArtifactUsage, ArtifactStoreError> {
     let (artifacts, committed, reserved): (i64, i64, i64) = conn
         .query_row(
-            "SELECT (SELECT COUNT(*) FROM artifacts), (SELECT COALESCE(SUM(stored_bytes), 0) FROM blobs), (SELECT COALESCE(SUM(stored_bytes), 0) FROM pending_blob_writes)",
+            "SELECT artifacts, committed_bytes, reserved_bytes FROM store_totals",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
@@ -266,7 +271,7 @@ pub(super) fn usage_of(
         committed_bytes: committed,
         reserved_bytes: reserved,
         stored_bytes: stored,
-        soft_limit_exceeded: stored > limits.soft_stored_bytes,
+        soft_limit_exceeded: stored > soft_bytes,
     })
 }
 
@@ -280,7 +285,7 @@ pub(super) fn check_target(
     match target {
         Target::Create { .. } => {
             let count: i64 = tx
-                .query_row("SELECT COUNT(*) FROM artifacts", [], |r| r.get(0))
+                .query_row("SELECT artifacts FROM store_totals", [], |r| r.get(0))
                 .map_err(sql)?;
             if to_u64(count) >= limits.max_artifacts {
                 return Err(err(

@@ -723,6 +723,7 @@ mod prior_run_tests {
                 item,
                 engine_locator: None,
                 blob: None,
+                full_item: None,
             })),
         )
     }

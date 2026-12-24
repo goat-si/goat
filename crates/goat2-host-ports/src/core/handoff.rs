@@ -210,6 +210,7 @@ pub fn completed_handoff_item(
             },
         },
         blob: None,
+        full_item: None,
         engine_locator: None,
     };
 
@@ -1166,6 +1167,7 @@ mod tests {
                             },
                         },
                         blob: None,
+                        full_item: None,
                         engine_locator: None,
                     })),
                     LogEvent::RunFinished(RunFinished {
@@ -1292,6 +1294,7 @@ mod tests {
                             },
                         },
                         blob: None,
+                        full_item: None,
                         engine_locator: None,
                     })),
                     LogEvent::ItemCompleted(Box::new(ItemCompleted {
@@ -1323,6 +1326,7 @@ mod tests {
                             },
                         },
                         blob: None,
+                        full_item: None,
                         engine_locator: None,
                     })),
                     LogEvent::RunFinished(RunFinished {
@@ -1518,6 +1522,7 @@ mod tests {
                         },
                     },
                     blob: None,
+                    full_item: None,
                     engine_locator: None,
                 }))],
             )

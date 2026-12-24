@@ -91,7 +91,7 @@ async fn promoted_child_result_wakes_once_before_wait_is_polled() {
         &parent,
         crate::core::actor::Msg::ChildResult {
             outcome,
-            delivered_in_wait: false
+            only_if_running: false
         }
     ));
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -1083,7 +1083,7 @@ async fn wait_child_promotes_to_background_on_human_followup_and_delivers_child_
         &parent,
         crate::core::actor::Msg::ChildResult {
             outcome,
-            delivered_in_wait: false
+            only_if_running: false
         }
     ));
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -5431,6 +5431,7 @@ async fn p2_2_refresh_send_inbox_reattaches_local_external_mailbox_watcher_after
                 },
                 engine_locator: None,
                 blob: None,
+                full_item: None,
             })),
             LogEvent::RunFinished(RunFinished {
                 run_id: run_id.clone(),

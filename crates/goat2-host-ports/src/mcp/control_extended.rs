@@ -471,7 +471,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 70] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 71] = [
     SettingSchemaSpec {
         key: "driverDefaultAccounts",
         value_type: "object",
@@ -787,6 +787,17 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 70] = [
         readable_by_agent: false,
         allowed_values: None,
         reason: Some("Machine sleep policy is person-only via CLI or settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "artifactStorageLimitGiB",
+        value_type: "number",
+        description: "How much this machine's artifacts may use, in GiB (1 to 1024, default 10).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some(
+            "This machine's artifact storage limit is person-only via CLI or settings UI.",
+        ),
     },
     SettingSchemaSpec {
         key: "keepAwakeDisplay",
