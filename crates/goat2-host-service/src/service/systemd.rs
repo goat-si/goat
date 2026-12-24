@@ -155,6 +155,16 @@ pub fn manager_unit_dirs() -> Result<Option<Vec<PathBuf>>, String> {
     manager_unit_paths(&ProcessRunner)
 }
 
+/// Whether this machine's systemd is older than the oldest one the service supports.
+#[must_use]
+pub fn older_than_supported() -> bool {
+    ProcessRunner
+        .run("systemctl", &["--version"], Duration::from_secs(5))
+        .ok()
+        .and_then(|out| manager::systemd_version(&out.stdout))
+        .is_some_and(|version| version < manager::MIN_SYSTEMD)
+}
+
 /// Removes `dir`'s unit file at `path`, and the link that enables it, while no user manager answers: systemd would start
 /// it again at the next login. Refuses when a manager runs (its own uninstall applies) or the unit is not GOAT's.
 pub fn remove_unloaded(path: &Path, dir: &Path) -> Result<(), String> {

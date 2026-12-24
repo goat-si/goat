@@ -130,7 +130,7 @@ impl Extra for HostExtra {
                 report.failed.push(Entry::new(
                     Kind::PenNode,
                     None,
-                    format!("the Pen 2 node (pid {pid}) did not stop; stop it with goat2-pen down"),
+                    format!("the Pen 2 node (pid {pid}) did not stop; stop it with goat2-pen down, and after a reinstall start it with goat2-pen up"),
                 ));
             } else {
                 report.removed.push(Entry::new(

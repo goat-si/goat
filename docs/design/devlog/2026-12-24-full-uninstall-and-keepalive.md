@@ -95,6 +95,10 @@ Windows cannot delete the running executable: that version is reported as left, 
 - Stopping the Pen 2 node leaves no `down` marker, unless one was there before.
 - Windows: this account's Pen logon task is previewed, ended and deleted; other tasks count as users only when their
   definition starts this install; processes are listed with ToolHelp; the service step runs in the sibling `goat2-host`.
+- Round 2 of the code review: Windows task definitions are compared without the `\\?\` prefix and in any case; the Windows
+  service is looked up by reading Task Scheduler, which writes nothing; a purge takes Pen's own `daemon.lock`, so a node
+  that this uninstall does not stop refuses it, whichever install started it; after a service uninstall the definitions
+  are read again; a systemd older than 240 no longer blocks a retire step.
 - Chrome on Windows: ownership is decided once per manifest file, then the registry keys go, then the file.
 
 ## Active Branches/SHAs
@@ -104,14 +108,14 @@ Windows cannot delete the running executable: that version is reported as left, 
 
 ## Verification Proofs
 On Linux x86_64, on the review fixes:
-- `cargo test -p goat2-host-service -p goat2-host-cli`: 833 and 161 passed, 0 failed, 1 ignored.
+- `cargo test -p goat2-host-service -p goat2-host-cli`: 836 and 161 passed, 0 failed, 1 ignored.
 - `cargo test -p goat2-host --test uninstall_keepalive` (real binaries, the installer's real loop): 6 passed.
 - Red first: without the keepalive step and the wait for a starting host, both "never comes back" tests fail.
 - `cargo clippy -p goat2-host-service -p goat2-host-cli -p goat2-host-screen --all-targets -- -D warnings`: exit 0.
 - `cargo fmt --all -- --check`, layers, discipline, surface parity, client parity pairs, ratchets: exit 0.
 - `cargo check --target x86_64-pc-windows-msvc` for the three crates: exit 0, with C dependencies replaced by an empty
   compiler. It proves that the Rust code type-checks and nothing about linking or behavior.
-- Plan audit: 8 P1, all answered above. Code review of `011aa3b947`: 5 P1, all answered above.
+- Plan audit: 8 P1, all answered above. Code review of `011aa3b947`: 5 P1. Code review of `ad645d3e99`: 4 P1. All answered above.
 
 ## Open Gaps
 - NOT RUN: any run on Windows or macOS, and any build for macOS.
@@ -119,4 +123,5 @@ On Linux x86_64, on the review fixes:
   spelling has unit tests.
 - `direct_cdp::ops_wait::function::tests::a_function_wait_is_read_only_bounded_and_masked` (goat2-host-screen) fails on
   the baseline as well on the machine used here.
+- A host that runs in a systemd unit whose manager does not answer is not reported as such (`systemd_unit_of`).
 - Windows cannot delete the running executable: its version folder is reported and stays.

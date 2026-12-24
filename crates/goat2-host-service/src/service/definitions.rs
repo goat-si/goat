@@ -78,26 +78,58 @@ fn recorded_data_dir(text: &str) -> Option<PathBuf> {
 /// The services registered for `data_dir`, however they spell it.
 #[must_use]
 pub fn own(data_dir: &Path, home: &Path) -> Own {
-    if cfg!(windows) {
-        // Its dispatch finds the spelling the task was registered with (windows_data_dir.rs adopt).
-        return match super::dispatch(super::systemd::ServiceCommand::Status, data_dir) {
-            Ok(report) if report["installed"] == false => Own::None,
-            Ok(report) if report["installed"] == true => Own::Ours(vec![Registered {
-                path: None,
-                data_dir: data_dir.to_path_buf(),
-            }]),
-            Ok(_) => {
-                Own::Unknown("Task Scheduler did not say whether a service is installed".into())
-            }
-            Err((_, e)) => Own::Unknown(format!("cannot ask Task Scheduler for the service: {e}")),
-        };
-    }
-    match crate::update::activation::service_definitions(Some(home)) {
+    // Read straight from Task Scheduler: a service command, status too, makes the data folder and a lock file in it.
+    #[cfg(windows)]
+    return match super::windows_data_dir::records(&super::task::ProcessRunner) {
+        Ok(records) => own_tasks(data_dir, &records),
+        Err(e) => {
+            // The home folder holds no definitions on Windows.
+            let _ = home;
+            Own::Unknown(format!("cannot ask Task Scheduler for the service: {e}"))
+        }
+    };
+    #[cfg(not(windows))]
+    match crate::update::activation::service_definitions(Some(home)).or_else(|| {
+        // Such a manager cannot name its folders, and GOAT refuses to install a service there: the usual ones do.
+        super::systemd::older_than_supported()
+            .then(|| crate::update::activation::usual_definitions(Some(home)))
+            .flatten()
+    }) {
         Some(all) => own_among(data_dir, all),
         None => Own::Unknown("this user's service definitions cannot be read".into()),
     }
 }
 
+/// Whether two Windows path texts name one folder: case, a verbatim prefix and a trailing separator aside, and links
+/// resolved when both exist.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn same_windows_folder(a: &str, b: &str) -> bool {
+    let bare = |s: &str| s.trim_end_matches(['\\', '/']).to_owned();
+    crate::windows_system::same_path_text(&bare(a), &bare(b), true)
+        || same_folder(Path::new(a), Path::new(b))
+}
+
+/// The host tasks among `records` (name, NUL, description) that serve `data_dir`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn own_tasks(data_dir: &Path, records: &[String]) -> Own {
+    let prefix = format!("{MARKER}: data-dir=");
+    let ours: Vec<Registered> = records
+        .iter()
+        .filter_map(|record| record.split_once('\0')?.1.strip_prefix(&prefix))
+        .filter(|dir| same_windows_folder(dir, &data_dir.to_string_lossy()))
+        .map(|dir| Registered {
+            path: None,
+            data_dir: PathBuf::from(dir),
+        })
+        .collect();
+    if ours.is_empty() {
+        Own::None
+    } else {
+        Own::Ours(ours)
+    }
+}
+
+#[cfg_attr(windows, allow(dead_code))]
 fn own_among(data_dir: &Path, all: Vec<(PathBuf, String)>) -> Own {
     let asked = names(data_dir);
     let mut ours: Vec<Registered> = Vec::new();
@@ -195,6 +227,28 @@ mod tests {
         );
         let edited = format!("Description={MARKER}\n");
         assert!(matches!(own_among(dir, vec![(path, edited)]), Own::Ours(_)));
+    }
+
+    #[test]
+    fn a_windows_task_is_found_by_the_folder_it_records_however_it_is_spelled() {
+        let task = |dir: &str| format!("goat2-host-1\0{MARKER}: data-dir={dir}");
+        for registered in [r"C:\goat\", r"c:\GOAT", r"\\?\C:\goat"] {
+            for asked in [r"C:\goat", r"C:\goat\", r"\\?\c:\Goat"] {
+                assert_eq!(
+                    own_tasks(Path::new(asked), &[task(r"C:\goat2"), task(registered)]),
+                    Own::Ours(vec![Registered {
+                        path: None,
+                        data_dir: registered.into()
+                    }]),
+                    "{registered} asked as {asked}"
+                );
+            }
+        }
+        let foreign = "goat2-host\0someone else's task".to_owned();
+        assert_eq!(
+            own_tasks(Path::new(r"C:\goat"), &[task(r"C:\goat2"), foreign]),
+            Own::None
+        );
     }
 
     #[test]

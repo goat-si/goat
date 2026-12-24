@@ -1,5 +1,6 @@
 //! The data folder: kept by default, removed with --purge-data only when it holds nothing but GOAT's own files.
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use goat2_fleet::decommission::{WipeCategory, WipeRoots, WipeTarget, check_wipe_path};
 
@@ -17,6 +18,7 @@ const SHARED: [&str; 2] = ["workspace-leases", "update-locks"];
 /// What a host writes at the top of a data folder. A folder with any other name in it (chosen with --data-dir) may
 /// hold a person's own files, so it is not purged. A missing name here only makes a purge refuse and say which.
 const KNOWN: &[&str] = &[
+    ".goat2-service.lock",
     "account-health.json",
     "acp-registry",
     "agent-downloads",
@@ -332,6 +334,35 @@ fn refusal(request: &Request, used_by: &[String]) -> Option<String> {
     None
 }
 
+/// Takes the lock a Pen 2 node holds on its folder for its life (pen/internal/daemon lockDaemon), whichever install
+/// started it and whether or not it answers. Err when one still runs after `wait`; None when none ever ran here.
+pub(super) fn pen_lock(dir: &Path, wait: Duration) -> Result<Option<std::fs::File>, String> {
+    let path = dir.join("pen/daemon.lock");
+    let file = match std::fs::File::options().read(true).write(true).open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("cannot open {}: {e}", path.display())),
+    };
+    let deadline = Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(_) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(format!(
+                    "a Pen 2 node that this uninstall does not stop still uses {}; stop it with goat2-pen down first",
+                    dir.join("pen").display()
+                ));
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(format!("cannot lock {}: {e}", path.display()));
+            }
+        }
+    }
+}
+
 /// Worktrees GOAT manages (`<data>/worktrees/<project>/<worktree>`).
 fn worktrees(dir: &Path) -> usize {
     let root = dir.join("worktrees");
@@ -355,6 +386,14 @@ pub(super) fn plan(request: &Request, used_by: &[String], plan: &mut Plan) {
         return;
     }
     if let Some(why) = refusal(request, used_by) {
+        plan.blockers.push(why);
+        return;
+    }
+    let stops_node = plan
+        .remove
+        .iter()
+        .any(|e| matches!(e.kind, Kind::PenNode | Kind::PenService));
+    if !stops_node && let Err(why) = pen_lock(dir, Duration::ZERO) {
         plan.blockers.push(why);
         return;
     }
@@ -397,12 +436,24 @@ pub(super) fn apply(request: &Request, used_by: &[String], report: &mut Report) 
         });
         return;
     }
+    // Held until the folder is gone, so that no node starts in it meanwhile. Windows cannot delete an open file.
+    let pen = match pen_lock(dir, Duration::from_secs(10)) {
+        Ok(lock) => lock.filter(|_| !cfg!(windows)),
+        Err(why) => {
+            report.failed.push(Entry {
+                detail: why,
+                ..entry
+            });
+            return;
+        }
+    };
     let keep = shared_to_keep(request);
     let item = FinalizeWipeItem {
         category: WipeCategory::GoatData.as_str().to_owned(),
         path: dir.clone(),
     };
     let outcome = wipe_data_folder(&roots(request), &item, &SystemEffects::default(), &keep);
+    drop(pen);
     match outcome["outcome"].as_str() {
         Some("removed") => {
             report.removed.push(entry);

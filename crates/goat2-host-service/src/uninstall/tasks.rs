@@ -52,7 +52,7 @@ fn is_own_service(task: &Task, data_dir: &Path) -> bool {
                 .replace("&gt;", ">")
                 .replace("&lt;", "<")
                 .replace("&amp;", "&");
-            crate::windows_system::same_path_text(&dir, &data_dir.to_string_lossy(), true)
+            crate::service::definitions::same_windows_folder(&dir, &data_dir.to_string_lossy())
         })
 }
 

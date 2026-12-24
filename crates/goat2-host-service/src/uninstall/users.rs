@@ -51,28 +51,45 @@ pub(super) fn live_host(data_dir: &Path) -> Option<HostJson> {
 }
 
 /// Whether `text` (a service definition) starts something from this install: it names a folder of the prefix, or a
-/// launcher that leads there. Definitions escape paths, so every spelling is looked for.
+/// launcher that leads there.
 pub(super) fn names_install(text: &str, request: &Request) -> bool {
-    let mut needles = Vec::new();
     let mut roots = vec![request.prefix.clone()];
     roots.extend(std::fs::canonicalize(&request.prefix));
-    for root in roots {
-        for folder in ["versions", "current", "bin"] {
-            needles.push(root.join(folder).to_string_lossy().into_owned());
-        }
-    }
+    let roots: Vec<String> = roots
+        .iter()
+        .map(|root| root.to_string_lossy().into_owned())
+        .collect();
+    let mut launchers = Vec::new();
     if !install::owned_launchers(request).is_empty() {
-        needles.push(request.bin.join("goat2").to_string_lossy().into_owned());
-        needles.push("%h/.local/bin/goat2".to_owned());
+        launchers.push(request.bin.join("goat2").to_string_lossy().into_owned());
+        launchers.push("%h/.local/bin/goat2".to_owned());
     }
-    // Windows paths ignore case.
+    names_any(text, &roots, launchers, cfg!(windows))
+}
+
+/// Whether `text` names `versions`, `current` or `bin` of one of `roots`, or one of `launchers`. Definitions escape paths,
+/// so every spelling is looked for. Windows paths ignore case and take both separators, and a resolved one starts with
+/// `\\?\`, which a task does not have.
+fn names_any(text: &str, roots: &[String], launchers: Vec<String>, windows: bool) -> bool {
     let fold = |s: &str| {
-        if cfg!(windows) {
-            s.to_lowercase()
+        if windows {
+            s.to_lowercase().replace('/', "\\")
         } else {
             s.to_owned()
         }
     };
+    let mut needles = launchers;
+    for root in roots {
+        let root = if windows {
+            crate::service::task::plain_windows_path(Path::new(root))
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            root.clone()
+        };
+        let root = root.trim_end_matches(['/', '\\']);
+        needles.extend(["versions", "current", "bin"].map(|folder| format!("{root}/{folder}")));
+    }
     let text = fold(text);
     needles.iter().any(|needle| {
         let needle = fold(needle);
@@ -176,4 +193,24 @@ pub(super) fn left_running(request: &Request) -> Vec<Entry> {
             )
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_windows_task_names_the_install_its_resolved_prefix_leads_to() {
+        let roots = [r"\\?\C:\Users\A & B\goat2-host".to_owned()];
+        let names = |text: &str| names_any(text, &roots, Vec::new(), true);
+        assert!(names(
+            r"<Command>C:\Users\A &amp; B\goat2-host\versions\v1\goat2-pen.exe</Command>"
+        ));
+        assert!(names(
+            r"<Command>c:\users\a &amp; b\GOAT2-HOST\current\goat2-host-1\goat2-host.exe</Command>"
+        ));
+        assert!(!names(
+            r"<Command>C:\Users\A &amp; B\other\versions\v1\goat2-pen.exe</Command>"
+        ));
+    }
 }

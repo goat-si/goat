@@ -270,7 +270,14 @@ fn uninstall_service(data_dir: &Path, home: &Path) -> Result<Value, String> {
         }
         removed.push(json!({"path": service.path, "dataDir": service.data_dir}));
     }
-    Ok(json!({"installed": false, "removed": removed}))
+    // Asked again: a manager's "done" for a unit in one folder says nothing about the same unit in another.
+    match definitions::own(data_dir, home) {
+        definitions::Own::Ours(_) => {
+            Err("the service was not uninstalled: it is still registered".into())
+        }
+        definitions::Own::Unknown(why) => Err(format!("the service was not uninstalled: {why}")),
+        _ => Ok(json!({"installed": false, "removed": removed})),
+    }
 }
 
 /// The GOAT host unit whose main process is `pid`: systemd would start the host again a few seconds after a stop. Being in

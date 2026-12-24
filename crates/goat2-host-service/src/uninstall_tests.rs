@@ -361,3 +361,23 @@ fn a_purge_keeps_what_every_data_folder_shares_while_another_exists() {
     data::apply(&request, &[], &mut Report::default());
     assert!(!data.exists(), "alone, the whole folder goes");
 }
+
+#[test]
+fn a_purge_never_deletes_the_folder_of_a_pen_node_that_stays() {
+    let a = Account::new();
+    let data = a.data("data");
+    std::fs::create_dir_all(data.join("pen")).unwrap();
+    let node = std::fs::File::create(data.join("pen/daemon.lock")).unwrap();
+    node.lock().unwrap();
+    // Nothing answers and no service of this install starts it, so the uninstall would not stop it.
+    let plan_now = |purge| plan(&a.request("data", purge), &NoExtra);
+    let blocked = plan_now(true).blockers;
+    assert!(
+        blocked.iter().any(|b| b.contains("Pen 2 node")),
+        "{blocked:?}"
+    );
+    assert!(data::pen_lock(&data, std::time::Duration::ZERO).is_err());
+    assert_eq!(plan_now(false).blockers, Vec::<String>::new());
+    drop(node);
+    assert_eq!(plan_now(true).blockers, Vec::<String>::new());
+}

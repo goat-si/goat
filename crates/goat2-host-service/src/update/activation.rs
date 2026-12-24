@@ -455,10 +455,20 @@ pub fn service_definition_texts() -> Option<Vec<String>> {
 /// [service_definition_texts] of the account whose home folder is `home`, each with its file.
 #[must_use]
 pub fn service_definitions(home: Option<&Path>) -> Option<Vec<(PathBuf, String)>> {
+    let managed = crate::service::systemd::manager_unit_dirs().ok()?;
+    let mut dirs = managed.unwrap_or_default();
+    dirs.extend(usual_dirs(home));
+    definitions_in(&dirs)
+}
+
+/// [service_definitions] without asking a manager for its folders.
+#[must_use]
+pub fn usual_definitions(home: Option<&Path>) -> Option<Vec<(PathBuf, String)>> {
+    definitions_in(&usual_dirs(home))
+}
+
+fn usual_dirs(home: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Some(found) = crate::service::systemd::manager_unit_dirs().ok()? {
-        dirs.extend(found);
-    }
     if let Some(home) = home {
         dirs.push(home.join(".config/systemd/user"));
         dirs.push(crate::service::launchd::agents_dir(home));
@@ -468,7 +478,7 @@ pub fn service_definitions(home: Option<&Path>) -> Option<Vec<(PathBuf, String)>
     {
         dirs.push(config.join("systemd/user"));
     }
-    definitions_in(&dirs)
+    dirs
 }
 
 /// Every `goat2` definition in `dirs` (a missing folder holds none), drop-in folders included;

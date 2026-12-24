@@ -90,6 +90,7 @@ impl Request {
         } else {
             home.join(".local/bin")
         };
+        let prefix = crate::service::task::plain_windows_path(&prefix);
         Ok(Self {
             data_dir,
             home,
@@ -174,9 +175,12 @@ fn plan_running(request: &Request, plan: &mut Plan) {
             },
         }
     }
+    // A service may be registered with another spelling of the folder, which gives its unit another name.
+    let mut spellings = vec![request.data_dir.clone()];
     match definitions::own(&request.data_dir, &request.home) {
         definitions::Own::None => {}
         definitions::Own::Ours(list) => {
+            spellings.extend(list.iter().map(|service| service.data_dir.clone()));
             plan.remove.extend(list.into_iter().map(|service| {
                 Entry::new(
                     Kind::Service,
@@ -201,7 +205,7 @@ fn plan_running(request: &Request, plan: &mut Plan) {
             request.data_dir.display()
         ));
     }
-    if runs_inside(&request.data_dir, record.pid) {
+    if runs_inside(&spellings, record.pid) {
         plan.blockers.push(
             "this command runs inside the GOAT host it would stop; run it from a terminal outside GOAT"
                 .to_owned(),
@@ -216,11 +220,13 @@ fn plan_running(request: &Request, plan: &mut Plan) {
 
 /// Whether this command ends together with the host: it was started by it, or it runs in its systemd unit (a GOAT
 /// terminal's shell outlives the host as a process, but not the unit's stop).
-fn runs_inside(data_dir: &std::path::Path, host: u32) -> bool {
-    let unit = format!("/{}.service", crate::service::unit_base(data_dir));
+fn runs_inside(data_dirs: &[PathBuf], host: u32) -> bool {
+    let groups = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
     crate::process_identity::descends_from(std::process::id(), host)
-        || std::fs::read_to_string("/proc/self/cgroup").is_ok_and(|text| {
-            text.lines()
+        || data_dirs.iter().any(|dir| {
+            let unit = format!("/{}.service", crate::service::unit_base(dir));
+            groups
+                .lines()
                 .any(|line| line.ends_with(&unit) || line.contains(&format!("{unit}/")))
         })
 }
