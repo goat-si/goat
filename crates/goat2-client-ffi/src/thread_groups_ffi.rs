@@ -184,18 +184,6 @@ impl ThreadGroupsHandle {
             })
             .collect()
     }
-
-    /// Parameters of `mark_group_read` for the row on screen. Call this at the tap, not when the request is sent, so news
-    /// that arrives between the two stays unread. After `invalid_request` wait for a new tap.
-    pub fn mark_read_params_json(
-        &self,
-        node_id: Option<String>,
-        group_key: String,
-        machine_name: Option<String>,
-    ) -> Option<String> {
-        let seen = lock(&self.inner).seen(node_id.as_deref(), &group_key)?;
-        Some(core::mark_group_read_request(&seen, machine_name.as_deref()).to_string())
-    }
 }
 
 /// What orders and filters a thread in a sheet.

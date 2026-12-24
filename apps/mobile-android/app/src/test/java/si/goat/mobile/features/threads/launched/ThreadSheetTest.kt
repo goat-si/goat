@@ -219,6 +219,28 @@ class ThreadSheetTest {
     }
 
     @Test
+    fun aSheetOnTheSavedScreenSaysThatItCanNotLoadOrReadTheRest() = test {
+        val group = coordinator(total = 30, unread = 4)
+        val sheets = LaunchedSheets({ ThreadsOnThisPhone(si.goat.mobile.preview.PreviewGoatCoreClient()) }, backgroundScope) { 5L }
+        sheets.onList(listOf(group))
+        sheets.openThreads(group.coordinator.id)
+        val sheet = sheets.threads.value!!
+        assertTrue(sheet.state.value.loadFailed && sheet.state.value.hasMore)
+        sheet.markAllRead()
+        assertNotNull(sheet.state.value.readFailure)
+        assertEquals("30 threads · 4 unread", sheet.state.value.parts.words())
+    }
+
+    @Test
+    fun oneThreadIsReadUpToTheCardInTheList() = test {
+        val computers = FakeComputers()
+        val sheets = LaunchedSheets({ computers }, backgroundScope) { 5L }
+        sheets.onList(listOf(coordinator(total = 1), launchedThread("a", unread = true, sequence = 6L)))
+        sheets.noteRead("$HOST::a")
+        assertEquals(mapOf("$HOST::a" to 6L), computers.plans.single().threads)
+    }
+
+    @Test
     fun aSheetFromTheSavedScreenGoesOnWithTheComputerWhenItConnects() = test {
         var client: LaunchedThreadsClient = FakeComputers()
         val sheets = LaunchedSheets({ client }, backgroundScope) { 5L }

@@ -42,6 +42,11 @@ internal class LaunchedSheets(private val client: () -> LaunchedThreadsClient?, 
         if (group == null || (open.client === client() && open.hasAllSources())) open.show(now) else show(group, state.filter)
     }
 
+    /** Reads one thread up to the card that the list shows. */
+    @Synchronized
+    fun noteRead(threadId: String): List<ThreadReadRequest> =
+        client()?.noteReads(ThreadReadPlan(mapOf(threadId to (listed.metadata[threadId]?.cardSequence ?: 0L)))).orEmpty()
+
     @Synchronized
     fun openThreads(coordinatorId: String) {
         val group = listed.groups[coordinatorId] ?: return

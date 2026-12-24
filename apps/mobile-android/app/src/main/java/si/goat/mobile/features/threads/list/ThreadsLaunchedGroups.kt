@@ -15,6 +15,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.launched.CoordinatorCounts
 import si.goat.mobile.features.threads.launched.CountedGroup
+import si.goat.mobile.features.threads.launched.ExternalJobItem
 import si.goat.mobile.features.threads.launched.ExternalJobLists
 import si.goat.mobile.features.threads.launched.LaunchedThreadsClient
 import si.goat.mobile.features.threads.launched.ListedThreads
@@ -106,16 +107,19 @@ private fun ThreadListV2Input.showsJobsOf(environmentId: String): Boolean =
 internal fun withJobs(
     threads: List<Pair<Int, ThreadSummary>>, input: ThreadListV2Input, metaMap: Map<String, ThreadListItemMetadata>,
 ): List<Pair<ThreadSummary?, ThreadListV2Entry.JobRow?>> {
-    val jobs = input.launched.jobs.active.filter { input.showsJobsOf(it.environmentId) }
+    fun rankOf(item: ExternalJobItem) = when (item.job.status) {
+        RustJobStatus.NEEDS_YOU -> 0
+        RustJobStatus.RUNNING -> 1
+        RustJobStatus.FAILED, RustJobStatus.DONE -> 2
+    }
+    fun timeOf(item: ExternalJobItem) = LiveGoatCoreClientProjections.parseRfc3339Ms(item.job.updatedAt) ?: 0L
+    // Each computer orders only its own jobs.
+    val jobs = input.launched.jobs.active.filter { input.showsJobsOf(it.environmentId) }.sortedWith(compareBy(::rankOf).thenByDescending(::timeOf))
     val rows = ArrayList<Pair<ThreadSummary?, ThreadListV2Entry.JobRow?>>(threads.size + jobs.size)
     var next = 0
     for (item in jobs) {
-        val rank = when (item.job.status) {
-            RustJobStatus.NEEDS_YOU -> 0
-            RustJobStatus.RUNNING -> 1
-            RustJobStatus.FAILED, RustJobStatus.DONE -> 2
-        }
-        val at = LiveGoatCoreClientProjections.parseRfc3339Ms(item.job.updatedAt) ?: 0L
+        val rank = rankOf(item)
+        val at = timeOf(item)
         while (next < threads.size && threads[next].let { (own, thread) -> own < rank || (own == rank && resolvePromptTimestampMs(thread, metaMap[thread.id]) >= at) }) {
             rows += threads[next++].second to null
         }

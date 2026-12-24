@@ -409,9 +409,9 @@ class ThreadsViewModel(
     fun clearReadPriority() = runPriorityReadPlan(lastPartition.priorityClearReadPlan)
 
     fun acknowledgeThreadWoke(threadId: String) {
-        val client = listClient ?: return
+        val reads = sheets.noteRead(threadId)
         pacer.noteInteraction()
-        scope.launch { applyActionFeedback(client.acknowledgeThreadWoke(threadId, clockEpochMs())) }
+        scope.launch { for (read in reads) applyActionFeedback(read.send(clockEpochMs())) }
     }
 
     private fun runPriorityReadPlan(plan: PriorityReadPlan) {

@@ -141,6 +141,12 @@ class JobSheetTest {
             launched = LaunchedSlice(jobs = ExternalJobLists(jobs)), nowEpochMs = 2_000L,
         )
         assertEquals("What asks goes first, then what runs", listOf("Job needs", "asks", "Job works", "runs"), rows(input))
+        val two = listOf(
+            externalJob("old", updatedAt = "2026-12-24T09:00:00Z"), externalJob("failed", RustJobStatus.FAILED), externalJob("new", updatedAt = "2026-12-24T11:00:00Z", host = "env_2"),
+            externalJob("asks-there", RustJobStatus.NEEDS_YOU, host = "env_2"),
+        )
+        val mixed = rows(input.copy(threads = emptyList(), metadataByThreadId = emptyMap(), launched = LaunchedSlice(jobs = ExternalJobLists(two))))
+        assertEquals("The jobs of all computers are in one order", listOf("Job asks-there", "Job new", "Job old", "Job failed"), mixed)
         val header = buildThreadListV2Partition(input).entries.filterIsInstance<ThreadListV2Entry.PriorityHeader>().single()
         assertEquals("The header counts jobs too", 4, header.count)
         val job = buildThreadListV2Partition(input).entries.filterIsInstance<ThreadListV2Entry.JobRow>().last()

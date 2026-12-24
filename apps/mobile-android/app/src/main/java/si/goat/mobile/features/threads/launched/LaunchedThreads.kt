@@ -132,20 +132,27 @@ interface LaunchedThreadsClient {
     fun noteReads(plan: ThreadReadPlan): List<ThreadReadRequest>
 }
 
-/** Stands in while no computer can be asked, as on the saved first screen: the sheet shows the threads the list holds. */
+/**
+ * Stands in while no computer can be asked, as on the saved first screen. The sheet shows the threads the list holds, and loading the rest or
+ * reading a whole group fails.
+ */
 internal class ThreadsOnThisPhone(private val list: ThreadsListClient) : LaunchedThreadsClient {
     override val groupCounts: StateFlow<Map<String, CoordinatorCounts>> = MutableStateFlow(emptyMap())
     override val externalJobs: StateFlow<ExternalJobLists> = MutableStateFlow(ExternalJobLists())
     override val threadsOnScreen: StateFlow<Set<String>> = MutableStateFlow(emptySet())
     override val changedJobs: SharedFlow<ExternalJobRef> = MutableSharedFlow()
-    override fun groupSources(coordinatorId: String): List<LaunchedGroupSource> = emptyList()
+    override fun groupSources(coordinatorId: String) = listOf(LaunchedGroupSource("", null, null, coordinatorId, 0))
     override suspend fun loadGroupPage(source: LaunchedGroupSource, before: String?): CoreValueResult<LaunchedGroupPage> = unavailable()
     override suspend fun loadExternalJob(environmentId: String, paramsJson: String): CoreValueResult<String> = unavailable()
     override suspend fun loadPastJobs(environmentId: String, before: String?): CoreValueResult<PastJobsPage> = unavailable()
     override suspend fun markJobRead(job: ExternalJobRef): CoreActionResult = CoreActionResult.Unavailable(NOT_CONNECTED)
     override fun launchedThreads(environmentId: String, cards: List<String>): List<LaunchedThread> = emptyList()
     override fun noteReads(plan: ThreadReadPlan): List<ThreadReadRequest> =
-        plan.threads.keys.toList().let { ids -> if (ids.isEmpty()) emptyList() else listOf(ThreadReadRequest(ids) { at -> list.markThreadsRead(ids, at) }) }
+        if (plan.groups.isNotEmpty()) {
+            plan.groups.map { (owner, read) -> ThreadReadRequest(read.threads.keys.toList(), owner) { CoreActionResult.Unavailable(NOT_CONNECTED) } }
+        } else {
+            plan.threads.keys.toList().let { ids -> if (ids.isEmpty()) emptyList() else listOf(ThreadReadRequest(ids) { at -> list.markThreadsRead(ids, at) }) }
+        }
 
     private fun unavailable() = CoreValueResult.Failure(NOT_CONNECTED, isUnavailable = true)
 
