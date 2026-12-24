@@ -378,14 +378,12 @@ export function BotOverviewTasks({
                       {peerName ? (
                         <HintTooltip label={peerName}>
                         <span
-                            className="bh-chip"
-                            data-tone="compact"
-                            data-chrome-chip="machine"
+                            className="bh-fact"
                             data-task-peer=""
                             style={{ maxWidth: 124 }}
                           >
                             <ComputerChromeIcon size={12} />
-                            <span className="bh-chip-text">{peerName}</span>
+                            <span className="bh-fact-text">{peerName}</span>
                           </span>
                       </HintTooltip>
                       ) : null}

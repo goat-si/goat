@@ -111,7 +111,7 @@ function ComputersSkeleton({ label }: { readonly label: string }) {
 
 function Tag({ label }: { readonly label: string }) {
   return (
-    <span className="bh-chip" data-tone="compact" data-chrome-chip="role" data-computer-tag="">
+    <span className="bh-fact" data-computer-tag="">
       {label}
     </span>
   );
@@ -220,7 +220,7 @@ export function BotOverviewComputers({ snapshot, unavailable, connection, onMana
             {copy.computersTitle}
           </h3>
           {live && rows.length > 0 ? (
-            <span className="bh-chip" data-tone="compact" data-chrome-chip="count" data-computers-count="">
+            <span data-computers-count="" className="bh-section-count">
               {fillCopy(copy.computersOnlineCount, { online, total: rows.length })}
             </span>
           ) : (

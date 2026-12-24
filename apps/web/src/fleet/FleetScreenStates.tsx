@@ -3,7 +3,7 @@ import type { CSSProperties } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { formatFleetErrorMessage } from "./fleetErrorFormat.ts";
 import "../motion/microMotion.css";
-import { CARD_SURFACE } from "../cardSurface.ts";
+import { CARD_SURFACE, STRIP_SURFACE } from "../cardSurface.ts";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
 const INK = "var(--goat2-ink, #0D0D0D)";
@@ -38,7 +38,7 @@ export function FleetLoadingSkeleton() {
       >
         <div
           style={{
-            ...CARD_SURFACE,
+            ...STRIP_SURFACE,
             display: "flex",
             gap: 16,
             padding: "10px 14px",

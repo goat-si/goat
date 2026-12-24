@@ -434,7 +434,7 @@ export function V1UsageScreen({
           {selectedMachine && usageScope ? (
             <div
               data-usage-machine-scope={selectedMachine.nodeId}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-(--radius-card) bg-(--surface-card) px-4 py-2.5"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-(--radius-control) bg-(--surface-card) px-4 py-2.5"
             >
               <div className="flex min-w-0 items-center gap-2.5 text-xs">
                 <span

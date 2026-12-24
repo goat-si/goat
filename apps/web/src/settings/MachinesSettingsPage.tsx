@@ -57,7 +57,7 @@ import {
   parseMachinesSubpage,
   type MachinesSubpage,
 } from "./machines/MachinesSubpages.tsx";
-import { CARD_SURFACE } from "../cardSurface.ts";
+import { CARD_SURFACE, STRIP_SURFACE } from "../cardSurface.ts";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
@@ -400,7 +400,7 @@ function Detail({
           role="alert"
           data-peer-connect-error={machine.status.machine.nodeId}
           style={{
-            ...CARD_SURFACE,
+            ...STRIP_SURFACE,
             paddingBlock: 8,
             paddingInline: 12,
             ...mText(12, 16, "var(--goat2-danger-text, #B42318)"),

@@ -261,7 +261,7 @@ function TargetLine({ kind, target }: { readonly kind: string; readonly target: 
   );
 }
 
-function SourceBadge({
+function WaitSource({
   workerThreadId,
   workerLabel,
   botLabel,
@@ -277,10 +277,8 @@ function SourceBadge({
       return (
         <button
           type="button"
-          className="bh-chip"
-          data-tone="compact"
+          className="bh-fact-button"
           data-wait-source="worker"
-          style={{ color: "var(--fg-muted)", cursor: "pointer" }}
           onClick={() => onOpenThread(workerThreadId)}
         >
           {workerLabel}
@@ -288,13 +286,13 @@ function SourceBadge({
       );
     }
     return (
-      <span className="bh-chip" data-tone="compact" data-wait-source="worker" style={{ color: "var(--fg-muted)" }}>
+      <span className="bh-fact" data-wait-source="worker">
         {workerLabel}
       </span>
     );
   }
   return (
-    <span className="bh-chip" data-tone="compact" data-wait-source="bot" style={{ color: "var(--fg-muted)" }}>
+    <span className="bh-fact" data-wait-source="bot">
       {botLabel}
     </span>
   );
@@ -339,17 +337,29 @@ function WaitRow({
               {labelText}
             </span>
           ) : null}
-          <span data-wait-kind-label="" className={labelText ? "bh-chip" : undefined} data-tone={labelText ? "compact" : undefined} style={labelText ? { color: "var(--fg-muted)" } : PRIMARY_TEXT}>
-            {kindText}
-          </span>
-          <TargetLine kind={wait.kind} target={wait.target} />
-          <span style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, minWidth: 0 }}>
-            <SourceBadge
+          {labelText ? null : (
+            <span data-wait-kind-label="" style={PRIMARY_TEXT}>
+              {kindText}
+            </span>
+          )}
+          <span data-wait-facts="" style={{ ...MUTED_TEXT, alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, minWidth: 0 }}>
+            {labelText ? (
+              <>
+                <span data-wait-kind-label="" className="bh-fact">
+                  {kindText}
+                </span>
+                <span aria-hidden="true">·</span>
+              </>
+            ) : null}
+            <WaitSource
               workerThreadId={wait.workerThreadId}
               workerLabel={tr("botHome.waits.sourceWorker")}
               botLabel={tr("botHome.waits.sourceBot")}
               {...(onOpenThread ? { onOpenThread } : {})}
             />
+          </span>
+          <TargetLine kind={wait.kind} target={wait.target} />
+          <span style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, minWidth: 0 }}>
             {expires ? (
               <span data-wait-expiry="" className="bh-tabular" style={FAINT_TEXT}>
                 {tr("botHome.waits.expiresAt", { time: expires })}
@@ -629,7 +639,7 @@ export function ActiveWaitsPanel({
             {tr("botHome.waits.title")}
           </h3>
           {waits.length > 0 ? (
-            <span className="bh-chip" data-tone="compact" data-waits-count="">
+            <span className="bh-section-count" data-waits-count="">
               {waits.length}
             </span>
           ) : null}

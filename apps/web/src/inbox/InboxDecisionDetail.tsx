@@ -296,7 +296,7 @@ function SelectedItemDetail({
           {item.routing.escalation ? (
             <div
               data-inbox-escalation=""
-              className="rounded-(--radius-card) bg-(--surface-card) px-3.5 py-2.5 text-[max(12px,0.75rem)] text-foreground/85"
+              className="rounded-(--radius-control) bg-(--surface-card) px-3.5 py-2.5 text-[max(12px,0.75rem)] text-foreground/85"
             >
               {t("inbox.escalatedBy", {
                 by: item.routing.escalation.by,
@@ -308,7 +308,7 @@ function SelectedItemDetail({
           {item.routing.routedTo === "parent" ? (
             <div
               data-inbox-parent-handling=""
-              className="rounded-(--radius-card) bg-(--surface-card) px-3.5 py-2.5 text-[max(12px,0.75rem)] text-muted-foreground"
+              className="rounded-(--radius-control) bg-(--surface-card) px-3.5 py-2.5 text-[max(12px,0.75rem)] text-muted-foreground"
             >
               {t("inbox.parentHandling", {
                 parent: parentTitle || t("inbox.parentFallback"),
@@ -330,7 +330,7 @@ function SelectedItemDetail({
             <div
               role="status"
               data-inbox-owner-only=""
-              className="rounded-(--radius-card) bg-(--surface-card) px-3.5 py-2.5 text-[max(12px,0.75rem)] text-foreground/85"
+              className="rounded-(--radius-control) bg-(--surface-card) px-3.5 py-2.5 text-[max(12px,0.75rem)] text-foreground/85"
             >
               {t("inbox.answerOnMachine", { machine: ownerOnlyMachine })}
             </div>
