@@ -147,8 +147,7 @@ extension SettingsBotConnectorsModel {
             input.builtIns = builtIns
             input.catalog = catalog
         }
-        input.opensChannels = canOpenBuiltIn(platform: "slack")
-        input.opensSourceControl = canOpenBuiltIn(platform: "github")
+        input.opensChannels = canOpenChannels
         return .make(input)
     }
 

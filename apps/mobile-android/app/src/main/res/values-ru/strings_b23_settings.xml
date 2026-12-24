@@ -238,7 +238,6 @@
     <string name="b23_conn_oauth_state">Параметр state OAuth</string>
     <string name="b23_conn_auth_code">Код авторизации</string>
     <string name="b23_conn_complete_sign_in">Завершить вход</string>
-    <string name="b23_conn_cta_source_control">Открыть управление версиями</string>
     <string name="b23_conn_cta_channels">Открыть каналы</string>
     <string name="b23_conn_built_in">Встроено</string>
     <string name="b23_conn_not_connected">Не подключено</string>

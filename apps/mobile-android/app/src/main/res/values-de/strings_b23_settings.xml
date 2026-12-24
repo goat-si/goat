@@ -238,7 +238,6 @@
     <string name="b23_conn_oauth_state">OAuth-State</string>
     <string name="b23_conn_auth_code">Autorisierungscode</string>
     <string name="b23_conn_complete_sign_in">Anmeldung abschließen</string>
-    <string name="b23_conn_cta_source_control">Versionsverwaltung öffnen</string>
     <string name="b23_conn_cta_channels">Kanäle öffnen</string>
     <string name="b23_conn_built_in">Integriert</string>
     <string name="b23_conn_not_connected">Nicht verbunden</string>

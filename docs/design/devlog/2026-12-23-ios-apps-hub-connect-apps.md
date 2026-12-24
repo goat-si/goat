@@ -51,7 +51,7 @@ header is one row.
 ## Open Gaps
 
 - An expired session can still read as connected, because the host updates only its token record. The dot misses it.
-- A channel (Slack, Discord, Telegram, GitHub) reads as connected when its connection is enabled on the host.
+- A channel (Slack, Discord, Telegram) reads as connected when its connection is enabled on the host.
 - An app connected from another device before this version has no consent record on the phone, so the phone does not ask
   about it. The host has to enforce the policy there.
 - The host fields and both consent calls are tested against made-up answers only, until the host lane lands.

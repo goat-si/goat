@@ -348,8 +348,7 @@ class ConnectAppsScreenTest {
         ui.type("Search apps", "github")
         assertTrue(ui.has("GitHub server") && ui.has("Works with your code and reviews."))
         ui.type("Search apps", "")
-        ui.click("1 connected")
-        assertTrue(ui.has("GitHub server"))
+        assertFalse("The GitHub sign-in is not counted", ui.has("1 connected"))
     }
 
     @Test
@@ -519,15 +518,29 @@ class ConnectAppsScreenTest {
         }
     }
 
+    /** [computer] is an older one, which still sends GitHub. */
+    @Test
+    fun gitHubIsNoRowInTheList() = runTest {
+        for (dark in listOf(false, true)) {
+            val ui = show(computer { put("channels", JSONArray(listOf(Wire.channel("github", true), Wire.channel("slack", true)))) }, dark)
+            ui.await("the apps") { ui.has("Notion") }
+            ui.capture("apps-older-computer-${if (dark) "dark" else "light"}")
+            assertTrue("Only Slack counts: ${ui.texts()}", ui.has("1 connected"))
+            ui.type("Search apps", "github")
+            ui.capture("apps-older-computer-search-${if (dark) "dark" else "light"}")
+            assertFalse("${ui.texts()}", ui.has("GitHub") || ui.canClick("GitHub, Connected"))
+        }
+    }
+
     @Test
     fun channelsOpenTheirOwnPages() = runTest {
         val ui = show(computer())
         ui.await("the apps") { ui.has("Slack") }
         ui.scrollTo("Slack")
         ui.click("Slack, Connect")
-        ui.scrollTo("GitHub")
-        ui.click("GitHub, Connect")
-        assertEquals(listOf(SettingsRoute.CHANNELS, SettingsRoute.SOURCE_CONTROL), opened)
+        assertEquals(listOf(SettingsRoute.CHANNELS), opened)
+        ui.type("Search apps", "github")
+        assertFalse("GitHub is under Source Control: ${ui.texts()}", ui.has("GitHub") || ui.canClick("GitHub, Connect"))
     }
 
     @Test
