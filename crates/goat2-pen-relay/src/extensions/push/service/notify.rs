@@ -583,6 +583,7 @@ impl Shared {
         };
         // Queued, then unregistered or erased: the phone no longer asked for it.
         if !self.is_registered(&job) {
+            bump(&self.counters.dropped);
             return;
         }
         let send =

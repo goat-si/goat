@@ -42,8 +42,10 @@ pub trait SocketKicks: Send + Sync {
     fn has_competing_owner_socket(&self, account_id: &str, lineage_id: &str) -> bool;
 
     /// `eraseAccount`: permanently deletes a deleted account's push registrations, in memory and in the push store. Fails
-    /// with [`RevocationError::PushErase`] while the store's files could not be rewritten. A relay without a push service
-    /// has none.
+    /// with [`RevocationError::PushErase`] while the store's files could not be rewritten.
+    ///
+    /// The default erases nothing. It is only for a relay without a push service ([`NoSockets`], tests); the relay core
+    /// implements it.
     fn erase_push_account(&self, account_id: &str) -> Result<(), RevocationError> {
         let _ = account_id;
         Ok(())

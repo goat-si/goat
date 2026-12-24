@@ -18,7 +18,8 @@ disk, and sends them nothing more (App Store 5.1.1(v), Google Play account delet
 
 - Only the reason `account_deleted` erases. Any other revocation of an account keeps its registrations.
 - The erase drops the registrations from memory, journals a `del` for each and rewrites the snapshot, so neither file holds a
-  token afterwards. It also rewrites when memory holds nothing but the files may (an earlier unregister or a failed erase).
+  token afterwards. It also rewrites when memory holds nothing but the files may (an earlier unregister, a failed erase, or a
+  refused register that could not be cut from a broken journal).
 - A store that cannot be rewritten answers 503, and the background sweep retries until it can. A full revocation store still answers 507 and
   still erases.
 - A register checks that no account was erased since its entitlement was verified, and verifies again if one was.
@@ -40,8 +41,8 @@ NOT RUN: a deletion against a deployed relay, live APNs or FCM.
 
 ## Open Gaps
 
-1. goat-cloud sends the deletion once. A relay that is down or unreachable at that moment keeps the registrations until the event is sent
-   again. goat-cloud should retry until each relay answers 200, or relays should read its revocation feed at start-up.
+1. goat-cloud sends the deletion once. A relay that is down, unreachable or shutting down (503) at that moment, or that crashes before it
+   has rewritten its files, can keep or bring back the registrations until the event is sent again. goat-cloud should retry until each relay answers 200, or relays should read its revocation feed at start-up.
 2. Relays keep revocations in memory only. After a restart, an entitlement issued before the deletion works until it expires (at most 60
    minutes) and could register a phone again, unless the event is sent again.
 3. An event past its `expiresAt` is refused (400), so sending an old one again needs a new `expiresAt`.

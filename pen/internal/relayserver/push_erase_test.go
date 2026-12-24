@@ -173,6 +173,9 @@ func TestAccountDeletedDropsQueuedAlerts(t *testing.T) {
 	if ev := started(); ev != "other-2" {
 		t.Errorf("delivery %s started for a deleted account", ev)
 	}
+	if n := e.push.Stats().Dropped; n != 1 {
+		t.Errorf("%d alerts counted as dropped, want 1", n)
+	}
 	close(bp.release)
 }
 

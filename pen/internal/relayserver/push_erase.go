@@ -45,14 +45,15 @@ func (p *PushService) eraseAccount(account string) error {
 	if closed {
 		return ErrPushErase
 	}
-	// Without a journal entry since the last rewrite the snapshot is exactly what memory held. Otherwise the files may
-	// hold a token of this account that memory no longer does (an earlier unregister, prune or failed erase).
-	if len(dels) == 0 && p.journaled == 0 && !p.eraseUnsaved.Load() {
+	// With nothing written to the journal since the last rewrite the files hold exactly what memory did. Otherwise they may
+	// hold a token of this account that memory does not: an earlier unregister, prune or failed erase, or a register that
+	// was refused and could not be cut from the journal again (journalBroken).
+	if len(dels) == 0 && p.journaled == 0 && !p.journalBroken && !p.eraseUnsaved.Load() {
 		return nil
 	}
 	if len(dels) > 0 {
-		// Covers a crash after the snapshot is replaced and before the journal is emptied. When it fails the rewrite
-		// below still removes the registrations, so its error does not matter here (it is counted).
+		// Covers a crash after the snapshot is replaced and before the journal is emptied. When it fails (it is counted)
+		// only that short window stays open: the rewrite below still removes the registrations.
 		_ = p.appendJournalIOLocked(dels...)
 	}
 	if err := p.compactStoreIOLocked(); err != nil {
@@ -84,7 +85,7 @@ func (p *PushService) removeStaleSnapshots() error {
 		return nil // opening the store reports a directory that cannot be used
 	}
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "."+filepath.Base(p.c.StorePath)+".tmp-") {
+		if e.Type().IsRegular() && strings.HasPrefix(e.Name(), "."+filepath.Base(p.c.StorePath)+".tmp-") {
 			if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}

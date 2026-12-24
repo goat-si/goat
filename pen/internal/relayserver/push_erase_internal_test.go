@@ -120,6 +120,59 @@ func TestPushEraseWorksWithABrokenJournal(t *testing.T) {
 	}
 }
 
+// The refused register's record could not be cut from the journal again, and memory holds nothing: the erase must still
+// rewrite the files, or a restart loads that record.
+func TestPushEraseRewritesAfterARefusedRegisterStayedInTheJournal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "push.json")
+	p := newDurableStore(t, path, 1000)
+	failSyncs(p, p.journalPath(), 2)
+	if err := durableRegister(p, "dev-1"); !errors.Is(err, errPushStore) {
+		t.Fatalf("register: %v, want errPushStore", err)
+	}
+	// Whether the record is still in the file after a failed cut is up to the disk; here it is.
+	if err := os.WriteFile(p.journalPath(), []byte("{\"op\":\"put\",\"pushToken\":\"tok-dev-1\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.eraseAccount(durableAccount); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(durableStoreText(t, path), "tok-dev-1") {
+		t.Fatal("the refused register is still on disk")
+	}
+}
+
+// Append and rewrite both fail with an empty journal: a repeated event must not claim success either.
+func TestPushEraseRepeatedAfterEveryWriteFailed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "push.json")
+	p := newDurableStore(t, path, 1) // each register is folded into the snapshot at once
+	if err := durableRegister(p, "dev-1"); err != nil {
+		t.Fatal(err)
+	}
+	failSnapshots(p, path)
+	failSyncs(p, p.journalPath(), 1)
+	for i := 0; i < 2; i++ {
+		if err := p.eraseAccount(durableAccount); !errors.Is(err, ErrPushErase) {
+			t.Fatalf("erase %d: %v, want ErrPushErase", i, err)
+		}
+	}
+}
+
+// An erased registration leaves the usual tombstone, so an older signed register stays refused.
+func TestPushEraseLeavesReplayTombstones(t *testing.T) {
+	p := newDurableStore(t, filepath.Join(t.TempDir(), "push.json"), 1000)
+	if err := durableRegister(p, "dev-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.eraseAccount(durableAccount); err != nil {
+		t.Fatal(err)
+	}
+	_, err := p.register(pushRegistration{account: durableAccount, device: "dev-1", platform: PushPlatformIOS, env: PushEnvProduction,
+		token: "tok-dev-1", owner: durableOwner, tsMs: p.now().UnixMilli(), erasures: p.erasures.Load()})
+	if !errors.Is(err, errPushStale) {
+		t.Fatalf("replayed register: %v, want errPushStale", err)
+	}
+}
+
 // A crash after the snapshot is replaced and before the journal is emptied replays the whole journal: the erase's own
 // entries keep the registration gone.
 func TestPushEraseSurvivesACrashBeforeTheJournalIsEmptied(t *testing.T) {
@@ -255,6 +308,10 @@ func TestPushStartupRemovesLeftoverSnapshots(t *testing.T) {
 		if err := os.WriteFile(f, []byte("tok"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// Not a file of ours: no reason to stop the relay from starting.
+	if err := os.MkdirAll(filepath.Join(dir, ".push.json.tmp-dir", "x"), 0o700); err != nil {
+		t.Fatal(err)
 	}
 	newDurableStore(t, path, 1000)
 	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {

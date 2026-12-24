@@ -286,6 +286,25 @@ async fn a_replayed_account_deleted_erases_stored_registrations() {
     let _ = e.push.close().await;
 }
 
+/// A failed store write is answered 503, the registration is gone from memory all the same, and sending the event again
+/// once writes work erases the files.
+#[tokio::test]
+async fn a_store_that_cannot_be_rewritten_answers_503() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("push.json");
+    let e = env(&store, 0).await;
+    assert_eq!(e.register(DELETED, "dev-1", DELETED_TOKEN).await.0, 200);
+    // A directory that is not empty cannot be replaced by the new snapshot.
+    std::fs::remove_file(&store).unwrap();
+    std::fs::create_dir_all(store.join("in-the-way")).unwrap();
+    assert_eq!(e.revoke(DELETED, "account_deleted").await, 503);
+    assert_eq!(e.push.stats().registered, 0);
+    std::fs::remove_dir_all(&store).unwrap();
+    assert_eq!(e.revoke(DELETED, "account_deleted").await, 200);
+    assert!(!store_text(&store).contains(DELETED_TOKEN));
+    let _ = e.push.close().await;
+}
+
 #[tokio::test]
 async fn a_full_revocation_store_still_erases() {
     let dir = tempfile::tempdir().unwrap();

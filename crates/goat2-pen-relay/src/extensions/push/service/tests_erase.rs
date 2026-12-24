@@ -67,6 +67,19 @@ fn disk(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap() + &std::fs::read_to_string(journal).unwrap()
 }
 
+/// Makes the next `n` flushes of the journal fail.
+fn fail_syncs(p: &PushService, n: i32) {
+    let (left, journal) = (AtomicI32::new(n), p.journal_path());
+    p.set_hooks(move |h| {
+        h.sync = Some(Arc::new(move |at: &Path, f: &std::fs::File| {
+            if at == journal && left.fetch_sub(1, Ordering::SeqCst) > 0 {
+                return Err(std::io::Error::other("injected I/O failure"));
+            }
+            f.sync_all()
+        }));
+    });
+}
+
 /// A second service on a copy of the store's files as they are on disk now.
 fn restart(path: &Path, tmp: &Path) -> PushService {
     let dst = tmp.join("push.json");
@@ -142,19 +155,57 @@ async fn erase_works_with_a_broken_journal() {
     let path = dir.path().join("push.json");
     let p = stored(&path);
     register(&p, ACCT, "dev-1");
-    let (left, journal) = (AtomicI32::new(2), p.journal_path());
-    p.set_hooks(move |h| {
-        h.sync = Some(Arc::new(move |at: &Path, f: &std::fs::File| {
-            if at == journal && left.fetch_sub(1, Ordering::SeqCst) > 0 {
-                return Err(std::io::Error::other("injected I/O failure"));
-            }
-            f.sync_all()
-        }));
-    });
+    fail_syncs(&p, 2);
     let refused = p.register(reg(&p, ACCT, "dev-2"));
     assert_eq!(refused, Err(RegistryError::Store));
     p.erase_account(ACCT).unwrap();
     assert!(!disk(&path).contains("tok-"), "token still on disk");
+}
+
+/// The refused register's record could not be cut from the journal again, and memory holds nothing: the erase must
+/// still rewrite the files, or a restart loads that record.
+#[tokio::test]
+async fn erase_rewrites_after_a_refused_register_stayed_in_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("push.json");
+    let p = stored(&path);
+    fail_syncs(&p, 2);
+    let refused = p.register(reg(&p, ACCT, "dev-1"));
+    assert_eq!(refused, Err(RegistryError::Store));
+    // Whether the record is still in the file after a failed cut is up to the disk; here it is.
+    let record = "{\"op\":\"put\",\"pushToken\":\"tok-1\"}\n";
+    std::fs::write(p.journal_path(), record).unwrap();
+    p.erase_account(ACCT).unwrap();
+    assert!(!disk(&path).contains("tok-"), "token still on disk");
+}
+
+/// Append and rewrite both fail with an empty journal: a repeated event must not claim success either.
+#[tokio::test]
+async fn erase_repeated_after_every_write_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = stored(&dir.path().join("push.json"));
+    register(&p, ACCT, "dev-1");
+    p.shared
+        .compact_store(&mut lock(&p.shared.journal))
+        .unwrap();
+    fail_syncs(&p, 1);
+    p.set_hooks(|h| {
+        h.write_atomic = Some(Arc::new(|_: &Path, _: &[u8]| {
+            Err(std::io::Error::other("injected I/O failure"))
+        }));
+    });
+    assert_eq!(p.erase_account(ACCT), Err(EraseUnsaved));
+    assert_eq!(p.erase_account(ACCT), Err(EraseUnsaved));
+}
+
+/// An erased registration leaves the usual tombstone, so an older signed register stays refused.
+#[tokio::test]
+async fn erase_leaves_replay_tombstones() {
+    let p = service(None, FakeProvider::new());
+    register(&p, ACCT, "dev-1");
+    p.erase_account(ACCT).unwrap();
+    let replayed = p.register(reg(&p, ACCT, "dev-1"));
+    assert_eq!(replayed, Err(RegistryError::Stale));
 }
 
 /// A crash after the snapshot is replaced and before the journal is emptied replays the whole journal: the erase's own
@@ -218,6 +269,7 @@ async fn erase_drops_queued_and_coalesced_alerts() {
     );
     provider.release_one();
     assert_eq!(provider.started().await, "other-2");
+    assert_eq!(p.stats().dropped, 1);
     provider.release_one();
 }
 
@@ -273,6 +325,8 @@ async fn startup_removes_leftover_snapshots() {
     let other = dir.path().join(".other.json.tmp-123");
     std::fs::write(&stale, "tok").unwrap();
     std::fs::write(&other, "tok").unwrap();
+    // Not a file of ours: no reason to stop the relay from starting.
+    std::fs::create_dir_all(dir.path().join(".push.json.tmp-dir/x")).unwrap();
     let _p = stored(&dir.path().join("push.json"));
     assert!(!stale.exists() && other.exists());
 }

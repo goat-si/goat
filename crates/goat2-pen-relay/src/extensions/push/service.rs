@@ -218,7 +218,7 @@ pub struct PushStats {
     pub coalesced: u64,
     pub duplicate: u64,
     pub rate_limited: u64,
-    /// The delivery queue was full.
+    /// The delivery queue was full, or the registration was gone before its turn.
     pub dropped: u64,
     /// Notify requests refused 429 by the per-host limit.
     pub host_limited: u64,

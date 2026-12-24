@@ -154,7 +154,7 @@ type PushStats struct {
 	Coalesced    int64
 	Duplicate    int64
 	RateLimited  int64
-	Dropped      int64 // delivery queue full
+	Dropped      int64 // delivery queue full, or the registration was gone before its turn
 	HostLimited  int64 // notify requests refused 429
 	SaveFailures int64
 }
@@ -1027,6 +1027,7 @@ func (p *PushService) deliver(j pushJob) {
 	registered := p.devices[j.key] == j.dev
 	p.mu.Unlock()
 	if !registered {
+		p.dropped.Add(1)
 		return
 	}
 	ctx, cancel := context.WithTimeout(p.ctx, p.c.SendTimeout)

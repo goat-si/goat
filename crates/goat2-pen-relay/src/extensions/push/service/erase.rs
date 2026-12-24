@@ -55,14 +55,15 @@ impl Shared {
         if closed {
             return Err(EraseUnsaved);
         }
-        // Without a journal entry since the last rewrite the snapshot is exactly what memory held. Otherwise the files
-        // may hold a token of this account that memory no longer does (an earlier unregister, prune or failed erase).
-        if dels.is_empty() && journal.journaled == 0 && !self.erase_unsaved.load(Ordering::Acquire)
-        {
+        // With nothing written to the journal since the last rewrite the files hold exactly what memory did. Otherwise
+        // they may hold a token of this account that memory does not: an earlier unregister, prune or failed erase, or a
+        // register that was refused and could not be cut from the journal again (`broken`).
+        let clean = journal.journaled == 0 && !journal.broken && !self.erase_pending();
+        if dels.is_empty() && clean {
             return Ok(());
         }
-        // Covers a crash after the snapshot is replaced and before the journal is emptied. When it fails the rewrite
-        // below still removes the registrations, so its error does not matter here (it is counted).
+        // Covers a crash after the snapshot is replaced and before the journal is emptied. When it fails (it
+        // is counted) only that short window stays open: the rewrite below still removes the registrations.
         let _ = self.append_journal_all(&mut journal, &dels);
         self.compact_store(&mut journal).map_err(|_| {
             bump(&self.counters.save_failures);
@@ -95,7 +96,8 @@ impl Shared {
             return Ok(());
         };
         for e in entries.flatten() {
-            if !e.file_name().to_string_lossy().starts_with(&prefix) {
+            let regular = e.file_type().is_ok_and(|t| t.is_file());
+            if !regular || !e.file_name().to_string_lossy().starts_with(&prefix) {
                 continue;
             }
             match std::fs::remove_file(e.path()) {
