@@ -104,7 +104,9 @@ use goat2_host_ports::core::queue_revision::QueueHoldStore;
 use goat2_host_service::host_process::group_rss_snapshot as read_os_group_rss_snapshot;
 use host_adapters::{HostMemoryLabels, RegistryUsage, SignInValues};
 use host_options::platform_sandbox_probe;
-pub use host_options::{HostOptions, SandboxProbeRunner, StartDispatchHook, StopRequestHook};
+pub use host_options::{
+    HostOptions, ImageToolsPort, SandboxProbeRunner, StartDispatchHook, StopRequestHook,
+};
 pub use queued_start::QueuedStart;
 
 use std::collections::{HashMap, HashSet};

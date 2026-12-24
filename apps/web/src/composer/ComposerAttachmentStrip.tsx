@@ -180,7 +180,7 @@ export function ComposerAttachmentStrip(props: {
                               {t("composer.snapshotWindow", { name: snapShotContext.windowTitle })}
                             </div>
                           ) : null}
-                          <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded border border-border/70 bg-muted/45 p-2 font-mono text-2xs leading-4 text-foreground">
+                          <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-sm border border-border/70 bg-muted/45 p-2 font-mono text-2xs leading-4 text-foreground">
                             {snapShotContext.accessibilitySummary}
                           </pre>
                         </div>
@@ -218,7 +218,7 @@ export function ComposerAttachmentStrip(props: {
                       <span
                         role="img"
                         aria-label={image.reason ?? t("composer.attachmentFailed")}
-                        className="absolute bottom-1 left-1 inline-flex items-center justify-center rounded bg-background/85 p-0.5 text-destructive"
+                        className="absolute bottom-1 left-1 inline-flex items-center justify-center rounded-sm bg-background/85 p-0.5 text-destructive"
                       >
                         <CircleAlertIcon className="size-3" />
                       </span>
@@ -330,7 +330,7 @@ export function ComposerAttachmentStrip(props: {
                         <span
                           role="img"
                           aria-label={video.reason ?? t("composer.attachmentFailed")}
-                          className="absolute bottom-1 left-1 inline-flex items-center justify-center rounded bg-background/85 p-0.5 text-destructive"
+                          className="absolute bottom-1 left-1 inline-flex items-center justify-center rounded-sm bg-background/85 p-0.5 text-destructive"
                         >
                           <CircleAlertIcon className="size-3" />
                         </span>
@@ -399,7 +399,7 @@ export function ComposerAttachmentStrip(props: {
                       render={
                         <span
                           data-audio-path-only-badge="true"
-                          className="shrink-0 rounded border border-border/70 bg-muted/60 px-1.5 py-0.5 text-3xs text-secondary-label"
+                          className="shrink-0 rounded-sm border border-border/70 bg-muted/60 px-1.5 py-0.5 text-3xs text-secondary-label"
                         >
                           {t("composer.audioPathOnly")}
                         </span>

@@ -28,6 +28,7 @@ pub(super) fn make_sized_item(run: &str, id: &str, text: String) -> LogEvent {
         item: serde_json::from_value(value).unwrap(),
         engine_locator: None,
         blob: None,
+        full_item: None,
     }))
 }
 

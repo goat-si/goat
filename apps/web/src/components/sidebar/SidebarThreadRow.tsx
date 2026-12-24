@@ -132,6 +132,7 @@ import { MiddleTruncate } from "../ui/middle-truncate";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 import { PersistenceIcon } from "../../providers/PersistenceToggle.tsx";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
+import "../../i18n/groups/threadView.ts";
 
 // Retain each trigger's Base UI root; keep a popup mounted after its first open for exit transitions.
 function RowTooltip({ children, popup, disabled }: {
@@ -641,49 +642,49 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const topStatus =
     status === "working"
       ? {
-          label: sidebarWorkingLabel(thread.runtime?.status, thread.goal?.status === "active"),
+          label: sidebarWorkingLabel(thread.runtime?.status, thread.goal?.status === "active", translate),
           icon: "working" as const,
           className: "text-muted-foreground",
         }
       : status === "waiting"
         ? {
-            label: "Waiting",
+            label: translate("sidebar.sections.status.waiting"),
             icon: "waiting" as const,
             className: "text-muted-foreground",
           }
         : status === "approval"
           ? {
-              label: "Approval",
+              label: translate("threadView.rowApproval"),
               icon: "approval" as const,
               className: "text-(--fg-primary)",
             }
           : status === "input"
             ? {
-                label: "Input",
+                label: translate("threadView.rowInput"),
                 icon: "input" as const,
                 className: "text-(--fg-primary)",
               }
             : status === "request"
               ? {
-                  label: "Request",
+                  label: translate("threadView.rowRequest"),
                   icon: "request" as const,
                   className: "text-(--fg-primary)",
                 }
               : status === "limited"
                 ? {
-                    label: "Limited",
+                    label: translate("threadView.rowLimited"),
                     icon: "failed" as const,
                     className: "text-muted-foreground",
                   }
                 : status === "failed"
                   ? {
-                      label: "Failed",
+                      label: translate("sidebar.sections.status.failed"),
                       icon: "failed" as const,
                       className: "text-muted-foreground",
                     }
                   : isWoke
                     ? {
-                        label: "Woke",
+                        label: translate("sidebar.row.woke"),
                         icon: "woke" as const,
                         className: "text-warning-foreground",
                       }
@@ -916,7 +917,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
 
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
-    statusLabel: topStatus?.label ?? (isUnread ? "Unread" : isCompletedDone ? "Done" : null),
+    statusLabel: topStatus?.label ?? (isUnread ? translate("threadView.rowUnread") : isCompletedDone ? translate("sidebar.sections.status.done") : null),
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
   });

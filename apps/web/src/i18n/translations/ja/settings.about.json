@@ -23,7 +23,6 @@
   "settings.about.licenses.sourceTitle": "プロジェクトソース",
   "settings.about.licenses.title": "サードパーティ通知",
   "settings.about.licenses.unavailableTitle": "オープンソース通知を表示できません",
-  "settings.about.manualDownload": "GitHub から v{version} をダウンロード",
   "settings.about.noBuildStamp": "ビルドの詳細は、デスクトップアプリ以外では利用できません。",
   "settings.about.openSourceDescription": "GOAT が使用する依存ライブラリ、素材、オプションツールに関する通知です。",
   "settings.about.openSourceTitle": "オープンソースライセンス",

@@ -32,6 +32,7 @@ fn item(seq: u64, body: TurnItemBody, blob: Option<BlobRef>) -> LogLine {
             },
             engine_locator: None,
             blob,
+            full_item: None,
         })),
     )
 }

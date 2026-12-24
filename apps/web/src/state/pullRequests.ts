@@ -50,6 +50,7 @@ import { watchPullRequestRefreshRevision } from "../forge/pullRequestRefreshRevi
 import { GOAT2_SCRATCH_ROOT, listedProjects, newThreadProject, readNewThreadDraft } from "../newThreadDraft";
 import { currentPalettePort } from "../palette/palettePort";
 import { timelineHostAtom } from "../timeline/hostItems";
+import { webT } from "../i18n/index.ts";
 
 const PULL_REQUEST_IDLE_TTL_MS = 5_000;
 const DEFAULT_FORGE_HOST = "github.com";
@@ -668,7 +669,7 @@ const detailAtomFamily = Atom.family((serialized: string) => {
               if (keepShown()) return;
               get.setSelf(
                 AsyncResult.failure(
-                  Cause.fail(new Error(result.error?.message ?? "Could not load pull request.")),
+                  Cause.fail(new Error(result.error?.message ?? webT("forge.prLoadFailed"))),
                 ),
               );
               return;

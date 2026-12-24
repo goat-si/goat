@@ -332,6 +332,7 @@ async fn a_worktree_goat_creates_is_not_hashed_on_every_read() {
         gate_post_checkout_hook: false,
         reuse_existing_branch: false,
         adopt_existing_checkout: true,
+        link_project_directories: true,
         carry_snapshot: None,
         carry_snapshot_oid: None,
     };

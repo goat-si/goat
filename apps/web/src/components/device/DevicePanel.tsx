@@ -30,7 +30,7 @@ import { toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
 import { readDevicePhysicalMeta } from "~/state/device";
-import { formatEnvironmentQueryError } from "~/state/query";
+import { deviceErrorText, formatDeviceError } from "~/device/deviceErrorText";
 import { DeviceLoadingView } from "./DeviceLoadingView";
 import { DEVICE_MODEL_SOURCES_URL } from "./deviceModels";
 import { DeviceOwnership } from "./DeviceOwnership";
@@ -39,6 +39,7 @@ import { DeviceWorkspace } from "./DeviceWorkspace";
 import { PreviewPanelShell, type PreviewPanelMode } from "../preview/PreviewPanelShell";
 import { DeviceAgentAccessBar, DeviceRuntimeAuthBanner } from "~/device/DevicePanelBanners";
 import { deviceKey, useDevicePanelController } from "~/device/useDevicePanelController";
+import "../../i18n/groups/surfaceView.ts";
 
 const platformLabelKey = (platform: DevicePlatform, devices: readonly DeviceSummary[]) =>
   platform === "ios"
@@ -108,8 +109,7 @@ export function DevicePanel(props: {
           <DeviceHostUpdates state={state} environmentId={environmentId} />
           {bootingDevices.length > 0 ? (
             <div role="status" className="border-b px-3 py-2 text-xs text-muted-foreground">
-              Starting {bootingDevices.map((device) => device.name).join(", ")}… This can take a
-              minute.
+              {t("surfaceView.startingDevices", { names: bootingDevices.map((device) => device.name).join(", ") })}
             </div>
           ) : null}
           {operationError ? (
@@ -166,7 +166,7 @@ export function DevicePanel(props: {
               device={activeDevice}
               hostKind={state.hosts.find((host) => host.id === activeDevice.hostId)?.kind}
               hostLabel={
-                state.hosts.find((host) => host.id === activeDevice.hostId)?.label ?? "Device host"
+                state.hosts.find((host) => host.id === activeDevice.hostId)?.label ?? t("rightPanel.deviceHost")
               }
               hostDiagnostics={diagnostics.find(({ hostId }) => hostId === activeDevice.hostId)?.detail}
               visible={props.visible}
@@ -177,28 +177,28 @@ export function DevicePanel(props: {
             />
           ) : loading ? (
             <DeviceLoadingView
-              name={pendingDevice?.name ?? "Devices"}
+              name={pendingDevice?.name ?? t("surfaceView.devices")}
               description={
                 pendingDevice
-                  ? `${state.hosts.find((host) => host.id === pendingDevice.hostId)?.label ?? "Device host"} · ${pendingDevice.version}`
+                  ? `${state.hosts.find((host) => host.id === pendingDevice.hostId)?.label ?? t("rightPanel.deviceHost")} · ${pendingDevice.version}`
                   : ""
               }
               stage="opening"
               message={
-                loadError ??
+                (loadError === null ? null : deviceErrorText(loadError, t)) ??
                 (pendingDevice
                   ? pendingDevice.booted
-                    ? "Opening device…"
-                    : "Starting device…"
+                    ? t("surfaceView.openingDevice")
+                    : t("surfaceView.startingDevice")
                   : state.hostStatus === "installing"
                     ? t("settings.deviceSettings.checking")
-                    : "Finding devices…")
+                    : t("surfaceView.findingDevices"))
               }
               error={loadError !== null}
             >
               {loadError !== null ? (
                 <Button size="sm" variant="outline" onClick={refreshState}>
-                  Retry
+                  {t("pulls.retry")}
                 </Button>
               ) : null}
             </DeviceLoadingView>
@@ -219,7 +219,7 @@ export function DevicePanel(props: {
                     >
                       {state.hostStatus === "failed"
                         ? state.hostStatusDetail?.trim() || t("settings.deviceSettings.attention")
-                        : "No simulators, emulators, or connected physical devices were found."}
+                        : t("surfaceView.noDevices")}
                     </p>
                   </>
                 ) : null}
@@ -250,7 +250,7 @@ export function DevicePanel(props: {
                                     {device.name}
                                   </span>
                                   <span className="truncate text-xs text-muted-foreground">
-                                    {`${state.hosts.find((host) => host.id === device.hostId)?.label ?? "This machine"} · ${device.version} · ${t(device.booted ? "deviceUi.running" : "deviceUi.stopped")}`}
+                                    {`${state.hosts.find((host) => host.id === device.hostId)?.label ?? t("fleet.sidebar.thisMachine")} · ${device.version} · ${t(device.booted ? "deviceUi.running" : "deviceUi.stopped")}`}
                                   </span>
                                   {device.physical ? <span className="inline-flex self-start items-center gap-1 rounded-full border px-2 py-0.5 text-xs">{t("deviceUi.physical")}{meta.transport ? ` · ${meta.transport === "usb" ? "USB" : "Wi-Fi"}` : ""}{meta.paused === true ? ` · ${t("settings.deviceSettings.devicePaused")}` : ""}</span> : meta.paused === true ? <span className="inline-flex self-start items-center gap-1 rounded-full border px-2 py-0.5 text-xs">{t("settings.deviceSettings.devicePaused")}</span> : null}
                                   <DeviceOwnership
@@ -266,17 +266,17 @@ export function DevicePanel(props: {
                                       variant="destructive-outline"
                                       size="sm"
                                       disabled={busyRow}
-                                      aria-label={`Confirm erase ${device.name}`}
+                                      aria-label={t("surfaceView.confirmErase", { name: device.name })}
                                       onClick={() => void eraseDevice(device)}
                                     >
-                                      Erase
+                                      {t("surfaceView.erase")}
                                     </Button>
                                     <Button
                                       variant="ghost"
                                       size="sm"
                                       onClick={() => setConfirmEraseKey(null)}
                                     >
-                                      Cancel
+                                      {t("desktop.cancel")}
                                     </Button>
                                   </div>
                                 ) : (
@@ -296,7 +296,7 @@ export function DevicePanel(props: {
                                               toastManager.add({
                                                 type: "error",
                                                 title: t("deviceUi.resumeFailed", { device: device.name }),
-                                                description: formatEnvironmentQueryError(result.cause),
+                                                description: formatDeviceError(result.cause),
                                               });
                                             }
                                           })
@@ -320,7 +320,7 @@ export function DevicePanel(props: {
                                               toastManager.add({
                                                 type: "error",
                                                 title: t("deviceUi.resumeFailed", { device: device.name }),
-                                                description: formatEnvironmentQueryError(result.cause),
+                                                description: formatDeviceError(result.cause),
                                               });
                                             }
                                           })
@@ -330,7 +330,7 @@ export function DevicePanel(props: {
                                       </Button>
                                     ) : null}
                                     {meta.wirelessAdb ? (
-                                      <Button variant="outline" size="sm" disabled={!canConfigure || busyRow || physicalPending.has(key)} onClick={() => void runPhysicalAction(device, async () => { const result = await disconnect({ environmentId, input: { address: device.id } }); if (result._tag === "Failure") setStopError(formatEnvironmentQueryError(result.cause)); })}>{t("deviceUi.disconnect")}</Button>
+                                      <Button variant="outline" size="sm" disabled={!canConfigure || busyRow || physicalPending.has(key)} onClick={() => void runPhysicalAction(device, async () => { const result = await disconnect({ environmentId, input: { address: device.id } }); if (result._tag === "Failure") setStopError(formatDeviceError(result.cause)); })}>{t("deviceUi.disconnect")}</Button>
                                     ) : null}
                                     {device.physical && device.platform === "ios" && meta.allowControl !== null ? (
                                       <Button
@@ -343,7 +343,7 @@ export function DevicePanel(props: {
                                               environmentId,
                                               input: { udid: device.id, allowControl: !meta.allowControl },
                                             });
-                                            if (result._tag === "Failure") setStopError(formatEnvironmentQueryError(result.cause));
+                                            if (result._tag === "Failure") setStopError(formatDeviceError(result.cause));
                                           })
                                         }
                                       >
@@ -361,7 +361,7 @@ export function DevicePanel(props: {
                                               environmentId,
                                               input: { serial: device.id, allowControl: !meta.allowControl, hostId: device.hostId },
                                             });
-                                            if (result._tag === "Failure") setStopError(formatEnvironmentQueryError(result.cause));
+                                            if (result._tag === "Failure") setStopError(formatDeviceError(result.cause));
                                           })
                                         }
                                       >
@@ -387,7 +387,7 @@ export function DevicePanel(props: {
                                                       environmentId,
                                                       input: { udid: device.id },
                                                     });
-                                                    if (result._tag === "Failure") setStopError(formatEnvironmentQueryError(result.cause));
+                                                    if (result._tag === "Failure") setStopError(formatDeviceError(result.cause));
                                                   })
                                                 }
                                               />
@@ -409,14 +409,14 @@ export function DevicePanel(props: {
                                               variant="outline"
                                               size="icon-sm"
                                               disabled={busyRow}
-                                              aria-label={`Erase ${device.name}`}
+                                              aria-label={t("surfaceView.eraseNamed", { name: device.name })}
                                               onClick={() => setConfirmEraseKey(key)}
                                             />
                                           }
                                         >
                                           {isErasing(device) ? <Spinner size="xs" /> : <Trash />}
                                         </TooltipTrigger>
-                                        <TooltipPopup>Erase simulator</TooltipPopup>
+                                        <TooltipPopup>{t("surfaceView.eraseSimulator")}</TooltipPopup>
                                       </Tooltip>
                                     ) : null}
                                     {device.booted && !device.physical ? (
@@ -427,14 +427,14 @@ export function DevicePanel(props: {
                                               variant="outline"
                                               size="icon-sm"
                                               disabled={busyRow}
-                                              aria-label={`Stop ${device.name}`}
+                                              aria-label={t("agents.stopAgent", { name: device.name })}
                                               onClick={() => void stopDevices([device])}
                                             />
                                           }
                                         >
                                           {isStopping(device) ? <Spinner size="xs" /> : <Square />}
                                         </TooltipTrigger>
-                                        <TooltipPopup>Stop</TooltipPopup>
+                                        <TooltipPopup>{t("previewSessions.stop")}</TooltipPopup>
                                       </Tooltip>
                                     ) : null}
                                     <Button
@@ -445,7 +445,7 @@ export function DevicePanel(props: {
                                         isStopping(device) ||
                                         isErasing(device)
                                       }
-                                      aria-label={`${t(device.booted ? "deviceUi.open" : "deviceUi.start")} ${device.name}`}
+                                      aria-label={t(device.booted ? "surfaceView.openNamed" : "surfaceView.startNamed", { name: device.name })}
                                       onClick={() => void selectDevice(key)}
                                     >
                                       {pendingDeviceKey === key ? (
@@ -509,6 +509,7 @@ function DeviceNotice(props: {
   readonly onDismiss: () => void;
   readonly children: ReactNode;
 }) {
+  const t = useWebT();
   return (
     <div
       role="alert"
@@ -529,7 +530,7 @@ function DeviceNotice(props: {
       <Button
         size="icon-xs"
         variant="ghost"
-        aria-label={props.tone === "warning" ? "Dismiss device warning" : "Dismiss device error"}
+        aria-label={props.tone === "warning" ? t("surfaceView.dismissWarning") : t("surfaceView.dismissError")}
         onClick={props.onDismiss}
       >
         <X />

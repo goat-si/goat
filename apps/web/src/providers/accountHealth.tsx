@@ -33,7 +33,7 @@ export function heldStatus(t: Translate, e: ServerProviderEntry, view: AccountVi
   const health = e.accountHealth;
   if (health && heldBack(e, now)) {
     if (LIMITS.has(health.closedReason ?? "")) return { dot: "amber", word: t("providers.health.atLimit") };
-    if (health.closedReason === "needs_reauth") return { dot: "blue", word: t("providers.state.needsSignIn") };
+    if (health.closedReason === "needs_reauth") return { dot: "needs", word: t("providers.state.needsSignIn") };
     // A resume the host has not listed yet still says paused.
     if (health.closedReason !== "paused") return { dot: "red", word: t("providers.state.unavailable") };
   }

@@ -218,25 +218,13 @@ pub(super) fn start_failed_hold(run_id: &RunId, context: Option<&str>) -> LogEve
         goat2_contracts::text::clamp_chars(c, goat2_contracts::limits::REQUEST_CONTEXT_MAX_CHARS)
     });
     LogEvent::RequestOpened(RequestOpened {
-        response_mode: None,
-        restart_questions: None,
-        resumed_after_restart: None,
-        computer_use_app: None,
-        opened_at: None,
-        request_id: crate::store::resend_request_id(run_id),
-        run_id: Some(run_id.clone()),
-        item_id: None,
-        kind: RequestKind::Resend,
-        summary: START_FAILED_SUMMARY.to_owned(),
         context,
-        options: None,
-        recommended: None,
-        item: None,
-        origin: None,
-        expires_at: None,
-        secret: None,
-        handoff: None,
-        code_cell_approval: None,
+        ..RequestOpened::new(
+            crate::store::resend_request_id(run_id),
+            Some(run_id.clone()),
+            RequestKind::Resend,
+            START_FAILED_SUMMARY.to_owned(),
+        )
     })
 }
 

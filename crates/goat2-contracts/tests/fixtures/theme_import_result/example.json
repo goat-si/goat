@@ -1,0 +1,12 @@
+{
+  "theme": {
+    "id": "custom-solarized-dark",
+    "label": "Solarized Dark",
+    "appearance": "dark",
+    "colors": {
+      "canvas": "#002b36",
+      "text": "#ffffff"
+    },
+    "updatedAt": "2026-12-24T00:00:00.000Z"
+  }
+}

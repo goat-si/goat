@@ -241,13 +241,15 @@ pub fn request(
         _ => None,
     };
     let resume = match &strategy {
-        WorkspaceStrategy::Worktree { .. } => {
+        WorkspaceStrategy::Worktree { .. } | WorkspaceStrategy::Snapshot {} => {
             from_card.or_else(|| saved.and_then(|s| s.created.clone()))
         }
         _ => None,
     };
     let planned_branch = match &strategy {
-        WorkspaceStrategy::Worktree { .. } => saved.and_then(|s| s.planned_branch.clone()),
+        WorkspaceStrategy::Worktree { .. } | WorkspaceStrategy::Snapshot {} => {
+            saved.and_then(|s| s.planned_branch.clone())
+        }
         _ => None,
     };
     let root = PathBuf::from(&workspace.root);
@@ -310,12 +312,9 @@ pub fn prepared_events(
                     setup_script_approval: failure.setup_script_approval.map(|details| *details),
                 },
             };
-            let mut events = vec![LogEvent::ItemCompleted(Box::new(ItemCompleted {
-                run_id,
-                item,
-                engine_locator: None,
-                blob: None,
-            }))];
+            let mut events = vec![LogEvent::ItemCompleted(Box::new(ItemCompleted::new(
+                run_id, item, None,
+            )))];
             if let Some(mut workspace) = previous {
                 if let Some(created) = &failure_created {
                     workspace = with_created(workspace, created);

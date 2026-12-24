@@ -978,6 +978,54 @@ async fn anchored_cli_output_reader_refuses_intermediate_symlink_escape() {
     assert_eq!(err.code(), "path_denied");
 }
 
+/// `codex login status` that never answers beside a signed-in `agy`. A run ends at its own limit, as
+/// `SystemByosCliRunner` ends it.
+struct HungCodexRunner;
+
+#[async_trait]
+impl ByosCliRunner for HungCodexRunner {
+    fn which(&self, program: &str) -> Option<PathBuf> {
+        matches!(program, "codex" | "agy").then(|| PathBuf::from("/usr/local/bin").join(program))
+    }
+
+    async fn run(&self, spec: CliCommandSpec) -> Result<CliCommandOutput, MediaGenError> {
+        if spec.program == "agy" {
+            return Ok(CliCommandOutput {
+                exit_code: Some(0),
+                stdout: "Signed in.".into(),
+                stderr: String::new(),
+            });
+        }
+        let hung = std::future::pending::<Result<CliCommandOutput, MediaGenError>>();
+        tokio::time::timeout(spec.timeout, hung)
+            .await
+            .unwrap_or_else(|_| Err(MediaGenError::Timeout("hung".into())))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hung_cli_does_not_hide_another_signed_in_cli() {
+    let (_tmp, assets, data_dir) = make_assets_and_dir();
+    let service = MediaGenService::with_byos_runtime(
+        assets,
+        data_dir,
+        ProviderEndpoints::default(),
+        false,
+        ByosRuntime {
+            cli_runner: Arc::new(HungCodexRunner),
+            ..ByosRuntime::default()
+        },
+    );
+    let caps = service.capabilities_live().await;
+    let configured: Vec<&str> = caps
+        .models
+        .iter()
+        .filter(|m| m.configured)
+        .map(|m| m.provider.as_str())
+        .collect();
+    assert_eq!(configured, ["antigravity_cli"]);
+}
+
 #[tokio::test]
 async fn provider_prefs_fails_closed_on_corrupt_file_and_serializes_concurrent_toggles() {
     // 1. Corrupt existing provider-prefs.json -> fails closed (all disabled) & refuses toggle overwrite.

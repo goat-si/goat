@@ -1,6 +1,6 @@
 import { useMemoryFolders } from "./memory/useMemoryFolders.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
-// Settings > Memory: calm achromatic 3-tab surface following $dev-design and frozen contracts.
+// Settings > Memory: calm achromatic page with a history and a settings view following $dev-design and frozen contracts.
 import { useEffect, useRef, useState } from "react";
 import { V1Boundary } from "../surfaces.ts";
 import { useHostContext, useHostSelector } from "../host/HostProvider.tsx";
@@ -874,7 +874,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
 
             {activeTab === "history" ? (
               <div
-                role="tabpanel"
+                role="region"
                 id="memory-panel-history"
                 aria-labelledby="memory-tab-history"
                 data-memory-panel="history"
@@ -898,7 +898,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
 
             {activeTab === "configure" ? (
               <div
-                role="tabpanel"
+                role="region"
                 id="memory-panel-configure"
                 aria-labelledby="memory-tab-configure"
                 data-memory-panel="configure"

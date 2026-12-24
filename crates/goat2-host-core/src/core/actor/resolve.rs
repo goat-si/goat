@@ -684,11 +684,7 @@ impl Actor {
         });
         let appended = match written {
             Ok(appended) => appended,
-            Err(err) => {
-                tracing::error!(thread = %self.id, %err, "write failed: fencing the thread");
-                self.trip_fence();
-                return Err(fenced_refusal());
-            }
+            Err(err) => return Err(self.write_failed(&err, OnRefused::Refuse)),
         };
         let plan = match outcome {
             Some(Ok(plan)) => plan,
@@ -773,11 +769,7 @@ impl Actor {
             });
             match written {
                 Ok(appended) => appended.map(|a| a.card).ok_or(refused),
-                Err(err) => {
-                    tracing::error!(thread = %self.id, %err, "write failed: fencing the thread");
-                    self.trip_fence();
-                    Err(fenced_refusal())
-                }
+                Err(err) => Err(self.write_failed(&err, OnRefused::Refuse)),
             }
         })?;
         self.parent = None;

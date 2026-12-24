@@ -270,13 +270,13 @@ function ProvidersSidebar({
           <HintTooltip label={act.error ? localizeHostError(act.error) : tr("providers.sidebar.checkAll")} describe={Boolean(act.error)}>
             <button type="button" aria-label={tr("providers.sidebar.checkAll")} disabled={act.busy !== null}
               onClick={() => void act.run("refresh", () => call("server.refreshProviders", {}))}
-              style={{ all: "unset", alignItems: "center", borderRadius: 6, cursor: "pointer", display: "flex", height: 24, justifyContent: "center", width: 24 }}>
+              style={{ all: "unset", alignItems: "center", borderRadius: "var(--radius-mark)", cursor: "pointer", display: "flex", height: 24, justifyContent: "center", width: 24 }}>
               <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke={FAINT} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
             </button>
           </HintTooltip>
         </div>
       </div>
-      <label style={{ alignItems: "center", backgroundColor: "var(--surface-row-hover)", borderRadius: 8, display: "flex", flexShrink: 0, gap: 8, height: 32, marginBottom: 8, paddingInline: 10 }}>
+      <label style={{ alignItems: "center", backgroundColor: "var(--surface-row-hover)", borderRadius: "calc(var(--radius-control) - 2px)", display: "flex", flexShrink: 0, gap: 8, height: 32, marginBottom: 8, paddingInline: 10 }}>
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="2" /><path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="2" strokeLinecap="round" /></svg>
         <input aria-label={tr("providers.sidebar.search")} placeholder={tr("providers.sidebar.search")} value={query} onChange={(e) => setQuery(e.target.value)} style={{ all: "unset", flex: 1, minWidth: 0, ...text(13) }} />
         {query.length > 0 ? (
@@ -301,7 +301,7 @@ function ProvidersSidebar({
           const reorderable = onMove !== null && !trimmedQuery && shown.length > 1;
           return [{ id: g.key, name: g.name, row: (
             <button type="button" data-provider-row={g.key} aria-current={on ? "page" : undefined} onClick={() => onSelect((on ? selected : primary).instanceId)}
-              style={{ all: "unset", boxSizing: "border-box", alignItems: "center", borderRadius: 8, display: "flex", flexShrink: 0, gap: 10, paddingBlock: 8, paddingInline: 10, cursor: "pointer", width: "100%", ...(reorderable ? { paddingInlineEnd: 28 } : {}), ...(on ? { backgroundColor: "var(--goat2-row-selected, #E9E9E9)" } : {}) }}>
+              style={{ all: "unset", boxSizing: "border-box", alignItems: "center", borderRadius: "calc(var(--radius-control) - 2px)", display: "flex", flexShrink: 0, gap: 10, paddingBlock: 8, paddingInline: 10, cursor: "pointer", width: "100%", ...(reorderable ? { paddingInlineEnd: 28 } : {}), ...(on ? { backgroundColor: "var(--goat2-row-selected, #E9E9E9)" } : {}) }}>
               <Logo icon={iconOf(primary)} />
               <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
                 <span style={{ ...text(13, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{g.name}</span>
@@ -325,7 +325,7 @@ function ProvidersSidebar({
         {!trimmedQuery ? (
           <div style={shown.length > 0 ? { borderTop: `1px solid ${LINE}`, marginTop: 6, paddingTop: 6, flexShrink: 0 } : { flexShrink: 0 }}>
             <button type="button" data-add-provider-row="" onClick={onAdd} aria-current={catalogOpen ? "page" : undefined}
-              style={{ all: "unset", boxSizing: "border-box", alignItems: "center", borderRadius: 8, display: "flex", gap: 8, paddingBlock: 9, paddingInline: 10, width: "100%", cursor: "pointer", ...(catalogOpen ? { backgroundColor: "var(--goat2-row-selected, #E9E9E9)" } : {}) }}>
+              style={{ all: "unset", boxSizing: "border-box", alignItems: "center", borderRadius: "calc(var(--radius-control) - 2px)", display: "flex", gap: 8, paddingBlock: 9, paddingInline: 10, width: "100%", cursor: "pointer", ...(catalogOpen ? { backgroundColor: "var(--goat2-row-selected, #E9E9E9)" } : {}) }}>
               <Plus /><span style={text(13, INK, 500)}>{tr("providers.addProvider")}</span>
             </button>
           </div>
@@ -359,7 +359,7 @@ function ProvidersSidebar({
                         all: "unset",
                         boxSizing: "border-box",
                         alignItems: "center",
-                        borderRadius: 8,
+                        borderRadius: "calc(var(--radius-control) - 2px)",
                         display: "flex",
                         flexShrink: 0,
                         gap: 10,
@@ -420,7 +420,7 @@ function ProvidersSidebar({
                   all: "unset",
                   boxSizing: "border-box",
                   alignItems: "center",
-                  borderRadius: 8,
+                  borderRadius: "calc(var(--radius-control) - 2px)",
                   display: "flex",
                   flexShrink: 0,
                   gap: 8,

@@ -381,9 +381,7 @@ mod tests {
                         delivered_as: DeliveredAs::Turn,
                         outcome: DeliveryOutcome::Accepted,
                     }),
-                    LogEvent::ItemCompleted(Box::new(ItemCompleted {
-                        run_id: run.clone(),
-                        item: TurnItem {
+                    LogEvent::ItemCompleted(Box::new(ItemCompleted::new(run.clone(), TurnItem {
                             id: ItemId::new("cmd-1"),
                             thread_id: id.clone(),
                             run_id: Some(run.clone()),
@@ -405,10 +403,7 @@ mod tests {
                                 output_indicates_failure: None,
                                 exit_code: Some(0),
                             },
-                        },
-                        blob: None,
-                        engine_locator: None,
-                    })),
+                        }, None))),
                 ],
             )
             .unwrap();

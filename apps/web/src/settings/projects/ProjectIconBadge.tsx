@@ -323,7 +323,7 @@ export function ProjectIconEditorRow({
                         alignItems: "center",
                         gap: 5,
                         padding: "4px 8px",
-                        borderRadius: 6,
+                        borderRadius: "var(--radius-mark)",
                         cursor: busy ? "default" : "pointer",
                         backgroundColor: active ? "var(--goat2-row-selected, #EFEFEF)" : "var(--goat2-surface, #FFFFFF)",
                         border: active

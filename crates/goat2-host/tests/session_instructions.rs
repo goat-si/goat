@@ -19,7 +19,8 @@ use goat2_contracts::{
     ProviderOptionSelection, ProviderOptionSelectionValue, StartMode, ThreadId, ThreadKind,
 };
 use goat2_host::api::{Caller, McpHost, SurfaceResult, ThreadSendArgs, WsHost, thread_start_input};
-use goat2_host::core::{Host, HostOptions};
+use goat2_host::core::instructions::ImageTools;
+use goat2_host::core::{Host, HostOptions, ImageToolsPort};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::{LaneAStore, ThreadStore};
@@ -240,6 +241,88 @@ async fn a_user_thread_session_gets_the_goat_rules() {
         .as_ref()
         .expect("screen-code skill path");
     assert!(sc_path.is_file());
+}
+
+/// The instructions of a first turn on `instance` ("codex" or "antigravity") on a host whose image
+/// readiness port is `image_tools`.
+async fn instructions_with_image_port(
+    instance: &str,
+    image_tools: Option<ImageToolsPort>,
+) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let opts = HostOptions {
+        bot_runtime: Some(goat2_host::bot::runtime::BotService::FACTORY),
+        memory_sample: Duration::from_secs(3600),
+        image_tools,
+        ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+    };
+    let (store, _) = LaneAStore::open(&path).unwrap();
+    let stall = StallRecorder::open(&path).unwrap();
+    let fake = FakeEngine::new(FakeScript::default());
+    let mut factories: std::collections::BTreeMap<
+        String,
+        Arc<dyn goat2_host::engine::EngineFactory>,
+    > = std::collections::BTreeMap::new();
+    for driver in ["codex", "antigravity"] {
+        factories.insert(driver.into(), Arc::new(fake.clone()));
+    }
+    let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    let frame: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "start_thread",
+        "reqId": "img",
+        "clientRequestId": "start-img",
+        "kind": "user",
+        "title": "images",
+        "modelSelection": {"instanceId": instance, "model": "model-x"},
+        "cwd": "/tmp",
+        "text": "hello",
+    }))
+    .unwrap();
+    host.command(frame).await.unwrap();
+    let text = wait_first_instructions(&fake).await;
+    host.shutdown().await;
+    text
+}
+
+fn ready_images() -> ImageToolsPort {
+    Arc::new(|_assets, _data_dir| {
+        Box::pin(async {
+            Some(ImageTools {
+                routes: vec![("openai".into(), "gpt-image-2.6-sunburst".into())],
+                transparent: true,
+                edits: true,
+            })
+        })
+    })
+}
+
+#[tokio::test]
+async fn sessions_name_the_ready_image_route_and_only_antigravity_gets_its_preference() {
+    let codex = instructions_with_image_port("codex", Some(ready_images())).await;
+    assert!(codex.contains("through the Codex harness"), "{codex}");
+    assert!(codex.contains("\n- Images"), "{codex}");
+    assert!(codex.contains("openai:gpt-image-2.6-sunburst"), "{codex}");
+    assert!(!codex.contains("image-generator"), "{codex}");
+
+    let agy = instructions_with_image_port("antigravity", Some(ready_images())).await;
+    assert!(agy.contains("through the Antigravity harness"), "{agy}");
+    assert!(agy.contains("openai:gpt-image-2.6-sunburst"), "{agy}");
+    assert!(agy.contains("`image-generator`"), "{agy}");
+}
+
+#[tokio::test]
+async fn sessions_start_without_an_image_rule_when_no_route_is_ready_or_the_check_fails() {
+    let not_ready: ImageToolsPort = Arc::new(|_, _| Box::pin(async { None }));
+    let broken: ImageToolsPort = Arc::new(|_, _| Box::pin(async { panic!("image check failed") }));
+    for port in [None, Some(not_ready), Some(broken)] {
+        let text = instructions_with_image_port("antigravity", port).await;
+        assert!(text.contains("## GOAT orchestration"), "{text}");
+        assert!(!text.contains("- Images"), "{text}");
+        assert!(!text.contains("image-generator"), "{text}");
+    }
 }
 
 #[tokio::test]

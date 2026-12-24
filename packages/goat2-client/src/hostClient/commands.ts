@@ -134,7 +134,7 @@ export abstract class HostClientCommands extends HostClientSnapshot {
     if (next !== view) this.setState({ ...state, threads: { ...state.threads, [key]: next } });
   }
   resend(clientRequestId: string) {
-    // A fenced thread takes nothing until GOAT restarts: the message keeps its state (and its Delete), never "Sent"
+    // A fenced thread takes nothing until its log is written again: the message keeps its state (and its Delete), never "Sent"
     // (fenced review round 2).
     const entry = this.outbox.list().find((e) => e.clientRequestId === clientRequestId);
     const threadId = entry ? this.resolveTarget(entry.target) : null;

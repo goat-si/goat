@@ -135,6 +135,7 @@ fn project(event: &mut LogEvent) -> bool {
             i.item.native_item_ref = None;
             i.item.title = None;
             i.blob = None;
+            i.full_item = None;
         }
         LogEvent::RequestOpened(q)
             if matches!(q.kind, RequestKind::Question | RequestKind::Decision) =>

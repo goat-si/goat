@@ -6,11 +6,16 @@
 //! dispatched directly into Layer 2 `goat2-host-media-gen` without adding dependencies, fields, or
 //! locks to `goat2-host-core`.
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use goat2_contracts::{
     MediaCapabilitiesResponse, MediaEditImageArgs, MediaGenerateImageArgs, MediaGenerateVideoArgs,
     MediaOperation, RuntimeMode,
 };
+use goat2_host_assets::assets::AssetService;
 use goat2_host_media_gen::{MediaExecutionContext, MediaGenError, MediaGenService};
+use goat2_host_ports::core::instructions::ImageTools;
 use serde_json::{Value, json};
 
 use crate::api::{Caller, ErrorCode, McpHost, SurfaceResult};
@@ -254,6 +259,20 @@ pub fn handles(path: &str) -> bool {
     MEDIA_PATHS.contains(&path)
 }
 
+/// The image routes a session's instructions name (the `HostOptions::image_tools` port): the readiness
+/// check of goat_describe and the Full `tools/list`, whose 15 s cache it shares. It runs before the
+/// engine starts: the Core `tools/list` an engine waits for never checks a provider.
+pub async fn session_image_tools(
+    assets: Arc<AssetService>,
+    data_dir: PathBuf,
+) -> Option<ImageTools> {
+    ready_image_tools(&MediaGenService::new(assets, data_dir)).await
+}
+
+async fn ready_image_tools(service: &MediaGenService) -> Option<ImageTools> {
+    ImageTools::from_capabilities(&service.capabilities_live().await)
+}
+
 pub fn validate(path: &str, args: &Value) -> Option<Result<(), String>> {
     match path {
         "media.generate_image" => Some(
@@ -414,6 +433,43 @@ mod tests {
                 "{path} must be brain-fenced"
             );
         }
+    }
+
+    /// A stored key names its route in session instructions; switching the provider off removes it.
+    /// The CLI sign-in checks and environment keys are off, so this machine's accounts play no part.
+    #[tokio::test]
+    async fn session_image_tools_follow_the_stored_key_and_the_provider_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().to_path_buf();
+        let (store, _) = goat2_host_store::LaneAStore::open(&data_dir).unwrap();
+        let assets = std::sync::Arc::new(goat2_host_assets::assets::AssetService::new(
+            data_dir.join("threads"),
+            std::sync::Arc::new(store),
+            Some(data_dir.clone()),
+        ));
+        let service = goat2_host_media_gen::MediaGenService::with_endpoints(
+            assets,
+            data_dir,
+            goat2_host_media_gen::ProviderEndpoints::default(),
+            false,
+        );
+        assert_eq!(super::ready_image_tools(&service).await, None);
+
+        service
+            .set_provider_api_key("openai", "test-key")
+            .await
+            .unwrap();
+        let ready = super::ready_image_tools(&service)
+            .await
+            .expect("a stored key makes its route ready");
+        assert_eq!(
+            ready.routes,
+            [("openai".to_owned(), "gpt-image-2.6-sunburst".to_owned())]
+        );
+        assert!(ready.transparent && ready.edits);
+
+        service.set_provider_enabled("openai", false).await.unwrap();
+        assert_eq!(super::ready_image_tools(&service).await, None);
     }
 
     #[test]

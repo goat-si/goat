@@ -35,6 +35,7 @@ import {
   type AttachmentUploadState,
   type ReadyAttachmentUpload,
 } from "./attachmentUploadState";
+import { uiText, type UiTextKey } from "./uiText.ts";
 
 const MAX_UPLOADS_PER_ENVIRONMENT = 3;
 const UPLOAD_TIMEOUT_MS = 5 * 60_000;
@@ -195,16 +196,30 @@ export function uploadBytes(input: {
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve();
       } else {
-        reject(new Error(`Upload rejected (${xhr.status})`));
+        reject(new Error(uiText("composerView.uploadRejected", { status: xhr.status })));
       }
     });
-    xhr.addEventListener("error", () => reject(new Error("Upload failed")));
-    xhr.addEventListener("timeout", () => reject(new Error("Upload timed out")));
-    xhr.addEventListener("abort", () => reject(new Error("Upload cancelled")));
+    xhr.addEventListener("error", () => reject(new Error(uiText("composer.uploadFailed"))));
+    xhr.addEventListener("timeout", () => reject(new Error(uiText("composerView.uploadTimedOut"))));
+    xhr.addEventListener("abort", () => reject(new Error(uiText("composerView.uploadCancelled"))));
     xhr.send(input.file);
   });
 
   return { done, abort: () => xhr.abort() };
+}
+
+/** The fixed messages of the host's upload transport (state/attachments.ts); anything else is the host's own text. */
+const TRANSFER_ERROR_KEYS: Readonly<Record<string, UiTextKey>> = {
+  "Upload failed": "composer.uploadFailed",
+  "Upload timed out": "composerView.uploadTimedOut",
+  "Upload cancelled": "composerView.uploadCancelled",
+};
+
+export function transferErrorText(message: string): string {
+  const key = Object.hasOwn(TRANSFER_ERROR_KEYS, message) ? TRANSFER_ERROR_KEYS[message] : undefined;
+  if (key !== undefined) return uiText(key);
+  const status = /^Upload rejected \((\d+)\)$/u.exec(message)?.[1];
+  return status === undefined ? message : uiText("composerView.uploadRejected", { status });
 }
 
 async function runUpload(job: UploadJob): Promise<void> {
@@ -212,7 +227,7 @@ async function runUpload(job: UploadJob): Promise<void> {
     setJobUploadState(job, {
       status: "failed",
       environmentId: job.environmentId,
-      reason: "This connection cannot upload attachments.",
+      reason: uiText("composerView.uploadScopeMissing"),
       ...(job.previous ? { previous: job.previous } : {}),
     });
     return;
@@ -261,8 +276,8 @@ async function runUpload(job: UploadJob): Promise<void> {
         environmentId: job.environmentId,
         reason:
           verification.status === "missing"
-            ? "Uploaded file expired. Remove it and attach it again."
-            : "Uploaded file could not be verified. Retry when the server reconnects.",
+            ? uiText("composerView.uploadExpired")
+            : uiText("composerView.uploadUnverified"),
         ...(job.previous ? { previous: job.previous } : {}),
       });
       return;
@@ -281,7 +296,7 @@ async function runUpload(job: UploadJob): Promise<void> {
     setJobUploadState(job, {
       status: "failed",
       environmentId: job.environmentId,
-      reason: "Unsupported image type",
+      reason: uiText("composerView.uploadImageType"),
       ...(job.previous ? { previous: job.previous } : {}),
     });
     return;
@@ -291,7 +306,7 @@ async function runUpload(job: UploadJob): Promise<void> {
     setJobUploadState(job, {
       status: "failed",
       environmentId: job.environmentId,
-      reason: "Original file is no longer available",
+      reason: uiText("composerView.uploadOriginalGone"),
       ...(job.previous ? { previous: job.previous } : {}),
     });
     return;
@@ -302,7 +317,7 @@ async function runUpload(job: UploadJob): Promise<void> {
     setJobUploadState(job, {
       status: "failed",
       environmentId: job.environmentId,
-      reason: "This connection cannot upload attachments.",
+      reason: uiText("composerView.uploadScopeMissing"),
       ...(job.previous ? { previous: job.previous } : {}),
     });
     return;
@@ -390,14 +405,14 @@ async function runUpload(job: UploadJob): Promise<void> {
     environmentId: job.environmentId,
     reason:
       result.step === "mint"
-        ? "Upload could not start"
+        ? uiText("composerView.uploadNotStarted")
         : result.step === "resolve-url"
           ? readEnvironmentScope(job.environmentId, AuthOrchestrationOperateScope)
-            ? "Not connected"
-            : "This connection cannot upload attachments."
+            ? uiText("fleet.graph.connUnreachable")
+            : uiText("composerView.uploadScopeMissing")
           : result.error instanceof Error
-            ? result.error.message
-            : "Upload failed",
+            ? transferErrorText(result.error.message)
+            : uiText("composer.uploadFailed"),
     ...(result.attachmentId ? { attachmentId: result.attachmentId } : {}),
     ...(job.previous ? { previous: job.previous } : {}),
   });
@@ -414,7 +429,7 @@ const registry = createAttachmentUploadRegistry<UploadJob, WebUploadError>({
     environment: (job) => job.environmentId,
   },
   error: (cause) =>
-    new WebUploadError({ message: cause instanceof Error ? cause.message : "Upload failed" }),
+    new WebUploadError({ message: cause instanceof Error ? cause.message : uiText("composer.uploadFailed") }),
   onChange: () => {},
   upload: async (job, signal) => {
     const abort = () => {
@@ -427,7 +442,7 @@ const registry = createAttachmentUploadRegistry<UploadJob, WebUploadError>({
       await runUpload(job);
       const state = readAttachmentUpload(job.image.id);
       if (job.cancelled || state?.status !== "ready" || state.environmentId !== job.environmentId) {
-        throw new Error(state?.status === "failed" ? state.reason : "Upload cancelled");
+        throw new Error(state?.status === "failed" ? state.reason : uiText("composerView.uploadCancelled"));
       }
       return state.attachmentId;
     } catch (error) {
@@ -439,7 +454,7 @@ const registry = createAttachmentUploadRegistry<UploadJob, WebUploadError>({
         setJobUploadState(job, {
           status: "failed",
           environmentId: job.environmentId,
-          reason: "Upload failed",
+          reason: uiText("composer.uploadFailed"),
           ...(job.previous ? { previous: job.previous } : {}),
         });
       }
@@ -556,7 +571,7 @@ export function startAttachmentUpload(input: {
     job.release = registry.hold(job);
   } catch (cause) {
     const error = new WebUploadError({
-      message: cause instanceof Error ? cause.message : "Upload failed",
+      message: cause instanceof Error ? cause.message : uiText("composer.uploadFailed"),
     });
     job.stopWatchingConnection();
     job.resolveSettled(error);
@@ -581,7 +596,7 @@ export function forgetOwnerUpload(imageId: string): void {
     job.stopWatchingConnection();
     job.abort?.();
     job.release();
-    job.resolveSettled(new WebUploadError({ message: "Upload cancelled" }));
+    job.resolveSettled(new WebUploadError({ message: uiText("composerView.uploadCancelled") }));
   }
   clearUploadState(imageId);
 }

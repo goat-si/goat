@@ -4,8 +4,11 @@ import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { InlineButton } from "../ui/button";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import "../../i18n/groups/providerSetup.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 export function AboutVersionTitle() {
+  const t = useWebT();
   const gt = useGT();
   const { copyToClipboard } = useCopyToClipboard<void>({
     target: "version",
@@ -29,7 +32,7 @@ export function AboutVersionTitle() {
             render={
               <InlineButton
                 tone="muted"
-                aria-label={`Copy version ${APP_VERSION}`}
+                aria-label={t("providerSetup.copyVersion", { version: APP_VERSION })}
                 onClick={() => copyToClipboard(APP_VERSION, undefined)}
               >
                 {APP_VERSION}

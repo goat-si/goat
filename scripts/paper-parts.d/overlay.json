@@ -37,6 +37,12 @@
  },
  {
   "part": "NavButtons",
+  "find": "'6px'",
+  "nth": 0,
+  "replace": "'var(--radius-mark)'"
+ },
+ {
+  "part": "NavButtons",
   "find": "\"#0D0D0D\"",
   "nth": 0,
   "replace": "\"var(--goat2-ink, #0D0D0D)\""
@@ -55,15 +61,33 @@
  },
  {
   "part": "NavButtons",
+  "find": "'6px'",
+  "nth": 1,
+  "replace": "'var(--radius-mark)'"
+ },
+ {
+  "part": "NavButtons",
   "find": "\"#5D5D5D\"",
   "nth": 0,
   "replace": "\"var(--goat2-muted, #5D5D5D)\""
  },
  {
   "part": "NavButtons",
+  "find": "'6px'",
+  "nth": 2,
+  "replace": "'var(--radius-mark)'"
+ },
+ {
+  "part": "NavButtons",
   "find": "\"#BDBDBD\"",
   "nth": 0,
   "replace": "\"var(--goat2-disabled-icon, #BDBDBD)\""
+ },
+ {
+  "part": "Bell",
+  "find": "'6px'",
+  "nth": 0,
+  "replace": "'var(--radius-mark)'"
  },
  {
   "part": "Bell",
@@ -114,16 +138,10 @@
   "replace": "'var(--surface-row-selected)'"
  },
  {
-  "part": "RailBadge",
-  "find": "'#0D0D0D'",
+  "part": "RailMainBot",
+  "find": "'8px'",
   "nth": 0,
-  "replace": "'var(--signal-needs)'"
- },
- {
-  "part": "RailBadge",
-  "find": "'#FFFFFF'",
-  "nth": 0,
-  "replace": "'var(--surface-well)'"
+  "replace": "'calc(var(--radius-control) - 2px)'"
  },
  {
   "part": "RailHome",
@@ -133,6 +151,12 @@
  },
  {
   "part": "RailHome",
+  "find": "'8px'",
+  "nth": 0,
+  "replace": "'calc(var(--radius-control) - 2px)'"
+ },
+ {
+  "part": "RailHome",
   "find": "\"#0D0D0D\"",
   "nth": 0,
   "replace": "\"var(--goat2-ink, #0D0D0D)\""
@@ -162,6 +186,12 @@
   "replace": "\"var(--goat2-muted, #5D5D5D)\""
  },
  {
+  "part": "RailMore",
+  "find": "'8px'",
+  "nth": 0,
+  "replace": "'calc(var(--radius-control) - 2px)'"
+ },
+ {
   "part": "RailInbox",
   "find": "\"#5D5D5D\"",
   "nth": 0,
@@ -172,6 +202,12 @@
   "find": "\"#5D5D5D\"",
   "nth": 1,
   "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailInbox",
+  "find": "'8px'",
+  "nth": 0,
+  "replace": "'calc(var(--radius-control) - 2px)'"
  },
  {
   "part": "RailUsage",
@@ -190,6 +226,12 @@
   "find": "\"#5D5D5D\"",
   "nth": 2,
   "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailUsage",
+  "find": "'8px'",
+  "nth": 0,
+  "replace": "'calc(var(--radius-control) - 2px)'"
  },
  {
   "part": "RailPulls",
@@ -214,6 +256,12 @@
   "find": "\"#5D5D5D\"",
   "nth": 3,
   "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailPulls",
+  "find": "'8px'",
+  "nth": 0,
+  "replace": "'calc(var(--radius-control) - 2px)'"
  },
  {
   "part": "RailMemory",
@@ -264,6 +312,12 @@
   "replace": "\"var(--goat2-muted, #5D5D5D)\""
  },
  {
+  "part": "RailMemory",
+  "find": "'8px'",
+  "nth": 0,
+  "replace": "'calc(var(--radius-control) - 2px)'"
+ },
+ {
   "part": "RailRoutines",
   "find": "\"#5D5D5D\"",
   "nth": 0,
@@ -300,6 +354,12 @@
   "replace": "\"var(--goat2-muted, #5D5D5D)\""
  },
  {
+  "part": "RailRoutines",
+  "find": "'8px'",
+  "nth": 0,
+  "replace": "'calc(var(--radius-control) - 2px)'"
+ },
+ {
   "part": "RailMachines",
   "find": "\"#5D5D5D\"",
   "nth": 0,
@@ -324,6 +384,12 @@
   "replace": "\"var(--goat2-muted, #5D5D5D)\""
  },
  {
+  "part": "RailMachines",
+  "find": "'8px'",
+  "nth": 0,
+  "replace": "'calc(var(--radius-control) - 2px)'"
+ },
+ {
   "part": "RailSearch",
   "find": "\"#5D5D5D\"",
   "nth": 0,
@@ -346,6 +412,12 @@
   "find": "\"#5D5D5D\"",
   "nth": 1,
   "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailSettings",
+  "find": "'8px'",
+  "nth": 0,
+  "replace": "'calc(var(--radius-control) - 2px)'"
  },
  {
   "part": "Sidebar",
@@ -358,6 +430,12 @@
   "find": "'#EDEDED'",
   "nth": 0,
   "replace": "'var(--goat2-input-bg, #EDEDED)'"
+ },
+ {
+  "part": "SidebarSearch",
+  "find": "'8px'",
+  "nth": 0,
+  "replace": "'calc(var(--radius-control) - 2px)'"
  },
  {
   "part": "SidebarSearch",
@@ -379,6 +457,12 @@
  },
  {
   "part": "SidebarSearch",
+  "find": "'6px'",
+  "nth": 1,
+  "replace": "'var(--radius-mark)'"
+ },
+ {
+  "part": "SidebarSearch",
   "find": "\"#5D5D5D\"",
   "nth": 2,
   "replace": "\"var(--goat2-muted, #5D5D5D)\""
@@ -391,9 +475,21 @@
  },
  {
   "part": "PinnedTile",
+  "find": "'12px'",
+  "nth": 0,
+  "replace": "'var(--radius-row)'"
+ },
+ {
+  "part": "PinnedTile",
   "find": "'#5D5D5D'",
   "nth": 0,
   "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "PinnedTile",
+  "find": "'11px'",
+  "nth": 0,
+  "replace": "'12px'"
  },
  {
   "part": "TileDot",
@@ -433,6 +529,12 @@
  },
  {
   "part": "BotRowNeeds",
+  "find": "'8px'",
+  "nth": 0,
+  "replace": "'calc(var(--radius-control) - 2px)'"
+ },
+ {
+  "part": "BotRowNeeds",
   "find": "'#0D0D0D'",
   "nth": 0,
   "replace": "'var(--goat2-ink, #0D0D0D)'"
@@ -451,6 +553,12 @@
  },
  {
   "part": "BotRowNeedsSelected",
+  "find": "'8px'",
+  "nth": 0,
+  "replace": "'calc(var(--radius-control) - 2px)'"
+ },
+ {
+  "part": "BotRowNeedsSelected",
   "find": "'#ECECECB3 0px 0px 0px 1px inset, #0000000D 0px 1px 2px'",
   "nth": 0,
   "replace": "'none'"
@@ -466,6 +574,12 @@
   "find": "'#0D0D0D'",
   "nth": 1,
   "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "BotRow",
+  "find": "'8px'",
+  "nth": 0,
+  "replace": "'calc(var(--radius-control) - 2px)'"
  },
  {
   "part": "BotRow",
@@ -523,6 +637,12 @@
  },
  {
   "part": "BotMessage",
+  "find": "'18px'",
+  "nth": 0,
+  "replace": "'var(--radius-bubble)'"
+ },
+ {
+  "part": "BotMessage",
   "find": "'#0D0D0D'",
   "nth": 0,
   "replace": "'var(--goat2-ink, #0D0D0D)'"
@@ -559,9 +679,21 @@
  },
  {
   "part": "Composer",
+  "find": "'20px'",
+  "nth": 0,
+  "replace": "'var(--radius-composer)'"
+ },
+ {
+  "part": "Composer",
   "find": "'#00000014 0px 0px 0px 1px inset, #0000000A 0px 1px 3px'",
   "nth": 0,
   "replace": "'var(--goat2-composer-shadow, #00000014 0px 0px 0px 1px inset, #0000000A 0px 1px 3px)'"
+ },
+ {
+  "part": "Composer",
+  "find": "'8px'",
+  "nth": 3,
+  "replace": "'calc(var(--radius-control) - 2px)'"
  },
  {
   "part": "Composer",
@@ -580,6 +712,12 @@
   "find": "'#ECECEC'",
   "nth": 0,
   "replace": "'var(--goat2-border, #ECECEC)'"
+ },
+ {
+  "part": "ModelChip",
+  "find": "'8px'",
+  "nth": 0,
+  "replace": "'calc(var(--radius-control) - 2px)'"
  },
  {
   "part": "ModelChip",
@@ -763,6 +901,12 @@
  },
  {
   "part": "SentMessage",
+  "find": "'20px'",
+  "nth": 0,
+  "replace": "'calc(var(--radius-bubble) + 2px)'"
+ },
+ {
+  "part": "SentMessage",
   "find": "'#FFFFFF'",
   "nth": 0,
   "replace": "'var(--goat2-message-user-ink, #FFFFFF)'"
@@ -778,6 +922,12 @@
   "find": "'#F7F7F7'",
   "nth": 0,
   "replace": "'var(--goat2-surface-subtle, #F7F7F7)'"
+ },
+ {
+  "part": "AsleepCard",
+  "find": "'10px'",
+  "nth": 0,
+  "replace": "'var(--radius-control)'"
  },
  {
   "part": "AsleepCard",
@@ -799,9 +949,21 @@
  },
  {
   "part": "AsleepCard",
+  "find": "'8px'",
+  "nth": 1,
+  "replace": "'calc(var(--radius-control) - 2px)'"
+ },
+ {
+  "part": "AsleepCard",
   "find": "'#FFFFFF'",
   "nth": 0,
   "replace": "'var(--goat2-primary-ink, #FFFFFF)'"
+ },
+ {
+  "part": "AsleepCard",
+  "find": "'8px'",
+  "nth": 2,
+  "replace": "'calc(var(--radius-control) - 2px)'"
  },
  {
   "part": "AsleepCard",
@@ -829,6 +991,12 @@
  },
  {
   "part": "NewBotDialog",
+  "find": "'16px'",
+  "nth": 0,
+  "replace": "'var(--radius-card)'"
+ },
+ {
+  "part": "NewBotDialog",
   "find": "'#00000029 0px 24px 64px, #0000000A 0px 0px 0px 1px'",
   "nth": 0,
   "replace": "'var(--goat2-shadow-dialog, #00000029 0px 24px 64px, #0000000A 0px 0px 0px 1px)'"
@@ -838,6 +1006,12 @@
   "find": "'#0B0B0C'",
   "nth": 0,
   "replace": "'var(--goat2-ink, #0B0B0C)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'8px'",
+  "nth": 0,
+  "replace": "'calc(var(--radius-control) - 2px)'"
  },
  {
   "part": "NewBotDialog",
@@ -853,9 +1027,21 @@
  },
  {
   "part": "NewBotDialog",
+  "find": "'16px'",
+  "nth": 2,
+  "replace": "'var(--radius-card)'"
+ },
+ {
+  "part": "NewBotDialog",
   "find": "'#ECECEE'",
   "nth": 0,
   "replace": "'var(--goat2-border, #ECECEE)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'8px'",
+  "nth": 2,
+  "replace": "'calc(var(--radius-control) - 2px)'"
  },
  {
   "part": "NewBotDialog",
@@ -868,6 +1054,12 @@
   "find": "'#ECECEE'",
   "nth": 1,
   "replace": "'var(--goat2-border, #ECECEE)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'8px'",
+  "nth": 3,
+  "replace": "'calc(var(--radius-control) - 2px)'"
  },
  {
   "part": "NewBotDialog",
@@ -889,6 +1081,12 @@
  },
  {
   "part": "NewBotDialog",
+  "find": "'8px'",
+  "nth": 4,
+  "replace": "'calc(var(--radius-control) - 2px)'"
+ },
+ {
+  "part": "NewBotDialog",
   "find": "'#5E5E64'",
   "nth": 1,
   "replace": "'var(--goat2-muted, #5E5E64)'"
@@ -898,6 +1096,12 @@
   "find": "'#ECECEE'",
   "nth": 3,
   "replace": "'var(--goat2-border, #ECECEE)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'8px'",
+  "nth": 5,
+  "replace": "'calc(var(--radius-control) - 2px)'"
  },
  {
   "part": "NewBotDialog",
@@ -925,6 +1129,12 @@
  },
  {
   "part": "NewBotDialog",
+  "find": "'8px'",
+  "nth": 7,
+  "replace": "'calc(var(--radius-control) - 2px)'"
+ },
+ {
+  "part": "NewBotDialog",
   "find": "'#111113'",
   "nth": 2,
   "replace": "'var(--goat2-ink, #111113)'"
@@ -934,6 +1144,12 @@
   "find": "'#111113'",
   "nth": 3,
   "replace": "'var(--goat2-ink, #111113)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'8px'",
+  "nth": 8,
+  "replace": "'calc(var(--radius-control) - 2px)'"
  },
  {
   "part": "NewBotDialog",
@@ -967,6 +1183,12 @@
  },
  {
   "part": "ThreadPanel",
+  "find": "'8px'",
+  "nth": 0,
+  "replace": "'calc(var(--radius-control) - 2px)'"
+ },
+ {
+  "part": "ThreadPanel",
   "find": "\"#0D0D0D\"",
   "nth": 0,
   "replace": "\"var(--goat2-ink, #0D0D0D)\""
@@ -988,6 +1210,12 @@
   "find": "\"#0D0D0D\"",
   "nth": 3,
   "replace": "\"var(--goat2-ink, #0D0D0D)\""
+ },
+ {
+  "part": "ThreadPanel",
+  "find": "'8px'",
+  "nth": 1,
+  "replace": "'calc(var(--radius-control) - 2px)'"
  },
  {
   "part": "ThreadPanel",
@@ -1027,6 +1255,12 @@
  },
  {
   "part": "PanelUserBubble",
+  "find": "'20px'",
+  "nth": 0,
+  "replace": "'calc(var(--radius-bubble) + 2px)'"
+ },
+ {
+  "part": "PanelUserBubble",
   "find": "'#FFFFFF'",
   "nth": 0,
   "replace": "'var(--goat2-message-user-ink, #FFFFFF)'"
@@ -1051,6 +1285,12 @@
  },
  {
   "part": "TlUser",
+  "find": "'16px'",
+  "nth": 1,
+  "replace": "'calc(var(--radius-bubble) - 2px)'"
+ },
+ {
+  "part": "TlUser",
   "find": "'#0D0D0D'",
   "nth": 0,
   "replace": "'var(--goat2-ink, #0D0D0D)'"
@@ -1063,6 +1303,12 @@
  },
  {
   "part": "TlFold",
+  "find": "'6px'",
+  "nth": 1,
+  "replace": "'var(--radius-mark)'"
+ },
+ {
+  "part": "TlFold",
   "find": "'#5D5D5DD9'",
   "nth": 0,
   "replace": "'var(--goat2-muted-soft, #5D5D5DD9)'"
@@ -1072,6 +1318,12 @@
   "find": "\"rgb(93 93 93 / 85%)\"",
   "nth": 0,
   "replace": "\"var(--goat2-muted-soft, rgb(93 93 93 / 85%))\""
+ },
+ {
+  "part": "TlRowExplored",
+  "find": "'6px'",
+  "nth": 0,
+  "replace": "'var(--radius-mark)'"
  },
  {
   "part": "TlRowExplored",
@@ -1090,6 +1342,12 @@
   "find": "'#5D5D5DD9'",
   "nth": 0,
   "replace": "'var(--goat2-muted-soft, #5D5D5DD9)'"
+ },
+ {
+  "part": "TlRowEdited",
+  "find": "'6px'",
+  "nth": 0,
+  "replace": "'var(--radius-mark)'"
  },
  {
   "part": "TlRowEdited",
@@ -1120,6 +1378,12 @@
   "find": "'#5D5D5DD9'",
   "nth": 0,
   "replace": "'var(--goat2-muted-soft, #5D5D5DD9)'"
+ },
+ {
+  "part": "TlRowRan",
+  "find": "'6px'",
+  "nth": 0,
+  "replace": "'var(--radius-mark)'"
  },
  {
   "part": "TlRowRan",
@@ -1159,6 +1423,12 @@
  },
  {
   "part": "TlRowFailed",
+  "find": "'6px'",
+  "nth": 0,
+  "replace": "'var(--radius-mark)'"
+ },
+ {
+  "part": "TlRowFailed",
   "find": "'#5D5D5DD9'",
   "nth": 0,
   "replace": "'var(--goat2-muted-soft, #5D5D5DD9)'"
@@ -1180,6 +1450,12 @@
   "find": "'#5D5D5DD9'",
   "nth": 0,
   "replace": "'var(--goat2-muted-soft, #5D5D5DD9)'"
+ },
+ {
+  "part": "TlRowRunning",
+  "find": "'6px'",
+  "nth": 0,
+  "replace": "'var(--radius-mark)'"
  },
  {
   "part": "TlRowRunning",
@@ -1225,6 +1501,12 @@
  },
  {
   "part": "ThreadModelChip",
+  "find": "'8px'",
+  "nth": 0,
+  "replace": "'calc(var(--radius-control) - 2px)'"
+ },
+ {
+  "part": "ThreadModelChip",
   "find": "'#0D0D0DCC'",
   "nth": 0,
   "replace": "'var(--goat2-ink-soft, #0D0D0DCC)'"
@@ -1267,6 +1549,12 @@
  },
  {
   "part": "TlsRow",
+  "find": "'6px'",
+  "nth": 0,
+  "replace": "'var(--radius-mark)'"
+ },
+ {
+  "part": "TlsRow",
   "find": "'#0D0D0D'",
   "nth": 0,
   "replace": "'var(--goat2-ink, #0D0D0D)'"
@@ -1282,6 +1570,12 @@
   "find": "'#E8E8E8'",
   "nth": 0,
   "replace": "'var(--goat2-selected-strong, #E8E8E8)'"
+ },
+ {
+  "part": "TlsRowSelected",
+  "find": "'6px'",
+  "nth": 0,
+  "replace": "'var(--radius-mark)'"
  },
  {
   "part": "TlsRowSelected",
@@ -1357,6 +1651,12 @@
  },
  {
   "part": "TlsWorkingRow",
+  "find": "'6px'",
+  "nth": 0,
+  "replace": "'var(--radius-mark)'"
+ },
+ {
+  "part": "TlsWorkingRow",
   "find": "'#5D5D5D'",
   "nth": 0,
   "replace": "'var(--goat2-muted, #5D5D5D)'"
@@ -1390,6 +1690,18 @@
   "find": "'#00000014'",
   "nth": 0,
   "replace": "'var(--goat2-queue-border, #00000014)'"
+ },
+ {
+  "part": "QueueBanner",
+  "find": "'16px'",
+  "nth": 0,
+  "replace": "'max(0px, calc(var(--radius-composer) - 4px))'"
+ },
+ {
+  "part": "QueueBanner",
+  "find": "'16px'",
+  "nth": 1,
+  "replace": "'max(0px, calc(var(--radius-composer) - 4px))'"
  },
  {
   "part": "QueueBanner",

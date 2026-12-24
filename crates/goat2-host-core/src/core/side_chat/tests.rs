@@ -151,12 +151,11 @@ fn create_parent(store: &LaneAStore, parent: &ThreadId) {
 }
 
 fn answer(parent: &ThreadId, id: &str, text: &str) -> LogEvent {
-    LogEvent::ItemCompleted(Box::new(ItemCompleted {
-        run_id: RunId::new("run"),
-        item: assistant_item(parent, &ItemId::new(id), "turn", text),
-        engine_locator: None,
-        blob: None,
-    }))
+    LogEvent::ItemCompleted(Box::new(ItemCompleted::new(
+        RunId::new("run"),
+        assistant_item(parent, &ItemId::new(id), "turn", text),
+        None,
+    )))
 }
 
 #[test]

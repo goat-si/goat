@@ -600,6 +600,10 @@ impl WsHost for Host {
         Some(self.inner.appearance.watch_client())
     }
 
+    fn appearance_store(&self) -> Option<Arc<crate::appearance::AppearanceStore>> {
+        Some(self.inner.appearance.clone())
+    }
+
     fn update_appearance(
         &self,
         patch: goat2_contracts::ClientAppearancePatch,

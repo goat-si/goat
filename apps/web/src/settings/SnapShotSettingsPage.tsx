@@ -435,6 +435,7 @@ export function SnapShotSettingsMain({ embedded = false }: { readonly embedded?:
             <div style={SUBTLE_BOX_STYLE}>
               <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
                 <span style={text(12, MUTED)}>{t("settings.snapshots.shortcut.presets")}</span>
+                <div role="group" aria-label={t("settings.snapshots.shortcut.presets")} className="goat2-segmented" style={{ flexWrap: "wrap" }}>
                 {SNAPSHOT_SHORTCUT_PRESETS.map((preset) => {
                   const active = settings.shortcut === preset;
                   return (
@@ -448,12 +449,13 @@ export function SnapShotSettingsMain({ embedded = false }: { readonly embedded?:
                         setShortcutDraft(null);
                         void handleApplyShortcut(preset);
                       }}
-                      style={{ ...(active ? PRIMARY_BUTTON : SECONDARY_BUTTON), ...disabledStyle(isBusy) }}
+                      className="goat2-segment"
                     >
                       {formatSnapShotShortcutLabel(preset, platformInfo.isMac)}
                     </button>
                   );
                 })}
+                </div>
               </div>
 
               <form {...imeForm}

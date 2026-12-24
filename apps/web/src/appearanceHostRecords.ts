@@ -6,6 +6,7 @@ import type {
   AppearanceThemeSnapshot,
   EnvironmentThemeRecord,
   MachineColorRecord,
+  ThemeBackgroundImage,
 } from "@goat2/contracts-rs";
 import type { ThemeAppearance } from "@goat2/client/theme-palettes";
 import { readThemeExtras } from "./appearance/themeExtras.ts";
@@ -105,7 +106,7 @@ export function importedThemeToRecord(theme: ImportedThemePalette): EnvironmentT
       : {}),
     ...(theme.css ? { css: theme.css } : {}),
     ...(marks ? { marks } : {}),
-    ...(backgroundImage ? { backgroundImage } : {}),
+    ...(backgroundImage ? { backgroundImage: backgroundImage as unknown as ThemeBackgroundImage } : {}),
     updatedAt: new Date().toISOString(),
   };
 }

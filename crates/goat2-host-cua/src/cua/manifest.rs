@@ -346,16 +346,22 @@ pub const PROTECTED_BUNDLE_IDS: &[&str] = &[
     "com.apple.usernotificationcenter",
     "com.apple.wallet",
     "com.bitwarden.desktop",
+    "com.dashlane.dashlane",
     "com.dashlane.dashlanephonefinal",
+    "com.hicknhacksoftware.macpass",
     "com.keepersecurity.passwordmanager",
     "com.lastpass.lastpass",
+    "com.lastpass.lastpassmacdesktop",
     "com.nordsec.nordpass",
+    "com.sibersystems.roboform",
+    "com.sibersystems.roboformmac",
     "com.yubico.authenticator",
     "com.yubico.yubioath",
     "in.sinew.enpass-desktop",
     "me.proton.pass.catalyst",
     "me.proton.pass.electron",
     "microsoft.sechealthui",
+    "org.keepassx.keepassxc",
     "org.keepassxc.keepassxc",
 ];
 
@@ -366,9 +372,15 @@ pub const PROTECTED_BUNDLE_PREFIXES: &[&str] = &[
     "com.1password.",
     "com.agilebits.onepassword",
     "com.bitwarden.",
+    "com.dashlane.",
     "com.keepersecurity.",
+    "com.lastpass.",
+    "com.nordsec.nordpass",
+    "com.sibersystems.roboform",
     "com.yubico.",
     "in.sinew.enpass",
+    "me.proton.pass.",
+    "org.keepassx.",
     "org.keepassxc.",
     "windows.immersivecontrolpanel",
 ];
@@ -412,10 +424,15 @@ pub const EXCLUDED_BUNDLE_IDS: &[&str] = &[
     "com.apple.usernotificationcenter",
     "com.apple.wallet",
     "com.bitwarden.desktop",
+    "com.dashlane.dashlane",
     "com.dashlane.dashlanephonefinal",
+    "com.hicknhacksoftware.macpass",
     "com.keepersecurity.passwordmanager",
     "com.lastpass.lastpass",
+    "com.lastpass.lastpassmacdesktop",
     "com.nordsec.nordpass",
+    "com.sibersystems.roboform",
+    "com.sibersystems.roboformmac",
     "com.trycua.driver",
     "com.yubico.authenticator",
     "com.yubico.yubioath",
@@ -423,6 +440,7 @@ pub const EXCLUDED_BUNDLE_IDS: &[&str] = &[
     "me.proton.pass.catalyst",
     "me.proton.pass.electron",
     "microsoft.sechealthui",
+    "org.keepassx.keepassxc",
     "org.keepassxc.keepassxc",
     "si.goat.desktop",
     "si.goat.desktop.computer-use",
@@ -561,7 +579,15 @@ fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) 
         regex::Regex::new(r"(?i)(1password|bitwarden|keepass(?:xc)?|lastpass|dashlane|nordpass|proton[ ._-]?pass|keychain access|passwords|system settings|system preferences|loginwindow|securityagent|coreauthd|screen time|windows security|windows defender|credential manager|registry editor|task manager|user account control|sechealthui|polkit|gnome[ ._-]?keyring|kwallet|gcr[ ._-]?prompter|seahorse|pinentry|org\.gnome\.settings|gnome[ ._-]?control[ ._-]?center)").expect("valid regex")
     });
     // Vault and one-time-code app names matched as whole words, like the pattern above.
-    const VAULT_NAME_WORDS: &[&str] = &["keeper", "keepersecurity", "enpass", "yubico", "yubioath"];
+    const VAULT_NAME_WORDS: &[&str] = &[
+        "keeper",
+        "keepersecurity",
+        "enpass",
+        "yubico",
+        "yubioath",
+        "roboform",
+        "macpass",
+    ];
     if [id, app.name.as_deref().unwrap_or("")].iter().any(|s| {
         s.split(|c: char| !c.is_alphanumeric())
             .any(|word| VAULT_NAME_WORDS.contains(&word.to_lowercase().as_str()))

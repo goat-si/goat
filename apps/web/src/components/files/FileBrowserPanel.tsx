@@ -65,8 +65,9 @@ import { loadFileAncestors } from "./loadFileAncestors";
 import { useDirectoryEntries } from "./useDirectoryEntries";
 import { NewFolderField } from "./NewFolderField";
 import { FILE_TREE_FOCUS_REQUEST } from "./fileTreeShortcuts";
-import { useWebT } from "../../i18n/index";
+import { useWebT, webT } from "../../i18n/index";
 import { useProjectPathSearch } from "~/state/queries";
+import "../../i18n/groups/fileView.ts";
 
 interface FileBrowserPanelProps {
   environmentId: EnvironmentId;
@@ -334,7 +335,6 @@ export default function FileBrowserPanel({
         selectedPaths.length > 1 && selectedPaths.includes(item.path)
           ? selectedPaths.map((path) => path.replace(/\/$/, ""))
           : [relativePath];
-      const plural = copyRows.length > 1 ? "s" : "";
       const newFolderIn =
         item.kind === "directory"
           ? relativePath
@@ -353,17 +353,20 @@ export default function FileBrowserPanel({
               ? [
                   {
                     id: "copy-relative",
-                    label: `Copy relative path${plural} (from ${workspaceName})`,
+                    label: webT(
+                      copyRows.length > 1 ? "fileView.copy.relativePathFromOther" : "fileView.copy.relativePathFromOne",
+                      { folder: workspaceName },
+                    ),
                   },
                 ]
               : []),
-            { id: "copy-full", label: `Copy full path${plural}` },
-            { id: "copy-name", label: copyRows.length > 1 ? "Copy names" : "Copy name" },
+            { id: "copy-full", label: webT(copyRows.length > 1 ? "fileView.copy.fullPaths" : "chat.copyFullPath") },
+            { id: "copy-name", label: copyRows.length > 1 ? webT("fileView.copy.nameOther") : webT("fileView.copy.nameOne") },
             ...(copyRows.length === 1 && item.kind === "file"
-              ? [{ id: "copy-contents", label: "Copy contents" }]
+              ? [{ id: "copy-contents", label: webT("files.preview.copyContents") }]
               : []),
-            { id: "copy-mention", label: "Copy mention" },
-            { id: "add-to-chat", label: "Add to chat" },
+            { id: "copy-mention", label: webT("fileView.copy.mention") },
+            { id: "add-to-chat", label: webT("fileView.chat.add") },
           ],
           position,
         );
@@ -399,14 +402,14 @@ export default function FileBrowserPanel({
             await writeTextToClipboard(mention);
             toastManager.add({
               type: "success",
-              title: "Mention copied",
+              title: webT("fileView.copy.mentionCopied"),
               description: relativePath,
             });
           } catch (error) {
             toastManager.add({
               type: "error",
-              title: "Failed to copy mention",
-              description: error instanceof Error ? error.message : "An error occurred.",
+              title: webT("fileView.copy.mentionFailed"),
+              description: error instanceof Error ? error.message : webT("forge.publish.errorFallback"),
             });
           }
           return;
@@ -416,8 +419,8 @@ export default function FileBrowserPanel({
           if (!composer) {
             toastManager.add({
               type: "error",
-              title: "Unable to add to chat",
-              description: "Open a chat for this project and try again.",
+              title: webT("fileView.chat.addFailed"),
+              description: webT("fileView.chat.openFirst"),
             });
             return;
           }
@@ -425,8 +428,8 @@ export default function FileBrowserPanel({
           if (!inserted) {
             toastManager.add({
               type: "error",
-              title: "Unable to add to chat",
-              description: "The chat isn't ready to accept input right now.",
+              title: webT("fileView.chat.addFailed"),
+              description: webT("fileView.chat.notReady"),
             });
           }
         }
@@ -475,7 +478,7 @@ export default function FileBrowserPanel({
       // Pierre calls this for the rows it renders, which is the only sign of what is on screen.
       revalidateDirectory(open ? path : path.slice(0, Math.max(0, path.lastIndexOf("/"))));
       return open && loadingDirectoriesRef.current.has(path)
-        ? { icon: "goat-tree-icon-loading", title: "Loading…" }
+        ? { icon: "goat-tree-icon-loading", title: webT("app.loading") }
         : null;
     },
     search: false,

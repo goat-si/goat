@@ -60,6 +60,7 @@ fn completed(thread: &ThreadId, id: &str, text: &str) -> LogEvent {
         },
         engine_locator: None,
         blob: None,
+        full_item: None,
     }))
 }
 

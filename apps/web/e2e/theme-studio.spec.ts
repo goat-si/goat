@@ -124,6 +124,9 @@ for (const mode of ["Light", "Dark"] as const) {
   test(`a draft shows at once, Undo takes it away and Keep saves it (${mode})`, async ({ page }) => {
     await start(page, mode);
     await openStudio(page);
+    // Settings has the page color as its floor. A thread is drawn on the canvas, and the studio stays open over it.
+    await page.getByRole("button", { name: "Threads", exact: true }).click();
+    await expect(page.locator("[data-goat2-composer]").first()).toBeVisible();
     const before = await canvas(page);
     await expect(page.locator("[data-studio-save]")).toBeDisabled();
     await setColor(page, "canvas", tint.hex);

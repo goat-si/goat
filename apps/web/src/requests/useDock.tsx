@@ -97,7 +97,7 @@ export function useComposerDock(input: {
       // An uncertain answer whose request is no longer open has settled one way or the other: forget its key.
       if (uncertainAnswer.current && !input.openRequests.some((request) => request.requestId === uncertainAnswer.current?.requestId)) uncertainAnswer.current = null;
       const fingerprint = input.machine ? JSON.stringify(command) : null;
-      if (fingerprint && uncertainAnswer.current && uncertainAnswer.current.body !== fingerprint) return "The previous answer may have been applied. Retry that answer before sending a different one.";
+      if (fingerprint && uncertainAnswer.current && uncertainAnswer.current.body !== fingerprint) return webT("appError.previousAnswerPending");
       const key = fingerprint ? (uncertainAnswer.current?.body === fingerprint ? uncertainAnswer.current.key : newId()) : undefined;
       const r = await client.command(command, key);
       if (fingerprint && key) uncertainAnswer.current = !r.ok && r.error?.code === "unknown_outcome" ? { body: fingerprint, key, requestId: body.requestId } : null;

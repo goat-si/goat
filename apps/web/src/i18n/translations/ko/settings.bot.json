@@ -122,7 +122,7 @@
   "settings.bot.economy.summaryTitle": "빠른 답변 및 캐시",
   "settings.bot.economy.title": "고급",
   "settings.bot.emptyListDetail": "아직 설정된 봇이 없어요. 봇 사이드바에서 새 봇을 만들면 여기에서 설정을 관리할 수 있어요.",
-  "settings.bot.finalConfirm.description": "기본 꺼짐: 멈추지 않고 끝까지 완료합니다. 켜면 전송, 게시, 결제, 삭제, 최종 제출 전에 한 번 확인을 요청합니다.",
+  "settings.bot.finalConfirm.description": "기본으로 꺼져 있어서 멈추지 않고 끝까지 진행해요. 켜면 전송, 게시, 결제, 삭제, 최종 제출 전에 한 번 물어봐요.",
   "settings.bot.finalConfirm.title": "외부 작업 전 최종 확인",
   "settings.bot.identity.color": "색상",
   "settings.bot.identity.colorAria": "색상 {color}",

@@ -150,6 +150,7 @@ fn append_turn(
             },
             engine_locator: None,
             blob: None,
+            full_item: None,
         })),
     ));
     seq += 1;

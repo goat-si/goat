@@ -2,6 +2,7 @@
 // working row's spinner in 80 ms discrete 30-degree steps (12 steps = 960 ms full rotation, 12.5 Hz) through its
 // inline `rotate`: painted in the sidebar's own layer with zero compositor animation, and nothing scheduled while no
 // spinner is on screen, the window is hidden, or reduced motion is active, or once an unfocused window is at rest.
+import { prefersReducedMotion, subscribePrefersReducedMotion } from "../../lib/reducedMotion.ts";
 import { readMotionRest, subscribeMotionRest } from "../../motion/motionRest.ts";
 
 /** One discrete step of the running ring (80 ms, 12 steps of 30 deg per 960 ms cycle, INV-08). */
@@ -16,7 +17,7 @@ interface ObservedSpinner {
 
 const spinners = new Map<Element, ObservedSpinner>();
 let observer: IntersectionObserver | null = null;
-let reducedMotion: MediaQueryList | null = null;
+let unsubscribeReduced: (() => void) | null = null;
 let unsubscribeRest: (() => void) | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -26,12 +27,8 @@ export function sidebarSpinnerAngle(nowMs: number): number {
   return (step * 360) / SIDEBAR_SPINNER_STEPS;
 }
 
-function motionReduced(): boolean {
-  return reducedMotion?.matches === true || document.documentElement.getAttribute("data-reduced-motion") === "true";
-}
-
 function turning(spinner: ObservedSpinner): boolean {
-  return spinner.intersecting && document.visibilityState === "visible" && !motionReduced() && readMotionRest() !== "away";
+  return spinner.intersecting && document.visibilityState === "visible" && !prefersReducedMotion() && readMotionRest() !== "away";
 }
 
 function setAngle(spinner: ObservedSpinner, angle: string | null): void {
@@ -58,7 +55,7 @@ function tick(): void {
 function reschedule(): void {
   if (timer !== null) clearTimeout(timer);
   timer = null;
-  for (const spinner of spinners.values()) if (motionReduced()) setAngle(spinner, null);
+  for (const spinner of spinners.values()) if (prefersReducedMotion()) setAngle(spinner, null);
   tick();
 }
 
@@ -66,8 +63,7 @@ function reschedule(): void {
 export function observeSidebarSpinner(element: SVGSVGElement | null): (() => void) | undefined {
   if (element === null || typeof IntersectionObserver === "undefined") return;
   if (observer === null) {
-    reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-    reducedMotion.addEventListener("change", reschedule);
+    unsubscribeReduced = subscribePrefersReducedMotion(reschedule);
     document.addEventListener("visibilitychange", reschedule);
     unsubscribeRest = subscribeMotionRest(reschedule);
     observer = new IntersectionObserver((entries, source) => {
@@ -92,8 +88,8 @@ export function observeSidebarSpinner(element: SVGSVGElement | null): (() => voi
     timer = null;
     observer?.disconnect();
     observer = null;
-    reducedMotion?.removeEventListener("change", reschedule);
-    reducedMotion = null;
+    unsubscribeReduced?.();
+    unsubscribeReduced = null;
     document.removeEventListener("visibilitychange", reschedule);
     unsubscribeRest?.();
     unsubscribeRest = null;

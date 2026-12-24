@@ -69,7 +69,7 @@ async fn a_parent_hears_that_a_child_ended_without_words_it_may_not_have() {
             parent,
             Msg::ChildResult {
                 outcome,
-                delivered_in_wait: false,
+                only_if_running: false,
             },
         );
     };
@@ -407,7 +407,7 @@ async fn a_restart_still_tells_the_parent_that_a_left_out_child_ended() {
         }),
     ];
     r.host.append(&parent, lines).unwrap();
-    crate::core::settle::rewake_lost_wait_results(&r.host, &parent, false).await;
+    crate::core::settle::rewake_lost_wait_results(&r.host, &parent, false, u64::MAX).await;
     let lines = r.host.inner.store.read_after(&parent, 0).unwrap();
     let woken = lines.iter().any(|line| {
         matches!(&line.event, LogEvent::InputAccepted(input) if input.text.contains(WITHHELD))

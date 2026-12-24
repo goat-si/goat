@@ -715,6 +715,10 @@ struct Actor {
     /// The last run that ended here, its outcome and the steers it took: an end-of-turn settle
     /// asked just as that run ended still applies to it (v1 waits on the run, ended or not).
     last_run_end: Option<(RunId, RunOutcome, RunSteers)>,
+    /// When a fenced thread tries its log again, how that wait grows, and when it last came back.
+    fence_retry_at: Option<Instant>,
+    fence_backoff: goat2_host_kit::backoff::BackoffPolicy,
+    fence_lifted_at: Option<Instant>,
     /// Set by [Msg::Delete]: every later message is refused (the thread is gone).
     deleted: bool,
     /// Set by [Msg::Forget]: the host no longer routes to this actor.
@@ -831,6 +835,7 @@ mod begin_run;
 pub(crate) mod board_wake;
 mod clear_session;
 mod engine_events;
+mod fence;
 mod finish;
 mod google_purge;
 mod handle;
@@ -890,6 +895,9 @@ mod stream_retry_recovery_tests;
 
 #[cfg(test)]
 mod bot_write_idle_tests;
+
+#[cfg(test)]
+mod fence_tests;
 
 #[cfg(test)]
 mod channel_priority_tests {

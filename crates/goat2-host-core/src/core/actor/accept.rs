@@ -537,9 +537,8 @@ impl Actor {
         }
         // Last of the refusals: an allowed message marks this thread as holding the sender's
         // Google Workspace data before any of it is written.
-        if let Err(refusal) = self.host.admit_input(&self.id, &input) {
-            return Err(Refusal::new(Reason::NotAllowed, refusal.message()));
-        }
+        (self.host.admit_input(&self.id, &input))
+            .map_err(|refusal| Refusal::new(Reason::NotAllowed, refusal.message()))?;
         let mut mode = if is_agent_or_mcp_input(&input) {
             // An explicit Followup or Collect waits as asked; no mode (child results) steers.
             match input.mode {
@@ -755,6 +754,7 @@ impl Actor {
                 goat2_thread_store::lock_off_async_workers(&order).expect("publish order");
             let mut archived = false;
             let mut caller_ended = false;
+            let mut refused = None;
             // The checked write runs off the async workers like every append (Host::ordered).
             let store = &self.host.inner.store;
             let appended = goat2_thread_store::off_async_workers(|| {
@@ -788,6 +788,10 @@ impl Actor {
                 if resume.is_some() && matches!(err, crate::store::StoreError::InvalidCursor(_)) {
                     return Ok(None);
                 }
+                if err.is_refused_write() {
+                    refused = Some(refused_write(&err));
+                    return Ok(None);
+                }
                 tracing::error!(thread = %self.id, %err, "checked admission failed");
                 self.trip_fence();
                 Err(Refusal::new(
@@ -795,7 +799,7 @@ impl Actor {
                     "checked input admission has an unknown outcome",
                 ))
             })?;
-            if resume.is_some() && appended.is_none() {
+            if (resume.is_some() || refused.is_some()) && appended.is_none() {
                 drop(_ordered);
                 if wrote_before && let Some(parent) = &card.parent {
                     self.host
@@ -813,7 +817,7 @@ impl Actor {
                             Refusal::new(Reason::Internal, "cannot close child registration")
                         })?;
                 }
-                return Err(persistence::stale());
+                return Err(refused.unwrap_or_else(persistence::stale));
             }
             let appended = appended.ok_or_else(|| {
                 if caller_ended {

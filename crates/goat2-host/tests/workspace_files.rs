@@ -585,6 +585,7 @@ async fn thread_referenced_host_paths_open_read_only_and_secrets_stay_refused() 
             },
             engine_locator: None,
             blob: None,
+            full_item: None,
         }))
     };
     let folder_str = folder.to_str().unwrap().to_owned();

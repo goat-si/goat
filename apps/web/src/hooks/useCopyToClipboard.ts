@@ -5,6 +5,12 @@ import {
   encodeComposerContextClipboardHtml,
 } from "@goat2/shared/composerContextClipboard";
 import { useStableCallback } from "./useStableCallback";
+import { uiText, type UiTextKey, uiTextLocale } from "../lib/uiText.ts";
+
+/** Callers name `target` in English, so the other languages say what failed without it. */
+function clipboardErrorText(english: string, key: UiTextKey): string {
+  return uiTextLocale() === "en" ? english : uiText(key);
+}
 
 export class ClipboardApiUnavailableError extends Schema.TaggedError<ClipboardApiUnavailableError>()(
   "ClipboardApiUnavailableError",
@@ -13,7 +19,7 @@ export class ClipboardApiUnavailableError extends Schema.TaggedError<ClipboardAp
   },
 ) {
   override get message(): string {
-    return `Clipboard API is unavailable while copying ${this.target}.`;
+    return clipboardErrorText(`Clipboard API is unavailable while copying ${this.target}.`, "browser.clipboardUnavailable");
   }
 }
 
@@ -25,7 +31,7 @@ export class ClipboardWriteError extends Schema.TaggedError<ClipboardWriteError>
   },
 ) {
   override get message(): string {
-    return `Failed to copy ${this.target} to the clipboard.`;
+    return clipboardErrorText(`Failed to copy ${this.target} to the clipboard.`, "appError.clipboardWriteFailed");
   }
 }
 
@@ -36,7 +42,7 @@ export class ClipboardReadUnavailableError extends Schema.TaggedError<ClipboardR
   },
 ) {
   override get message(): string {
-    return `Clipboard API is unavailable while reading ${this.target}.`;
+    return clipboardErrorText(`Clipboard API is unavailable while reading ${this.target}.`, "browser.clipboardUnavailable");
   }
 }
 
@@ -48,7 +54,7 @@ export class ClipboardReadError extends Schema.TaggedError<ClipboardReadError>()
   },
 ) {
   override get message(): string {
-    return `Failed to read ${this.target} from the clipboard.`;
+    return clipboardErrorText(`Failed to read ${this.target} from the clipboard.`, "appError.clipboardReadFailed");
   }
 }
 

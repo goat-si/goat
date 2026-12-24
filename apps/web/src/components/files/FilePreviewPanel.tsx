@@ -149,6 +149,10 @@ import {
   setProjectFileQueryData,
   useProjectFileQuery,
 } from "./projectFilesQueryState";
+import "../../i18n/groups/mediaView.ts";
+import "../../i18n/groups/fileView.ts";
+import { useWebLocale, useWebT, webT } from "../../i18n/index.ts";
+import { webRich } from "../../i18n/webRich.tsx";
 
 const NO_FILE_REVISION_ATOM = Atom.make(null);
 
@@ -333,6 +337,7 @@ function WorkspaceAudioPreview(props: {
   readonly workspaceMutationId: string | null;
   readonly refreshRequestId: number;
 }) {
+  const t = useWebT();
   const resource = workspaceAssetResource({
     kind: "media-file",
     threadRef: props.threadRef,
@@ -358,7 +363,7 @@ function WorkspaceAudioPreview(props: {
   if (assetUrl._tag === "Failure" || (url !== null && failedUrl === url)) {
     return (
       <FileSurfaceFailure
-        message="Unable to load audio."
+        message={t("files.preview.audioFailed")}
         onRetry={() => {
           setFailedUrl(null);
           void refreshAssetUrl().catch(() => undefined);
@@ -611,6 +616,7 @@ function FileSaveStatus({
 }: {
   coordinator: ReturnType<typeof useFileSaveCoordinator>;
 }) {
+  const t = useWebT();
   const { status, canWriteFiles } = coordinator;
   const conflict = status === "changed" || status === "deleted" || status === "reloadFailed";
   // Routine autosave states stay quiet (the file tab already marks unsaved
@@ -623,19 +629,19 @@ function FileSaveStatus({
     >
       <span className="min-w-48 flex-1">
         {status === "changed"
-          ? "File changed on disk. Your unsaved edits are kept."
+          ? t("fileView.save.changed")
           : status === "deleted"
-            ? "File was deleted on disk. Your unsaved edits are kept; Overwrite will recreate it."
+            ? t("fileView.save.deleted")
             : status === "reloadFailed"
-              ? "Could not reload from disk. Your unsaved edits are kept."
+              ? t("fileView.save.reloadFailed")
               : status === "failed"
-                ? "Save failed. Your unsaved edits are kept."
-                : "Reloading from disk…"}
+                ? t("fileView.save.failed")
+                : t("fileView.save.reloading")}
       </span>
       {conflict ? (
         <>
           <Button size="xs" variant="outline" onClick={() => void coordinator.reload()}>
-            Reload from disk
+            {t("fileView.save.reload")}
           </Button>
           <Button
             size="xs"
@@ -643,12 +649,12 @@ function FileSaveStatus({
             disabled={!canWriteFiles}
             onClick={coordinator.overwrite}
           >
-            Overwrite
+            {t("artifacts.actions.overwrite")}
           </Button>
         </>
       ) : status === "failed" ? (
         <Button size="xs" variant="outline" disabled={!canWriteFiles} onClick={coordinator.retry}>
-          Retry
+          {t("status.action.retry")}
         </Button>
       ) : null}
     </div>
@@ -687,6 +693,7 @@ function EditableFileSurface({
   onPostRender,
   onPendingChange,
 }: EditableFileSurfaceProps) {
+  const t = useWebT();
   const filesThreadId = useTimelineThreadId();
   const addReviewComment = useComposerDraftStore((store) => store.addReviewComment);
   const removeReviewComment = useComposerDraftStore((store) => store.removeReviewComment);
@@ -916,7 +923,7 @@ function EditableFileSurface({
                       environmentId={environmentId}
                       key={entry.id}
                       kind={entry.kind}
-                      rangeLabel={formatFileCommentRange(entry.startLine, entry.endLine)}
+                      rangeLabel={formatFileCommentRange(entry.startLine, entry.endLine, t)}
                       text={entry.text}
                       onCancel={() => removeAnnotationEntry(entry.id)}
                       onComment={(text) => submitAnnotationEntry(entry.id, text)}
@@ -1085,6 +1092,8 @@ export default function FilePreviewPanel({
   workspaceMutationId,
   hideExplorerBesideFile = false,
 }: FilePreviewPanelProps) {
+  const t = useWebT();
+  const locale = useWebLocale();
   const filesThreadId = useTimelineThreadId();
   const relativePath =
     attachment === undefined ? resolveFilePreviewPath(requestedPath, cwd) : requestedPath;
@@ -1339,8 +1348,8 @@ export default function FilePreviewPanel({
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Unable to open file in browser",
-          description: error instanceof Error ? error.message : "An error occurred.",
+          title: webT("fileView.browser.openFailed"),
+          description: error instanceof Error ? error.message : webT("forge.publish.errorFallback"),
         }),
       );
     })();
@@ -1356,8 +1365,8 @@ export default function FilePreviewPanel({
           </div>
         )}
         <div className="flex min-h-0 flex-1 items-center justify-center gap-2 p-4 text-sm text-muted-foreground">
-          {fileAccess.isPending ? <><Spinner className="size-4" />Checking file access...</> :
-            (fileAccess.error ?? "This connection cannot read host files.")}
+          {fileAccess.isPending ? <><Spinner className="size-4" />{t("fileView.access.checking")}</> :
+            (fileAccess.error ?? t("mediaView.access.denied"))}
         </div>
       </>
     );
@@ -1411,7 +1420,7 @@ export default function FilePreviewPanel({
             />
           ) : canToggleRendered && renderedMode ? (
             <FileSurfaceAction
-              label={renderedToggleLabel(renderedMode, rendered)}
+              label={renderedToggleLabel(t, renderedMode, rendered)}
               pressed={rendered}
               onPress={() => {
                 const pressed = !rendered;
@@ -1434,7 +1443,7 @@ export default function FilePreviewPanel({
           ) : null}
           {showsRawText ? (
             <FileSurfaceAction
-              label={wordWrap ? "Disable word wrap" : "Enable word wrap"}
+              label={wordWrap ? t("files.preview.wrapOff") : t("files.preview.wrapOn")}
               pressed={wordWrap}
               onPress={() => setWordWrapOverride(!wordWrap)}
             >
@@ -1467,14 +1476,14 @@ export default function FilePreviewPanel({
               />
             ) : null}
             {canOpenInBrowser ? (
-              <FileSurfaceAction label="Open file in preview browser" onPress={handleOpenInBrowser}>
+              <FileSurfaceAction label={t("fileView.browser.openPreview")} onPress={handleOpenInBrowser}>
                 <Globe2 className="size-3.5" />
               </FileSurfaceAction>
             ) : null}
           </FileViewMenu>
           {!isHostFile && previewPath !== null && !hideExplorerBesideFile ? (
             <FileSurfaceAction
-              label={explorerOpen ? "Hide file explorer" : "Show file explorer"}
+              label={explorerOpen ? t("fileView.explorer.hide") : t("fileView.explorer.show")}
               pressed={explorerOpen}
               onPress={toggleExplorer}
             >
@@ -1486,7 +1495,7 @@ export default function FilePreviewPanel({
       ) : null}
       {relativePath && !attachment && !isHostFile && !canWriteFiles && !fileAccess.isPending ? (
         <div className="shrink-0 border-b px-3 py-1.5 text-[length:max(12px,0.75rem)] text-muted-foreground">
-          Read-only connection. Unsaved edits are kept until write access returns.
+          {t("fileView.access.readOnly")}
         </div>
       ) : null}
       {previewPath &&
@@ -1496,7 +1505,7 @@ export default function FilePreviewPanel({
       file.data?.truncated &&
       (draft || isMarkdown || isMermaid || isHtml) ? (
         <div className="shrink-0 border-b border-warning/20 bg-warning-surface px-3 py-1.5 text-[length:max(12px,0.75rem)] text-warning-foreground">
-          Preview limited to the first 1 MB of a {file.data.byteLength.toLocaleString()} byte file.
+          {t("fileView.preview.truncated", { size: file.data.byteLength.toLocaleString(locale) })}
         </div>
       ) : null}
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -1609,7 +1618,7 @@ export default function FilePreviewPanel({
                 </p>
                 {attemptedPath ? (
                   <p className="text-muted-foreground">
-                    Attempted path
+                    {t("fileView.missing.attemptedPath")}
                     <code className="block break-all font-mono text-foreground select-all">
                       {attemptedPath}
                     </code>
@@ -1617,11 +1626,13 @@ export default function FilePreviewPanel({
                 ) : null}
                 {!isHostFile ? (
                   <p className="text-muted-foreground">
-                    Workspace folder:{" "}
-                    <code className="break-all font-mono select-all">
-                      {file.readError?.cwd ?? cwd}
-                    </code>
-                    . Check the link's path or locate the file in Files.
+                    {webRich(t("fileView.missing.workspaceFolder"), {
+                      folder: (
+                        <code className="break-all font-mono select-all">
+                          {file.readError?.cwd ?? cwd}
+                        </code>
+                      ),
+                    })}
                   </p>
                 ) : null}
               </div>
@@ -1753,6 +1764,7 @@ export function WorkspaceLargeTextPreview(props: {
   revealRequestId: number;
   wordWrap: boolean;
 }) {
+  const t = useWebT();
   const resource = {
     _tag: "media-file",
     threadId: props.threadRef.threadId,
@@ -1766,8 +1778,8 @@ export function WorkspaceLargeTextPreview(props: {
   const showError = (cause: unknown) => {
     toastManager.add({
       type: "error",
-      title: "Could not read file",
-      description: cause instanceof Error ? cause.message : "Try again.",
+      title: webT("fileView.preview.readFailed"),
+      description: cause instanceof Error ? cause.message : webT("files.preview.tryAgainShort"),
     });
   };
   const assetUrl = useAssetUrlState(props.environmentId, resource, props.workspaceMutationId);
@@ -1785,7 +1797,7 @@ export function WorkspaceLargeTextPreview(props: {
   if (assetUrl._tag === "Failure")
     return (
       <FileSurfaceFailure
-        message="Unable to load file preview."
+        message={t("fileView.preview.loadFailed")}
         onRetry={() => {
           setRevision((value) => value + 1);
           void refreshAssetUrl().catch(showError);
@@ -1793,14 +1805,14 @@ export function WorkspaceLargeTextPreview(props: {
       />
     );
   if (assetUrl._tag !== "Success" || loaded === null)
-    return <div className="p-6 text-xs text-muted-foreground">Loading…</div>;
+    return <div className="p-6 text-xs text-muted-foreground">{t("app.loading")}</div>;
   const src = `${loaded.url}${loaded.url.includes("?") ? "&" : "?"}revision=${encodeURIComponent(loaded.revision)}`;
   return (
     <>
       {props.actionsTarget ? createPortal(<>
-        <span className="sr-only">Full file</span>
+        <span className="sr-only">{t("fileView.preview.fullFile")}</span>
         <FileSurfaceAction
-          label={isCopied ? "Copied" : "Copy contents"}
+          label={isCopied ? t("files.preview.copied") : t("files.preview.copyContents")}
           onPress={() => {
             const copy = copyContents.current;
             if (!copy) return;
@@ -1812,15 +1824,15 @@ export function WorkspaceLargeTextPreview(props: {
           {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
         </FileSurfaceAction>
         <FileSurfaceAction
-          label={saving ? "Preparing file…" : "Save file"}
+          label={saving ? t("files.preview.preparing") : t("files.preview.save")}
           disabled={saving}
           onPress={() => {
             setSaving(true);
             void (async () => {
               const url = await refreshAssetUrl();
-              if (!url) throw new Error("Reconnect to the environment and try again.");
+              if (!url) throw new Error(webT("files.preview.reconnect"));
               const response = await fetch(url);
-              if (!response.ok) throw new Error("The file could not be loaded. Try again.");
+              if (!response.ok) throw new Error(webT("files.preview.fileLoadFailed"));
               const downloadUrl = URL.createObjectURL(await response.blob());
               setTimeout(() => URL.revokeObjectURL(downloadUrl), 30_000);
               const anchor = document.createElement("a");
@@ -1835,7 +1847,7 @@ export function WorkspaceLargeTextPreview(props: {
           <DownloadIcon className="size-3.5" />
         </FileSurfaceAction>
       </>, props.actionsTarget) : null}
-      <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">Loading…</div>}>
+      <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">{t("app.loading")}</div>}>
         <LargeTextViewer
           key={`${src}:${revision}`}
           name={props.name}

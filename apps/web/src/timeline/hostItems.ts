@@ -13,7 +13,7 @@ import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 import type { HostClient } from "../host/client.ts";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { thisMachineEn } from "../i18n/machine.ts";
+import { webT } from "../i18n/index.ts";
 import { trimOldest } from "../lib/boundedMap.ts";
 import { registerIdleReclaimer } from "../lib/idleMemoryReclaim.ts";
 
@@ -182,13 +182,13 @@ export function turnItemDetailErrorText(reason: string | undefined, message?: st
       return OUTPUT_NOT_KEPT;
     case "request_not_found":
     case "thread_not_found":
-      return "Output is no longer available.";
+      return webT("chat.outputGone");
     case "not_connected":
     case "disconnected":
     case "no_answer":
-      return `Not connected to ${thisMachineEn()}'s GOAT.`;
+      return webT("chat.machineOffline");
     default:
-      return "Couldn't load this item.";
+      return webT("chat.itemLoadFailed");
   }
 }
 
@@ -227,7 +227,7 @@ export const turnItemDetailFamily = Atom.family((key: string) => {
   return Atom.make((get): DetailResult => {
     // Read imperatively, as seam state/terminal.ts does: the installed client lives in appAtomRegistry.
     const client = appAtomRegistry.get(hostAtom);
-    if (client === null) return AsyncResult.failure(Cause.fail(new TurnItemDetailError(`Not connected to ${thisMachineEn()}'s GOAT.`)));
+    if (client === null) return AsyncResult.failure(Cause.fail(new TurnItemDetailError(webT("chat.machineOffline"))));
     let cancelled = false;
     get.addFinalizer(() => { cancelled = true; });
     fetchTurnItemDetail(client, threadId, itemId).then(

@@ -446,6 +446,12 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ClientAppearanceSettings>> {
         None
     }
+    /// The store behind `watch_appearance`, for the theme routes; None = this host serves none.
+    fn appearance_store(
+        &self,
+    ) -> Option<std::sync::Arc<goat2_host_assets::appearance::AppearanceStore>> {
+        None
+    }
     /// Save the person's Settings > Appearance change (`update_appearance`: theme mode, active
     /// palette, imported themes): the settings now saved, or why nothing was written. A saved change
     /// reaches every `watch_appearance` receiver. Hosts that serve `watch_appearance` serve this.

@@ -1117,6 +1117,7 @@ async fn h2_failed_handoff_preparation_records_failed_item_and_lets_run_continue
                         path: blob_rel.into(),
                         size_bytes: "small blob payload".len() as u64,
                     }),
+                    full_item: None,
                     engine_locator: None,
                 },
             ))],

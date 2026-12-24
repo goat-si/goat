@@ -5,6 +5,7 @@
 import type { DesktopSshEnvironmentTarget } from "@goat2/contracts";
 import type * as Option from "effect/Option";
 import type { EnvironmentConnectionPhase } from "@goat2/client/connection-phase";
+import { uiText, type UiTextKey } from "./uiText.ts";
 
 export type { EnvironmentConnectionPhase } from "@goat2/client/connection-phase";
 
@@ -31,18 +32,18 @@ export interface ConnectionCatalogEntry {
   readonly enabled: boolean;
 }
 
-const PHASE_TEXT: Record<EnvironmentConnectionPhase, string> = {
-  available: "Available",
-  offline: "Offline",
-  connecting: "Connecting...",
-  reconnecting: "Reconnecting...",
-  connected: "Connected",
-  error: "Failed to connect",
-  unsupported: "Unsupported",
+const PHASE_KEYS: Record<EnvironmentConnectionPhase, UiTextKey> = {
+  available: "appError.phaseAvailable",
+  offline: "status.offline.label",
+  connecting: "appError.phaseConnecting",
+  reconnecting: "appError.phaseReconnecting",
+  connected: "fleet.graph.connConnected",
+  error: "appError.phaseError",
+  unsupported: "appError.phaseUnsupported",
 };
 
 export function connectionStatusTitle(connection: EnvironmentConnectionPresentation): string {
-  return connection.phase === "error" && connection.error ? connection.error : PHASE_TEXT[connection.phase];
+  return connection.phase === "error" && connection.error ? connection.error : uiText(PHASE_KEYS[connection.phase]);
 }
 
 export function connectionStatusText(connection: EnvironmentConnectionPresentation): string {

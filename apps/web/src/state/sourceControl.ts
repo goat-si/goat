@@ -8,6 +8,7 @@ import { currentPalettePort } from "../palette/palettePort";
 import { formatCloneFailureMessage } from "../projectCloneFormatting";
 import { findHostProjectClone } from "./projectClones";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { webT } from "../i18n/index.ts";
 
 export const REMOTE_PROJECT_CLONE_SUPPORTED: boolean = true;
 /** Lane RP: cloning runs on this machine's host only; Add project on another machine offers its folders (browse, new
@@ -15,15 +16,15 @@ export const REMOTE_PROJECT_CLONE_SUPPORTED: boolean = true;
 export function projectCloneSupportedIn(environmentId: EnvironmentId): boolean {
   return environmentId === GOAT2_ENVIRONMENT_ID;
 }
-const unavailable = new Error("Cloning remote repositories is not available.");
+const unavailable = () => new Error(webT("appError.cloneUnsupported"));
 const EMPTY_DISCOVERY = Atom.make<AsyncResult.AsyncResult<SourceControlDiscoveryResult, Error>>(AsyncResult.initial(false));
-const FAILING_REPOSITORY = Atom.make<AsyncResult.AsyncResult<SourceControlRepositoryInfo, Error>>(AsyncResult.failure<SourceControlRepositoryInfo, Error>(Cause.fail(unavailable)));
+const FAILING_REPOSITORY = Atom.make((): AsyncResult.AsyncResult<SourceControlRepositoryInfo, Error> => AsyncResult.failure<SourceControlRepositoryInfo, Error>(Cause.fail(unavailable())));
 type CloneInput = { readonly projectId?: ProjectId; readonly createdAt?: string; readonly remoteUrl?: string; readonly destinationPath: string; readonly title?: string; readonly protocol?: SourceControlCloneProtocol };
 type Request = { readonly remoteUrl: string; readonly destinationPath: string; readonly title?: string; readonly protocol?: SourceControlCloneProtocol };
 const requests = new Map<string, Request>();
 async function start(input: CloneInput) {
   const port = currentPalettePort();
-  if (!port?.cloneProject || !input.remoteUrl) throw unavailable;
+  if (!port?.cloneProject || !input.remoteUrl) throw unavailable();
   const request: Request = { remoteUrl: input.remoteUrl, destinationPath: input.destinationPath, ...(input.title ? { title: input.title } : {}), ...(input.protocol ? { protocol: input.protocol } : {}) };
   const result = await port.cloneProject(request);
   if (!result.ok) throw new Error(formatCloneFailureMessage(result.reason, result.error));
@@ -41,7 +42,7 @@ export const sourceControlEnvironment = {
   cancelProjectClone: command("source-control:cancel-project-clone", async (input: { readonly projectId: ProjectId }) => {
     const cloneId = findHostProjectClone(input.projectId)?.cloneId ?? input.projectId;
     const cancel = currentPalettePort()?.cancelProjectClone;
-    if (!cancel) throw unavailable;
+    if (!cancel) throw unavailable();
     const result = await cancel(cloneId);
     if (!result.ok) throw new Error(result.error);
     return { applied: result.applied };
@@ -49,7 +50,7 @@ export const sourceControlEnvironment = {
   retryProjectClone: command("source-control:retry-project-clone", async (input: { readonly projectId: ProjectId }) => {
     const snapshot = findHostProjectClone(input.projectId);
     const request = requests.get(snapshot?.cloneId ?? input.projectId) ?? (snapshot && { remoteUrl: snapshot.remoteUrl, destinationPath: snapshot.destinationPath });
-    if (!request) throw new Error("Clone request is no longer available.");
+    if (!request) throw new Error(webT("appError.cloneRequestGone"));
     return start(request);
   }),
 } as const;

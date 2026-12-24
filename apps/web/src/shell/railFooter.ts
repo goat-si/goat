@@ -5,7 +5,3 @@ export const railFooterButton = {
 } as const;
 
 export const railFooterIconSize = 16;
-
-// Leave the arrow clear when the badge widens to two or more characters.
-export const railCountStyle = { top: -4, right: -4, minWidth: 14, height: 14, fontSize: 12 };
-export const wideRailCountStyle = { ...railCountStyle, top: -6 };

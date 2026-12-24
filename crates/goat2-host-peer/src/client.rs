@@ -59,6 +59,8 @@ pub struct PeerRpcClient {
     pub supports_remote_diagnostics: bool,
     /// Peer advertises [crate::peer::MESH_CAP_REMOTE_REPO_BOOTSTRAP].
     pub supports_remote_repo_bootstrap: bool,
+    /// Peer advertises [crate::peer::MESH_CAP_WORKSPACE_SNAPSHOT].
+    pub supports_workspace_snapshot: bool,
     /// Peer advertises [crate::peer::MESH_CAP_REMOTE_LIST_CLIENT_REQUEST_ID].
     pub supports_remote_list_client_request_id: bool,
     pub supports_ui_start: bool,

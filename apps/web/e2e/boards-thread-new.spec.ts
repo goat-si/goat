@@ -1,7 +1,7 @@
 // Paper board checks for new thread (BranchToolbar, worktrees, refs), the row menu, fenced threads, answer
 // rendering and sidebar paging (split from boards.spec.ts; shared helpers in testing/boards.ts).
 import { expect, test } from "@playwright/test";
-import { defaultFakeHostSettings, item } from "../src/host/fakeHost.ts";
+import { defaultFakeHostSettings, item } from "../src/host/fake-host/helpers.ts";
 import { open, T0, fakeAppend, received, addChildCard } from "./testing/boards.ts";
 
 test("new thread has v1's BranchToolbar and details card: New worktree goes out as a worktree strategy and the host makes the worktree (P5-W), refs and scripts answer from the host (owner brief 2026-11-29)", async ({ page }) => {
@@ -139,7 +139,7 @@ test("a fenced thread (the host stopped writing it) shows stopped: no Stop, no W
     const card = { ...fake.world.threads[threadId!]!.card, fenced: { at: new Date().toISOString(), reason: "log_write_failed" } };
     for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
   }, id);
-  await expect(page.locator("[data-thread-fenced]")).toContainText("This thread stopped writing. Restart GOAT to continue.");
+  await expect(page.locator("[data-thread-fenced]")).toContainText("This thread could not save its log. GOAT is trying again.");
   await expect(page.getByLabel("Stop")).toHaveCount(0);
   await expect(page.locator('[data-timeline-row-kind="working"]')).toHaveCount(0);
   await expect(page.getByText("Also add a regression test for the sidebar key change")).toHaveCount(0);
@@ -147,7 +147,7 @@ test("a fenced thread (the host stopped writing it) shows stopped: no Stop, no W
   await page.getByLabel("Message", { exact: true }).fill("are you there?");
   await page.getByLabel("Message", { exact: true }).press("Enter");
   await expect(page.getByLabel("Message", { exact: true })).toHaveText("are you there?");
-  await expect(page.getByRole("alert").filter({ hasText: "This thread stopped writing" })).not.toHaveCount(0);
+  await expect(page.getByRole("alert").filter({ hasText: "This thread could not save its log" })).not.toHaveCount(0);
   // Retry does nothing while fenced: the row stays "Not sent" with its Delete.
   await page.locator('[data-outbox="failed"]').getByRole("button", { name: "Retry" }).click();
   await expect(page.locator('[data-outbox="failed"]').getByRole("button", { name: "Delete" })).toBeVisible();
@@ -224,7 +224,7 @@ test("a fenced bot thread takes nothing from bot home: the draft stays with the 
     const card = { ...fake.world.threads["t-reviewer"]!.card, fenced: { at: new Date().toISOString(), reason: "log_write_failed" } };
     for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
   });
-  await expect(page.locator("[data-thread-fenced]")).toContainText("This thread stopped writing. Restart GOAT to continue.");
+  await expect(page.locator("[data-thread-fenced]")).toContainText("This thread could not save its log. GOAT is trying again.");
   const input = page.getByLabel("Message Reviewer");
   await input.fill("still there?");
   await input.press("Enter");
@@ -543,7 +543,7 @@ test("Delete in the row menu asks v1's question, then the host deletes the threa
   await expect(question.getByRole("heading")).toHaveText('Delete thread "Update onboarding copy"?');
   await expect(question).toContainText("This permanently clears conversation history for this thread.");
   expect(await received(page, "delete_thread")).toEqual([]);
-  await question.getByRole("button", { name: "Confirm" }).click();
+  await question.getByRole("button", { name: "Delete" }).click();
   await expect.poll(() => received(page, "delete_thread")).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
   await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]')).toHaveCount(0);
 });
@@ -569,7 +569,7 @@ test("a delete answered late leaves whatever thread the person opened meanwhile"
   await expect(page.locator("[data-timeline]").first()).toHaveAttribute("data-timeline", "t-copy");
   await copy.click({ button: "right" });
   await page.getByRole("menuitem", { name: /^Delete/ }).click();
-  await page.getByRole("alertdialog").getByRole("button", { name: "Confirm" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
   // While the host has not answered yet, the person opens another thread.
   const other = page.locator('[data-sidebar-row="goat2-local:t-mem"]').first();
   await other.click();

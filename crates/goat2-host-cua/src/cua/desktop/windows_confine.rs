@@ -135,7 +135,7 @@ pub fn normalize_bgra_alpha(bytes: &mut [u8]) -> bool {
 /// A PNG whose every pixel has alpha 0 but some color is the legacy GDI capture written out as PNG.
 /// Those pixels become opaque. A genuinely blank image is left alone.
 pub fn normalize_png_gdi_alpha(bytes: &mut Vec<u8>) -> bool {
-    let Ok(image) = image::load_from_memory(bytes) else {
+    let Ok(image) = crate::screen::bounded_image::decode(bytes) else {
         return false;
     };
     let Some(rgba) = image.as_rgba8() else {
@@ -223,5 +223,21 @@ mod tests {
         assert!(normalize_png_gdi_alpha(&mut bytes));
         let decoded = image::load_from_memory(&bytes).unwrap().to_rgba8();
         assert_eq!(decoded.get_pixel(0, 0).0, [9, 8, 7, 255]);
+    }
+
+    #[test]
+    fn a_png_wider_than_the_decode_limit_is_left_alone() {
+        // Zero alpha with colour: only its 16,385 px side keeps this picture from being rewritten.
+        let image = image::RgbaImage::from_pixel(16_385, 1, image::Rgba([9, 8, 7, 0]));
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        let before = bytes.clone();
+        assert!(!normalize_png_gdi_alpha(&mut bytes));
+        assert_eq!(bytes, before);
     }
 }

@@ -782,7 +782,12 @@ fn is_asset_read_request(method: &Method, path: &str) -> bool {
     let bot_avatar = path
         .strip_prefix("/api/bots/avatars/")
         .is_some_and(goat2_contracts::bot::is_valid_bot_avatar_filename);
-    if !(media_file || bot_avatar || path.starts_with("/api/assets/")
+    // The random key in the query opens a theme's picture; the page's own img and CSS send no Origin.
+    let theme_background = path
+        .strip_prefix("/api/appearance/themes/")
+        .and_then(|rest| rest.strip_suffix("/background"))
+        .is_some_and(goat2_contracts::is_valid_theme_id);
+    if !(media_file || bot_avatar || theme_background || path.starts_with("/api/assets/")
         // GOAT Artifacts P1-C: an artifact frame is an iframe navigation with no Origin; its
         // render token is the capability, as an asset URL's.
         || path.starts_with("/api/artifacts/render/")
@@ -2455,6 +2460,42 @@ mod tests {
                 Err(expected),
                 "expected {expected:?} for {method} {uri}"
             );
+        }
+    }
+
+    /// The page's own img and CSS send no Origin, so a picture must pass without one; nothing beside it may.
+    #[test]
+    fn theme_backgrounds_load_in_the_desktop_window_and_nothing_beside_them_does() {
+        let guard = HttpGuard::for_server(4242);
+        let check = |method: Method, uri: &str, site: &str| {
+            let headers = req_headers(&[
+                ("host", "127.0.0.1:4242"),
+                ("sec-fetch-site", site),
+                ("sec-fetch-mode", "no-cors"),
+                ("sec-fetch-dest", "image"),
+            ]);
+            guard.check_request(&method, &uri.parse().unwrap(), &headers)
+        };
+        let picture =
+            "/api/appearance/themes/custom-dusk/background?v=0123456789abcdef0123456789abcdef";
+        for site in ["cross-site", "same-site"] {
+            assert_eq!(check(Method::GET, picture, site), Ok(()));
+            assert_eq!(check(Method::HEAD, picture, site), Ok(()));
+            for method in [Method::PUT, Method::DELETE, Method::POST] {
+                assert!(check(method, picture, site).is_err());
+            }
+            for other in [
+                "/api/appearance/themes/custom-dusk",
+                "/api/appearance/themes//background",
+                "/api/appearance/themes/a/b/background",
+                "/api/appearance/themes/../background",
+                "/api/appearance/themes/%2e%2e/background",
+                "/api/appearance/themes/custom-dusk/background/x",
+                "/api/appearance/themes/open-vsx/search?q=x",
+                "/api/appearance/themes/import/vscode",
+            ] {
+                assert!(check(Method::GET, other, site).is_err(), "{other}");
+            }
         }
     }
 }

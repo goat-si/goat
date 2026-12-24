@@ -3407,6 +3407,7 @@ fn live_run_end(store: &LaneAStore, run: &str, cut: Option<&str>) -> Vec<LogLine
                 item,
                 engine_locator: None,
                 blob: None,
+                full_item: None,
             },
         )));
     }
@@ -10302,6 +10303,7 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
                         },
                         engine_locator: None,
                         blob: None,
+                        full_item: None,
                     })),
                     LogEvent::RunFinished(RunFinished {
                         run_id: RunId::new(run),
@@ -10647,6 +10649,7 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
                     run_id: RunId::new("rA"),
                     engine_locator: None,
                     blob: None,
+                    full_item: None,
                     item: TurnItem {
                         id: ItemId::new("mA"),
                         thread_id: id.clone(),
@@ -10731,6 +10734,7 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
             run_id: RunId::new("rB"),
             engine_locator: None,
             blob: None,
+            full_item: None,
             item: TurnItem {
                 id: ItemId::new(format!("mB_{i}")),
                 thread_id: id.clone(),
@@ -10829,6 +10833,7 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
             run_id: RunId::new("rB"),
             engine_locator: None,
             blob: None,
+            full_item: None,
             item: TurnItem {
                 id: ItemId::new(format!("mB_{i}")),
                 thread_id: id.clone(),

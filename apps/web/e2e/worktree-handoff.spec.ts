@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { homedir } from "node:os";
 
 // "Create worktree for this thread" lives in the thread details' workspace section, never as a bar above the composer;
-// its result shows in the column above the composer, as wide as the status banners (owner report 2026-12-12).
+// its result shows above the composer, as wide as the banners attached to it (owner report 2026-12-12).
 const out = homedir() + "/.cache/goat2/scratch/worktree-handoff/";
 const frames = (page: Page) => page.evaluate(() => (window as unknown as { __goat2FakeHost: { received: Array<{ type: string; threadId?: string; branch?: string }> } }).__goat2FakeHost.received);
 
@@ -34,16 +34,26 @@ for (const theme of ["light", "dark"] as const) {
     const result = composerArea.locator("[data-worktree-handoff-result]");
     await expect(result).toContainText("Worktree created.");
     await expect(result).toContainText("The setup script failed.");
-    // Centred in the composer lane (the area's content box: the inline details card keeps its own inset), never wider
-    // than the status banners' 672px column.
-    const { result: box, lane } = await composerArea.evaluate((area) => {
-      const rect = area.getBoundingClientRect(); const style = getComputedStyle(area);
-      const banner = area.querySelector("[data-worktree-handoff-result]")!.getBoundingClientRect();
-      return { result: { left: banner.left, right: banner.right, width: banner.width }, lane: { left: rect.left + parseFloat(style.paddingLeft), right: rect.right - parseFloat(style.paddingRight) } };
+    // As wide as a banner attached to the composer (app.css [data-composer-lane]): the same step in from both of the
+    // composer's edges, and the corner of a card.
+    const { banner, composer, inset, corner, card } = await composerArea.evaluate((area) => {
+      const edges = (el: Element) => { const rect = el.getBoundingClientRect(); return { left: rect.left, right: rect.right }; };
+      const result = area.querySelector("[data-worktree-handoff-result]")!;
+      const probe = document.createElement("i");
+      probe.style.cssText = "position:absolute;width:var(--composer-attached-inset);border-top-left-radius:var(--radius-card)";
+      result.parentElement!.append(probe);
+      const measured = getComputedStyle(probe);
+      const values = {
+        banner: edges(result), composer: edges(area.querySelector("[data-chat-composer-surface]")!),
+        inset: parseFloat(measured.width), corner: getComputedStyle(result).borderTopLeftRadius, card: measured.borderTopLeftRadius,
+      };
+      probe.remove();
+      return values;
     });
-    expect(box.width).toBeLessThanOrEqual(672);
-    expect(box.width).toBeLessThan(lane.right - lane.left);
-    expect(Math.abs((box.left - lane.left) - (lane.right - box.right))).toBeLessThan(4);
+    expect(inset).toBeGreaterThan(0);
+    expect(Math.abs(banner.left - composer.left - inset)).toBeLessThanOrEqual(2);
+    expect(Math.abs(composer.right - banner.right - inset)).toBeLessThanOrEqual(2);
+    expect(corner).toBe(card);
     await page.mouse.move(700, 500);
     await page.screenshot({ path: out + `e2e-created-${theme}.png`, animations: "disabled" });
     await result.getByRole("button", { name: "Dismiss" }).click();

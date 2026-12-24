@@ -90,6 +90,8 @@ export interface StageCopy {
   readonly simulator: string;
   readonly empty: string;
   readonly plan: string;
+  /** The spoken state of a plan step: its mark is only drawn. */
+  readonly planStatus: Readonly<Record<StagePlanStatus, string>>;
   readonly actions: string;
   readonly noActions: string;
   readonly typing: string;

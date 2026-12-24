@@ -1,27 +1,28 @@
 // Compact recessed neutral read-only banner shown while authenticated via an ephemeral
 // temporary web QR session (`mode === "temporary_web_session"`). ZERO accent bars, ZERO useEffect.
 import { useSyncExternalStore } from "react";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import { useWebT } from "../i18n/index.ts";
 import { LockIcon } from "../solarEntry.ts";
 
 let bannerClockNowMs = Date.now();
 const bannerClockListeners = new Set<() => void>();
-let bannerClockTimer: ReturnType<typeof setInterval> | null = null;
+let stopBannerClock: (() => void) | null = null;
 
 function subscribeBannerClock(listener: () => void): () => void {
   bannerClockListeners.add(listener);
   if (bannerClockListeners.size === 1) {
     bannerClockNowMs = Date.now();
-    bannerClockTimer = setInterval(() => {
+    stopBannerClock = visibleInterval(() => {
       bannerClockNowMs = Date.now();
       for (const l of bannerClockListeners) l();
     }, 1000);
   }
   return () => {
     bannerClockListeners.delete(listener);
-    if (bannerClockListeners.size === 0 && bannerClockTimer !== null) {
-      clearInterval(bannerClockTimer);
-      bannerClockTimer = null;
+    if (bannerClockListeners.size === 0) {
+      stopBannerClock?.();
+      stopBannerClock = null;
     }
   };
 }
@@ -123,7 +124,7 @@ export function HostedTempSessionBanner({
         style={{
           padding: "4px 10px",
           minHeight: 26,
-          borderRadius: 7,
+          borderRadius: "calc(var(--radius-mark) + 1px)",
           border: `1px solid ${BORDER}`,
           backgroundColor: BUTTON_BG,
           color: INK,

@@ -2,7 +2,8 @@ import { Children, Fragment, type CSSProperties, type HTMLAttributes, type React
 import { CARD_SURFACE } from "../../cardSurface.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 
-export type PillTone = "ready" | "info" | "warn" | "danger" | "muted";
+/** "needs" is the amber of "needs you": a sign-in the person owes. "warn" is a warning. */
+export type PillTone = "ready" | "info" | "needs" | "warn" | "danger" | "muted";
 
 export const PAGE_SHELL: CSSProperties = {
   display: "flex",
@@ -37,7 +38,7 @@ export const DANGER_CARD_STYLE: CSSProperties = {
 
 export const SUBTLE_BOX_STYLE: CSSProperties = {
   backgroundColor: "var(--surface-code-well)",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   padding: "10px 12px",
   display: "flex",
   flexDirection: "column",
@@ -54,7 +55,7 @@ export const INPUT_STYLE: CSSProperties = {
   backgroundColor: "var(--goat2-input-bg, #FFFFFF)",
   color: INK,
   border: "1px solid var(--goat2-input-border, #DADADA)",
-  borderRadius: 6,
+  borderRadius: "var(--radius-mark)",
   padding: "6px 9px",
   ...text(13, INK),
 };
@@ -66,7 +67,7 @@ export const SELECT_STYLE: CSSProperties = {
   backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)",
   color: INK,
   border: "1px solid var(--goat2-input-border, #D8DADF)",
-  borderRadius: 7,
+  borderRadius: "max(1px, calc(var(--radius-control) - 3px))",
   padding: "5px 28px 5px 10px",
   cursor: "pointer",
   ...text(12, INK, 500),
@@ -75,7 +76,7 @@ export const SELECT_STYLE: CSSProperties = {
 export const SECONDARY_BUTTON: CSSProperties = {
   backgroundColor: "var(--goat2-surface, #FFFFFF)",
   border: "1px solid var(--goat2-border-strong, #DADADA)",
-  borderRadius: 6,
+  borderRadius: "var(--radius-mark)",
   cursor: "pointer",
   padding: "5px 10px",
   flexShrink: 0,
@@ -85,7 +86,7 @@ export const SECONDARY_BUTTON: CSSProperties = {
 export const PRIMARY_BUTTON: CSSProperties = {
   backgroundColor: INK,
   border: "1px solid transparent",
-  borderRadius: 6,
+  borderRadius: "var(--radius-mark)",
   cursor: "pointer",
   padding: "5px 12px",
   flexShrink: 0,
@@ -102,6 +103,8 @@ function toneDotColor(tone: PillTone): string {
       return "var(--goat2-status-ready, #1F9D55)";
     case "info":
       return "var(--goat2-status-info)";
+    case "needs":
+      return "var(--signal-needs)";
     case "warn":
       return "var(--goat2-status-warn, #C27A0E)";
     case "danger":
@@ -130,6 +133,7 @@ export function StatusPill({
 } & Omit<HTMLAttributes<HTMLSpanElement>, "children" | "style">) {
   return (
     <span
+      data-status-pill={tone}
       {...rest}
       style={{
         display: "inline-flex",

@@ -4,7 +4,7 @@
 import type { EnvironmentId } from "@goat2/contracts";
 import ProjectScriptsControl from "../components/ProjectScriptsControl";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
-import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { useCardsSelector, useClient } from "../host/HostProvider.tsx";
 import { effectiveWritableThreadCwd } from "../host/threadCwd.ts";
 import { findThreadCard } from "../host/threadIdentity.ts";
 import { useHostProjects } from "../host/useHostProjects.ts";
@@ -30,7 +30,7 @@ export function ThreadProjectScriptsControl({ threadId, cwd, displayMode = "pane
   readonly displayMode?: "toolbar" | "panel";
 }) {
   const machine = useRemoteThreadMachine(threadId);
-  const writeDisabledReason = useHostSelector((snapshot) =>
+  const writeDisabledReason = useCardsSelector((snapshot) =>
     threadId === null ? null : effectiveWritableThreadCwd(findThreadCard(snapshot.state.cards, threadId)).disabledReason);
   const { project, inProject, scripts, unavailable, remote } = useThreadProjectScripts(threadId, cwd);
   const client = useClient();

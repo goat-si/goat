@@ -4,10 +4,12 @@ import { cardProjectLabel } from "@goat2/contracts-rs";
 //   counts take a remote machine's host ThreadCounters when it sends them (sidebarStatusCounts.ts); other machines'
 //   live heads (#4502) without a loaded card list after the card rows of Needs you / Running (sidebarLiveHeads.ts)
 // - ThreadSidebarFlatView: Pinned isolated at top + flat chronological list + Snoozed (windowed)
-// - ThreadSidebarArchivedView: real archived threads inline (stabilized archived-only snapshot, windowed, click-to-open & Unarchive)
+// - ThreadSidebarArchivedView: archived threads, read from the host in pages while the view is open (archivedThreads.ts),
+//   with title search, click-to-open & Unarchive
 import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { useRenderPhase } from "../lib/renderPhase.ts";
-import type { FleetLiveHeadRow, MachineThreadCounts, ProjectCardPager, ProjectPageState } from "@goat2/client";
+import { unseenArchived, type FleetLiveHeadRow, type MachineThreadCounts, type ProjectCardPager, type ProjectPageState } from "@goat2/client";
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import type { ThreadPriorityRank } from "@goat2/client/runtime/state/threadListPriority";
 import { sortPinnedThreadsByOrderKey } from "@goat2/client/thread-sort";
@@ -22,7 +24,9 @@ import { ArchiveIcon, ArchiveXIcon, ChevronRightIcon, MoonIcon } from "../compon
 import type { SidebarSection } from "../components/Sidebar.logic.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { cardEnvironmentId, type Goat2SidebarCard } from "./cardShell.ts";
+import { useArchivedThreads } from "./archivedThreads.ts";
 import { setSidebarArchivedOnly } from "./sidebarOrganizeState.ts";
+import { openSidebarSearchResult, publishThreadSidebarResults, withdrawThreadSidebarResults } from "./ThreadSidebarHeader.tsx";
 import { sortSettledSidebarThreads, type SidebarProjectLookup } from "./sidebarProjects.ts";
 import { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow, windowRows } from "./ThreadSidebarVirtualList.tsx";
 import { statusSectionCounts } from "./sidebarStatusCounts.ts";
@@ -622,8 +626,49 @@ export interface ThreadSidebarArchivedViewProps {
   readonly scopedKeys: ReadonlySet<string> | null;
   readonly projectLookup: SidebarProjectLookup;
   readonly sidebarThreadSortOrder: SidebarThreadSortOrder;
+  /** The sidebar's search field: it searches archived titles while this view is open. */
+  readonly query?: string | undefined;
+  readonly highlightedIndex?: number | undefined;
   readonly onOpenThread: (threadId: string) => void;
   readonly onError: (message: string) => void;
+}
+
+/** The view's project scope as the host names projects. A scope the host cannot name reads every project: the view
+ * filters its own rows. */
+function archivedScopes(scopedKeys: ReadonlySet<string> | null) {
+  if (scopedKeys === null) return undefined;
+  const scopes = [];
+  for (const key of [...scopedKeys].sort()) {
+    const split = key.indexOf(":");
+    const environment = key.slice(0, split);
+    const projectId = key.slice(split + 1);
+    if (projectId === "") return undefined;
+    scopes.push({ projectId, ...(environment === GOAT2_ENVIRONMENT_ID ? {} : { nodeId: environment }) });
+  }
+  return scopes;
+}
+
+const readNothing = () => null;
+
+/** Publishes its rows while the list shows them. No rows are published without a search. */
+function publishedRows(rows: string | null) {
+  return {
+    rows,
+    subscribe() {
+      if (rows === null) return () => {};
+      const results = rows === "" ? [] : rows.split("\n");
+      publishThreadSidebarResults(results);
+      return () => withdrawThreadSidebarResults(results);
+    },
+  };
+}
+
+/** The sidebar search field's arrows and Enter walk these rows (thread keys). Null: the list does not search. */
+function usePublishedArchivedRows(keys: readonly string[] | null) {
+  const rows = keys === null ? null : keys.join("\n");
+  const [held, setHeld] = useState(() => publishedRows(rows));
+  if (held.rows !== rows) setHeld(publishedRows(rows));
+  useSyncExternalStore(held.subscribe, readNothing, readNothing);
 }
 
 export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps) {
@@ -632,6 +677,12 @@ export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps)
   const [visibleCount, setVisibleCount] = useState(SECTION_INITIAL_COUNT);
 
   const hostClient = props.hostClient;
+  const query = (props.query ?? "").trim();
+  const pages = useArchivedThreads(hostClient, {
+    query,
+    sort: props.sidebarThreadSortOrder === "created_at" ? "created_at" : "archived_at",
+    scopes: archivedScopes(props.scopedKeys),
+  });
   // Stabilize archived card references so 500/sec streaming frames on active (non-archived) threads keep the exact
   // same snapshot reference and skip re-rendering / re-sorting ThreadSidebarArchivedView entirely.
   const archivedSnapshotCache = useRef<{
@@ -652,7 +703,7 @@ export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps)
   };
 
   const hostArchived = useSyncExternalStore(
-    hostClient ? hostClient.subscribe : NOOP_SUBSCRIBE,
+    hostClient ? cardsSubscribeOf(hostClient) : NOOP_SUBSCRIBE,
     readArchivedSnapshot,
     () => EMPTY_ARCHIVED_LIST,
   );
@@ -678,6 +729,7 @@ export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps)
   const sortedCache = useRef<{
     source: ReadonlyArray<Goat2SidebarCard>;
     scopedKeys: ReadonlySet<string> | null;
+    query: string;
     sortOrder: SidebarThreadSortOrder;
     sorted: ReadonlyArray<Goat2SidebarCard>;
   } | null>(null);
@@ -688,17 +740,18 @@ export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps)
       cached &&
       cached.source === archivedSource &&
       cached.scopedKeys === props.scopedKeys &&
+      cached.query === query &&
       cached.sortOrder === props.sidebarThreadSortOrder
     ) {
       return cached.sorted;
     }
+    const titlePart = query.toLowerCase();
     const filtered =
-      props.scopedKeys === null
+      props.scopedKeys === null && titlePart === ""
         ? archivedSource
-        : archivedSource.filter((card) => {
-            const envId = cardEnvironmentId(card);
-            return props.scopedKeys?.has(`${envId}:${card.projectId ?? ""}`) ?? false;
-          });
+        : archivedSource.filter((card) =>
+            card.title.toLowerCase().includes(titlePart) &&
+            (props.scopedKeys?.has(`${cardEnvironmentId(card)}:${card.projectId ?? ""}`) ?? true));
     const sorted = filtered.toSorted((left, right) => {
       if (props.sidebarThreadSortOrder === "created_at") {
         const leftTs = left.createdAt ?? left.updatedAt;
@@ -712,6 +765,7 @@ export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps)
     sortedCache.current = {
       source: archivedSource,
       scopedKeys: props.scopedKeys,
+      query,
       sortOrder: props.sidebarThreadSortOrder,
       sorted,
     };
@@ -719,7 +773,27 @@ export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps)
   });
 
   const shownArchived = archived.length <= visibleCount ? archived : archived.slice(0, visibleCount);
-  const hiddenArchived = Math.max(0, archived.length - shownArchived.length);
+  // Threads the host still has: the count covers them, and Show more reads them once the rows here run out.
+  const unseen = unseenArchived(pages.state, archived);
+  const total = archived.length + unseen;
+  const hiddenArchived = total - shownArchived.length;
+  const reading = pages.state.loading;
+  const pageStatus = shownArchived.length < archived.length ? "ready" : reading ? "loading" : pages.state.failed ? "failed" : "ready";
+  const showMore = () => {
+    if (pageStatus === "failed") {
+      pages.more();
+      return;
+    }
+    setVisibleCount((n) => n + SECTION_PAGE_COUNT);
+    if (unseen > 0 && visibleCount + SECTION_PAGE_COUNT > archived.length) pages.more();
+  };
+
+  // The search field's arrows and Enter walk these rows while the view searches.
+  usePublishedArchivedRows(query === "" ? null : shownArchived.map((card) => threadKey(card.id, card.machine)));
+  const openThread = (key: string) => {
+    if (query === "") props.onOpenThread(key);
+    else openSidebarSearchResult(key, props.onOpenThread, null);
+  };
 
   const handleUnarchive = (card: Goat2SidebarCard) => {
     if (!hostClient) return;
@@ -778,45 +852,58 @@ export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps)
           <ArchiveIcon aria-hidden="true" className="size-3.5 text-sidebar-muted-foreground" />
           <span>{t("sidebar.archived.heading")}</span>
           <span className="font-normal tabular-nums text-sidebar-muted-foreground">
-            {archived.length}
+            {total}
           </span>
         </span>
         <button
           type="button"
           data-archived-exit=""
           onClick={() => setSidebarArchivedOnly(false)}
-          className="cursor-pointer rounded px-1.5 py-0.5 text-xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+          className="cursor-pointer rounded-sm px-1.5 py-0.5 text-xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
         >
           {t("sidebar.archived.showActive")}
         </button>
       </div>
 
-      {archived.length === 0 ? (
+      {archived.length === 0 && (reading || pages.state.failed || unseen > 0) ? (
+        <ul role="presentation" className="flex flex-col gap-0.5">
+          <ShowMoreRow id="archived:more" count={Math.min(Math.max(unseen, 1), SECTION_PAGE_COUNT)} status={pageStatus} onClick={pages.more} />
+        </ul>
+      ) : archived.length === 0 ? (
         <div
           data-archived-empty=""
           className="flex flex-1 flex-col"
         >
-          <EmptyList>{t("sidebar.archived.empty")}</EmptyList>
+          <EmptyList>{t(query === "" ? "sidebar.archived.empty" : "sidebar.search.noResults")}</EmptyList>
         </div>
       ) : (
-        <ul role="presentation" className="flex flex-col gap-0.5">
-          {shownArchived.map((card) => {
+        <ul
+          role={query === "" ? "presentation" : "listbox"}
+          id={query === "" ? undefined : "sidebar-thread-search-results"}
+          aria-label={query === "" ? undefined : t("sidebar.archived.heading")}
+          className="flex flex-col gap-0.5"
+        >
+          {shownArchived.map((card, index) => {
             const openKey = threadKey(card.id, card.machine);
             const active = props.activeThreadId === openKey;
+            const highlighted = query !== "" && props.highlightedIndex === index;
             const projectLabel = projectLabelOf(card);
             const busy = unarchivingKeys.has(openKey);
             return (
               <li
                 key={openKey}
+                id={query === "" ? undefined : `sidebar-thread-search-result-${index}`}
+                role={query === "" ? undefined : "option"}
+                aria-selected={query === "" ? undefined : highlighted}
                 data-archived-row={openKey}
                 className={`group/archived-row mx-0.5 flex items-center gap-1 rounded-md pr-1 transition-colors ${
-                  active ? "bg-sidebar-row-selected" : "hover:bg-sidebar-row-hover"
+                  active ? "bg-sidebar-row-selected" : highlighted ? "bg-sidebar-row-hover" : "hover:bg-sidebar-row-hover"
                 }`}
               >
                 <button
                   type="button"
                   data-archived-open={openKey}
-                  onClick={() => props.onOpenThread(openKey)}
+                  onClick={() => openThread(openKey)}
                   className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 rounded-md px-2 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
                 >
                   <span className="truncate text-[13px] font-medium text-sidebar-foreground">
@@ -843,15 +930,18 @@ export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps)
               </li>
             );
           })}
-          {hiddenArchived > 0 ? (
-            <ShowMoreRow
-              id="archived:more"
-              count={Math.min(hiddenArchived, SECTION_PAGE_COUNT)}
-              onClick={() => setVisibleCount((n) => n + SECTION_PAGE_COUNT)}
-            />
-          ) : null}
         </ul>
       )}
+      {archived.length > 0 && (hiddenArchived > 0 || pageStatus === "failed") ? (
+        <ul role="presentation">
+          <ShowMoreRow
+            id="archived:more"
+            count={Math.min(hiddenArchived, SECTION_PAGE_COUNT)}
+            status={pageStatus}
+            onClick={showMore}
+          />
+        </ul>
+      ) : null}
     </div>
   );
 }
