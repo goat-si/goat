@@ -523,6 +523,28 @@ async fn only_a_message_devin_did_not_take_leaves_no_row() {
     }
 }
 
+/// Without a limit nothing writes the row again later, so the id has to be there before the message is sent.
+#[tokio::test(start_paused = true)]
+async fn the_id_is_stored_before_the_message_is_sent() {
+    let lab = lab(World {
+        prompt: Prompt::Silent,
+        ..World::default()
+    });
+    let start = lab.spawn(json!({}));
+    let look = async {
+        // discipline-allow: test-fixed-sleep paused test clock, no real wait
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(lab.devin.steps(), ["prompt"]);
+        lab.rows().await.remove(0)
+    };
+    let (lost, during) = tokio::join!(start, look);
+    assert_eq!(during.session_id.as_deref(), Some(ID));
+    assert_eq!(lost.unwrap_err().reason, "unknown_outcome");
+    let row = lab.rows().await.remove(0);
+    assert_eq!(row.lifecycle, Lifecycle::Unconfirmed);
+    assert_eq!(row.session_id.as_deref(), Some(ID));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_stop_during_the_start_wins() {
     let lab = lab(World {
