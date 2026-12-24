@@ -191,9 +191,14 @@ fn move_away(database: &Path, sidecars: &[PathBuf; 2]) -> io::Result<()> {
 
 /// A new folder only this user can read, on the database's own volume.
 fn new_backup_folder(home: &Path) -> io::Result<PathBuf> {
-    let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    let builder = {
+        let mut private = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+        private
+    };
+    #[cfg(not(unix))]
+    let builder = std::fs::DirBuilder::new();
     let root = home.join(BACKUP_FOLDER);
     match builder.create(&root) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
