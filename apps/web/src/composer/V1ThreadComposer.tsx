@@ -533,7 +533,7 @@ export function V1ThreadComposer(props: {
                       onDragLeave={canDropFilesOrFolders || canDropThreadContext ? handleDragLeave : undefined}
                       onDrop={canDropFilesOrFolders || canDropThreadContext ? handleDrop : undefined}
                       className={cn(
-                        "rounded-[14px] transition-[background-color] duration-90",
+                        "rounded-[max(0px,calc(var(--radius-composer)-1px))] transition-[background-color] duration-90",
                         "data-[thread-context-over=true]:bg-accent/45 data-[thread-context-over=true]:ring-1 data-[thread-context-over=true]:ring-inset data-[thread-context-over=true]:ring-primary/70",
                         dragOver && "bg-accent/45 ring-1 ring-inset ring-primary/70",
                       )}
