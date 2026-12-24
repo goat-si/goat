@@ -2,7 +2,7 @@
 // #7221: a "Needs you" task opened from the bot's Activity is answered in the panel itself, through the same request dock
 // the thread uses, on this machine or on the worker's own; without an answerable request the panel says where to answer.
 import { act } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { keptDocks, resetKeptRequestDocksForTests } from "../dock/keptDocks.ts";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
@@ -14,6 +14,10 @@ import { setWebLocaleForTest } from "../i18n/index.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
 import { type BotChatTestTransport, connectedClient, installTimelineDomShims, makeBotCard, mountWithHost } from "./botChatTestHarness.tsx";
 import { WorkerPanel } from "./WorkerPanel.tsx";
+import { SecretRequestCard } from "../secrets/deferredSecretRequestCard.tsx";
+
+// Its chunk loads after the first frame in the app.
+beforeAll(() => SecretRequestCard.preload());
 
 const navigate = vi.hoisted(() => vi.fn());
 vi.mock("../npm-shims/tanstack-react-router", async (importOriginal) => ({ ...(await importOriginal<object>()), useNavigate: () => navigate }));
