@@ -1,7 +1,7 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
-import { lowContrastText } from "./support/contrast.ts";
+import { lowContrastText } from "./testing/contrast.ts";
 
 // Recovering an account on a new computer (issue #7089), against the in-page host with the host's account routes answered
 // here. GOAT2_SHOT_DIR keeps the screenshots.

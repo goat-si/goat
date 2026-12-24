@@ -1,7 +1,7 @@
 // WCAG 2.2 AA (4.5:1) for the text inside the given parts of the page, measured from the computed colours.
 import type { Page } from "@playwright/test";
 
-export interface LowContrast {
+interface LowContrast {
   readonly text: string;
   readonly ratio: number;
 }
