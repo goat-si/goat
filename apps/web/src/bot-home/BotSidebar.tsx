@@ -253,10 +253,18 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
           {...(thread ? sidebarPrewarm.propsFor(thread, !selected) : {})}
           {...dragFrom(r.botId)}
         >
-          <span style={{ flexShrink: 0, height: 36, width: 36 }}><Face bot={r} size={36} /></span>
+          <span className="bh-row-face">
+            <Face bot={r} size={36} />
+            {r.state === "needs-you" || hasProactive(r) ? (
+              <span aria-hidden="true" className="bh-row-face-marks" data-bot-row-face-marks="">
+                {hasProactive(r) ? <ProactiveDot /> : null}
+                {r.state === "needs-you" ? <span className="bh-dot" data-bot-row-face-needs-you="" /> : null}
+              </span>
+            ) : null}
+          </span>
           <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
             {hasProactive(r) ? (
-              <span style={{ alignItems: "center", display: "flex", gap: 6, minWidth: 0 }}>
+              <span className="bh-row-title">
                 <span className="bh-row-name">{r.name}</span>
                 <ProactiveDot />
               </span>

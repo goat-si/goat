@@ -257,9 +257,27 @@
   white-space: nowrap;
 }
 .bh-row-meta[data-tone="strong"] { color: var(--goat2-ink, #0D0D0D); font-weight: 500; }
-/* The row's end says once that a bot needs you, so its face carries no second dot here. */
+.bh-row-title { align-items: center; display: flex; gap: 6px; min-width: 0; }
+.bh-row-face { flex-shrink: 0; height: 36px; position: relative; width: 36px; }
 .bh-row-meta .bh-dot { box-shadow: none; }
+/* Each signal has one mark: at the row's end or beside the name at rest, and on the face while Pin shows, because Pin
+   covers the row's end. Nothing in the row moves. The face's own dot follows its animation, so the row draws the mark. */
 .bh-row [data-needs-you-dot] { display: none; }
+.bh-row-face-marks {
+  display: none;
+  gap: 3px;
+  pointer-events: none;
+  position: absolute;
+  right: -1px;
+  top: -1px;
+}
+.bh-row-face-marks > * { box-shadow: 0 0 0 2px var(--face-surface); }
+.bh-row:is(:hover, :focus-within) .bh-row-face-marks { display: flex; }
+.bh-row:is(:hover, :focus-within) :is(.bh-row-meta .bh-dot, .bh-row-title [data-proactive-attention-dot]) { visibility: hidden; }
+@media (hover: none) {
+  .bh-row .bh-row-face-marks { display: flex; }
+  .bh-row :is(.bh-row-meta .bh-dot, .bh-row-title [data-proactive-attention-dot]) { visibility: hidden; }
+}
 /* UX audit R5: in a narrow row the bot's name wins; its Needs you / Working state keeps only its dot or icon, with the
    word in the tooltip and in the row's accessible name. */
 @container bh-row (max-width: 279.98px) {
