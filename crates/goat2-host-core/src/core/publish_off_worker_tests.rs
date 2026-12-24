@@ -110,8 +110,10 @@ fn a_batch_refresh_goes_out_past_a_busy_thread() {
                 }
                 Ok(CardUpdate::Refreshed(card)) => break vec![card.id.clone()],
                 Ok(_) => {}
+                // discipline-allow: test-fixed-sleep bounded poll (10 s) for the refresh
                 Err(_) => std::thread::sleep(Duration::from_millis(5)),
             }
+            // discipline-allow: test-wall-clock deadline of the bounded poll above
             assert!(std::time::Instant::now() < deadline, "no refresh");
         }
     };

@@ -233,7 +233,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
                     method = method,
                     ok = ok,
                     resultJson = json,
-                    errorCode = if (ok) null else rpcErrorCode,
+                    errorCodeText = if (ok) null else rpcErrorCode,
                     revision = reqSeq.get().toLong(),
                 ),
             )

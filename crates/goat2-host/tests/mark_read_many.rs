@@ -127,10 +127,12 @@ async fn a_full_batch_is_one_update_and_one_write_and_a_missing_thread_fails_alo
             tokio::time::Instant::now() < deadline,
             "the marks were not written"
         );
+        // discipline-allow: test-fixed-sleep bounded poll (30 s) for the first write
         tokio::time::sleep(Duration::from_millis(5)).await;
     };
     assert_eq!(marks.len(), known.len());
     let written = std::fs::metadata(&file).unwrap().modified().unwrap();
+    // discipline-allow: test-fixed-sleep three write delays (500 ms each) in which no second write may happen
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let later = std::fs::metadata(&file).unwrap().modified().unwrap();
     assert_eq!(written, later, "one write for the batch");

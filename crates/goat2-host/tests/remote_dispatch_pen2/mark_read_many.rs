@@ -112,6 +112,7 @@ async fn an_older_machine_is_refused_before_sending() {
     let entries = serde_json::json!([{"threadId": "t", "seq": 3}]);
     let error = a.host.command(batch("older-many", entries)).await.unwrap_err();
     assert_eq!(error.reason, "remote_outdated", "{error:?}");
+    // discipline-allow: test-fixed-sleep time for a wrongly sent frame to arrive; nothing to wait for otherwise
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(frames.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing was sent");
     a.host.shutdown().await;
