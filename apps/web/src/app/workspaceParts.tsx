@@ -118,8 +118,6 @@ export function WorkspaceStatusBannerFallback() {
       <div style={{ pointerEvents: "auto" }}>
         <StatusBanners
           items={items}
-          maxWidth={720}
-          paddingInline={20}
           onReconnect={() => client.reconnectNow()}
           onOpenStorage={() => void navigate({ to: "/settings/memory-storage", hash: "storage" })}
         />

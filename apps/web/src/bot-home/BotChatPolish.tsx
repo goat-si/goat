@@ -118,7 +118,7 @@ export function BotReplyChip({ polish }: { readonly polish: BotChatPolish }) {
   if (!polish.reply) return null;
   const excerpt = replyExcerpt(polish.reply.text);
   return (
-    <div style={{ boxSizing: "border-box", maxWidth: 700, padding: "0 24px 6px", width: "100%" }}>
+    <div data-composer-lane="" style={{ paddingBottom: 6 }}>
       <div
         data-bot-reply-chip=""
         style={{

@@ -215,6 +215,7 @@ All six built-in palettes share the neutral chrome/sidebar/overlay/ink tokens in
 | `--signal-needs` (`warningForeground`) | `#9A4708` | `#FCD34D` | `6.24:1` / `5.02:1` | `12.43:1` / `8.02:1` | AA |
 | `--signal-unread`, `--fg-link`, `--goat2-focus-ring` (Stock `accent`) | `#115EA6` | `#83C1FF` | `6.44:1` / `5.19:1` | `9.42:1` / `6.08:1` | AA |
 | `--signal-danger` | `#B51D2B` | `#FF7B86` | `6.44:1` / `5.19:1` | `7.19:1` / `4.64:1` | AA |
+| `--fg-on-danger` on `--danger-fill` (filled Delete, Stop all) | `#FFFFFF` | `#15171B` | `6.61:1` on the fill | `7.19:1` on the fill | AA (a palette picks white, ink or black, whichever reads) |
 | `--signal-success` *(telemetry/badge only)* | `#0F6D43` | `#6EE7B7` | `6.22:1` / `5.01:1` | `11.76:1` / `7.59:1` | AA / AAA |
 | `--signal-warning` *(telemetry/badge only)* | `#9A4708` | `#FCD34D` | `6.24:1` / `5.02:1` | `12.43:1` / `8.02:1` | AA / AAA |
 
@@ -240,7 +241,7 @@ One scale for every surface. New code uses the token, never a literal between tw
 
 - **No new capsules.** Full rounding is for the send button, switches, avatars, status dots and bot faces. Labelled buttons, chips, tabs and filters use `--radius-control`. A state or a plain fact (Connected, Daily at 08:30, This computer) is quiet text without a fill or border, with a dot when the state has a colour, and a failure also colours its words.
 - **One segmented control.** Every choice of one among a few uses the shared segmented component: track `--segment-track` (`#E0E4EB` / `#1C1E23`) without a border, thumb `--segment-thumb` (`#FDFDFE` / `#363940`) without a shadow.
-- **One selected row.** Threads, bots, settings, inbox and every other list mark the chosen row with `--surface-row-selected` alone: no border, no shadow, no white keycap. A row on a card, the composer or another raised surface uses `--raised-row-selected`, a tint of the ink, because in dark the floor token is the card's own colour. The chosen row is always the most visible one.
+- **One selected row.** Threads, bots, settings, inbox and every other list mark the chosen row with `--surface-row-selected` alone: no border, no shadow, no white keycap. A row on a card, the composer or another raised surface uses `--raised-row-selected`. In light that is the same grey. In dark it is a tint of the ink, because there the floor token is the card's own colour. The chosen row is always the most visible one.
 
 ---
 

@@ -33,6 +33,8 @@ function withoutAdaptation(source: string): string {
     return s.replace(from, to);
   };
   let s = cut(source, "  useLayoutEffect,\n  useMemo,\n", "  useLayoutEffect,\n");
+  // Audit of the desktop parity work (2026-12-24): the turn fold's ink is not thinned, so it reads above 4.5:1.
+  s = cut(s, "text-work-log text-secondary-label tabular-nums", "text-work-log text-secondary-label/85 tabular-nums");
   // Stage 3 PR-3 (2026-12-11): verbatimModuleSyntax, so the type-only import says so.
   s = cut(s, 'import type { ExpandedImagePreview } from "./ExpandedImagePreview";\n', 'import { ExpandedImagePreview } from "./ExpandedImagePreview";\n');
   // Part 5 (2026-12-10): the changed-files card of a run that ended before any assistant text, under its end row.

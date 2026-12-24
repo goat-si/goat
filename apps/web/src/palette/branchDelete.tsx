@@ -378,7 +378,7 @@ export function BranchPickerDeletableItem({
         <div className="flex w-full min-w-0 items-center justify-between gap-2">
           <MiddleTruncate value={itemValue} className="flex-1" />
           {badge ? (
-            <span className="shrink-0 text-xs text-muted-foreground/60 dark:text-muted-foreground/75">
+            <span className="shrink-0 text-xs text-secondary-label">
               {badge}
             </span>
           ) : null}

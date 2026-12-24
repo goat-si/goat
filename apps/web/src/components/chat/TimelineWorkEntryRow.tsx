@@ -535,7 +535,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     : showDestructiveRowStyle
       ? "font-medium text-destructive"
       : isReasoning || workLogEntryIsToolLike(workEntry)
-        ? "text-secondary-label/85"
+        ? "text-secondary-label"
         : "text-foreground/80";
   const threadLabel = isReasoning ? null : threadReadLabel(previewText, threadTarget);
   const rowDuration = screenMeta ? null : formatWorkLogDuration(workEntryDurationMs(workEntry));

@@ -1,7 +1,6 @@
 // @paper-parts board 2R-1
 /* eslint-disable -- generated board slice, joined back into one parts text */
 import type { ReactNode } from "react";
-import { railCountLabel, railCountStyle, wideRailCountStyle } from "../../shell/railFooter.ts";
 import type { El } from "../parts.tsx";
 
 // @paper-parts-body
@@ -182,10 +181,9 @@ export function RailMainBot({ face, badge, button }: { face: ReactNode; badge: R
 // @paper-parts-segment 11
 /** 2R-1 0.0.1.0.0.1 */
 export function RailBadge({ count }: { count: number }) {
-  // The same count as on the update button in the footer (shell/railFooter.ts).
   return (
-    <div data-rail-count="" style={{ alignItems: 'center', backgroundColor: 'var(--signal-needs)', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', color: 'var(--surface-well)', display: 'flex', fontVariantNumeric: 'tabular-nums', fontWeight: 500, justifyContent: 'center', lineHeight: 1, paddingInline: '2px', pointerEvents: 'none', position: 'absolute', whiteSpace: 'nowrap', ...(count > 9 ? wideRailCountStyle : railCountStyle) }}>
-      {railCountLabel(count)}
+    <div data-rail-count={count > 9 ? 'wide' : ''} style={{ backgroundColor: 'var(--signal-needs)', color: 'var(--surface-well)' }}>
+      {count > 99 ? '99+' : count}
     </div>
   );
 }

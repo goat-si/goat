@@ -28,6 +28,9 @@
   --radius-card: 16px;
   --radius-bubble: 18px;
   --radius-composer: 20px;
+  --chat-lane-max-width: 52rem;
+  /* How far a banner attached to the composer stands in from its edge (ComposerSurface.tsx). */
+  --composer-attached-inset: 1.375rem;
   /* A secondary button is a quiet fill without a border. The tint reads on a page, a card and an open menu alike.
      Dark danger is opaque instead, so red text stays at AA on the overlay. High contrast draws the border. */
   --control-border: transparent;
@@ -415,6 +418,22 @@ html[data-platform="web"] {
   --goat2-platform-material: web-standard;
   --goat2-window-corner-radius: 0px;
   --goat2-window-frame-rim: transparent;
+}
+
+/* The chat width setting: how wide the conversation and the composer are (lift-entry.css --chat-content-max-width). */
+html[data-chat-width="narrow"] { --chat-lane-max-width: 40rem; }
+html[data-chat-width="wide"] { --chat-lane-max-width: 72rem; }
+html[data-chat-width="full"] { --chat-lane-max-width: 100%; }
+
+/* A status banner or a line above the composer has the width of the banners attached to the composer (V1ThreadComposer.tsx). */
+[data-composer-lane] {
+  --composer-lane-gutter: var(--goat2-chat-gutter, clamp(16px, 4.5cqi, 48px));
+  box-sizing: border-box;
+  margin-inline: auto;
+  max-width: calc(var(--chat-lane-max-width) + 2 * var(--composer-lane-gutter));
+  /* 1px is the composer's own edge. */
+  padding-inline: calc(var(--composer-lane-gutter) + 1px + var(--composer-attached-inset));
+  width: 100%;
 }
 
 /* The person's corner setting (appearanceLayout.ts) moves the whole scale. */
@@ -846,7 +865,7 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   flex-direction: column;
   flex: 0 1 auto;
   gap: 4px;
-  /* Room for a wide count above the first icon (shell/railFooter.ts). */
+  /* Room for a wide [data-rail-count] above the first icon. */
   margin-top: -7px;
   min-height: 0;
   overflow-y: auto;
@@ -854,6 +873,28 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   scrollbar-width: none;
   width: 100%;
 }
+/* Every count on the rail, for the bots, the inbox and the updates. One digit sits on the icon's empty corner. A wider count
+   rises above the icon, so it covers nothing at "99+". */
+[data-rail-count] {
+  align-items: center;
+  border-radius: 9999px;
+  box-sizing: border-box;
+  display: flex;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  height: 14px;
+  justify-content: center;
+  line-height: 1;
+  min-width: 14px;
+  padding-inline: 2px;
+  pointer-events: none;
+  position: absolute;
+  right: -4px;
+  top: -4px;
+  white-space: nowrap;
+}
+[data-rail-count="wide"] { top: -7px; }
 [data-rail-icon] { position: relative; flex-shrink: 0; }
 [data-rail-footer] { align-items: center; display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; }
 [data-rail-account-dock] {
