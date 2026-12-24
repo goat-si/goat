@@ -188,6 +188,10 @@ public final class GoatBotFullViewModel {
     /// Pagination state from the latest snapshot.
     public internal(set) var hasMoreHistory = false
     public internal(set) var oldestSeq: UInt64?
+    /// The last line of the log that the messages on screen reach without a hole.
+    var newestSeq: UInt64?
+    /// The chat opened before the list of bots came, so its name and tabs are only what the link knew.
+    var isRosterMissing = false
     public internal(set) var isLoadingOlderHistory = false
     public internal(set) var olderHistoryError: String?
     var hasLoadedOlderPages = false
@@ -374,6 +378,7 @@ public final class GoatBotFullViewModel {
                 return
             }
             clearSyncRecovery()
+            isRosterMissing = false
             // If seeded bot and primary chat already match, reconcile metadata in place without clearing rows or double-loading.
             if let seededBotID, let seededChatID,
                matchesSeededBot(first, seededBotID: seededBotID, seededMachineID: seededMachineID),
@@ -473,6 +478,7 @@ public final class GoatBotFullViewModel {
         }
         hasMoreHistory = false
         oldestSeq = nil
+        newestSeq = nil
         isLoadingOlderHistory = false
         olderHistoryError = nil
         hasLoadedOlderPages = false

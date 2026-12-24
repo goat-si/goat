@@ -477,7 +477,7 @@ public struct GoatBotChatView: View {
             }
             .refreshable {
                 if viewModel.hasOlderHistory {
-                    await loadOlderHistoryAndKeepPlace(proxy: proxy)
+                    await pullForOlderHistory(proxy: proxy)
                 } else {
                     await viewModel.refreshCurrentChat()
                 }

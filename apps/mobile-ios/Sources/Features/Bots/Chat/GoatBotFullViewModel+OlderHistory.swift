@@ -44,7 +44,7 @@ extension GoatBotFullViewModel {
             guard captured == generation, !Task.isCancelled else { return false }
             if older.isWindow {
                 hasLoadedOlderPages = true
-                replaceRows(windowRows(after: older, isOlder: true))
+                take(window: older, rows: windowRows(after: older, isOlder: true))
             } else {
                 prepend(older, serviceBotID: serviceBotID)
             }

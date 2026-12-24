@@ -15,7 +15,8 @@ extension GoatBotFullViewModel {
         turnRunning: Bool,
         hasLoadedOlderPages: Bool,
         baselineCounts: [String: Int],
-        sentAfter: [String: UInt64] = [:]
+        sentAfter: [String: UInt64] = [:],
+        keepsSent: Bool = false
     ) -> [GoatBotChatRow] {
         // A result once recognized stays one: the page can have moved past the report that explained it.
         let results = Dictionary(existing.filter { $0.workResult != nil }.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
@@ -23,7 +24,8 @@ extension GoatBotFullViewModel {
             existing: existing,
             incoming: results.isEmpty ? incoming : incoming.map { $0.workResult == nil ? results[$0.id] ?? $0 : $0 },
             baselineCounts: baselineCounts,
-            sentAfter: sentAfter
+            sentAfter: sentAfter,
+            keepsSent: keepsSent
         )
 
         // Never wipe a populated chat to empty when the latest page only held tool/reasoning/system lines
@@ -238,7 +240,9 @@ extension GoatBotFullViewModel {
         }
     }
 
-    func replaceRows(_ next: [GoatBotChatRow]) {
+    /// True when the first rows were left out. They are read again from the first one that stays.
+    @discardableResult
+    func replaceRows(_ next: [GoatBotChatRow]) -> Bool {
         let capped: [GoatBotChatRow]
         // What the reader asked for stays, or the way up would end at the limit.
         if !hasLoadedOlderPages, next.count > GoatBotChatSnapshot.maxCachedRows {
@@ -246,10 +250,18 @@ extension GoatBotFullViewModel {
         } else {
             capped = next
         }
+        var isCut = false
+        if capped.count < next.count, let first = capped.first(where: { $0.origin.seq != nil })?.origin.seq {
+            isCut = true
+            if oldestSeq != first { oldestSeq = first }
+            if !hasMoreHistory { hasMoreHistory = true }
+        }
         // Skip redundant `@Observable` mutations on identical coalesced snapshots so SwiftUI `LazyVStack`
         // is never invalidated during active thinking/streaming ticks.
         if capped == rows && (capped.isEmpty == feedItems.isEmpty) {
-            return
+            // A row that was written live gets its place in the log from the page. The rows look the same.
+            if zip(capped, rows).contains(where: { $0.origin.seq != $1.origin.seq }) { rows = capped }
+            return isCut
         }
         let previous = rows
         let previousIndices = rowIndexByID
@@ -275,6 +287,7 @@ extension GoatBotFullViewModel {
         if loadPhase == .loaded {
             syncUnreadStateAfterRowChange()
         }
+        return isCut
     }
 
     func rebuildFeed() {

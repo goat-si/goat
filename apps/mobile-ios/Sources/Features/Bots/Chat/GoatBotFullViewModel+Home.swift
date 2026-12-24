@@ -162,6 +162,7 @@ extension GoatBotFullViewModel {
             }
             return
         }
+        followMissingRoster()
         if needsResumeRefresh {
             needsResumeRefresh = false
             let captured = generation

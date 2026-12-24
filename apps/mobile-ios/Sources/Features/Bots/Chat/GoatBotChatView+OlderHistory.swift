@@ -18,12 +18,20 @@ extension GoatBotChatView {
             guard !Task.isCancelled else { return }
             scrollTracker.older.task = nil
             // A page can show nothing new, or less than a screen. The reader is still at the top then.
-            try? await Task.sleep(for: .seconds(GoatBotOlderHistoryTrigger.cooldownSeconds + 0.1))
-            if !Task.isCancelled { loadOlderHistoryIfAtTop(proxy: proxy) }
+            scrollTracker.older.next = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(GoatBotOlderHistoryTrigger.cooldownSeconds + 0.1))
+                if !Task.isCancelled { loadOlderHistoryIfAtTop(proxy: proxy) }
+            }
         }
     }
 
-    func loadOlderHistoryAndKeepPlace(proxy: ScrollViewProxy) async {
+    /// Pulling down at the top. The drag can have started a load, and then this is the same one.
+    func pullForOlderHistory(proxy: ScrollViewProxy) async {
+        loadOlderHistoryKeepingPlace(proxy: proxy)
+        await scrollTracker.older.task?.value
+    }
+
+    private func loadOlderHistoryAndKeepPlace(proxy: ScrollViewProxy) async {
         scrollTracker.placeKeeper.beginInsert()
         await viewModel.loadOlderHistoryUntilRowsShow()
         let keeper = scrollTracker.placeKeeper
@@ -49,6 +57,8 @@ extension GoatBotChatView {
 struct GoatBotOlderHistoryTrigger {
     static let cooldownSeconds: TimeInterval = 0.35
     var task: Task<Void, Never>?
+    /// Looks again after a load whether the reader is still at the top.
+    var next: Task<Void, Never>?
     var endedAt: Date?
     /// The top of the chat is on screen or close to it.
     var isNearTop = false
@@ -57,6 +67,7 @@ struct GoatBotOlderHistoryTrigger {
 extension GoatBotFeedScrollTracker {
     func cancelOlderHistory() {
         older.task?.cancel()
+        older.next?.cancel()
         older = GoatBotOlderHistoryTrigger()
         placeKeeper.endInsert()
     }

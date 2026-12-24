@@ -49,9 +49,8 @@ extension GoatBotFullViewModel {
         guard rows.isEmpty, loadPhase != .loaded, let saved = await service.savedChat(botID: serviceBotID, chatID: chatID),
               captured == generation, !Task.isCancelled, rows.isEmpty, loadPhase != .loaded else { return }
         isShowingSavedMessages = true
-        replaceRows(saved.rows)
         // The way up from the saved messages. The computer's page can start later than they do.
-        (hasMoreHistory, oldestSeq) = (saved.hasMoreHistory, saved.oldestSeq)
+        take(window: saved, rows: saved.rows)
         activityPlacement = saved.activityPlacement
         restoreOutboxRows()
         loadPhase = .loaded

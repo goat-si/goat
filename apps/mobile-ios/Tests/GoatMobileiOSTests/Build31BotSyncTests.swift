@@ -65,6 +65,28 @@ final class Build31BotSyncTests: XCTestCase {
         model.cancelAllTasks()
     }
 
+    /// The reader can look at another screen before the list of bots is there.
+    func testTheRosterStillComesAfterAnotherScreen() async {
+        let calls = Build31SyncCalls()
+        await calls.set(list: .success([]))
+        calls.isSyncing.value = true
+        let model = Build31BotHost.model(calls)
+        await model.start()
+        await model.loadTask?.value
+        model.cancelAllTasks()
+        let listed = GoatBotFullBot(
+            id: Build31BotHost.botID, name: "GOAT Bot", machineName: "Home", machineID: "env-home", isConnected: true,
+            chats: [GoatBotChat(id: Build31BotHost.chatID, title: "GOAT Bot"), GoatBotChat(id: "side", title: "Side")], isMain: true
+        )
+        await calls.set(list: .success([listed]))
+        model.resumeStreamingIfNeeded()
+        await waitUntil("the roster is read") { model.chats.count == 2 }
+        XCTAssertEqual(model.chats.map(\.id), [Build31BotHost.chatID, "side"])
+        XCTAssertEqual(model.chatID, Build31BotHost.chatID)
+        XCTAssertEqual(model.rows.map(\.text), ["Hello"])
+        model.cancelAllTasks()
+    }
+
     func testAFailedFirstListIsTriedAgainWhenTheWorkspaceChanges() async {
         let calls = Build31SyncCalls()
         await calls.set(list: .failure(GoatCoreError.environmentOffline(environmentID: "env-home")))

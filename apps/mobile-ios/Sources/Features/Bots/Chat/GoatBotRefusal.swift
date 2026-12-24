@@ -50,16 +50,30 @@ extension GoatBotFullViewModel {
     }
 
     /// The list of bots did not come, but the chat is open. Its name, tabs and model follow with the next change of the workspace.
-    func followRoster(_ changes: GoatBotWorkspaceChanges) {
+    func followRoster(_ changes: GoatBotWorkspaceChanges, readsNow: Bool = false) {
+        isRosterMissing = true
         syncObserverTask?.cancel()
         syncObserverTask = Task { [weak self] in
             defer { withExtendedLifetime(changes) {} }
+            if readsNow, await self?.readMissingRoster() != false { return }
             for await _ in changes.stream {
                 guard let self, !Task.isCancelled else { return }
-                if await self.refreshBotProfile() { return }
+                if await self.readMissingRoster() { return }
                 // Changes can come many times a second.
                 try? await Task.sleep(for: .seconds(1))
             }
         }
+    }
+
+    /// Back from another screen. The list can have come meanwhile, so it is read at once.
+    func followMissingRoster() {
+        guard isRosterMissing, syncObserverTask == nil else { return }
+        followRoster(GoatBotWorkspaceChanges(), readsNow: true)
+    }
+
+    private func readMissingRoster() async -> Bool {
+        guard await refreshBotProfile() else { return false }
+        isRosterMissing = false
+        return true
     }
 }

@@ -492,6 +492,10 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     public let oldestSeq: UInt64?
     /// The rows are all there is from "oldestSeq" on, so they replace what is on screen from there.
     var isWindow = false
+    /// The last line of a window.
+    var newestSeq: UInt64?
+    /// Lines are missing between this window and what was read before it, and they are on their way.
+    var isGapClosing = false
     /// Running background tasks / child worker threads left running by the bot (even when `turnRunning == false`).
     public let activeWork: [GoatBotActiveWorkItem]
     /// Last-visited timestamp known before this visit began (for placing the `"New"` unread divider).

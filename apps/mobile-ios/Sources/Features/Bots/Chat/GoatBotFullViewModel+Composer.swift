@@ -271,11 +271,13 @@ extension GoatBotFullViewModel {
     /// Preserves local optimistic `local-*` user rows that are still in-flight or failed (so Retry/Edit/Discard
     /// stays available) while dropping any optimistic row only once the server snapshot echoes a NEW matching user
     /// message beyond the baseline count present when the message was enqueued.
+    /// `keepsSent` also holds on to a message the computer has taken, for a page that was put together before that.
     static func reconcileOptimisticRows(
         existing: [GoatBotChatRow],
         incoming: [GoatBotChatRow],
         baselineCounts: [String: Int] = [:],
-        sentAfter: [String: UInt64] = [:]
+        sentAfter: [String: UInt64] = [:],
+        keepsSent: Bool = false
     ) -> [GoatBotChatRow] {
         let localOptimistic = existing.filter { row in
             guard row.kind == .user, row.id.hasPrefix("local-") else { return false }
@@ -283,7 +285,7 @@ extension GoatBotFullViewModel {
             case .sending, .queued, .waitingForConnection, .failed:
                 return true
             case .sent, .delivered, .read:
-                return false
+                return keepsSent
             }
         }
         guard !localOptimistic.isEmpty else { return incoming }

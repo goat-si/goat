@@ -21,10 +21,17 @@ extension LiveGoatCoreClient {
 
     /// The page with what the computer has before it. A bot chat does not show the thread it was forked from.
     private func ownWindow(_ page: ThreadParsedPage, scoped: String) -> ThreadParsedPage {
-        let place = historyPages.readingPosition(scopedThreadID: scoped)
+        // The store can have read on since. Then there are more lines before these.
+        var hasMore = page.hasMore
+        if let place = historyPages.readingPosition(scopedThreadID: scoped) {
+            if place.oldestSeq == page.oldestSeq {
+                hasMore = place.hasOwnMore
+            } else if let held = place.oldestSeq, let own = page.oldestSeq, held < own {
+                hasMore = true
+            }
+        }
         return ThreadParsedPage(
-            lines: page.lines, hasMore: place?.hasOwnMore ?? page.hasMore, oldestSeq: place?.oldestSeq ?? page.oldestSeq, newestSeq: page.newestSeq,
-            foldedTurns: page.foldedTurns
+            lines: page.lines, hasMore: hasMore, oldestSeq: page.oldestSeq, newestSeq: page.newestSeq, foldedTurns: page.foldedTurns
         )
     }
 
@@ -46,6 +53,7 @@ extension LiveGoatCoreClient {
             lastRunEnd: projected.lastRunEnd
         )
         saved.isWindow = true
+        saved.newestSeq = page.newestSeq
         return saved
     }
 
@@ -94,6 +102,11 @@ extension LiveGoatCoreClient {
         // The short page says too little about the turn that runs. The saved lines that reach it say the rest.
         let json = isFirst && page.lines.count > limit ? Self.pageJSON(page, chatID: chatID) ?? raw : raw
         return (ownWindow(page, scoped: scoped), json)
+    }
+
+    /// Lines between the newest page and those the reader had are still on their way.
+    func isClosingBotGap(_ target: ConfirmedBotTarget, chatID: String) -> Bool {
+        historyPages.hasGap(scopedThreadID: savedPageScope(botEnvironmentID: target.botEnvironmentID, chatID: chatID))
     }
 
     /// Reads the lines between this page and those the reader had. On a slow link they follow as an update.

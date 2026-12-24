@@ -403,6 +403,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
     func readBotChat(botID: String, chatID: String, feed: LiveBotChatFeed) async throws -> GoatBotChatSnapshot {
         let target = try confirmedBotTarget(botID, thread: chatID)
         let (window, pageJSON) = try await loadBotPage(target, chatID: chatID, feed: feed)
+        let isGapClosing = isClosingBotGap(target, chatID: chatID)
         let confirmed = try confirmedBotTarget(botID, thread: chatID)
         feed.setTarget(confirmed)
         let envSnap = frames.botSettings.snapshot(for: confirmed.transportEnvironmentID)
@@ -497,6 +498,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             lastRunEnd: projected.turnRunning ? nil : projected.lastRunEnd ?? botCardRunEnd(confirmed, chatID: chatID)
         )
         snapshot.isWindow = true
+        (snapshot.newestSeq, snapshot.isGapClosing) = (window.newestSeq, isGapClosing)
         return snapshot
     }
 
@@ -505,7 +507,9 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
     }
 
     public func goatBotLoadOlderChat(botID: String, chatID: String, before: UInt64, limit: Int) async throws -> GoatBotChatSnapshot {
-        let window = try await loadOlderBotWindow(confirmedBotTarget(botID, thread: chatID), chatID: chatID, before: before, limit: limit)
+        let target = try confirmedBotTarget(botID, thread: chatID)
+        let window = try await loadOlderBotWindow(target, chatID: chatID, before: before, limit: limit)
+        let isGapClosing = isClosingBotGap(target, chatID: chatID)
         let confirmed = try confirmedBotTarget(botID, thread: chatID)
         var snapshot = GoatBotPageProjection.project(
             pageJSON: nil, window: window,
@@ -516,6 +520,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             peerBot: peerBots(ofBot: botID, environmentID: confirmed.botEnvironmentID)
         )
         snapshot.isWindow = true
+        (snapshot.newestSeq, snapshot.isGapClosing) = (window.newestSeq, isGapClosing)
         return snapshot
     }
 

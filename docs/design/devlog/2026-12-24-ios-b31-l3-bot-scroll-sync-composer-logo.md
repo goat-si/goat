@@ -22,7 +22,11 @@ one page. Bot Chat joined separately read pages by row ID, and the two have diff
 
 **Fix.** Bot Chat now reads through the same line store as a thread (`ThreadHistoryPageStore`) and builds its rows from all lines the phone
 holds. A page replaces every row from its first line on, by log position (`GoatBotChatWindow.swift`). What was read before that, the reply
-being written and unsent messages stay. A live page therefore cannot shorten the history that was read. Gaps after a long absence are closed.
+being written and unsent messages stay. A live page therefore cannot shorten the history that was read.
+
+After a long absence the newest page can start far after what was read. When the reader had read back, the lines between are fetched. On a
+slow link the earlier rows stay on screen meanwhile. Otherwise the earlier rows go, and scrolling up reads them again in order. A chat with
+more than 400 rows is cut only while it can go on from the first row that stays.
 
 The chat asks for older messages from the scroll position, as a thread does, and goes on for up to 12 pages while none shows a message.
 `GoatBotFeedPlaceKeeper` holds the row that is read in the layout pass that brings the new rows, also under a finger. The button at the
@@ -46,6 +50,7 @@ person says the same at once.
 - Returning from the background reads the chat again. The first two failures are not shown, because the connection is on its way.
 - A stream that ends without an error is opened again.
 - A new connection already led to a new read (`resubscribeFocusedThreadIfNeeded`). A test now holds that.
+- A roster that had not come before the person looked at another screen is read when they return.
 
 Rows, place, draft and a chat a link asked for stay, because the chat is not switched.
 
@@ -56,6 +61,16 @@ lines written after the send count.
 
 Thread, bot and new task composers show the provider's mark with the account's colour and a chevron at every height. The bot composer used a
 plain glyph before and has the colour now. VoiceOver reads model, provider or account, effort and speed.
+
+## Review
+
+Round 1 on `e14f672b75`: FAIL with one P1, four P2 and five P3. The P1 was a hole in the middle of a chat after a long absence, with nothing
+to show it. The P1, the P2 and the P3 about the window's position and the roster are fixed, each with a test that failed before, except the
+position and the pull to refresh, which have none. Three P3 stay open:
+
+- Hosts that reuse item IDs: an older row with the ID of a newer one is left out.
+- VoiceOver reads the words "effort", "Persistent" and "Fast speed" of the model button in English, as the thread composer did before.
+- The Simulator test of a scroll under a finger calls the delegate and does not set `isTracking`.
 
 ## Checks
 

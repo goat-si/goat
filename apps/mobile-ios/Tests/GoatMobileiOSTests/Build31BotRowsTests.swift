@@ -22,13 +22,24 @@ final class Build31BotRowsTests: XCTestCase {
     }
 
     private func rows(
-        _ held: [GoatBotChatRow], _ page: [GoatBotChatRow], from start: UInt64, isOlder: Bool = false, sentAfter: [String: UInt64] = [:]
+        _ held: [GoatBotChatRow], _ page: [GoatBotChatRow], from start: UInt64, to newest: UInt64? = nil, isOlder: Bool = false,
+        sentAfter: [String: UInt64] = [:], heldUpTo: UInt64? = nil, isGapClosing: Bool = false
     ) -> [String] {
         var snapshot = GoatBotChatSnapshot(botID: "b", chatID: "c", rows: page, hasMoreHistory: true, oldestSeq: start)
         snapshot.isWindow = true
+        snapshot.newestSeq = newest
+        snapshot.isGapClosing = isGapClosing
         return GoatBotFullViewModel.windowRows(
-            held, taking: snapshot, isOlder: isOlder, turnRunning: true, baselineCounts: [:], sentAfter: sentAfter
+            held, taking: snapshot, isOlder: isOlder, turnRunning: true, baselineCounts: [:], sentAfter: sentAfter, heldUpTo: heldUpTo
         ).map(\.id)
+    }
+
+    /// Lines without a message can stand between two rows. Only a page that starts after the last line read leaves a hole.
+    func testEarlierRowsStayOnlyWithoutAHole() {
+        let old = row("old", "Old", seq: 2), waiting = row("local-1", .user, "ok", delivery: .waitingForConnection), new = row("a", "A", seq: 12)
+        XCTAssertEqual(rows([old, waiting], [new], from: 10, heldUpTo: 9), ["old", "a", "local-1"])
+        XCTAssertEqual(rows([old, waiting], [new], from: 10, heldUpTo: 8), ["a", "local-1"])
+        XCTAssertEqual(rows([old, waiting], [new], from: 10, heldUpTo: 8, isGapClosing: true), ["old", "a", "local-1"], "the lines are on their way")
     }
 
     /// The same words can be an older message. The one that waits must not vanish because of it.
@@ -57,6 +68,22 @@ final class Build31BotRowsTests: XCTestCase {
         let ended = [row("b", "B", seq: 20), row("live", "Written.")]
         XCTAssertEqual(rows(ended, [row("a", "A", seq: 10), row("b", "B", seq: 20)], from: 10, isOlder: true), ["a", "b", "live"])
         XCTAssertEqual(rows(ended, [row("b", "B", seq: 20), row("item", "Written.", seq: 21)], from: 20, isOlder: true), ["b", "item"])
+    }
+
+    /// The computer took the message after it put the page together, so the page says nothing about it.
+    func testAnOlderPageKeepsWhatCameAfterIt() {
+        let reply = row("b", "B", seq: 20), page = [row("a", "A", seq: 10), reply]
+        for delivery in [GoatBotDelivery.sent, .read(at: Date(timeIntervalSince1970: 0))] {
+            let sent = row("local-1", .user, "Next", delivery: delivery), answer = row("answer", "Answer")
+            XCTAssertEqual(
+                rows([reply, sent, answer], page, from: 10, to: 20, isOlder: true, sentAfter: ["local-1": 20]), ["a", "b", "local-1", "answer"]
+            )
+            let echo = row("in-1", .user, "Next", seq: 21)
+            XCTAssertEqual(rows([reply, sent], page + [echo], from: 10, to: 21, isOlder: true, sentAfter: ["local-1": 20]), ["a", "b", "in-1"])
+            XCTAssertEqual(rows([reply, sent], page + [echo], from: 10, to: 21, sentAfter: ["local-1": 20]), ["a", "b", "in-1"])
+        }
+        let newer = row("c", "C", seq: 21), hidden = row("h", "H", seq: 19)
+        XCTAssertEqual(rows([hidden, reply, newer], page, from: 10, to: 20, isOlder: true), ["a", "b", "c"], "a live page brought it first")
     }
 
     /// What a wider page explains, it replaces: a row it hides does not come back above the first message.

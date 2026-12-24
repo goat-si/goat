@@ -11,7 +11,7 @@ extension GoatBotFullViewModel {
             hasLoadedOlderPages: hasLoadedOlderPages,
             baselineCounts: optimisticBaselineUserCountByKey
         )
-        replaceRows(mergedRows)
+        if snapshot.isWindow { take(window: snapshot, rows: mergedRows) } else { replaceRows(mergedRows) }
         if let snapModel = snapshot.modelState,
            !shouldIgnoreSnapshotModelState(snapModel, startedModelSwitchSeq: startedModelSwitchSeq),
            activeModelState != snapModel {
@@ -25,8 +25,7 @@ extension GoatBotFullViewModel {
                 && !incomingIDs.contains(row.id)
         }
         if snapshot.isWindow {
-            if hasMoreHistory != snapshot.hasMoreHistory { hasMoreHistory = snapshot.hasMoreHistory }
-            if oldestSeq != snapshot.oldestSeq { oldestSeq = snapshot.oldestSeq }
+            // `take(window:rows:)` noted where it starts.
         } else if (hasLoadedOlderPages || preservedEarlierRows), !snapshot.rows.isEmpty {
             if let currentOldest = oldestSeq, let snapOldest = snapshot.oldestSeq {
                 let nextOldest = min(currentOldest, snapOldest)

@@ -29,35 +29,54 @@ extension GoatBotFullViewModel {
     func windowRows(after page: GoatBotChatSnapshot, isOlder: Bool) -> [GoatBotChatRow] {
         Self.windowRows(
             rows, taking: page, isOlder: isOlder, turnRunning: isOlder ? turnRunning : page.turnRunning,
-            baselineCounts: optimisticBaselineUserCountByKey, sentAfter: optimisticNewestSeqByKey
+            baselineCounts: optimisticBaselineUserCountByKey, sentAfter: optimisticNewestSeqByKey, heldUpTo: newestSeq
         )
     }
 
+    /// Shows the window and notes where it starts and ends.
+    func take(window page: GoatBotChatSnapshot, rows next: [GoatBotChatRow]) {
+        // Until the missing lines are here, what was read before them ends where it did.
+        if !page.isGapClosing, let newest = page.newestSeq { newestSeq = max(newest, newestSeq ?? 0) }
+        // Rows left out for their number are read again from the first one that stays.
+        guard !replaceRows(next) else { return }
+        if hasMoreHistory != page.hasMoreHistory { hasMoreHistory = page.hasMoreHistory }
+        if oldestSeq != page.oldestSeq { oldestSeq = page.oldestSeq }
+    }
+
     /// The rows after a page that has every line from its first one to the newest. It replaces all it covers. What was read before it,
-    /// the reply being written and unsent messages stay.
+    /// the reply being written and unsent messages stay. `heldUpTo` is the last line read before: when the page starts further on, lines
+    /// between are missing and nothing would say so. Then the earlier rows go, and scrolling up reads them again.
     ///
-    /// `isOlder` is true for a page the reader asked for. It knows nothing of a reply that ended since the last live page.
+    /// `isOlder` is true for a page the reader asked for. It knows nothing of what came while it was on its way.
     static func windowRows(
         _ held: [GoatBotChatRow], taking page: GoatBotChatSnapshot, isOlder: Bool, turnRunning: Bool,
-        baselineCounts: [String: Int], sentAfter: [String: UInt64]
+        baselineCounts: [String: Int], sentAfter: [String: UInt64], heldUpTo: UInt64? = nil
     ) -> [GoatBotChatRow] {
         let start = page.oldestSeq ?? 0, ids = Set(page.rows.map(\.id))
+        let isBroken = !page.isGapClosing && (heldUpTo.map { start > $0 + 1 } ?? false)
         var before: [GoatBotChatRow] = [], covered: [GoatBotChatRow] = []
         for row in held {
-            if let seq = row.origin.seq, seq < start { if !ids.contains(row.id) { before.append(row) } } else { covered.append(row) }
+            if let seq = row.origin.seq, seq < start { if !isBroken, !ids.contains(row.id) { before.append(row) } } else { covered.append(row) }
         }
         var incoming = page.rows
         if isOlder {
-            let ended = covered.filter { row in
-                row.origin.seq == nil && row.kind == .bot && !row.isStreaming && !ids.contains(row.id)
+            incoming += covered.filter { row in
+                guard !ids.contains(row.id) else { return false }
+                if let seq = row.origin.seq { return page.newestSeq.map { seq > $0 } ?? false }
+                return row.kind == .bot && !row.isStreaming
                     && !page.rows.contains { $0.kind == .bot && isSame($0, row) }
             }
-            incoming += ended
         }
-        let latest = reconcileSnapshotRows(
+        var latest = reconcileSnapshotRows(
             existing: covered, incoming: incoming, hasMoreHistory: false, turnRunning: turnRunning, hasLoadedOlderPages: false,
-            baselineCounts: baselineCounts, sentAfter: sentAfter
+            baselineCounts: baselineCounts, sentAfter: sentAfter, keepsSent: isOlder
         )
+        if isOlder {
+            // What the page does not know stands after it, in the order it had.
+            let places = Dictionary(covered.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { $1 })
+            let later = latest.filter { !ids.contains($0.id) }.sorted { places[$0.id] ?? .max < places[$1.id] ?? .max }
+            latest = latest.filter { ids.contains($0.id) } + later
+        }
         return before + withoutCopies(latest, of: before)
     }
 

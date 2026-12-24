@@ -107,19 +107,49 @@ final class Build31BotHistoryTests: XCTestCase {
             if readsBack { await readBack(model) }
             host.addTurns(13...50)
             await model.refreshCurrentChat()
+            XCTAssertTrue(readsBack || model.hasOlderHistory, "the way up is known")
+            assertUnbroken(model, upTo: 50)
             await readBack(model)
             XCTAssertEqual(texts(model), turns(1...50), "read back before: \(readsBack)")
             model.cancelAllTasks()
         }
     }
 
+    /// The messages from the first one on screen to the newest, without a hole the reader cannot see.
+    private func assertUnbroken(_ model: GoatBotFullViewModel, upTo last: Int, line: UInt = #line) {
+        XCTAssertEqual(texts(model), Array(turns(1...last).suffix(model.rows.count)), line: line)
+    }
+
+    /// The saved messages end long before the computer's page starts.
+    func testAChatOpenedAfterALongTimeHasNoHole() async throws {
+        let host = Build31BotHost()
+        host.addTurns(1...12)
+        let client = try await host.connect()
+        let first = await open(client)
+        first.cancelAllTasks()
+        host.addTurns(13...50)
+        let again = await open(client)
+        assertUnbroken(again, upTo: 50)
+        await readBack(again)
+        XCTAssertEqual(texts(again), turns(1...50))
+        again.cancelAllTasks()
+    }
+
     func testMoreThanFourHundredMessagesStay() async throws {
         let host = Build31BotHost()
         host.addTurns(1...260, tools: 0)
-        let model = await open(try await host.connect())
+        let client = try await host.connect()
+        let model = await open(client)
         await readBack(model)
         XCTAssertEqual(model.rows.count, 520)
         XCTAssertEqual(model.rows.first?.text, "Q1")
         model.cancelAllTasks()
+
+        let again = await open(client)
+        XCTAssertTrue(again.rows.count == 520 || again.hasOlderHistory, "the first messages can still be reached")
+        assertUnbroken(again, upTo: 260)
+        await readBack(again)
+        XCTAssertEqual(texts(again), turns(1...260))
+        again.cancelAllTasks()
     }
 }
