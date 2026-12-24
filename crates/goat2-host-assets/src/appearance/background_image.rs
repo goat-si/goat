@@ -158,9 +158,8 @@ impl AppearanceStore {
         };
         if result.is_err() {
             let _ = std::fs::remove_file(&path);
-        } else {
-            self.sweep_locked();
         }
+        self.sweep_locked();
         result
     }
 

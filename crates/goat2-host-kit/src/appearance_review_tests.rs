@@ -487,7 +487,7 @@ fn saved_themes_are_bounded_together() {
     // Someone already above the limit may remove one theme at a time, but not add one.
     s.custom_themes = (0..40).map(big).collect();
     assert!(apply_person_patch(&mut s, patch(39), t(0), ids()).is_ok());
-    assert!(apply_person_patch(&mut s, patch(39), t(0), ids()).is_err());
+    assert!(apply_person_patch(&mut s, patch(39), t(0), ids()).is_ok());
     assert!(apply_person_patch(&mut s, patch(40), t(0), ids()).is_err());
     assert_eq!(s.custom_themes.len(), 39);
 }

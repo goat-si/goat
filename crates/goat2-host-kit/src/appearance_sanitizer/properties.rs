@@ -95,6 +95,15 @@ pub(super) fn validate_declaration_strict(decl: &Declaration) -> Result<(), CssS
     // (including custom properties `--*`).
     scan_value_functions(&decl.raw_value, false)?;
 
+    // The checks below read the value as text, where an escaped quote or bracket would hide the rest of it.
+    if decl.raw_value.contains('\\') {
+        return Err(CssSanitizerRejection::new(
+            CssSanitizerErrorCode::CssParseError,
+            "A value in theme CSS cannot contain a backslash.",
+            Some(prop.to_owned()),
+        ));
+    }
+
     // Pass 4: Cap visual extents, reject transparent foregrounds, and restrict custom properties
     // to safe color tokens so allowed properties cannot cover or collapse UI.
     validate_allowed_property_value(prop, &decl.decoded_value)?;
@@ -303,8 +312,6 @@ pub(super) fn validate_line_height(lower: &str) -> Result<(), CssSanitizerReject
     let ok = match unit {
         "" => (1.0..=3.0).contains(&num),
         "px" => (12.0..=64.0).contains(&num),
-        "em" | "rem" => (0.8..=4.0).contains(&num),
-        "%" => (100.0..=300.0).contains(&num),
         _ => false,
     };
     if !num.is_finite() || !ok {

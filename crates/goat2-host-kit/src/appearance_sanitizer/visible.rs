@@ -32,6 +32,10 @@ fn parts(value: &str) -> Vec<&str> {
                 out.push(&value[at..end]);
             }
             start = end;
+        } else if matches!(c, '(' | '"' | '\'') {
+            // A call or a string ends its piece, also with no space after it.
+            out.push(&value[start..end]);
+            start = end;
         }
         at = end;
     }
@@ -83,6 +87,10 @@ fn is_visible(color: &str) -> bool {
         }
         if let Some(rgba) = parse_css_color(color) {
             return rgba.a >= MIN_INK_ALPHA;
+        }
+        // A relative color, rgb(from <color> r g b), is as visible as the color it starts from.
+        if inner.first() == Some(&"from") && !inner.get(1).is_some_and(|from| is_visible(from)) {
+            return false;
         }
         let alpha = inner
             .iter()

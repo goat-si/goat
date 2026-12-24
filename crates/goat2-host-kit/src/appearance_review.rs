@@ -443,7 +443,7 @@ fn sizes(settings: &ClientAppearanceSettings) -> (usize, usize) {
     (css, json)
 }
 
-/// Refuses a save above the limits, unless it makes the themes of someone already above them smaller.
+/// Refuses a save above the limits, unless someone is already above them and it adds nothing.
 fn check_total_size(
     next: &ClientAppearanceSettings,
     current: &ClientAppearanceSettings,
@@ -451,7 +451,7 @@ fn check_total_size(
     let (css, json) = sizes(next);
     if css > CUSTOM_THEMES_CSS_MAX_BYTES || json > MAX_SETTINGS_JSON_BYTES {
         let (css_now, json_now) = sizes(current);
-        if css <= css_now && json < json_now {
+        if css <= css_now && json <= json_now {
             return Ok(());
         }
         return Err(

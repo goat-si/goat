@@ -34,6 +34,12 @@ Plan audit (Opus 5.6, high, 2026-12-24): 0 P0, 6 P1. All six were accepted befor
 | the old sanitizer refused every data: url | both checks follow one rule |
 | a paired phone could send a layout next to a review answer | the phone policy refuses it |
 
+Code review (Opus 5.6, high, 2026-12-24, at 3498222ab8): 0 P0, 0 P1, 3 P2. The three P2 and four of the five P3 were
+fixed: brackets inside strings no longer hide a shadow length, a person above the size limit can remove themes one at a
+time, and the guide says where a missing title goes. Round 2 (d33451591c, the web rules of decision 13): 0 P0, 0 P1, 4 P2,
+4 P3. It found spellings that hid a length (!important in a string, an escaped quote, a call with no space after it) and
+relative colors from transparent. All were fixed with tests, except the last one under Open Gaps.
+
 ## Decisions
 
 1. **Shared contract.** The coordinator fixed the shapes all four lanes use. This lane published the full version (v2)
@@ -68,6 +74,13 @@ Plan audit (Opus 5.6, high, 2026-12-24): 0 P0, 6 P1. All six were accepted befor
     data-has-mark-rank may be missing until their lanes land.
 12. **Size limits.** The typography types move from appearance.rs to theme_customization.rs. goat2-host-core gains one
     accessor of at most five lines.
+13. **The same CSS as the web client.** The coordinator asked on 2026-12-24 that the host refuse what the web refuses
+    (#7254). Borders go up to 4px. Text and icon colors must be visible, also inside color-mix() and var(). A variable
+    may not stand for a length in border, outline, shadow, letter-spacing or line-height. The host also reads the
+    fallback of var() and refuses a length in a custom property, which closes an older way around the shadow limit.
+    See crates/goat2-host-kit/src/appearance_sanitizer/visible.rs.
+14. **Tool listing.** appearance.theme_set must fit 4,000 bytes, so its schema points to the theme_read guide for the
+    row items instead of listing them for each line.
 
 ## Active Branches/SHAs
 
@@ -81,7 +94,12 @@ In progress.
 
 ## Open Gaps
 
-- The web client still has its own 20,000 character limit and its own stricter sanitizer. The Web lane raises both.
+- The web client on goat2 still has its own 20,000 character limit. #7254 raises it.
+- The web still refuses some CSS the host accepts: selectors without a documented hook, data: urls that are not images,
+  other custom properties than the --app-theme colors, words that are no color, and backslashes in selectors. A theme
+  that uses them is saved, and the web shows its notice instead of the CSS.
+- On both sides a transparent role such as --app-theme-border can still be used as a text color through var().
+- Revert drops a picture uploaded during a review, while a layout change survives. Not yet said in the guide.
 - An agent cannot upload a picture. The guide tells it to ask the person, or to use a small data: image.
 - The main theme_read answer does not fit the 8 KiB cap of Antigravity. Those callers get GOAT's usual cut answer with
   the whole result saved in a file.

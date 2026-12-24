@@ -277,7 +277,17 @@ fn rejects_round2_visual_overlay_transparent_and_tailwind_token_bypasses() {
         "div { box-shadow: var(--c, 0 0 0 9999px); }",
         "div { --tint: var(--c) 0 0 0 9999px; }",
         "div { --tint: var(--c, 0 0 0 9999px); }",
+        // Spellings that could hide the length from the check.
+        "div { border: var(--c, url(\"data:,!important\")) 500px solid; }",
+        "div { box-shadow: var(--c, url(\"data:,!important\")) 0 0 0 9999px; }",
+        "div { border: var(--w)solid red; }",
+        "div { box-shadow: 0 0 0 var(--w)red; }",
+        "div { box-shadow: var(--n,0)var(--n,0)var(--n,0)var(--w); }",
+        "div { line-height: 150%; }",
         // Text and icons nobody could see.
+        "div { color: oklab(from transparent l a b); }",
+        "div { color: rgb(from transparent r g var(--c)); }",
+        "div { color: transparent ! important; }",
         "div { color: color-mix(in oklch, transparent, transparent); }",
         "div { color: color-mix(in oklch, #fff 5%, #fff 5%); }",
         "div { color: color-mix(in oklch, #fff, color-mix(in oklch, #fff, transparent)); }",
@@ -297,6 +307,14 @@ fn rejects_round2_visual_overlay_transparent_and_tailwind_token_bypasses() {
         );
     }
 
+    for escaped in [
+        "div { border: var(--a\\22 ,red) 500px solid; }",
+        "div { background-color: \\72 ed; }",
+    ] {
+        let err = sanitize_css(escaped).unwrap_err();
+        assert_eq!(err.code, CssSanitizerErrorCode::CssParseError, "{escaped}");
+    }
+
     // Legitimate bounded borders, shadows, typography, and color custom properties still pass.
     let ok = sanitize_css(
         ":root { --accent: #0169cc; --surface-tint: color-mix(in oklch, #0169cc 10%, transparent); } \
@@ -311,6 +329,7 @@ fn rejects_round2_visual_overlay_transparent_and_tailwind_token_bypasses() {
         ".a { color: var(--ink); stroke: currentColor; fill: none; }",
         ".a { color: color-mix(in oklch, var(--ink) 80%, #fff); }",
         ".a { color: rgb(from var(--ink) r g b); }",
+        ".a { color: #0d0d0d !important; border: 1px solid #333 ! IMPORTANT; }",
         ":root { --app-theme-text: color-mix(in oklch, #fff 90%, #000); --tint: linear-gradient(#111 10%, #222); }",
     ] {
         let ok = sanitize_css(css);
