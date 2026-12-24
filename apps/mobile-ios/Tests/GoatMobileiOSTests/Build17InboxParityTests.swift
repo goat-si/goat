@@ -495,13 +495,15 @@ final class Build17InboxParityTests: XCTestCase {
         let snapshot = try await client.loadWorkspaceSnapshot()
         let secretItem = try XCTUnwrap(snapshot.inboxItems.first(where: { $0.id == "pending:thr-sec:req-sec-1" }))
 
-        bridge.rpcResponder = { _, _ in (true, "{}", nil) }
+        bridge.rpcResponder = Self.secretThread("thr-sec", [("req-sec-1", "value")])
         let workspace = WorkspaceViewModel(client: client, identity: .preview)
         let routes = InboxRoutes.workspaceDefault(workspace)
         let vm = InboxViewModel(scheduler: ManualInboxUndoScheduler())
+        // A list never says what a secret asks for, so the card reads its thread first.
+        await vm.loadRequest(secretItem, client: client)
         vm.secretValues[secretItem.id] = "tok_live_123"
 
-        let saved = await vm.submitSecret(item: secretItem, routes: routes, declined: false)
+        let saved = await vm.submitSecret(item: secretItem, routes: routes, declined: false, shown: "req-sec-1")
         XCTAssertTrue(saved)
         XCTAssertNil(vm.secretValues[secretItem.id], "Secret draft must clear after send")
 
@@ -511,11 +513,25 @@ final class Build17InboxParityTests: XCTestCase {
         XCTAssertEqual(answerObj?["type"] as? String, "save")
         XCTAssertEqual(answerObj?["secret"] as? String, "tok_live_123")
 
-        let declined = await vm.submitSecret(item: secretItem, routes: routes, declined: true)
+        let other = InboxViewModel(scheduler: ManualInboxUndoScheduler())
+        await other.loadRequest(secretItem, client: client)
+        let declined = await other.submitSecret(item: secretItem, routes: routes, declined: true, shown: "req-sec-1")
         XCTAssertTrue(declined)
         let declineRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "answer_secret_request" }))
         let declineParams = LiveGoatCoreClientProjections.parseJSONObject(declineRPC.paramsJSON) ?? [:]
         XCTAssertEqual((declineParams["answer"] as? [String: Any])?["type"] as? String, "decline")
+    }
+
+    /// The host's answers, with the open secret requests of one thread.
+    private nonisolated static func secretThread(
+        _ thread: String, _ secrets: [(id: String, kind: String)]
+    ) -> @Sendable (String, String) -> (ok: Bool, resultJSON: String?, error: String?) {
+        let lines: [[String: Any]] = secrets.enumerated().map { index, secret in
+            ["seq": index + 1, "at": "2026-12-23T08:00:00Z", "type": "request.opened", "requestId": secret.id, "kind": "secret",
+             "summary": secret.id, "secret": ["kind": secret.kind, "label": secret.id, "reason": "To deploy"]]
+        }
+        let page = LiveGoatCoreClientProjections.encodeJSON(["page": ["threadId": thread, "lines": lines, "hasMore": false]])
+        return { method, _ in (true, method == "read_page" ? page : "{}", nil) }
     }
 
     func testS305SecretLoginAndCardEncodingAndRelayedMachineForwarding() async throws {
@@ -584,7 +600,7 @@ final class Build17InboxParityTests: XCTestCase {
         """
         bridge.inboundFrameHandler?("env-hub-sec", socketID, inboxFrame)
         let snapshot = try await client.loadWorkspaceSnapshot()
-        bridge.rpcResponder = { _, _ in (true, "{}", nil) }
+        bridge.rpcResponder = Self.secretThread("thr-rem", [("req-login", "login"), ("req-card", "card")])
 
         let workspace = WorkspaceViewModel(client: client, identity: .preview)
         let routes = InboxRoutes.workspaceDefault(workspace)
@@ -592,10 +608,11 @@ final class Build17InboxParityTests: XCTestCase {
 
         // 1. Login secret with optional authenticatorSetupKey + relayed machine forwarding.
         let loginItem = try XCTUnwrap(snapshot.inboxItems.first(where: { $0.id == "pending:thr-rem:req-login" }))
+        await vm.loadRequest(loginItem, client: client)
         vm.secretUsernames[loginItem.id] = "jun"
         vm.secretPasswords[loginItem.id] = "s3cret"
         vm.secretAuthenticators[loginItem.id] = "JBSWY3DPEHPK3PXP"
-        let loginSent = await vm.submitSecret(item: loginItem, routes: routes, declined: false)
+        let loginSent = await vm.submitSecret(item: loginItem, routes: routes, declined: false, shown: "req-login")
         XCTAssertTrue(loginSent)
         let loginRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "answer_secret_request" }))
         let loginParams = LiveGoatCoreClientProjections.parseJSONObject(loginRPC.paramsJSON) ?? [:]
@@ -606,10 +623,12 @@ final class Build17InboxParityTests: XCTestCase {
         XCTAssertEqual(loginAnswer?["password"] as? String, "s3cret")
         XCTAssertEqual(loginAnswer?["authenticatorSetupKey"] as? String, "JBSWY3DPEHPK3PXP")
 
-        // 2. Login secret without authenticatorSetupKey omits the optional key.
-        vm.secretUsernames[loginItem.id] = "jun"
-        vm.secretPasswords[loginItem.id] = "s3cret"
-        let loginNoAuthSent = await vm.submitSecret(item: loginItem, routes: routes, declined: false)
+        // 2. Login secret without authenticatorSetupKey omits the optional key. The first card answered already, so this is another one.
+        let other = InboxViewModel(scheduler: ManualInboxUndoScheduler())
+        await other.loadRequest(loginItem, client: client)
+        other.secretUsernames[loginItem.id] = "jun"
+        other.secretPasswords[loginItem.id] = "s3cret"
+        let loginNoAuthSent = await other.submitSecret(item: loginItem, routes: routes, declined: false, shown: "req-login")
         XCTAssertTrue(loginNoAuthSent)
         let loginNoAuthRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "answer_secret_request" }))
         let loginNoAuthAnswer = (LiveGoatCoreClientProjections.parseJSONObject(loginNoAuthRPC.paramsJSON)?["answer"]) as? [String: Any]
@@ -617,6 +636,7 @@ final class Build17InboxParityTests: XCTestCase {
 
         // 3. Card secret normalizes spaces/dashes + forwards machine.
         let cardItem = try XCTUnwrap(snapshot.inboxItems.first(where: { $0.id == "pending:thr-rem:req-card" }))
+        await vm.loadRequest(cardItem, client: client)
         vm.secretCardFields[cardItem.id] = [
             "number": "4242-4242 4242 4242",
             "expiryMonth": "09",
@@ -624,7 +644,7 @@ final class Build17InboxParityTests: XCTestCase {
             "cvc": "123",
             "name": "Jun",
         ]
-        let cardSent = await vm.submitSecret(item: cardItem, routes: routes, declined: false)
+        let cardSent = await vm.submitSecret(item: cardItem, routes: routes, declined: false, shown: "req-card")
         XCTAssertTrue(cardSent)
         let cardRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "answer_secret_request" }))
         let cardParams = LiveGoatCoreClientProjections.parseJSONObject(cardRPC.paramsJSON) ?? [:]

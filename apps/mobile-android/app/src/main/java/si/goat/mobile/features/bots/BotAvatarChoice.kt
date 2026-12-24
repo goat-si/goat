@@ -20,7 +20,7 @@ fun botAvatarChoice(bot: BotRosterEntry): BotAvatarChoice {
     return BotAvatarChoice.Picture(name.substring(0, Character.charCount(name.codePointAt(0))).uppercase())
 }
 
-/** The color saved for a member bot, by name (Web and the computer) or as hex (this phone). RN packages/client-runtime/src/goatBot/botColor.ts:42-59. */
+/** The color saved for a member bot, by name (Web and the computer) or as hex (this phone). */
 fun botAvatarColor(bot: BotRosterEntry): Int? {
     if (bot.isMain) return null
     val hex = BotFaceContractBridge.isExplicitHexColor(bot.avatarColor) ?: return null

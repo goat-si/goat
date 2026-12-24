@@ -69,7 +69,7 @@ struct ConnectAppsActionButton: View {
         let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let title = ConnectAppsWords.button(app).string(language)
         switch app.state {
-        case .connected:
+        case .connected where app.action != .signInAgain:
             HStack(spacing: 4) {
                 Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).accessibilityHidden(true)
                 Text(title).goatScaledFont(size: 13, weight: .medium).lineLimit(1)
@@ -94,7 +94,7 @@ struct ConnectAppsActionButton: View {
         default:
             Button(action: onAct) {
                 HStack(spacing: 6) {
-                    if app.hostState == .needsSignIn { ConnectAppsDot() }
+                    if app.asksToSignIn { ConnectAppsDot() }
                     Text(title)
                         .goatScaledFont(size: 13, weight: .semibold)
                         .lineLimit(1)

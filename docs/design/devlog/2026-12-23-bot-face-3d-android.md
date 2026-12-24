@@ -31,6 +31,10 @@ All paths are under `apps/mobile-android/app/src/main/java/si/goat/mobile`.
   there can be thousands of cards.
 - A bot's workers are the threads its conversation started, on every computer, as on web.
 - A computer that is away gives a still face. One that connects gives the connecting face.
+- A thread with answer text counts as completed in web's sidebar, also when a person stopped the run, and the face took
+  that over. The face now reads `latestRunOutcome` itself, on Android and in `apps/web/src/face/faceShell.ts`. The sidebar
+  keeps its status, because unread and sorting use it. A card from the phone's cache does not say how its run ended, so
+  it gives a face at rest until the live card comes.
 - First connection: today's page is about 855 dp high and fills a normal phone already. So sign in and the whole scan card
   stay on screen without scrolling, and the paste button may move down (PRD 3.6). The face is 96 dp where 52 dp stay
   visible below the scan card, which is the paste button, otherwise 72 dp where 24 dp stay visible, otherwise it is left

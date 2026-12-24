@@ -25,9 +25,10 @@ public struct InboxTabView: View {
         self._viewModel = State(initialValue: viewModel)
     }
 
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
     public var body: some View {
         let active = isTabActive
-        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         // Gate hidden-tab queue sorting/filtering/diffing on `workspaceTabActive` while keeping
         // lifecycle flush modifiers attached so switching away from Inbox still flushes staged decisions.
         // S3-02: always exclude offline/disconnected hosts from Inbox items, badge, and Focus/Grouped counts.
@@ -100,7 +101,7 @@ public struct InboxTabView: View {
                             if loading && items.isEmpty {
                                 InboxLoadingSkeleton()
                             } else if loading {
-                                Text("Checking more requests…")
+                                Text(GoatL10n.sourceText("Checking more requests…", locale: effectiveLocale))
                                     .goatScaledFont(size: 12)
                                     .foregroundStyle(palette.foregroundMuted.color)
                                     .padding(.horizontal, 12)
@@ -234,7 +235,6 @@ public struct InboxTabView: View {
     }
 
     private func countAndMode(countLabel: String?, queueCount: Int) -> some View {
-        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         return HStack {
             if let countLabel {
                 Text(countLabel)
@@ -338,15 +338,15 @@ public struct InboxTabView: View {
                                 .frame(height: GoatTokens.Layout.borderWidth)
                         }
                         if let undo = viewModel.stagedUndoLabels[item.id] {
-                            InboxUndoRow(title: inboxItemTitle(item), undoLabel: undo) {
+                            InboxUndoRow(title: inboxItemTitle(item, locale: effectiveLocale), undoLabel: undo) {
                                 viewModel.undoStaged(itemID: item.id)
                             }
                         } else {
                             VStack(spacing: 0) {
                                 InboxRowHeader(
-                                    title: inboxItemTitle(item),
-                                    subtitle: "\(inboxKindLabel(for: item)) · \(resolvedInboxThreadLabel(for: item))",
-                                    accessibilityLabel: "\(inboxItemTitle(item)), \(inboxKindLabel(for: item))",
+                                    title: inboxItemTitle(item, locale: effectiveLocale),
+                                    subtitle: "\(inboxKindLabel(for: item, locale: effectiveLocale)) · \(resolvedInboxThreadLabel(for: item))",
+                                    accessibilityLabel: "\(inboxItemTitle(item, locale: effectiveLocale)), \(inboxKindLabel(for: item, locale: effectiveLocale))",
                                     isExpanded: viewModel.expandedItemID == item.id
                                 ) {
                                     viewModel.toggleRow(item.id)

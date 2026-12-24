@@ -89,7 +89,7 @@ import si.goat.mobile.features.bots.chat.GoatBotProseRow
 import si.goat.mobile.features.bots.chat.GoatBotUserBubble
 import si.goat.mobile.features.bots.chat.GoatBotViewModelHolder
 import si.goat.mobile.features.bots.chat.goatBotRichContentScope
-import si.goat.mobile.features.bots.rosterSections
+import si.goat.mobile.features.bots.BotRosterCore
 import si.goat.mobile.features.bots.tab.BotsRosterContent
 import si.goat.mobile.features.bots.tab.localizedBotStatus
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
@@ -421,7 +421,7 @@ class Beta23BotsVoiceTest {
         fun sizes(): List<Float> {
             show {
                 BotsRosterContent(
-                    sections = rosterSections(bots, listOf("goat"), showAll = true), computer = "Studio", nowMs = 0L, showAll = true,
+                    sections = BotRosterCore.sections(bots, listOf("goat"), showAll = true), computer = "Studio", nowMs = 0L, showAll = true,
                     onOpen = {}, onPin = {}, onUnpin = {}, onToggleShowAll = {},
                 )
             }

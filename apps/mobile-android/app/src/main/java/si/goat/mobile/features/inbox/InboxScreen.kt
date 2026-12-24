@@ -121,7 +121,7 @@ private fun InboxContent(
     val queue = remember(rawQueue, workspace.hosts, awaitsFirst) {
         val liveItems = inboxLiveQueueItems(rawQueue.items, workspace.hosts)
         rawQueue.copy(
-            items = InboxFleetFanInDedup.deduplicateQueueItems(liveItems),
+            items = liveItems,
             isLoading = rawQueue.isLoading || (awaitsFirst && liveItems.isEmpty()),
             checkingItem = rawQueue.checkingItem?.let { item -> inboxLiveQueueItems(listOf(item), workspace.hosts).firstOrNull() },
         )

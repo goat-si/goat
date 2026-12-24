@@ -59,7 +59,7 @@
     <string name="settings_suite_route_source_control">Gestion de versions</string>
     <string name="settings_suite_route_agent_behavior">Comportement de l’agent</string>
     <string name="settings_suite_route_maintenance">Maintenance</string>
-    <string name="settings_suite_route_about">À propos de GOAT 2</string>
+    <string name="settings_suite_route_about">À propos de GOAT2</string>
     <string name="settings_suite_route_client_storage">Stockage sur cet appareil</string>
     <string name="settings_suite_route_open_source_licenses">Licences open source</string>
     <string name="settings_suite_route_legal">Mentions légales</string>
@@ -86,7 +86,7 @@
     <string name="settings_suite_account_unbinding_mesh">Dissociation du maillage…</string>
     <string name="settings_suite_account_delete_subtitle">Supprime définitivement votre compte GOAT Cloud, l’accès au relais et les liaisons.</string>
     <string name="settings_suite_account_no_machine_title">Aucune machine associée connectée</string>
-    <string name="settings_suite_account_no_machine_detail">Associez d’abord un ordinateur GOAT 2 pour consulter votre compte, gérer le maillage ou supprimer votre compte.</string>
+    <string name="settings_suite_account_no_machine_detail">Associez d’abord un ordinateur GOAT 2 pour consulter votre compte ou gérer le maillage. Vous pouvez supprimer votre compte sans ordinateur.</string>
     <string name="settings_suite_account_pair_machine">Appairer une machine</string>
     <string name="settings_suite_account_checking">Vérification de l’état du compte…</string>
     <string name="settings_suite_account_load_error">Impossible de charger l’état du compte.</string>

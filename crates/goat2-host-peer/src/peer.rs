@@ -270,6 +270,10 @@ pub const MESH_CAP_UI_REMOTE_PHONE_RELAY: &str = "ui_remote_settings.devices.pho
 /// thread-control trust). A new client token goes back once, never kept in the request-key store. A host
 /// sends it only to a peer that advertises this.
 pub const MESH_CAP_UI_REMOTE_FLEET_ROUTING: &str = "ui_remote_settings.fleet_routing/1";
+/// Peer runs cloud agent steps for a person on another machine with its own provider accounts (`cloud_agent` in
+/// `PeerRpcBody::UiSettings`, `ManageSettings` and thread-control trust, for reads too, because an answer names
+/// repositories and accounts). Credentials never leave it. A host sends the frame only to a peer that advertises this.
+pub const MESH_CAP_CLOUD_AGENTS: &str = "cloud_agents/1";
 /// Peer serves Settings > Memory for a person on another machine: its memory store's status
 /// (filtered snapshots), files, history, search, dreams and maintenance (memory frames in
 /// `PeerRpcBody::UiSettings`, `ManageSettings` and thread-control trust). A host sends them only to a
@@ -517,6 +521,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_REMOTE_DEVICES,
     MESH_CAP_UI_REMOTE_PHONE_RELAY,
     MESH_CAP_UI_REMOTE_FLEET_ROUTING,
+    MESH_CAP_CLOUD_AGENTS,
     MESH_CAP_UI_REMOTE_MEMORY,
     MESH_CAP_UI_REMOTE_BOTS,
     MESH_CAP_UI_PHONE_BOT_MODEL,

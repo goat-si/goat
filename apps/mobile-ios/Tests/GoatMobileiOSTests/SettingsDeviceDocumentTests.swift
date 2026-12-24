@@ -11,10 +11,14 @@ struct SettingsDeviceDocumentTests {
         #expect(LegalDocumentURL.isAllowed(LegalDocumentURL.privacy))
         #expect(LegalDocumentURL.isAllowed(LegalDocumentURL.terms))
         #expect(LegalDocumentURL.isAllowed(LegalDocumentURL.security))
-        #expect(LegalDocumentURL.isAllowed(URL(string: legal.absoluteString + "/")!))
+        #expect(LegalDocumentURL.isAllowed(URL(string: "https://trygoat.ai/legal")!))
         #expect(LegalDocumentURL.isAllowed(URL(string: legal.absoluteString + "?from=app")!))
         #expect(LegalDocumentURL.isAllowed(URL(string: "https://example.com/legal")!) == false)
-        #expect(legal.absoluteString == "https://goat-si.github.io/goat/legal")
+        #expect(LegalDocumentURL.isAllowed(URL(string: "https://goat-si.github.io/goat/legal")!) == false)
+        #expect(legal.absoluteString == "https://trygoat.ai/legal/")
+        #expect(LegalDocumentURL.privacy.absoluteString == "https://trygoat.ai/privacy-policy/")
+        #expect(LegalDocumentURL.terms.absoluteString == "https://trygoat.ai/terms-of-service/")
+        #expect(LegalDocumentURL.security.absoluteString == "https://trygoat.ai/security-policy/")
     }
 
     @Test func legalLoadFailureOffersRetryAndTheBrowser() {

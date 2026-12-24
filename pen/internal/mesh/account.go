@@ -50,6 +50,35 @@ type QueuedQR struct {
 	QRVerifyCode     string
 }
 
+// The states a member reports to a machine that asks about its own request (check-pending).
+const (
+	PendingQueued = "queued"
+	PendingDenied = "denied"
+)
+
+// PendingStatus is the answer to check-pending: the asking machine's request is queued or denied (until when). QRStale
+// says that its QR challenge was burned or belongs to an earlier sign-in of the member, so it should ask for a new one.
+type PendingStatus struct {
+	Status        string
+	DeniedUntilMs int64
+	QRStale       bool
+}
+
+// DeniedError is Check's refusal of a denied machine whose assertion verified. Its end time is sent only to the session
+// whose key is NoisePub.
+type DeniedError struct {
+	Reason   string
+	NoisePub string
+	UntilMs  int64
+}
+
+func (e *DeniedError) Error() string { return e.Reason }
+
+// MismatchError is an answer that breaks the join protocol or names another mesh: asking again cannot help.
+type MismatchError struct{ Reason string }
+
+func (e *MismatchError) Error() string { return "account join: " + e.Reason }
+
 // AccountAdmission is what a member needs to serve one account join.
 type AccountAdmission struct {
 	ID    *ident.Identity
@@ -69,6 +98,9 @@ type AccountAdmission struct {
 	// RefreshQR, when set, rotates the short-lived QR challenge for an already-pending joiner whose
 	// Noise static key is remoteNoisePub.
 	RefreshQR func(remoteNoisePub string, v *View) (QueuedQR, error)
+	// PendingStatus, when set, answers check-pending for the machine whose Noise static key is remoteNoisePub; false
+	// when this member holds nothing of it.
+	PendingStatus func(remoteNoisePub string) (PendingStatus, bool)
 	// OnAdmit is called with the admit record after it is stored.
 	OnAdmit func(admit *Record)
 	// Refresh, when set, syncs with the other reachable members before the decision, so a lock,
@@ -150,6 +182,25 @@ func ServeAccount(ctx context.Context, l Link, remoteStatic []byte, a AccountAdm
 		l.Close(wire.CodeNormal)
 		return AccountResult{QueuedID: qr.ID}, nil
 	}
+	if m.T == "check-pending" {
+		// Answered from the session's authenticated key alone. It does not count as asserted, so it holds no place
+		// among the sessions that did present an assertion.
+		if a.PendingStatus == nil {
+			return AccountResult{}, refuse(c, "expected an assertion")
+		}
+		if !IsMember(a.Store, a.ID) {
+			return AccountResult{}, refuseNotMember(c)
+		}
+		st, ok := a.PendingStatus(ident.B64.EncodeToString(remoteStatic))
+		if !ok {
+			return AccountResult{}, refuse(c, "no pending join request for this device")
+		}
+		if err := c.Write(Msg{T: "pending-status", Status: st.Status, DeniedUntilMs: st.DeniedUntilMs, QRStale: st.QRStale}); err != nil {
+			return AccountResult{}, err
+		}
+		l.Close(wire.CodeNormal)
+		return AccountResult{}, nil
+	}
 	if m.T != "assertion" || len(m.Assertion) == 0 {
 		return AccountResult{}, refuse(c, "expected an assertion")
 	}
@@ -163,9 +214,10 @@ func ServeAccount(ctx context.Context, l Link, remoteStatic []byte, a AccountAdm
 		a.Asserted()
 	}
 	assertion := m.Assertion
+	remote := ident.B64.EncodeToString(remoteStatic)
 	claim, err := a.Check(assertion, a.Store.View())
 	if err != nil {
-		return AccountResult{}, refuse(c, err.Error())
+		return AccountResult{}, refuseChecked(c, err, remote)
 	}
 	if claim.NoisePub != ident.B64.EncodeToString(remoteStatic) {
 		return AccountResult{}, refuse(c, "the assertion is not for this session's key")
@@ -201,7 +253,7 @@ func ServeAccount(ctx context.Context, l Link, remoteStatic []byte, a AccountAdm
 	}
 	v := a.Store.View()
 	if claim, err = a.Check(assertion, v); err != nil {
-		return AccountResult{}, refuse(c, err.Error())
+		return AccountResult{}, refuseChecked(c, err, remote)
 	}
 	if _, gone := v.Revoked[cb.SignPub]; gone {
 		return AccountResult{}, refuse(c, "this key was revoked")
@@ -232,7 +284,7 @@ func ServeAccount(ctx context.Context, l Link, remoteStatic []byte, a AccountAdm
 			return AccountResult{}, refuseNotMember(c)
 		}
 		if err != nil {
-			return AccountResult{}, refuse(c, err.Error())
+			return AccountResult{}, refuseChecked(c, err, remote)
 		}
 		if err := c.Write(Msg{
 			T:                "queued",
@@ -278,7 +330,7 @@ func ServeAccount(ctx context.Context, l Link, remoteStatic []byte, a AccountAdm
 		return AccountResult{}, refuseNotMember(c)
 	}
 	if err != nil {
-		return AccountResult{}, refuse(c, err.Error())
+		return AccountResult{}, refuseChecked(c, err, remote)
 	}
 	if a.OnAdmit != nil {
 		a.OnAdmit(member.admit)
@@ -290,6 +342,18 @@ func ServeAccount(ctx context.Context, l Link, remoteStatic []byte, a AccountAdm
 		return AccountResult{}, err
 	}
 	return AccountResult{Admitted: &member.Member}, nil
+}
+
+// refuseChecked refuses with err's text. A denial's end time goes along only when the session holds the key the verified
+// assertion names, so nobody learns another machine's denial with a copied assertion.
+func refuseChecked(c *Lines, err error, remote string) error {
+	var denied *DeniedError
+	if !errors.As(err, &denied) || denied.NoisePub != remote {
+		return refuse(c, err.Error())
+	}
+	c.Write(Msg{T: "refused", Reason: denied.Reason, DeniedUntilMs: denied.UntilMs})
+	c.L.Close(wire.CodeNotAdmitted)
+	return fmt.Errorf("join refused: %s", denied.Reason)
 }
 
 type admitted struct {
@@ -349,11 +413,11 @@ func AccountJoin(ctx context.Context, l Link, id *ident.Identity, name string, a
 		return AccountOutcome{}, err
 	}
 	if m.T == "refused" {
-		return AccountOutcome{}, &RefusedError{Reason: m.Reason, NotMember: m.NotMember}
+		return AccountOutcome{}, &RefusedError{Reason: m.Reason, NotMember: m.NotMember, DeniedUntilMs: m.DeniedUntilMs}
 	}
 	if m.T != "offer" || m.Mesh == "" || !ident.ValidNodeID(m.Inviter) {
 		l.Close(wire.CodeCrypto)
-		return AccountOutcome{}, errors.New("account join: expected an offer")
+		return AccountOutcome{}, &MismatchError{Reason: "expected an offer"}
 	}
 	card, err := MakeCard(id, m.Mesh, m.Inviter, m.Nonce, name)
 	if err != nil {
@@ -370,7 +434,7 @@ func AccountJoin(ctx context.Context, l Link, id *ident.Identity, name string, a
 		}
 		switch m.T {
 		case "refused":
-			return AccountOutcome{}, &RefusedError{Reason: m.Reason, NotMember: m.NotMember}
+			return AccountOutcome{}, &RefusedError{Reason: m.Reason, NotMember: m.NotMember, DeniedUntilMs: m.DeniedUntilMs}
 		case "queued":
 			out.QueuedID, out.QueuedBy = m.ID, m.Member
 			out.QRRequestID = m.QRRequestID
@@ -383,12 +447,12 @@ func AccountJoin(ctx context.Context, l Link, id *ident.Identity, name string, a
 			out.Records = append(out.Records, m.Records...)
 			if len(out.Records) > MaxRecords {
 				l.Close(wire.CodeCrypto)
-				return AccountOutcome{}, errors.New("account join: more than 4096 records")
+				return AccountOutcome{}, &MismatchError{Reason: "more than 4096 records"}
 			}
 		case "done":
 			if m.Mesh != out.MeshID {
 				l.Close(wire.CodeCrypto)
-				return AccountOutcome{}, errors.New("account join: done names another mesh")
+				return AccountOutcome{}, &MismatchError{Reason: "done names another mesh"}
 			}
 			return out, nil
 		}
@@ -407,7 +471,7 @@ func RefreshAccountQR(ctx context.Context, l Link) (AccountOutcome, error) {
 		return AccountOutcome{}, err
 	}
 	if m.T == "refused" {
-		return AccountOutcome{}, &RefusedError{Reason: m.Reason, NotMember: m.NotMember}
+		return AccountOutcome{}, &RefusedError{Reason: m.Reason, NotMember: m.NotMember, DeniedUntilMs: m.DeniedUntilMs}
 	}
 	if m.T != "qr-refreshed" || m.QRRequestID == "" || m.QRChallenge == "" || m.QRVerifyCode == "" {
 		l.Close(wire.CodeCrypto)
@@ -422,6 +486,27 @@ func RefreshAccountQR(ctx context.Context, l Link) (AccountOutcome, error) {
 		QRApproverNodeID: m.QRApproverNodeID,
 		QRVerifyCode:     m.QRVerifyCode,
 	}, nil
+}
+
+// CheckPending asks a member over a confirmed kind 0x04 session what became of this machine's own request. A member
+// older than this question refuses it ("expected an assertion").
+func CheckPending(ctx context.Context, l Link) (PendingStatus, error) {
+	c := &Lines{L: l}
+	if err := c.Write(Msg{T: "check-pending"}); err != nil {
+		return PendingStatus{}, err
+	}
+	m, err := c.Read(ctx)
+	if err != nil {
+		return PendingStatus{}, err
+	}
+	if m.T == "refused" {
+		return PendingStatus{}, &RefusedError{Reason: m.Reason, NotMember: m.NotMember}
+	}
+	if m.T != "pending-status" || (m.Status != PendingQueued && m.Status != PendingDenied) {
+		l.Close(wire.CodeCrypto)
+		return PendingStatus{}, errors.New("account join: expected a pending-status")
+	}
+	return PendingStatus{Status: m.Status, DeniedUntilMs: m.DeniedUntilMs, QRStale: m.QRStale}, nil
 }
 
 // SameKey reports whether a base64url key names b.

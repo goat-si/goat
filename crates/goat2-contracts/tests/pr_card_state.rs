@@ -405,6 +405,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         machine_identity: false,
         thread_find: false,
         multi_account_settings: false,
+        cloud_agents: false,
         conversation_branching: false,
         decision_free_text: false,
         fleet_usage: false,

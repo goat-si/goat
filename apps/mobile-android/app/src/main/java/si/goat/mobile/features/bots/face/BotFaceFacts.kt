@@ -4,10 +4,10 @@ import si.goat.mobile.core.models.ThreadSummary
 
 /**
  * What a bot's face reads from a thread card beyond the thread list's own fields, with the rules of
- * apps/web/src/sidebar/cardShell.ts (`wireShellWith`).
+ * apps/web/src/sidebar/cardShell.ts (`wireShellWith`) and, for how a run ended, apps/web/src/face/faceShell.ts.
  */
 data class ThreadFaceFacts(
-    /** idle, queued, running, waiting, failed or completed. */
+    /** idle, queued, running, waiting, failed, completed or stopped. */
     val status: String,
     /** Null while a run goes on, and for a thread that never ran. The times are only read for a bot's own cards. */
     val runCompletedAtMs: Long? = null,
@@ -25,6 +25,9 @@ data class ThreadFaceFacts(
         const val WAITING = "waiting"
         const val FAILED = "failed"
         const val COMPLETED = "completed"
+
+        /** It ended, but not by itself: a person stopped it, something broke in, or nobody knows. No reason to be happy. */
+        const val STOPPED = "stopped"
         const val IDLE = "idle"
     }
 }
@@ -36,7 +39,7 @@ private val ThreadSummary.faceStatus: String
         isAheadOfItsCard -> if (isRunning) ThreadFaceFacts.RUNNING else ThreadFaceFacts.IDLE
         face != null -> face.status
         isRunning -> ThreadFaceFacts.RUNNING
-        lastMessagePreview.isNotEmpty() -> ThreadFaceFacts.COMPLETED
+        lastMessagePreview.isNotEmpty() -> ThreadFaceFacts.STOPPED
         else -> ThreadFaceFacts.IDLE
     }
 
@@ -54,7 +57,7 @@ private val ThreadSummary.isAheadOfItsCard: Boolean
  */
 internal fun botFaceInput(card: ThreadSummary?, workers: List<ThreadSummary>, waitingCount: Int): BotFaceInput {
     val status = card?.faceStatus
-    val hasEnded = status == ThreadFaceFacts.FAILED || status == ThreadFaceFacts.COMPLETED
+    val hasEnded = status == ThreadFaceFacts.FAILED || status == ThreadFaceFacts.COMPLETED || status == ThreadFaceFacts.STOPPED
     val tasks = botFaceTasks(workers)
     // A run that just ended is a sign of life, although nobody knows yet how it ended.
     val lastSignMs = workers.filter { it.isAheadOfItsCard }.maxOfOrNull { it.updatedEpochMs }
@@ -92,7 +95,8 @@ private fun botFaceTasks(workers: List<ThreadSummary>): BotFaceTasks? {
         when (worker.faceStatus) {
             ThreadFaceFacts.WAITING -> waiting++
             ThreadFaceFacts.QUEUED, ThreadFaceFacts.RUNNING -> active++
-            ThreadFaceFacts.FAILED, ThreadFaceFacts.COMPLETED -> if (last == null || worker.updatedEpochMs > last.updatedEpochMs) last = worker
+            ThreadFaceFacts.FAILED, ThreadFaceFacts.COMPLETED, ThreadFaceFacts.STOPPED ->
+                if (last == null || worker.updatedEpochMs > last.updatedEpochMs) last = worker
         }
     }
     // How an older worker ended is no news while the newest end is not known yet.
@@ -100,7 +104,13 @@ private fun botFaceTasks(workers: List<ThreadSummary>): BotFaceTasks? {
     return BotFaceTasks(
         waiting = waiting,
         active = active,
-        ended = ended?.let { if (it.faceStatus == ThreadFaceFacts.FAILED) BotFaceTaskOutcome.FAILED else BotFaceTaskOutcome.COMPLETED },
+        ended = ended?.let {
+            when (it.faceStatus) {
+                ThreadFaceFacts.FAILED -> BotFaceTaskOutcome.FAILED
+                ThreadFaceFacts.COMPLETED -> BotFaceTaskOutcome.COMPLETED
+                else -> BotFaceTaskOutcome.CANCELLED
+            }
+        },
         endedAtMs = ended?.updatedEpochMs,
     )
 }

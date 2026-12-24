@@ -296,8 +296,7 @@ fn what_cannot_be_fenced_is_refused_before_anything_runs() {
 fn links_planted_at_unused_names_do_not_stop_a_session() {
     let fixture = Fixture::new();
     let release = fixture.home.join(".goat2-release");
-    let socket = fixture.home.join(".local/state/herdr-core");
-    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let socket = fixture.runtime.join("keyring");
     symlink("nowhere", &release).unwrap();
     symlink(&socket, &socket).unwrap();
     let mut attacks = Vec::new();
@@ -310,13 +309,25 @@ fn links_planted_at_unused_names_do_not_stop_a_session() {
         attacks.push(format!("mkdir -p {link}/x"));
     }
     attacks.push(format!(
-        "mv {home}/.local {home}/x",
-        home = fixture.home.display()
+        "mv {runtime} {runtime}-moved",
+        runtime = fixture.runtime.display()
     ));
     fixture.all_fail(&attacks);
     for link in [release, socket] {
         assert!(link.symlink_metadata().unwrap().is_symlink());
     }
+}
+
+/// SV-6A: `.local/state/herdr-core` is a required terminal folder, so a symlink planted there must
+/// be refused rather than silently accepted.
+#[test]
+fn link_planted_at_required_terminal_folder_is_refused() {
+    let fixture = Fixture::new();
+    let required = fixture.home.join(".local/state/herdr-core");
+    std::fs::create_dir_all(required.parent().unwrap()).unwrap();
+    symlink(&required, &required).unwrap();
+    let err = prepare_terminal_folders(&fixture.home, Some(&fixture.runtime), None).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{err}");
 }
 
 /// Reads its own state and tries one closed and one open port. Not a test of its own.

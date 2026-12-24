@@ -376,6 +376,9 @@ async fn start_inner(
         .with_worktree_runtime(Arc::new(
             goat2_host_worktree_runtime::WorktreeRuntimeDispatch,
         ));
+    opts.cloud_runtime = Some(Arc::new(
+        goat2_host_cloud::cloud::CloudRuntimeDispatch::new(data_dir.clone()),
+    ));
     opts.bot_runtime = Some(goat2_host_bot::BotService::FACTORY);
     opts.host_owner = cfg.owner;
     // GOAT2_MAX_RUNS: a fixed run cap (Part 1 demo, tests). Unset = admission by host pressure.

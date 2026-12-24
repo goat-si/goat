@@ -163,6 +163,7 @@ pub const CLIENT_FRAME_OPTIONAL_MACHINE_REF: &[&str] = &[
     "change_thread",
     "change_thread_workspace",
     "clear_session",
+    "cloud_agent",
     "codex_hooks",
     "computer_use_install_driver",
     "computer_use_permissions",

@@ -34,7 +34,7 @@ class ConnectAppsProjectionTest {
             "connected" to Wire.snapshot(Wire.connector("notion", "connected")) to (ConnectAppState.CONNECTED to ConnectAppAction.MANAGE),
             "signed out" to Wire.snapshot(Wire.connector("notion", "needs_auth", "needs_auth") { put("accounts", signedOut) }) to
                 (ConnectAppState.SIGN_IN_AGAIN to ConnectAppAction.SIGN_IN_AGAIN),
-            "one account signed out" to Wire.snapshot(Wire.connector("notion", "connected") { put("accounts", signedOut) }) to
+            "its only account signed out" to Wire.snapshot(Wire.connector("notion", "connected") { put("accounts", signedOut) }) to
                 (ConnectAppState.SIGN_IN_AGAIN to ConnectAppAction.SIGN_IN_AGAIN),
             "expired" to Wire.snapshot(Wire.connector("notion", "expired")) to (ConnectAppState.SIGN_IN_AGAIN to ConnectAppAction.SIGN_IN_AGAIN),
             "connected, health asks to sign in" to Wire.snapshot(Wire.connector("notion", "connected", "needs_auth")) to
@@ -47,6 +47,71 @@ class ConnectAppsProjectionTest {
             "turned off" to Wire.snapshot(Wire.connector("notion", "connected") { put("enabled", false) }) to (ConnectAppState.NOT_CONNECTED to ConnectAppAction.CONNECT),
         )
         cases.forEach { (case, expected) -> assertEquals(case.first, expected, notion(case.second)) }
+    }
+
+    private fun accounts(vararg signedOut: Boolean) = JSONArray(signedOut.mapIndexed { index, out -> Wire.account("a$index", "Account $index", needsSignIn = out, isDefault = index == 0) })
+
+    @Test
+    fun oneSignedOutAccountOfSeveralAsksForASignInAndTheAppStaysConnected() {
+        for (which in listOf(0, 1)) {
+            val view = view(Wire.snapshot(Wire.connector("notion", "connected") { put("accounts", accounts(which == 0, which == 1)) }))
+            val app = checkNotNull(view.app("notion"))
+            assertEquals(ConnectAppState.CONNECTED to ConnectAppAction.SIGN_IN_AGAIN, app.state to app.action)
+            assertEquals("The sign-in is for the account that needs it", "a$which", app.signedOutAccountId)
+            assertEquals(Triple(true, 1, true), Triple(app.needsReauth, view.connectedCount, view.showReauthDot))
+            assertEquals(listOf(ConnectAppsSectionKind.ATTENTION), view.sections(ConnectAppsFilter()) { "" }.filter { "notion" in it.apps.map(ConnectApp::id) }.map { it.kind })
+        }
+        val nobody = view(Wire.snapshot(Wire.connector("notion", "connected") { put("accounts", accounts(true, true)) }))
+        assertEquals(ConnectAppState.SIGN_IN_AGAIN, nobody.app("notion")?.state)
+        assertEquals(0 to true, nobody.connectedCount to nobody.showReauthDot)
+    }
+
+    @Test
+    fun aFailedCheckAfterTheFirstSignInIsAFailure() {
+        val app = checkNotNull(view(Wire.snapshot(Wire.connector("notion", "needs_auth", "degraded") { put("accounts", accounts(false)).put("healthDetail", "No tools") })).app("notion"))
+        assertEquals(ConnectAppState.FAILED to ConnectAppAction.RETRY, app.state to app.action)
+        assertEquals("No tools", app.failureDetail)
+    }
+
+    @Test
+    fun aGoogleAppThatIsShutKeepsWorkingAndOffersNoSignInForItsOtherAccount() {
+        val gmail = Wire.connector("gmail", "connected") { put("accounts", accounts(false, true)) }
+        val shipped = ConnectAppsProjection.project(LiveSettingsSuiteParsers.parseConnectorsSnapshot(Wire.snapshot(gmail) { googleOpen() }, null).apps, ConnectAppsLocal())
+        for (view in listOf(shipped, view(Wire.snapshot(gmail)))) {
+            val app = checkNotNull(view.app("gmail"))
+            assertEquals(ConnectAppState.CONNECTED to ConnectAppAction.MANAGE, app.state to app.action)
+            assertEquals(Triple(false, true, false), Triple(app.needsReauth, app.unavailable, view.showReauthDot))
+        }
+        assertEquals("With everything in place it asks", ConnectAppAction.SIGN_IN_AGAIN, view(Wire.snapshot(gmail) { googleOpen() }).app("gmail")?.action)
+    }
+
+    @Test
+    fun theAddressMadeForDisplayComesFirst() {
+        fun email(change: JSONObject.() -> Unit) = LiveSettingsSuiteParsers.parseConnectorsSnapshot(
+            Wire.snapshot(Wire.connector("notion", "connected") { put("accounts", JSONArray().put(Wire.account("a", "Work").apply(change))) }), null,
+        ).apps.installed.single().accounts.single().email
+        assertEquals("shown@example.com", email { put("displayEmail", "shown@example.com").put("email", "raw@example.com") })
+        assertEquals("raw@example.com", email { put("displayEmail", JSONObject.NULL).put("email", "raw@example.com") })
+        assertNull(email { })
+    }
+
+    @Test
+    fun aBotOutsideTheMapFollowsTheRuleForUnlistedBots() {
+        fun recipient(bot: String?, change: JSONObject.() -> Unit) = LiveSettingsSuiteParsers.parseConnectorsSnapshot(
+            Wire.snapshot { put("googleAiTransfer", Wire.ruling("commercial_or_api_confirm", "general")).apply(change) }, null,
+        ).apps.recipientFor(AiRecipient(botId = bot, providerInstanceId = "codex:work"))
+        val listed: JSONObject.() -> Unit = {
+            put("googleAiTransferPerBot", JSONObject().put("goat", Wire.ruling("enterprise_policy_blocked", "bot")).put("odd", Wire.ruling("something_new", "odd")))
+        }
+        assertEquals("A block this version does not know is a block", AiTransferBranch.BLOCKED, recipient("goat", listed).branch)
+        assertEquals(AiTransferBranch.PERSONAL_PLAN_CONFIRM, recipient("odd", listed).branch)
+        assertEquals("general", recipient("other", listed).fingerprint)
+        val unreadable: JSONObject.() -> Unit = {
+            put("googleAiTransferPerBot", "?").put("googleAiTransferPerProvider", JSONObject().put("codex:work", Wire.ruling("local_only", "provider")))
+        }
+        val careful = recipient("goat", unreadable)
+        assertEquals("Rules that cannot be read open nothing", AiTransferBranch.PERSONAL_PLAN_CONFIRM to false, careful.branch to careful.fromComputer)
+        assertEquals("Without a bot its provider decides", "provider", recipient(null, unreadable).fingerprint)
     }
 
     @Test
@@ -191,7 +256,7 @@ class ConnectAppsProjectionTest {
     fun whatAnAppAsksToDoIsReadWithItsClientsAndRulings() {
         val snapshot = Wire.snapshot(Wire.connector("google-calendar", "needs_reconsent", "needs_reconsent")) {
             put("reviewTools", JSONObject().put("google-calendar", JSONArray(listOf("list_events", "create_event")))).put("ownClientIds", JSONArray().put("google-calendar"))
-            put("googleAiTransfer", JSONObject().put("policy", "something_new").put("providerId", "claudeAgent").put("accountId", "digest"))
+            put("googleAiTransfer", JSONObject().put("policy", "something_new").put("providerId", "claudeAgent").put("planTier", "max").put("accountId", "digest"))
         }
         val app = checkNotNull(view(snapshot).app("google-calendar"))
         assertEquals(listOf("list_events", "create_event") to true, app.reviewTools to app.hasOwnClient)

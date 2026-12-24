@@ -77,22 +77,6 @@ public struct CrossThreadSend: Sendable, Equatable, Hashable {
     /// The latest message the run sent there, on one line.
     public let messagePreview: String?
 
-    /// Reads a `thread.send` result, live (`targetKind`, `targetBotId`) or stored (`threadKind`, `botId`).
-    static func read(record: [String: Any], args: [String: Any]?) -> CrossThreadSend? {
-        func text(_ keys: String...) -> String? { keys.lazy.compactMap { CrossThreadText.trimmed(record[$0] as? String) }.first }
-        let kind = text("threadKind", "targetKind")
-        // A kind that says otherwise wins over a bot id: a bot's workers carry its id too.
-        let mayBeBot = kind == nil || kind == "bot"
-        let id = mayBeBot ? text("botId", "targetBotId") : nil
-        // The host's preview has every known secret taken out, so it goes before the call's own text.
-        let said = text("messagePreview") ?? (args?["text"] as? String) ?? (args?["message"] as? String)
-        let send = CrossThreadSend(
-            targetBotID: id, targetBotName: mayBeBot ? text("botName", "targetBotName") : nil,
-            targetIsBot: mayBeBot && (kind != nil || id != nil), messagePreview: said.flatMap(CrossThreadText.messagePreview)
-        )
-        return send.targetIsBot || send.messagePreview != nil ? send : nil
-    }
-
     /// Two messages to one thread in a turn: the later one is shown.
     static func merged(_ earlier: CrossThreadSend?, _ later: CrossThreadSend?) -> CrossThreadSend? {
         guard let earlier, let later else { return earlier ?? later }
@@ -110,24 +94,11 @@ public struct CrossThreadSend: Sendable, Equatable, Hashable {
 }
 
 enum CrossThreadText {
-    static let messagePreviewLimit = 160
     static let previewLimit = 140
 
     static func trimmed(_ text: String?) -> String? {
         guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
         return text
-    }
-
-    /// `goat2_contracts::message_preview`: the whole text on one line, at most 160 characters.
-    static func messagePreview(_ text: String) -> String? {
-        let line = text.unicodeScalars.split { $0.properties.isWhitespace || CharacterSet.controlCharacters.contains($0) }
-            .map(String.init).joined(separator: " ")
-        guard !line.isEmpty else { return nil }
-        guard line.unicodeScalars.count > messagePreviewLimit else { return line }
-        var head = Substring(line).unicodeScalars.prefix(messagePreviewLimit - 1)
-        // A joiner or space left at the cut would glue the ellipsis to half an emoji.
-        while let last = head.last, last == " " || last == "\u{200D}" { head.removeLast() }
-        return String(head) + "…"
     }
 
     /// The sender notes GOAT writes for the engine in front of another agent's message.
@@ -169,95 +140,6 @@ extension ThreadMessageItem {
     }
 }
 
-/// Titles of threads that the loaded feed itself names, read in one pass: threads it started, and reports that came back.
-/// A card for a thread of another machine finds its title here without asking that machine.
-///
-/// Two machines can hold one thread id, so a title counts for the machine it was said about. The bare id decides only where
-/// the feed or the caller does not know the machine.
-struct CrossThreadTitleIndex: Sendable, Equatable {
-    static let empty = CrossThreadTitleIndex(entries: [])
-    typealias Machine = ThreadFeedTurnThreadCard.Machine
-
-    private struct Named: Equatable {
-        /// Nil when the feed does not say where the thread is.
-        let machine: Machine?
-        let title: String
-    }
-
-    /// By thread id, in the order of the feed.
-    private var named: [String: [Named]] = [:]
-    /// The thread around the feed, which says what "here" is.
-    private let context: TurnThreadCardsContext
-
-    init(entries: [ThreadFeedSourceEntry], context: TurnThreadCardsContext = TurnThreadCardsContext()) {
-        self.context = context
-        for entry in entries {
-            switch entry {
-            case .activity(let activity):
-                for card in activity.turnThreadCards {
-                    add(card.title, for: card.threadID, on: machine(of: card))
-                }
-                for target in activity.turnThreadTargets {
-                    let place = machine(node: target.machineNodeID, name: target.machineName, threadID: target.threadID, isPlaced: target.placed)
-                    add(target.title, for: target.threadID, on: place)
-                }
-            case .message(let message):
-                guard let wake = message.item.childReport else { continue }
-                add(wake.title, for: wake.childThreadID, on: machine(node: nil, name: nil, threadID: wake.childThreadID, isPlaced: false))
-            case .item:
-                continue
-            }
-        }
-    }
-
-    private mutating func add(_ title: String?, for threadID: String, on machine: Machine?) {
-        guard let title = CrossThreadText.trimmed(title) else { return }
-        named[ComposerRemoteThreadIDParser.parse(threadID).rawThreadID, default: []].append(Named(machine: machine, title: title))
-    }
-
-    private func machine(of card: ThreadFeedTurnThreadCard) -> Machine? {
-        machine(node: card.nodeID, name: card.hostLabel, threadID: card.threadID, isPlaced: card.placed)
-    }
-
-    /// A placed thread without a machine is here. The id of a thread can carry its machine too.
-    private func machine(node: String?, name: String?, threadID: String, isPlaced: Bool) -> Machine? {
-        let node = CrossThreadText.trimmed(node) ?? ComposerRemoteThreadIDParser.parse(threadID).remoteNodeID
-        guard node != nil || CrossThreadText.trimmed(name) != nil || isPlaced else { return nil }
-        return ThreadFeedTurnThreadCard(threadID: threadID, childKind: .subthread, hostLabel: name, nodeID: node).machine(in: context)
-    }
-
-    /// The latest title of the card's thread on the card's machine.
-    func title(for card: ThreadFeedTurnThreadCard) -> String? {
-        title(of: card.threadID, on: machine(of: card).map { [$0] } ?? [])
-    }
-
-    /// `machines` are ids or names of one machine, as a message gives them. The host also writes "name (id)".
-    func title(of threadID: String, machines: [String] = []) -> String? {
-        var places = machines.compactMap(CrossThreadText.trimmed).compactMap { label -> Machine? in
-            guard label.hasSuffix(")"), let open = label.lastIndex(of: "(") else {
-                return machine(node: nil, name: label, threadID: threadID, isPlaced: false)
-            }
-            return machine(
-                node: String(label[label.index(after: open)...].dropLast()), name: String(label[..<open]), threadID: threadID, isPlaced: false
-            )
-        }
-        if places.isEmpty, let place = machine(node: nil, name: nil, threadID: threadID, isPlaced: false) { places = [place] }
-        return title(of: threadID, on: places)
-    }
-
-    private func title(of threadID: String, on machines: [Machine]) -> String? {
-        guard let held = named[ComposerRemoteThreadIDParser.parse(threadID).rawThreadID] else { return nil }
-        guard machines.isEmpty else {
-            let own = held.last { named in named.machine.map { machine in machines.contains { $0.isSame(as: machine) } } == true }
-            return (own ?? held.last { $0.machine == nil })?.title
-        }
-        if let near = held.last(where: { $0.machine == nil || $0.machine == .here }) { return near.title }
-        // Only other machines have the id. With more than one of them nothing says which is meant.
-        guard let last = held.last, let machine = last.machine, held.allSatisfy({ $0.machine?.isSame(as: machine) == true }) else { return nil }
-        return last.title
-    }
-}
-
 extension ThreadDetailViewModel {
     /// This thread's own machine, for what its feed calls "here". A thread behind a hub is on the machine its id names.
     private var feedContext: TurnThreadCardsContext {
@@ -283,6 +165,11 @@ extension ThreadDetailViewModel {
         let index = CrossThreadTitleIndex(entries: feed.entries, context: context)
         heldFeedTitles = (key, index)
         return index
+    }
+
+    /// The title of a card's thread on the card's machine: from the thread list, else from this feed.
+    func title(of card: ThreadFeedTurnThreadCard, listed threads: [ThreadSummary]) -> String? {
+        CrossThreadTitleIndex.listedTitle(for: card, in: threads, context: feedContext) ?? feedThreadTitles.title(for: card)
     }
 
     /// `resolveDeliveryThread`, with a title from this feed for a thread no list holds.

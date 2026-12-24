@@ -14,6 +14,7 @@ use goat2_pen_proto::mesh::b64::decode_key;
 use zeroize::Zeroizing;
 
 use super::seams::LoginErr;
+use super::verdict::{HeldSignIn, JoinFacts};
 use crate::account::Account;
 use crate::account::admission::AccountOutcome;
 use crate::account::client::OfferedMember;
@@ -24,6 +25,12 @@ pub const DEFAULT_ACCOUNT_JOIN_RETRY: Duration = Duration::from_secs(5);
 pub const DEFAULT_ACCOUNT_JOIN_PATIENCE: Duration = Duration::from_secs(30 * 60);
 /// `defaultAccountJoinInitialWait`.
 pub const DEFAULT_ACCOUNT_JOIN_INITIAL_WAIT: Duration = Duration::from_secs(8);
+/// `defaultAccountCheckPending`: how often a waiting machine asks the member that queued it what became of its request.
+pub const DEFAULT_ACCOUNT_CHECK_PENDING: Duration = Duration::from_secs(10);
+/// `defaultFleetResetConfirmWait`: it leaves the rest of the host's own limit (3 minutes) to the reset itself.
+pub const DEFAULT_FLEET_RESET_CONFIRM: Duration = Duration::from_secs(100);
+/// `accountCheckPendingTimeout`.
+pub const ACCOUNT_CHECK_PENDING_TIMEOUT: Duration = Duration::from_secs(10);
 /// `accountJoinSyncTimeout`.
 pub const ACCOUNT_JOIN_SYNC_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 pub use crate::account::client::FLEET_RESET_HELP_URL;
@@ -55,10 +62,14 @@ pub(crate) fn count(n: usize) -> i64 {
 #[derive(Default)]
 pub(crate) struct JoinCtl {
     pub(crate) join_gen: u64,
-    cancel: Option<Cancel>,
+    pub(crate) cancel: Option<Cancel>,
     status: Option<AccountMeshJoinStatus>,
     queued_member: Option<OfferedMember>,
     queued_ent: Zeroizing<String>,
+    /// The flow of `join_gen`: what its statuses carry, and its sign-in ([`HeldSignIn`]).
+    pub(crate) facts: Option<JoinFacts>,
+    pub(crate) held: Option<HeldSignIn>,
+    pub(crate) next_held: u64,
 }
 
 /// `withApproverOf`: on the joined status that completes a pending request to the same mesh, keep the member that
@@ -211,7 +222,7 @@ pub(crate) fn sibling_host_has_paired_phones(pen_dir: &std::path::Path) -> bool 
 pub(crate) use crate::account::admission::device_pub_key_hash;
 
 impl Account {
-    fn join_ctl(&self) -> std::sync::MutexGuard<'_, JoinCtl> {
+    pub(crate) fn join_ctl(&self) -> std::sync::MutexGuard<'_, JoinCtl> {
         self.joiner.join.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -223,6 +234,8 @@ impl Account {
             j.join_gen += 1;
             j.queued_member = None;
             j.queued_ent = Zeroizing::default();
+            j.facts = None;
+            j.held = None;
             if clear_status {
                 j.status = None;
             }
@@ -236,12 +249,20 @@ impl Account {
 
     /// Claims a fresh generation for a join flow (the `acctJoin` hold of `startAccountJoinFlow`,
     /// account_join.go:504-519): the previous worker is cancelled.
-    pub(crate) fn claim_account_join(&self, cancel: Cancel, st: AccountMeshJoinStatus) -> u64 {
+    pub(crate) fn claim_account_join(
+        &self,
+        cancel: Cancel,
+        facts: JoinFacts,
+        mut st: AccountMeshJoinStatus,
+    ) -> u64 {
+        facts.stamp(&mut st);
         let (join_gen, prev) = {
             let mut j = self.join_ctl();
             j.join_gen += 1;
             let prev = j.cancel.replace(cancel);
             j.status = Some(st);
+            j.facts = Some(facts);
+            j.held = None;
             (j.join_gen, prev)
         };
         if let Some(p) = prev {
@@ -292,11 +313,17 @@ impl Account {
     pub(crate) fn set_account_join_status_for_gen(
         &self,
         join_gen: u64,
-        st: Option<AccountMeshJoinStatus>,
+        mut st: Option<AccountMeshJoinStatus>,
     ) -> bool {
         let mut j = self.join_ctl();
         if join_gen != 0 && j.join_gen != join_gen {
             return false;
+        }
+        if let (Some(f), Some(s)) = (&j.facts, st.as_mut()) {
+            f.stamp(s);
+        }
+        if st.as_ref().is_some_and(|s| s.state == "joined") {
+            j.held = None;
         }
         let pending = st.as_ref().is_some_and(|s| s.state == "pending_approval");
         j.status = with_approver_of(j.status.as_ref(), st);
@@ -305,6 +332,24 @@ impl Account {
             j.queued_ent = Zeroizing::default();
         }
         true
+    }
+
+    /// [`Account::set_account_join_status_for_gen`] for a status that is also the sign-in's answer: as it was published.
+    pub(crate) fn publish_join_status(
+        &self,
+        join_gen: u64,
+        mut st: AccountMeshJoinStatus,
+    ) -> AccountMeshJoinStatus {
+        {
+            let j = self.join_ctl();
+            if j.join_gen == join_gen
+                && let Some(f) = &j.facts
+            {
+                f.stamp(&mut st);
+            }
+        }
+        self.set_account_join_status_for_gen(join_gen, Some(st.clone()));
+        st
     }
 
     /// `setAccountJoinStatus`.

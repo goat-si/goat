@@ -93,6 +93,21 @@ pub(super) async fn post_login(
                             },
                             _ => state.env.resolved_default_login_url(),
                         };
+                        let reset = match req.intent.as_deref().map(str::trim) {
+                            None | Some("" | "login") => false,
+                            Some(recovery_http::INTENT_FLEET_RESET) => true,
+                            Some(_) => {
+                                let mut r = json_response(
+                                    StatusCode::BAD_REQUEST,
+                                    json!({
+                                        "error": "invalid_intent",
+                                        "message": "intent must be login or fleet_reset"
+                                    }),
+                                );
+                                attach_origin_cors(&state.http_guard, &headers, &mut r);
+                                return r;
+                            }
+                        };
                         let local_callback_origin = match req.local_callback_origin.as_deref() {
                             Some(raw) if !raw.trim().is_empty() => {
                                 match oauth_handoff::validate_local_callback_origin(raw) {
@@ -127,18 +142,30 @@ pub(super) async fn post_login(
                             attach_origin_cors(&state.http_guard, &headers, &mut r);
                             return r;
                         }
-                        let pen_req = json!({
+                        let mut pen_req = json!({
                             "op": "account.login",
                             "provider": provider,
                             "loginUrl": login_url,
                             "wait": false,
                         });
+                        if reset {
+                            pen_req["intent"] = json!(recovery_http::INTENT_FLEET_RESET);
+                        }
                         match state.client.call(pen_req, PEN_MUTATION_TIMEOUT).await {
                             Err(err) => {
                                 if matches!(err, PenAccountError::Unavailable(_)) {
                                     state.login_starts.release(reserved_at);
                                 }
                                 pen_error_response(err)
+                            }
+                            // A Pen that knows nothing of the intent started an ordinary sign-in, which could join the
+                            // old fleet: its code is dropped here.
+                            Ok(val)
+                                if reset
+                                    && val.get("intent").and_then(Value::as_str)
+                                        != Some(recovery_http::INTENT_FLEET_RESET) =>
+                            {
+                                recovery_http::unsupported()
                             }
                             Ok(val) => {
                                 let device_code = clean_str(val.get("deviceCode"), 512);
@@ -195,8 +222,11 @@ pub(super) async fn post_login(
                                             .map(|p| p.to_ascii_lowercase())
                                             .unwrap_or_else(|| provider.to_owned());
                                         let handoff_nonce = oauth_handoff::generate_handoff_nonce();
-                                        let direct_oauth_url =
-                                            local_callback_origin.as_deref().and_then(|origin| {
+                                        // A reset always goes through the service's own page, where the person confirms it.
+                                        let direct_oauth_url = local_callback_origin
+                                            .as_deref()
+                                            .filter(|_| !reset)
+                                            .and_then(|origin| {
                                                 oauth_handoff::build_direct_oauth_url(
                                                     &login_url,
                                                     &resp_provider,
@@ -221,17 +251,22 @@ pub(super) async fn post_login(
                                             }
                                             priors.insert(device_code.clone(), prior_account);
                                         }
-                                        state.pending_handoffs.insert(
-                                            oauth_handoff::PendingHandoff {
-                                                nonce: handoff_nonce,
-                                                desktop: oauth_handoff::desktop_origin(&headers),
-                                                device_code: device_code.clone(),
-                                                provider: resp_provider.clone(),
-                                                login_url: login_url.clone(),
-                                                expires_at_ms,
-                                            },
-                                            now_ms,
-                                        );
+                                        // A handoff completes an ordinary sign-in, so a reset leaves none.
+                                        if !reset {
+                                            state.pending_handoffs.insert(
+                                                oauth_handoff::PendingHandoff {
+                                                    nonce: handoff_nonce,
+                                                    desktop: oauth_handoff::desktop_origin(
+                                                        &headers,
+                                                    ),
+                                                    device_code: device_code.clone(),
+                                                    provider: resp_provider.clone(),
+                                                    login_url: login_url.clone(),
+                                                    expires_at_ms,
+                                                },
+                                                now_ms,
+                                            );
+                                        }
                                         json_response(
                                             StatusCode::OK,
                                             AccountLoginStartPayload {
@@ -243,6 +278,9 @@ pub(super) async fn post_login(
                                                 expires_in_sec: Some(expires_in_sec),
                                                 interval_sec,
                                                 direct_oauth_url,
+                                                intent: reset.then(|| {
+                                                    recovery_http::INTENT_FLEET_RESET.to_owned()
+                                                }),
                                             },
                                         )
                                     }
@@ -358,7 +396,8 @@ pub(super) async fn post_login_complete(
                                             && !lower.contains("deleting")
                                             && !lower.contains("conflict")
                                     }
-                                    PenAccountError::Protocol(_) => false,
+                                    PenAccountError::Coded { .. }
+                                    | PenAccountError::Protocol(_) => false,
                                 };
                                 if recoverable
                                     && let Ok(status_val) = state

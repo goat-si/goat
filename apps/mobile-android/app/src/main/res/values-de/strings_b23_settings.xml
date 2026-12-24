@@ -346,7 +346,6 @@
     <string name="b23_mach_secondary">Sekundäres Gerät</string>
     <string name="b23_mach_always_on">Dauerhaft eingeschaltetes Hauptgerät, das deine Flotte, die mobile Synchronisierung und deine Bots koordiniert.</string>
     <string name="b23_mach_update_goat_machine">Aktualisiere GOAT auf diesem Gerät.</string>
-    <string name="b23_mach_connect_soon">GOAT Connect · Demnächst verfügbar. Verbinde dich vorerst mit Tailscale.</string>
     <string name="b23_mach_connect_to_manage">Verbinde diese Umgebung, um sie zu verwalten.</string>
     <string name="b23_mach_no_manage_permission">Diese Verbindung darf die Umgebung nicht verwalten.</string>
     <string name="b23_mach_keep_recent">Neueste Worktrees behalten</string>

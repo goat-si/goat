@@ -730,6 +730,12 @@ conversationBranching?: boolean,
  */
 multiAccountSettings?: boolean,
 /**
+ * This host answers `cloud_agent` for its own accounts and for those of another machine, and this
+ * build can start at least one provider's cloud agents. It says nothing about accounts. Omitted
+ * when false, as a host before this field sends.
+ */
+cloudAgents?: boolean,
+/**
  * Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
  * importable state. Absent on Dev hosts or when no Dev data dir exists.
  */

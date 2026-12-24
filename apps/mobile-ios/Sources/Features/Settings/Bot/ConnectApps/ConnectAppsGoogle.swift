@@ -35,7 +35,7 @@ extension SettingsConnectorCatalog {
     /// also be able to ask before that deletion.
     var offersGoogleApps: Bool {
         guard googleDisconnectPurgeConfirmationUIImplemented, googleDisconnectPurgeSupported, let aiTransfer, aiTransfer.isNamed else { return false }
-        return aiTransferPerBot.values.allSatisfy { $0.isNamed || !$0.needsConsent }
+        return (aiTransferPerBot.values + [aiTransferUnlistedBot].compactMap(\.self)).allSatisfy { $0.isNamed || !$0.needsConsent }
     }
 
     func isClosedGoogleApp(connectorID: String, presetID: String?) -> Bool {

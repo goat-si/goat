@@ -43,10 +43,9 @@ enum ThreadListPriorityMenu {
 
     /// "Mark all as read" in Korean is Web's (`ux.sidebar.markAllRead`). Web and RN have "Clear read threads" in English only.
     static func entries(canMarkAllRead: Bool, canClearRead: Bool, locale: Locale = GoatL10n.activeLocale) -> [Entry] {
-        let isKo = GoatL10n.isKoreanLocale(locale)
         return [
-            Entry(id: "mark-all-read", title: isKo ? "모두 읽음으로 표시" : "Mark all as read", systemImage: "envelope.open", disabled: !canMarkAllRead),
-            Entry(id: "clear-read", title: isKo ? "읽은 스레드 치우기" : "Clear read threads", systemImage: "checkmark", disabled: !canClearRead),
+            Entry(id: "mark-all-read", title: GoatL10n.sourceText("Mark all as read", ko: "모두 읽음으로 표시", locale: locale), systemImage: "envelope.open", disabled: !canMarkAllRead),
+            Entry(id: "clear-read", title: GoatL10n.sourceText("Clear read threads", ko: "읽은 스레드 치우기", locale: locale), systemImage: "checkmark", disabled: !canClearRead),
         ]
     }
 }
@@ -96,7 +95,7 @@ struct ThreadListPriorityHeader: View {
             // ellipsis (`thread-list-v2-priority-header.tsx:100-114`).
             .menuStyle(.button)
             .buttonStyle(.borderless)
-            .accessibilityLabel(GoatL10n.isKoreanLocale(effectiveLocale) ? "우선순위 작업" : "Priority actions")
+            .accessibilityLabel(GoatL10n.sourceText("Priority actions", ko: "우선순위 작업", locale: effectiveLocale))
             .padding(.trailing, 8)
         }
     }
@@ -147,11 +146,11 @@ struct ThreadListPagingRow: View {
                     .accessibilityHint(
                         paging.loading || paging.failed ? ""
                             : (paging.hidden > 0
-                                ? "Show \(min(paging.hidden, ThreadListPartition.pageCount)) more"
-                                : "Show more")
+                                ? GoatL10n.sourceText("Show \(min(paging.hidden, ThreadListPartition.pageCount)) more")
+                                : GoatL10n.sourceText("Show more"))
                     )
             }
-            if paging.canShowLess { button("Show less", busy: false, action: onLess) }
+            if paging.canShowLess { button(GoatL10n.sourceText("Show less"), busy: false, action: onLess) }
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)

@@ -9,6 +9,7 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
+use goat2_contracts::AccountJoinRefusalCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -45,6 +46,18 @@ pub struct AccountMeshJoinPayload {
     pub requires_sign_in: bool,
     #[serde(default)]
     pub registration_pending: bool,
+    /// Other machines (no phones) the login service lists for the account.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listed_host_count: Option<u32>,
+    /// Why `state` is `refused`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refusal_code: Option<AccountJoinRefusalCode>,
+    /// When a denial ends (Unix ms).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub denied_until_ms: Option<i64>,
+    /// The login service lets this person make another fleet the account's.
+    #[serde(default)]
+    pub fleet_reset_supported: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub qr_request_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -129,6 +142,22 @@ pub(super) fn extract_mesh_join(raw: &Value) -> Option<AccountMeshJoinPayload> {
             .unwrap_or(false),
         registration_pending: mj
             .get("registrationPending")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        listed_host_count: mj
+            .get("listedHostCount")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok()),
+        refusal_code: mj
+            .get("refusalCode")
+            .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+            .and_then(|v| serde_json::from_value(v.clone()).ok()),
+        denied_until_ms: mj
+            .get("deniedUntilMs")
+            .and_then(Value::as_i64)
+            .filter(|ms| *ms > 0),
+        fleet_reset_supported: mj
+            .get("fleetResetSupported")
             .and_then(Value::as_bool)
             .unwrap_or(false),
         qr_request_id: clean_str(mj.get("qrRequestId"), 64),

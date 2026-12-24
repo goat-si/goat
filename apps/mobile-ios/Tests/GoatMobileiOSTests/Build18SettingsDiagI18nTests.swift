@@ -851,8 +851,7 @@ final class B18I18nConsolidationAndSettingsKoTests: XCTestCase {
 
         let about = SettingsAboutViewModel(
             build: SettingsAboutBuildInfo(version: "1.0.0", build: "18", bundleIdentifier: "si.goat.goat2.native", penChannel: .release),
-            onOpen: { _ in },
-            onOpenURL: { _ in true }
+            onOpen: { _ in }
         )
         let koAboutTitles = about.sections(locale: ko).flatMap(\.rows).map(\.title)
         XCTAssertTrue(koAboutTitles.contains("이 기기의 저장 공간"))

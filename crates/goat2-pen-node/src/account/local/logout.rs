@@ -245,6 +245,8 @@ impl Account {
             self.set_signed_out_marker(true);
             // Before acct_save is released: a background account join must not clear account-signed-out or re-bind.
             self.cancel_account_join_non_blocking(true);
+            self.clear_fleet_displaced();
+            self.remove_fleet_reset_pending();
             (account_id, push, had_ent, had_account, generation, errs)
         };
         if let Some(c) = &clients {

@@ -33,6 +33,7 @@ pub mod capabilities;
 pub mod card;
 pub mod checkpoint_restore;
 pub mod client_ws_dict;
+pub mod cloud_agent;
 pub mod code_join;
 pub mod codegen;
 pub mod codex_hooks;
@@ -188,6 +189,7 @@ pub use client_ws_dict::{
     CLIENT_WS_ZSTD_DICT_MAX_BYTES, CLIENT_WS_ZSTD_DICT_PREFIX, CLIENT_WS_ZSTD_DICT_SHA256_16,
     parse_dict_hash_token,
 };
+pub use cloud_agent::*;
 pub use code_join::*;
 pub use codex_hooks::*;
 pub use computer_use_permissions::{

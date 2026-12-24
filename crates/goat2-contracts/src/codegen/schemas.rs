@@ -51,6 +51,8 @@ fn schema_file<T: JsonSchema>(files: &mut Files, name: &str) {
 /// One schema file per root in [ROOTS].
 pub fn render_json_schemas() -> Files {
     let mut files = Files::new();
+    schema_file::<CloudAgentRequest>(&mut files, "CloudAgentRequest");
+    schema_file::<CloudAgentResult>(&mut files, "CloudAgentResult");
     schema_file::<BotProfile>(&mut files, "BotProfile");
     schema_file::<BotProposal>(&mut files, "BotProposal");
     schema_file::<CardFile>(&mut files, "CardFile");

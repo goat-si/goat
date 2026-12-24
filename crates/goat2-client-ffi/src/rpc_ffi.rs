@@ -100,6 +100,8 @@ impl From<FfiRemoteCommandGateFlags> for RemoteCommandGateFlags {
             remote_secrets: v.remote_secrets,
             remote_memory: v.remote_memory,
             remote_fleet_routing: v.remote_fleet_routing,
+            // A phone reaches every machine itself, so it never sends cloud_agent for another one.
+            cloud_agents: false,
             remote_bots: v.remote_bots,
             remote_skills_mcp: v.remote_skills_mcp,
             remote_conversation_branching: v.remote_conversation_branching,

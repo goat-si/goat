@@ -27,10 +27,10 @@ use goat2_pen_store::mesh_file::MeshFile;
 use zeroize::Zeroizing;
 
 use crate::account::Account;
-use crate::account::admission::AccountOutcome;
+use crate::account::admission::{AccountOutcome, PendingStatus};
 use crate::account::client::{
-    Client, ClientError, Ctx, CtxError, EntitlementRefreshResult, RegisterResult, Sentinel, Start,
-    Token, VouchResult,
+    Client, ClientError, Ctx, CtxError, EntitlementRefreshResult, FleetResetResult, RegisterResult,
+    Sentinel, Start, Token, VouchResult,
 };
 use crate::account::local::{
     DeleteIntent, LocalAccountState, SetStateError, push_revoke_context, resolve_login_url,
@@ -50,6 +50,8 @@ pub enum LoginErr {
     Canceled,
     /// `context.DeadlineExceeded`.
     DeadlineExceeded,
+    /// `*codedError`: an error with a code a program can act on beside the text for a person.
+    Coded { code: &'static str, msg: String },
     /// Any other error, with its text.
     Other(String),
 }
@@ -68,6 +70,15 @@ impl LoginErr {
     /// `errors.Is(err, s)` for a client sentinel, through a conflict's wrapped sentinel.
     pub fn is(&self, s: Sentinel) -> bool {
         matches!(self, LoginErr::Client(c) if c.is(s))
+    }
+
+    /// `errorCode`: the code this error goes out with, "" for none.
+    pub fn code(&self) -> &'static str {
+        match self {
+            LoginErr::Coded { code, .. } => code,
+            LoginErr::Client(ClientError::FleetReset(r)) => r.code,
+            _ => "",
+        }
     }
 
     /// `errors.As(err, &*ConflictError)`.
@@ -94,6 +105,7 @@ impl fmt::Display for LoginErr {
             LoginErr::Forgotten => f.write_str(super::flights::FORGOTTEN),
             LoginErr::Canceled => f.write_str("context canceled"),
             LoginErr::DeadlineExceeded => f.write_str("context deadline exceeded"),
+            LoginErr::Coded { msg, .. } => f.write_str(msg),
             LoginErr::Other(s) => f.write_str(s),
         }
     }
@@ -205,17 +217,18 @@ pub trait Seams: Send + Sync {
         acct.node_name()
     }
 
-    /// `func (c *Client) StartWithProvider(ctx, id, name, provider string) (Start, error)`.
-    fn start_with_provider<'a>(
+    /// `func (c *Client) StartWithIntent(ctx, id, name, provider, intent string) (Start, error)`.
+    fn start_with_intent<'a>(
         &'a self,
         acct: &'a Account,
         login_url: &'a str,
         name: &'a str,
         provider: &'a str,
+        intent: &'a str,
     ) -> BoxFuture<'a, Result<Start, LoginErr>> {
         Box::pin(async move {
             client(login_url)
-                .start_with_provider(&Ctx::background(), Some(&acct.id), name, provider)
+                .start_with_intent(&Ctx::background(), Some(&acct.id), name, provider, intent)
                 .await
                 .map_err(LoginErr::from)
         })
@@ -268,6 +281,36 @@ pub trait Seams: Send + Sync {
         Box::pin(async move {
             client(login_url)
                 .refresh_entitlement(&Ctx::background(), Some(&acct.id), account_id, now(acct))
+                .await
+                .map_err(LoginErr::from)
+        })
+    }
+
+    /// `func (c *Client) FleetReset(ctx, id, a *Assertion, oldMeshID, newMeshID, name, recoveryCode string, now time.Time)
+    /// (*FleetResetResult, error)`.
+    #[allow(clippy::too_many_arguments)] // reason: Go's signature, one argument per request member
+    fn fleet_reset<'a>(
+        &'a self,
+        acct: &'a Account,
+        login_url: &'a str,
+        assertion: &'a Assertion,
+        old_mesh_id: &'a str,
+        new_mesh_id: &'a str,
+        name: &'a str,
+        recovery_code: &'a str,
+    ) -> BoxFuture<'a, Result<FleetResetResult, LoginErr>> {
+        Box::pin(async move {
+            client(login_url)
+                .fleet_reset(
+                    &Ctx::background(),
+                    &acct.id,
+                    assertion,
+                    old_mesh_id,
+                    new_mesh_id,
+                    name,
+                    recovery_code,
+                    now(acct),
+                )
                 .await
                 .map_err(LoginErr::from)
         })
@@ -478,6 +521,18 @@ pub trait Seams: Send + Sync {
         Box::pin(async move {
             crate::account::admission::refresh_account_qr(link.as_ref(), deadline).await
         })
+    }
+
+    /// `func mesh.CheckPending(ctx, l Link) (PendingStatus, error)`.
+    fn check_pending<'a>(
+        &'a self,
+        _acct: &'a Account,
+        link: MeshLink,
+        deadline: tokio::time::Instant,
+    ) -> BoxFuture<'a, Result<PendingStatus, JoinError>> {
+        Box::pin(
+            async move { crate::account::admission::check_pending(link.as_ref(), deadline).await },
+        )
     }
 
     /// `func (d *Daemon) bindAccount(ctx, nil) ([]PushResult, error)` (the unbind of an account deletion).

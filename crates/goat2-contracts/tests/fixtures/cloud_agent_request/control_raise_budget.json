@@ -1,0 +1,8 @@
+{
+  "kind": "control",
+  "id": "s-1",
+  "control": {
+    "kind": "raiseBudgetAndResume",
+    "maxCostCents": 1000
+  }
+}

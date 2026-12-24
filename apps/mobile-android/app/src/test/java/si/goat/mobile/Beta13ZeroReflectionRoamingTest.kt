@@ -187,7 +187,7 @@ class Beta13ZeroReflectionRoamingTest {
         assertEquals(directMode, DirectNotesOutboxUniFfi.IS_DIRECT_COMPILED)
 
         if (!directMode) {
-            assertNull(DirectCoreUtilityUniFfi.deriveBotFace("bot-1"))
+            assertEquals("The stand-in answers as the core does", "drop", DirectCoreUtilityUniFfi.deriveBotFace("bot-1").shape)
             assertFalse(DirectCoreUtilityUniFfi.penForgetPaths())
             assertNull(DirectCoreUtilityUniFfi.penRetireTunnels())
             assertNull(DirectHostRpcUniFfi.tryCreate(128))

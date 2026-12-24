@@ -117,7 +117,7 @@ impl Account {
         p.mesh_id = self.core.view().mesh_id.clone();
         p.approver_node_id = self.core.keys().node_id.clone();
         p.acct_gen = self.shared.acct_gen.load(Ordering::SeqCst);
-        self.admission.pending.add_with_qr(p.clone(), now, true)?;
+        let p = self.admission.pending.add_with_qr(p, now, true)?;
         self.log_queued(&p);
         self.refresh_ls_extras();
         Ok(qr_of(&p))

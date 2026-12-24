@@ -1,6 +1,8 @@
 package si.goat.mobile.core.ffi
 
 import expo.modules.goatpenrs.core.FfiBotAvatarPathException
+import expo.modules.goatpenrs.core.FfiBotColorSource
+import expo.modules.goatpenrs.core.botColorPalette as nativeBotColorPalette
 import expo.modules.goatpenrs.core.canonicalHostWsMethod as nativeCanonicalHostWsMethod
 import expo.modules.goatpenrs.core.deriveBotFace as nativeDeriveBotFace
 import expo.modules.goatpenrs.core.isValidBotAvatarPath as nativeIsValidBotAvatarPath
@@ -8,10 +10,12 @@ import expo.modules.goatpenrs.core.legacyThreadBaselineScopeKey as nativeLegacyT
 import expo.modules.goatpenrs.core.normalizeMobileThemeId as nativeNormalizeMobileThemeId
 import expo.modules.goatpenrs.core.penForgetPaths as nativePenForgetPaths
 import expo.modules.goatpenrs.core.penRetireTunnels as nativePenRetireTunnels
+import expo.modules.goatpenrs.core.resolveBotColor as nativeResolveBotColor
 import expo.modules.goatpenrs.core.resolveMobileThemePalette as nativeResolveMobileThemePalette
 import expo.modules.goatpenrs.core.threadBaselineScopeKey as nativeThreadBaselineScopeKey
 import expo.modules.goatpenrs.core.validateBotAvatarPath as nativeValidateBotAvatarPath
 import si.goat.mobile.designsystem.theme.RustMobileThemePaletteTokens
+import si.goat.mobile.features.bots.BotPaletteColor
 import si.goat.mobile.features.bots.RustDerivedBotFace
 
 /**
@@ -47,25 +51,13 @@ internal object DirectCoreUtilityUniFfi {
     fun isValidBotAvatarPath(path: String): Boolean? =
         try { nativeIsValidBotAvatarPath(path) } catch (_: LinkageError) { null }
 
-    fun deriveBotFace(botId: String): RustDerivedBotFace? =
-        try {
-            val raw = nativeDeriveBotFace(botId)
-            if (raw.shape.isEmpty() || raw.accentHex.isEmpty()) {
-                null
-            } else {
-                RustDerivedBotFace(
-                    shape = raw.shape,
-                    shapeIndex = raw.shapeIndex.toInt(),
-                    paletteId = raw.paletteId,
-                    paletteIndex = raw.paletteIndex.toInt(),
-                    accentHex = raw.accentHex,
-                    accentForegroundHex = raw.accentForegroundHex.ifEmpty { "#FFFFFF" },
-                    isGoat = raw.isGoat,
-                )
-            }
-        } catch (_: LinkageError) {
-            null
-        }
+    fun deriveBotFace(botId: String): RustDerivedBotFace = nativeDeriveBotFace(botId).let {
+        RustDerivedBotFace(it.shape, it.shapeIndex.toInt(), it.paletteId, it.paletteIndex.toInt(), it.accentHex, it.accentForegroundHex, it.isGoat)
+    }
+
+    fun botColorPalette(): List<BotPaletteColor> = nativeBotColorPalette().map { BotPaletteColor(it.id, it.label, it.hex) }
+
+    fun botColorHex(raw: String?): String? = nativeResolveBotColor(raw).takeIf { it.source != FfiBotColorSource.FALLBACK }?.hex
 
     fun penForgetPaths(): Boolean =
         try {
