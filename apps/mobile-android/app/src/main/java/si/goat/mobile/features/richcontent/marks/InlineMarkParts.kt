@@ -48,8 +48,7 @@ private fun markWraps(texts: List<String>, isSource: Boolean): List<MarkWrap>? {
     val scan = InlineMarkScan(joined, isSource = isSource)
     scan.readBlock(0, joined.length)
     var end = -1
-    val open = scan.openMarks(texts.map { text -> (end + text.length + 1).also { end = it } })
-    if (open.any { it.size > MAX_DEPTH }) return null
+    val open = scan.openMarks(texts.map { text -> (end + text.length + 1).also { end = it } }, MAX_DEPTH) ?: return null
     return texts.indices.map { index ->
         MarkWrap(
             before = InlineMarkScanner.OPENER.repeat(if (index > 0) open[index - 1].size else 0),

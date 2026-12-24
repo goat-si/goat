@@ -375,7 +375,10 @@ final class InlineMarkTests: XCTestCase {
         XCTAssertEqual(InlineMarkScanner.strip("ship it]{rank=1 tone=good} now :mark[and", isExcerpt: true), "ship it now and")
         XCTAssertEqual(InlineMarkScanner.strip("ship :mark[it]{ra…", isExcerpt: true), "ship it…")
         XCTAssertEqual(InlineMarkScanner.strip("ship :mark[it…", isExcerpt: true), "ship it…")
-        XCTAssertEqual(InlineMarkScanner.strip("plain…", isExcerpt: true), "plain…")
+        for (excerpt, shown) in [
+            ("plain…", "plain…"), ("Results:…", "Results:…"), ("ship it]{ra…", "ship it…"), ("see [a]…", "see [a]…"), ("go :ma…", "go …"),
+            ("it\u{60}s :mark[done]{rank=1} and all works…", "it\u{60}s done and all works…"),
+        ] { XCTAssertEqual(InlineMarkScanner.strip(excerpt, isExcerpt: true), shown) }
         XCTAssertEqual(goatBotPlainLine(source), "careful now")
         XCTAssertEqual(BotStatusLine.sanitizedRosterExcerpt(source), "careful now")
         XCTAssertEqual(ConversationFindEngine.plainFindText(source), "careful now")

@@ -354,7 +354,10 @@ class InlineMarkTest {
         assertEquals("ship it now and", InlineMarkScanner.strip("ship it]{rank=1 tone=good} now :mark[and", excerpt = true))
         assertEquals("ship it…", InlineMarkScanner.strip("ship :mark[it]{ra…", excerpt = true))
         assertEquals("ship it…", InlineMarkScanner.strip("ship :mark[it…", excerpt = true))
-        assertEquals("plain…", InlineMarkScanner.strip("plain…", excerpt = true))
+        for ((excerpt, shown) in listOf(
+            "plain…" to "plain…", "Results:…" to "Results:…", "ship it]{ra…" to "ship it…", "see [a]…" to "see [a]…", "go :ma…" to "go …",
+            "it\u0060s :mark[done]{rank=1} and all works…" to "it\u0060s done and all works…",
+        )) assertEquals(shown, InlineMarkScanner.strip(excerpt, excerpt = true))
         assertEquals("careful now", botPlainLine(source))
         assertEquals("careful now", plainFindText(source))
         assertEquals("careful now", childThreadPreview(source))

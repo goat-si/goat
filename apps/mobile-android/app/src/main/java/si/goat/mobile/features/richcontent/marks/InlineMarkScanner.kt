@@ -46,12 +46,15 @@ internal object InlineMarkScanner {
      * may start inside a mark, and end in one before its "…".
      */
     fun strip(source: String, excerpt: Boolean = false): String {
-        if (excerpt && source.endsWith('…')) return strip(live(source.dropLast(1)) + " ", excerpt = true).dropLast(1) + "…"
-        if (!mayContain(source) && !(excerpt && ']' in source)) return source
-        val scan = InlineMarkScan(source, isSource = true, isExcerpt = excerpt)
+        val isCut = excerpt && source.endsWith('…')
+        if (!mayContain(source) && !(excerpt && ']' in source) && !(isCut && ":m" in source)) return source
+        val scan = InlineMarkScan(if (isCut) source.dropLast(1) else source, isSource = true, isLive = isCut, isExcerpt = excerpt)
         scan.readBlocks()
         val pieces = scan.pieces() ?: return source
-        return buildString(source.length) { pieces.forEach { append(source, it.start, it.end) } }
+        return buildString(source.length) {
+            pieces.forEach { append(source, it.start, it.end) }
+            if (isCut) append('…')
+        }
     }
 
     /** A source that is still being written, without the start of a mark or of its attributes at the end. */
@@ -156,8 +159,8 @@ internal class InlineMarkScan(
         return pieces
     }
 
-    /** The marks that are open at each of the [positions], which go up. */
-    fun openMarks(positions: List<Int>): List<List<InlineMark>> {
+    /** The marks that are open at each of the [positions], which go up. Null when one of them has more than the [limit]. */
+    fun openMarks(positions: List<Int>, limit: Int): List<List<InlineMark>>? {
         val active = ArrayDeque<InlineMark>()
         var next = 0
         return positions.map { position ->
@@ -166,6 +169,7 @@ internal class InlineMarkScan(
                 if (next in closers) active.removeLastOrNull()
                 next++
             }
+            if (active.size > limit) return null
             active.toList()
         }
     }
@@ -195,13 +199,13 @@ internal class InlineMarkScan(
                     if (length < runs.size && runs[length] > index) {
                         index = endOfRun(length, index + length, end)
                     } else {
-                        if (isLast) maybeCode = true
+                        if (isLast && !isExcerpt) maybeCode = true
                         index += length
                     }
                 }
                 char == ':' && (index == 0 || text[index - 1] != ':') -> {
                     val isOpener = isOpener(index, end)
-                    if ((isOpener && maybeCode) || (isLast && end - index < OPENER.length && OPENER.startsWith(text.substring(index, end)))) {
+                    if ((isOpener && maybeCode) || (isLast && end - index < OPENER.length && (!isExcerpt || end - index > 1) && OPENER.startsWith(text.substring(index, end)))) {
                         hold(index)
                         index = end
                     } else if (isOpener) {
@@ -235,7 +239,7 @@ internal class InlineMarkScan(
         val attributes = InlineMarkAttributes.read(text, index + 1, end, isLast)
         val mark = open.lastOrNull()
         if (mark == null) {
-            if (!attributes.isRecognized) return index + 1
+            if (!attributes.isRecognized && !(attributes.isCutOff && end - index > 2)) return index + 1
             cut(index, attributes.end)
             return attributes.end
         }

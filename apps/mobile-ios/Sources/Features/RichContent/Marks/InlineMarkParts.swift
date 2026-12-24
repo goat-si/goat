@@ -11,12 +11,12 @@ extension InlineMarkScanner {
         var scan = InlineMarkScanner(bytes, isSource: true)
         scan.readBlock(0..<bytes.count)
         var end = -1
-        let open = scan.openMarks(at: parts.map { part in
+        let ends = parts.map { part in
             end += part.utf8.count + 1
             return end
-        })
+        }
         // Every image would repeat every open mark.
-        guard open.allSatisfy({ $0.count <= maximumDepth }) else { return parts.map { strip($0, isExcerpt: true) } }
+        guard let open = scan.openMarks(at: ends, limit: maximumDepth) else { return parts.map { strip($0, isExcerpt: true) } }
         return parts.indices.map { index in
             let openers = String(repeating: ":mark[", count: index > 0 ? open[index - 1].count : 0)
             return openers + parts[index] + open[index].reversed().map { "]{rank=\($0.rank) tone=\($0.tone.name)}" }.joined()

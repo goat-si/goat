@@ -101,12 +101,12 @@ struct InlineMarkScanner {
     /// The Markdown without mark syntax, for Copy, Share and one-line previews. Code keeps what it shows. An excerpt of a
     /// message may start inside a mark, and end in one before its "…".
     static func strip(_ source: String, isExcerpt: Bool = false) -> String {
-        if isExcerpt, source.hasSuffix("…") { return String(strip(live(String(source.dropLast())) + " ", isExcerpt: true).dropLast()) + "…" }
-        guard mayContain(source) || (isExcerpt && source.contains("]")) else { return source }
-        var scan = InlineMarkScanner(Array(source.utf8), isSource: true, isExcerpt: isExcerpt)
+        let isCut = isExcerpt && source.hasSuffix("…")
+        guard mayContain(source) || (isExcerpt && source.contains("]")) || (isCut && source.contains(":m")) else { return source }
+        var scan = InlineMarkScanner(Array((isCut ? source.dropLast() : source[...]).utf8), isSource: true, isLive: isCut, isExcerpt: isExcerpt)
         scan.readBlocks()
         guard let pieces = scan.pieces else { return source }
-        return String(decoding: pieces.flatMap { scan.bytes[$0.range] }, as: UTF8.self)
+        return String(decoding: pieces.flatMap { scan.bytes[$0.range] }, as: UTF8.self) + (isCut ? "…" : "")
     }
 
     /// A source that is still being written, without the start of a mark or of its attributes at the end.
@@ -176,17 +176,20 @@ struct InlineMarkScanner {
         return pieces
     }
 
-    /// The marks that are open at each of the positions, which go up.
-    func openMarks(at positions: [Int]) -> [[InlineMark]] {
+    /// The marks that are open at each of the positions, which go up. Nil when one of them has more than the limit.
+    func openMarks(at positions: [Int], limit: Int) -> [[InlineMark]]? {
         var active: [InlineMark] = []
+        var open: [[InlineMark]] = []
         var next = 0
-        return positions.map { position in
+        for position in positions {
             while next < cuts.count, cuts[next].lowerBound < position {
                 if let mark = opened[next] { active.append(mark) } else if closers.contains(next) { active.removeLast() }
                 next += 1
             }
-            return active
+            guard active.count <= limit else { return nil }
+            open.append(active)
         }
+        return open
     }
 
     /// Reads the marks of one paragraph, list item, heading or table row. A mark cannot leave it.
@@ -213,12 +216,12 @@ struct InlineMarkScanner {
                 if length < runs.count, runs[length] > index {
                     index = endOfRun(of: length, from: index + length, to: end)
                 } else {
-                    if isLast { maybeCode = true }
+                    if isLast, !isExcerpt { maybeCode = true }
                     index += length
                 }
             case 0x3A where index == 0 || bytes[index - 1] != 0x3A:
                 let isOpener = isOpener(at: index, before: end)
-                if (isOpener && maybeCode) || (isLast && end - index < Self.opener.count && Self.opener.starts(with: bytes[index..<end])) {
+                if (isOpener && maybeCode) || (isLast && end - index < Self.opener.count && (!isExcerpt || end - index > 1) && Self.opener.starts(with: bytes[index..<end])) {
                     hold(index, "")
                     index = end
                 } else if isOpener {
@@ -249,8 +252,9 @@ struct InlineMarkScanner {
     private mutating func closeBracket(at index: Int, before end: Int, isLast: Bool, open: inout [OpenMark]) -> Int {
         let attributes = InlineMarkAttributes(bytes, at: index + 1, before: end, isLive: isLast)
         guard let mark = open.last else {
-            if attributes.isRecognized { cuts.append(index..<attributes.end) }
-            return attributes.isRecognized ? attributes.end : index + 1
+            guard attributes.isRecognized || (attributes.isCutOff && end - index > 2) else { return index + 1 }
+            cuts.append(index..<attributes.end)
+            return attributes.end
         }
         // "]{rank=1}" ends the mark even when the label left a bracket open.
         if mark.brackets > 0, !attributes.isRecognized {
