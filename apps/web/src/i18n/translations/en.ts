@@ -150,6 +150,7 @@ import ns_terminal from "./en/terminal.json";
 import ns_terminalPaste from "./en/terminalPaste.json";
 import ns_terminals from "./en/terminals.json";
 import ns_thread from "./en/thread.json";
+import ns_threadCleanup from "./en/threadCleanup.json";
 import ns_threadDelete from "./en/threadDelete.json";
 import ns_threadPr from "./en/threadPr.json";
 import ns_threads from "./en/threads.json";
@@ -316,6 +317,7 @@ const catalog = {
   ...ns_terminalPaste,
   ...ns_terminals,
   ...ns_thread,
+  ...ns_threadCleanup,
   ...ns_threadDelete,
   ...ns_threadPr,
   ...ns_threads,

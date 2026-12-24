@@ -29,7 +29,8 @@ import { confirmWithDialogFallback, isConfirmDialogActive } from "../confirmDial
 import { useSnoozeSettings } from "../generalSnoozePrefs";
 import { currentPalettePort, usePalettePort } from "../palette/palettePort";
 import { requestThreadRename } from "../RenameThreadDialog";
-import { runThreadMenuPick, THREAD_MENU_MORE_ID, threadMenuItems, withoutThreadMenuIds } from "../sidebar/threadMenu";
+import { hasThreadsBelow } from "../sidebar/threadCleanupStore.ts";
+import { openFinishedThreadsBelow, runThreadMenuPick, THREAD_MENU_MORE_ID, threadMenuItems, withoutThreadMenuIds } from "../sidebar/threadMenu";
 import { installTimelineHost } from "../timeline/hostItems.ts";
 import { useNavigate } from "../npm-shims/tanstack-react-router";
 import { getClientSettings, useClientSettings } from "../hooks/useSettings";
@@ -186,6 +187,7 @@ export function useThreadActionMenu(input: {
       // As the host said them: null until its host status arrives (threadMenu.ts picks the wait sentence then).
       remoteThreadCommands,
       remoteSideChatFork,
+      threadsBelow: client !== null && hasThreadsBelow(card, client.getSnapshot().state.cards),
     };
     // The machine-scoped key for a remote card: HostClient sends forwarded commands to that machine.
     const cmdThreadId = card.machine ? threadKey(card.id, card.machine) : card.id;
@@ -388,6 +390,7 @@ export function useThreadActionMenu(input: {
               })(),
             );
           },
+          deleteFinished: () => openFinishedThreadsBelow(client, card, (message) => failureToast(webT("sidebar.menu.deleteFinished"), message)),
           copy: (text, what) => {
             const value = text || (what === "path" ? (input.projectCwd ?? "") : "");
             if (!value) {

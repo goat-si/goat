@@ -8,8 +8,10 @@ import { registerSettingsScopeToast } from "./settings/settingsScopeToast.ts";
 import { V1Boundary } from "./V1Boundary";
 import { ConfirmDialogHost } from "./ConfirmDialogHost";
 import { CloudDialogHost } from "./cloud-agents/CloudSlots.tsx";
-import { deferredDialog } from "./deferredDialog.ts";
+import { deferredDialog, deferredOverlay } from "./deferredDialog.ts";
 import { closeHistorySearch, useHistorySearchTarget, type HistoryTarget } from "./historySearch/historySearch.ts";
+import type { ThreadCleanup } from "./sidebar/threadCleanup.ts";
+import { showThreadCleanup, useOpenThreadCleanup } from "./sidebar/threadCleanupStore.ts";
 import { RenameThreadDialogHost } from "./RenameThreadDialog";
 import { ThemeCssRejectionNotice } from "./ThemeCssRejectionNotice";
 
@@ -22,6 +24,16 @@ const DeferredHistorySearchDialog = deferredDialog<{ readonly target: HistoryTar
 function LazyHistorySearchDialogHost() {
   const target = useHistorySearchTarget();
   return <DeferredHistorySearchDialog target={target} />;
+}
+
+const DeferredThreadCleanupDialog = deferredOverlay<{ readonly cleanup: ThreadCleanup }>(
+  () => import("./sidebar/ThreadCleanupDialog.tsx").then((m) => m.ThreadCleanupDialog),
+  () => showThreadCleanup(null),
+);
+
+function LazyThreadCleanupDialogHost() {
+  const cleanup = useOpenThreadCleanup();
+  return cleanup ? <DeferredThreadCleanupDialog cleanup={cleanup} /> : null;
 }
 
 registerSettingsScopeToast((type, title, description) => {
@@ -82,6 +94,7 @@ export function V1AppRootOverlay({ children }: { readonly children?: ReactNode }
             <RenameThreadDialogHost />
             <CloudDialogHost />
             <LazyHistorySearchDialogHost />
+            <LazyThreadCleanupDialogHost />
             <ThemeCssRejectionNotice />
           </AnchoredToastProvider>
         </ToastProvider>

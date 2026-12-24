@@ -62,6 +62,7 @@ import { CustomSnoozeDialogHost } from "../components/CustomSnoozeDialogHost.tsx
 import { TooltipProvider } from "../components/ui/tooltip.tsx";
 import { useClientSettings } from "../hooks/useSettings.ts";
 import { useNavigate } from "../npm-shims/tanstack-react-router";
+import { hasThreadsBelow } from "./threadCleanupStore.ts";
 import { delegatedChildMenuItems, openSidebarThreadMenu, pinnedReorderAllowed, stopDelegatedChildThread } from "./threadMenu.ts";
 import { useRemoteThreadCommandsFlag } from "../host/remoteThreadCommands.ts";
 import { openSubagent } from "./subagentIndex.ts";
@@ -517,7 +518,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     const card = cardByKey.get(key);
     if (!card) return;
     openSidebarThreadMenu({
-      card, position, fromSearch: from === true, isActiveThread: key === selectedKey, projectGroups, scopeKeys: search.scopeKeys,
+      card, position, fromSearch: from === true, isActiveThread: key === selectedKey, threadsBelow: hasThreadsBelow(card, cards), projectGroups, scopeKeys: search.scopeKeys,
       setScopeKeys: setThreadSidebarScopeKeys, hostClient, forkingRef,
       threadParent: threadParent.menu(key, card),
       onNewTopSection: setNewSectionMember,

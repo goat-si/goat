@@ -58,6 +58,17 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     expect(byId(threadMenuItems(woken, NOW).items, "unsnooze")).toBeUndefined();
   });
 
+  it("offers to delete the finished threads below in More, only on a thread that has some", () => {
+    expect(byId(threadMenuItems(card(), NOW).items, "delete-finished")).toBeUndefined();
+    const { items } = threadMenuItems(card(), NOW, { threadsBelow: true });
+    const more = items.find((item) => item.id === "more");
+    expect(more?.children?.at(-1)).toMatchObject({ id: "delete-finished", label: "Delete finished threads below…", destructive: true });
+    expect(items.length).toBe(threadMenuItems(card(), NOW).items.length);
+    const deleteFinished = vi.fn();
+    runThreadMenuPick("delete-finished", card(), [], NOW, { deleteFinished } as unknown as ThreadMenuActions);
+    expect(deleteFinished).toHaveBeenCalledOnce();
+  });
+
   it("groups v1's thread actions into GOAT 2's four groups (State, Work, Organise, Lifecycle) with Copy thread link at top level and More last in Organise", () => {
     const { items } = threadMenuItems(card(), NOW);
     // Without Fork or Pop out (Work empty): State (4) | Organise (Copy thread link, Copy, More) | Lifecycle (Archive, Delete).

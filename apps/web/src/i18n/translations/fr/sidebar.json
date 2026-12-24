@@ -67,6 +67,7 @@
   "sidebar.list.threads": "Fils",
   "sidebar.menu.clearSession": "Effacer la session",
   "sidebar.menu.copyThreadLink": "Copier le lien du fil",
+  "sidebar.menu.deleteFinished": "Supprimer les fils terminés dessous…",
   "sidebar.menu.more": "Plus",
   "sidebar.menu.move": "Déplacer",
   "sidebar.menu.newChatOnBranch": "Nouvelle discussion sur {branch}",

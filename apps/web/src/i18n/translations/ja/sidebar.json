@@ -67,6 +67,7 @@
   "sidebar.list.threads": "スレッド",
   "sidebar.menu.clearSession": "セッションをクリア",
   "sidebar.menu.copyThreadLink": "スレッドのリンクをコピー",
+  "sidebar.menu.deleteFinished": "下にある完了したスレッドを削除…",
   "sidebar.menu.more": "その他",
   "sidebar.menu.move": "移動",
   "sidebar.menu.newChatOnBranch": "{branch} で新しいチャット",

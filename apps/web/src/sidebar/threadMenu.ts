@@ -225,6 +225,8 @@ export function threadMenuItems(
     readonly remoteSideChatFork?: boolean | null;
     /** True when the menu belongs to the currently active thread, so active-thread keyboard shortcuts apply. */
     readonly isActiveThread?: boolean;
+    /** Workers or launched threads belong to this one: offers to delete the finished ones. */
+    readonly threadsBelow?: boolean;
   } = {},
 ): { readonly items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>; readonly snoozePresets: ReadonlyArray<SnoozePreset> } {
   const presetSettings = options.presets ?? getSnoozeSettings().snoozePresets;
@@ -270,7 +272,10 @@ export function threadMenuItems(
   const popOutItem: ContextMenuItem<ThreadActionMenuId> | null = threadPopoutsBridge()
     ? { id: THREAD_MENU_POP_OUT_ID, label: webT("popout.menu.popOut"), icon: "external-link" }
     : null;
-  return { items: arrangeThreadMenu([...served, clearItem, ...(popOutItem ? [popOutItem] : [])]), snoozePresets };
+  const below: ContextMenuItem<ThreadActionMenuId>[] = options.threadsBelow
+    ? [{ id: "delete-finished", label: webT("sidebar.menu.deleteFinished"), icon: "trash", destructive: true }]
+    : [];
+  return { items: arrangeThreadMenu([...served, clearItem, ...(popOutItem ? [popOutItem] : []), ...below]), snoozePresets };
 }
 
 /** The id of the row menu's "Move" submenu (a container merging section + parent actions). */
@@ -445,6 +450,7 @@ export interface ThreadMenuActions {
   readonly clearSession?: (() => void) | undefined;
   readonly archive: () => void;
   readonly delete: () => void;
+  readonly deleteFinished?: (() => void) | undefined;
   readonly copy: (text: string, what: string) => void;
   readonly openProjectSettings: (projectId: string | null) => void;
   readonly fork?: ((mode: "current" | "worktree") => void) | undefined;
@@ -521,6 +527,7 @@ export function runThreadMenuPick(
       return;
     case "archive": return actions.archive();
     case "delete": return actions.delete();
+    case "delete-finished": return actions.deleteFinished?.();
     case "copy-path": {
       const cwd = effectiveThreadCwd(card);
       if (cwd) actions.copy(cwd, "path");
@@ -743,6 +750,15 @@ function continueInCloud(card: ThreadCard, identity: RepositoryIdentity | null, 
   );
 }
 
+/** The dialog of "Delete finished threads below", with its own chunk. */
+export function openFinishedThreadsBelow(client: Pick<HostClient, "command" | "getSnapshot"> | null, card: ThreadCard, onError: (message: string) => void): void {
+  if (!client || client.getSnapshot().connection !== "open") return onError(webT("sidebar.toast.notConnected"));
+  void import("./threadCleanup.ts").then(
+    (chunk) => chunk.openThreadCleanup(client, card),
+    () => onError(webT("app.chunkLoadFailed")),
+  );
+}
+
 type MenuClient = Pick<HostClient, "command" | "getSnapshot"> & Partial<Pick<HostClient, "remoteThreadCommands" | "remoteSideChatFork">>;
 
 /** Shows the sidebar thread context menu for a card and executes the picked action (v1 Sidebar.tsx:2436-2690). */
@@ -752,6 +768,8 @@ export function openSidebarThreadMenu(input: {
   readonly fromSearch?: boolean;
   /** True when the row is the currently selected active thread, enabling shortcut hints on the menu. */
   readonly isActiveThread?: boolean;
+  /** Workers or launched threads belong to this one (threadCleanupStore.ts hasThreadsBelow). */
+  readonly threadsBelow?: boolean;
   readonly projectGroups: ReadonlyArray<SidebarProjectSnapshot>;
   readonly scopeKeys: ReadonlyArray<string>;
   readonly setScopeKeys: (keys: ReadonlyArray<string>) => void;
@@ -798,6 +816,7 @@ export function openSidebarThreadMenu(input: {
     fork,
     remoteThreadCommands,
     remoteSideChatFork,
+    threadsBelow: input.threadsBelow === true,
   });
   // The machine-scoped key for a remote card: HostClient sends it to that machine (a local same-id thread never wins).
   const id = card.machine ? threadKey(card.id, card.machine) : card.id;
@@ -880,6 +899,7 @@ export function openSidebarThreadMenu(input: {
           );
       },
       delete: () => input.onDelete(id),
+      deleteFinished: () => openFinishedThreadsBelow(hostClient, card, input.onError),
       archive: () => input.onArchive(id),
       copy: (text, what) => copySidebarText(text, what, input.onError),
       openProjectSettings: input.onOpenProjectSettings,

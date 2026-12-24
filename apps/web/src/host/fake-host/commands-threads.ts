@@ -16,6 +16,7 @@ import { fakeHostCounters,cascadeStamp,demoWorkspace,blankCard } from "./helpers
 import { runFakeBranchCommand } from "./branch.ts";
 import { FakeHostStartCommands,type StartCommandType } from "./commands-start.ts";
 import { fakeChatApproval } from "./chatApproval.ts";
+import { fakeThreadCleanup } from "./threadCleanup.ts";
 import type { ThreadCommandType } from "./threadCommandType.ts";
 
 /** Demo preset phone-scan: how long the pairing QR shows before the demo phone scans it. */
@@ -775,27 +776,16 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         }
         return this.ok({ threadId: t.card.id });
       }
+      case "delete_finished_threads":
+        if (!this.world.threads[frame.threadId]) return this.fail("thread_not_found", "No such thread.");
+        return this.ok({ threadCleanup: fakeThreadCleanup(Object.values(this.world.threads).map((t) => t.card), frame, this.cleanupScene, (id) => {
+          const gone = this.world.threads[id];
+          if (gone) this.softDelete(gone, now);
+        }) });
       case "delete_thread": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
-        const deletedMs = Date.parse(now);
-        const expiresAt = new Date((Number.isFinite(deletedMs) ? deletedMs : Date.now()) + 7 * 24 * 60 * 60 * 1000).toISOString();
-        const receiptId = `del-fake-${++this.deleteReceiptCounter}`;
-        const receipt: ThreadDeleteReceipt = {
-          receiptId,
-          threadId: t.card.id,
-          ...(t.card.title ? { title: t.card.title } : {}),
-          ...(t.card.projectId ? { projectId: t.card.projectId } : {}),
-          ...(t.card.workspace?.branch ? { branch: t.card.workspace.branch } : {}),
-          deletedAt: now,
-          expiresAt,
-        };
-        this.deleteReceipts.set(receiptId, {
-          receipt,
-          snapshot: { card: { ...t.card }, lines: [...t.lines], ...(t.assets ? { assets: { ...t.assets } } : {}) },
-        });
-        this.removeThread(frame.threadId);
-        return this.ok({ threadId: frame.threadId, deleteReceipt: receipt });
+        return this.ok({ threadId: frame.threadId, deleteReceipt: this.softDelete(t, now) });
       }
       case "list_delete_receipts": {
         const nowMs = Date.parse(now);
