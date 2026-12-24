@@ -387,6 +387,23 @@ fn run(args: CliArgs) -> Result<(), String> {
         .argv0
         .or_else(|| resolved_target.as_ref().map(|t| t.argv0.clone()))
         .unwrap_or_else(|| program.clone());
+    // 5b. Judge the command itself. The policy can only refuse more than the sandbox already does.
+    if let (Some(shell), None) = (&policy.shell, &canaries) {
+        let cwd = policy
+            .working_dir
+            .clone()
+            .or_else(|| std::env::current_dir().ok());
+        let resolved = resolve_program(Path::new(&program), scrubbed_env.get("PATH"));
+        shell
+            .enforce(&goat2_sandbox::shell_policy::ShellInvocation {
+                program: &program,
+                resolved: resolved.as_deref(),
+                argv0: &effective_argv0,
+                args: &program_args,
+                cwd: cwd.as_deref(),
+            })
+            .map_err(|e| format!("shell policy refused: {e}"))?;
+    }
     // SAFETY: `goat2-sandbox-exec` is strictly single-threaded from process entry through `exec`.
     let _ = unsafe { mask_process_environ_secrets_in_place() };
     clear_process_environment().map_err(|e| format!("environment clear failed: {e}"))?;
@@ -482,6 +499,19 @@ fn run(args: CliArgs) -> Result<(), String> {
     let err = cmd.exec();
 
     Err(format!("exec failed for {program:?}: {err}"))
+}
+
+/// The file the program's name leads to, links followed. None if there is none, which exec reports.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn resolve_program(program: &std::path::Path, path: Option<&String>) -> Option<std::path::PathBuf> {
+    if program.as_os_str().as_encoded_bytes().contains(&b'/') {
+        return std::fs::canonicalize(program).ok();
+    }
+    path?
+        .split(':')
+        .map(|folder| std::path::Path::new(folder).join(program))
+        .find(|file| file.is_file())
+        .and_then(|file| std::fs::canonicalize(file).ok())
 }
 
 /// First argument of the process a self-check runs inside Bubblewrap. It only tries to get out.

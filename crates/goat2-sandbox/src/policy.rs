@@ -305,6 +305,10 @@ pub struct SandboxPolicy {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub filesystem_ask: Vec<FilesystemAskRule>,
+    /// Rules for the command itself ([crate::shell_policy]). The launcher refuses what they deny, and what they
+    /// ask about without a person's approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<crate::shell_policy::ShellPolicy>,
 }
 
 impl Default for SandboxPolicy {
@@ -325,6 +329,7 @@ impl Default for SandboxPolicy {
             protect_workspace_control_paths: true,
             scratch_paths: Vec::new(),
             filesystem_ask: Vec::new(),
+            shell: None,
         }
     }
 }
@@ -394,6 +399,9 @@ impl SandboxPolicy {
         }
         crate::workspace_protect::validate_write_paths(self)?;
         ask::validate_filesystem_ask(self)?;
+        if let Some(shell) = &self.shell {
+            shell.validate()?;
+        }
 
         validate_network_policy(&self.network)?;
         validate_env_policy(&self.env)?;

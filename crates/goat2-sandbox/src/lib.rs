@@ -24,6 +24,7 @@ pub mod permission_ceiling;
 pub mod policy;
 pub mod process_hardening;
 pub mod safety_gate;
+pub mod shell_policy;
 pub mod stream_redact;
 mod unix_paths;
 pub mod vault_fence;

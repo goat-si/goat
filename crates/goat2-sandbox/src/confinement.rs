@@ -68,7 +68,8 @@ fn errno() -> i32 {
     io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
 
-/// Begin to connect without waiting. 0 is a connection, EINPROGRESS one that was let out.
+/// Begin to connect. 0 is a connection, EINPROGRESS one that was let out and has no answer. Only a connection
+/// within this machine is waited for: its answer comes at once, but not always from the call itself.
 fn connect(address: [u8; 4], port: u16) -> i32 {
     use std::os::fd::AsRawFd;
     let socket = match socket(libc::SOCK_STREAM) {
@@ -92,7 +93,31 @@ fn connect(address: [u8; 4], port: u16) -> i32 {
             (&raw const to).cast(),
             size_of::<libc::sockaddr_in>() as libc::socklen_t,
         );
-        if rc == 0 { 0 } else { errno() }
+        if rc == 0 {
+            return 0;
+        }
+        let error = errno();
+        if error != libc::EINPROGRESS || address[0] != 127 {
+            return error;
+        }
+        let mut poll = libc::pollfd {
+            fd: socket.as_raw_fd(),
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        if libc::poll(&mut poll, 1, 2000) != 1 {
+            return error;
+        }
+        let mut outcome: i32 = 0;
+        let mut size = size_of::<i32>() as libc::socklen_t;
+        let rc = libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_ERROR,
+            (&raw mut outcome).cast(),
+            &mut size,
+        );
+        if rc == 0 { outcome } else { errno() }
     }
 }
 

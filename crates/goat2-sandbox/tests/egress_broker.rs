@@ -126,9 +126,18 @@ fn the_helper_is_invisible_to_the_program_and_leaves_with_it() {
 
 #[test]
 fn the_status_pipe_closes_although_the_helper_lives_on() {
-    use std::os::fd::AsRawFd;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
-    let (reader, writer) = std::io::pipe().unwrap();
+    let (reader, low) = std::io::pipe().unwrap();
+    // Above 3 and 4, which the launcher's own descriptors take in the child.
+    // SAFETY: a new descriptor that belongs to nobody else.
+    let writer = unsafe {
+        let high = libc::fcntl(low.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 20);
+        assert!(high >= 20);
+        OwnedFd::from_raw_fd(high)
+    };
+    // This process must not keep the pipe open itself.
+    drop(low);
     let policy = allowlist(&["listed.invalid"], &[443]);
     let mut command = launcher::command(&policy, &["--status-fd", "4", "--", "/bin/sleep", "3"]);
     // SAFETY: dup2 only, on a descriptor the closure keeps open.

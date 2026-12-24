@@ -21,11 +21,11 @@ pub const NAMESPACE_STAGE: &str = "linux_network_namespace";
 const MAX_FORWARDED: usize = 256;
 const MAX_LISTENERS: usize = 2 * MAX_ALLOW_LOCAL_PORTS;
 
-fn no_namespace(what: &str, error: &io::Error) -> SandboxError {
+fn no_namespace(reason: impl std::fmt::Display) -> SandboxError {
     SandboxError::EnforcementFailed {
         stage: NAMESPACE_STAGE,
         detail: format!(
-            "{what} ({error}): named local ports and host lists need a private network, which takes an \
+            "{reason}: named local ports and host lists need a private network, which takes an \
              unprivileged user namespace; allow them for goat2-sandbox-exec (on Ubuntu: an AppArmor profile with \
              userns, see kernel.apparmor_restrict_unprivileged_userns)"
         ),
@@ -48,10 +48,9 @@ pub fn ports(network: &NetworkPolicy) -> Vec<u16> {
 pub(crate) fn enter_private_network() -> Result<(), SandboxError> {
     // SAFETY: a plain syscall without pointers; the launcher has one thread.
     if unsafe { libc::unshare(libc::CLONE_NEWNET) } != 0 {
-        enter_user_namespace_with(libc::CLONE_NEWNET)
-            .map_err(|refused| no_namespace(&refused.to_string(), &refused.source))?;
+        enter_user_namespace_with(libc::CLONE_NEWNET).map_err(no_namespace)?;
     }
-    bring_loopback_up().map_err(|error| no_namespace("no loopback interface", &error))
+    bring_loopback_up().map_err(|error| no_namespace(format!("no loopback interface ({error})")))
 }
 
 /// The kernel gives the interface 127.0.0.1 and ::1 when it comes up.
