@@ -1,7 +1,8 @@
 // Real-Windows end-to-end check of the desktop updater's Windows path: the NSIS installer from
 // buildWindowsNsisScript and the PowerShell helper from apps/desktop/src/updates/windowsUpdateInstaller.ts, run for
 // real against a probe app. The probe installs as "GOAT 2 Probe (E2E)" under its own uninstall key, so a GOAT install
-// on the same machine is never touched. Windows only; needs makensis (a portable NSIS zip is enough) and the .NET
+// on the same machine is never touched. Its setup adds the probe's goat2 folder to the user PATH, and its uninstall takes
+// that entry away again. Windows only; needs makensis (a portable NSIS zip is enough) and the .NET
 // Framework C# compiler that ships with Windows.
 //
 //   node scripts/release/windows-update-e2e.ts --makensis <path to makensis.exe>

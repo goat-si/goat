@@ -1,10 +1,38 @@
 import { useLatestRef } from "../lib/useLatest.ts";
 // GOAT Artifacts P1-D: React hooks over the artifacts feed (host/artifacts.ts).
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
-import { artifactsScopeKey, type ArtifactsFeed } from "../host/artifacts.ts";
+import { EMPTY_ARTIFACT_RECORD, artifactsScopeKey, type ArtifactRecordView, type ArtifactsFeed } from "../host/artifacts.ts";
 import { useArtifactsFeed } from "./api.ts";
+import { internMachine } from "./artifactMachines.ts";
+
+const NO_RECORD = () => EMPTY_ARTIFACT_RECORD;
+
+/** What useSyncExternalStore reads for one artifact; a new one releases the record and holds it again. */
+function recordSource(client: HostClient | null, machine: MachineRef | null, artifactId: string | null) {
+  const held = client !== null && artifactId !== null;
+  return {
+    client, machine, artifactId,
+    subscribe: (changed: () => void) => (held ? client.holdArtifactRecord(machine, artifactId, changed) : () => {}),
+    read: () => (held ? client.artifactRecord(machine, artifactId) : EMPTY_ARTIFACT_RECORD),
+  };
+}
+
+/**
+ * One artifact on one machine, read by itself and live while the calling view is mounted (null: none yet, nothing is
+ * asked). The machine is not listed, and the view draws again only when this artifact changed.
+ */
+export function useArtifactRecord(client: HostClient | null, machine: MachineRef | null, artifactId: string | null): ArtifactRecordView {
+  const owner = machine ? internMachine(machine) : null;
+  const [kept, setKept] = useState(() => recordSource(client, owner, artifactId));
+  let source = kept;
+  if (source.client !== client || source.machine !== owner || source.artifactId !== artifactId) {
+    source = recordSource(client, owner, artifactId);
+    setKept(source);
+  }
+  return useSyncExternalStore(source.subscribe, source.read, NO_RECORD);
+}
 
 /**
  * The feed, with these machines' artifacts listed and live while the calling view is mounted. ART-UX: a change in the

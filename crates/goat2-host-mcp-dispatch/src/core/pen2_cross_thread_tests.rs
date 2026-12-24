@@ -14,9 +14,10 @@ use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::bot::BotSessionCapabilities as Caps;
 use goat2_contracts::{
     Actor, ClientFrame, ComposerContextRecord, CreationSource, DeliveredAs, DeliveryOutcome,
-    HostFrame, InputDelivered, InputId, InputMode, InputSource, InputSteering, LaunchLineage,
-    LaunchLineageKind, LaunchLineageVia, LogEvent, MachineRef, MeshHello, ModelSelection,
-    ParentRef, ProjectText, ProviderInteractionMode, RunId, RuntimeMode, ThreadId, ThreadKind,
+    HostFrame, InputDelivered, InputId, InputMode, InputSource, InputSteering, ItemId,
+    LaunchLineage, LaunchLineageKind, LaunchLineageVia, LogEvent, MachineRef, MeshHello,
+    ModelSelection, ParentRef, ProjectText, ProviderInteractionMode, RunId, RuntimeMode, ThreadId,
+    ThreadKind,
 };
 use goat2_host_peer::access::PeerAccess;
 use goat2_host_peer::peer::{MESH_CAPABILITIES, PeerRole};
@@ -931,4 +932,79 @@ async fn unattended_tainted_downgraded_and_restricted_cases_stay_strictly_denied
 
     win.shutdown().await;
     hub.shutdown().await;
+}
+
+/// The report of a task another machine started is read there, so the link of the artifact it made names
+/// this machine. The task still reaches no other thread's artifacts here, and a launch nobody vouched for
+/// is not told the machine's id.
+#[tokio::test]
+async fn a_remote_tasks_artifact_link_names_the_machine_that_keeps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path(), WIN_NODE).await;
+    let call = async |thread: &ThreadId, path: &str, args: serde_json::Value| {
+        let caller = active_caller(&host, thread, RunId::new("run_art"), ThreadKind::Worker);
+        crate::mcp::artifacts::handle_host(&host, &caller, path, args)
+            .await
+            .unwrap()
+    };
+    let note = json!({"title":"Report","kind":"markdown","text":"x","clientRequestId":"make"});
+    let made = async |thread: &ThreadId| match call(thread, "artifact.create", note.clone()).await {
+        SurfaceResult::Ok { value, .. } => value,
+        other => panic!("{other:?}"),
+    };
+    for (id, vouched) in [("thr_vouched", true), ("thr_unvouched", false)] {
+        let task = create_remote_launched(
+            &host,
+            id,
+            ThreadKind::Worker,
+            RuntimeMode::FullAccess,
+            None,
+            RemoteWorkKind::Task,
+            vouched,
+            true,
+        );
+        let value = made(&task).await;
+        let artifact = value["artifact"]["artifactId"].as_str().unwrap();
+        let machine = if vouched {
+            format!("?host={WIN_NODE}")
+        } else {
+            String::new()
+        };
+        assert_eq!(
+            value["link"],
+            format!("[Report](goat-artifact://v1/{artifact}{machine})"),
+            "{id}"
+        );
+        // A worker of the task hands its link up through the same report.
+        let worker = create_thread(
+            &host,
+            Some(ThreadId::new(format!("{id}_worker"))),
+            NewThread {
+                kind: ThreadKind::Worker,
+                title: id.into(),
+                bot_id: None,
+                parent: Some(ParentRef::new(task.clone(), ItemId::new("item_start"))),
+                launched_by: None,
+                bot_work_kind: None,
+                side_chat_of: None,
+                engine: engine_config(
+                    &model(),
+                    RuntimeMode::FullAccess,
+                    host.options().default_cwd.clone(),
+                ),
+                project_id: None,
+            },
+        )
+        .unwrap()
+        .id;
+        let link = made(&worker).await["link"].as_str().unwrap().to_owned();
+        assert_eq!(link.contains("?host="), vouched, "{id}: {link}");
+        let local = create_local_thread(&host, &format!("{id}_local"), RuntimeMode::FullAccess);
+        let private = made(&local).await["artifact"]["artifactId"].clone();
+        match call(&task, "artifact.read", json!({"artifactId":private})).await {
+            SurfaceResult::Error { error } => assert_eq!(error.reason, "capability_denied"),
+            other => panic!("{id}: {other:?}"),
+        }
+    }
+    host.shutdown().await;
 }

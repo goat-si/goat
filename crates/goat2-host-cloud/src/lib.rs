@@ -6,3 +6,4 @@
 
 pub mod cloud;
 pub mod drivers;
+pub mod terminal_mirror;

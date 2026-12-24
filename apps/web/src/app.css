@@ -108,11 +108,9 @@
   --goat2-message-bot: #EFF1F5;
   --goat2-message-user: #15171B;
   --goat2-message-user-ink: #FFFFFF;
-  /* Bot chat bubbles (owner 2026-12-07, Grok reference): the user's bubble a clearly darker neutral than the canvas,
-     the bot's a quieter surface with a 1px edge, so both read as shapes. Neutral only (FE-COLOR-RESTRAINT-01). */
+  /* Bot chat bubbles (owner 2026-12-07, Grok reference): the user's bubble a clearly darker neutral than the canvas;
+     the bot's answer is prose without a surface. Neutral only (FE-COLOR-RESTRAINT-01). */
   --goat2-bot-bubble-user: #E2E5EA;
-  --goat2-bot-bubble-bot: #EFF1F5;
-  --goat2-bot-bubble-bot-border: rgb(21 23 27 / 0.14);
   --goat2-input-bg: #EFF1F5;
   --goat2-row-selected: var(--surface-row-selected);
   --goat2-popover-selected: #E0E4EB;
@@ -281,10 +279,8 @@ html.dark {
   --goat2-message-user: #24262C;
   --goat2-message-user-ink: #F1F2F5;
   /* On the Recessed Precision dark canvas (#16171A): the user bubble is a clear neutral step lighter than the
-     #24262C bot bubble (and sits above the #363940 overlay rung). */
+     canvas (and sits above the #363940 overlay rung). */
   --goat2-bot-bubble-user: #3C3E44;
-  --goat2-bot-bubble-bot: #24262C;
-  --goat2-bot-bubble-bot-border: rgb(255 255 255 / 0.14);
   --goat2-input-bg: #24262C;
   --goat2-row-selected: var(--surface-row-selected);
   --goat2-popover-selected: #3C3E44;
@@ -438,7 +434,6 @@ html[data-high-contrast="true"] {
   --goat2-input-border: #8F8F8F;
   --goat2-line: #CCCCCC;
   --goat2-card-border: #A8A8A8;
-  --goat2-bot-bubble-bot-border: var(--goat2-border-strong);
   --goat2-danger-text: color-mix(in srgb, var(--goat2-danger-strong) 70%, var(--goat2-ink));
   --goat2-status-ready: color-mix(in srgb, var(--goat2-fleet-ok) 55%, var(--goat2-ink));
   --goat2-status-info: color-mix(in srgb, var(--goat2-accent-blue) 65%, var(--goat2-ink));
@@ -494,8 +489,6 @@ html.dark[data-dark-brightness] {
   --goat2-queue-bg: color-mix(in srgb, var(--goat2-composer) 94%, transparent);
   --goat2-message-user: var(--surface-user-bubble);
   --goat2-message-bot: var(--surface-bevel-outer);
-  --goat2-bot-bubble-bot: var(--surface-bevel-outer);
-  --goat2-bot-bubble-bot-border: var(--border-bevel-inner);
   --goat2-input-bg: var(--surface-bevel-outer);
   --goat2-analysis-header: color-mix(in srgb, var(--surface-shell) 94%, transparent);
   --goat2-muted: var(--fg-muted);

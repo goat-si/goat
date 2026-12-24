@@ -10,6 +10,10 @@ publish = false
 # No runtime dependencies: plain data and pure functions, ready for a later UniFFI wrapper (P12-8).
 [dependencies]
 
+# The link vectors shared with the web parser (packages/shared/src/artifactLinks.vectors.json).
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true
 

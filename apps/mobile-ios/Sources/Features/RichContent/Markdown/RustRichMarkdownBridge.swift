@@ -370,6 +370,8 @@ public enum RustRichMarkdownBridge {
         case .file(let path, let line):
             if case .file = ThreadFeedLink.classify(link.href) { return makeLink(link.href) }
             return makeLink(line.map { "\(path):\($0)" } ?? path)
+        case .context(let href) where GoatArtifactLink(href) != nil:
+            return .threadReference(label: GoatArtifactLink.chipLabel(label, href: href), urlString: href)
         case .citation(let href), .context(let href), .relative(let href):
             return makeLink(href)
         case .anchor(let fragment):

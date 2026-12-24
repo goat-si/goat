@@ -2,6 +2,7 @@
 // Command bodies, the pending-answer lifecycle and answer shaping live in @goat2/client (settingsCommands.ts); this layer plugs this client in.
 import { type HostStatus, type HostStatusEvent } from "../hostStatus.ts";
 import { type ArtifactsFeed } from "../artifactsFeed.ts";
+import { type ArtifactRecordView } from "../artifactRecordHolds.ts";
 import type { MachineRef as ArtifactsMachineRef } from "@goat2/contracts-rs";
 import type { MachineIdentity, MachineInvite, MachineJoinResult, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer, AccountJoinAnswer, LanConnectionsStatus } from "@goat2/contracts-rs";
 import type { CommandBody, CommandResult } from "../wire.ts";
@@ -65,6 +66,14 @@ export abstract class HostClientSettings extends HostClientWatches {
   /** Keeps one machine's artifacts (null: this machine) listed and live until the returned release runs. */
   holdArtifacts(machine: ArtifactsMachineRef | null): () => void {
     return this.artifactsFeed.use(machine);
+  }
+  /** Keeps one artifact read and live, without listing its machine, until the returned release runs. */
+  holdArtifactRecord(machine: ArtifactsMachineRef | null, artifactId: string, changed: () => void): () => void {
+    return this.artifactsFeed.useRecord(machine, artifactId, changed);
+  }
+  /** The held artifact's view; the same object until it changes. */
+  artifactRecord(machine: ArtifactsMachineRef | null, artifactId: string): ArtifactRecordView {
+    return this.artifactsFeed.record(machine, artifactId);
   }
   retryArtifacts(machine: ArtifactsMachineRef | null): void {
     this.artifactsFeed.retry(machine);

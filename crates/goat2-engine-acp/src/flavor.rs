@@ -734,6 +734,11 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn resume_method(&self) -> Option<ResumeMethod> {
         None
     }
+    /// Whether this agent can answer a session setup with success although it gave up loading GOAT's MCP server
+    /// (src/engine/mcp_ready.rs): the first prompt then waits until GOAT's tools are loaded.
+    fn may_open_without_mcp_tools(&self) -> bool {
+        false
+    }
     /// `_meta` for session new/load/resume. `instructions` is the GOAT system prompt append.
     fn session_meta(
         &self,

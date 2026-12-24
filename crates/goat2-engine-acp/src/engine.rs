@@ -498,6 +498,9 @@ struct State {
     /// `"stopped due to server restart"` wire notices are suppressed (automatically inactive for
     /// every subsequent turn without needing cleanup in settlement paths).
     suppress_false_restart_notice_turn_id: Option<String>,
+    /// The agent opened its session without GOAT's tools (src/engine/mcp_ready.rs); the first turn it
+    /// reports on says so once.
+    goat_tools_missing: bool,
     runtime_mode: Option<goat2_contracts::RuntimeMode>,
     interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
     /// GOAT's last full-access mode write: (the mode the session was in before, the mode written).
@@ -708,6 +711,7 @@ mod fork;
 mod idle;
 mod idle_resume;
 mod launch;
+mod mcp_ready;
 mod outliving;
 mod prompt_usage;
 mod session;

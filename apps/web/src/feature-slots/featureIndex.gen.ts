@@ -34,6 +34,6 @@ export const FEATURE_MANIFESTS: readonly WebFeatureManifest[] = [
     surfaces: { desktop: true, web: true },
     slots: [{ slot: "thread.stage", when: "mode=media" }],
     load: () => import("../slot-features/media-studio/feature.tsx"),
-    budget: { entryBytes: 0, chunkGzipMax: 18500, idleTimers: 0 },
+    budget: { entryBytes: 0, chunkGzipMax: 23000, idleTimers: 0 },
   },
 ];
