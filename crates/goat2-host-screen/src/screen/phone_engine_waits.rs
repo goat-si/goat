@@ -252,7 +252,7 @@ pub(super) fn map_wait_receipt(receipt: CommandReceipt) -> Result<PhoneReply, Ph
                 Some(code) => code,
                 None => "phone_refused",
             };
-            Err(refusal(raw))
+            Err(super::refusals::surface_refusal(raw, &receipt.detail))
         }
     }
 }
