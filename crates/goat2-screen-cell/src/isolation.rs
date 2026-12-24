@@ -5,7 +5,7 @@
 
 use std::io;
 
-/// Permanently restrict the current child process. Never call in the host.
+/// Permanently restrict the current child process and prove that the restrictions hold. Never call in the host.
 pub fn apply() -> io::Result<()> {
     platform::apply()
 }
@@ -100,6 +100,10 @@ pub(crate) fn macos_seatbelt_profile(include_self_exe: bool) -> &'static str {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "isolation/verify.rs"]
+mod verify;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod platform {
     use std::io;
 
@@ -145,19 +149,21 @@ mod platform {
         #[cfg(target_os = "linux")]
         limit(libc::RLIMIT_AS, ADDRESS_SPACE).map_err(|e| step("RLIMIT_AS", e))?;
         limit(libc::RLIMIT_CPU, CPU_SECONDS).map_err(|e| step("RLIMIT_CPU", e))?;
+        #[cfg(target_os = "linux")]
         limit(libc::RLIMIT_NOFILE, 3).map_err(|e| step("RLIMIT_NOFILE", e))?;
         limit(libc::RLIMIT_NPROC, 0).map_err(|e| step("RLIMIT_NPROC", e))?;
         limit(libc::RLIMIT_CORE, 0).map_err(|e| step("RLIMIT_CORE", e))?;
         #[cfg(target_os = "linux")]
         clear_read_implies_exec().map_err(|e| step("personality", e))?;
         #[cfg(target_os = "macos")]
-        {
-            install_policy(self_exe)
-        }
+        install_policy(self_exe)?;
         #[cfg(target_os = "linux")]
-        {
-            install_policy()
-        }
+        install_policy()?;
+        super::verify::all().map_err(|e| step("self-check", e))?;
+        // Last: with no free descriptor the probes could not tell the policy from this limit.
+        #[cfg(target_os = "macos")]
+        limit(libc::RLIMIT_NOFILE, 3).map_err(|e| step("RLIMIT_NOFILE", e))?;
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]
