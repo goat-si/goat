@@ -13,6 +13,7 @@ import type { Goat2SidebarCard } from "./cardShell.ts";
 import { launchDotLegend, useLaunchControls } from "./Goat2SidebarLaunchGroup.tsx";
 import { heldUnreadOf, heldUnreadUnder, readHeldUnread } from "./heldLaunches.ts";
 import { deriveSidebarPartition, deriveSidebarShells, type SidebarPartitionResult } from "./sidebarPartitionCache.ts";
+import { runPriorityRead } from "./runPriorityRead.ts";
 import { buildSidebarVirtualItems } from "./ThreadSidebarVirtualList.tsx";
 import { useLaunchRows } from "./useProjectLaunchFold.ts";
 
@@ -88,11 +89,23 @@ it("draws a group whose threads are all held, with a control that loads the firs
   expect(items(true)).toEqual([expect.objectContaining({ parentKey: key("root"), hidden: 30 })]);
 });
 
-it("reads held unread threads one by one, and reports a launcher that could not be read", async () => {
-  const markRead = vi.fn(async (_key: string) => true);
-  const loadUnread = vi.fn(async (id: string) => (id === "gone" ? null : [{ id: "u1", unread: true }, { id: "u2" }] as unknown as ThreadCard[]));
-  const launcher = (id: string) => ({ id, machine: undefined }) as unknown as ThreadCard;
-  await expect(readHeldUnread([launcher("root")], { loadUnread }, markRead)).resolves.toBe(true);
-  expect(markRead.mock.calls).toEqual([["u1"]]);
-  await expect(readHeldUnread([launcher("gone")], { loadUnread }, markRead)).resolves.toBe(false);
+it("marks every held unread thread in one update, and names the rows that still have one", async () => {
+  const markThreadsRead = vi.fn(async (_keys: readonly string[]): Promise<ReadonlySet<string>> => new Set(["b1"]));
+  const cards: Record<string, object[] | null> = { a: [{ id: "a1", unread: true }, { id: "a2" }], b: [{ id: "b1", unread: true }], gone: null };
+  const loadUnread = vi.fn(async (id: string) => cards[id] as unknown as ThreadCard[] | null);
+  const row = (id: string) => ({ key: id, launchers: [{ id }] });
+  await expect(readHeldUnread([row("a"), row("b"), row("gone")], { loadUnread }, markThreadsRead)).resolves.toEqual(["gone", "b"]);
+  expect(markThreadsRead.mock.calls).toEqual([[["a1", "b1"]]]);
+});
+
+it("brings a released row back when a thread held under it stays unread", async () => {
+  const releasedKeys = new Set<string>();
+  const releasingKeys = new Map<string, number>();
+  runPriorityRead({ markRead: [], releaseKeys: ["a", "b"] }, {
+    releasingKeys, releasedKeys, ranks: () => undefined, keyOf, storeKeyOf: (thread) => thread.id,
+    takePendingCards: () => {}, redraw: () => {}, markThreadsRead: async () => new Set(),
+  }, Promise.resolve(["b"]));
+  expect([...releasedKeys]).toEqual(["a", "b"]);
+  await vi.waitFor(() => expect(releasingKeys.size).toBe(0));
+  expect([...releasedKeys]).toEqual(["a"]);
 });

@@ -11,6 +11,7 @@ import type {
 } from "../lib/threadRequests.ts";
 import { ChevronLeftIcon, ChevronRightIcon, ExternalLinkIcon, LockIcon } from "../components/solar/index.tsx";
 import type { WebTranslationKey } from "../i18n/index.ts";
+import { cn } from "../lib/utils.ts";
 import { allowComputerUsePane, canRequestHelperPermission } from "../host/computerUsePermissionRequest.ts";
 import type {
   ComputerUsePermissionDockItem,
@@ -121,7 +122,19 @@ const PAGER_BTN_CLASS =
 const UTILITY_BTN_CLASS =
   "inline-flex h-6 shrink-0 cursor-pointer items-center rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40";
 
+// Every request starts 10px below the line above it, alone or in the open list. Approval and Computer Use bodies bring no
+// space of their own, the other bodies do.
+const BARE_KINDS: ReadonlySet<DockQueueKind> = new Set(["permission", "resume", "approval"]);
+const QUESTION_KINDS: ReadonlySet<DockQueueKind> = new Set(["decision", "resend", "question", "request"]);
+
+/** The code cell under an approval brings its own space below, and a question brings 4px of the 10px below. */
+function expandedItemPadding(kind: DockQueueKind): string | undefined {
+  if (BARE_KINDS.has(kind)) return "py-2.5 has-[>[data-code-cell-approval-drawer]]:pb-0";
+  return QUESTION_KINDS.has(kind) ? "pb-1.5" : undefined;
+}
+
 export interface DockQueueHeaderProps {
+  readonly activeKind: DockQueueKind;
   readonly activeIndex: number;
   readonly total: number;
   readonly activeTypeLabel: string;
@@ -140,6 +153,7 @@ export interface DockQueueHeaderProps {
 }
 
 export function DockQueueHeader({
+  activeKind,
   activeIndex,
   total,
   activeTypeLabel,
@@ -156,12 +170,13 @@ export function DockQueueHeader({
   onDefer,
   t,
 }: DockQueueHeaderProps) {
+  const spaceBelow = !expandedAll && BARE_KINDS.has(activeKind) && "mb-2.5";
   if (total <= 1) {
     if (!showDeferButton) return null;
     return (
       <div
         data-dock-utility-bar=""
-        className="flex h-7 items-center justify-end gap-1 border-b border-border/50 px-2.5 text-xs text-muted-foreground"
+        className={cn("flex h-7 items-center justify-end gap-1 border-b border-border/50 px-2.5 text-xs text-muted-foreground", spaceBelow)}
       >
         <button
           type="button"
@@ -183,7 +198,7 @@ export function DockQueueHeader({
       data-dock-pager-index={String(activeIndex + 1)}
       data-dock-pager-total={String(total)}
       onKeyDown={onKeyDown}
-      className="flex items-center justify-between gap-2 border-b border-border/60 px-2.5 py-1 text-xs text-muted-foreground"
+      className={cn("flex items-center justify-between gap-2 border-b border-border/60 px-2.5 py-1 text-xs text-muted-foreground", spaceBelow)}
     >
       <div className="flex min-w-0 items-center gap-1">
         <button
@@ -266,7 +281,7 @@ export function DockDeferredCap({ count, activeTypeLabel, onReview, t }: DockDef
         <span
           aria-hidden="true"
           className="size-1.5 shrink-0 rounded-full"
-          style={{ backgroundColor: "var(--goat2-accent-blue, #0169CC)" }}
+          style={{ backgroundColor: "var(--signal-needs)" }}
         />
         <span className="truncate font-medium text-foreground/90">{label}</span>
       </span>
@@ -274,7 +289,7 @@ export function DockDeferredCap({ count, activeTypeLabel, onReview, t }: DockDef
         type="button"
         data-dock-defer-expand=""
         onClick={onReview}
-        className="inline-flex h-6 shrink-0 cursor-pointer items-center rounded-md border border-border bg-background px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="inline-flex h-6 shrink-0 cursor-pointer items-center rounded-md border border-(--control-border) bg-(--surface-row-hover) px-[calc(--spacing(2)-1px)] text-xs font-medium text-foreground transition-colors hover:bg-(--surface-row-selected) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {t("dock.defer.review")}
       </button>
@@ -284,6 +299,7 @@ export function DockDeferredCap({ count, activeTypeLabel, onReview, t }: DockDef
 
 export interface DockExpandedStackItem {
   readonly requestId: string;
+  readonly kind: DockQueueKind;
   readonly index: number;
   readonly typeLabel: string;
   readonly summary: string;
@@ -300,6 +316,8 @@ export function DockExpandedStack({
   readonly onSelect: (index: number) => void;
   readonly t: Translate;
 }) {
+  // A question's drawer keeps 4px at the sides, the others 12px. The other requests get the missing 8px beside a question.
+  const besideQuestion = items.some((item) => item.active && QUESTION_KINDS.has(item.kind));
   return (
     <div
       data-dock-expanded-list=""
@@ -310,7 +328,11 @@ export function DockExpandedStack({
           key={item.requestId}
           data-dock-expanded-item={item.requestId}
           data-dock-expanded-active={item.active ? "true" : undefined}
-          className="min-w-0"
+          className={cn(
+            "min-w-0",
+            besideQuestion && !item.active && "px-2",
+            item.content && expandedItemPadding(item.kind),
+          )}
         >
           {item.content ? (
             item.content
@@ -319,7 +341,7 @@ export function DockExpandedStack({
               type="button"
               data-dock-expanded-select={item.requestId}
               onClick={() => onSelect(item.index)}
-              className="flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 px-3 py-2.5 text-left text-xs transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <span className="flex min-w-0 items-center gap-2 truncate">
                 <span className="shrink-0 font-medium tabular-nums text-muted-foreground">
@@ -376,7 +398,7 @@ export function DockSigninDrawer({
             target="_blank"
             rel="noopener noreferrer"
             data-signin-open-url=""
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-(--radius-control) border border-(--control-border) bg-(--surface-row-hover) px-[calc(--spacing(2.5)-1px)] text-xs font-medium text-foreground transition-colors hover:bg-(--surface-row-selected) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <ExternalLinkIcon className="size-3.5" aria-hidden />
             <span>{t("dock.signin.openPage")}</span>
@@ -387,7 +409,7 @@ export function DockSigninDrawer({
           data-signin-accept=""
           disabled={disabled || isResponding}
           onClick={onAccept}
-          className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border border-foreground bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
+          className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-(--radius-control) border border-foreground bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
         >
           {isResponding ? t("dock.signin.continuing") : t("dock.signin.continue")}
         </button>
@@ -396,7 +418,7 @@ export function DockSigninDrawer({
           data-signin-cancel=""
           disabled={disabled || isResponding}
           onClick={onCancel}
-          className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+          className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-(--radius-control) border border-(--control-border) bg-(--surface-row-hover) px-[calc(--spacing(2.5)-1px)] text-xs font-medium text-muted-foreground transition-colors hover:bg-(--surface-row-selected) hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
         >
           {t("dock.signin.cancel")}
         </button>

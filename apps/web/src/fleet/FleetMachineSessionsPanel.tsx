@@ -13,12 +13,13 @@ import { XIcon } from "../components/solar";
 import { formatElapsedDurationLabel, formatRelativeTimeLabel } from "../timestampFormat";
 import { machineLoadPercent } from "./hostMetrics";
 import { fleetMachineState, type Goat2FleetView } from "./fleetAdapter";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 const FONT = 'var(--font-sans, -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif)';
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 const FAINT = "var(--goat2-faint, #8F8F8F)";
-const NEEDS_YOU = "var(--goat2-accent-blue, #0169CC)";
+const NEEDS_YOU = "var(--signal-needs)";
 const RUNNING = "var(--goat2-fleet-running, #2F80ED)";
 
 const text = (size: number, line: number, color: string, weight?: number): CSSProperties => ({
@@ -385,9 +386,7 @@ export function FleetMachineSessionsPanel(props: FleetMachineSessionsPanelProps)
       aria-label={webT("fleet.sessions.sectionAria", { name: machine.label })}
       data-fleet-machine-sessions={machine.id}
       style={{
-        backgroundColor: "var(--goat2-surface, #FFFFFF)",
-        borderRadius: 12,
-        boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+        ...CARD_SURFACE,
         boxSizing: "border-box",
         display: "flex",
         flexDirection: "column",

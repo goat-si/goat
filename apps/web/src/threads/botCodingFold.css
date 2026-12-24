@@ -32,7 +32,7 @@
   gap: 6px;
   min-height: 28px;
   padding: 0 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   color: var(--goat2-muted, #5D5D5D);
   font-size: 12px;
   font-weight: 500;
@@ -73,7 +73,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background-color: var(--goat2-accent-blue, #0169CC);
+  background-color: var(--goat2-status-info);
 }
 
 .goat2-bot-coding-fold__list {
@@ -90,7 +90,7 @@
   gap: 8px;
   min-height: 40px;
   padding: 4px 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-row);
 }
 
 .goat2-bot-coding-fold__row[aria-current="true"] {

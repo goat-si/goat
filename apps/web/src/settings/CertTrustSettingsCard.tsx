@@ -345,7 +345,6 @@ export function CertTrustSettingsCard() {
                     gap: 8,
                     padding: "8px 10px",
                     borderRadius: 8,
-                    border: "1px solid var(--border-subtle)",
                     backgroundColor: "var(--surface-code-well)",
                   }}
                 >

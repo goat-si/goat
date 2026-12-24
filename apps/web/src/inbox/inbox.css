@@ -41,7 +41,7 @@
   flex-direction: column;
   min-height: 0;
   min-width: 0;
-  background-color: var(--surface-well);
+  background-color: var(--surface-page);
   overflow: hidden;
 }
 
@@ -175,14 +175,10 @@
   font-variant-numeric: tabular-nums;
 }
 
-.goat2-inbox-filters {
+.goat2-segmented.goat2-inbox-filters {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
   gap: 1px;
-  padding: 2px;
-  border-radius: 8px;
-  background-color: var(--goat2-seg-track, #F4F4F5);
 }
 
 .goat2-inbox-filter-pair {
@@ -191,43 +187,14 @@
   gap: inherit;
 }
 
-.goat2-inbox-filter-btn {
-  appearance: none;
-  border: 1px solid transparent;
-  background: transparent;
-  border-radius: 6px;
-  padding: 0.25rem 0;
+/* Four labels share a 236px sidebar: no side padding, and a long label may wrap. */
+.goat2-segment.goat2-inbox-filter-btn {
   flex: 1 1 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   gap: 3px;
-  font-family: inherit;
-  font-size: 12px;
   letter-spacing: -0.015em;
-  font-weight: 500;
-  line-height: 16px;
-  color: var(--goat2-muted, #595D66);
-  cursor: pointer;
-  white-space: normal;
   overflow-wrap: anywhere;
-  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
-}
-
-.goat2-inbox-filter-btn:hover {
-  color: var(--goat2-ink, #111215);
-}
-
-.goat2-inbox-filter-btn[aria-pressed="true"] {
-  background-color: var(--goat2-seg-active, #FFFFFF);
-  color: var(--goat2-ink, #111215);
-  border-color: var(--border-bevel-inner, rgb(0 0 0 / 9.2%));
-  box-shadow: var(--goat2-selected-shadow);
-}
-
-.goat2-inbox-filter-btn:focus-visible {
-  outline: 2px solid var(--goat2-focus-ring, #0169CC);
-  outline-offset: -1px;
+  padding-inline: 0;
+  white-space: normal;
 }
 
 .goat2-inbox-list-scroll {
@@ -263,8 +230,6 @@
 
 .goat2-inbox-row[data-selected="true"] {
   background-color: var(--surface-row-selected, #EFEFF0);
-  border-color: var(--border-bevel-inner, rgb(0 0 0 / 9.2%));
-  box-shadow: var(--goat2-selected-shadow);
 }
 
 .goat2-inbox-row:focus-visible {
@@ -284,7 +249,7 @@
   height: 6px;
   border-radius: 9999px;
   flex-shrink: 0;
-  background-color: var(--goat2-accent-blue, #0169CC);
+  background-color: var(--signal-needs);
 }
 
 .goat2-inbox-dot[data-routed="parent"] {
@@ -359,7 +324,6 @@
   min-height: 0;
   min-width: 0;
   height: 100%;
-  background-color: var(--surface-well, #FFFFFF);
   color: var(--goat2-ink, #111215);
 }
 
@@ -424,15 +388,16 @@
   flex-direction: column;
   gap: 16px;
   padding: 20px;
-  border-radius: 14px;
-  border: 1px solid var(--border-subtle, rgb(0 0 0 / 6.8%));
-  background-color: var(--surface-well, #FFFFFF);
+  border-radius: var(--radius-card);
+  background-color: var(--surface-card);
+  outline: var(--card-outline);
+  outline-offset: -1px;
 }
 
 /* Options sit inside .goat2-inbox-card, so they never draw a second border (DESIGN.md NO 6, FE-PILL-NEST-01):
-   a recessed tonal fill at rest and one tonal step on hover. The selected option's fill and catchlight come from the
-   app-wide [data-selected="true"] grammar (app.css). */
+   a weak tint of the ink at rest, a stronger one on hover and the strongest one when chosen (app.css --raised-row-*). */
 .goat2-inbox-option {
+  --selected-fill: var(--raised-row-selected);
   appearance: none;
   display: flex;
   align-items: flex-start;
@@ -441,7 +406,7 @@
   padding: 10px 12px;
   border-radius: 10px;
   border: 0;
-  background-color: var(--surface-code-well);
+  background-color: var(--raised-row-rest);
   text-align: left;
   cursor: pointer;
   color: var(--goat2-ink, #111215);
@@ -449,14 +414,14 @@
 }
 
 .goat2-inbox-option:hover:not(:disabled) {
-  background-color: var(--surface-row-hover);
+  background-color: var(--raised-row-hover);
   transition-duration: 0ms;
 }
 
 /* A tag inside an option (InboxDecisionCard's "Recommended") is a tonal label: no third border inside option + card. */
 .goat2-inbox-option [data-inbox-recommended] {
   border-color: transparent;
-  background-color: var(--surface-row-hover);
+  background-color: var(--raised-row-hover);
 }
 
 .goat2-inbox-option:focus-visible {
@@ -492,8 +457,8 @@
 
 .goat2-inbox-textarea:focus {
   background-color: var(--surface-well);
-  border-color: var(--goat2-focus-ring, var(--signal-needs));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--signal-needs) 18%, transparent);
+  border-color: var(--goat2-focus-ring);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--goat2-focus-ring) 18%, transparent);
 }
 
 .goat2-inbox-code-well {

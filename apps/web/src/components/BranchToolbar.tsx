@@ -240,8 +240,8 @@ const RunContextSelector = memo(function RunContextSelector({
       activeWorktreePath,
       effectiveEnvMode,
       activeEnvironment,
-    }),
-  });
+    }, t),
+  }, t);
   const isPanel = displayMode === "panel";
   const workspaceModesLocked = envModeLocked || !offersWorkspaceModes;
   const isLocked = envLocked || (workspaceModesLocked && (!isPanel || !showEnvironmentPicker));
@@ -372,7 +372,7 @@ const RunContextSelector = memo(function RunContextSelector({
             envMode={effectiveEnvMode}
             locked={envModeLocked}
             forceNewWorktree={forceNewWorktree}
-            localLabel={resolveCurrentWorkspaceLabel(activeWorktreePath)}
+            localLabel={resolveCurrentWorkspaceLabel(activeWorktreePath, t)}
             sshDestination={sshDestination}
             sshOptions={sshOptions}
             sshDisabledReason={sshDisabledReason}

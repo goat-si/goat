@@ -271,7 +271,7 @@ describe("Phase 11 + 12 Recessed Precision invariants", () => {
   );
 
   it.each(["light", "dark"] as const)(
-    "aligns ComposerBanner and ComposerSurface onto 14px var(--well-radius) with 10px borderless ContextStrip and zero default blur (%s)",
+    "aligns ComposerBanner and ComposerSurface onto 20px var(--radius-composer) with 16px borderless ContextStrip and zero default blur (%s)",
     async (theme) => {
       const port = makeProvidersPort();
       const bannerItem = backgroundWorkBannerItem({
@@ -341,13 +341,13 @@ describe("Phase 11 + 12 Recessed Precision invariants", () => {
       const bannerBefore = getComputedStyle(bannerSurface, "::before");
       const stripStyle = getComputedStyle(contextStrip);
 
-      // 14px shoulder alignment across ComposerSurface & ComposerBanner.
-      expect(Number.parseFloat(mainStyle.borderTopLeftRadius)).toBeCloseTo(14, 0);
-      expect(Number.parseFloat(bannerBefore.borderTopLeftRadius)).toBeCloseTo(14, 0);
-      expect(Number.parseFloat(bannerBefore.borderTopRightRadius)).toBeCloseTo(14, 0);
-      // Concentric 10px borderless ContextStrip.
-      expect(Number.parseFloat(stripStyle.borderBottomLeftRadius)).toBeCloseTo(10, 0);
-      expect(Number.parseFloat(stripStyle.borderBottomRightRadius)).toBeCloseTo(10, 0);
+      // 20px shoulder alignment across ComposerSurface & ComposerBanner. Main draws its 1px rim outside its own box.
+      expect(Number.parseFloat(mainStyle.borderTopLeftRadius)).toBe(19);
+      expect(Number.parseFloat(bannerBefore.borderTopLeftRadius)).toBe(20);
+      expect(Number.parseFloat(bannerBefore.borderTopRightRadius)).toBe(20);
+      // Concentric 16px borderless ContextStrip.
+      expect(Number.parseFloat(stripStyle.borderBottomLeftRadius)).toBe(16);
+      expect(Number.parseFloat(stripStyle.borderBottomRightRadius)).toBe(16);
       expect(stripStyle.borderLeftColor).toBe("rgba(0, 0, 0, 0)");
 
       // Solid opaque --surface-bevel-inner with zero default blur layers.

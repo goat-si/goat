@@ -26,6 +26,8 @@ export interface DesktopSurfacePopoutRef extends DesktopThreadPopoutRef {
   readonly surface: PopoutSurfaceKind;
   readonly environmentId: string;
   readonly targetPath?: string;
+  /** The line a file window opens at. */
+  readonly line?: number;
   readonly terminalId?: string;
   readonly diffScope?: PopoutDiffScope;
   readonly baseRef?: string;
@@ -131,7 +133,9 @@ export function parsePopoutLocation(pathname: string | undefined, search: string
   if (surface === "file") {
     const targetPath = params.get("path");
     if (targetPath === null || !isValidSurfaceTargetPath(targetPath)) return null;
-    return { kind: "surface", threadId, machineId, surface: "file", environmentId, targetPath };
+    const line = params.get("line");
+    if (line !== null && !/^[1-9]\d{0,8}$/u.test(line)) return null;
+    return { kind: "surface", threadId, machineId, surface: "file", environmentId, targetPath, ...(line !== null ? { line: Number(line) } : {}) };
   }
 
   if (surface === "terminal") {
@@ -188,6 +192,8 @@ export function parseThreadPopoutLocation(pathname: string | undefined, search: 
       parsed.terminalId ?? "",
       parsed.diffScope ?? "",
       parsed.turnId ?? "",
+      // Added only when set, so a window opened before keeps its key.
+      ...(parsed.line === undefined && parsed.baseRef === undefined ? [] : [parsed.line ?? "", parsed.baseRef ?? ""]),
     ]),
   );
   return {
@@ -203,6 +209,7 @@ export function buildSurfacePopoutPath(ref: DesktopSurfacePopoutRef): string {
   params.set("surface", ref.surface);
   if (ref.environmentId) params.set("env", ref.environmentId);
   if (ref.targetPath !== undefined) params.set("path", ref.targetPath);
+  if (ref.line !== undefined) params.set("line", String(ref.line));
   if (ref.terminalId !== undefined) params.set("terminalId", ref.terminalId);
   if (ref.diffScope !== undefined) params.set("scope", ref.diffScope);
   if (ref.baseRef !== undefined) params.set("baseRef", ref.baseRef);

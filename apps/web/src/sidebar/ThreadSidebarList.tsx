@@ -5,6 +5,7 @@ import { projectOf, pruneProjectCache } from "./sidebarProjectCache.ts";
 import { useLaunchRows } from "./useProjectLaunchFold.ts";
 import { heldUnreadOf, heldUnreadUnder, readHeldUnread } from "./heldLaunches.ts";
 import { useListProps, type ShownProps } from "./useSidebarListProps.ts";
+import { runPriorityRead } from "./runPriorityRead.ts";
 import { useSidebarRowActions } from "./useSidebarRowActions.ts";
 export { VISIBLE_CARDS_INTERVAL_MS } from "./useSidebarListProps.ts";
 import { goat2PerfHook } from "../host/perfHook.ts";
@@ -24,7 +25,7 @@ import type { ScopedThreadRef } from "@goat2/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { foldedUnseenUnder, launchRootKey, liftedChildAttention } from "@goat2/client/runtime/state/launchFold";
-import { markPriorityRead, resolveThreadPriorityRank, selectPriorityClear, selectPriorityMarkReadTargets, withFoldedUnseen, type ThreadPriorityRank, type ThreadPriorityReadPlan } from "@goat2/client/runtime/state/threadListPriority";
+import { resolveThreadPriorityRank, selectPriorityClear, selectPriorityMarkReadTargets, withFoldedUnseen, type ThreadPriorityRank, type ThreadPriorityReadPlan } from "@goat2/client/runtime/state/threadListPriority";
 import { SidebarSearchResultRow, SortableThreadRow, ThreadRenameInput } from "../components/sidebar/SidebarThreadRow.tsx";
 import { SidebarOpenSubagent } from "../components/sidebar/SidebarOpenSubagent.tsx";
 import { createLaunchScrollAnchor } from "./launchScrollAnchor.ts";
@@ -77,6 +78,7 @@ import { buildSidebarVirtualItems, providerEntriesOf, SECTION_INITIAL_COUNT, SEC
 import { useWebT } from "../i18n/index.ts";
 export { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, SIDEBAR_VIRTUALIZE_THRESHOLD, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider };
 import { CloudSessionsSlot } from "../cloud-agents/CloudSlots.tsx";
+import { SidebarEmptyList } from "./SidebarEmptyList.tsx";
 import "./sidebar.css";
 
 const DND_MODIFIERS = [restrictToVerticalAxis, restrictToFirstScrollableAncestor];
@@ -124,7 +126,7 @@ export interface ThreadSidebarListProps {
   readonly onNewThreadInProject?: (projectId: string | null, logicalProjectKey: string) => void;
   readonly onAddProject?: () => void;
   readonly onError: (message: string) => void;
-  readonly onMarkRead: (threadId: string) => Promise<boolean>;
+  readonly onMarkThreadsRead: (threadIds: readonly string[]) => Promise<ReadonlySet<string>>;
   readonly onMarkUnread?: ((threadId: string) => void) | undefined;
   readonly providers: ReadonlyArray<Goat2SidebarProvider> | null;
   readonly projects?: ReadonlyArray<WireProject>;
@@ -698,37 +700,20 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const canMarkAllRead = priorityRows.some((row) => markable(row) || hasFoldedUnseen(row));
   const canClearRead = priorityRows.some((row) => clearable(row) || (hasFoldedUnseen(row) && ownRank(row) === null));
   const runRead = (base: ThreadPriorityReadPlan<EnvironmentThreadShell>) => {
-    const counts = releasingKeys.current;
-    const heldRows = priorityRows.flatMap((row) => { const keys = heldUnder(row); return keys.length > 0 ? [{ row, keys }] : []; });
-    const plan = { ...base, releaseKeys: [...new Set([...base.releaseKeys, ...heldRows.flatMap(({ row }) => (ownRank(row) === null ? [keyOf(row)] : []))])] };
-    for (const key of plan.releaseKeys) counts.set(key, (counts.get(key) ?? 0) + 1);
-    const restore = (key: string) => {
-      props.takePendingCards();
-      releasedKeys.current.delete(key);
-      setReleaseVersion((v) => v + 1);
-    };
-    const readHeld = heldRows.map(async ({ row, keys }) => {
-      if (!(await readHeldUnread(keys.flatMap((key) => cardByKeyRef.current.get(key) ?? []), pager, props.onMarkRead))) restore(keyOf(row));
-    });
-    void Promise.all([...readHeld, markPriorityRead({
-      plan,
-      release: (keys) => {
-        props.takePendingCards();
-        for (const key of keys) releasedKeys.current.add(key);
-        setReleaseVersion((v) => v + 1);
-      },
-      restore,
-      visit: async (thread) => ((await props.onMarkRead(threadKey(thread.id as string, cardByKeyRef.current.get(keyOf(thread))?.machine))) ? "visited" : "failed"),
-    })]).finally(() => {
-      props.takePendingCards();
-      for (const key of plan.releaseKeys) {
-        const n = (counts.get(key) ?? 1) - 1;
-        if (n > 0) counts.set(key, n); else counts.delete(key);
-      }
-      setReleaseVersion((v) => v + 1);
-    });
+    const heldRows = priorityRows.flatMap((row) => { const keys = heldUnder(row); return keys.length > 0 ? [{ row, key: keyOf(row), launchers: keys.flatMap((key) => cardByKey.get(key) ?? []) }] : []; });
+    const plan = { ...base, releaseKeys: [...new Set([...base.releaseKeys, ...heldRows.flatMap(({ row, key }) => (ownRank(row) === null ? [key] : []))])] };
+    runPriorityRead(plan, {
+      releasingKeys: releasingKeys.current,
+      releasedKeys: releasedKeys.current,
+      ranks: () => partitionCacheRef.current?.rankOf,
+      keyOf,
+      storeKeyOf: (thread) => threadKey(thread.id as string, cardByKeyRef.current.get(keyOf(thread))?.machine),
+      takePendingCards: props.takePendingCards,
+      redraw: () => setReleaseVersion((v) => v + 1),
+      markThreadsRead: props.onMarkThreadsRead,
+    }, heldRows.length > 0 ? readHeldUnread(heldRows, pager, props.onMarkThreadsRead) : undefined);
   };
-  // Unread is a bold title (structure/71 O-4); virtualized rows use data-goat2-unread in sidebar.css (O(1)),
+  // Unread is the --signal-unread dot (DESIGN.md §4.3); virtualized rows use data-goat2-unread in sidebar.css (O(1)),
   // grouped views emit bounded rules only for their windowed rows, and Activity non-virtualized mode checks only drawn rows.
   const unreadRules = (() => {
     if (archivedOnly || isGroupedNonActivity || virtualized) return "";
@@ -746,7 +731,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     for (const root of renderedRoots) visit(root);
     if (unreadKeys.length === 0) return "";
     return unreadKeys
-      .map((key) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(key) + '"] span[dir] { font-weight: 600; }')
+      .map((key) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(key) + '"] { --sidebar-unread-dot: block; }')
       .join("\n");
   })();
   const searchHighlightedIndex = activeResultIndex(search);
@@ -909,7 +894,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         <ul ref={attachList} role="presentation" data-goat2-thread-list="" data-sidebar-view="activity" className="relative flex min-w-0 flex-1 flex-col gap-px px-1">
           {/* Pinned sits at the very top, BEFORE Priority (PRD §8.4). */}
           {pinnedRows.length > 0 ? (
-            <li key="pinned-header" data-sidebar-unparent-target="" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2"><span className="text-xs font-medium text-sidebar-foreground">{tl("sidebar.list.pinned")}</span></li>
+            <li key="pinned-header" data-sidebar-unparent-target="" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2"><span className="text-xs font-medium text-sidebar-muted-foreground">{tl("sidebar.list.pinned")}</span></li>
           ) : null}
           {pinnedWindow.shown.map((thread) => renderRow(thread, "pinned"))}
           {pinnedWindow.hidden > 0 ? <ShowMoreRow id="pinned:more" count={pinnedWindow.next} onClick={() => setPinnedCount((n) => n + SECTION_PAGE_COUNT)} /> : null}
@@ -973,6 +958,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             : tl(effectiveGroupMode === "project" ? "sidebar.organize.group.project" : effectiveGroupMode === "status" ? "sidebar.organize.group.status" : "sidebar.organize.group.none")}
         />
       ) : null}
+      {!isSearching && !archivedOnly && !isGroupedNonActivity && rootCount + shelf.count + snoozedRows.length === 0
+        ? <SidebarEmptyList client={hostClient} /> : null}
       {usesOwnScroller ? (
         listContent
       ) : (

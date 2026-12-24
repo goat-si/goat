@@ -37,19 +37,29 @@ export function heldUnreadUnder<T extends Pick<LaunchFoldThread, "environmentId"
   return found;
 }
 
-/** Loads the held unread threads of these launchers and marks each read. False when one could not be. */
+export interface HeldRow {
+  readonly key: string;
+  readonly launchers: readonly { readonly id: string; readonly machine?: { readonly nodeId: string } | null | undefined }[];
+}
+
+/** Loads the unread threads held under these rows, then marks them all read in one update. Answers with the rows that
+ * still have one, because a load or a read failed. */
 export async function readHeldUnread(
-  launchers: readonly { readonly id: string; readonly machine?: { readonly nodeId: string } | null | undefined }[],
+  rows: readonly HeldRow[],
   pager: Pick<ProjectCardPager, "loadUnread"> | undefined,
-  markRead: (threadKey: string) => Promise<boolean>,
-): Promise<boolean> {
-  let ok = true;
-  for (const launcher of launchers) {
-    const cards = await pager?.loadUnread(launcher.id, launcher.machine?.nodeId);
-    if (!cards) { ok = false; continue; }
-    for (const card of cards) if (card.unread && !(await markRead(threadKey(card.id, card.machine)))) ok = false;
+  markThreadsRead: (threadKeys: readonly string[]) => Promise<ReadonlySet<string>>,
+): Promise<readonly string[]> {
+  const failed = new Set<string>();
+  const rowOf = new Map<string, string>();
+  for (const { key, launchers } of rows) {
+    for (const launcher of launchers) {
+      const cards = await pager?.loadUnread(launcher.id, launcher.machine?.nodeId);
+      if (!cards) { failed.add(key); continue; }
+      for (const card of cards) if (card.unread) rowOf.set(threadKey(card.id, card.machine), key);
+    }
   }
-  return ok;
+  if (rowOf.size > 0) for (const thread of await markThreadsRead([...rowOf.keys()])) failed.add(rowOf.get(thread) ?? thread);
+  return [...failed];
 }
 
 /** A launcher hidden from Projects leaves its launched threads there as rows of their own, so they must be loaded. */

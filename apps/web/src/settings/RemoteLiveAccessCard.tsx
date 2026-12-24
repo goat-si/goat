@@ -10,11 +10,8 @@ import { FAINT, MUTED, text } from "../providers/ui.tsx";
 import {
   CARD_STYLE,
   CardHeader,
-  SEGMENT_TRACK,
   SettingRow,
   StatusPill,
-  disabledStyle,
-  segmentButtonStyle,
 } from "./projects/styles.tsx";
 import {
   LIVE_ACCESS_MODES,
@@ -148,7 +145,7 @@ export function RemoteLiveAccessCard({
         const shown = live ? (pending?.surface === surface ? pending.mode : values[surface]) : null;
         return (
           <SettingRow key={surface} first={rowIndex === 0} label={label} description={t(SURFACE_KEYS[surface].hint)}>
-            <div role="radiogroup" aria-label={label} data-live-access-surface={surface} style={SEGMENT_TRACK}>
+            <div role="radiogroup" aria-label={label} data-live-access-surface={surface} className="goat2-segmented">
               {LIVE_ACCESS_MODES.map((mode, index) => {
                 const selected = shown === mode;
                 return (
@@ -165,7 +162,7 @@ export function RemoteLiveAccessCard({
                     data-live-access-option={mode}
                     onKeyDown={(event) => onKeyDown(event, surface, index)}
                     onClick={() => choose(surface, mode)}
-                    style={{ ...segmentButtonStyle(selected), ...disabledStyle(!editable) }}
+                    className="goat2-segment"
                   >
                     {t(MODE_KEYS[mode])}
                   </button>

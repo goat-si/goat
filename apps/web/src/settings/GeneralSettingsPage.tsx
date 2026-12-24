@@ -127,7 +127,6 @@ export function GeneralSettingsMain({
       data-settings-page="general"
       data-general-tab={activeTab}
       style={{
-        backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))",
         display: "flex",
         flex: "1 1 0%",
         flexDirection: "column",
@@ -195,7 +194,6 @@ export function GeneralSettingsMain({
           key="general"
           data-settings-tab-panel="general"
           style={{
-            backgroundColor: "var(--surface-well, var(--background))",
             display: "flex",
             flex: "1 1 0%",
             flexDirection: "column",

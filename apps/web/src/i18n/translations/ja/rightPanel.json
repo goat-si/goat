@@ -42,6 +42,7 @@
   "rightPanel.shortcutsUnavailable": "この接続ではキーボードショートカットを変更できません。",
   "rightPanel.startThreadScriptHelp": "メッセージを送信してスレッドを開始し、ターミナルでプロジェクトスクリプトを実行してください。",
   "rightPanel.startThreadToRun": "「{name}」を実行するにはスレッドを開始",
+  "rightPanel.startTitle": "チャットの横に開く",
   "rightPanel.tabSleeping": "メモリ節約のためスリープ中",
   "rightPanel.tabs": "パネルのタブ",
   "rightPanel.terminalNumber": "ターミナル {number}",

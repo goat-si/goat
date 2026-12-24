@@ -444,6 +444,7 @@
   "desktop.updates.installFailedDescription": "Update{version} konnte nicht installiert werden. {message}",
   "desktop.updates.installInstallerAction": "Installieren & neu starten…",
   "desktop.updates.lastInstallBlocked": "Update v{version} wurde nicht installiert, weil {process} noch aus dem GOAT-Ordner lief. Beenden Sie es oder beenden Sie es im Task-Manager und installieren Sie das Update dann erneut.",
+  "desktop.updates.lastInstallBusy": "Update v{version} wurde nicht installiert, weil eine andere Installation oder Deinstallation von GOAT lief oder gerade beendet war. Suchen Sie erneut nach Updates.",
   "desktop.updates.lastInstallCustomFolder": "Update v{version} wurde nicht installiert, weil GOAT in einem benutzerdefinierten Ordner liegt, den ein Update nicht ersetzen kann: {folder}. Deinstallieren Sie GOAT und führen Sie dann das neue Installationsprogramm aus.",
   "desktop.updates.lastInstallFailed": "Update v{version} wurde nicht installiert (Exitcode des Installationsprogramms: {code}). Ihre installierte Version wurde nicht geändert.",
   "desktop.updates.lastInstallHelperError": "Update v{version} wurde nicht installiert: {detail}. Ihre installierte Version wurde nicht geändert.",
