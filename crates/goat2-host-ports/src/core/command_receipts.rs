@@ -864,7 +864,12 @@ mod tests {
             error.message,
             "The folder may have been made. Check the folder before trying again."
         );
-        let browsed = json!({"type":"create_directory","clientRequestId":"b","parentPath":"/srv/","name":"app"});
+        let (parent, full) = if cfg!(windows) {
+            (r"C:\srv\", r"C:\srv\app")
+        } else {
+            ("/srv/", "/srv/app")
+        };
+        let browsed = json!({"type":"create_directory","clientRequestId":"b","parentPath":parent,"name":"app"});
         assert!(
             reserve_pr_write(&keys, "browsed", &browsed)
                 .await
@@ -874,7 +879,7 @@ mod tests {
         let value = CommandValue {
             directory_created: Some(Box::new(goat2_contracts::browse::DirectoryBrowseEntry {
                 name: "app".into(),
-                full_path: "/srv/app".into(),
+                full_path: full.into(),
             })),
             ..Default::default()
         };
@@ -892,7 +897,7 @@ mod tests {
                 )
             })
             .unwrap();
-        assert!(!saved.contains("/srv") && !saved.contains("app"), "{saved}");
+        assert!(!saved.contains("srv") && !saved.contains("app"), "{saved}");
         let Some(Found::Replay(replayed)) = lookup(&keys, "browsed", &browsed).await.unwrap()
         else {
             panic!("the receipt answers the retry");
