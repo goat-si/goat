@@ -166,6 +166,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         let cursorStore = cardCursorStore ?? (enableNetworkMonitor ? .liveDefault(bundleIdentifier: identity.bundleIdentifier) : .inMemory())
         self.frames = LiveGoatCoreClientFrames(cardCursorStore: cursorStore)
         self.cachedHotShellSnapshot = self.hotShellStore.readSync()
+        if let saved = self.cachedHotShellSnapshot { self.frames.catalog.awaitSavedMachines(saved.machines.map(\.id)) }
         self.suspensionParticipant = NativeClientSuspensionParticipant(bridge: bridge)
         self.reconnectBaseDelaySeconds = max(0.01, reconnectBaseDelaySeconds)
         self.reconnectMaxDelaySeconds = max(self.reconnectBaseDelaySeconds, reconnectMaxDelaySeconds)

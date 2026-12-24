@@ -84,8 +84,8 @@ final class ReviewGitPRVisualParityTests: XCTestCase {
             "ThreadReviewScreen must use RN's point.topleft.down.curvedto.point.bottomright.up symbol"
         )
         XCTAssertTrue(source.contains("point.topleft.down.curvedto.point.bottomright.up"))
-        XCTAssertTrue(source.contains("Section(\"Git controls\")"))
-        XCTAssertTrue(source.contains("Section(\"Select diff\")"))
+        XCTAssertTrue(source.contains("Section(GoatL10n.sourceText(\"Git controls\"))"))
+        XCTAssertTrue(source.contains("Section(GoatL10n.sourceText(\"Select diff\"))"))
         XCTAssertTrue(source.contains("ToolbarItemGroup(placement: trailingToolbarPlacement)"))
     }
 

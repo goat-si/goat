@@ -22,14 +22,14 @@ public struct ThreadReviewFileNavigatorView: View {
     }
 
     private var subtitleText: String {
-        "\(files.count) file\(files.count == 1 ? "" : "s")"
+        files.count == 1 ? GoatL10n.sourceText("1 file") : GoatL10n.sourceText("\(files.count) files")
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if showsHeader {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Changed files")
+                    Text(GoatL10n.sourceText("Changed files"))
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(palette.foreground.color)
                     Text(subtitleText)

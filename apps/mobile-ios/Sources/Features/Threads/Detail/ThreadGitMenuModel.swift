@@ -58,40 +58,47 @@ public struct ThreadChromeAlert: Identifiable, Sendable, Equatable {
     }
 
     /// RN `ThreadGitControls.tsx:273-276`.
-    public static let chooseFeatureBranch = ThreadChromeAlert(
-        title: "Choose a feature branch",
-        message: "Switch branches before publishing changes from this draft."
-    )
+    public static var chooseFeatureBranch: ThreadChromeAlert {
+        ThreadChromeAlert(
+            title: GoatL10n.sourceText("Choose a feature branch"),
+            message: GoatL10n.sourceText("Switch branches before publishing changes from this draft.")
+        )
+    }
 
     /// RN `ThreadGitControls.tsx:242-245`.
     public static func noOpenChangeRequest(_ terms: ChangeRequestTerminology) -> ThreadChromeAlert {
-        ThreadChromeAlert(title: "No open \(terms.shortLabel)", message: "This branch does not have an open \(terms.singular).")
+        ThreadChromeAlert(title: GoatL10n.sourceText("No open \(terms.shortLabel)"), message: GoatL10n.sourceText("This branch does not have an open \(terms.singular)."))
     }
 
     /// RN `ThreadGitControls.tsx:248-252`.
     public static func unableToOpenChangeRequest(_ terms: ChangeRequestTerminology) -> ThreadChromeAlert {
-        ThreadChromeAlert(title: "Unable to open \(terms.shortLabel)", message: "The \(terms.singular) could not be opened.")
+        ThreadChromeAlert(title: GoatL10n.sourceText("Unable to open \(terms.shortLabel)"), message: GoatL10n.sourceText("The \(terms.singular) could not be opened."))
     }
 }
 
 /// RN `GIT_PULL_UNAVAILABLE_HINT` (`git/gitPullAvailability.ts:9`).
-public let threadGitPullUnavailableHint = "Branch is behind upstream. Pull or rebase in a terminal first."
+public var threadGitPullUnavailableHint: String { GoatL10n.sourceText("Branch is behind upstream. Pull or rebase in a terminal first.") }
 
 /// Pure port of the thread header's Git rules (RN `ThreadGitControls.tsx`, `ThreadGitControls.logic.ts`,
 /// `packages/goat2-client/runtime/state/gitActions.ts`).
 public enum ThreadGitMenuLogic {
+    /// "a PR" in an English sentence. Other languages take the name without the article.
+    private static func named(_ terms: ChangeRequestTerminology) -> String {
+        GoatSupportedLocale.resolve(from: GoatL10n.activeLocale) == .en ? terms.shortLabelWithArticle : terms.shortLabel
+    }
+
     /// RN `compactMenuStatus` (`ThreadGitControls.tsx:42-70`).
     public static func compactMenuStatus(_ status: ThreadGitStatusSummary?) -> String {
-        guard let status else { return "Checking status" }
-        guard status.isRepo else { return "Not a repo" }
+        guard let status else { return GoatL10n.sourceText("Checking status") }
+        guard status.isRepo else { return GoatL10n.sourceText("Not a repo") }
         var parts: [String] = []
         if status.hasWorkingTreeChanges {
-            parts.append("\(status.changedFileCount) changed")
+            parts.append(GoatL10n.sourceText("\(status.changedFileCount) changed"))
         } else if status.aheadCount == 0 && status.behindCount == 0 {
-            parts.append("Clean")
+            parts.append(GoatL10n.sourceText("Clean"))
         }
-        if status.aheadCount > 0 { parts.append("\(status.aheadCount) ahead") }
-        if status.behindCount > 0 { parts.append("\(status.behindCount) behind") }
+        if status.aheadCount > 0 { parts.append(GoatL10n.sourceText("\(status.aheadCount) ahead")) }
+        if status.behindCount > 0 { parts.append(GoatL10n.sourceText("\(status.behindCount) behind")) }
         if let pr = status.openChangeRequest {
             parts.append("\(status.terminology.shortLabel) #\(pr.number)")
         }
@@ -121,10 +128,10 @@ public enum ThreadGitMenuLogic {
         hasOriginRemote: Bool
     ) -> ThreadGitQuickAction {
         if isBusy {
-            return ThreadGitQuickAction(label: "Commit", disabled: true, kind: .showHint, hint: "Git action in progress.")
+            return ThreadGitQuickAction(label: GoatL10n.sourceText("Commit"), disabled: true, kind: .showHint, hint: GoatL10n.sourceText("Git action in progress."))
         }
         guard let status else {
-            return ThreadGitQuickAction(label: "Commit", disabled: true, kind: .showHint, hint: "Git status is unavailable.")
+            return ThreadGitQuickAction(label: GoatL10n.sourceText("Commit"), disabled: true, kind: .showHint, hint: GoatL10n.sourceText("Git status is unavailable."))
         }
         let terms = status.terminology
         let hasOpenPR = status.openChangeRequest != nil
@@ -132,63 +139,63 @@ public enum ThreadGitMenuLogic {
         let isBehind = status.behindCount > 0
         let hasDefaultBranchDelta = (status.aheadOfDefaultCount ?? status.aheadCount) > 0
         let prefersPlainPush = hasOpenPR || isDefaultBranch || !status.canCreateChangeRequest
-        let viewPR = ThreadGitQuickAction(label: "View \(terms.shortLabel)", disabled: false, kind: .openChangeRequest)
+        let viewPR = ThreadGitQuickAction(label: GoatL10n.sourceText("View \(terms.shortLabel)"), disabled: false, kind: .openChangeRequest)
 
         guard status.refName != nil else {
             return ThreadGitQuickAction(
-                label: "Commit", disabled: true, kind: .showHint,
-                hint: "Create and checkout a branch before pushing or opening \(terms.shortLabelWithArticle)."
+                label: GoatL10n.sourceText("Commit"), disabled: true, kind: .showHint,
+                hint: GoatL10n.sourceText("Create and checkout a branch before pushing or opening \(named(terms)).")
             )
         }
         if status.hasWorkingTreeChanges {
             if isBehind || (!status.hasUpstream && !hasOriginRemote) {
-                return ThreadGitQuickAction(label: "Commit", disabled: false, kind: .runAction(.commit))
+                return ThreadGitQuickAction(label: GoatL10n.sourceText("Commit"), disabled: false, kind: .runAction(.commit))
             }
             if prefersPlainPush {
-                return ThreadGitQuickAction(label: "Commit & push", disabled: false, kind: .runAction(.commitPush))
+                return ThreadGitQuickAction(label: GoatL10n.sourceText("Commit & push"), disabled: false, kind: .runAction(.commitPush))
             }
             return ThreadGitQuickAction(
-                label: "Commit, push & \(terms.shortLabel)", disabled: false, kind: .runAction(.commitPushPR)
+                label: GoatL10n.sourceText("Commit, push & \(terms.shortLabel)"), disabled: false, kind: .runAction(.commitPushPR)
             )
         }
         if !status.hasUpstream {
             if !hasOriginRemote {
                 if hasOpenPR && !isAhead { return viewPR }
                 return ThreadGitQuickAction(
-                    label: "Push", disabled: true, kind: .showHint,
-                    hint: "Add an \"origin\" remote before pushing or creating \(terms.shortLabelWithArticle)."
+                    label: GoatL10n.sourceText("Push"), disabled: true, kind: .showHint,
+                    hint: GoatL10n.sourceText("Add an \"origin\" remote before pushing or creating \(named(terms)).")
                 )
             }
             if !isAhead {
                 if hasOpenPR { return viewPR }
-                return ThreadGitQuickAction(label: "Push", disabled: true, kind: .showHint, hint: "No local commits to push.")
+                return ThreadGitQuickAction(label: GoatL10n.sourceText("Push"), disabled: true, kind: .showHint, hint: GoatL10n.sourceText("No local commits to push."))
             }
             if prefersPlainPush {
-                return ThreadGitQuickAction(label: "Push", disabled: false, kind: .runAction(.push))
+                return ThreadGitQuickAction(label: GoatL10n.sourceText("Push"), disabled: false, kind: .runAction(.push))
             }
-            return ThreadGitQuickAction(label: "Push & create \(terms.shortLabel)", disabled: false, kind: .runAction(.createPR))
+            return ThreadGitQuickAction(label: GoatL10n.sourceText("Push & create \(terms.shortLabel)"), disabled: false, kind: .runAction(.createPR))
         }
         if isAhead && isBehind {
             return ThreadGitQuickAction(
-                label: "Sync branch", disabled: true, kind: .showHint,
-                hint: "Branch has diverged from upstream. Rebase/merge first."
+                label: GoatL10n.sourceText("Sync branch"), disabled: true, kind: .showHint,
+                hint: GoatL10n.sourceText("Branch has diverged from upstream. Rebase/merge first.")
             )
         }
         if isBehind {
-            return ThreadGitQuickAction(label: "Pull", disabled: false, kind: .runPull)
+            return ThreadGitQuickAction(label: GoatL10n.sourceText("Pull"), disabled: false, kind: .runPull)
         }
         if isAhead {
             if prefersPlainPush {
-                return ThreadGitQuickAction(label: "Push", disabled: false, kind: .runAction(.push))
+                return ThreadGitQuickAction(label: GoatL10n.sourceText("Push"), disabled: false, kind: .runAction(.push))
             }
-            return ThreadGitQuickAction(label: "Push & create \(terms.shortLabel)", disabled: false, kind: .runAction(.createPR))
+            return ThreadGitQuickAction(label: GoatL10n.sourceText("Push & create \(terms.shortLabel)"), disabled: false, kind: .runAction(.createPR))
         }
         if hasOpenPR { return viewPR }
         if hasDefaultBranchDelta && !isDefaultBranch && status.canCreateChangeRequest {
-            return ThreadGitQuickAction(label: "Create \(terms.shortLabel)", disabled: false, kind: .runAction(.createPR))
+            return ThreadGitQuickAction(label: GoatL10n.sourceText("Create \(terms.shortLabel)"), disabled: false, kind: .runAction(.createPR))
         }
         return ThreadGitQuickAction(
-            label: "Commit", disabled: true, kind: .showHint, hint: "Branch is up to date. No action needed."
+            label: GoatL10n.sourceText("Commit"), disabled: true, kind: .showHint, hint: GoatL10n.sourceText("Branch is up to date. No action needed.")
         )
     }
 
@@ -198,8 +205,8 @@ public enum ThreadGitMenuLogic {
         let status = snapshot.gitStatus
         if status?.isRepo == false {
             return ThreadGitQuickAction(
-                label: "Git unavailable", disabled: true, kind: .showHint,
-                hint: "This workspace is not a git repository."
+                label: GoatL10n.sourceText("Git unavailable"), disabled: true, kind: .showHint,
+                hint: GoatL10n.sourceText("This workspace is not a git repository.")
             )
         }
         var action = resolveQuickAction(
@@ -217,7 +224,7 @@ public enum ThreadGitMenuLogic {
         case .openChangeRequest, .showHint: writes = false
         }
         let disabledReason = snapshot.gitWriteDisabledReason
-            ?? (snapshot.canWriteSourceControl ? nil : "This connection cannot change source control.")
+            ?? (snapshot.canWriteSourceControl ? nil : GoatL10n.sourceText("This connection cannot change source control."))
         if writes, let disabledReason {
             action = ThreadGitQuickAction(label: action.label, disabled: true, kind: action.kind, hint: disabledReason)
         }
@@ -226,7 +233,7 @@ public enum ThreadGitMenuLogic {
 
     /// RN `quickActionHint` (`ThreadGitControls.tsx:221-223`).
     public static func quickActionHint(_ action: ThreadGitQuickAction) -> String? {
-        action.disabled ? (action.hint ?? "This action is unavailable.") : nil
+        action.disabled ? (action.hint ?? GoatL10n.sourceText("This action is unavailable.")) : nil
     }
 
     /// RN `quickActionIcon` (`ThreadGitControls.tsx:225-234`).
@@ -276,7 +283,7 @@ public enum ThreadGitMenuLogic {
         available: Set<ThreadChromeActionKind>
     ) -> [ThreadMenuEntry] {
         let isRepo = snapshot.gitStatus?.isRepo ?? true
-        let afterFirstMessage = "Available after the first message"
+        let afterFirstMessage = GoatL10n.sourceText("Available after the first message")
         let quick = quickAction(for: snapshot)
         var entries = [
             ThreadMenuEntry(
@@ -301,8 +308,8 @@ public enum ThreadGitMenuLogic {
         if available.contains(.openReview) {
             entries.append(ThreadMenuEntry(
                 id: "git-review",
-                title: "Review changes",
-                subtitle: snapshot.hasThread ? "Turn diffs and worktree changes" : afterFirstMessage,
+                title: GoatL10n.sourceText("Review changes"),
+                subtitle: snapshot.hasThread ? GoatL10n.sourceText("Turn diffs and worktree changes") : afterFirstMessage,
                 symbol: "text.bubble",
                 disabled: !isRepo || !snapshot.hasThread,
                 action: .openReview
@@ -311,8 +318,8 @@ public enum ThreadGitMenuLogic {
         if snapshot.mergeBackAvailable && available.contains(.mergeBack) {
             entries.append(ThreadMenuEntry(
                 id: "git-merge-back",
-                title: "Merge back to source",
-                subtitle: "Bring this thread's latest turn into its source",
+                title: GoatL10n.sourceText("Merge back to source"),
+                subtitle: GoatL10n.sourceText("Bring this thread's latest turn into its source"),
                 symbol: "arrow.triangle.merge",
                 action: .mergeBack
             ))
@@ -320,8 +327,8 @@ public enum ThreadGitMenuLogic {
         if available.contains(.openGitOverview) {
             entries.append(ThreadMenuEntry(
                 id: "git-more",
-                title: "More",
-                subtitle: snapshot.hasThread ? "Commit, files, branches" : afterFirstMessage,
+                title: GoatL10n.sourceText("More"),
+                subtitle: snapshot.hasThread ? GoatL10n.sourceText("Commit, files, branches") : afterFirstMessage,
                 symbol: "ellipsis",
                 disabled: !snapshot.hasThread,
                 action: .openGitOverview

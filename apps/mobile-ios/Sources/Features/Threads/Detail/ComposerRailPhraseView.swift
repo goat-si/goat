@@ -4,6 +4,7 @@ import SwiftUI
 enum ComposerRailSlot: Equatable, Sendable {
     case speedBolts(Int)
     case provider
+    case account(String)
     case modelLabel(String)
     case infinitySymbol
     case effortLabel(String)
@@ -23,6 +24,7 @@ struct ComposerRailPhraseView: View {
             result.append(.provider)
         }
         if !iconOnly {
+            if let name = phrase.accountName { result.append(.account(name)) }
             result.append(.modelLabel(phrase.modelLabel))
             if phrase.boltCount > 0 {
                 result.append(.speedBolts(phrase.boltCount))
@@ -59,13 +61,15 @@ struct ComposerRailPhraseView: View {
                 tint: palette.iconMuted.color
             )
         case .provider:
-            GoatProviderGlyph(
-                provider: phrase.providerLabel,
-                size: iconOnly ? 16 : 14,
-                renderingMode: .monochrome,
-                decorative: true
-            )
-            .foregroundStyle(palette.icon.color)
+            ComposerProviderMark(account: phrase.account, size: iconOnly ? 16 : 14, surface: palette.card.color)
+        case .account(let name):
+            Text(name)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(palette.foregroundMuted.color)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: 88, alignment: .leading)
+                .fixedSize(horizontal: true, vertical: false)
         case .modelLabel(let text):
             Text(text)
                 .font(GoatTokens.Typography.badge)

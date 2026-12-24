@@ -313,11 +313,22 @@ extension NewTaskFlowStore {
     /// first model (not exact, the notice says the default is used).
     func resolveLinkedModel(environmentId: String, provider: String, model: String?) -> (model: ComposerModelOption, exact: Bool)? {
         let models = context?.modelsByEnvironment[environmentId]?.models ?? []
-        let providerModels = models.filter { $0.providerLabel.lowercased() == provider.lowercased() }
+        let providerModels = Self.linkedModels(models, provider: provider)
         if let model, let exact = providerModels.first(where: { $0.id == model || $0.displayName == model }) {
             return (exact, true)
         }
         guard let first = providerModels.first else { return nil }
         return (first, model == nil)
+    }
+
+    /// A link names an account, a driver ("claudeAgent") or a shown name, in that order. A paused account takes no new work.
+    nonisolated static func linkedModels(_ models: [ComposerModelOption], provider: String) -> [ComposerModelOption] {
+        let name = provider.lowercased(), open = models.filter { !$0.isProviderPaused }
+        let keys: [(ComposerModelOption) -> String?] = [{ $0.providerInstanceID }, { $0.providerDriver }, { $0.providerLabel }]
+        for key in keys {
+            let found = open.filter { key($0)?.lowercased() == name }
+            if !found.isEmpty { return found }
+        }
+        return []
     }
 }

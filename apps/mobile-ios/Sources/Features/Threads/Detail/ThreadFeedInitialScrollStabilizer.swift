@@ -59,8 +59,8 @@ enum ChatFeedTailPlacement: Equatable, Sendable {
     func isStranded(following: Bool, pastEnd: Bool) -> Bool {
         switch self {
         case .settled, .belowViewport: false
-        case .aboveEmptySpace: true
-        case .missing: following || pastEnd
+        // A gap under the last row is no reason to move a reader who left the end, unless the offset is past the content.
+        case .aboveEmptySpace, .missing: following || pastEnd
         }
     }
 }
@@ -196,11 +196,6 @@ extension ThreadFeedScrollTracker {
     func animatedScrollEnded() {
         guard userScrolling, !tailPlacement.isAtEnd else { return }
         endFollow.geometryChanged(nearBottom: false, userScrolling: true)
-    }
-
-    func takeGrowth() -> Bool {
-        defer { grewWhileFollowing = false }
-        return grewWhileFollowing
     }
 }
 

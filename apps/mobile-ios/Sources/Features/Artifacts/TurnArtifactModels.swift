@@ -19,8 +19,8 @@ public enum GoatArtifactKind: String, Sendable, Equatable, Hashable, CaseIterabl
         case .markdown: "Markdown"
         case .svg: "SVG"
         case .mermaid: "Mermaid"
-        case .chartJson: "Chart"
-        case .code: "Code"
+        case .chartJson: GoatL10n.sourceText("Chart")
+        case .code: GoatL10n.sourceText("Code")
         }
     }
     public var sfSymbol: String {
@@ -49,10 +49,10 @@ public enum GoatArtifactChangeStatus: String, Sendable, Equatable, Hashable, Cod
     case created, updated, saved, offline
     public var quietLabel: String {
         switch self {
-        case .created: "Created"
-        case .updated: "Updated"
-        case .saved: "Saved"
-        case .offline: "Offline"
+        case .created: GoatL10n.sourceText("Created")
+        case .updated: GoatL10n.sourceText("Updated")
+        case .saved: GoatL10n.sourceText("Saved")
+        case .offline: GoatL10n.sourceText("Offline")
         }
     }
 }
@@ -82,11 +82,11 @@ public struct GoatTurnArtifactItem: Sendable, Equatable, Hashable, Identifiable 
     }
 
     public var detailSummary: String {
-        guard isResolved else { return "Finding artifact…" }
+        guard isResolved else { return GoatL10n.sourceText("Finding artifact…") }
         var parts = [kind.displayLabel]
         if let version {
             parts.append("v\(version)")
-            if let latestVersion, latestVersion > version { parts.append("v\(latestVersion) latest") }
+            if let latestVersion, latestVersion > version { parts.append(GoatL10n.sourceText("v\(latestVersion) latest")) }
         }
         if let machineName, !machineName.isEmpty { parts.append(machineName) }
         return parts.joined(separator: " · ")

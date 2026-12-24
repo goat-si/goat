@@ -252,7 +252,7 @@ struct LibrarySearchField: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Clear search")
+                .accessibilityLabel(GoatL10n.sourceText("Clear search"))
             }
         }
         .padding(.horizontal, 12)
