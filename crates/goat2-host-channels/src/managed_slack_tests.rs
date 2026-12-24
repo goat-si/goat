@@ -82,7 +82,11 @@ struct UnexpectedInbound;
 
 #[async_trait]
 impl UnifiedChannelInboundSink for UnexpectedInbound {
-    async fn deliver_inbound(&self, _: UnifiedInboundMessage) -> Result<ThreadId, String> {
+    async fn deliver_inbound(
+        &self,
+        _: UnifiedInboundMessage,
+        _: OnAccepted<'_>,
+    ) -> Result<ThreadId, String> {
         panic!("revocation events cannot deliver messages")
     }
 }
