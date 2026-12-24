@@ -29,6 +29,7 @@ import { sanitizeMediaErrorMessage } from "../../media-gen/studio.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import { downloadMediaItem } from "../../media-gen/api.ts";
 import { useMediaFileSrc } from "../../media-gen/useMediaFileSrc.ts";
+import { EmptyState } from "../../components/ui/empty.tsx";
 
 export interface MediaGalleryActions {
   readonly onOpen: (item: MediaLibraryItem) => void;
@@ -410,28 +411,28 @@ export function MediaGalleryEmpty({
   const starters = [t("mediaGen.empty.starter1"), t("mediaGen.empty.starter2"), t("mediaGen.empty.starter3")];
   return (
     <div className="ms-empty" data-media-empty="" data-goat-view-enter="">
-      <span className="ms-empty-mark">
-        <GalleryIcon className="size-6" />
-      </span>
-      <p className="ms-empty-title">{filtered ? t("mediaGen.empty.filtered") : t("mediaGen.empty.title")}</p>
-      <p className="ms-empty-sub">
-        {filtered ? t("mediaGen.empty.filteredSubtitle") : t("mediaGen.empty.subtitle")}
-      </p>
-      {filtered ? (
-        onShowAll ? (
-          <button type="button" className="ms-pill" data-media-show-all="" onClick={onShowAll}>
-            {t("mediaGen.empty.showAll")}
-          </button>
-        ) : null
-      ) : (
-        <div className="ms-starters">
-          {starters.map((prompt) => (
-            <button key={prompt} type="button" className="ms-pill" data-media-starter="" onClick={() => onStarter(prompt)}>
-              {prompt}
+      <EmptyState
+        icon={<GalleryIcon className="size-6" />}
+        title={filtered ? t("mediaGen.empty.filtered") : t("mediaGen.empty.title")}
+        description={filtered ? t("mediaGen.empty.filteredSubtitle") : t("mediaGen.empty.subtitle")}
+        wide
+      >
+        {filtered ? (
+          onShowAll ? (
+            <button type="button" className="ms-pill" data-media-show-all="" onClick={onShowAll}>
+              {t("mediaGen.empty.showAll")}
             </button>
-          ))}
-        </div>
-      )}
+          ) : null
+        ) : (
+          <div className="ms-starters">
+            {starters.map((prompt) => (
+              <button key={prompt} type="button" className="ms-pill" data-media-starter="" onClick={() => onStarter(prompt)}>
+                {prompt}
+              </button>
+            ))}
+          </div>
+        )}
+      </EmptyState>
     </div>
   );
 }

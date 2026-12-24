@@ -85,15 +85,19 @@ const NOTICE_BOX_STYLE: CSSProperties = {
   flexDirection: "column",
   gap: 6,
 };
-const ENTITLEMENT_CHIP_STYLE: CSSProperties = {
+const PLAN_NAME_STYLE: CSSProperties = {
+  backgroundColor: "var(--surface-code-well)",
+  border: "1px solid var(--border-subtle)",
+  borderRadius: 999,
+  padding: "2px 9px",
+  whiteSpace: "nowrap",
+  ...text(12, MUTED, 500),
+};
+const ENTITLEMENT_STYLE: CSSProperties = {
   display: "inline-flex",
   alignItems: "center",
   gap: 5,
-  backgroundColor: "var(--goat2-surface-subtle)",
-  border: "1px solid var(--goat2-border)",
-  borderRadius: 999,
-  padding: "2px 9px",
-  ...text(12, INK, 500),
+  ...text(12, MUTED),
 };
 const ICON_BUTTON: CSSProperties = {
   backgroundColor: "transparent",
@@ -434,14 +438,14 @@ export function AccountProfileCard({
             ) : null}
             {effectiveSession.profile.plan ? (
               <SettingRow label={webT("settings.account.planLabel")}>
-                <StatusPill label={effectiveSession.profile.plan.name} tone="info" />
+                <span data-account-plan="" style={PLAN_NAME_STYLE}>{effectiveSession.profile.plan.name}</span>
               </SettingRow>
             ) : null}
             {effectiveSession.profile.plan?.entitlements && effectiveSession.profile.plan.entitlements.length > 0 ? (
               <SettingRow label={webT("settings.account.entitlementsLabel")}>
-                <div data-account-entitlements="" style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                <div data-account-entitlements="" style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
                   {effectiveSession.profile.plan.entitlements.map((entitlement) => (
-                    <span key={entitlement} style={ENTITLEMENT_CHIP_STYLE}>
+                    <span key={entitlement} style={ENTITLEMENT_STYLE}>
                       <ShieldCheckIcon size={12} style={{ color: MUTED, flexShrink: 0 }} />
                       <span>{entitlement}</span>
                     </span>

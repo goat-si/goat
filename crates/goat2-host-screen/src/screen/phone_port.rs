@@ -593,6 +593,22 @@ pub trait PhoneEngine: Send + Sync {
     /// global emergency stop so `device_id` can observe and re-claim control again).
     async fn resume_device(&self, _device_id: &str) {}
 
+    /// Follows a resume seen in the device list. It may be older than the latest stop, so an engine
+    /// with stops of its own must not end one here.
+    async fn follow_device_resume(&self, device_id: &str) {
+        self.resume_device(device_id).await;
+    }
+
+    /// Stops every device because device support was turned off.
+    async fn stop_for_device_support_off(&self) -> Value {
+        self.emergency_stop_all().await
+    }
+
+    /// Device support is on again: ends the stop from turning it off, and no other.
+    async fn resume_after_device_support_on(&self) {
+        let _ = self.resume_all().await;
+    }
+
     /// Propagates a host-side global emergency-stop resume across all managed phone devices.
     async fn resume_all(&self) -> Value {
         serde_json::json!({ "resumed": false })
@@ -643,6 +659,17 @@ pub trait PhoneEngine: Send + Sync {
     /// Clears only ephemeral transition pause state after an emulator/simulator session closes or
     /// shuts down (#6793), never clearing operator pause, human takeover, or emergency stop.
     async fn clear_ephemeral_pause(&self, _device_id: &str) {}
+
+    /// Why `device_id` is paused, as [goat2_phone::PauseSource] names it.
+    fn pause_source(&self, _device_id: &str) -> Option<&'static str> {
+        None
+    }
+
+    /// Ends the pause of an emulator or simulator that works, when no person is known to have paused
+    /// it. Never that of a physical phone. True when it ended. `may_start` allows starting the sidecar for it.
+    async fn recover_transition_pause(&self, _device_id: &str, _may_start: bool) -> bool {
+        false
+    }
 
     /// A person touched or typed on `device_id` (live preview or its input socket). Agent
     /// mutations on that phone then yield (see [crate::screen::collab]). Returns true when the

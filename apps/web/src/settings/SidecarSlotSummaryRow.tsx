@@ -10,7 +10,7 @@ const ROW_CSS = [
   "[data-sidecar-summary-row] summary { list-style: none; cursor: pointer; }",
   "[data-sidecar-summary-row] summary::-webkit-details-marker { display: none; }",
   "[data-sidecar-summary-row] details[open] [data-sidecar-chevron] { transform: rotate(90deg); }",
-  "[data-sidecar-summary-row] summary:focus-visible { outline: 2px solid var(--signal-needs); outline-offset: 2px; }",
+  "[data-sidecar-summary-row] summary:focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: 2px; }",
 ].join(" ");
 
 const STATE_KEY: Record<SidecarSlotState | "disabled", WebTranslationKey> = {

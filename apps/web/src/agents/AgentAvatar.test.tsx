@@ -232,7 +232,7 @@ describe('AgentAvatar', () => {
     expect(waiting.querySelector('[data-agent-avatar="waiting"]')).not.toBeNull()
     const waitingDot = waiting.querySelector<HTMLElement>('[data-agent-avatar-status="waiting"]')
     expect(waitingDot).not.toBeNull()
-    expect(waitingDot?.style.backgroundColor).toContain('var(--goat2-accent-blue, #0169CC)')
+    expect(waitingDot?.style.backgroundColor).toContain('var(--signal-needs)')
 
     const failed = render(
       createElement(AgentAvatar, {
@@ -254,10 +254,10 @@ describe('AgentAvatar', () => {
     expect(idle.querySelector('[data-agent-avatar-status]')).toBeNull()
   })
 
-  it('keeps NeedsYouDot exported with the semantic accent-blue token', () => {
+  it('keeps NeedsYouDot exported with the needs-you signal token', () => {
     const host = render(createElement(NeedsYouDot))
     const dot = host.querySelector<HTMLElement>('[data-needs-you-dot]')
     expect(dot).not.toBeNull()
-    expect(dot?.style.backgroundColor).toContain('var(--goat2-accent-blue, #0169CC)')
+    expect(dot?.style.backgroundColor).toContain('var(--signal-needs)')
   })
 })

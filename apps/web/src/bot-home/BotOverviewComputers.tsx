@@ -64,7 +64,7 @@ function stateText(kind: StateKind, live: boolean, copy: BotHomeCopy): string {
 function dotColor(kind: StateKind, live: boolean): string {
   if (!live) return GREY_DOT;
   if (kind === "online") return "var(--goat2-fleet-online, #34C759)";
-  if (kind === "update_needed" || kind === "blocked") return "var(--goat2-accent-blue, #0169CC)";
+  if (kind === "update_needed" || kind === "blocked") return "var(--signal-needs)";
   return GREY_DOT;
 }
 
@@ -111,7 +111,7 @@ function ComputersSkeleton({ label }: { readonly label: string }) {
 
 function Tag({ label }: { readonly label: string }) {
   return (
-    <span className="bh-chip" data-tone="compact" data-chrome-chip="role" data-computer-tag="">
+    <span className="bh-fact" data-computer-tag="">
       {label}
     </span>
   );
@@ -221,7 +221,7 @@ export function BotOverviewComputers({ snapshot, unavailable, connection, onMana
           </h3>
           {/* One computer says its state on its own row; the count is for two or more. */}
           {live && rows.length > 1 ? (
-            <span className="bh-chip" data-tone="compact" data-chrome-chip="count" data-computers-count="">
+            <span data-computers-count="" className="bh-section-count">
               {fillCopy(copy.computersOnlineCount, { online, total: rows.length })}
             </span>
           ) : (

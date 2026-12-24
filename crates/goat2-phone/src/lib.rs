@@ -20,6 +20,8 @@ mod companion;
 mod cover;
 mod engine;
 #[cfg(all(test, unix))]
+mod false_pause_tests;
+#[cfg(all(test, unix))]
 mod fast_path_tests;
 #[cfg(test)]
 mod frontier_regression_tests;

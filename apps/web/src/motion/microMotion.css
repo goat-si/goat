@@ -68,7 +68,7 @@
 /* Calm static neutral skeleton bar matching BotTranscriptSkeleton (no infinite pulse/shimmer GPU burn). */
 .goat2-skeleton-bar {
   background-color: var(--goat2-surface-muted, var(--muted, rgb(128 128 136 / 12%)));
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   display: block;
 }
 

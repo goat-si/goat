@@ -584,7 +584,7 @@ describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
     expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refB).surfaces).toHaveLength(1);
     expect(document.querySelector("[data-thread-hover-preview-card]")?.textContent).toContain("1 skipped");
   });
-  it("renders at bottom-left (NOT top tab bar), shows #0169CC waiting dot when another thread needs attention, and opens hover preview card with jump", () => {
+  it("renders at bottom-left (NOT top tab bar), shows the needs-you dot when another thread needs attention, and opens hover preview card with jump", () => {
     vi.useFakeTimers();
     useRightPanelStore.getState().open(refA, "files");
 
@@ -629,10 +629,10 @@ describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
     const chip = surfaceContent?.querySelector<HTMLButtonElement>("[data-spaces-chip]");
     expect(chip).not.toBeNull();
 
-    // Waiting dot #0169CC is shown because background thread B needs attention.
+    // The needs-you dot is shown because background thread B needs attention.
     const dot = chip?.querySelector<HTMLElement>("[data-spaces-waiting-dot]");
     expect(dot).not.toBeNull();
-    expect(dot?.style.backgroundColor).toBe("var(--goat2-accent-blue, #0169CC)");
+    expect(dot?.style.backgroundColor).toBe("var(--signal-needs)");
 
     // Hovering chip opens ThreadHoverPreviewCard above chip with Waiting for you status and click-to-jump.
     act(() => {

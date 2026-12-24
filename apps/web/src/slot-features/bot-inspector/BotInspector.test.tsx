@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Bot inspector redesign: centered 54px hero face + name (no subtitle or top-right Edit button), centered 3-way
+// Bot inspector redesign: centered 56px hero face + name (no subtitle or top-right Edit button), centered 3-way
 // segmented pill ([ Activity | Library | ⚙ ]) with roving-tabindex arrow/Home/End navigation, grouped rounded cards in
 // Activity with zero footnote prose underneath Computers and a quiet bottom collapsible Suggested section (collapsed by
 // default), lazy Library tab (D6), and inline Settings tab (Identity + Configuration cards).
@@ -24,11 +24,13 @@ const q = (root: ParentNode, sel: string) => root.querySelector<HTMLElement>(sel
 const qa = (root: ParentNode, sel: string) => [...root.querySelectorAll<HTMLElement>(sel)];
 
 describe("inspector hero header and 3-way segmented tabs", () => {
-  it("renders a centered hero with 54px face and name, omitting the role subtitle and top-right Edit button", async () => {
+  it("renders a centered hero with 56px face and name, omitting the role subtitle and top-right Edit button", async () => {
     const { container } = await mountBotHome();
     const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
     const hero = q(panel, "[data-inspector-hero]")!;
     expect(hero).not.toBeNull();
+    // From 56 px a face looks at the pointer.
+    expect(q(hero, "[data-face]")?.dataset.faceTier).toBe("hero");
     expect(q(hero, "h2")?.textContent).toBe("Reviewer");
     expect(q(hero, "[data-inspector-role]")).toBeNull();
     expect(q(hero, "[data-inspector-edit]")).toBeNull();

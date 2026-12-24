@@ -1,7 +1,7 @@
 /* W3-Chat S2g + Neon Bot Chat UX & SVG Chips:
    Shared monochrome SVG chips, empty-state starter cards, table copy, message actions,
    unread pill & divider, document card & viewer, reply chip, and confirmed execution micro-chips.
-   Neutral ink controls on canvas tokens; color only on bot face, Needs-You dot, and #0169CC focus ring
+   Neutral ink controls on canvas tokens; color only on bot face, Needs-You dot (--signal-needs), and the focus ring
    (FE-COLOR-RESTRAINT-01); full 1px perimeters, never a one-sided bar (FE-SIDE-ACCENT-01);
    zero gradients (FE-GRADIENT-02); WCAG 2.2 AA contrast and prefers-reduced-motion support. */
 
@@ -558,7 +558,7 @@ html[data-theme-background] [data-bot-polish] [data-bot-calm-timeline] [data-thr
 [data-bot-polish] [data-bot-calm-timeline] [data-message-role="user"] > .group:not([data-user-message-attribution]) > * {
   grid-column: 1 / -1;
 }
-[data-bot-polish] [data-bot-calm-timeline] [data-message-role="user"] > .group:not([data-user-message-attribution]) > .rounded-2xl {
+[data-bot-polish] [data-bot-calm-timeline] [data-message-role="user"] > .group:not([data-user-message-attribution]) > :is([data-user-message-bubble], [data-user-message-editor]) {
   grid-column: 2;
   max-width: 100%;
   /* Forced colors drop the fill, which is all that marks the person's words; the outline shows only there. */

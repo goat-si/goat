@@ -62,7 +62,6 @@ export function ControlSettingsHub({
       data-settings-control-hub=""
       data-control-tab={activeTab}
       style={{
-        backgroundColor: "var(--surface-well)",
         display: "flex",
         flex: "1 1 0%",
         flexDirection: "column",
@@ -103,7 +102,7 @@ export function ControlSettingsHub({
           </div>
           <div
             data-control-hub-status-pills=""
-            style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6 }}
+            style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 12 }}
           >
             <StatusPill
               dot

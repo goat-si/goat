@@ -334,7 +334,7 @@ export function BotInspector({
             }}
           >
             <span className="bh-inspector-hero-face">
-              <Face bot={bot} size={54} live />
+              <Face bot={bot} size={56} live />
             </span>
             <span className="bh-inspector-hero-edit-pill" aria-hidden="true">
               {webT("botFace.changeFace")}
@@ -377,13 +377,13 @@ export function BotInspector({
           ) : null}
         </header>
         <div className="bh-tabs-wrap">
-          <div role="tablist" aria-label={fillCopy(copy.tabsLabel, { name: bot.name })} className="bh-tabs">
+          <div role="tablist" aria-label={fillCopy(copy.tabsLabel, { name: bot.name })} className="goat2-segmented" data-size="lg">
             <button
               ref={(el) => { tabRefs.current.activity = el; }}
               type="button"
               role="tab"
               id={ids + "tab-activity"}
-              className="bh-tab"
+              className="bh-tab goat2-segment"
               aria-selected={tab === "activity"}
               aria-controls={ids + "panel-activity"}
               tabIndex={tab === "activity" ? 0 : -1}
@@ -407,7 +407,7 @@ export function BotInspector({
               type="button"
               role="tab"
               id={ids + "tab-library"}
-              className="bh-tab"
+              className="bh-tab goat2-segment"
               aria-selected={tab === "library"}
               aria-controls={ids + "panel-library"}
               tabIndex={tab === "library" ? 0 : -1}
@@ -423,7 +423,7 @@ export function BotInspector({
                 type="button"
                 role="tab"
                 id={ids + "tab-settings"}
-                className="bh-tab"
+                className="bh-tab goat2-segment"
                 data-icon-only="true"
                 aria-label={copy.tabSettings}
                 aria-selected={tab === "settings"}

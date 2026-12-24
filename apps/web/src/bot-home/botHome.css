@@ -1,5 +1,5 @@
 /* W5 S5a + Neon Web Chrome (PRD v3 A1-A4, D3/D4): bot sidebar, Connect Hub, bot inspector, Library and return banner.
-   Neutral ink controls on the canvas and sidebar tokens; color only in bot faces, the needs-you dot (#0169CC) and the
+   Neutral ink controls on the canvas and sidebar tokens; color only in bot faces, the needs-you dot (--signal-needs) and the
    focus ring (FE-COLOR-RESTRAINT-01); full 1px outlines or none, never a one-sided bar (FE-SIDE-ACCENT-01); no gradients
    (FE-GRADIENT-02). Hover reveals use opacity/background only and stop moving under reduced motion. */
 
@@ -37,7 +37,6 @@
 
 .bh-button:focus-visible,
 .bh-focus:focus-visible,
-.bh-tab:focus-visible,
 .bh-list-row:focus-visible,
 .bh-switch:focus-visible {
   outline: 2px solid var(--goat2-focus-ring, #0169CC);
@@ -64,16 +63,6 @@
   min-height: 22px;
   padding: 2px 7px;
   white-space: nowrap;
-}
-.bh-chip .bh-dot {
-  box-shadow: none;
-  height: 7px;
-  width: 7px;
-}
-.bh-chip[data-tone="ink"] {
-  background: var(--goat2-surface-muted, #F3F3F3);
-  border-color: var(--goat2-border, #ECECEC);
-  color: var(--goat2-ink, #0D0D0D);
 }
 .bh-chip[data-tone="compact"] {
   min-height: 20px;
@@ -204,7 +193,7 @@
 .bh-tile-main[data-selected="true"] .bh-tile-name { color: var(--goat2-ink, #0D0D0D); font-weight: 600; }
 
 .bh-dot {
-  background: var(--goat2-accent-blue, #0169CC);
+  background: var(--signal-needs);
   border-radius: 999px;
   box-shadow: 0 0 0 2px var(--goat2-sidebar, #F7F7F7);
   display: inline-block;
@@ -215,7 +204,7 @@
 
 .bh-row {
   --face-surface: var(--goat2-sidebar, var(--surface-sidebar, #F6F6F8));
-  border-radius: 8px;
+  border-radius: var(--radius-row);
   position: relative;
 }
 .bh-row:hover, .bh-row:focus-within {
@@ -229,7 +218,7 @@
 .bh-row-main {
   container: bh-row / inline-size;
   align-items: center;
-  border-radius: 8px;
+  border-radius: var(--radius-row);
   box-sizing: border-box;
   cursor: pointer;
   display: flex;
@@ -246,8 +235,11 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A running bot steps back in weight and ink, never in opacity (DESIGN.md §8.1). */
+.bh-row-main[data-bot-state="working"] .bh-row-name { font-weight: 400; }
+.bh-row-main[data-bot-state="working"][data-selected="false"] .bh-row-name { color: var(--fg-muted); }
 .bh-row-line {
-  color: var(--goat2-muted, #5D5D5D);
+  color: var(--fg-faint);
   font-size: 12px;
   line-height: 16px;
   overflow: hidden;
@@ -266,15 +258,31 @@
   white-space: nowrap;
 }
 .bh-row-meta[data-tone="strong"] { color: var(--goat2-ink, #0D0D0D); font-weight: 500; }
-/* UX audit R5: in a narrow row the bot's name wins; its Needs you / Working chip keeps only its dot or icon, with the
+.bh-row-title { align-items: center; display: flex; gap: 6px; min-width: 0; }
+.bh-row-face { flex-shrink: 0; height: 36px; position: relative; width: 36px; }
+.bh-row-meta .bh-dot { box-shadow: none; }
+/* Each signal has one mark: at the row's end or beside the name at rest, and on the face while Pin shows, because Pin
+   covers the row's end. Nothing in the row moves. The face's own dot follows its animation, so the row draws the mark. */
+.bh-row [data-needs-you-dot] { display: none; }
+.bh-row-face-marks {
+  display: none;
+  gap: 3px;
+  pointer-events: none;
+  position: absolute;
+  right: -1px;
+  top: -1px;
+}
+.bh-row-face-marks > * { box-shadow: 0 0 0 2px var(--face-surface); }
+.bh-row:is(:hover, :focus-within) .bh-row-face-marks { display: flex; }
+.bh-row:is(:hover, :focus-within) :is(.bh-row-meta .bh-dot, .bh-row-title [data-proactive-attention-dot]) { visibility: hidden; }
+@media (hover: none) {
+  .bh-row .bh-row-face-marks { display: flex; }
+  .bh-row :is(.bh-row-meta .bh-dot, .bh-row-title [data-proactive-attention-dot]) { visibility: hidden; }
+}
+/* UX audit R5: in a narrow row the bot's name wins; its Needs you / Working state keeps only its dot or icon, with the
    word in the tooltip and in the row's accessible name. */
 @container bh-row (max-width: 279.98px) {
-  .bh-row-meta.bh-chip {
-    justify-content: center;
-    min-width: 22px;
-    padding-inline: 6px;
-  }
-  .bh-row-meta .bh-chip-label {
+  .bh-row-meta .bh-row-state {
     clip-path: inset(50%);
     height: 1px;
     overflow: hidden;
@@ -318,12 +326,12 @@
   border-radius: 16px;
   box-sizing: border-box;
 }
-/* INV-03: Chips nested inside rounded recessed cards use tonal fill only (zero nested pill border). */
+/* INV-03: Chips nested inside cards use tonal fill only (zero nested pill border). */
 .bh-card .bh-chip,
 .bh-group-card .bh-chip,
 .bh-memory-card .bh-chip,
 [data-proactive-briefing-card] .bh-chip {
-  background: var(--surface-bevel-outer, var(--goat2-surface-muted, #EFF1F5));
+  background: var(--surface-row-hover);
   border-color: transparent;
 }
 
@@ -402,58 +410,15 @@
   flex-shrink: 0;
   justify-content: center;
 }
-.bh-tabs {
-  align-items: center;
-  background: var(--goat2-surface-muted, #F3F3F4);
-  border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 999px;
-  box-sizing: border-box;
-  display: inline-flex;
-  gap: 2px;
-  padding: 3px;
-}
-.bh-tab {
-  align-items: center;
-  appearance: none;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  box-sizing: border-box;
-  color: var(--goat2-muted, #5D5D5D);
-  cursor: pointer;
-  display: inline-flex;
-  font: inherit;
-  font-family: var(--font-sans);
-  font-size: 12.5px;
-  font-weight: 500;
-  gap: 5px;
-  justify-content: center;
-  line-height: 16px;
-  min-height: 26px;
-  padding: 4px 12px;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
-  white-space: nowrap;
-}
-.bh-tab[data-icon-only="true"] {
-  min-width: 30px;
-  padding: 4px 9px;
-}
-.bh-tab:hover { color: var(--goat2-ink, #0D0D0D); }
-.bh-tab[aria-selected="true"] {
-  background: var(--goat2-canvas, #FFFFFF);
-  border-color: var(--goat2-border, #ECECEC);
-  box-shadow: var(--goat2-shadow-pill, 0 1px 2px rgb(0 0 0 / 8%));
-  color: var(--goat2-ink, #0D0D0D);
-  font-weight: 600;
-}
 .bh-section-title { color: var(--goat2-ink, #0D0D0D); font-size: 12px; font-weight: 600; line-height: 16px; margin: 0; }
 .bh-note { color: var(--goat2-muted, #5D5D5D); font-size: 12px; line-height: 17px; }
 
 /* Inspector grouped sections & surface cards ----------------------------------------------------------------- */
+/* The 24px header box centres a 16px label, so 4px here leaves 8px between the label and its card. */
 .bh-inspector-section {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 .bh-section-header {
   align-items: center;
@@ -483,6 +448,43 @@
   font-weight: 500;
   line-height: 16px;
 }
+/* A plain fact beside a name or a state: quiet text, never a pill. */
+.bh-fact {
+  align-items: center;
+  color: var(--fg-muted);
+  display: inline-flex;
+  flex-shrink: 0;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  gap: 4px;
+  line-height: 16px;
+  max-width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+}
+.bh-fact svg { flex-shrink: 0; }
+.bh-fact-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The same text when it opens something: 24px to press, an underline on hover. */
+.bh-fact-button {
+  appearance: none;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  color: var(--fg-muted);
+  cursor: pointer;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 16px;
+  margin-block: -4px;
+  padding: 4px 0;
+}
+.bh-fact-button:hover { color: var(--fg-primary); text-decoration: underline; text-underline-offset: 2px; }
+.bh-fact-button:focus-visible { outline: 2px solid var(--goat2-focus-ring, #0169CC); outline-offset: 2px; }
 .bh-section-action {
   align-items: center;
   appearance: none;
@@ -529,14 +531,18 @@
   color: var(--goat2-ink, #0D0D0D);
 }
 .bh-group-card {
-  background: var(--surface-code-well, var(--goat2-canvas, #FFFFFF));
-  border: 1px solid var(--border-subtle, var(--goat2-border, #ECECEC));
-  border-radius: 16px;
+  background: var(--surface-card);
+  outline: var(--card-outline);
+  outline-offset: -1px;
+  border-radius: var(--radius-card);
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
+/* One line on a card, or a card of one line: the corner of a control, so it is no capsule. */
+.bh-strip { background: var(--surface-card); border-radius: var(--radius-control); outline: var(--card-outline); outline-offset: -1px; }
+.bh-group-card:has(> .bh-group-empty:only-child, > .bh-group-status-bar:only-child) { border-radius: var(--radius-control); }
 .bh-group-card[hidden] { display: none; }
 .bh-group-list {
   display: flex;
@@ -632,7 +638,7 @@ button.bh-group-row:hover { background: var(--goat2-surface-muted, #F3F3F4); }
   background: transparent;
   border: none;
   border-radius: 6px;
-  color: var(--goat2-accent-blue, #0169CC);
+  color: var(--fg-link);
   cursor: pointer;
   display: inline-flex;
   flex-shrink: 0;
@@ -760,9 +766,10 @@ button.bh-group-row:focus-visible,
 
 /* Library ---------------------------------------------------------------------------------------------------- */
 .bh-memory-card {
-  background: var(--surface-code-well, var(--goat2-surface-subtle, #FAFAFA));
-  border: 1px solid var(--border-subtle, var(--goat2-border, #ECECEC));
-  border-radius: 16px;
+  background: var(--surface-card);
+  outline: var(--card-outline);
+  outline-offset: -1px;
+  border-radius: var(--radius-card);
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -825,40 +832,6 @@ button.bh-group-row:focus-visible,
   width: 100%;
 }
 .bh-input::placeholder { color: var(--goat2-faint, #8F8F8F); opacity: 1; }
-.bh-segmented {
-  background: var(--goat2-surface-muted, #F3F3F3);
-  border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 9px;
-  box-sizing: border-box;
-  display: grid;
-  gap: 2px;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  padding: 2px;
-}
-.bh-pill {
-  appearance: none;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  color: var(--goat2-muted, #5D5D5D);
-  cursor: pointer;
-  font: inherit;
-  font-family: var(--font-sans);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 16px;
-  min-height: 26px;
-  padding: 3px 10px;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
-}
-.bh-pill:hover { color: var(--goat2-ink, #0D0D0D); }
-.bh-pill[aria-pressed="true"] {
-  background: var(--goat2-canvas, #FFFFFF);
-  border-color: var(--goat2-border, #ECECEC);
-  color: var(--goat2-ink, #0D0D0D);
-  font-weight: 600;
-}
-.bh-pill:focus-visible { outline: 2px solid var(--goat2-focus-ring, #0169CC); outline-offset: 2px; }
 .bh-file-row {
   align-items: center;
   border-radius: 8px;
@@ -998,7 +971,7 @@ button.bh-group-row:focus-visible,
 [data-worker-answer-card] [data-slot="composer-banner"][data-composer-banner-surface="attached"] { --chat-composer-attachment-overlap: 0px; }
 [data-worker-answer-card] [data-slot="composer-banner"][data-composer-banner-surface="attached"]::before {
   border-bottom: 1px solid var(--chat-composer-attached-outline);
-  border-radius: var(--goat2-composer-radius, var(--well-radius, 14px));
+  border-radius: var(--radius-card);
   bottom: 0;
 }
 .bh-worker-label {
@@ -1233,7 +1206,7 @@ button.bh-group-row:focus-visible,
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .bh-button, .bh-pin-action, .bh-tile-main, .bh-row, .bh-hub-row, .bh-tab, .bh-pill, .bh-list-row, .bh-file-row,
+  .bh-button, .bh-pin-action, .bh-tile-main, .bh-row, .bh-hub-row, .bh-list-row, .bh-file-row,
   .bh-section-action, .bh-section-icon-btn, .bh-group-row, .bh-group-footer, .bh-inline-link, .bh-row-chevron, .bh-icon-dismiss,
   .bh-worker-open, .bh-worker-fold-btn, .bh-worker-fold-chevron { transition: none; }
 }
@@ -1241,7 +1214,7 @@ button.bh-group-row:focus-visible,
 .bh-activity-buckets {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 2px;
   list-style: none;
   margin: 0;
   padding: 0;
@@ -1261,8 +1234,8 @@ button.bh-group-row:focus-visible,
   align-items: center;
   appearance: none;
   background: transparent;
-  border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 999px;
+  border: none;
+  border-radius: var(--radius-control);
   box-sizing: border-box;
   color: var(--goat2-ink, #0D0D0D);
   cursor: pointer;
@@ -1271,16 +1244,16 @@ button.bh-group-row:focus-visible,
   font-size: 12px;
   gap: 5px;
   line-height: 16px;
-  min-height: 24px;
-  padding: 2px 9px;
+  min-height: 26px;
+  padding: 3px 5px;
   transition: background-color 90ms ease-out;
 }
 .bh-activity-bucket:hover { background: var(--surface-row-hover); transition-duration: 0ms; }
 .bh-activity-bucket:focus-visible { outline: 2px solid var(--goat2-focus-ring, #0169CC); outline-offset: 2px; }
-.bh-activity-bucket[data-attention="true"] { border-color: var(--goat2-accent-blue, #0169CC); color: var(--goat2-accent-blue, #0169CC); }
-.bh-activity-bucket[aria-pressed="true"] { background: var(--surface-row-selected); border-color: currentColor; }
-/* Nothing to filter to: plain muted text without the pill's edge. */
-.bh-activity-bucket:disabled { background: transparent; border-color: transparent; color: var(--goat2-faint, #555E6B); cursor: default; }
+.bh-activity-bucket[data-attention="true"] { color: var(--signal-needs); }
+.bh-activity-bucket[aria-pressed="true"] { background: var(--surface-row-selected); }
+/* Nothing to filter to: plain muted text without a hover. */
+.bh-activity-bucket:disabled { background: transparent; color: var(--goat2-faint, #555E6B); cursor: default; }
 .bh-activity-bucket [data-bot-activity-count] { font-weight: 600; }
 
 /* Right-sidebar Activity live count badge ------------------------------------------------------------------- */
@@ -1300,8 +1273,8 @@ button.bh-group-row:focus-visible,
   padding: 0 5px;
 }
 .bh-tab-badge[data-attention="true"] {
-  background: var(--goat2-accent-blue, #0169CC);
-  color: var(--goat2-primary-ink, #FFFFFF);
+  background: var(--signal-needs);
+  color: var(--surface-well);
 }
 
 /* Clickable Inspector Hero Face + Unified BotFacePicker ($dev-design neutral restraint) --------------------- */
@@ -1375,28 +1348,6 @@ button.bh-group-row:focus-visible,
   display: flex;
   gap: 4px;
   padding-bottom: 8px;
-}
-.bh-face-picker-tab {
-  appearance: none;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  color: var(--goat2-muted, #5D5D5D);
-  cursor: pointer;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 16px;
-  padding: 5px 10px;
-  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
-}
-.bh-face-picker-tab:hover {
-  color: var(--goat2-ink, #0D0D0D);
-}
-.bh-face-picker-tab[aria-selected="true"] {
-  background: var(--goat2-selected-strong, #EFEFF0);
-  border-color: var(--goat2-border, #ECECEC);
-  color: var(--goat2-ink, #0D0D0D);
 }
 .bh-face-picker-reset {
   appearance: none;
@@ -1535,7 +1486,6 @@ button.bh-group-row:focus-visible,
   width: 100%;
 }
 .bh-face-ai-textarea:focus-visible,
-.bh-face-picker-tab:focus-visible,
 .bh-face-state-chip:focus-visible,
 .bh-face-shape-btn:focus-visible,
 .bh-face-color-swatch:focus-visible,

@@ -1,4 +1,5 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
+import { StatusPill } from "./projects/styles.tsx";
 import type { ComputerUsePermissions, PlatformPreflightStatus } from "../host/computerUsePermissions.ts";
 import {
   cuaTroubleshootingTips,
@@ -50,19 +51,6 @@ function withNode(template: string, name: string, node: ReactNode): ReactNode {
   );
 }
 
-function toneColor(tone: ComputerUseHealthTone): string {
-  switch (tone) {
-    case "ready":
-      return "var(--goat2-status-ready, #1F9D55)";
-    case "warn":
-      return "var(--goat2-status-warn, #C27A0E)";
-    case "danger":
-      return "var(--goat2-danger, #D83A3A)";
-    default:
-      return MUTED;
-  }
-}
-
 export function ComputerUseStatusPill({
   label,
   tone,
@@ -70,34 +58,7 @@ export function ComputerUseStatusPill({
   readonly label: string;
   readonly tone: ComputerUseHealthTone;
 }) {
-  const color = toneColor(tone);
-  return (
-    <span
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        gap: 6,
-        backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-        border: "1px solid var(--goat2-border, #ECECEC)",
-        borderRadius: 999,
-        padding: "2px 9px",
-        ...text(12, INK, 600),
-        whiteSpace: "nowrap",
-      }}
-    >
-      <span
-        aria-hidden="true"
-        style={{
-          width: 6,
-          height: 6,
-          borderRadius: 999,
-          backgroundColor: color,
-          flexShrink: 0,
-        }}
-      />
-      {label}
-    </span>
-  );
+  return <StatusPill label={label} tone={tone} dot />;
 }
 
 function grantDisplay(
@@ -283,8 +244,7 @@ export function ComputerUsePlatformReadinessCard({
           <div
             role="status"
             style={{
-              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-              border: "1px solid var(--goat2-border, #ECECEC)",
+              backgroundColor: "var(--surface-code-well)",
               borderRadius: 8,
               padding: "8px 12px",
               ...text(12, INK),
@@ -396,8 +356,7 @@ export function ComputerUsePlatformReadinessCard({
                     display: "flex",
                     flexDirection: "column",
                     gap: 10,
-                    backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                    border: "1px solid var(--goat2-border, #ECECEC)",
+                    backgroundColor: "var(--surface-code-well)",
                     borderRadius: 8,
                     padding: "12px 14px",
                   }}
@@ -578,8 +537,7 @@ export function ComputerUsePlatformReadinessCard({
           role="status"
           data-cua-non-mac-next-step=""
           style={{
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-            border: "1px solid var(--goat2-border, #ECECEC)",
+            backgroundColor: "var(--surface-code-well)",
             borderRadius: 8,
             padding: "8px 12px",
             ...text(12, INK),
@@ -681,8 +639,7 @@ export function ComputerUsePlatformReadinessCard({
                   display: "flex",
                   flexDirection: "column",
                   gap: 8,
-                  backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                  border: "1px solid var(--goat2-border, #ECECEC)",
+                  backgroundColor: "var(--surface-code-well)",
                   borderRadius: 8,
                   padding: "12px 14px",
                 }}
