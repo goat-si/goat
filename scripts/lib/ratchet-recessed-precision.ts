@@ -24,9 +24,9 @@ const SCANNED_EXT = /\.(?:[cm]?tsx?|css)$/u;
 const GENERATED_FILE = /(?:^|\/)(?:generated\/|[^/]+\.gen\.[cm]?tsx?$|solar\.generated\.ts$)/u;
 
 /**
- * Frozen shrink-only allowlist for generated Paper board reference slices & the 13px circular rail icon-corner
- * numeric count badge (`RailBadge`, DESIGN.md §8.1 non-reading indicator badge exception). Any new finding in these
- * files or any other `paper/parts/` file fails the ratchet.
+ * Frozen shrink-only allowlist for generated Paper board reference slices that no screen mounts. Any new finding in these
+ * files or any other `paper/parts/` file fails the ratchet. `2R-1.tsx` draws the rail and the bot rows, so it has no entry:
+ * its numbers keep the 12px floor like every other text, and so does its unmounted board reference PinnedTile.
  */
 export const RECESSED_PRECISION_PAPER_ALLOWLIST: Readonly<
   Record<string, { readonly maxFindings: number; readonly reason: string }>
@@ -38,10 +38,6 @@ export const RECESSED_PRECISION_PAPER_ALLOWLIST: Readonly<
   "apps/web/src/paper/parts/1NEM-1.tsx": {
     maxFindings: 1,
     reason: "unmounted Paper board reference ThreadModelChip (not imported by runtime P.*)",
-  },
-  "apps/web/src/paper/parts/2R-1.tsx": {
-    maxFindings: 2,
-    reason: "RailBadge (8.5px non-reading 13px circular rail icon-corner numeric count badge, DESIGN.md §8.1) + unmounted PinnedTile reference",
   },
 };
 

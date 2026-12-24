@@ -193,6 +193,8 @@ internal class LiveBotRoster(
         val workers = workersBySession(ws.threads, sessionByBotId.values.toSet())
         // The core trims ids.
         val profileById = profiles.associateBy { it.entry.id.trim() }
+        // At launch the bots arrive before their cards. Until then each keeps its saved time, and with it its place.
+        val savedTimes = cached?.entries.orEmpty().associate { it.id to it.lastActivityAtMs }
         val entries = rowsOf(effectiveEnvId, profiles.toList(), cards).mapNotNull { row ->
             val entry = profileById[row.botId]?.entry ?: return@mapNotNull null
             val session = sessionByBotId.getValue(entry.id)
@@ -205,6 +207,7 @@ internal class LiveBotRoster(
                 working = row.working,
                 startedAtMs = row.startedAtMs,
                 latestAnswer = row.latestAnswer,
+                lastActivityAtMs = row.lastActivityAtMs ?: savedTimes[entry.id],
                 ownedAsks = row.ownedAsks,
                 unread = row.unreadCount > 0,
                 face = botFaceInput(
@@ -711,7 +714,7 @@ internal class LiveBotRoster(
         ) return CoreValueResult.Failure("Invalid bot profile.")
         val face = JSONObject().apply {
             put("shape", profile.avatar.trim().ifEmpty { "circle" })
-            put("color", profile.color ?: "#64748B") // botMethods.ts DEFAULT_FACE_COLOR
+            put("color", profile.color ?: BOT_NEUTRAL_COLOR)
             put("goat", profile.avatar == "goat")
             put("imageUrl", profile.avatarImageUrl)
             put("imageCrop", profile.avatarCrop)

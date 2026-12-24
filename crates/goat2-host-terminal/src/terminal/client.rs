@@ -106,10 +106,16 @@ struct EarlyChannel {
     overflowed: bool,
 }
 
+/// A stream's receiver and how many events it was sent.
+struct OpenStream {
+    events: mpsc::UnboundedSender<StreamEvent>,
+    delivered: u64,
+}
+
 #[derive(Default)]
 struct State {
     pending: HashMap<u64, Reply>,
-    streams: HashMap<u32, mpsc::UnboundedSender<StreamEvent>>,
+    streams: HashMap<u32, OpenStream>,
     /// Stream frames that arrived before their channel was opened here (the attach reply precedes
     /// them, but the caller registers after reading the reply).
     early: HashMap<u32, EarlyChannel>,
@@ -517,13 +523,14 @@ impl HcClient {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.streams.retain(|_, sender| !sender.is_closed());
+        state.streams.retain(|_, stream| !stream.events.is_closed());
         state.dropped_streams.remove(&channel);
         let early = state
             .early
             .remove(&channel)
             .map(|entry| entry.events)
             .unwrap_or_default();
+        let delivered = early.len() as u64;
         let ended = early.iter().any(|e| matches!(e, StreamEvent::Closed(_)));
         for event in early {
             let _ = tx.send(event);
@@ -531,9 +538,27 @@ impl HcClient {
         if self.is_closed() && !ended {
             let _ = tx.send(StreamEvent::Closed(json!({"reason": "core_disconnected"})));
         } else if !ended {
-            state.streams.insert(channel, tx);
+            state.streams.insert(
+                channel,
+                OpenStream {
+                    events: tx,
+                    delivered,
+                },
+            );
         }
         rx
+    }
+
+    /// How many events an open stream's receiver was sent; `None` once the stream closed. A receiver that took in fewer
+    /// is behind what this host already has.
+    pub fn delivered(&self, channel: u32) -> Option<u64> {
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .streams
+            .get(&channel)
+            .map(|stream| stream.delivered)
     }
 
     pub async fn send_frame(&self, channel: u32, kind: u8, payload: &[u8]) -> Result<(), HcError> {
@@ -784,9 +809,10 @@ fn dispatch(inner: &Inner, f: frame::Frame) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let closing = matches!(event, StreamEvent::Closed(_));
-    match state.streams.get(&f.channel) {
-        Some(tx) => {
-            if tx.send(event).is_err() {
+    match state.streams.get_mut(&f.channel) {
+        Some(stream) => {
+            stream.delivered += 1;
+            if stream.events.send(event).is_err() {
                 state.streams.remove(&f.channel);
                 if !closing && state.dropped_streams.len() < MAX_DROPPED_STREAMS {
                     state.dropped_streams.insert(f.channel);
@@ -848,8 +874,10 @@ fn shut(inner: &Inner) {
     for (_, reply) in state.pending.drain() {
         let _ = reply.send(Err(HcError::Closed));
     }
-    for (_, tx) in state.streams.drain() {
-        let _ = tx.send(StreamEvent::Closed(json!({"reason": "core_disconnected"})));
+    for (_, stream) in state.streams.drain() {
+        let _ = stream
+            .events
+            .send(StreamEvent::Closed(json!({"reason": "core_disconnected"})));
     }
     state.early.clear();
     state.dropped_streams.clear();

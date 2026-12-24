@@ -6,6 +6,7 @@ import { cn } from "../lib/utils";
 import type { SecretRequestActions } from "../dock/useSecretRequestActions.ts";
 import { CircleAlertIcon, LockIcon } from "../components/solar";
 import { Button } from "../components/ui/button";
+import { QUIET_CARD_BUTTON } from "../dock/requestCardStyles.ts";
 
 const ROUTE_KEYS: Readonly<Record<SecretRequestActions["badge"]["tier"], WebTranslationKey>> = {
   checking: "secret.route.checking",
@@ -86,12 +87,12 @@ export function SecretSystemHeader({
         </p>
       ) : null}
       {badge.canUnlock === true && actions.inputLocked ? (
-        <Button type="button" size="xs" variant="outline" className="self-start" data-secret-trust-hub="" onClick={actions.trustHub}>
+        <Button type="button" size="xs" variant="secondary" className={cn(QUIET_CARD_BUTTON, "self-start")} data-secret-trust-hub="" onClick={actions.trustHub}>
           {t("secret.route.trustHub")}
         </Button>
       ) : null}
       {actions.retryRoute ? (
-        <Button type="button" size="xs" variant="outline" className="self-start" data-secret-route-retry="" onClick={actions.retryRoute}>
+        <Button type="button" size="xs" variant="secondary" className={cn(QUIET_CARD_BUTTON, "self-start")} data-secret-route-retry="" onClick={actions.retryRoute}>
           {t("secret.route.retry")}
         </Button>
       ) : null}

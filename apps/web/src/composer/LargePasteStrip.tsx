@@ -5,7 +5,7 @@ import {
   formatComposerByteSize,
   summarizeComposerContextBudget,
 } from "@goat2/client";
-import { useWebT } from "../i18n/index.ts";
+import { useWebLocale, useWebT } from "../i18n/index.ts";
 import {
   ChevronDownIcon,
   ChevronRightIcon,
@@ -54,6 +54,7 @@ export function LargePasteStrip(props: {
   readonly onReplace?: ((id: string, next: LargePasteChip) => boolean) | undefined;
 }) {
   const t = useWebT();
+  const locale = useWebLocale();
   const {
     pastes,
     uploadItems = [],
@@ -127,7 +128,7 @@ export function LargePasteStrip(props: {
         >
           {pastes.map((paste) => {
             const expanded = activePreview?.id === paste.id;
-            const label = formatLargePasteLabel(paste.byteLength, paste.lineCount);
+            const label = formatLargePasteLabel(paste.byteLength, paste.lineCount, t);
             const upload = uploadByPasteId.get(paste.id);
             const fileName = paste.fileName || DEFAULT_PASTED_TEXT_FILENAME;
             const preview = paste.preview ?? "";
@@ -207,7 +208,7 @@ export function LargePasteStrip(props: {
                       >
                         <span
                           data-large-paste-sent-inline={paste.id}
-                          className="rounded border border-border/80 px-1 text-muted-foreground"
+                          className="rounded-sm border border-border/80 px-1 text-muted-foreground"
                         >
                           {t("composer.pastedTextSentInline")}
                         </span>
@@ -227,7 +228,7 @@ export function LargePasteStrip(props: {
                       <button
                         type="button"
                         data-large-paste-retry={paste.id}
-                        className={"inline-flex size-4 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground " + FOCUS_RING}
+                        className={"inline-flex size-4 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground " + FOCUS_RING}
                         aria-label={t("composer.retryUpload", { name: fileName })}
                         onClick={() => onRetryUpload(upload.id)}
                       >
@@ -251,8 +252,8 @@ export function LargePasteStrip(props: {
                       aria-disabled={!canUnwrap || undefined}
                       className={
                         canUnwrap
-                          ? "shrink-0 rounded px-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground " + FOCUS_RING
-                          : "shrink-0 cursor-not-allowed rounded px-1 text-xs text-muted-foreground/50 " + FOCUS_RING
+                          ? "shrink-0 rounded-sm px-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground " + FOCUS_RING
+                          : "shrink-0 cursor-not-allowed rounded-sm px-1 text-xs text-muted-foreground/50 " + FOCUS_RING
                       }
                       aria-label={
                         canUnwrap
@@ -273,7 +274,7 @@ export function LargePasteStrip(props: {
                   <button
                     type="button"
                     data-large-paste-remove={paste.id}
-                    className={"inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground " + FOCUS_RING}
+                    className={"inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground " + FOCUS_RING}
                     aria-label={t("composer.remove", { label })}
                     onClick={() => {
                       if (previewId === paste.id) setPreviewId(null);
@@ -311,10 +312,10 @@ export function LargePasteStrip(props: {
               className={budget.draftOverLimit ? "font-medium text-destructive" : undefined}
             >
               {budget.draftOverLimit
-                ? t("composer.draftOverLimit", { max: budget.maxInputChars.toLocaleString() })
+                ? t("composer.draftOverLimit", { max: budget.maxInputChars.toLocaleString(locale) })
                 : t("composer.draftNearLimit", {
-                    count: budget.draftChars.toLocaleString(),
-                    max: budget.maxInputChars.toLocaleString(),
+                    count: budget.draftChars.toLocaleString(locale),
+                    max: budget.maxInputChars.toLocaleString(locale),
                   })}
             </span>
           ) : null}
@@ -335,7 +336,7 @@ export function LargePasteStrip(props: {
               <button
                 type="button"
                 data-large-paste-open={activePreview.id}
-                className={"inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground " + FOCUS_RING}
+                className={"inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground " + FOCUS_RING}
                 aria-label={t("composer.pastedTextOpenViewer", { name: activePreviewFileName })}
                 onPointerEnter={() => void PastedTextViewerDialog.preload().catch(() => undefined)}
                 onClick={() => setViewerId(activePreview.id)}
@@ -346,7 +347,7 @@ export function LargePasteStrip(props: {
               <button
                 type="button"
                 data-large-paste-copy={activePreview.id}
-                className={"inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground " + FOCUS_RING}
+                className={"inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground " + FOCUS_RING}
                 aria-label={t("composer.pastedTextCopy")}
                 onClick={() =>
                   copyTextSafe(activePreview.text, () => setCopiedId(activePreview.id))

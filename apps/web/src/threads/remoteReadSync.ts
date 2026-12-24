@@ -7,7 +7,7 @@ import { sendReadMarkBatch } from "@goat2/client/read-marks";
 import type { CommandBody, CommandResult } from "../host/wire.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { changedCardKeys, isPublishedReplacement } from "../host/cardRevisions.ts";
-import { thisMachineEn } from "../i18n/machine.ts";
+import { webT } from "../i18n/index.ts";
 
 export type RemoteReadFailure = "pending" | "local_only" | "failed";
 
@@ -41,11 +41,11 @@ const batchOf = (nodeId: string) => "batch:" + nodeId;
 export function remoteReadNotice(failure: RemoteReadFailure, machineName: string): string {
   switch (failure) {
     case "pending":
-      return "Marked read here. " + machineName + " is not reachable now; the read mark syncs when it is back.";
+      return webT("thread.read.pending", { machine: machineName });
     case "local_only":
-      return "Marked read on this device only. Update " + machineName + " to share read marks with it.";
+      return webT("thread.read.localOnly", { machine: machineName });
     case "failed":
-      return machineName + " did not take the read mark; it stays read on this device only.";
+      return webT("thread.read.failed", { machine: machineName });
   }
 }
 
@@ -142,8 +142,7 @@ interface RemoteReadClient {
 const REMOTE_BATCH_TIMEOUT_MS = 40_000;
 
 /** Shown once when this device's own host is too old to forward remote read marks. */
-export const HOST_WITHOUT_REMOTE_READS_NOTICE =
-  `Read marks for threads on other machines stay on this device until ${thisMachineEn()}'s GOAT host is updated.`;
+export const hostWithoutRemoteReadsNotice = () => webT("thread.read.hostOld");
 
 /** Sends one remote read mark (the position this device read) to the machine that owns the thread. */
 export function sendRemoteRead(

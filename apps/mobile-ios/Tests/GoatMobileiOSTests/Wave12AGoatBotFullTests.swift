@@ -340,7 +340,7 @@ final class Wave12AGoatBotFullTests: XCTestCase {
         while viewModel.attachmentsBeingFitted > 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(viewModel.attachmentAlert?.message, "'huge.png' exceeds the 10 MB attachment limit.")
     }
-    // C-gate P1-1: RN drops the draft when the chat changes (useGoatBotDraftOwner.ts:40-66).
+    // C-gate P1-1: another chat never shows this chat's draft (useGoatBotDraftOwner.ts:40-66). Build31BotDraftTests keeps the words.
     func testChatSwitchDropsDraftAndStagedFiles() async throws {
         let service = ScriptedGoatBotService()
         let viewModel = await GoatBotFullTestHarness.loaded(service)

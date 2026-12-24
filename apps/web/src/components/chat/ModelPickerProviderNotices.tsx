@@ -4,6 +4,8 @@ import type { ProviderInstanceEntry } from "../../providerInstances";
 import { InlineButton } from "../ui/button";
 import { ComboboxEmpty } from "../ui/combobox";
 import { getProviderStatusMessage } from "./ProviderStatusBanner";
+import "../../i18n/groups/composerView.ts";
+import { useWebT } from "../../i18n/index.ts";
 export function ModelPickerProviderNotices({
   setupEntries,
   updateRequiredNotices,
@@ -21,6 +23,7 @@ export function ModelPickerProviderNotices({
   onRequestClose: (() => void) | undefined;
   onOpenProviderSetup: ((instanceId: ProviderInstanceId) => void) | undefined;
 }) {
+  const t = useWebT();
   const navigate = useNavigate();
   return (
     <>
@@ -38,7 +41,7 @@ export function ModelPickerProviderNotices({
                   onOpenProviderSetup?.(entry.instanceId);
                 }}
               >
-                {setupEntries.length > 1 ? `Set up ${entry.displayName}` : "Open provider setup"}
+                {setupEntries.length > 1 ? t("composerView.setUpProvider", { provider: entry.displayName }) : t("composerView.openProviderSetup")}
               </InlineButton>
             </div>
           ))}
@@ -61,7 +64,7 @@ export function ModelPickerProviderNotices({
                   void navigate({ to: "/settings/providers" });
                 }}
               >
-                Provider settings
+                {t("composerView.providerSettings")}
               </InlineButton>
             </>
           ) : null}

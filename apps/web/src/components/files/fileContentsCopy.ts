@@ -3,6 +3,8 @@ import * as Schema from "effect/Schema";
 
 import { toastManager } from "~/components/ui/toast";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
+import "../../i18n/groups/fileView.ts";
+import { webT } from "../../i18n/index.ts";
 
 const isProjectReadFileError = Schema.is(ProjectReadFileError);
 
@@ -22,36 +24,41 @@ export type FileContentsRead =
  */
 function contentsCopyRefusal(read: FileContentsRead): string | null {
   if (read._tag === "Failure") {
-    const failure = isProjectReadFileError(read.error) ? read.error.failure : undefined;
-    if (failure === "binary_file") return "Binary files cannot be copied as text.";
-    if (failure === "unsupported_text_format") return "This file's text encoding cannot be copied.";
-    return isProjectReadFileError(read.error) ? read.error.message : "The file could not be read.";
+    const { error } = read;
+    if (!isProjectReadFileError(error)) return webT("fileView.copy.readFailed");
+    if (error.failure === "binary_file") return webT("fileView.copy.binaryFile");
+    if (error.failure === "unsupported_text_format") return webT("fileView.copy.encoding");
+    // The contracts package writes this sentence when the host gave no message of its own.
+    const { relativePath: path, cwd: root, message } = error;
+    return path !== undefined && root !== undefined && message === `Failed to read workspace file '${path}' in '${root}'.`
+      ? webT("fileView.copy.readFailedAt", { path, root })
+      : message;
   }
   if (read.value.textFormat?.encoding === "unsupported") {
-    return "This file's text encoding cannot be copied.";
+    return webT("fileView.copy.encoding");
   }
-  if (read.value.truncated) return "This file is too large to copy whole.";
+  if (read.value.truncated) return webT("fileView.copy.tooLarge");
   return null;
 }
 
 export async function copyFileContents(path: string, read: FileContentsRead): Promise<void> {
   const refusal = contentsCopyRefusal(read);
   if (refusal !== null || read._tag === "Failure") {
-    toastManager.add({ type: "error", title: "Contents not copied", description: refusal });
+    toastManager.add({ type: "error", title: webT("fileView.copy.contentsRefused"), description: refusal });
     return;
   }
   try {
     if (!(await writeTextToClipboard(read.value.contents, "file contents"))) return;
     toastManager.add({
       type: "success",
-      title: "Contents copied",
+      title: webT("fileView.copy.contentsCopied"),
       description: fileBaseName(path),
     });
   } catch (error) {
     toastManager.add({
       type: "error",
-      title: "Failed to copy contents",
-      description: error instanceof Error ? error.message : "An error occurred.",
+      title: webT("fileView.copy.contentsFailed"),
+      description: error instanceof Error ? error.message : webT("forge.publish.errorFallback"),
     });
   }
 }
@@ -63,14 +70,14 @@ export async function copyFileNames(paths: readonly string[]): Promise<void> {
     if (!(await writeTextToClipboard(text, "file name"))) return;
     toastManager.add({
       type: "success",
-      title: paths.length === 1 ? "Name copied" : `${paths.length} names copied`,
+      title: paths.length === 1 ? webT("fileView.copy.nameCopiedOne") : webT("fileView.copy.nameCopiedOther", { count: paths.length }),
       description: text,
     });
   } catch (error) {
     toastManager.add({
       type: "error",
-      title: "Failed to copy name",
-      description: error instanceof Error ? error.message : "An error occurred.",
+      title: webT("fileView.copy.nameFailed"),
+      description: error instanceof Error ? error.message : webT("forge.publish.errorFallback"),
     });
   }
 }

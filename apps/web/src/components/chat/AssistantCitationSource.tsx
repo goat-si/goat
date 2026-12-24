@@ -1,3 +1,4 @@
+import { prefersReducedMotion } from "~/lib/reducedMotion.ts";
 import type { LegendListRef } from "@legendapp/list/react";
 import type { AssistantCitation, MessageId, ScopedThreadRef } from "@goat2/contracts";
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
@@ -8,6 +9,7 @@ import {
 import { toastManager } from "../ui/toast";
 import { acquireHighlightStyle } from "./highlightStyleLease";
 import { observeResize } from "~/lib/observeResize";
+import { webT } from "../../i18n/index.ts";
 
 const CITATION_PULSE_DURATION_MS = 650;
 const CITATION_HIGHLIGHT_HOLD_MS = 1575;
@@ -124,7 +126,7 @@ export function observeAssistantCitationSource({
   if (!view || !(scrollNode instanceof view.HTMLElement)) return;
   const registry = view?.CSS?.highlights;
   const HighlightConstructor = view?.Highlight;
-  const reducedMotion = view.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const reducedMotion = prefersReducedMotion();
   let highlighted: Highlight | null = null;
   let releaseStyle: (() => void) | null = null;
   let ownedRange: Range | null = null;
@@ -207,8 +209,8 @@ export function observeAssistantCitationSource({
             request.onComplete();
             toastManager.add({
               type: "warning",
-              title: "Could not open the cited response",
-              description: "Click the citation to try again.",
+              title: webT("chat.citationOpenFailed"),
+              description: webT("chat.citationOpenFailedDetail"),
             });
           },
         );
@@ -228,8 +230,8 @@ export function observeAssistantCitationSource({
       if (!range) {
         toastManager.add({
           type: "warning",
-          title: "The quoted text has changed",
-          description: "Showing the source response. The saved quote is unchanged.",
+          title: webT("chat.citationChanged"),
+          description: webT("chat.citationChangedDetail"),
         });
       }
     }

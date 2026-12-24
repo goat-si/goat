@@ -53,7 +53,7 @@ for (const width of [1280, 640]) {
 test("a local New worktree draft keeps the branch picker beside the workspace control", async ({ page }) => {
   await openNewThread(page, 1280);
   const toolbar = page.locator("[data-new-thread-toolbar]");
-  await toolbar.getByRole("button", { name: "Workspace" }).click();
+  await toolbar.locator('[data-composer-shortcut="composer.workspace"]').click();
   await page.getByRole("menuitemradio", { name: "New worktree" }).click();
   await expect(toolbar.getByRole("combobox", { name: /^Branch:/ })).toBeVisible();
   await toolbar.screenshot({ path: SHOTS + "/new-thread-footer-local-worktree.png" });
@@ -66,7 +66,7 @@ test("a remote machine's New worktree draft keeps the branch picker beside the w
   await toolbar.getByLabel("Run on").click();
   await page.locator('[data-machine-row="studio-node"]').click();
   await expect(toolbar.getByLabel("Run on")).toHaveText("Mac Studio");
-  await toolbar.getByRole("button", { name: "Workspace" }).click();
+  await toolbar.locator('[data-composer-shortcut="composer.workspace"]').click();
   await page.getByRole("menuitemradio", { name: "New worktree" }).click();
   await expect(toolbar.getByRole("combobox", { name: /^Branch:/ })).toBeVisible();
   await toolbar.screenshot({ path: SHOTS + "/new-thread-footer-remote-worktree.png" });

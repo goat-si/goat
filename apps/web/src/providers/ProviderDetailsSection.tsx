@@ -138,11 +138,11 @@ export function ProviderDetailsSection({ e, open, onToggle }: { e: ServerProvide
   const field = (label: string, value: string, set: (v: string) => void, placeholder: string, secret = false, problemId?: string) => (
     <input aria-label={label} value={value} placeholder={placeholder} type={secret ? "password" : "text"} autoComplete="off" onChange={(ev) => set(ev.target.value)}
       disabled={act.busy !== null} aria-invalid={problemId ? true : undefined} aria-describedby={problemId}
-      style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", opacity: act.busy !== null ? 0.6 : 1, ...text(13) }} />
+      style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: "calc(var(--radius-control) - 2px)", boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", opacity: act.busy !== null ? 0.6 : 1, ...text(13) }} />
   );
   const selectStyle = {
     appearance: "none" as const, WebkitAppearance: "none" as const,
-    boxSizing: "border-box" as const, height: 28, padding: "0 28px 0 9px", borderRadius: 7, border: "1px solid var(--goat2-input-border, #DFDFDF)",
+    boxSizing: "border-box" as const, height: 28, padding: "0 28px 0 9px", borderRadius: "calc(var(--radius-mark) + 1px)", border: "1px solid var(--goat2-input-border, #DFDFDF)",
     backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)", opacity: act.busy !== null ? 0.6 : 1, ...text(13),
   };
   const installRunning = Boolean(e.install && INSTALLING.has(e.install.phase));

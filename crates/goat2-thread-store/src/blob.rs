@@ -12,8 +12,11 @@ use goat2_contracts::limits::{
 use goat2_contracts::tool_output::thread_send_entry;
 use serde_json::Value;
 
+mod fit;
 mod io;
 pub(crate) mod pack;
+pub use fit::bound_item;
+pub(crate) use fit::fit_event;
 #[cfg(test)]
 use io::read_bounded;
 pub use io::{read_blob, read_blob_bounded, write_blob};
@@ -45,10 +48,10 @@ fn encoded_len<T: serde::Serialize>(value: &T) -> Result<usize> {
 /// (`patchOmitted: true`) and becomes the item's blob, redacted whole and kept up to
 /// [TOOL_OUTPUT_BLOB_MAX_BYTES] ([seal_file_change_patch]), or over the cap is not kept (no blob;
 /// `patchOmitted` stays so a unified diff is never cut mid-hunk).
-/// Any other item still over [BLOB_THRESHOLD_BYTES] moves its one main-text field out. These two
-/// uses never meet: tool items have no main-text field, and a `FileChange` with a kept `patch`
-/// blob cannot also move `diff_str` into the same one blob.
-pub fn prepare_item(item: &mut ItemCompleted) -> Result<Option<String>> {
+/// Any other item over the line limit moves its one main-text field out. An item still too large
+/// (a long command beside its output, tool arguments, a long list) is cut on its line and kept
+/// whole in a second blob ([fit::fit_item], #7241), so no item is refused for its size.
+pub(crate) fn prepare_item(item: &mut ItemCompleted) -> Result<ItemBlobs> {
     // The last barrier before the disk: a raw Google Workspace output is never stored.
     strip_google_tool_data(&mut item.item);
     item.item.redact_screen_tool();
@@ -85,18 +88,39 @@ pub fn prepare_item(item: &mut ItemCompleted) -> Result<Option<String>> {
         }
         _ => None,
     };
-    let size = encoded_len(item)?;
-    if size <= BLOB_THRESHOLD_BYTES {
-        return Ok(tool_output);
+    let mut blobs = ItemBlobs {
+        blob: tool_output,
+        full_item: None,
+    };
+    if encoded_len(item)? <= fit::ITEM_MAX {
+        return Ok(blobs);
     }
-    let kind = item.item.body.type_tag().to_owned();
-    if tool_output.is_some() {
-        return Err(StoreError::PayloadTooLarge(format!(
-            "{kind} item {} is {size} bytes without its output",
-            item.item.id
-        )));
+    if blobs.blob.is_none()
+        && let Some(field) = main_text(&mut item.item.body)
+        && field.len() > HEAD_BYTES
+    {
+        let full = std::mem::take(field);
+        *field = clamp_bytes(&full, HEAD_BYTES);
+        blobs.blob = Some(full);
+        if encoded_len(item)? <= fit::ITEM_MAX {
+            return Ok(blobs);
+        }
     }
-    let field: Option<&mut String> = match &mut item.item.body {
+    blobs.full_item = Some(fit::fit_item(item)?);
+    Ok(blobs)
+}
+
+/// What an item's line leaves to blobs: its main text or output, and the whole item when its line
+/// was cut.
+#[derive(Default)]
+pub(crate) struct ItemBlobs {
+    pub blob: Option<String>,
+    pub full_item: Option<String>,
+}
+
+/// The one text of an item that moves to its blob as it is, for the readers of that text.
+fn main_text(body: &mut TurnItemBody) -> Option<&mut String> {
+    match body {
         TurnItemBody::UserMessage { text, .. }
         | TurnItemBody::AssistantMessage { text, .. }
         | TurnItemBody::Reasoning { text, .. } => Some(text),
@@ -106,23 +130,7 @@ pub fn prepare_item(item: &mut ItemCompleted) -> Result<Option<String>> {
         TurnItemBody::SystemNotice { message, .. } => Some(message),
         TurnItemBody::Compaction { summary, .. } => summary.as_mut(),
         _ => None,
-    };
-    let Some(field) = field else {
-        return Err(StoreError::PayloadTooLarge(format!(
-            "{kind} item {} is {size} bytes and has no field that can move to a blob",
-            item.item.id
-        )));
-    };
-    let full = std::mem::take(field);
-    *field = clamp_bytes(&full, HEAD_BYTES);
-    let after = encoded_len(item)?;
-    if after > BLOB_THRESHOLD_BYTES {
-        return Err(StoreError::PayloadTooLarge(format!(
-            "{kind} item {} is still {after} bytes after moving its main text to a blob",
-            item.item.id
-        )));
     }
-    Ok(Some(full))
 }
 
 /// How far into a command's kept window the cut looks for a line start (v1 cut at the first

@@ -33,7 +33,7 @@ export function translateTrait(label: string, t: ReturnType<typeof useWebT>): st
 const LOGIN_DOT_COLOR: Record<ProviderLoginState, string> = {
   signed_in: "var(--goat2-status-ready)",
   api_key: "var(--goat2-status-ready)",
-  logged_out: "var(--goat2-status-info)",
+  logged_out: "var(--signal-needs)",
   not_installed: "var(--goat2-status-info)",
   error: "var(--goat2-danger)",
 };

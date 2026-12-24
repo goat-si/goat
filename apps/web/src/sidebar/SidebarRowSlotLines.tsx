@@ -10,7 +10,6 @@ export default function SidebarRowSlotLines(props: {
   readonly slots: unknown;
   readonly values: SidebarRowSlotValues;
   readonly status: ReactNode;
-  readonly className?: string | undefined;
   /** The usual row, for a value that is no arrangement at all. */
   readonly fallback: ReactNode;
 }) {
@@ -22,13 +21,14 @@ export default function SidebarRowSlotLines(props: {
       key={line}
       data-sidebar-row-line={line}
       className={cn(
-        "flex min-w-0 items-center gap-1.5",
-        index === 0 ? "min-h-5" : "mt-0.5 min-h-4 text-xs text-secondary-label",
+        // Facts are quiet on every line. The title brings its own ink and size.
+        "flex min-w-0 items-center gap-1.5 text-xs text-secondary-label",
+        index === 0 ? "min-h-5" : "mt-0.5 min-h-4",
         // A line without a value to show takes no height, unless the arrangement keeps it.
         index > 0 && !(line !== "top" && slots.keep.includes(line)) && "[&:not(:has([data-sidebar-row-item]:not(:empty)))]:hidden",
       )}
     >
-      <div className={cn("flex min-w-0 flex-1 items-center gap-1.5", props.className)}>
+      <div className="flex min-w-0 flex-1 items-center gap-1.5">
         {slots[line].map((item, position) =>
           item.id === "spacer" ? (
             // oxlint-disable-next-line react/no-array-index-key -- spacers are alike and only their place tells them apart
@@ -40,7 +40,8 @@ export default function SidebarRowSlotLines(props: {
               className={cn(
                 "inline-flex min-w-0 items-center gap-1.5 empty:hidden",
                 item.id === "title" && "flex-[1_1_60%] [&>span]:text-sm",
-                item.id === "title" && item.option === "wrap" && "[&>span]:whitespace-normal [&>span]:text-wrap",
+                // Important, because sidebar.css keeps every row title on one line.
+                item.id === "title" && item.option === "wrap" && "[&>span[dir]]:whitespace-normal! [&>span[dir]]:wrap-anywhere",
               )}
             >
               {props.values[item.id]?.(item.option)}

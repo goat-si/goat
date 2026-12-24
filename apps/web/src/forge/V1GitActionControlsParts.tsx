@@ -1,4 +1,5 @@
 import { useWebT } from "../i18n/index";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import { useState } from "react";
 import { AuthOrchestrationOperateScope, AuthSourceControlWriteScope, EnvironmentId, ThreadId } from "@goat2/contracts";
 import { isAtomCommandInterrupted, squashAtomCommandFailure } from "~/lib/atomCommands.ts";
@@ -216,7 +217,7 @@ export function CommitFileOpenButton({ path, rootPath, threadId, excluded }: {
       toastManager.add(stackedThreadToast({
         type: "error",
         title: t("forge.openFileFailed"),
-        description: error instanceof Error ? error.message : t("settings.archived.errorGeneric"),
+        description: error instanceof Error ? localizeHostError(error.message) : t("settings.archived.errorGeneric"),
         ...(threadToastData !== undefined ? { data: threadToastData } : {}),
       }));
     })();
@@ -379,7 +380,7 @@ async function initializeGit(
   if (pending || disabled || !canWrite) return;
   setPending(true);
   try { await run(); }
-  catch (error) { toastManager.add(stackedThreadToast({ type: "error", title: t("forge.initFailed"), description: error instanceof Error ? error.message : t("settings.archived.errorGeneric") })); }
+  catch (error) { toastManager.add(stackedThreadToast({ type: "error", title: t("forge.initFailed"), description: error instanceof Error ? localizeHostError(error.message) : t("settings.archived.errorGeneric") })); }
   finally { setPending(false); }
 }
 

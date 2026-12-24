@@ -11,7 +11,8 @@ import * as Schema from "effect/Schema";
 import { sanitizeNewRefName } from "@goat2/shared/git";
 import type { ThreadStructureRuntime } from "@goat2/client/runtime/state/models";
 import { deriveCanInterruptRunningThread } from "../session-logic";
-import { webT } from "../i18n/index.ts";
+import "../i18n/groups/composerView.ts";
+import type { useWebT, WebTranslationKey } from "../i18n/index.ts";
 export {
   dedupeRemoteBranchesWithLocalMatches,
   deriveLocalBranchNameFromRemoteRef,
@@ -112,8 +113,26 @@ export function resolveContextStripLabelsCompact(input: {
     : input.neededWidth > input.availableWidth;
 }
 
-export function resolveEnvModeLabel(mode: EnvMode): string {
-  return mode === "worktree" ? webT("details.newWorktree") : webT("details.local");
+/**
+ * The labels take the caller's useWebT() translator. React Compiler memoizes these calls on their arguments, so a label
+ * that read the language on its own stayed English when the catalog arrived after the first render.
+ */
+type WebT = ReturnType<typeof useWebT>;
+
+const CHANGE_REQUEST_NOUN_KEYS: Readonly<Record<string, WebTranslationKey>> = {
+  "pull request": "forge.prSingular",
+  "merge request": "forge.mrSingular",
+  "change request": "composerView.changeRequest",
+};
+
+/** The code host's own word for a change request, in the interface language. */
+export function changeRequestNoun(singular: string, t: WebT): string {
+  const key = CHANGE_REQUEST_NOUN_KEYS[singular];
+  return key === undefined ? singular : t(key);
+}
+
+export function resolveEnvModeLabel(mode: EnvMode, t: WebT): string {
+  return mode === "worktree" ? t("details.newWorktree") : t("details.local");
 }
 
 export const WORKTREE_SUBMODULES_LABELS: Record<WorktreeSubmodules, string> = {
@@ -122,8 +141,8 @@ export const WORKTREE_SUBMODULES_LABELS: Record<WorktreeSubmodules, string> = {
   none: msg("Skip"),
 };
 
-export function resolveCurrentWorkspaceLabel(activeWorktreePath: string | null): string {
-  return activeWorktreePath ? webT("details.worktree") : resolveEnvModeLabel("local");
+export function resolveCurrentWorkspaceLabel(activeWorktreePath: string | null, t: WebT): string {
+  return activeWorktreePath ? t("details.worktree") : resolveEnvModeLabel("local", t);
 }
 
 // A locked thread in worktree mode with no path is still creating its
@@ -133,12 +152,12 @@ export function resolveWorkspaceChipLabel(input: {
   effectiveEnvMode: EnvMode;
   forceNewWorktree?: boolean;
   activeEnvironment?: Pick<EnvironmentOption, "isPrimary" | "label"> | null;
-}): string {
+}, t: WebT): string {
   const modeLabel = input.forceNewWorktree
-    ? resolveEnvModeLabel("worktree")
+    ? resolveEnvModeLabel("worktree", t)
     : input.activeWorktreePath
-      ? resolveCurrentWorkspaceLabel(input.activeWorktreePath)
-      : resolveEnvModeLabel(input.effectiveEnvMode);
+      ? resolveCurrentWorkspaceLabel(input.activeWorktreePath, t)
+      : resolveEnvModeLabel(input.effectiveEnvMode, t);
   return input.activeEnvironment && !input.activeEnvironment.isPrimary
     ? `${modeLabel} · ${input.activeEnvironment.label}`
     : modeLabel;
@@ -234,7 +253,7 @@ export function resolveBranchTriggerLabel(input: {
   resolvedActiveBranch: string | null;
   resolvedActiveBranchIsRemote: boolean | null;
   startFromOrigin: boolean;
-}): string {
+}, t: WebT): string {
   const {
     activeWorktreePath,
     effectiveEnvMode,
@@ -243,13 +262,13 @@ export function resolveBranchTriggerLabel(input: {
     startFromOrigin,
   } = input;
   if (!resolvedActiveBranch) {
-    return webT("thread.branch.selectRef");
+    return t("thread.branch.selectRef");
   }
   if (effectiveEnvMode === "worktree" && !activeWorktreePath) {
     // Only the server can determine a local branch's configured remote.
     return startFromOrigin && resolvedActiveBranchIsRemote === false
-      ? webT("thread.branch.fromRemoteBranch", { branch: resolvedActiveBranch })
-      : webT("thread.branch.fromBranch", { branch: resolvedActiveBranch });
+      ? t("thread.branch.fromRemoteBranch", { branch: resolvedActiveBranch })
+      : t("thread.branch.fromBranch", { branch: resolvedActiveBranch });
   }
   return resolvedActiveBranch;
 }
@@ -373,10 +392,10 @@ export function resolveSshWorkspaceLabel(input: {
   workspaceLabel: string;
   sshSelected: boolean;
   savedLabel: string | null;
-}): string {
+}, t: WebT): string {
   return input.sshSelected
-    ? webT("thread.runContext.sshWorkspace", {
-        connection: input.savedLabel ?? webT("thread.runContext.unavailableConnection"),
+    ? t("thread.runContext.sshWorkspace", {
+        connection: input.savedLabel ?? t("thread.runContext.unavailableConnection"),
       })
     : input.workspaceLabel;
 }

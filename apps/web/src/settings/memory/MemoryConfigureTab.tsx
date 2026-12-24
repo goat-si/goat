@@ -18,6 +18,8 @@ import {
   describeSemanticStatus,
   formatRelativeMemoryTime,
 } from "./memoryViewModel.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
+import { DANGER_TEXT } from "../projects/styles.tsx";
 
 const VECTOR_BUILD_OUTCOMES: Record<string, WebTranslationKey> = {
   building: "settings.memory.config.vectorBuilding", committed: "settings.memory.config.vectorCompleted",
@@ -148,7 +150,7 @@ function ConfigActionButton({
       {...dataAttrs}
       style={{
         all: "unset", boxSizing: "border-box", display: "inline-flex", alignItems: "center", gap: 6,
-        height: 28, paddingInline: 12, borderRadius: 8, cursor: disabled ? "default" : "pointer",
+        height: 28, paddingInline: 12, borderRadius: "max(1px, calc(var(--radius-control) - 2px))", cursor: disabled ? "default" : "pointer",
         opacity: disabled ? 0.5 : 1, flexShrink: 0, color: INK, backgroundColor: "var(--goat2-surface, #FFFFFF)",
         boxShadow: "var(--goat2-border-strong, #DFDFDF) 0px 0px 0px 1px inset",
         ...text(13, INK, 500), whiteSpace: "nowrap",
@@ -173,9 +175,7 @@ function ConfigCard({
       aria-label={ariaLabel}
       {...{ [dataAttr]: "" }}
       style={{
-        backgroundColor: "var(--goat2-surface, #FFFFFF)",
-        border: "1px solid var(--goat2-border, #ECECEC)",
-        borderRadius: 12,
+        ...CARD_SURFACE,
         padding: "16px 18px",
         display: "flex",
         flexDirection: "column",
@@ -276,7 +276,7 @@ export function MemoryConfigureTab({
           <div
             role="radiogroup"
             aria-label={webT("settings.memory.config.dailyRetentionLabel")}
-            style={{ display: "inline-flex", alignItems: "center", gap: 2, padding: 3, borderRadius: 9, backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", border: "1px solid var(--goat2-border, #ECECEC)" }}
+            className="goat2-segmented"
           >
             {RETENTION_OPTIONS.map((option) => {
               const selected = detail.episodicRetention === option.value;
@@ -301,15 +301,7 @@ export function MemoryConfigureTab({
                       event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(`[data-memory-retention-option="${next.value}"]`)?.focus();
                     }
                   }}
-                  style={{
-                    all: "unset", boxSizing: "border-box", cursor: v2ControlsDisabled ? "default" : "pointer",
-                    opacity: v2ControlsDisabled ? 0.6 : 1, height: 24, paddingInline: 10, borderRadius: 7,
-                    display: "inline-flex", alignItems: "center",
-                    backgroundColor: selected ? "var(--goat2-surface, #FFFFFF)" : "transparent",
-                    boxShadow: selected ? "var(--goat2-border-strong, #DFDFDF) 0px 0px 0px 1px inset" : undefined,
-                    ...text(12, selected ? INK : MUTED, selected ? 600 : 500),
-                    fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap",
-                  }}
+                  className="goat2-segment"
                 >
                   {webT(option.labelKey)}
                 </button>
@@ -348,7 +340,7 @@ export function MemoryConfigureTab({
 
         <div style={SECTION_BODY_STYLE}>
           {isOffHome ? (
-            <div role="status" data-memory-dream-off-home="" style={{ backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: 8, padding: "8px 10px", ...text(12, MUTED, 500) }}>
+            <div role="status" data-memory-dream-off-home="" style={{ backgroundColor: "var(--surface-code-well)", borderRadius: "max(1px, calc(var(--radius-control) - 2px))", padding: "8px 10px", ...text(12, MUTED, 500) }}>
               {webT("settings.memory.config.dreamOffHome", { device: leaderName })}
             </div>
           ) : null}
@@ -379,7 +371,7 @@ export function MemoryConfigureTab({
                   aria-current={isActive ? "step" : undefined}
                   style={{
                     display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
-                    padding: "7px 10px", borderRadius: 8,
+                    padding: "7px 10px", borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                     backgroundColor: isActive ? "var(--goat2-surface-muted, #F3F3F3)" : "var(--goat2-surface-subtle, #FAFAFA)",
                     border: isActive ? "1px solid var(--goat2-border-strong, #DFDFDF)" : "1px solid var(--goat2-border, #ECECEC)",
                     ...text(12, isActive || isCompleted ? INK : MUTED, isActive ? 600 : 500),
@@ -432,8 +424,7 @@ export function MemoryConfigureTab({
               data-memory-semantic-state={detail.semantic.state}
               style={{
                 display: "inline-flex", alignItems: "center", gap: 6,
-                backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", border: "1px solid var(--goat2-border, #ECECEC)",
-                borderRadius: 999, padding: "2px 9px", ...text(12, INK, 600),
+                ...text(12, semanticDesc.tone === "danger" ? DANGER_TEXT : INK, 500),
                 fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap",
               }}
             >
@@ -480,7 +471,7 @@ export function MemoryConfigureTab({
           ) : null}
 
           {detail.semantic.error ? (
-            <div role="alert" data-memory-semantic-error="" style={{ backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", border: "1px solid var(--goat2-danger, #D83A3A)", borderRadius: 8, padding: "8px 10px", ...text(12, "var(--goat2-danger-text, var(--goat2-danger, #B42318))", 500) }}>
+            <div role="alert" data-memory-semantic-error="" style={{ backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", border: "1px solid var(--goat2-danger, #D83A3A)", borderRadius: "max(1px, calc(var(--radius-control) - 2px))", padding: "8px 10px", ...text(12, "var(--goat2-danger-text, var(--goat2-danger, #B42318))", 500) }}>
               <HostErrorText message={detail.semantic.error} />
             </div>
           ) : null}

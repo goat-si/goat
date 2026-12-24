@@ -466,6 +466,7 @@ impl McpSurface {
                     item,
                     engine_locator: None,
                     blob: None,
+                    full_item: None,
                 },
             ))],
         ) {

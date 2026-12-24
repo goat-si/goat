@@ -391,11 +391,14 @@ class InboxQueueViewModel(
         perform(live.id) {
             try {
                 val latest = current(live)
-                if (latest == null || !latest.acceptsSecret(answer))
+                val declines = answer.kind == "decline"
+                if (latest == null && declines) CoreActionResult.Accepted
+                else if (latest == null || !latest.acceptsSecret(answer))
                     CoreActionResult.Rejected("Could not answer the request. Try again.")
                 else when (val res = client.answerInboxSecret(requireNotNull(latest.requestRef()), answer)) {
                     CoreActionResult.Accepted -> { onAccepted(); CoreActionResult.Accepted }
-                    is CoreActionResult.Rejected -> res.takeIf { isMachineOutdated(it.reason, it.message) }
+                    // Somebody else ended it first, or the first try arrived after all. There is nothing left to decline.
+                    is CoreActionResult.Rejected -> if (declines && res.reason == "request_not_found") CoreActionResult.Accepted else res.takeIf { isMachineOutdated(it.reason, it.message) }
                         ?: CoreActionResult.Rejected("Could not answer the request. Try again.")
                     else -> CoreActionResult.Rejected("Could not answer the request. Try again.")
                 }

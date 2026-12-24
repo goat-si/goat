@@ -16,6 +16,8 @@ import { AgentDetail, type LoadAgentDetail } from "../../agents/AgentDetail.tsx"
 import { loadNativeAgentDetail } from "../../agents/loadNativeDetail.ts";
 import type { AgentEntry } from "../../agents/model.ts";
 import { type HostClient } from "../../host/client.ts";
+import "../../i18n/groups/threadView.ts";
+import { webT } from "../../i18n/index.ts";
 
 export function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, onOpenThread, onOpenAgent }: {
   threadId: string; client: HostClient; selectedAgentKey: string | undefined;
@@ -36,10 +38,10 @@ export function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevis
   // AgentDetail's load effect depends on it: React Compiler caches it on client and threadId, the values it reads.
   const loadDetail: LoadAgentDetail = async (agent, signal, onUpdate) => {
     if (agent.origin === "provider_native") {
-      return loadNativeAgentDetail(client, threadId, agent, signal, onUpdate, "Native activity is unavailable for this agent");
+      return loadNativeAgentDetail(client, threadId, agent, signal, onUpdate, webT("agents.detail.unavailableNative"));
     }
     const child = agent.viewThreadId ?? agent.childThreadId;
-    if (!child) return { kind: "unavailable", reason: "Activity is unavailable for this agent" };
+    if (!child) return { kind: "unavailable", reason: webT("agents.detail.unavailableDefault") };
     return new Promise((resolve, reject) => {
       let unsubscribe = () => {};
       let settled = false;
@@ -73,7 +75,7 @@ export function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevis
   const sendAgentMessage = async (child: string, text: string) => {
     const card = client.getSnapshot().state.cards[child];
     if (card?.fenced) throw new Error(FENCED_TEXT);
-    if (modelChangePending(child)) throw new Error("A model change is pending");
+    if (modelChangePending(child)) throw new Error(webT("threadView.modelChangePending"));
     const target = card ? { threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) } : { threadId: child };
     client.sendMessage(target, text, followUpModeOf(card));
   };
@@ -86,7 +88,7 @@ export function NativeAgentView({ initial, client, onParent, providers }: { init
   const agent = projection.entries.find(entry => entry.key === initial.key) ?? initial;
   // AgentDetail's load effect depends on it, as loadDetail above: React Compiler caches it on client.
   const load: LoadAgentDetail = async (entry, signal, onUpdate) => {
-    return loadNativeAgentDetail(client, entry.parentThreadId, entry, signal, onUpdate, "Transcript is not available for this agent");
+    return loadNativeAgentDetail(client, entry.parentThreadId, entry, signal, onUpdate, webT("threadView.transcriptUnavailable"));
   };
   return <V1Boundary style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}><AgentDetail agent={agent} visible nativeMain provider={providers.find(p => p.instanceId === agent.providerInstanceId) ?? null} loadDetail={load} onBack={onParent} onOpenThread={onParent} /></V1Boundary>;
 }

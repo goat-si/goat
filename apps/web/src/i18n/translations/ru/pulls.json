@@ -9,6 +9,8 @@
   "pulls.density.compact": "Компактно",
   "pulls.density.detailed": "Подробно",
   "pulls.detailPaneAria": "Пул-реквест {repository}#{number}",
+  "pulls.display": "Вид",
+  "pulls.displayAria": "Параметры вида",
   "pulls.emptyDescription": "Пул-реквесты из всех проектов этого рабочего пространства появятся здесь.",
   "pulls.emptyFilteredDescription": "Расширьте фильтр по состоянию, участию или проекту, чтобы увидеть больше.",
   "pulls.emptyFilteredTitle": "Нет результатов по этим фильтрам",

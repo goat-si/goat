@@ -23,7 +23,10 @@ export function workSummarySentence(labels: string[]): string {
 }
 
 export function workSummaryList(labels: string[]): string {
-  return new Intl.ListFormat(getWebLocale(), { style: 'long', type: 'conjunction' }).format(labels);
+  const locale = getWebLocale();
+  // Korean phrases stand side by side with commas; the conjunction "및" joins nouns and reads as translated here.
+  if (locale === 'ko') return labels.join(', ');
+  return new Intl.ListFormat(locale, { style: 'long', type: 'conjunction' }).format(labels);
 }
 
 export function workSummaryExtra(kind: 'thought' | 'remaining' | 'sources' | 'integration' | 'explored', value: number | string, count?: number): string {

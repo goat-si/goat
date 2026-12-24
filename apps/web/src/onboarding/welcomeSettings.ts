@@ -2,6 +2,7 @@ import type { HostClient } from "../host/client.ts";
 import type { Selection } from "../providers/defaultSelection.ts";
 import { modelSelectionsEqual } from "../providers/modelTraits.ts";
 import { observeFreshIdentity } from "./freshIdentitySignal.ts";
+import { webT } from "../i18n/index.ts";
 
 export type WelcomeSettings = { onboardingStartedAt?: string; onboardingCompletedAt?: string; defaultModelSelection?: Selection; mainBotModelChosenByPerson?: boolean };
 export type WelcomeSettingsPatch = { onboardingStartedAt?: string; onboardingCompletedAt?: string; defaultModelSelection?: Selection | null };
@@ -44,18 +45,18 @@ function validSelection(value: unknown): value is Selection {
 
 async function request(client: HostClient, patch?: WelcomeSettingsPatch): Promise<WelcomeSettingsResult> {
   // Older clients and test doubles have no client settings command: that is an unsupported host, never a throw.
-  if (typeof (client as Partial<HostClient>).clientSettingsCommand !== "function") return { ok: false, error: "Client settings are unavailable.", unsupported: true };
+  if (typeof (client as Partial<HostClient>).clientSettingsCommand !== "function") return { ok: false, error: webT("appError.clientSettingsMissing"), unsupported: true };
   let result: Awaited<ReturnType<HostClient["clientSettingsCommand"]>>;
   try {
     result = await client.clientSettingsCommand(patch ? { type: "client_settings_update", patch } : { type: "client_settings_get" });
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : "Client settings are unavailable.", unsupported: false };
+    return { ok: false, error: error instanceof Error ? error.message : webT("appError.clientSettingsMissing"), unsupported: false };
   }
-  if (!result.ok) return { ok: false, error: result.error?.message ?? "Client settings are unavailable.", unsupported: result.error?.reason === "unsupported" };
+  if (!result.ok) return { ok: false, error: result.error?.message ?? webT("appError.clientSettingsMissing"), unsupported: result.error?.reason === "unsupported" };
   const value = parse(result.value);
-  if (!value) return { ok: false, error: "The host returned invalid client settings.", unsupported: false };
+  if (!value) return { ok: false, error: webT("appError.clientSettingsInvalid"), unsupported: false };
   if (patch && ((patch.onboardingStartedAt !== undefined && value.onboardingStartedAt !== patch.onboardingStartedAt) || (patch.onboardingCompletedAt !== undefined && value.onboardingCompletedAt !== patch.onboardingCompletedAt) || (patch.defaultModelSelection !== undefined && (patch.defaultModelSelection === null ? value.defaultModelSelection != null : !validSelection(patch.defaultModelSelection) || !value.defaultModelSelection || !modelSelectionsEqual(value.defaultModelSelection, patch.defaultModelSelection))))) {
-    return { ok: false, error: "The host did not persist the requested settings.", unsupported: false };
+    return { ok: false, error: webT("appError.clientSettingsNotSaved"), unsupported: false };
   }
   if (patch) for (const listener of listeners.get(client) ?? []) listener(value);
   if (patch?.onboardingStartedAt !== undefined) observeFreshIdentity(client, false);

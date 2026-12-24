@@ -3,7 +3,7 @@
 // (ThreadView.lines) and says so when older lines are not loaded; it never scans folders or invents rows. Memory has
 // its own entry here so the bot's markdown memory is never mistaken for a file. The parent mounts this only while the
 // Library tab is open, so nothing is projected while Home shows (D6).
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { ArtifactRecord, LogLine, MachineRef } from "@goat2/contracts-rs";
 import { confirmDialog } from "../../surfaces.ts";
 import { useHostContext, useHostSelector, useOptionalHostClient, useThreadView } from "../../host/HostProvider.tsx";
@@ -12,9 +12,10 @@ import { threadKeyParts } from "../../host/threadIdentity.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { ArtifactKindIcon } from "../../artifacts/ArtifactIcons.tsx";
 import { ArtifactQuickActions } from "../../artifacts/ArtifactQuickActions.tsx";
-import { matchesArtifactQuery, threadArtifacts } from "../../artifacts/artifactGroups.ts";
+import { matchesArtifactQuery } from "../../artifacts/artifactGroups.ts";
 import { openInArtifacts } from "../../artifacts/navigation.ts";
-import { useArtifactScopes } from "../../artifacts/useArtifacts.ts";
+import { useArtifactWindow, useArtifactsFeed } from "../../artifacts/useArtifacts.ts";
+import { threadArtifactSource } from "../../host/artifacts.ts";
 import { shortTime } from "../../lib/format.ts";
 import { classifyLibraryFileType, LibraryFileIcon, MemoryBookIcon, SearchChromeIcon } from "../../bot-home/BotChromeChips.tsx";
 import { fillCopy } from "../../bot-home/copy.ts";
@@ -25,6 +26,14 @@ import "../../bot-home/botHome.css";
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 
+interface LibraryArtifacts {
+  readonly items: readonly ArtifactRecord[];
+  /** More of them are still being read. */
+  readonly loading: boolean;
+  /** Reading stopped before the last one: why (null: no reason given), and how to go on. */
+  readonly failed?: { readonly message: string | null; readonly retry: () => void } | null;
+}
+
 export interface BotLibraryViewProps {
   readonly botName: string;
   /** The bot conversation's loaded lines, or null while the view is not there yet. */
@@ -33,7 +42,7 @@ export interface BotLibraryViewProps {
   readonly now: Date;
   readonly onOpenMemory: () => void;
   /** GOAT Artifacts P1-D: the bot conversation's artifacts; null when the host has none (no Artifacts tab). */
-  readonly artifacts?: { readonly items: readonly ArtifactRecord[]; readonly loading: boolean } | null | undefined;
+  readonly artifacts?: LibraryArtifacts | null | undefined;
   readonly onOpenArtifact?: ((artifact: ArtifactRecord) => void) | undefined;
   readonly artifactClient?: HostClient | null | undefined;
   readonly artifactMachine?: MachineRef | null | undefined;
@@ -41,10 +50,22 @@ export interface BotLibraryViewProps {
 
 type LibraryTab = LibraryFilter | "artifacts";
 
-function ArtifactRows(props: { readonly items: readonly ArtifactRecord[]; readonly loading: boolean; readonly query: string; readonly now: Date; readonly onOpen: (artifact: ArtifactRecord) => void; readonly client?: HostClient | null | undefined; readonly machine?: MachineRef | null | undefined }) {
+function ArtifactRows(props: LibraryArtifacts & { readonly query: string; readonly now: Date; readonly onOpen: (artifact: ArtifactRecord) => void; readonly client?: HostClient | null | undefined; readonly machine?: MachineRef | null | undefined }) {
   const t = useWebT();
   const shown = props.items.filter((a) => matchesArtifactQuery(a, props.query));
-  if (props.loading && props.items.length === 0) return <div role="status" data-library-state="loading" className="bh-note" style={{ padding: "6px 2px" }}>{t("artifacts.library.loading")}</div>;
+  if (props.failed) {
+    return (
+      <>
+        {shown.length > 0 ? <ArtifactRows {...props} failed={null} /> : null}
+        <div role="alert" data-library-artifacts-error="" className="bh-note" style={{ alignItems: "center", display: "flex", gap: 8, justifyContent: "space-between", padding: "6px 2px" }}>
+          <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{props.failed.message ?? t("artifacts.list.unavailable")}</span>
+          <button type="button" className="bh-button" data-variant="outline" data-library-artifacts-retry="" onClick={props.failed.retry} style={{ flexShrink: 0 }}>{t("artifacts.offline.retry")}</button>
+        </div>
+      </>
+    );
+  }
+  // An empty list or search is only known to be empty once every page is here.
+  if (props.loading && shown.length === 0) return <div role="status" data-library-state="loading" className="bh-note" style={{ padding: "6px 2px" }}>{t("artifacts.library.loading")}</div>;
   if (shown.length === 0) return <div data-library-state="empty" className="bh-note" style={{ padding: "6px 2px" }}>{props.items.length === 0 ? t("artifacts.library.empty") : t("artifacts.list.noMatch")}</div>;
   return (
     <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
@@ -142,7 +163,7 @@ export function BotLibraryView({ botName, view, online, now, onOpenMemory, artif
     ...(artifacts !== null ? [{ id: "artifacts" as const, label: t("artifacts.library.tab") }] : []),
   ];
   if (tab === "artifacts" && artifacts !== null) {
-    body = <ArtifactRows items={artifacts.items} loading={artifacts.loading} query={query} now={now} onOpen={(a) => onOpenArtifact?.(a)} client={artifactClient} machine={artifactMachine} />;
+    body = <ArtifactRows {...artifacts} query={query} now={now} onOpen={(a) => onOpenArtifact?.(a)} client={artifactClient} machine={artifactMachine} />;
   }
   const showScope = tab !== "artifacts" && !loading;
   return (
@@ -165,9 +186,9 @@ export function BotLibraryView({ botName, view, online, now, onOpenMemory, artif
           <SearchChromeIcon size={14} />
           <input type="search" className="bh-input" aria-label={copy.librarySearchLabel} placeholder={copy.librarySearch} value={query} onChange={(e) => setQuery(e.target.value)} data-library-search="" />
         </div>
-        <div role="group" aria-label={copy.libraryFilterLabel} className="bh-segmented" data-library-segmented="true">
+        <div role="group" aria-label={copy.libraryFilterLabel} className="goat2-segmented" data-fill="" data-library-segmented="true">
           {pills.map((pill) => (
-            <button key={pill.id} type="button" className="bh-pill" aria-pressed={tab === pill.id} data-library-filter={pill.id} onClick={() => setFilter(pill.id)}>{pill.label}</button>
+            <button key={pill.id} type="button" className="goat2-segment" aria-pressed={tab === pill.id} data-library-filter={pill.id} onClick={() => setFilter(pill.id)}>{pill.label}</button>
           ))}
         </div>
       </div>
@@ -182,7 +203,23 @@ export function BotLibraryView({ botName, view, online, now, onOpenMemory, artif
 }
 
 const NO_CONVERSATION = { lines: [], hasOlder: false, caughtUp: true } as const;
-const LOCAL_ONLY = [null] as const;
+
+/**
+ * All of one thread's artifacts. The tab lists and searches every one and has no control that asks for more, so it asks
+ * for the next page itself, one after another, until the last one or a page that fails.
+ */
+function useThreadArtifacts(client: HostClient | null, machine: MachineRef | null, threadId: string | null): LibraryArtifacts {
+  const { view, loadMore } = useArtifactWindow(client, machine, threadId === null ? null : threadArtifactSource(threadId));
+  useEffect(() => {
+    if (view.status === "ready" && view.hasMore && !view.reading && view.message === null) loadMore();
+  }, [view, loadMore]);
+  const failed = !view.reading && (view.status === "unavailable" || view.message !== null);
+  return {
+    items: view.artifacts,
+    loading: threadId !== null && !failed && (view.status !== "ready" || view.hasMore),
+    failed: failed ? { message: view.message, retry: loadMore } : null,
+  };
+}
 
 /** The Library tab on the live host: the bot conversation's loaded view, read only while this tab is mounted. */
 export function BotLibrary({
@@ -198,13 +235,10 @@ export function BotLibrary({
 }) {
   const loaded = useThreadView(threadId);
   const client = useOptionalHostClient();
-  const feed = useArtifactScopes(client, machine ? [machine] : LOCAL_ONLY);
-  const scopeKey = machine ? machine.nodeId : "local";
-  const scope = feed.scopes[scopeKey];
+  const feed = useArtifactsFeed(client);
   const rawThreadId = threadId === null ? null : (threadKeyParts(threadId)?.threadId ?? threadId);
-  const artifacts = feed.known && feed.available
-    ? { items: rawThreadId === null ? [] : threadArtifacts(feed, machine, rawThreadId), loading: scope?.status !== "ready" }
-    : null;
+  const listed = useThreadArtifacts(client, machine, rawThreadId);
+  const artifacts = feed.known && feed.available ? listed : null;
   const online = useHostSelector((s) => s.connection === "open", Object.is);
   const { now } = useHostContext();
   // A bot with no conversation yet has no files: an empty, complete view, never a load that cannot finish.

@@ -63,7 +63,7 @@ export function slackStatus(state: SlackHubState, copy: BotSidebarCopy): { reado
   }
 }
 
-/** One line of a hub card: an icon, a label and a status chip with a dot; a button when it opens something. */
+/** One line of a hub card: an icon, a label and its status with a dot; a button when it opens something. */
 export interface HubLine {
   readonly id: string;
   readonly icon: ReactNode;
@@ -90,14 +90,13 @@ export function HubCard({ label, lines, dataAttr }: { readonly label: string; re
               <span className="bh-hub-icon" data-chrome-icon={line.iconKind}>{line.icon}</span>
               <span data-connect-hub-label="" style={{ flexShrink: 0, fontWeight: 500, whiteSpace: "nowrap" }}>{line.label}</span>
               <span
-                className="bh-chip"
-                data-tone="compact"
+                className="bh-fact"
                 data-chrome-chip="hub-status"
                 data-connect-hub-status=""
                 style={{ flexShrink: 1, marginLeft: "auto", minWidth: 0 }}
               >
                 <span className="bh-state-dot" data-state={line.status.dot} aria-hidden="true" />
-                <span className="bh-chip-text">{line.status.text}</span>
+                <span className="bh-fact-text">{line.status.text}</span>
               </span>
             </>
           );
@@ -137,27 +136,27 @@ function multiChannelStatus(
       const only = channels.connectedPlatforms[0];
       const platformKey: WebTranslationKey =
         only === "discord"
-          ? "settings.channels.platform.discord"
+          ? "common.channelsPlatformDiscord"
           : only === "telegram"
-            ? "settings.channels.platform.telegram"
-            : "settings.channels.platform.slack";
-      return { text: webT("settings.channels.hub.connectedOne", { platform: webT(platformKey) }), dot: "on" };
+            ? "common.channelsPlatformTelegram"
+            : "common.channelsPlatformSlack";
+      return { text: webT("common.channelsHubConnectedOne", { platform: webT(platformKey) }), dot: "on" };
     }
-    return { text: webT("settings.channels.hub.connectedMany", { count: channels.connectedCount }), dot: "on" };
+    return { text: webT("common.channelsHubConnectedMany", { count: channels.connectedCount }), dot: "on" };
   }
   switch (channels.status) {
     case "connecting":
-      return { text: webT("settings.channels.hub.connecting"), dot: "unknown" };
+      return { text: webT("common.channelsHubConnecting"), dot: "unknown" };
     case "reconnecting":
-      return { text: webT("settings.channels.hub.reconnecting"), dot: "unknown" };
+      return { text: webT("common.channelsHubReconnecting"), dot: "unknown" };
     case "error":
-      return { text: webT("settings.channels.hub.error"), dot: "off" };
+      return { text: webT("common.channelsHubError"), dot: "off" };
     case "off":
-      return { text: webT("settings.channels.hub.off"), dot: "off" };
+      return { text: webT("common.channelsHubOff"), dot: "off" };
     case "not_set_up":
       return slack.kind === "ready" && slack.status !== "not_set_up"
         ? slackStatus(slack, copy)
-        : { text: webT("settings.channels.hub.notSetUp"), dot: "off" };
+        : { text: webT("common.channelsHubNotSetUp"), dot: "off" };
   }
 }
 

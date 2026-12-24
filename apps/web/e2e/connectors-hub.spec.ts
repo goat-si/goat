@@ -286,7 +286,7 @@ for (const theme of ["light", "dark"] as const) {
     await expect(hub.locator("[data-connector-channel=\"github\"]")).toHaveCount(0);
     await expect(hub.locator("[data-connectors-standing-grants]")).toContainText("#ops-alerts");
 
-    // Verify brand SVG chips render with strict bounded dimensions and zero multi-line badge overflow.
+    // Verify brand SVG chips render with strict bounded dimensions and every state text stays on one line.
     const hubChipStats = await hub.evaluate((root) => {
       const chips = Array.from(root.querySelectorAll("[data-connector-brand-chip]"));
       const badChips = chips.filter((el) => {
@@ -294,15 +294,16 @@ for (const theme of ["light", "dark"] as const) {
         const svg = el.querySelector("svg");
         return !svg || rect.width < 18 || rect.width > 34 || rect.height < 18 || rect.height > 34;
       });
-      const badges = Array.from(root.querySelectorAll('[data-slot="badge"]'));
-      const tallBadges = badges
+      const states = Array.from(root.querySelectorAll("[data-status-pill]"));
+      const tallStates = states
         .filter((el) => el.getBoundingClientRect().height > 26)
         .map((el) => `${el.textContent?.trim()}:${Math.round(el.getBoundingClientRect().height)}`);
-      return { chipCount: chips.length, badChips: badChips.length, tallBadges };
+      return { chipCount: chips.length, badChips: badChips.length, stateCount: states.length, tallStates };
     });
     expect(hubChipStats.chipCount).toBeGreaterThanOrEqual(6);
     expect(hubChipStats.badChips).toBe(0);
-    expect(hubChipStats.tallBadges).toEqual([]);
+    expect(hubChipStats.stateCount).toBeGreaterThan(0);
+    expect(hubChipStats.tallStates).toEqual([]);
 
     await hub.scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${shots}/connectors-hub-${theme}.png`, fullPage: false });
@@ -328,15 +329,16 @@ for (const theme of ["light", "dark"] as const) {
         const svg = el.querySelector("svg");
         return !svg || rect.width < 18 || rect.width > 34 || rect.height < 18 || rect.height > 34;
       });
-      const badges = Array.from(root.querySelectorAll('[data-slot="badge"]'));
-      const tallBadges = badges
+      const states = Array.from(root.querySelectorAll("[data-status-pill]"));
+      const tallStates = states
         .filter((el) => el.getBoundingClientRect().height > 26)
         .map((el) => `${el.textContent?.trim()}:${Math.round(el.getBoundingClientRect().height)}`);
-      return { chipCount: chips.length, badChips: badChips.length, tallBadges };
+      return { chipCount: chips.length, badChips: badChips.length, stateCount: states.length, tallStates };
     });
     expect(catalogChipStats.chipCount).toBeGreaterThanOrEqual(5);
     expect(catalogChipStats.badChips).toBe(0);
-    expect(catalogChipStats.tallBadges).toEqual([]);
+    expect(catalogChipStats.stateCount).toBeGreaterThan(0);
+    expect(catalogChipStats.tallStates).toEqual([]);
     await page.screenshot({
       path: `${shots}/connectors-catalog-${theme}.png`,
       fullPage: false,

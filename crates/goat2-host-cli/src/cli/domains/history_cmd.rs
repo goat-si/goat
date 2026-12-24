@@ -25,6 +25,7 @@ const HOST_RUNNING: &str = "GOAT 2 is running on this data folder: quit it and r
 /// `goat2 doctor ...`.
 pub async fn execute_doctor(data_dir: &Path, command: &DoctorCommand) -> CliOutcome {
     match command {
+        DoctorCommand::Check => super::doctor_check::execute(data_dir).await,
         DoctorCommand::ReindexThreads => {
             let dir = data_dir.to_path_buf();
             tokio::task::spawn_blocking(move || reindex_threads(&dir))
@@ -212,6 +213,10 @@ mod tests {
     #[test]
     fn doctor_and_import_parse() {
         assert_eq!(
+            parsed(&["doctor", "--json"]),
+            Ok(CliCommand::Doctor(DoctorCommand::Check))
+        );
+        assert_eq!(
             parsed(&["doctor", "--reindex-threads"]),
             Ok(CliCommand::Doctor(DoctorCommand::ReindexThreads))
         );
@@ -244,8 +249,8 @@ mod tests {
             }))
         );
         for bad in [
-            &["doctor"][..],
-            &["doctor", "--reindex"],
+            &["doctor", "--reindex"][..],
+            &["doctor", "now"],
             &["import"],
             &["import", "goat2"],
             &["import", "goat1", "--from"],

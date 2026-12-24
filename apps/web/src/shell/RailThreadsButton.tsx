@@ -30,7 +30,7 @@ export function RailThreadsButton({ active, button }: RailThreadsButtonProps) {
           ? { backgroundColor: "var(--surface-row-selected)" }
           : {}),
         border: "none",
-        borderRadius: "8px",
+        borderRadius: "calc(var(--radius-control) - 2px)",
         boxSizing: "border-box",
         cursor: "pointer",
         display: "flex",

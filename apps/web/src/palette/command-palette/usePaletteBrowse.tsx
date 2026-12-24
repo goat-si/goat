@@ -21,6 +21,8 @@ import {
 import { useCommandPaletteThreadActions } from "../../components/CommandPaletteThreadActions";
 import type { PaletteSessionBag } from "./usePaletteSession";
 import type { PaletteAddProjectStateBag } from "./usePaletteAddProjectState";
+import "../../i18n/groups/palette.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 /** Current project, thread actions and the folder browse query. */
 type PaletteBrowseInput = Pick<
@@ -44,6 +46,7 @@ type PaletteBrowseInput = Pick<
 >;
 
 export function usePaletteBrowse(ctx: PaletteBrowseInput) {
+  const t = useWebT();
   const {
     activeDraftThread,
     activeThread,
@@ -120,7 +123,7 @@ export function usePaletteBrowse(ctx: PaletteBrowseInput) {
   const isBrowsePending = hasBrowseTarget && (browseAccess.isPending || browseQuery.isPending);
   const browseAccessError =
     hasBrowseTarget && !browseAccess.isPending && !browseAccess.canReadFiles
-      ? (browseAccess.error ?? "This connection cannot browse host folders.")
+      ? (browseAccess.error ?? t("palette.browseUnavailable"))
       : null;
   const browseEntries = browseResult?.entries ?? EMPTY_BROWSE_ENTRIES;
   const { visibleEntries: visibleBrowseEntries, exactEntry: exactBrowseEntry } =

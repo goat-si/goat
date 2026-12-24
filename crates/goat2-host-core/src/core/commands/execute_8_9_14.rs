@@ -156,7 +156,7 @@ pub(super) async fn execute_8(
             let confirmed_no_write = reply
                 .as_ref()
                 .is_ok_and(|out| out.branch_switched.is_none())
-                || reply.as_ref().err().is_some_and(|r| r.passing);
+                || reply.as_ref().err().is_some_and(|r| r.nothing_written());
             super::send::finish_upload_binding(
                 host,
                 &thread_id,

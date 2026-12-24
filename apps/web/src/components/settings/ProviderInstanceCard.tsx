@@ -82,6 +82,9 @@ import {
   getProviderSummary,
   getProviderVersionLabel,
 } from "./providerStatus";
+import "../../i18n/groups/providerSetup.ts";
+import { useWebT } from "../../i18n/index.ts";
+import { webRich } from "../../i18n/webRich.tsx";
 
 const ENVIRONMENT_VARIABLE_NAME_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
@@ -282,6 +285,7 @@ export function ProviderEnvironmentSection(props: {
   readonly onChange: (environment: ReadonlyArray<ProviderInstanceEnvironmentVariable>) => void;
   readonly environmentId?: EnvironmentId | undefined;
 }) {
+  const t = useWebT();
   const gt = useGT();
   const [rows, setRows] = useState<ReadonlyArray<EnvironmentDraftRow>>(() =>
     props.environment.map(makeEnvironmentDraftRow),
@@ -400,7 +404,7 @@ export function ProviderEnvironmentSection(props: {
                 disabled={variable.valueRedacted === true}
                 placeholder="VARIABLE_NAME"
                 spellCheck={false}
-                aria-label={`Environment variable name ${index + 1}`}
+                aria-label={t("providerSetup.envName", { number: index + 1 })}
               />
               <span className="hidden text-[max(12px,0.75rem)] text-muted-foreground sm:inline" aria-hidden>
                 =
@@ -415,7 +419,7 @@ export function ProviderEnvironmentSection(props: {
                   placeholder={variable.name ? gt("Enter or re-enter secret") : gt("value")}
                   configured={variable.valueRedacted === true}
                   spellCheck={false}
-                  aria-label={`Environment variable value ${index + 1}`}
+                  aria-label={t("providerSetup.envValue", { number: index + 1 })}
                 />
               ) : (
                 <DraftInput
@@ -427,7 +431,7 @@ export function ProviderEnvironmentSection(props: {
                   autoComplete="off"
                   placeholder={gt("value")}
                   spellCheck={false}
-                  aria-label={`Environment variable value ${index + 1}`}
+                  aria-label={t("providerSetup.envValue", { number: index + 1 })}
                 />
               )}
               {props.environmentId ? (
@@ -455,7 +459,7 @@ export function ProviderEnvironmentSection(props: {
                         });
                       }}
                       aria-pressed={variable.sensitive}
-                      aria-label={`Mark environment variable ${variable.name || index + 1} as sensitive`}
+                      aria-label={t("providerSetup.envSensitive", { name: variable.name || index + 1 })}
                     >
                       {variable.sensitive ? (
                         <LockIcon className="size-3" />
@@ -474,7 +478,7 @@ export function ProviderEnvironmentSection(props: {
                 size="icon-micro"
                 variant="ghost-destructive"
                 onClick={() => removeVariable(variable.id)}
-                aria-label={`Remove environment variable ${variable.name || index + 1}`}
+                aria-label={t("providerSetup.envRemove", { name: variable.name || index + 1 })}
               >
                 <XIcon className="size-3" />
               </Button>
@@ -648,6 +652,7 @@ export function ProviderInstanceCard({
   acpProjects = EMPTY_ACP_PROJECTS,
   projectOverride,
 }: ProviderInstanceCardProps) {
+  const t = useWebT();
   const gt = useGT();
   const deviceEnabled =
     settings &&
@@ -679,13 +684,14 @@ export function ProviderInstanceCard({
     liveProvider?.versionAdvisory,
     liveProvider?.compatibilityAdvisory,
     enabled,
+    t,
   );
   const updateCommand = versionAdvisory?.updateCommand ?? null;
   const updateState = liveProvider?.updateState;
   const updateProgress = isUpdating
     ? ((updateState?.status === "queued" || updateState?.status === "running"
         ? updateState.message
-        : null) ?? "Starting update")
+        : null) ?? t("providerSetup.startingUpdate"))
     : null;
   const updateProblem =
     !isUpdating && (updateState?.status === "failed" || updateState?.status === "unchanged")
@@ -895,10 +901,10 @@ export function ProviderInstanceCard({
   const statusDiagnostic = hasCompatibilityWarning && needsAttention ? summary.detail : null;
   const inlineStatusDetail = hasCompatibilityWarning
     ? compatibility?.status === "broken"
-      ? "Incompatible"
+      ? t("providerSetup.incompatible")
       : compatibility?.status === "unsupported"
-        ? "Unsupported"
-        : "Limited support"
+        ? t("providerSetup.unsupported")
+        : t("providerSetup.limitedSupport")
     : summary.detail;
   const editorStatusNode =
     isAuthenticated && authEmail ? (
@@ -938,7 +944,7 @@ export function ProviderInstanceCard({
                   size={mode === "list" ? "icon-micro" : "icon-xs"}
                   variant="ghost-muted"
                   className={mode === "list" ? "pointer-events-auto relative shrink-0" : undefined}
-                  aria-label={`${updateProgress ? "Updating" : versionAdvisory.title}, view details`}
+                  aria-label={updateProgress ? t("providerSetup.updatingDetails") : t("providerSetup.advisoryDetails", { title: versionAdvisory.title })}
                 >
                   {updateProgress ? (
                     <Spinner tone="muted" {...(mode === "list" ? { size: "sm" as const } : {})} />
@@ -1007,7 +1013,7 @@ export function ProviderInstanceCard({
           {onRunVersionAction && updateCommand ? (
             <div className="flex items-center gap-2 text-[max(12px,0.75rem)] font-medium uppercase tracking-wider text-muted-foreground">
               <span aria-hidden className="h-px flex-1 bg-border" />
-              or, update manually using
+              {t("providerSetup.updateManually")}
               <span aria-hidden className="h-px flex-1 bg-border" />
             </div>
           ) : null}
@@ -1084,7 +1090,7 @@ export function ProviderInstanceCard({
                   className="pointer-events-auto line-clamp-2 [overflow-wrap:anywhere]"
                 >
                   {updateProgress ? (
-                    `Updating · ${updateProgress}`
+                    t("providerSetup.updatingProgress", { progress: updateProgress })
                   ) : (
                     <>
                       {summary.headline}
@@ -1145,7 +1151,7 @@ export function ProviderInstanceCard({
             variant="ghost-destructive"
             disabled={readOnly}
             onClick={onDelete}
-            aria-label={`Delete instance ${instanceId}`}
+            aria-label={t("providerSetup.deleteInstance", { id: instanceId })}
           >
             <Trash2Icon />
           </Button>
@@ -1209,8 +1215,9 @@ export function ProviderInstanceCard({
       title={gt("Driver")}
       description={
         <span>
-          This instance uses <code className="text-foreground">{String(instance.driver)}</code>,
-          which is not available in this build. Its configuration is preserved.
+          {webRich(t("providerSetup.driverUnavailable"), {
+            driver: <code className="text-foreground">{String(instance.driver)}</code>,
+          })}
         </span>
       }
     />
@@ -1244,7 +1251,7 @@ export function ProviderInstanceCard({
                 className="min-w-0 flex-1 @min-[32rem]/settings-row:w-56"
                 value={instance.displayName ?? ""}
                 onCommit={updateDisplayName}
-                placeholder={driverOption?.label ?? "Instance label"}
+                placeholder={driverOption?.label ?? t("providerSetup.instanceLabel")}
                 spellCheck={false}
               />
             </div>

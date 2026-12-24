@@ -39,10 +39,12 @@ One engine turns a bot's state and the person's touch into a 3D face, for GOAT a
 ### 2.1 Head and Eyes
 
 - **The head turns.** It may spin, flip, nod and roll without a limit on the angle. GOAT's horns and ears are solid parts that pass in front of the head and behind it. A member shape is a puffed-up outline that narrows as it turns and shows its mirrored back.
-- **The eyes lie on a ball.** They move first and the head follows about 0.2 s later. Turned away they pass the edge and disappear, and they never leave the outline.
+- **The eyes lie on a ball.** They move first and the head follows about 0.2 s later. Turned away they pass the edge and disappear. They end 0.36 units inside the outline, so the head keeps a rim of its own colour all around them. Where the outline is steep or notched the rim is narrower. The least is 0.17 units, on the cat dragged to look far up or down (`packages/bot-face/test/engine.test.ts`).
 - **Eye size.** A small glance keeps the eye's shape. In an inspect move long eyes become round, and only the eye on the side the bot looks toward grows, up to 1.4 times. Winking, sad, happy and sleeping eyes never change size.
-- **Outline.** The still face is one joined contour. The moving face is drawn as layers in the order back, body, eyes, front, near, and one fill joins them without a gap.
+- **Mouth.** It lies on the same ball. On the star and the clover it moves up a little as the bot looks down (`mouthLift` in the rig), because the star's small ball would squeeze a frown flat and the notches beside the clover's stem would cut its corners off.
+- **Outline.** The still face is one joined contour. The moving face is drawn as layers in the order back, body, eyes, front, near, and one fill joins them without a gap. Each horn and each ear is a row of balls that touches both sides of the drawn outline, with a piece around every two neighbours. An ear bends like a spine, step by step from the head, so its outer side stays a round curve. At rest its edge follows the approved outline within 0.07 units (`packages/bot-face/test/ears.test.ts`).
 - **Light.** The dome gradient and the lower sheen are placed once in face units and shared by the layers. The sheen is never painted over the eyes. `--g3d-near` tints a horn or ear that comes close.
+- **Nearly black bodies.** A body darker than about #303030 would lose its outline on a dark page. In dark it gets light on its edge (`--g3d-edge`), a gradient from the middle of its box, in the still face and on the canvas. The colour stays the person's, and in light nothing changes. There is no outline stroke.
 
 ### 2.2 States
 
@@ -50,33 +52,34 @@ State timings (`FACE_HOLD_MS = 1.2s`, `FINISHED_MS = 4s`, `SLEEP_AFTER_MS = 2h`)
 
 | State | When (`goatBotFace`) | What it does |
 |---|---|---|
-| `waiting` | Open ask or worker needs you | Hops once to call, then tilts and nods. Carries the `--signal-needs` dot, which stays in place while the head moves |
+| `waiting` | Open ask or worker needs you | Hops once to call, or nods when the last move was a big one, then tilts, nods and now and then nudges with a headbutt. Carries the `--signal-needs` dot, which stays in place while the head moves |
 | `failed` | Last run failed, nothing newer | Ears droop and the head goes down with one slow shake, then it is still |
 | `reading` | Person's message is newest | Reads a line in four steps and drops to the next |
-| `working` | Bot thread or worker running | Looks around, inspects, tilts. Now and then a flip or a spin |
+| `working` | Bot thread or worker running | Looks around, inspects, tilts, nods. Now and then a headbutt, a hop, a flip or a spin, each about as often |
 | `connecting` | Waiting on provider handshake | Half-closed eyes, still |
-| `finished` | Run just completed (`4s` window) | Hops, then spins once if it made no full turn in the last 15 s |
-| `idle` | Otherwise | Glances, looks up, inspects, flicks an ear. Completely still between moves |
+| `finished` | Run just completed (`4s` window) | Celebrates in one of five ways, never the same twice in a row: hop and spin, flip and nod, hop and headbutt, two hops, or nod and hop. Within 15 s of a full turn it picks one without a turn |
+| `idle` | Otherwise | Glances, looks up, inspects, flicks an ear. Now and then a nod, a head shake, a hop or a headbutt. Completely still between moves |
 | `sleeping` | Inactive for 2 hours | Closed lids that curve down, head tilted and lowered, ears hanging. It breathes twice, then rests and stirs about once a minute. No z mark |
 
-- Moves come from a shuffled bag, so no move repeats back to back. The native apps seed it with the bot id. On web a face starts anew when the page wakes, when it wins the slot back and when it scrolls into view, so every start takes another seed (`apps/web/src/face/startSeeds.ts`), one that brings a working bot no full turn in the first 8 s.
+- Moves come from a shuffled bag, so no move repeats back to back, also not the one a state opens with or a person asks for. Two big ones (spin, flip, headbutt, hop) never follow each other without a small one between them. A celebration is the exception: its first move may follow a big one or repeat the last move, and it may hold two big ones. The native apps seed it with the bot id. On web a face starts anew when the page wakes, when it wins the slot back and when it scrolls into view, so every start takes another seed (`apps/web/src/face/startSeeds.ts`), one that brings a working bot no full turn in the first 8 s.
+- A member bot has no horns. Its headbutt is a bump: the body draws back, lunges at the person and springs back.
 - By itself a face makes at most one full turn in 15 s. A new engine does not know of a turn before its start. After 60 s in one state pauses get three times longer, in `working` eight times.
 - A state change swaps the eyes inside a blink. There is no fade.
 
 | Rendered size | Behaviour | Frames per second |
 |---|---|---|
-| Up to 20 px | Still, one flat colour | 0 |
+| Up to 20 px | Still, one flat colour, with the edge light on a nearly black body in dark | 0 |
 | 21 to 27 px | Eyes, blinks and small head turns. A full turn becomes a nod | 30 |
 | 28 to 55 px | Every state, no touch | 30 |
 | 56 px and up (hero) | Everything, with the ground shadow and touch | 60 |
 
-**Touch, hero size only.** A pointer nearby draws the bot's look, and over the face the eyes become round. A click plays a nod, hop, spin or headbutt, and four quick ones make it dizzy. A drag turns the head. Typing in the bot's composer makes it look at the text, and sending makes it nod if it is still on screen. A face inside a button or link keeps that control's click and cannot be dragged. An upward or downward swipe scrolls the page.
+**Touch, hero size only.** A pointer nearby draws the bot's look, and over the face the eyes become round. A click plays a random nod, hop, spin, flip, headbutt or head shake, never the last one again, and four quick ones make it dizzy. A drag turns the head. Typing in the bot's composer makes it look at the text, and sending makes it nod if it is still on screen. A face inside a button or link keeps that control's click and cannot be dragged. An upward or downward swipe scrolls the page.
 
 **First run.** In the welcome flow GOAT is the guide (`apps/web/src/onboarding/welcomeFace.ts`). It wakes up, looks at the field or list of the step, and nods or hops when something is done. A step never waits for a move, and buttons work from the first frame.
 
 ### 2.3 Hard Motion Invariants (`INV-10`)
 
-1. **One moving face per screen.** `createFaceMotionArbiter()` ranks faces by state first (`faceMotionStatePriority(state) * 10 + FACE_MOTION_RANK`: `reading`/`working` 3, `waiting`/`finished` and a run that has just failed 2, `idle`/`sleeping` 1, an old failure 0. Place: `header` 2, `list` 1, `rail` 0. The guide of the welcome flow goes before every face behind its dialog), then by the most recent start. A face under the person's hand goes first until 3 s after the last input, then gives the slot back. The large previews in the bot picker and the new-bot dialog (`alwaysAnimate`) are the only exception. They stop off screen and with reduced motion like any other face.
+1. **One moving face per screen.** `createFaceMotionArbiter()` ranks faces by state first (`faceMotionStatePriority(state) * 10 + FACE_MOTION_RANK`: `reading`/`working` 3, `waiting`/`finished` and a run that has just failed 2, `idle`/`sleeping` 1, an old failure 0. Place: `header` 2, `list` 1, `rail` 0. The guide of the welcome flow goes before every face behind its dialog), then by the most recent start. A face under the person's hand goes first until 3 s after the last input, then gives the slot back. The large preview in the face picker has the guide's place, so it goes before every other face, and no face moves outside the one slot. While a dialog is open every face behind it rests, also when the dialog shows none. With several open dialogs the last one opened counts (`apps/web/src/face/openDialog.ts`).
 2. **When a face stops.** No frames and no timers off screen, in a hidden tab or background app, or with reduced motion (`prefers-reduced-motion: reduce` and `html[data-reduced-motion="true"]`). No frames while the engine rests between moves: one timer wakes it. With reduced motion every state shows its rest picture. On web, `idle` and `sleeping` faces are ambient motion and also stop while the page rests (20 s without input or a change on screen, `html[data-motion-rest="true"]`). Every other state keeps moving until the page rests **and** another window has the focus (`apps/web/src/motion/motionRest.ts`). A face that stops this way fades to its still picture, because the rest can last for hours, and starts again from it when the page wakes.
 3. **Still faces are plain SVG.** They never create an engine. On web the engine and its data load in their own worker chunk after the first paint, when a face first has to move. Until then, and whenever that fails, the still face is shown. The still sleeping face is generated from the engine (`apps/web/scripts/build-sleep-art.ts`), so nothing jumps when a face starts to move.
 4. **Off the main thread.** The moving face draws on a canvas in a worker (`apps/web/src/face/face.worker.ts`). It never re-renders React per frame, and a frame that would look the same is not drawn. When the browser loses the canvas, the still face shows until it is drawn again. This is the one place where motion may repaint instead of moving a compositor layer.
@@ -126,3 +129,14 @@ Every state pairs an accessible text label and glyph where applicable (never col
 2. **Reduced-Motion Stillness (Web & Mobile):** Both OS `prefers-reduced-motion: reduce` and GOAT's `html[data-reduced-motion="true"]` (and mobile `animate === false` on resume/reduced motion) stop all orbital sweeps, breathing, ripples, and audio-driven visual motion, cancelling active state-gated repeat animations (`cancelAnimation` on `LivePresenceOrb.tsx:169-170`) and snapping to a clear static pose. Phase 14 audits `LivePresenceOrb.tsx`'s transient orbital sweep so it stays strictly state-gated and stops immediately on state exit or `animate === false`.
 3. **Offscreen Pause Gate (Web, Wave 3C):** `LiveVoiceOrbCanvas.tsx` observes its root with `IntersectionObserver` and toggles `data-orb-paused` while offscreen or when `document.visibilityState !== "visible"`, stopping `requestAnimationFrame` + wake timers and setting `animation-play-state: paused` on `.goat2-live-orb-core` and `.goat2-live-orb-ring` (0% GPU/CPU offscreen). Active hands-free calls are **never** paused by 20s idle `data-motion-rest`; re-entering the viewport immediately refreshes the audio meter latch and resumes smoothly.
 4. **Compositor-Only Motion & Discrete Stepped Sidebar Ring:** Every continuous animation uses GPU compositor `transform` and `opacity` only (zero `backdrop-filter`, zero `box-shadow` transitions, zero `transition-all`, zero standing `will-change`, zero layout thrash). Running sidebar thread indicators step discretely via one shared timer at `80ms` (`SIDEBAR_SPINNER_STEP_MS = 80`, `12` × `30°` steps = `960ms` full rotation in shared phase) with zero compositor layers. They keep stepping while the window has the focus, and stop once the page rests and another window has it. Streamed text does not put off the rest of an unfocused window.
+
+---
+
+## 4. Overlays: Dialogs, the Command Palette, Popovers, Menus and Tooltips
+
+Rules in `apps/web/src/popup/popupPolish.css`, tests in `apps/web/src/popup/popupMotion.browser.test.tsx`.
+
+1. **They close at once, without a fade.** This holds for everything that takes the focus: dialogs, alert dialogs, the command palette, popovers and menus. Base UI gives the focus back only after the closing motion has ended. With a fade of 150 to 200 ms the first letters typed after Escape went into the closing window and were lost, and a lost letter is worse than a missing fade.
+2. **A closing fade is only allowed when the focus does not wait for it.** The focus has to be back within two frames (about 30 ms), as it is now, and the old layer may fade only as a picture: no focus, no pointer, hidden from screen readers.
+3. **They open with one timing.** `--goat2-overlay-duration` (160 ms) and `--goat2-overlay-ease` for dialogs, the palette, popups at an anchor, tooltips and hover cards. Only `transform` and `opacity` move. A popup at an anchor starts 2px on the side of the control that opened it, a dialog and the palette in the middle.
+4. **Reduce Motion.** With the system setting or the app's own switch (`html[data-reduced-motion="true"]`) nothing slides or scales. Motion that a script starts asks `prefersReducedMotion()` in `apps/web/src/lib/reducedMotion.ts`, which reads both.

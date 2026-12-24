@@ -85,7 +85,7 @@ export function ProactiveInspectorSection(): ReactNode {
     : pausedIndefinitely
       ? tr("botHome.proactive.inspectorPaused")
       : isPausedUntil
-        ? tr("botHome.proactive.inspectorPausedUntil", { time: formatProactiveTimestamp(pausedUntilMs) })
+        ? tr("botHome.proactive.inspectorPausedUntil", { time: formatProactiveTimestamp(pausedUntilMs, locale) })
         : effectiveStatus?.nextBriefingAtMs === undefined
           ? tr("botHome.proactive.inspectorActive")
           : compact
@@ -96,7 +96,7 @@ export function ProactiveInspectorSection(): ReactNode {
                 minute: "2-digit",
               })
             : tr("botHome.proactive.inspectorNextBriefing", {
-                time: formatProactiveDateTime(effectiveStatus.nextBriefingAtMs),
+                time: formatProactiveDateTime(effectiveStatus.nextBriefingAtMs, locale),
               });
 
   const handleRunNow = async () => {
@@ -186,11 +186,9 @@ export function ProactiveInspectorSection(): ReactNode {
       <section aria-label={tr("botHome.proactive.inspectorTitle")} data-inspector-section="proactive" className="bh-inspector-section">
         <div
           data-proactive-inspector-compact=""
-          className="bh-tabular"
+          className="bh-strip bh-tabular"
           style={{
             alignItems: "center",
-            backgroundColor: "var(--surface-code-well)",
-            borderRadius: 10,
             color: "var(--fg-muted)",
             display: "flex",
             flexWrap: "wrap",
@@ -237,10 +235,6 @@ export function ProactiveInspectorSection(): ReactNode {
 
       <div
         className="bh-group-card"
-        style={{
-          backgroundColor: "var(--surface-code-well)",
-          borderRadius: 10,
-        }}
       >
         <div
           className="bh-group-status-bar bh-tabular"
@@ -335,7 +329,7 @@ export function ProactiveInspectorSection(): ReactNode {
                   <span
                     aria-hidden="true"
                     style={{
-                      backgroundColor: "var(--blue, var(--goat2-accent-blue, #0169CC))",
+                      backgroundColor: "var(--signal-unread)",
                       borderRadius: 999,
                       flexShrink: 0,
                       height: 6,
@@ -366,7 +360,7 @@ export function ProactiveInspectorSection(): ReactNode {
                   lineHeight: "16px",
                 }}
               >
-                {formatProactiveTimestamp(briefing.createdAtMs)}
+                {formatProactiveTimestamp(briefing.createdAtMs, locale)}
               </span>
             </div>
             <div

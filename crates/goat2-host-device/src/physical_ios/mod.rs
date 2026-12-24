@@ -663,6 +663,8 @@ pub struct DevicePolicy {
     /// The control came from the USB default (not a person's Enable): it ends when the device leaves
     /// USB and comes back when it returns on USB, unless a person changed it meanwhile.
     pub auto_usb: bool,
+    /// How often the device was paused, so that a resume under way notices a new pause.
+    pub pauses: u64,
 }
 /// Whether a physical iPhone or iPad on USB gets agent control without a person's grant (its UDID).
 pub type UsbControlDefault = Arc<dyn Fn(&str) -> bool + Send + Sync>;
@@ -942,6 +944,7 @@ impl PhysicalIosService {
                     allow_control: false,
                     paused: false,
                     auto_usb: true,
+                    pauses: 0,
                 });
                 if policy.auto_usb {
                     policy.allow_control = true;
@@ -2008,12 +2011,12 @@ impl PhysicalIosService {
     pub async fn pause(&self, id: &str) -> Result<StopMediaOutcome, PhysicalIosError> {
         let id = validate_udid(id)?;
         // Flip policy and revoke open sessions immediately before awaiting the per-device lock.
-        self.policies
-            .lock()
-            .unwrap()
-            .entry(id.clone())
-            .or_default()
-            .paused = true;
+        {
+            let mut policies = self.policies.lock().unwrap();
+            let policy = policies.entry(id.clone()).or_default();
+            policy.paused = true;
+            policy.pauses += 1;
+        }
         let epoch = self.bump_control_epoch(&id);
         self.clear_active_live_touches_for_device(&id);
         self.leases.lock().unwrap().revoke_udid(&id);
@@ -2040,18 +2043,42 @@ impl PhysicalIosService {
         Ok(outcome)
     }
     pub async fn resume(&self, id: &str) -> Result<(), PhysicalIosError> {
+        self.resume_unless_paused_since(id, self.pause_count(id))
+            .await
+    }
+    /// How often the device was paused so far.
+    pub fn pause_count(&self, id: &str) -> u64 {
+        let Ok(id) = validate_udid(id) else {
+            return 0;
+        };
+        let policies = self.policies.lock().unwrap();
+        policies.get(&id).map_or(0, |policy| policy.pauses)
+    }
+    /// Resumes the device unless it was paused again after `pauses` was read. That pause stays.
+    pub async fn resume_unless_paused_since(
+        &self,
+        id: &str,
+        pauses: u64,
+    ) -> Result<(), PhysicalIosError> {
         let _activity = self.activity_gate.read().await;
         self.ensure_running()?;
         let id = validate_udid(id)?;
         let lock = self.lock(&id);
         let _guard = lock.lock().await;
+        if self.pause_count(&id) != pauses {
+            return Err(PhysicalIosError::DevicePaused);
+        }
         self.backend.resume_device(&id).await?;
-        self.policies
-            .lock()
-            .unwrap()
-            .entry(id.clone())
-            .or_default()
-            .paused = false;
+        let paused_again = {
+            let mut policies = self.policies.lock().unwrap();
+            let policy = policies.entry(id.clone()).or_default();
+            policy.paused = policy.pauses != pauses;
+            policy.paused
+        };
+        if paused_again {
+            self.backend.pause_device(&id).await?;
+            return Err(PhysicalIosError::DevicePaused);
+        }
         self.clear_active_live_touches_for_device(&id);
         self.idle.set_paused(&id, false);
         Ok(())

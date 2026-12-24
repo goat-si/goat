@@ -50,6 +50,8 @@ class SettingsActions(
     val canOpen: (SettingsTarget) -> Boolean,
     val open: (SettingsTarget) -> Unit,
     val back: () -> Unit,
+    /** Leaves the page of a machine that was just removed. */
+    val machineRemoved: () -> Unit = back,
 )
 
 /** The page control effects that leave the page, as targets. */

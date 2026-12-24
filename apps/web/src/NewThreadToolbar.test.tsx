@@ -37,7 +37,7 @@ it("states when the selected project is invalid even if another project is valid
   expect(renderToStaticMarkup(<NewThreadToolbar />)).toContain("Project details unavailable");
 });
 
-it("renders crisp GOAT logo icon above NewThreadHero headline and compact sleek NewThreadToolbar", () => {
+it("renders the GOAT bot face above NewThreadHero headline and compact sleek NewThreadToolbar", () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div");
   document.body.append(container);
@@ -45,8 +45,8 @@ it("renders crisp GOAT logo icon above NewThreadHero headline and compact sleek 
   act(() => {
     root.render(<NewThreadHero />);
   });
-  expect(container.querySelector("[data-new-thread-logo]")).not.toBeNull();
-  expect(container.textContent).toContain("What should we work on?");
+  expect(container.querySelector("[data-new-thread-face] [data-bot-face]")).not.toBeNull();
+  expect(container.textContent).toContain("What do you need done?");
   act(() => {
     root.unmount();
   });

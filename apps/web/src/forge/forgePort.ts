@@ -480,7 +480,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         }
         const parsed = result.value?.gitStatus;
         if (!parsed) {
-          throw new ForgeReadError("Invalid git_status response from host.", {
+          throw new ForgeReadError(webT("forge.invalidResponse", { operation: "git_status" }), {
             code: "internal",
             reason: "invalid_response",
             retryable: false,
@@ -661,9 +661,9 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       return coalesced(`pull_request_diff:${key}:${generation}:${epoch}:${input.refresh ? 1 : 0}`, async () => {
         const { refresh: _refresh, mergeProof: _mergeProof, ...request } = input;
         const result = await client.pullRequestDiff(mergeProof ? { ...request, mergeProof } : request);
-        if (!result.ok) throw toForgeReadError(result.error, "Could not load pull request diff.");
+        if (!result.ok) throw toForgeReadError(result.error, webT("pullRequestPanel.diffLoadFailed"));
         const value = result.value?.pullRequestDiff;
-        if (!value) throw new Error("Invalid pull_request_diff response from host.");
+        if (!value) throw new Error(webT("forge.invalidResponse", { operation: "pull_request_diff" }));
         if (diffEpoch === epoch && (timelineGeneration.get(scope) ?? 0) === generation) writeLru(diffCache, key, value, 64);
         return value;
       });
@@ -683,7 +683,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         const result = await client.pullRequestDiffFileContents(request);
         if (!result.ok) throw toForgeReadError(result.error, "Could not load pull request file contents.");
         const value = result.value?.pullRequestDiffFileContents;
-        if (!value) throw new Error("Invalid pull_request_diff_file_contents response from host.");
+        if (!value) throw new Error(webT("forge.invalidResponse", { operation: "pull_request_diff_file_contents" }));
         if ((input.commit || input.cacheRevision) && diffEpoch === epoch && (timelineGeneration.get(scope) ?? 0) === generation) writeLru(contentsCache, key, value, 256);
         return value;
       });
@@ -745,7 +745,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       if (!enabled || !prWriteMethods.has("pull_request_deployments")) throw unavailableError();
       const { refresh: _refresh, includeDetail: _includeDetail, ...request } = input;
       const result = await client.pullRequestDeployments(request);
-      if (!result.ok) throw toForgeReadError(result.error, "Could not load deployments.");
+      if (!result.ok) throw toForgeReadError(result.error, webT("pullRequestPanel.deploymentsError"));
       if (!result.value?.pullRequestDeployments) throw new Error("Invalid deployments response from host.");
       return result.value.pullRequestDeployments;
     },
@@ -772,7 +772,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       const result = await client.pullRequestViewedFiles(request);
       if (!result.ok) throw toForgeReadError(result.error, "Could not load viewed files.");
       const value = result.value?.pullRequestViewedFiles;
-      if (!value) throw new Error("Invalid pull_request_viewed_files response from host.");
+      if (!value) throw new Error(webT("forge.invalidResponse", { operation: "pull_request_viewed_files" }));
       return value;
     },
     async getPullRequestTimeline(input) {
@@ -788,7 +788,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         const result = await client.pullRequestTimeline(request);
         if (!result.ok) throw toForgeReadError(result.error, "Could not load pull request timeline.");
         const activity = result.value?.pullRequestTimeline;
-        if (!activity) throw new Error("Invalid pull_request_timeline response from host.");
+        if (!activity) throw new Error(webT("forge.invalidResponse", { operation: "pull_request_timeline" }));
         if (timelineEpoch === epoch && (timelineGeneration.get(key) ?? 0) === generation) {
           timelineCache.set(key, { value: activity, expiresAt: Date.now() + PR_DETAIL_CACHE_TTL_MS });
         }

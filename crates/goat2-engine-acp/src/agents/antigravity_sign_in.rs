@@ -1055,8 +1055,13 @@ exit 1
         assert_eq!(status_check(), ProgramStatus::Current);
 
         // 2. Verify code_login in SystemCli omits --gemini-dir, GEMINI_HOME, and FORCE_FILE.
-        let env_cfg =
-            antigravity_environment(&profile, &std::collections::HashMap::new(), &auth, None);
+        let env_cfg = antigravity_environment(
+            &profile,
+            &std::collections::HashMap::new(),
+            &auth,
+            None,
+            None,
+        );
         let launch_cmd = crate::flavor::LaunchCommand {
             program: agy.clone(),
             args: vec![

@@ -412,35 +412,39 @@ const SURFACE_ARRAY_KEYS: &[&str] = &[
 
 const SURFACE_STRING_KEYS: &[&str] = &["surface", "systemSurface", "system_surface"];
 
+/// The surface field called `name`.
+pub(super) fn known_surface_field(name: &str) -> Option<&'static str> {
+    [SURFACE_BOOL_KEYS, SURFACE_ARRAY_KEYS, SURFACE_STRING_KEYS]
+        .iter()
+        .flat_map(|keys| keys.iter())
+        .copied()
+        .find(|key| *key == name)
+}
+
+/// The first surface field whose value has the wrong type.
+pub(super) fn malformed_surface_field(
+    obj: &serde_json::Map<String, Value>,
+) -> Option<&'static str> {
+    let wrong = |keys: &[&'static str], fits: fn(&Value) -> bool| {
+        keys.iter()
+            .copied()
+            .find(|key| obj.get(*key).is_some_and(|value| !fits(value)))
+    };
+    wrong(SURFACE_BOOL_KEYS, Value::is_boolean)
+        .or_else(|| wrong(SURFACE_ARRAY_KEYS, Value::is_array))
+        .or_else(|| wrong(SURFACE_STRING_KEYS, Value::is_string))
+}
+
+/// Both spellings of the attestation are there and disagree.
+pub(super) fn conflicting_attestation(obj: &serde_json::Map<String, Value>) -> bool {
+    matches!(
+        (obj.get("surfaceAttested"), obj.get("surface_attested")),
+        (Some(Value::Bool(camel)), Some(Value::Bool(snake))) if camel != snake
+    )
+}
+
 fn has_malformed_surface_field(obj: &serde_json::Map<String, Value>) -> bool {
-    for key in SURFACE_BOOL_KEYS {
-        if let Some(val) = obj.get(*key)
-            && !val.is_boolean()
-        {
-            return true;
-        }
-    }
-    for key in SURFACE_ARRAY_KEYS {
-        if let Some(val) = obj.get(*key)
-            && !val.is_array()
-        {
-            return true;
-        }
-    }
-    for key in SURFACE_STRING_KEYS {
-        if let Some(val) = obj.get(*key)
-            && !val.is_string()
-        {
-            return true;
-        }
-    }
-    if let (Some(Value::Bool(camel)), Some(Value::Bool(snake))) =
-        (obj.get("surfaceAttested"), obj.get("surface_attested"))
-        && camel != snake
-    {
-        return true;
-    }
-    false
+    malformed_surface_field(obj).is_some() || conflicting_attestation(obj)
 }
 
 fn has_explicit_false_surface_attestation(obj: &serde_json::Map<String, Value>) -> bool {

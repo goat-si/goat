@@ -37,7 +37,8 @@ pub(super) fn prepare_stage1_prompt_input(digest: &TurnDigest) -> Option<Prepare
         !is_agent_authored_message(m) && !strip_orchestration_boilerplate(m).trim().is_empty()
     });
     if has_human_message && let Some(answer) = digest.final_assistant_answer.as_deref() {
-        collect_clean_prompt_lines(answer, false, &mut assistant_lines);
+        let answer = goat2_host_kit::inline_marks::strip_inline_marks(answer);
+        collect_clean_prompt_lines(&answer, false, &mut assistant_lines);
     }
 
     if user_lines.is_empty() && assistant_lines.is_empty() {

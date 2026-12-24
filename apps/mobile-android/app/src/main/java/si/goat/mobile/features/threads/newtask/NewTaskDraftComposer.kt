@@ -19,7 +19,6 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -37,6 +36,7 @@ import si.goat.mobile.core.models.NewTaskInteractionMode
 import si.goat.mobile.core.models.NewTaskWorkspaceMode
 import si.goat.mobile.designsystem.components.GoatComposerCapsule
 import si.goat.mobile.designsystem.components.GoatComposerFieldText
+import si.goat.mobile.designsystem.components.rememberComposerLineFit
 import si.goat.mobile.designsystem.components.GoatComposerSendButton
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.features.adaptive.adaptiveComposerInput
@@ -55,7 +55,6 @@ import si.goat.mobile.features.threads.agents.MentionKind
 import si.goat.mobile.features.threads.attach.ComposerAttachmentMenuButton
 import si.goat.mobile.features.threads.attach.ComposerAttachmentStrip
 import si.goat.mobile.features.threads.detail.ComposerCompactModelTrigger
-import si.goat.mobile.features.threads.detail.ComposerModelChip
 import si.goat.mobile.features.threads.detail.ThreadComposerPopover
 import si.goat.mobile.features.voice.VoiceTranscriber
 import si.goat.mobile.designsystem.l10n.appCopy
@@ -65,7 +64,7 @@ import si.goat.mobile.R
 /**
  * Floating draft composer capsule matching RN `Thread--new-thread-draft` (`W5-P0-9`):
  * `+`, `$`/`@`/`/` floating trigger popover, borderless field, voice dictation trigger,
- * compact or expanded `ComposerModelChip`, and primary Send action.
+ * `ComposerCompactModelTrigger`, and primary Send action.
  */
 @Composable
 internal fun NewTaskDraftComposerBar(
@@ -103,8 +102,8 @@ internal fun NewTaskDraftComposerBar(
     var caret by remember(requestId) { mutableIntStateOf(text.length) }
     var externalRevision by remember(requestId) { mutableLongStateOf(0L) }
     var dismissedTriggerKey by remember(requestId) { mutableStateOf<String?>(null) }
-    var wrappedLineCount by remember(requestId) { mutableIntStateOf(1) }
-    var latchedWrapLength by remember(requestId) { mutableStateOf<Int?>(null) }
+    val lineFit = rememberComposerLineFit()
+    val mentionLabels = rememberMentionLabels()
 
     // Text that did not come from the field, such as a restored draft, puts the field's caret at its end.
     LaunchedEffect(text) {
@@ -115,17 +114,8 @@ internal fun NewTaskDraftComposerBar(
     }
     val cursor = if (text == fieldText) caret.coerceIn(0, text.length) else text.length
 
-    val nextLatch = when {
-        text.isEmpty() -> null
-        wrappedLineCount > 1 -> latchedWrapLength ?: text.length
-        latchedWrapLength != null && text.length < (latchedWrapLength!! - 4).coerceAtLeast(1) -> null
-        else -> latchedWrapLength
-    }
-    SideEffect {
-        if (nextLatch != latchedWrapLength) latchedWrapLength = nextLatch
-    }
     val dictationActive = voiceTranscriber != null && isNewTaskDictationActive(requestId)
-    val expanded = attachments.isNotEmpty() || text.contains('\n') || nextLatch != null || dictationActive
+    val expanded = attachments.isNotEmpty() || dictationActive || lineFit.needsSeveralLines(text, mentionLabels)
 
     val detectedTrigger = remember(text, cursor, submitting) {
         if (submitting) null else NewTaskTriggerSupport.detectTrigger(text, cursor)
@@ -369,7 +359,7 @@ internal fun NewTaskDraftComposerBar(
                 field = {
                     GoatComposerFieldText(
                         value = text,
-                        visualTransformation = rememberMentionLabels(),
+                        visualTransformation = mentionLabels,
                         reviseEdit = ComposerMentionLinks::keepWhole,
                         onValueChange = { updated ->
                             fieldText = updated
@@ -382,9 +372,7 @@ internal fun NewTaskDraftComposerBar(
                         externalRevision = externalRevision,
                         resetKey = requestId,
                         onPasteImageUris = onPasteImageUris.takeIf { !submitting },
-                        onTextLayout = { layout ->
-                            if (layout.lineCount != wrappedLineCount) wrappedLineCount = layout.lineCount
-                        },
+                        onTextLayout = { lineFit.onTextLayout(it, expanded) },
                         modifier = Modifier.adaptiveComposerInput(),
                     )
                 },
@@ -393,22 +381,14 @@ internal fun NewTaskDraftComposerBar(
                 } else {
                     {
                         if (hasModels && !dictationActive) {
-                            if (expanded) {
-                                ComposerModelChip(
-                                    selection = selection,
-                                    model = model,
-                                    onClick = { if (!submitting) onOpenModelPicker() },
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                            } else {
-                                ComposerCompactModelTrigger(
-                                    selection = selection,
-                                    model = model,
-                                    enabled = !submitting,
-                                    onClick = onOpenModelPicker,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                            }
+                            ComposerCompactModelTrigger(
+                                selection = selection,
+                                model = model,
+                                enabled = !submitting,
+                                onClick = onOpenModelPicker,
+                                modifier = Modifier.weight(1f, fill = false),
+                                expanded = expanded,
+                            )
                         }
                         if (voiceTranscriber != null) {
                             NewTaskDictationControl(

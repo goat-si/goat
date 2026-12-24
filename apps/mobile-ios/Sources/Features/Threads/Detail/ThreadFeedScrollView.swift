@@ -104,7 +104,7 @@ public struct ThreadFeedScrollView: View {
                         ThreadFeedOlderHistoryHeader(
                             isLoading: viewModel.isLoadingOlderHistory,
                             errorMessage: viewModel.olderHistoryError,
-                            onLoadEarlier: { loadOlderHistoryPreservingAnchor(anchorRowID: rows.first?.id) }
+                            onLoadEarlier: { loadOlderHistoryPreservingAnchor(anchorRowID: Self.firstRowID(rows)) }
                         )
                         .id("thread-older-history-header")
                     }
@@ -306,7 +306,7 @@ public struct ThreadFeedScrollView: View {
         syncFeedEnd()
         Task { @MainActor in
             let result = await viewModel.loadOlderHistory { () -> ThreadOlderPageLook in
-                guard currentRows.first?.id == anchorRowID else { return .newRows }
+                guard Self.firstRowID(currentRows) == anchorRowID else { return .newRows }
                 return scrollTracker.isAtTop ? .sameRows : .readerLeft
             }
             // One frame for the new rows to take their place.
@@ -322,8 +322,11 @@ public struct ThreadFeedScrollView: View {
     private func loadOlderHistoryIfAtTop(isDrag: Bool = false) {
         guard !staticRendering, viewModel.hasMoreHistory, viewModel.olderHistoryError == nil,
               scrollTracker.wantsOlderHistory(isDrag: isDrag, isLoading: viewModel.isLoadingOlderHistory, now: Date()) else { return }
-        loadOlderHistoryPreservingAnchor(anchorRowID: currentRows.first?.id)
+        loadOlderHistoryPreservingAnchor(anchorRowID: Self.firstRowID(currentRows))
     }
+
+    /// The first row that says something. The header of an open turn stays first whatever arrives below it.
+    private static func firstRowID(_ rows: [ThreadFeedRow]) -> String? { (rows.first { !$0.isOpenTurnHeader } ?? rows.first)?.id }
 
     /// The feed reports only changes of its position. After a page that left the reader at the top nothing changes, and what
     /// changed during the pause between two loads was ignored, so the top is looked at once more.

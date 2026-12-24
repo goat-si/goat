@@ -30,6 +30,8 @@ data class BotRosterEntry(
     val unread: Boolean = false,
     /** What the bot's face reads. Null when only [waiting] and [working] are known. */
     val face: BotFaceInput? = null,
+    /** When its session or an open chat last had a message or a run. Bots are listed by it, newest first. */
+    val lastActivityAtMs: Long? = null,
 )
 
 enum class BotRosterPhase { PENDING, READY, FAILED, REFUSED }
@@ -236,11 +238,11 @@ fun botPlainLine(markdown: String): String = InlineMarkScanner.strip(markdown)
     .trim()
 
 /** RN packages/goat2-client/src/shared/goatBotNames.ts:3-12. */
-fun generatedBotName(names: List<String>): String {
+fun generatedBotName(names: List<String>, base: String = "New bot"): String {
     val used = names.toSet()
     var index = 1
     while (true) {
-        val candidate = if (index == 1) "New bot" else "New bot $index"
+        val candidate = if (index == 1) base else "$base $index"
         if (candidate !in used) return candidate
         index++
     }

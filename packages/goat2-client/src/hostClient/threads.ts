@@ -31,6 +31,7 @@ export abstract class HostClientThreads extends HostClientCommands {
       let view = prev ? { ...prev, subId, caughtUp: false, subscriptionError: null, subscriptionErrorCode: null } : emptyThread(threadId, subId);
       if (this.snapshot.connection === "open") view = this.subscribeThreadView(view, owner ? { owner } : undefined);
       this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: view } });
+      this.loadWatchedDescendants(threadId);
     }
     return () => {
       if (!releaseThreadWatch(this.watched, threadId)) return;

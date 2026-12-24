@@ -9,6 +9,7 @@ import { SearchIcon } from "./memoryIcons.tsx";
 import { formatRelativeMemoryTime, type MemoryOverviewScopeFilter } from "./memoryViewModel.ts";
 import "./memoryStyles.css";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export interface MemorySearchBotOption {
   readonly botId: string;
@@ -117,9 +118,7 @@ export function MemorySearchPanel({
       aria-label={webT("settings.memory.search.aria")}
       data-memory-search-panel=""
       style={{
-        backgroundColor: "var(--goat2-surface, #FFFFFF)",
-        border: "1px solid var(--goat2-border, #ECECEC)",
-        borderRadius: 12,
+        ...CARD_SURFACE,
         padding: "12px 14px",
         display: "flex",
         flexDirection: "column",
@@ -168,7 +167,7 @@ export function MemorySearchPanel({
               minWidth: 0,
               height: 32,
               padding: "0 10px 0 32px",
-              borderRadius: 8,
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               border: "1px solid var(--goat2-border-strong, #DADADA)",
               backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
               ...text(13, INK),
@@ -232,7 +231,7 @@ export function MemorySearchPanel({
             alignItems: "center",
             height: 32,
             paddingInline: 12,
-            borderRadius: 8,
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             backgroundColor: INK,
             cursor: loading || trimmed.length === 0 ? "default" : "pointer",
             opacity: loading || trimmed.length === 0 ? 0.5 : 1,
@@ -246,13 +245,13 @@ export function MemorySearchPanel({
               whiteSpace: "nowrap",
             }}
           >
-            {loading ? webT("settings.memory.search.searching") : webT("settings.memory.search.submit")}
+            {loading ? webT("common.memorySearchSearching") : webT("settings.memory.search.submit")}
           </span>
         </button>
 
         {query.length > 0 || hasSearch ? (
           <Button disabled={loading} onClick={onClear}>
-            {webT("settings.memory.search.clear")}
+            {webT("common.memorySearchClear")}
           </Button>
         ) : null}
       </form>
@@ -281,7 +280,7 @@ export function MemorySearchPanel({
               style={{
                 backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                 border: "1px solid var(--goat2-status-warn, #C27A0E)",
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 padding: "8px 10px",
                 ...text(12, "var(--goat2-status-warn, #C27A0E)", 500),
               }}
@@ -301,7 +300,7 @@ export function MemorySearchPanel({
                 const lineLabel =
                   hit.endLine > hit.line
                     ? webT("settings.memory.search.lineRange", { start: hit.line, end: hit.endLine })
-                    : webT("settings.memory.search.lineSingle", { line: hit.line });
+                    : webT("common.memorySearchLineSingle", { line: hit.line });
                 const matchKind: string = hit.matchKind;
                 const badgeText = matchBadgeLabel(matchKind, webT);
                 const threadId = hit.kind === "thread" ? threadIdFromPath(hit.path) : null;
@@ -329,7 +328,7 @@ export function MemorySearchPanel({
                         flexDirection: "column",
                         gap: 4,
                         padding: "8px 10px",
-                        borderRadius: 8,
+                        borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                         border: "1px solid var(--goat2-border, #ECECEC)",
                         backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                         cursor: hit.kind === "external" ? "default" : "pointer",
@@ -366,13 +365,7 @@ export function MemorySearchPanel({
                           {badgeText ? (
                             <span
                               data-memory-match-kind={matchKind}
-                              style={{
-                                backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                                border: "1px solid var(--goat2-border, #ECECEC)",
-                                borderRadius: 999,
-                                padding: "0 6px",
-                                ...text(12, MUTED, 600),
-                              }}
+                              style={text(12, MUTED)}
                             >
                               {badgeText}
                             </span>

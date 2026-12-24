@@ -4,13 +4,10 @@ import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import {
   CARD_STYLE,
-  disabledStyle,
   INPUT_STYLE,
   PAGE_SHELL,
   PRIMARY_BUTTON,
   SECONDARY_BUTTON,
-  SEGMENT_TRACK,
-  segmentButtonStyle,
   SUBTLE_BOX_STYLE,
 } from "./projects/styles.tsx";
 import { getRoutinesCopy } from "./routines/copy.ts";
@@ -135,7 +132,7 @@ function RoutinesLoadingSkeleton({ label }: { readonly label: string }) {
               style={{
                 width: "38%",
                 height: 16,
-                borderRadius: 6,
+                borderRadius: "var(--radius-mark)",
                 backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
               }}
             />
@@ -143,7 +140,7 @@ function RoutinesLoadingSkeleton({ label }: { readonly label: string }) {
               style={{
                 width: 150,
                 height: 22,
-                borderRadius: 6,
+                borderRadius: "var(--radius-mark)",
                 backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
               }}
             />
@@ -152,7 +149,7 @@ function RoutinesLoadingSkeleton({ label }: { readonly label: string }) {
             style={{
               width: "64%",
               height: 12,
-              borderRadius: 6,
+              borderRadius: "var(--radius-mark)",
               backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
             }}
           />
@@ -237,7 +234,7 @@ function RoutinesSettingsView({
               type="button"
               data-return-banner-back=""
               onClick={returnBanner.onReturn}
-              style={{ ...SECONDARY_BUTTON, display: "inline-flex", alignItems: "center", gap: 6, borderRadius: 8 }}
+              style={{ ...SECONDARY_BUTTON, display: "inline-flex", alignItems: "center", gap: 6, borderRadius: "max(1px, calc(var(--radius-control) - 2px))" }}
             >
               <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M19 12H5m6-6-6 6 6 6" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
@@ -249,7 +246,7 @@ function RoutinesSettingsView({
               data-return-banner-dismiss=""
               aria-label={webT("botSidebar.returnDismiss")}
               onClick={returnBanner.onDismiss}
-              style={{ ...SECONDARY_BUTTON, padding: "5px 7px", borderRadius: 8 }}
+              style={{ ...SECONDARY_BUTTON, padding: "5px 7px", borderRadius: "max(1px, calc(var(--radius-control) - 2px))" }}
             >
               <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
@@ -297,7 +294,7 @@ function RoutinesSettingsView({
                 role="tablist"
                 aria-label={copy.pageTitle}
                 data-routines-surface-tabs=""
-                style={SEGMENT_TRACK}
+                className="goat2-segmented"
               >
                 <button
                   type="button"
@@ -305,7 +302,7 @@ function RoutinesSettingsView({
                   aria-selected={createOpen || surfaceTab === "routines"}
                   data-routines-surface-tab="routines"
                   onClick={() => setSurfaceTab("routines")}
-                  style={segmentButtonStyle(createOpen || surfaceTab === "routines")}
+                  className="goat2-segment"
                 >
                   {webT("settings.routines.team.viewTabSingle")}
                 </button>
@@ -318,7 +315,7 @@ function RoutinesSettingsView({
                   onClick={() => {
                     if (!createOpen) setSurfaceTab("team");
                   }}
-                  style={{ ...segmentButtonStyle(!createOpen && surfaceTab === "team"), ...disabledStyle(createOpen) }}
+                  className="goat2-segment"
                 >
                   {webT("settings.routines.team.viewTabTeam")}
                 </button>
@@ -347,7 +344,7 @@ function RoutinesSettingsView({
         </header>
 
         {defaultsOpen ? (
-          <div data-routines-defaults-sheet="" style={{ border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: 12, overflow: "hidden" }}>
+          <div data-routines-defaults-sheet="" style={{ border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: "var(--radius-row)", overflow: "hidden" }}>
             <RoutinesGlobalSettingsMain embedded />
           </div>
         ) : null}
@@ -458,7 +455,7 @@ function RoutinesSettingsView({
                 <div
                   role="group"
                   aria-label={copy.statusFilterLabel}
-                  style={{ ...SEGMENT_TRACK, flexWrap: "wrap" }}
+                  className="goat2-segmented" style={{ flexWrap: "wrap" }}
                 >
                   {STATUS_FILTERS.map((filterItem) => {
                     const active = statusFilter === filterItem;
@@ -469,13 +466,7 @@ function RoutinesSettingsView({
                         data-routine-filter={filterItem}
                         aria-pressed={active}
                         onClick={() => setStatusFilter(filterItem)}
-                        style={{
-                          ...segmentButtonStyle(active),
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 5,
-                          fontVariantNumeric: "tabular-nums",
-                        }}
+                        className="goat2-segment"
                       >
                         {copy.statusFilters[filterItem]}{" "}
                         <span style={text(12, MUTED)}>
@@ -487,15 +478,17 @@ function RoutinesSettingsView({
                 </div>
 
                 {!sidebarManaged && (summary.failed > 0 || statusFilter === "failed") ? (
-                  <button
-                    type="button"
-                    aria-pressed={statusFilter === "failed"}
-                    data-routine-filter="failed"
-                    onClick={() => setStatusFilter("failed")}
-                    style={segmentButtonStyle(statusFilter === "failed")}
-                  >
-                    {copy.statusFilters.failed} ({summary.failed})
-                  </button>
+                  <div className="goat2-segmented">
+                    <button
+                      type="button"
+                      aria-pressed={statusFilter === "failed"}
+                      data-routine-filter="failed"
+                      onClick={() => setStatusFilter("failed")}
+                      className="goat2-segment"
+                    >
+                      {copy.statusFilters.failed} ({summary.failed})
+                    </button>
+                  </div>
                 ) : null}
                 {!sidebarManaged ? (
                   <div style={{ flex: "1 1 220px", maxWidth: 320, minWidth: 0 }}>

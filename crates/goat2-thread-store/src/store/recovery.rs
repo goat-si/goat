@@ -638,6 +638,9 @@ impl Store {
         // The segments step takes the first checked baseline (compared with the identity this run
         // recorded, if any); the tail is verified on a handle compared with it.
         let (baseline, segments_note) = self.recover_segments(&dir, &slot.id, slot.log_file_id)?;
+        if self.faults().fail_tail_check {
+            return Err(StoreError::Io(injected("tail check")));
+        }
         self.restore_native(slot)?;
         let checked = self.verify_tail_checked(&slot.id, &slot.log_path(), baseline)?;
         if let Some(note) =

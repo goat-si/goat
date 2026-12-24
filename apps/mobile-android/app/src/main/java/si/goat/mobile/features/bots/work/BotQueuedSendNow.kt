@@ -30,32 +30,31 @@ import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.bots.BotPill
 import si.goat.mobile.features.bots.chat.GoatBotAvailability
-import si.goat.mobile.features.bots.chat.GoatBotDelivery
-import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotQueueCalls
 import si.goat.mobile.features.bots.rememberBotText
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
+import si.goat.mobile.features.threads.ThreadCardStateStore
 import si.goat.mobile.features.threads.ThreadControlOperationsClient
 
 /** A message that starts right away must not flash this row (GoatBotQueuedSendNow.tsx QUEUED_SEND_NOW_GRACE_MS). */
 private const val GRACE_MS = 1_500L
 
 /**
- * Messages that have not reached the bot. While it works they wait for the turn, and the first can go in now. Held in a
- * paused queue, they start again with Send now. Those the computer never got wait on this phone.
+ * Messages in the computer's queue. While the bot works they wait for the turn, and the first can go in now if the turn takes
+ * it. Held in a paused queue, they start again with Send now. One that waits on this phone says so under itself.
  */
 @Composable
 internal fun BotQueuedSendNow(snapshot: GoatBotFullSnapshot?) {
     val environmentId = snapshot?.environmentId ?: return
     val threadId = snapshot.activeThreadId?.takeIf { it.isNotBlank() } ?: return
-    val unsent = snapshot.entries.count { it is GoatBotEntry.User && it.delivery == GoatBotDelivery.QUEUED && GoatBotQueueCalls.isOnThisPhone(it.id) }
-    if (unsent > 0) QueueRow(stringResource(R.string.b22_bot_unsent_waiting, unsent))
     val controls = LocalRichContentScope.current?.host as? ThreadControlOperationsClient ?: return
     val scopedThread = HostScopedThreadId.format(environmentId, threadId)
     val flow = remember(scopedThread) { ServerQueueAndHoldStore.observe(scopedThread) }
     val queue by flow.collectAsStateWithLifecycle()
+    val cardFlow = remember(scopedThread) { ThreadCardStateStore.observe(scopedThread) }
+    val card by cardFlow.collectAsStateWithLifecycle()
     val ready = snapshot.isOnline && snapshot.refusedBy == null && snapshot.availability == GoatBotAvailability.READY
     // Child reports and board wakes wait here too; only the person's own messages count and can go in now.
     val own = remember(queue.queuedInputs) { queue.queuedInputs.filterNot { it.isInternalDelivery } }
@@ -90,7 +89,8 @@ internal fun BotQueuedSendNow(snapshot: GoatBotFullSnapshot?) {
         Unit
     }
     if (running) {
-        QueueRow(stringResource(R.string.b22_bot_queued_waiting, own.size), failure) {
+        val steers = card.canPromoteToSteer != false && card.runStop == null && first.canSteerNow
+        val steer: @Composable () -> Unit = {
             BotPill(
                 label = stringResource(R.string.b22_bot_steer),
                 onClick = { act { controls.promoteQueuedToSteer(scopedThread, first.id) } },
@@ -98,6 +98,7 @@ internal fun BotQueuedSendNow(snapshot: GoatBotFullSnapshot?) {
                 enabled = !sending,
             )
         }
+        QueueRow(stringResource(R.string.b22_bot_queued_waiting, own.size), failure, steer.takeIf { steers })
     } else {
         QueueRow(
             message = if (failure != null) {

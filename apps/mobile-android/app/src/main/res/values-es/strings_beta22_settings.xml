@@ -13,7 +13,7 @@
     <string name="b22_direct_reason_phone_tailnet_off">Este teléfono no muestra ninguna dirección de Tailscale. Activa Tailscale en este teléfono para conectar directamente.</string>
     <string name="b22_direct_reason_relay_first">El relay respondió primero. Prueba una conexión directa ahora o espera al próximo cambio de red.</string>
     <string name="b22_direct_reason_machine_silent">%1$s no respondió en sus direcciones de la tailnet. Comprueba que Tailscale funciona en ambos dispositivos y que GOAT está abierto en %1$s.</string>
-    <string name="b22_direct_reason_not_listed">%1$s ya no incluye este teléfono. Vuelve a emparejarlo desde Configuración › Equipos › Dispositivos que pueden conectarse › Emparejar un dispositivo en %1$s.</string>
+    <string name="b22_direct_reason_not_listed">%1$s ya no incluye este teléfono. Vuelve a emparejarlo desde Ajustes › Equipos › Dispositivos que pueden conectarse › Emparejar un dispositivo en %1$s.</string>
     <string name="b22_direct_reason_not_admitted">%1$s rechazó este teléfono. Puede que GOAT no esté en ejecución allí o que este teléfono ya no figure en la lista.</string>
     <string name="b22_direct_reason_phone_offline">Este teléfono no tiene conexión de red.</string>
     <string name="b22_direct_reason_goat_not_running">GOAT no se está ejecutando en %1$s ahora mismo (se cerró, o se está actualizando o reiniciando).</string>

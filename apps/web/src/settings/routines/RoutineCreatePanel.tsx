@@ -12,8 +12,6 @@ import {
   INPUT_STYLE,
   PRIMARY_BUTTON,
   SECONDARY_BUTTON,
-  SEGMENT_TRACK,
-  segmentButtonStyle,
   SELECT_STYLE,
 } from "../projects/styles.tsx";
 import type { RoutinesCopy } from "./copy.ts";
@@ -475,7 +473,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
 
         <div style={FIELD_STYLE}>
           <span style={text(12, INK, 500)}>{copy.scheduleTypeFieldLabel}</span>
-          <div role="radiogroup" aria-label={copy.scheduleTypeFieldLabel} style={SEGMENT_TRACK}>
+          <div role="radiogroup" aria-label={copy.scheduleTypeFieldLabel} className="goat2-segmented">
             {SCHEDULE_TYPES.map((item, idx) => {
               const active = scheduleType === item;
               return (
@@ -503,7 +501,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
                   onClick={() => {
                     chooseScheduleType(item);
                   }}
-                  style={segmentButtonStyle(active)}
+                  className="goat2-segment"
                 >
                   {copy.scheduleTypes[item]}
                 </button>
@@ -589,18 +587,16 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
                       disabled={submitting}
                       onClick={() => toggleWeekday(index)}
                       style={{
-                        backgroundColor: selected
-                          ? INK
-                          : "var(--goat2-surface, #FFFFFF)",
+                        backgroundColor: selected ? "var(--raised-row-selected)" : "transparent",
                         border: selected
                           ? "1px solid transparent"
                           : "1px solid var(--goat2-border-strong, #DADADA)",
-                        borderRadius: 6,
+                        borderRadius: "var(--radius-control)",
                         cursor: submitting ? "default" : "pointer",
                         padding: "4px 8px",
                         ...text(
                           12,
-                          selected ? "var(--goat2-primary-ink, #FFFFFF)" : MUTED,
+                          selected ? INK : MUTED,
                           selected ? 500 : undefined,
                         ),
                       }}
@@ -719,7 +715,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
             style={{
               backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
               border: "1px solid var(--goat2-danger-border, #F2C9C9)",
-              borderRadius: 8,
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               padding: "8px 10px",
               ...ERROR_TEXT,
             }}

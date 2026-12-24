@@ -1,6 +1,6 @@
 /* Bot chat tab bar (#4246): the 36px tab bar of the Terminals workspace and the pane strip. Flat tabs on the well, the
    active one raised by a bevel rim and catchlight (KEYCAP-DEPTH-01); hover a flat tint (0ms enter, 90ms leave);
-   monochrome ink only, the running dot uses the muted ink (FE-COLOR-RESTRAINT-01). */
+   monochrome ink, the running dot is muted, and only the unread dot has a colour (DESIGN.md 4.3). */
 .bct-bar {
   align-items: center;
   border-bottom: 1px solid var(--border-subtle);
@@ -14,6 +14,37 @@
   scrollbar-width: none;
 }
 .bct-bar::-webkit-scrollbar { display: none; }
+.bct-actions { display: contents; }
+/* One chat, no strip: the buttons stand in the margin beside the messages and take no height. A pane too narrow for that
+   margin gives them a row of their own, so they never cover a message. */
+.bct-bar[data-solo] {
+  border-bottom: 0;
+  container: bct-solo / inline-size;
+  display: block;
+  height: auto;
+  overflow: visible;
+  padding: 0;
+  position: relative;
+  z-index: 2;
+}
+.bct-bar[data-solo] .bct-actions {
+  align-items: flex-start;
+  display: flex;
+  flex-direction: column;
+  gap: var(--chrome-gap-pane);
+  height: 0;
+  padding: 0 0 0 12px;
+  translate: 0 6px;
+  width: max-content;
+}
+@container bct-solo (max-width: 800px) {
+  .bct-bar[data-solo] .bct-actions {
+    align-items: center;
+    flex-direction: row;
+    height: var(--chrome-tabbar-h);
+    translate: none;
+  }
+}
 .bct-tab {
   align-items: center;
   border: 1px solid transparent;
@@ -52,7 +83,7 @@
   width: 140px;
 }
 .bct-dot { background-color: var(--fg-muted); border-radius: 50%; flex-shrink: 0; height: 6px; width: 6px; }
-.bct-dot[data-state="unread"] { background-color: var(--fg-primary); }
+.bct-dot[data-state="unread"] { background-color: var(--signal-unread); }
 /* Not drawn means not there: a tap on an inactive tab must open it, and a tap turns :hover on before its click lands. */
 .bct-close { opacity: 0; pointer-events: none; }
 .bct-tab[data-active] .bct-close, .bct-close:focus-visible { opacity: 1; pointer-events: auto; }
@@ -61,3 +92,5 @@
   .bct-tab { transition: none; }
 }
 .bct-error { color: var(--fg-muted); font-size: 12px; padding: 2px 16px 0; }
+/* Without a strip the buttons stand at this corner; the reason starts beside them. */
+.bct-bar[data-solo] + .bct-error { padding-inline-start: 44px; }

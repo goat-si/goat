@@ -9,6 +9,9 @@ import type { DeviceScreenSize } from "~/device/stream.ts";
 import { DeviceDuoGlyph } from "./DeviceDuoGlyph";
 import { Button } from "~/components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import "../../i18n/groups/surfaceView.ts";
+import { deviceErrorText } from "~/device/deviceErrorText";
+import { useWebT } from "../../i18n/index.ts";
 
 const FOLDS = [
   { id: "closed", angle: 0 },
@@ -16,8 +19,8 @@ const FOLDS = [
   { id: "open", angle: 180 },
 ] as const;
 const STANDS = [
-  { id: "laptop", label: "Laptop stand" },
-  { id: "tent", label: "Tent stand" },
+  { id: "laptop", labelKey: "surfaceView.laptopStand" },
+  { id: "tent", labelKey: "surfaceView.tentStand" },
 ] as const;
 
 export function DeviceDuoControls(props: {
@@ -26,6 +29,7 @@ export function DeviceDuoControls(props: {
   enabled: boolean;
   onCommand: (command: DuoCommand) => void;
 }) {
+  const t = useWebT();
   const { screen } = props;
   const { fold, stand, phoneVertical: reportedVertical, settled } = duoFoldState(screen);
   const [settledVertical, setSettledVertical] = useState(reportedVertical);
@@ -36,9 +40,9 @@ export function DeviceDuoControls(props: {
   // correct display frame.
   const foldWaits = props.state.pending && (stand || props.state.requested?.control === "pose");
   const foldLabels = {
-    closed: "Closed",
-    half: phoneVertical ? "Book" : "Laptop",
-    open: "Open",
+    closed: t("surfaceView.foldClosed"),
+    half: phoneVertical ? t("surfaceView.foldBook") : t("surfaceView.foldLaptop"),
+    open: t("surfaceView.foldOpen"),
   };
   const button = (
     key: string,
@@ -70,8 +74,8 @@ export function DeviceDuoControls(props: {
   const group =
     "pointer-events-auto flex shrink-0 flex-col items-center gap-1 rounded-full border border-border/50 bg-background/80 p-1 shadow-sm";
   return (
-    <div aria-label="iPhone Duo stands" className="flex flex-col items-center gap-2">
-      <div role="group" aria-label="Fold shape" className={group}>
+    <div aria-label={t("surfaceView.duoStands")} className="flex flex-col items-center gap-2">
+      <div role="group" aria-label={t("surfaceView.foldShape")} className={group}>
         {FOLDS.map(({ id, angle: value }) =>
           button(
             id,
@@ -90,11 +94,11 @@ export function DeviceDuoControls(props: {
           ),
         )}
       </div>
-      <div role="group" aria-label="Device stance" className={group}>
-        {STANDS.map(({ id, label }) =>
+      <div role="group" aria-label={t("surfaceView.deviceStance")} className={group}>
+        {STANDS.map(({ id, labelKey }) =>
           button(
             id,
-            label,
+            t(labelKey),
             screen.hingePose === id,
             () => {
               if (!stand) setStandVertical(settledVertical);
@@ -111,14 +115,14 @@ export function DeviceDuoControls(props: {
               <span
                 tabIndex={0}
                 role="alert"
-                aria-label={props.state.error}
+                aria-label={deviceErrorText(props.state.error, t)}
                 className="pointer-events-auto text-xs text-destructive"
               >
                 !
               </span>
             }
           />
-          <TooltipPopup side="left">{props.state.error}</TooltipPopup>
+          <TooltipPopup side="left">{deviceErrorText(props.state.error, t)}</TooltipPopup>
         </Tooltip>
       ) : null}
     </div>

@@ -1,10 +1,13 @@
+import "../i18n/groups/settings.ts";
 import { useState, useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
 import type { MachineStatus } from "@goat2/contracts-rs";
 import type { CommandBody, CommandResult } from "../host/wire.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
-import { useWebT } from "../i18n/index.ts";
+import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { HostErrorText } from "../i18n/HostErrorText.tsx";
+import { getClientSettings } from "../hooks/useSettings";
+import { formatFullTimestamp } from "../timestampFormat.ts";
 
 class PendingStore {
   private keys = new Set<string>();
@@ -104,16 +107,17 @@ export function MachineConnection({ status, live, send, store: suppliedStore, co
 }
 export function MachineConnectionStatus({ status }: { readonly status: MachineStatus }) {
   const t = useWebT();
+  const locale = useWebLocale();
   const link = status.link;
   const phase = status.enabled === false ? null
     : link?.phase === "connecting" ? t("settings.channels.status.connecting")
-    : link?.phase === "reconnecting" ? t("settings.machines.status.reconnecting") : null;
+    : link?.phase === "reconnecting" ? t("common.machinesStatusReconnecting") : null;
   const reason = link?.reason === "unreachable" ? t("fleet.machineConnection.unreachable")
     : link?.reason === "timeout" ? t("fleet.machineConnection.timeout")
     : link?.reason === "refused" ? t("fleet.machineConnection.refused")
     : link?.reason === "disconnected" ? t("fleet.machineConnection.disconnected") : null;
   const date = link?.retryAt === undefined ? null : new Date(link.retryAt);
-  const retryTime = date !== null && Number.isFinite(date.getTime()) ? date.toLocaleString() : null;
+  const retryTime = date !== null && Number.isFinite(date.getTime()) ? formatFullTimestamp(date.toISOString(), getClientSettings().timestampFormat, locale) : null;
   return status.enabled !== false && (phase || reason) ? (
     <span>{phase}{phase && reason ? ": " : ""}{reason}{retryTime ? ` · ${t("fleet.machineConnection.retryAt", { time: retryTime })}` : ""}</span>
   ) : null;

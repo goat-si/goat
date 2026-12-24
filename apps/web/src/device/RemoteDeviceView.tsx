@@ -351,7 +351,7 @@ function RemoteDeviceState(props: {
                   tabIndex={0}
                   aria-label={activeDevice?.name ?? activeTarget.deviceId}
                   data-remote-device-screen=""
-                  className="relative max-h-[420px] w-fit cursor-pointer overflow-hidden rounded-md border border-border/60 outline-none focus-visible:ring-2 focus-visible:ring-[var(--signal-needs)]"
+                  className="relative max-h-[420px] w-fit cursor-pointer overflow-hidden rounded-md border border-border/60 outline-none focus-visible:ring-2 focus-visible:ring-[var(--goat2-focus-ring)]"
                   onPointerDown={handleScreenPointerDown}
                   onPointerUp={handleScreenPointerUp}
                   onPointerCancel={() => { pointerStartRef.current = null; }}
@@ -401,7 +401,7 @@ function RemoteDeviceState(props: {
                     type="button"
                     aria-label={btn.label}
                     onClick={() => sendInput({ type: "button", name: btn.name })}
-                    className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border/60 bg-[var(--surface-bevel-inner)] px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-[var(--surface-row-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--signal-needs)]"
+                    className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border/60 bg-[var(--surface-bevel-inner)] px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-[var(--surface-row-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--goat2-focus-ring)]"
                   >
                     <RelayButtonIcon name={btn.name} />
                     <span>{btn.label}</span>
@@ -463,7 +463,7 @@ function RemoteDeviceState(props: {
                       <button
                         type="button"
                         onClick={() => setSelectedKey(key)}
-                        className={`block w-full truncate rounded px-2 py-1 text-left text-foreground hover:bg-[var(--surface-row-hover)] ${selected ? "bg-[var(--surface-row-selected)] font-medium" : ""}`}
+                        className={`block w-full truncate rounded-sm px-2 py-1 text-left text-foreground hover:bg-[var(--surface-row-hover)] ${selected ? "bg-[var(--surface-row-selected)] font-medium" : ""}`}
                       >
                         {device.name} <span className="text-muted-foreground">· {deviceKind(t, device)}</span>
                       </button>

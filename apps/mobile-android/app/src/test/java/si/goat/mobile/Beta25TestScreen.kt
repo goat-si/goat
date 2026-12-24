@@ -1,5 +1,7 @@
 package si.goat.mobile
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -10,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
@@ -18,6 +21,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -60,6 +64,16 @@ internal class Beta25TestScreen(content: @Composable () -> Unit) {
         return done()
     }
 
+    /** Writes what is on screen to [name].png, only while AND_B31_RENDER_DIR names a folder. Needs native graphics. */
+    fun save(name: String) {
+        val folder = System.getenv("AND_B31_RENDER_DIR")?.takeIf { it.isNotBlank() } ?: return
+        val root = activity.window.decorView
+        val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+        root.draw(Canvas(bitmap))
+        File(folder).mkdirs()
+        File(folder, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
     fun close() {
         recomposer.cancel()
         job.cancel()
@@ -84,6 +98,24 @@ internal class Beta25TestScreen(content: @Composable () -> Unit) {
 
     fun texts(): List<String> = nodes().flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }
 
+    /** The size of the control named [label], in dp. */
+    fun sizeOf(label: String): Pair<Float, Float> = control(label).size.let { it.width / activity.resources.displayMetrics.density to it.height / activity.resources.displayMetrics.density }
+
+    /** Where [label] is in the window, in dp. */
+    fun boundsOf(label: String): Rect = nodes().first { it.shows(label) }.boundsInWindow.let {
+        val density = activity.resources.displayMetrics.density
+        Rect(it.left / density, it.top / density, it.right / density, it.bottom / density)
+    }
+
+    /** False for a text that its layout left out. */
+    fun isDrawn(label: String) = nodes().any { it.shows(label) && it.layoutInfo.isPlaced }
+
+    /** Moves the first list that scrolls by [pixels]. */
+    fun scrollBy(pixels: Float) {
+        nodes().first { it.config.getOrNull(SemanticsActions.ScrollBy) != null }.config[SemanticsActions.ScrollBy].action!!.invoke(0f, pixels)
+        settle()
+    }
+
     fun has(label: String) = nodes().any { it.shows(label) }
 
     private fun control(label: String): SemanticsNode = nodes().filter { it.shows(label) }.firstNotNullOfOrNull { node ->
@@ -95,6 +127,10 @@ internal class Beta25TestScreen(content: @Composable () -> Unit) {
         generateSequence(listOf(row)) { level -> level.flatMap { it.children }.ifEmpty { null } }.flatten()
             .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }.toList()
     }
+
+    /** What the chosen controls are called. */
+    fun chosenLabels(): List<String> = nodes().filter { it.config.getOrNull(SemanticsProperties.Selected) == true }
+        .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
 
     fun isEnabled(label: String) = control(label).config.getOrNull(SemanticsProperties.Disabled) == null
 

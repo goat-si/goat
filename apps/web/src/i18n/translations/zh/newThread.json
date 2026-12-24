@@ -32,6 +32,8 @@
   "newThread.groups.selected": "工作区：{name}",
   "newThread.groups.title": "工作区",
   "newThread.groups.useProject": "使用项目文件夹",
+  "newThread.hero.question": "需要在 {project} 中完成什么？",
+  "newThread.hero.questionPlain": "需要完成什么？",
   "newThread.machine.empty": "没有匹配的机器。",
   "newThread.machine.heldCount": "{count} 个等待启动",
   "newThread.machine.moreProjects": "另外 {count} 个",

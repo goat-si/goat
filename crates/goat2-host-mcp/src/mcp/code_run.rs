@@ -17,6 +17,7 @@ use goat2_contracts::{
 use serde_json::{Value, json};
 
 use crate::api::{self, ActiveCodeCellCall, ErrorCode, McpGrant, SurfaceResult};
+use crate::mcp::code_cell_images::CellImages;
 use crate::mcp::code_mode::{CodeModeTelemetry, emit_code_mode_telemetry};
 use crate::mcp::{Service, describe_with_proposals, entry};
 use crate::screen::child::{CellRequest, ChildError};
@@ -189,6 +190,7 @@ struct ServiceGoatCallPort {
     progress_queue: Option<OrderedProgressQueue>,
     notifications: std::sync::Mutex<Vec<String>>,
     notifications_dropped: std::sync::atomic::AtomicBool,
+    images: std::sync::Mutex<CellImages>,
 }
 
 impl ServiceGoatCallPort {
@@ -513,7 +515,7 @@ impl GoatCallPort for ServiceGoatCallPort {
             // Route directly through the exact same `Service::call` path as external `goat_call`,
             // scoped strictly to this single inner call's tokio task via `ACTIVE_CODE_CELL_CALL`
             // (for BOTH parallel reads and serialized writes).
-            let res = ACTIVE_CODE_CELL_CALL
+            let mut res = ACTIVE_CODE_CELL_CALL
                 .scope(
                     active_call,
                     Box::pin(self.service.call(
@@ -529,6 +531,15 @@ impl GoatCallPort for ServiceGoatCallPort {
                 && let Some(taint) = &self.output_taint
             {
                 taint.store(true, Ordering::Release);
+            }
+            if let SurfaceResult::Ok { images, .. } = &mut res {
+                let mut held = self
+                    .images
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                std::mem::take(images)
+                    .into_iter()
+                    .for_each(|image| held.add(image));
             }
             Self::surface_to_outcome(res, is_read)
         };
@@ -638,6 +649,12 @@ pub(super) async fn execute_code_run(
         }
     };
 
+    // The journal keeps the answers of earlier steps, without their pictures.
+    let replayed_shots = journal
+        .completed_steps_meta(caller.thread_id.as_str(), &lineage_id)
+        .iter()
+        .filter(|step| step.path == "device.screenshot")
+        .count();
     let output_taint = CELL_OUTPUT_TAINT.try_with(Arc::clone).ok();
     // A resumed cell can replay a previous read without invoking the port again.
     if let Some(taint) = &output_taint
@@ -705,6 +722,7 @@ pub(super) async fn execute_code_run(
         progress_queue,
         notifications: std::sync::Mutex::new(Vec::new()),
         notifications_dropped: std::sync::atomic::AtomicBool::new(false),
+        images: std::sync::Mutex::default(),
     });
 
     let wall_ms = request
@@ -1104,7 +1122,22 @@ pub(super) async fn execute_code_run(
         None
     };
 
-    let result = SurfaceResult::ok(value);
+    let images = std::mem::take(
+        &mut *port
+            .images
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+    .attach(
+        status == ScreenRunStatus::Completed,
+        replayed_shots,
+        &mut value,
+    );
+    let result = SurfaceResult::Ok {
+        value,
+        meta: None,
+        images,
+    };
     let outbound_bytes = serde_json::to_vec(&result).map_or(0, |v| v.len());
     let max_bytes = crate::mcp::mcp_result_max_bytes(grant.driver_kind.as_deref());
     let status_label = match status {

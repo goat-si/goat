@@ -208,7 +208,6 @@ export function DiscordSettingsPage({
       data-settings-page="discord"
       data-channel-settings-surface=""
       style={{
-        backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))",
         display: "flex",
         flex: "1 1 0%",
         justifyContent: "center",
@@ -221,7 +220,7 @@ export function DiscordSettingsPage({
         <header style={colGap(4)}>
           <h1 style={{ ...text(20, INK, 600), alignItems: "center", display: "flex", gap: 10, margin: 0 }}>
             <DiscordLogo size={22} />
-            <span>{t("settings.channels.platform.discord")}</span>
+            <span>{t("common.channelsPlatformDiscord")}</span>
           </h1>
           <p style={{ ...text(13, MUTED), margin: 0 }}>{t("settings.channels.discord.subtitle")}</p>
           <p data-discord-agent-tools="" style={{ ...text(12, MUTED), margin: 0 }}>{t("settings.channels.discord.agentTools")}</p>
@@ -230,7 +229,7 @@ export function DiscordSettingsPage({
         {loading && connections.length === 0 ? (
           <ChannelLoadingSkeleton />
         ) : loadError && connections.length === 0 ? (
-          <section role="alert" data-discord-load-error="" style={{ ...CARD_STYLE, borderColor: DANGER_BORDER }}>
+          <section role="alert" data-discord-load-error="" style={{ ...CARD_STYLE, border: `1px solid ${DANGER_BORDER}` }}>
             <div style={text(14, INK, 600)}>{t("settings.channels.loadError.title")}</div>
             <p style={{ ...text(13, MUTED), margin: 0 }}><HostErrorText message={loadError} /></p>
             {onRetryLoad ? (

@@ -282,7 +282,7 @@ export function ReportProblemDialog({
             <span style={{ fontSize: 12, fontWeight: 500, color: "var(--fg-muted)" }}>
               {tr("help.report.categoryLabel")}
             </span>
-            <div ref={radioGroupRef} role="radiogroup" aria-label={tr("help.report.categoryLabel")} style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+            <div ref={radioGroupRef} role="radiogroup" aria-label={tr("help.report.categoryLabel")} className="goat2-segmented" style={{ alignSelf: "flex-start", flexWrap: "wrap" }}>
               {CATEGORIES.map((item, idx) => {
                 const selected = category === item.id;
                 return (
@@ -293,8 +293,7 @@ export function ReportProblemDialog({
                     aria-checked={selected}
                     tabIndex={selected ? 0 : -1}
                     data-report-category={item.id}
-                    className="goat2-modal-btn"
-                    data-variant={selected ? "primary" : undefined}
+                    className="goat2-segment"
                     onClick={() => {
                       setCategory(item.id);
                       syncAfterChange({ category: item.id });
@@ -314,11 +313,6 @@ export function ReportProblemDialog({
                         syncAfterChange({ category: next.id });
                         radioGroupRef.current?.querySelector<HTMLButtonElement>(`[data-report-category="${next.id}"]`)?.focus();
                       }
-                    }}
-                    style={{
-                      minHeight: 30,
-                      padding: "4px 11px",
-                      fontSize: 12.5,
                     }}
                   >
                     {tr(item.labelKey)}
@@ -350,7 +344,7 @@ export function ReportProblemDialog({
                 resize: "vertical",
                 minHeight: 88,
                 padding: "10px 12px",
-                borderRadius: 10,
+                borderRadius: "var(--radius-control)",
                 lineHeight: "19px",
               }}
             />
@@ -362,7 +356,7 @@ export function ReportProblemDialog({
               flexDirection: "column",
               gap: 10,
               padding: "12px 14px",
-              borderRadius: 10,
+              borderRadius: "var(--radius-control)",
               backgroundColor: "var(--surface-code-well)",
               border: "1px solid var(--border-subtle)",
             }}
@@ -507,7 +501,7 @@ export function ReportProblemDialog({
                 flexDirection: "column",
                 gap: 8,
                 padding: 10,
-                borderRadius: 10,
+                borderRadius: "var(--radius-control)",
                 backgroundColor: "var(--surface-code-well)",
                 border: "1px solid var(--border-subtle)",
               }}
@@ -525,7 +519,7 @@ export function ReportProblemDialog({
                         style={{
                           height: 24,
                           paddingInline: 8,
-                          borderRadius: 6,
+                          borderRadius: "var(--radius-mark)",
                           border: active
                             ? "1px solid var(--border-bevel-inner)"
                             : "1px solid transparent",

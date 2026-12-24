@@ -1,7 +1,7 @@
 // Settings › Providers Code Mode control (D-2026-12-01-R §9.2): per-instance Auto / Off toggle.
 import type { ProviderCodeMode, ServerProviderEntry } from "./wire.ts";
 import { useAction, useProviderCall } from "./context.tsx";
-import { ErrorLine, FAINT, INK, MUTED, Row, Section, text } from "./ui.tsx";
+import { ErrorLine, FAINT, MUTED, Row, Section, text } from "./ui.tsx";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 
 const CODE_MODE_OPTIONS: ReadonlyArray<{ readonly value: ProviderCodeMode; readonly labelKey: WebTranslationKey }> = [
@@ -45,19 +45,10 @@ export function CodeModeSection({ e }: { e: ServerProviderEntry }) {
             role="group"
             aria-label={tr("providers.codeMode.title")}
             data-code-mode-control=""
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              padding: 2,
-              borderRadius: 8,
-              backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-              boxShadow: "var(--goat2-border-strong, #DFDFDF) 0px 0px 0px 1px inset",
-              gap: 2,
-            }}
+            className="goat2-segmented"
           >
             {CODE_MODE_OPTIONS.map((option) => {
               const selected = currentMode === option.value;
-              const fg = selected ? "var(--goat2-primary-ink, #FFFFFF)" : MUTED;
               return (
                 <button
                   key={option.value}
@@ -66,21 +57,7 @@ export function CodeModeSection({ e }: { e: ServerProviderEntry }) {
                   data-code-mode-option={option.value}
                   disabled={busy}
                   onClick={() => setCodeMode(option.value)}
-                  style={{
-                    all: "unset",
-                    boxSizing: "border-box",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    height: 24,
-                    minWidth: 48,
-                    paddingInline: 10,
-                    borderRadius: 6,
-                    cursor: busy ? "default" : "pointer",
-                    opacity: busy ? 0.55 : 1,
-                    backgroundColor: selected ? INK : "transparent",
-                    ...text(12, fg, selected ? 600 : 500),
-                  }}
+                  className="goat2-segment"
                 >
                   {tr(option.labelKey)}
                 </button>

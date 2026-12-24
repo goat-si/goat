@@ -41,8 +41,8 @@ export function FleetLedgerMachines({ report, range, metric, onSelectMachine }: 
 
   return (
     <section aria-label={t("usage.fleet.byMachineAria")} data-usage-fleet-machines="" className="flex flex-col gap-2">
-      <h2 className="text-sm font-medium text-foreground">{t("usage.fleet.byMachine")}</h2>
-      <ul className="-mx-2.5 flex flex-col gap-0.5">
+      <h2 className="px-1 text-xs font-medium text-muted-foreground">{t("usage.fleet.byMachine")}</h2>
+      <ul className="flex flex-col gap-0.5 rounded-(--radius-card) bg-(--surface-card) p-1.5">
         {rows.map(({ machine, totals }) => {
           const value = valueOf(totals);
           const width = peak > 0 && value > 0 ? Math.max(2, Math.round((value / peak) * 100)) : 0;

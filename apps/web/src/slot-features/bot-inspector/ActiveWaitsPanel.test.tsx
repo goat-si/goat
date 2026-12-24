@@ -290,6 +290,14 @@ describe("ActiveWaitsPanel", () => {
     }));
     await flush();
     expect(unavailable.host.querySelector("[data-waits-unavailable]")?.textContent).toBe("Active waits are not available on this host.");
+    // The inspector lists what exists: no section for waits this host cannot have.
+    resetView();
+    const inspector = render(props({
+      store: store(() => Promise.resolve({ ok: false, kind: "unavailable" })),
+      variant: "inspector",
+    }));
+    await flush();
+    expect(inspector.host.querySelector("[data-active-waits]")).toBeNull();
 
     resetView();
     let calls = 0;
@@ -438,7 +446,7 @@ describe("createHostBotWaitsStore", () => {
     await expect(adapter.listWaits("goat")).resolves.toEqual({ ok: false, kind: "error", message: "disk full" });
 
     calls.push(commandResult(true, { value: {} }));
-    await expect(adapter.listWaits("goat")).resolves.toEqual({ ok: false, kind: "unavailable" });
+    await expect(adapter.listWaits("goat")).resolves.toEqual({ ok: false, kind: "error" });
 
     calls.push(commandResult(true, { value: { botWaitCancelled: { waitId: "wait_01", cancelled: true } } }));
     await expect(adapter.cancelWait(" wait_01 ")).resolves.toEqual({ ok: true, waitId: "wait_01", cancelled: true });

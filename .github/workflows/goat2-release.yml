@@ -28,7 +28,7 @@ name: GOAT 2 Release
 #   Developer ID signing and Apple notarization instead of reusing mutable GitHub Release assets.
 # - `GOAT_RELEASES_APP_ID` and `GOAT_RELEASES_APP_PRIVATE_KEY` are read ONLY in the hosted
 #   `ubuntu-24.04` `publish` job (bound to environment `goat2-release-publish`), minted via
-#   `actions/create-github-app-token@v2` scoped solely to `goat-si/goat2-releases`.
+#   `actions/create-github-app-token@v3` scoped solely to `goat-si/goat2-releases`.
 # - `GOAT2_RELEASE_ED25519_PRIVATE_KEY` is passed ONLY to the hosted `assemble` job (bound to
 #   environment `goat2-release-assemble`) and is REQUIRED for all production releases to sign
 #   desktop update feeds and emit `SHA256SUMS.sig`.
@@ -549,7 +549,7 @@ jobs:
         run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
 
       - name: Checkout tagged commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
@@ -599,7 +599,7 @@ jobs:
       # Pen 2: the Release Pen node goat2-pen ships in Contents/Resources/bin beside goat2-host, where goat2-host
       # looks for it first. build-dev-app.sh copies GOAT2_PEN_BIN there before the app is signed and notarized.
       - name: Set up Go for the Pen 2 node
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: pen/go.mod
           cache: false
@@ -704,7 +704,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload goat2-host debug symbols
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: goat2-host-${{ needs.prepare.outputs.sha }}-macos-arm64-dSYM
           path: release-symbols/goat2-host-${{ needs.prepare.outputs.sha }}.dSYM.zip
@@ -772,7 +772,7 @@ jobs:
           node "${verify_args[@]}"
 
       - name: Upload macOS release assets
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mac-arm64-assets
           path: release-mac/*
@@ -780,7 +780,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload macOS verification reports
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mac-arm64-reports
           path: reports/*
@@ -839,7 +839,7 @@ jobs:
           echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
 
       - name: Checkout tagged commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
@@ -861,7 +861,7 @@ jobs:
         run: echo "CARGO_BUILD_JOBS=$((($(nproc) + 3) / 4))" >> "$GITHUB_ENV"
 
       - name: Setup Rust 1.95
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
         with:
           toolchain: "1.95"
           targets: ${{ matrix.rust_target }}
@@ -1017,7 +1017,7 @@ jobs:
       # Per-crate compile and link times of this build (cargo --timings), kept a week to compare runs.
       - name: Upload the build timings
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-${{ matrix.part }}-cargo-timings
           path: target/cargo-timings/cargo-timing.html
@@ -1082,7 +1082,7 @@ jobs:
           cat "$out/SHA256SUMS"
 
       - name: Upload the host binaries
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-host-bin-${{ matrix.part }}
           path: ${{ runner.temp }}/host-bin/*
@@ -1158,7 +1158,7 @@ jobs:
           }
 
       - name: Checkout tagged commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
@@ -1195,7 +1195,7 @@ jobs:
 
       - name: Setup Rust 1.95
         if: env.HOST_PREBUILT != 'true'
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
         with:
           toolchain: "1.95"
           targets: ${{ matrix.rust_target }}
@@ -1204,7 +1204,7 @@ jobs:
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
           # Hosted goat2 runs only: a tag's cache cannot be reused by later releases, a persistent runner has its own store.
@@ -1212,7 +1212,7 @@ jobs:
 
       # The Pen 2 node (goat2-pen) ships beside goat2-host in the desktop bundle and the server archive.
       - name: Setup Go (Pen 2)
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: pen/go.mod
           cache: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/goat2' }}
@@ -1534,6 +1534,17 @@ jobs:
             }
             trap cleanup_win_install EXIT
 
+            # The user PATH as the registry holds it: setup adds one entry, the uninstall takes it away, the rest stays.
+            user_path() {
+              # shellcheck disable=SC2016
+              pwsh -NoProfile -NonInteractive -Command '
+                $raw = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+                [Console]::Out.Write([Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment").GetValue("Path", "", $raw))
+              '
+            }
+            path_before="$(user_path)"
+            path_before="${path_before%;}"
+
             # shellcheck disable=SC2016
             GOAT2_SETUP_EXE="$win_setup_exe" GOAT2_INSTALL_DIR="$win_install_dir" \
               pwsh -NoProfile -NonInteractive -Command '
@@ -1548,6 +1559,12 @@ jobs:
             "$install_dir/resources/bin/goat2.exe" --help >/dev/null
             "$install_dir/resources/bin/goat2.exe" --version
             "$install_dir/resources/bin/hc.exe" --version
+            "$install_dir/resources/cli/goat2" --version
+            cmd //c "$win_install_dir\\resources\\cli\\goat2.cmd" --version
+            if [ "$(user_path)" != "${path_before:+$path_before;}$win_install_dir\\resources\\cli" ]; then
+              echo "::error::setup did not add exactly its goat2 folder to the end of the user PATH"
+              exit 1
+            fi
             # Both Pen 2 nodes of the installed app run and carry this release's version (Phase 4a-2).
             for pen in goat2-pen goat2-pen-rust; do
               pen_ver="$("$install_dir/resources/bin/$pen.exe" version | tr -d '\r')"
@@ -1589,6 +1606,11 @@ jobs:
               echo "::error::NSIS silent uninstall left installed files behind in $install_dir"
               exit 1
             fi
+            path_after="$(user_path)"
+            if [ "${path_after%;}" != "$path_before" ]; then
+              echo "::error::NSIS silent uninstall did not give back the user PATH"
+              exit 1
+            fi
             rm -rf "$install_dir"
             trap - EXIT
           else
@@ -1596,7 +1618,7 @@ jobs:
           fi
 
       - name: Upload platform release assets
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-assets
           path: release-platform/*
@@ -1604,7 +1626,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload platform verification reports
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-reports
           path: reports/*
@@ -1647,13 +1669,13 @@ jobs:
         shell: bash
     steps:
       - name: Checkout tagged commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
 
@@ -1681,7 +1703,7 @@ jobs:
           node scripts/release/windows-handoff.ts request --out "$RUNNER_TEMP/request/windows-signing-request.json"
 
       - name: Upload the Windows signing request
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-signing-request-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/request/windows-signing-request.json
@@ -1870,7 +1892,7 @@ jobs:
           exit 1
 
       - name: Hand Windows x64 assets to assemble
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: win-x64-assets
           path: windows/win-x64/assets/*
@@ -1878,7 +1900,7 @@ jobs:
           if-no-files-found: error
 
       - name: Hand Windows x64 reports to assemble
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: win-x64-reports
           path: windows/win-x64/reports/*
@@ -1886,7 +1908,7 @@ jobs:
           if-no-files-found: error
 
       - name: Hand Windows arm64 assets to assemble
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: win-arm64-assets
           path: windows/win-arm64/assets/*
@@ -1894,7 +1916,7 @@ jobs:
           if-no-files-found: error
 
       - name: Hand Windows arm64 reports to assemble
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: win-arm64-reports
           path: windows/win-arm64/reports/*
@@ -2032,13 +2054,13 @@ jobs:
       PROMOTED_NIGHTLY_TAG: ${{ needs.prepare.outputs.promoted_nightly_tag }}
     steps:
       - name: Checkout tagged commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
 
@@ -2193,7 +2215,7 @@ jobs:
           node "${assemble_args[@]}"
 
       - name: Upload assembled release bundle
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: goat2-release-bundle
           path: release/*
@@ -2227,13 +2249,13 @@ jobs:
       RELEASE_NAME: ${{ needs.prepare.outputs.release_name }}
     steps:
       - name: Checkout tagged commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
 
@@ -2305,7 +2327,7 @@ jobs:
 
       - name: Create goat2-releases App token
         id: app_token
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.GOAT_RELEASES_APP_ID }}
           private-key: ${{ secrets.GOAT_RELEASES_APP_PRIVATE_KEY }}
@@ -2315,7 +2337,7 @@ jobs:
       # R4-PQ-1: the ML-DSA-65 continuity gate runs from THIS workflow's commit, never the candidate's scripts, so a
       # dispatch that builds an older commit (without the key or the gate) cannot strand hosts that require ML-DSA-65.
       - name: Checkout this workflow's release policy
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           path: trusted-policy
@@ -2420,7 +2442,7 @@ jobs:
       TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       - name: Checkout trusted mirror script
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
@@ -2428,7 +2450,7 @@ jobs:
             scripts/release
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
 

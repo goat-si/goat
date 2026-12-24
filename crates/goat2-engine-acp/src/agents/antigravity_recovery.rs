@@ -1,6 +1,6 @@
 //! Mid-stream failure classifier and recovery policy for the Antigravity ACP adapter.
 //!
-//! Classifies mid-turn JSON-RPC and stderr failures into three actionable recovery categories:
+//! Classifies mid-turn JSON-RPC and stderr failures into actionable recovery categories:
 //! - [`AntigravityMidTurnFailure::TransientTransportDrop`]: gRPC / HTTP2 / transport stream drop
 //!   mid-turn; restarts the wedged `agy` process so the next turn starts cleanly.
 //! - [`AntigravityMidTurnFailure::QuotaExhausted`]: HTTP 429 / `RESOURCE_EXHAUSTED`, or a plain
@@ -10,6 +10,10 @@
 //! - [`AntigravityMidTurnFailure::CorruptedThinkingSignature`]: Gemini thinking/thought signature
 //!   mismatch on resume or continuation; retires the poisoned session id so the next turn opens a
 //!   fresh session (`session/new`) instead of looping on `session/resume`.
+//! - [`AntigravityMidTurnFailure::AbandonedToolTurn`] and
+//!   [`AntigravityMidTurnFailure::ContextOverflow`]: a history the model refuses for good ([history]).
+
+pub(crate) mod history;
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -31,12 +35,29 @@ const MAX_RETIRED_SESSIONS: usize = 256;
 #[derive(Clone, Default)]
 pub struct RetiredSessions {
     inner: Arc<Mutex<RetiredSessionSet>>,
+    /// The replay ids of messages whose session was retired because it no longer fit.
+    overflowed: Arc<Mutex<RetiredSessionSet>>,
 }
 
 #[derive(Default)]
 struct RetiredSessionSet {
     order: VecDeque<String>,
     ids: HashSet<String>,
+}
+
+impl RetiredSessionSet {
+    fn insert(&mut self, id: &str) {
+        if self.ids.contains(id) {
+            return;
+        }
+        while self.order.len() >= MAX_RETIRED_SESSIONS {
+            if let Some(oldest) = self.order.pop_front() {
+                self.ids.remove(&oldest);
+            }
+        }
+        self.order.push_back(id.to_owned());
+        self.ids.insert(id.to_owned());
+    }
 }
 
 impl std::fmt::Debug for RetiredSessions {
@@ -61,17 +82,10 @@ impl RetiredSessions {
         if id.is_empty() {
             return;
         }
-        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        if guard.ids.contains(id) {
-            return;
-        }
-        while guard.order.len() >= MAX_RETIRED_SESSIONS {
-            if let Some(oldest) = guard.order.pop_front() {
-                guard.ids.remove(&oldest);
-            }
-        }
-        guard.order.push_back(id.to_owned());
-        guard.ids.insert(id.to_owned());
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(id);
     }
 
     /// True if `session_id` was retired because of an unrecoverable session-history error.
@@ -85,6 +99,30 @@ impl RetiredSessions {
             .unwrap_or_else(|p| p.into_inner())
             .ids
             .contains(id)
+    }
+
+    /// The message `replay_id` did not fit, and the session it was sent to is retired.
+    pub(crate) fn message_overflowed(&self, replay_id: &str) {
+        self.overflowed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(replay_id);
+    }
+
+    pub(crate) fn has_overflowed(&self, replay_id: &str) -> bool {
+        self.overflowed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .ids
+            .contains(replay_id)
+    }
+
+    /// The message fits after all.
+    pub(crate) fn message_answered(&self, replay_id: &str) {
+        let mut set = self.overflowed.lock().unwrap_or_else(|p| p.into_inner());
+        if set.ids.remove(replay_id) {
+            set.order.retain(|id| id != replay_id);
+        }
     }
 }
 
@@ -100,6 +138,11 @@ pub enum AntigravityMidTurnFailure {
     },
     /// Corrupted or mismatched thought/thinking signature requiring a fresh session.
     CorruptedThinkingSignature { message: String },
+    /// The history ends in a tool call without its result.
+    AbandonedToolTurn { message: String },
+    /// The history, or the message alone, does not fit the context window. `replay_id` names the
+    /// message, so sending it again is recognised ([history::replay_id]).
+    ContextOverflow { replay_id: Option<String> },
 }
 
 /// Recovery decision returned by [`classify_prompt_error_with_secrets`].
@@ -125,6 +168,15 @@ pub fn classify_prompt_error(error: &PromptError) -> Option<AntigravityRecoveryP
 /// `extra_secrets` in addition to standard credential redaction.
 pub fn classify_prompt_error_with_secrets(
     error: &PromptError,
+    extra_secrets: &[String],
+) -> Option<AntigravityRecoveryPlan> {
+    classify_prompt_error_for(error, None, extra_secrets)
+}
+
+/// [classify_prompt_error_with_secrets] for the message `replay_id`.
+pub(crate) fn classify_prompt_error_for(
+    error: &PromptError,
+    replay_id: Option<&str>,
     extra_secrets: &[String],
 ) -> Option<AntigravityRecoveryPlan> {
     // Sign-in required always takes priority so auth recovery is never shadowed.
@@ -222,7 +274,8 @@ pub fn classify_prompt_error_with_secrets(
         });
     }
 
-    None
+    // Last: a limit or a dropped stream leaves the session as it was.
+    history::classify(error, replay_id, extra_secrets)
 }
 
 /// Returns true when `text` reports a corrupted/invalid thinking or thought signature failure.

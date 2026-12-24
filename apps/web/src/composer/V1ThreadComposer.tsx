@@ -1,6 +1,6 @@
 import { useLatestRef } from "../lib/useLatest";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
-import { useWebT } from "../i18n/index";
+import { useWebLocale, useWebT } from "../i18n/index";
 // The unified two-row composer drawn from GOAT v1 (docs/DECISIONS.md 2026-12-01 03:15, 3ac19063e90; lane F gap G5/G24).
 // The frame, body, and footer are v1 ChatComposer's own two-row markup at goat 916b5ccc1b2: ComposerSurface.Shell / Host
 // (ChatView.tsx:3672-3679), the form, the surface (ChatComposer.tsx:3491-3512), row 1 body (:3555-3561) with a 1-line
@@ -196,6 +196,7 @@ export function V1ThreadComposer(props: {
   readonly contextStrip?: ReactNode;
 }) {
   const t = useWebT();
+  const locale = useWebLocale();
   const variant = props.variant ?? "thread";
   const showRuntimeMode = props.runtimeMode !== undefined;
   const resolvedRuntimeMode = (props.runtimeMode ?? "full-access") as RuntimeMode;
@@ -267,7 +268,7 @@ export function V1ThreadComposer(props: {
       : null;
   const resolvedUsage: UsageSelection | null =
     props.providerUsage !== undefined ? props.providerUsage : autoUsageSelection;
-  const usageThreshold = deriveComposerUsageThreshold(resolvedUsage);
+  const usageThreshold = deriveComposerUsageThreshold(resolvedUsage, locale);
 
   const formRef = useRef<HTMLDivElement | null>(null);
   const { onShortcutStop } = props;
@@ -491,7 +492,7 @@ export function V1ThreadComposer(props: {
         };
 
   return (
-    <V1Boundary {...workspaceAreaProps("composer", 2, t("settings.general.section.composer"))} data-goat2-composer="" data-composer-variant={variant} style={boundaryStyle}>
+    <V1Boundary {...workspaceAreaProps("composer", 2, t("common.generalSectionComposer"))} data-goat2-composer="" data-composer-variant={variant} style={boundaryStyle}>
       <div
         data-chat-composer-stack="true"
         className="group/composer-stack pointer-events-auto relative z-10 mx-auto w-full max-w-(--chat-content-max-width)"
@@ -533,7 +534,7 @@ export function V1ThreadComposer(props: {
                       onDragLeave={canDropFilesOrFolders || canDropThreadContext ? handleDragLeave : undefined}
                       onDrop={canDropFilesOrFolders || canDropThreadContext ? handleDrop : undefined}
                       className={cn(
-                        "rounded-[14px] transition-[background-color] duration-90",
+                        "rounded-[max(0px,calc(var(--radius-composer)-1px))] transition-[background-color] duration-90",
                         "data-[thread-context-over=true]:bg-accent/45 data-[thread-context-over=true]:ring-1 data-[thread-context-over=true]:ring-inset data-[thread-context-over=true]:ring-primary/70",
                         dragOver && "bg-accent/45 ring-1 ring-inset ring-primary/70",
                       )}

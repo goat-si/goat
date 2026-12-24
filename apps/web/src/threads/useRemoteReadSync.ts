@@ -5,7 +5,7 @@ import { remoteReadToast } from "../surfaces.shell.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import type { ThreadCard } from "../host/wire.ts";
 import type { ReadPosition } from "./readState.ts";
-import { HOST_WITHOUT_REMOTE_READS_NOTICE, REMOTE_READ_RETRY_MS, RemoteReadSync, createPendingRemoteReads, remoteReadCommands, sendRemoteReads } from "./remoteReadSync.ts";
+import { hostWithoutRemoteReadsNotice, REMOTE_READ_RETRY_MS, RemoteReadSync, createPendingRemoteReads, remoteReadCommands, sendRemoteReads } from "./remoteReadSync.ts";
 
 const remoteReads = new RemoteReadSync();
 let toldHostWithoutRemoteReads = false;
@@ -39,7 +39,7 @@ export function useRemoteReadSync(
       if (support !== true) {
         if (support === false && pending.length > 0 && !toldHostWithoutRemoteReads) {
           toldHostWithoutRemoteReads = true;
-          remoteReadToast(HOST_WITHOUT_REMOTE_READS_NOTICE);
+          remoteReadToast(hostWithoutRemoteReadsNotice());
         }
         return;
       }

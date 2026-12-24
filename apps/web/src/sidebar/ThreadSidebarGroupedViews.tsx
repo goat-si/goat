@@ -28,6 +28,7 @@ import { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow, windowRows } fr
 import { statusSectionCounts } from "./sidebarStatusCounts.ts";
 import { FillWindow, PAGE_STEP, PageControls, pageWindow } from "./sidebarPaging.tsx";
 import { SidebarLiveHeadRow } from "./SidebarLiveHeadRow.tsx";
+import { EmptyList } from "../components/ui/empty.tsx";
 
 const NO_HOST_COUNTED: ReadonlyMap<string, MachineThreadCounts> = new Map();
 const NO_LIVE_ROWS: ReadonlyArray<FleetLiveHeadRow> = [];
@@ -77,7 +78,7 @@ function buildUnreadStyleCss(
     seen.add(key);
     if (cardByKey.get(key)?.unread === true) {
       selectors.push(
-        ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(key) + '"] span[dir] { font-weight: 600; }',
+        ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(key) + '"] { --sidebar-unread-dot: block; }',
       );
     }
   }
@@ -403,11 +404,9 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
       <div
         data-goat2-thread-list=""
         data-sidebar-view="status"
-        className="flex flex-1 flex-col items-center justify-center px-3 py-8 text-center"
+        className="flex flex-1 flex-col px-1"
       >
-        <p role="status" className="text-xs text-sidebar-muted-foreground">
-          {t("sidebar.status.empty")}
-        </p>
+        <EmptyList>{t("sidebar.status.empty")}</EmptyList>
       </div>
     );
   }
@@ -488,7 +487,7 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
       {unreadStyleCss ? <style data-goat2-unread-rows="">{unreadStyleCss}</style> : null}
       {pinned.length > 0 ? (
         <li key="pinned-header" data-sidebar-unparent-target="" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
-          <span className="text-xs font-medium text-sidebar-foreground">{t("sidebar.list.pinned")}</span>
+          <span className="text-xs font-medium text-sidebar-muted-foreground">{t("sidebar.list.pinned")}</span>
         </li>
       ) : null}
       {pinnedWindow.shown.map((thread) => props.renderRow(thread, "pinned"))}
@@ -543,11 +542,9 @@ export function ThreadSidebarFlatView(props: ThreadSidebarGroupedViewProps) {
       <div
         data-goat2-thread-list=""
         data-sidebar-view="none"
-        className="flex flex-1 flex-col items-center justify-center px-3 py-8 text-center"
+        className="flex flex-1 flex-col px-1"
       >
-        <p role="status" className="text-xs text-sidebar-muted-foreground">
-          {t("sidebar.status.empty")}
-        </p>
+        <EmptyList>{t("sidebar.status.empty")}</EmptyList>
       </div>
     );
   }
@@ -572,7 +569,7 @@ export function ThreadSidebarFlatView(props: ThreadSidebarGroupedViewProps) {
       {unreadStyleCss ? <style data-goat2-unread-rows="">{unreadStyleCss}</style> : null}
       {pinned.length > 0 ? (
         <li key="pinned-header" data-sidebar-unparent-target="" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
-          <span className="text-xs font-medium text-sidebar-foreground">{t("sidebar.list.pinned")}</span>
+          <span className="text-xs font-medium text-sidebar-muted-foreground">{t("sidebar.list.pinned")}</span>
         </li>
       ) : null}
       {pinnedWindow.shown.map((thread) => props.renderRow(thread, "pinned"))}
@@ -777,7 +774,7 @@ export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps)
       className="flex min-w-0 flex-1 flex-col gap-1 px-1"
     >
       <div className="mx-0.5 flex h-8 items-center justify-between gap-2 px-2">
-        <span className="flex items-center gap-1.5 text-xs font-medium text-sidebar-foreground">
+        <span className="flex items-center gap-1.5 text-xs font-medium text-sidebar-muted-foreground">
           <ArchiveIcon aria-hidden="true" className="size-3.5 text-sidebar-muted-foreground" />
           <span>{t("sidebar.archived.heading")}</span>
           <span className="font-normal tabular-nums text-sidebar-muted-foreground">
@@ -788,7 +785,7 @@ export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps)
           type="button"
           data-archived-exit=""
           onClick={() => setSidebarArchivedOnly(false)}
-          className="cursor-pointer rounded px-1.5 py-0.5 text-xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+          className="cursor-pointer rounded-sm px-1.5 py-0.5 text-xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
         >
           {t("sidebar.archived.showActive")}
         </button>
@@ -797,12 +794,9 @@ export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps)
       {archived.length === 0 ? (
         <div
           data-archived-empty=""
-          className="flex flex-1 flex-col items-center justify-center gap-2 px-4 py-10 text-center"
+          className="flex flex-1 flex-col"
         >
-          <ArchiveIcon aria-hidden="true" className="size-5 text-sidebar-muted-foreground/60" />
-          <p role="status" className="text-xs text-sidebar-muted-foreground">
-            {t("sidebar.archived.empty")}
-          </p>
+          <EmptyList>{t("sidebar.archived.empty")}</EmptyList>
         </div>
       ) : (
         <ul role="presentation" className="flex flex-col gap-0.5">

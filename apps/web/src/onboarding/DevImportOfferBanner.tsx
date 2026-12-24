@@ -9,6 +9,7 @@ import {
 } from "../host/devImport.ts";
 import type { DevImportReport } from "../host/wire.ts";
 import { useWebT } from "../i18n/index.ts";
+import { HostErrorText } from "../i18n/HostErrorText.tsx";
 import {
   disabledStyle,
   dockCardStyle,
@@ -38,7 +39,7 @@ const errorBoxStyle: CSSProperties = {
   lineHeight: "18px",
   color: "var(--goat2-danger-text)",
   border: "1px solid var(--goat2-danger-border)",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   paddingBlock: 8,
   paddingInline: 10,
   backgroundColor: "var(--goat2-surface-subtle)",
@@ -187,7 +188,7 @@ export function DevImportOfferBanner() {
 
       {error ? (
         <p role="alert" style={errorBoxStyle}>
-          {error}
+          <HostErrorText message={error} />
         </p>
       ) : null}
 

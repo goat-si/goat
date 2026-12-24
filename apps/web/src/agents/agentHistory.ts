@@ -4,6 +4,7 @@ import { threadKeyParts } from '../host/threadIdentity.ts'
 import type { LogLine } from '../host/wire.ts'
 import type { NativeAgentRecord } from './model.ts'
 import { getAgentProjectionStore, type RecoveryGeneration } from './projectionStore.ts'
+import { webT } from "../i18n/index.ts";
 
 const active = (status: string) => ['idle', 'pending', 'running', 'waiting'].includes(status)
 const timestamp = (value: string | null) => value ? (Date.parse(value) || 0) : 0
@@ -115,7 +116,7 @@ export class AgentHistoryRecovery {
         const request = this.client.readAgentHistoryPage(this.threadId, before, 256)
         current.cancel = request.cancel
         let timer: ReturnType<typeof setTimeout> | undefined
-        const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => { request.cancel(); reject(new Error('Agent history request timed out.')) }, this.client.commandTimeoutMs) })
+        const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => { request.cancel(); reject(new Error(webT("appError.agentHistoryTimeout"))) }, this.client.commandTimeoutMs) })
         let page
         try { page = await Promise.race([request.promise, timeout]) } finally { clearTimeout(timer); current.cancel = null }
         if (this.current !== current || !sameGeneration(this.store.getRecoveryGeneration(), current.token)) return

@@ -51,7 +51,7 @@ export function SecretReceipt({
       data-secret-request-status={status}
       data-secret-receipt={receipt.type}
       data-v2-item-type="secret_request"
-      className="flex min-w-0 items-start gap-2 rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) px-3 py-2 text-xs text-muted-foreground"
+      className="flex min-w-0 items-start gap-2 rounded-(--radius-control) border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) px-3 py-2 text-xs text-muted-foreground"
     >
       <Icon aria-hidden="true" className="mt-px size-3.5 shrink-0" />
       <div className="min-w-0">
