@@ -68,16 +68,26 @@ What `packages/bot-face/test/ears.test.ts` checks:
 | Check | Limit | Now | `66c4f93c04` |
 |---|---|---|---|
 | Distance to the visible edge of `66c4f93c04` at rest, all 8 states | 0.07 units, 0.2 at the joint of horn and ear | passes | the reference |
-| Outward corner within 0.1 units, away from horn tips and joints | 20 degrees | 15 | over 28 |
-| Inward corner in the outline | 20 degrees | under 20 | 84 in a flip |
+| Outward corner within 0.1 units, away from horn tips and joints | 20 degrees | 13 | over 28 |
+| Inward corner, measured the same way | 20 degrees | 18 | over 30 |
 | Hollow on the outer side of an ear | 0.03 units | 0.024 | 0.32 in a flip |
-| How far straight pieces cut into the curve | 0.013 units, about half a pixel at 1000 px | 0.0114 | not measured |
+| How far straight pieces cut into the curve | 0.013 units, about half a pixel at 1000 px | 0.0094 | not measured |
 
 `7d8c9ba1cd` and `aab5cd9915` fail the comparison at rest.
 
-The horns and ears have many more points now, up to 9,400 in a frame instead of 760. The engine takes 0.02 ms for a frame
-instead of 0.005, and headless Chromium draws it in 0.9 ms instead of 0.2, in a worker, for the one face that moves.
-The golden file holds every 11th point of these layers and the count of all of them. The worker chunk is 24,378 bytes gzip.
+The first version of this (`9625b54492`) drew every piece whole, up to 9,400 points in a frame. Now a piece leaves out its
+round back, which the piece before it covers, and its round front, which the piece after it covers. A piece that lies inside
+a neighbour is three points. That is at most 2,300 points, with a finer row for the horns, whose edge was a little angular.
+Filled pictures of 720 frames differ from the first version by 605 of 23.7 million samples, all within 0.002 units of an edge.
 
-At 1000 px a close look still finds faint straight pieces around the ends of the ears, half a pixel deep. The original has
-coarser ones there. Twice as many balls would halve them and cost as much more drawing, so they stay.
+| | `66c4f93c04` | `aab5cd9915` | `9625b54492` | now |
+|---|---|---|---|---|
+| Most points in a frame | 760 | 952 | 9,400 | 2,297 |
+| TypeScript engine, microseconds a frame | 5 | 20 | 23 | 29 |
+| Drawing in headless Chromium, 192 px, ms a frame | 0.18 | 0.17 | 0.74 | 0.26 |
+| Worker chunk, bytes gzip | | 24,395 | 24,378 | 24,633 |
+
+The golden file holds every second point of the horns and ears and the count of all of them. NOT RUN: the time on a real phone.
+
+At 1000 px a close look still finds faint straight pieces around the ends of the ears, less than half a pixel deep. The original
+has coarser ones there.

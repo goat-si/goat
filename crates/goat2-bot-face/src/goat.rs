@@ -53,13 +53,42 @@ struct Edge {
     far: f64,
 }
 
+/// The directions in which a ball reaches further than another, and how many they are.
+#[derive(Default)]
+struct Reach {
+    further: Vec<bool>,
+    count: usize,
+}
+
+impl Reach {
+    fn set(&mut self, edge: &[Edge], ball: [f64; 3], next: [f64; 3]) {
+        let [x, y, radius]: [f64; 3] = std::array::from_fn(|k| next[k] - ball[k]);
+        self.further.clear();
+        self.further.extend(
+            edge.iter().map(|edge| {
+                x * edge.direction[0] + y * edge.direction[1] + radius * edge.far > TIE
+            }),
+        );
+        self.count = self.further.iter().filter(|further| **further).count();
+    }
+}
+
+/// What drawing a part needs for a moment, kept so a steady face allocates nothing.
+#[derive(Default)]
+struct Scratch {
+    /// Drawn x, y and radius of the balls.
+    drawn: Vec<[f64; 3]>,
+    /// For the piece being drawn, and for the one after it.
+    ahead: Reach,
+    after: Reach,
+}
+
 pub(crate) struct GoatHead {
     goat: &'static Goat,
     solids: Vec<Solid>,
     around: Vec<[f64; 2]>,
-    /// Drawn x, y and radius of a part's balls.
-    drawn: Vec<[f64; 3]>,
     edge: Vec<Edge>,
+    scratch: Scratch,
 }
 
 /// How the head is turned for the picture being made.
@@ -98,8 +127,8 @@ impl GoatHead {
             goat,
             solids: solids.collect(),
             around: directions(goat.body_points),
-            drawn: Vec::new(),
             edge: Vec::new(),
+            scratch: Scratch::default(),
         }
     }
 
@@ -124,7 +153,8 @@ impl GoatHead {
         turned.turn_balls(&self.around, &mut self.edge);
         let mut nearest = 0.0_f64;
         for solid in &self.solids {
-            nearest = nearest.max(turned.draw_part(out, solid, &self.edge, &mut self.drawn, pose));
+            nearest =
+                nearest.max(turned.draw_part(out, solid, &self.edge, &mut self.scratch, pose));
         }
         out.near.opacity = clamp(
             (nearest - goat.near_depth) * goat.near_gain,
@@ -179,7 +209,7 @@ impl Turned {
         out: &mut FaceFrame,
         solid: &Solid,
         edge: &[Edge],
-        drawn: &mut Vec<[f64; 3]>,
+        scratch: &mut Scratch,
         pose: &FacePose,
     ) -> f64 {
         let part = solid.part;
@@ -191,6 +221,11 @@ impl Turned {
         let bend = flap * RAD * part.side;
         let mut depth = 0.0;
         let mut weight = 0.0;
+        let Scratch {
+            drawn,
+            ahead,
+            after,
+        } = scratch;
         drawn.clear();
         let mut before = None;
         for ball in &solid.balls {
@@ -207,32 +242,57 @@ impl Turned {
             &mut out.front
         };
         let near = depth > self.goat.near_depth;
-        let mut piece = |ball: [f64; 3], next: [f64; 3]| {
-            for Edge { direction, at, far } in edge {
-                let ahead = (next[0] - ball[0]) * direction[0]
-                    + (next[1] - ball[1]) * direction[1]
-                    + (next[2] - ball[2]) * far;
-                let [x, y, size] = if ahead > TIE { next } else { ball };
-                layer.add(x + size * at[0], y + size * at[1]);
-            }
-            layer.close();
-            if near {
-                out.near.copy_last(layer);
-            }
-        };
-        for pair in drawn.windows(2) {
-            piece(pair[0], pair[1]);
-        }
         if part.ear {
             // One more piece from the root of an ear fills the hollow below it. It reaches further out as the ear hangs
             // down, or the inner side of the bend would be a crease.
             let [short, long] = self.goat.fill.map(|i| drawn[i]);
             let share = (-bend * part.side - self.goat.fill_from) / self.goat.fill_over;
             let share = clamp(share, 0.0, 1.0);
-            piece(
-                drawn[0],
-                std::array::from_fn(|k| short[k] + (long[k] - short[k]) * share),
-            );
+            drawn.push(std::array::from_fn(|k| {
+                short[k] + (long[k] - short[k]) * share
+            }));
+        }
+        let (balls, count) = (solid.balls.len(), edge.len());
+        ahead.set(edge, drawn[0], drawn[1]);
+        for b in 1..drawn.len() {
+            let from = if b < balls { b - 1 } else { 0 };
+            if from == 0 && b > 1 {
+                ahead.set(edge, drawn[0], drawn[b]);
+            }
+            let goes_on = b + 1 < balls;
+            if goes_on {
+                after.set(edge, drawn[b], drawn[b + 1]);
+            }
+            // The piece before covers the round back of this one and the piece after it the round front, so only the sides
+            // are drawn. A piece that lies inside one of the two adds nothing, and three points stand for it. The first
+            // piece and the ends of a row are drawn whole.
+            let inside = b > 1
+                && (ahead.count == 0 || (ahead.count == count && goes_on && after.count == count));
+            let front = goes_on && after.count > 0 && after.count < count;
+            for (i, Edge { at, .. }) in edge.iter().enumerate() {
+                let next = ahead.further[i];
+                let (left, right) = ((i + count - 1) % count, (i + 1) % count);
+                let side = ahead.further[left] != next || ahead.further[right] != next;
+                let covered = if next {
+                    front && after.further[left] && after.further[i] && after.further[right]
+                } else {
+                    b > 1
+                };
+                let hidden = if inside {
+                    i * 3 % count > 0
+                } else {
+                    covered && !side
+                };
+                if !hidden {
+                    let [x, y, size] = drawn[if next { b } else { from }];
+                    layer.add(x + size * at[0], y + size * at[1]);
+                }
+            }
+            layer.close();
+            if near {
+                out.near.copy_last(layer);
+            }
+            std::mem::swap(ahead, after);
         }
         if near { depth } else { 0.0 }
     }

@@ -171,11 +171,8 @@ function shapeCases(): Case[] {
   }));
 }
 
-/**
- * Horns and ears are many pieces of 96 points that share their balls, so every 11th point pins them all. 11 does not divide 96,
- * so every piece and every direction gets its turn.
- */
-const PARTS_EVERY = 11;
+/** Horns and ears have most of the points, and neighbouring ones lie on the same ball. The file holds every second one. */
+const PARTS_EVERY = 2;
 const everyPoint = (role: string) => (role === "body" || role === "eyes" ? 1 : PARTS_EVERY);
 
 const digits = (value: number, places: number) => {

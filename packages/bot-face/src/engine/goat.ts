@@ -37,6 +37,9 @@ export class GoatHead {
   private readonly drawn: Float64Array;
   /** The edge of a ball of radius 1 as the head is turned: x and y of its furthest point in a direction, and how far that is. */
   private readonly edge: Float64Array;
+  /** 1 for each direction in which the second ball of a piece reaches further, and the same for the piece after it. */
+  private readonly ahead: Uint8Array;
+  private readonly after: Uint8Array;
 
   private cosYaw = 1;
   private sinYaw = 0;
@@ -60,6 +63,8 @@ export class GoatHead {
     this.eyes = new Eyes(rig, goat);
     this.around = directions(goat.bodyPoints);
     this.edge = new Float64Array(goat.bodyPoints * 3);
+    this.ahead = new Uint8Array(goat.bodyPoints);
+    this.after = new Uint8Array(goat.bodyPoints);
     const { centre, radii } = goat;
     const across = (x: number) => (x - centre[0]) / radii[0];
     const up = (y: number) => (centre[1] - y) / radii[1];
@@ -132,7 +137,9 @@ export class GoatHead {
    * notes its depth. One fill joins the pieces. A part keeps the hollow sides of its outline this way, however it is bent or turned.
    */
   private part(out: Picture, part: Part, pose: FacePose): void {
-    const { goat, drawn, around, edge } = this;
+    const { goat, drawn, edge } = this;
+    let { ahead, after } = this;
+    const count = ahead.length;
     const { points, rig } = part;
     const { balls } = rig;
     this.bend = rig.ear ? (rig.side < 0 ? pose.flapLeft : pose.flapRight) * RAD * rig.side : 0;
@@ -161,23 +168,46 @@ export class GoatHead {
       const start = drawn[short * 3 + k] ?? NaN;
       if (rig.ear) drawn[last * 3 + k] = start + ((drawn[long * 3 + k] ?? NaN) - start) * share;
     }
+    let further = this.reach(ahead, 0, 1);
     for (let b = 1; b <= last; b++) {
-      const from = b < balls.length ? b * 3 - 3 : 0;
-      const x = drawn[from] ?? NaN;
-      const y = drawn[from + 1] ?? NaN;
-      const radius = drawn[from + 2] ?? NaN;
-      const nextX = drawn[b * 3] ?? NaN;
-      const nextY = drawn[b * 3 + 1] ?? NaN;
-      const nextRadius = drawn[b * 3 + 2] ?? NaN;
-      for (let i = 0, d = 0; i < edge.length; i += 3, d += 2) {
-        const ahead = (nextX - x) * (around[d] ?? NaN) + (nextY - y) * (around[d + 1] ?? NaN) + (nextRadius - radius) * (edge[i + 2] ?? NaN);
-        const next = ahead > TIE;
-        const size = next ? nextRadius : radius;
-        layer.add((next ? nextX : x) + size * (edge[i] ?? NaN), (next ? nextY : y) + size * (edge[i + 1] ?? NaN));
+      const from = b < balls.length ? b - 1 : 0;
+      if (from === 0 && b > 1) further = this.reach(ahead, 0, b);
+      const onward = b < balls.length - 1 ? this.reach(after, b, b + 1) : 0;
+      // The piece before covers the round back of this one and the piece after it the round front, so only the sides are
+      // drawn. A piece that lies inside one of the two adds nothing, and three points stand for it. The first piece and the
+      // ends of a row are drawn whole.
+      const inside = b > 1 && (further === 0 || (further === count && onward === count));
+      const front = onward > 0 && onward < count;
+      for (let d = 0; d < count; d++) {
+        const next = ahead[d] === 1;
+        const left = (d || count) - 1;
+        const right = (d + 1) % count;
+        const side = ahead[left] !== ahead[d] || ahead[right] !== ahead[d];
+        const covered = next ? front && after[left] === 1 && after[d] === 1 && after[right] === 1 : b > 1;
+        const hidden = inside ? (d * 3) % count > 0 : covered && !side;
+        if (hidden) continue;
+        const ball = (next ? b : from) * 3;
+        const size = drawn[ball + 2] ?? NaN;
+        layer.add((drawn[ball] ?? NaN) + size * (edge[d * 3] ?? NaN), (drawn[ball + 1] ?? NaN) + size * (edge[d * 3 + 1] ?? NaN));
       }
       layer.close();
       if (near) out.near.copyLast(layer);
+      [ahead, after] = [after, ahead];
+      further = onward;
     }
+  }
+
+  /** Notes the directions in which a ball reaches further than another, and counts them. */
+  private reach(further: Uint8Array, ball: number, next: number): number {
+    const { drawn, around, edge } = this;
+    const x = (drawn[next * 3] ?? NaN) - (drawn[ball * 3] ?? NaN);
+    const y = (drawn[next * 3 + 1] ?? NaN) - (drawn[ball * 3 + 1] ?? NaN);
+    const radius = (drawn[next * 3 + 2] ?? NaN) - (drawn[ball * 3 + 2] ?? NaN);
+    let count = 0;
+    for (let d = 0; d < further.length; d++) {
+      count += further[d] = x * (around[d * 2] ?? NaN) + y * (around[d * 2 + 1] ?? NaN) + radius * (edge[d * 3 + 2] ?? NaN) > TIE ? 1 : 0;
+    }
+    return count;
   }
 
   /**

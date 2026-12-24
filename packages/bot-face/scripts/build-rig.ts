@@ -173,7 +173,7 @@ const earRow = ballsAlong(item(HEAD_PARTS, 1), [2.76, 11.93], [8.2, 7.09], 0.4, 
 });
 /** From the root to the tip, the way an ear bends. */
 const EAR_BALLS = earRow.toReversed();
-const hornRow = ballsAlong(item(HEAD_PARTS, 3), [9.2, 3.83], [10.4, 5.65], 0.7, 0).map(({ ball }) => ball);
+const hornRow = ballsAlong(item(HEAD_PARTS, 3), [9.2, 3.83], [10.4, 5.65], 0.35, 0).map(({ ball }) => ball);
 /** The point of the tip, the row, and a round trip through the foot of the horn, where it is wider than high. */
 const HORN_BALLS = [[9.02, 3.62, 0.01] as const, ...hornRow, [9.36, 7.2, 1.13] as const, [9.9, 6.43, 0.77] as const, item(hornRow, hornRow.length - 1)].map((ball) => [...ball, 1] as const);
 

@@ -45,15 +45,30 @@ class Shape {
     this.top = Math.min(...ys);
     this.bottom = Math.max(...ys);
   }
-  covers(at: Point, margin: number): boolean {
-    if (at[0] < this.left - margin || at[0] > this.right + margin || at[1] < this.top - margin || at[1] > this.bottom + margin) return false;
-    this.edges ??= this.line.flatMap((a, i) => {
+  private inside() {
+    // They run clockwise on screen, so what is inside lies to the right of every edge.
+    return (this.edges ??= this.line.flatMap((a, i) => {
       const b = this.line[(i + 1) % this.line.length]!;
       const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
       return length < 1e-6 ? [] : [[a[0], a[1], (b[0] - a[0]) / length, (b[1] - a[1]) / length] as const];
-    });
-    // They run clockwise on screen, so a point inside lies to the right of every edge.
-    return this.edges.every(([x, y, dx, dy]) => dx * (at[1] - y) - dy * (at[0] - x) > -margin);
+    }));
+  }
+  covers(at: Point, margin: number): boolean {
+    if (at[0] < this.left - margin || at[0] > this.right + margin || at[1] < this.top - margin || at[1] > this.bottom + margin) return false;
+    return this.inside().every(([x, y, dx, dy]) => dx * (at[1] - y) - dy * (at[0] - x) > -margin);
+  }
+  /** The share of the way from a to b where it enters this piece, and where it leaves it again. */
+  hides(a: Point, b: Point): readonly [number, number] | undefined {
+    if (Math.max(a[0], b[0]) < this.left || Math.min(a[0], b[0]) > this.right || Math.max(a[1], b[1]) < this.top || Math.min(a[1], b[1]) > this.bottom) return undefined;
+    let [from, to] = [0, 1];
+    for (const [x, y, dx, dy] of this.inside()) {
+      const [start, end] = [a, b].map((p) => dx * (p[1] - y) - dy * (p[0] - x) - 1e-5) as [number, number];
+      if (start <= 0 && end <= 0) return undefined;
+      if (start < 0) from = Math.max(from, start / (start - end));
+      if (end < 0) to = Math.min(to, start / (start - end));
+      if (from >= to) return undefined;
+    }
+    return [from, to];
   }
 }
 
@@ -89,58 +104,68 @@ function tips(pieces: readonly Shape[]): Point[] {
 
 const turnBetween = (a: Point, b: Point) => (Math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]) * 180) / Math.PI;
 
-/**
- * The sharpest corner on the visible edge of a picture. The pieces are convex, so an outward corner is one line that turns
- * much in a short way, and a dent is a place where two pieces of a part cross.
- */
-function corners({ pieces, body }: Shapes) {
+/** A straight stretch of the edge of a part, and the one that goes on from its end. */
+interface Stretch {
+  readonly a: Point;
+  readonly b: Point;
+  readonly long: number;
+  readonly part: number;
+  next: Stretch | undefined;
+}
+
+const STUB = 0.01;
+
+/** The edge around each part: what is left of the lines of its pieces outside its other pieces. */
+function outline({ pieces }: Shapes): Stretch[] {
+  const all = pieces.flatMap((piece) => {
+    const family = pieces.filter((other) => other !== piece && other.part === piece.part);
+    return piece.line.flatMap((a, i): Stretch[] => {
+      const b = piece.line[(i + 1) % piece.line.length]!;
+      const long = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      let free: (readonly [number, number])[] = long < 1e-4 ? [] : [[0, 1]];
+      for (const other of family) {
+        if (free.length === 0) break;
+        const hidden = other.hides(a, b);
+        if (hidden === undefined) continue;
+        free = free.flatMap(([from, to]) => [[from, Math.min(to, hidden[0])] as const, [Math.max(from, hidden[1]), to] as const]).filter(([from, to]) => to > from);
+      }
+      const at = (share: number): Point => [a[0] + (b[0] - a[0]) * share, a[1] + (b[1] - a[1]) * share];
+      // Where two pieces share a corner, rounding leaves stubs of a few thousandths that lead nowhere.
+      return free.filter(([from, to]) => (from === 0 && to === 1) || (to - from) * long > STUB).map(([from, to]) => ({ a: at(from), b: at(to), long: (to - from) * long, part: piece.part, next: undefined }));
+    });
+  });
+  for (const one of all) {
+    let nearest = 0.02;
+    for (const other of all) {
+      const far = other === one || other.part !== one.part ? Infinity : Math.hypot(other.a[0] - one.b[0], other.a[1] - one.b[1]);
+      if (far < nearest) [nearest, one.next] = [far, other];
+    }
+  }
+  return all;
+}
+
+const turnTo = (one: Stretch, next: Stretch) => turnBetween([one.b[0] - one.a[0], one.b[1] - one.a[1]], [next.b[0] - next.a[0], next.b[1] - next.a[1]]);
+
+/** The sharpest corner on the visible edge of a picture, outward and inward: how much the edge turns within 0.1 units. */
+function corners(drawn: Shapes, line: readonly Stretch[]) {
+  const { pieces, body } = drawn;
   const sharp = tips(pieces);
   let out = { angle: 0, at: [0, 0] as Point };
   let dent = { angle: 0, at: [0, 0] as Point };
-  pieces.forEach((piece, k) => {
-    const line = piece.line.filter((p, i) => {
-      const before = piece.line[(i || piece.line.length) - 1]!;
-      return Math.hypot(p[0] - before[0], p[1] - before[1]) > 1e-3;
-    });
-    const n = line.length;
-    if (n < 3) return;
-    const steps = line.map((p, i): Point => [line[(i + 1) % n]![0] - p[0], line[(i + 1) % n]![1] - p[1]]);
-    // Its neighbours in the row hide most of a piece, so they are asked first.
-    const family = pieces.filter((other) => other !== piece && other.part === piece.part).sort((a, b) => Math.abs(pieces.indexOf(a) - k) - Math.abs(pieces.indexOf(b) - k));
-    const hiddenBy = line.map((p) => family.find((other) => other.covers(p, -1e-6)));
+  for (const one of line) {
+    let angle = 0;
+    let way = 0;
+    for (let at = one; way <= 0.1 && at.next !== undefined; at = at.next) {
+      angle += turnTo(at, at.next);
+      way += at.next.long;
+    }
+    if (angle <= out.angle && -angle <= dent.angle) continue;
+    if (sharp.some((tip) => Math.hypot(one.b[0] - tip[0], one.b[1] - tip[1]) < 0.7)) continue;
     // An edge that lies in the head or in another part, or meets it here, is no edge of its own.
-    const alone = (p: Point) => ![body, ...pieces].some((other) => other.part !== piece.part && other.covers(p, 0.05));
-    const bends = line.map((_, i) => {
-      let angle = turnBetween(steps[(i || n) - 1]!, steps[i]!);
-      let way = Math.hypot(...steps[i]!);
-      for (let j = (i + 1) % n; j !== i && way <= 0.1; j = (j + 1) % n) {
-        angle += turnBetween(steps[(j || n) - 1]!, steps[j]!);
-        way += Math.hypot(...steps[j]!);
-      }
-      return angle;
-    });
-    line.forEach((p, i) => {
-      if (hiddenBy[i] !== undefined || sharp.some((tip) => Math.hypot(p[0] - tip[0], p[1] - tip[1]) < 0.7)) return;
-      if (bends[i]! > out.angle && alone(p)) out = { angle: bends[i]!, at: p };
-      const over = hiddenBy[(i + 1) % n];
-      if (over === undefined) return;
-      const next = line[(i + 1) % n]!;
-      // The edge goes on along the other piece, from the side of it that is nearest to where this one goes under.
-      let nearest = Infinity;
-      let angle = 0;
-      over.line.forEach((a, j) => {
-        const b = over.line[(j + 1) % over.line.length]!;
-        const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
-        const share = Math.min(1, Math.max(0, ((next[0] - a[0]) * dx + (next[1] - a[1]) * dy) / (dx * dx + dy * dy || 1)));
-        const far = Math.hypot(next[0] - a[0] - dx * share, next[1] - a[1] - dy * share);
-        if (far < nearest && Math.hypot(dx, dy) > 1e-3) {
-          nearest = far;
-          angle = -turnBetween(steps[i]!, [dx, dy]);
-        }
-      });
-      if (angle > dent.angle && alone(p) && alone(next)) dent = { angle, at: p };
-    });
-  });
+    if ([body, ...pieces].some((other) => other.part !== one.part && other.covers(one.b, 0.05))) continue;
+    if (angle > 0) out = { angle, at: one.b };
+    else dent = { angle: -angle, at: one.b };
+  }
   return { out, dent };
 }
 
@@ -180,44 +205,42 @@ function hollow({ pieces, body }: Shapes, headPitch: number): number {
   return deepest;
 }
 
+/** Whether a place on the edge of a part lies in the head or in another part. */
+const covered = ({ pieces, body }: Shapes, part: number, at: Point) => [body, ...pieces].some((other) => other.part !== part && other.covers(at, -1e-4));
+
 /**
  * How far straight pieces of the edge cut into the curve they stand for, in units. Where two of them meet end to end, that is
  * an eighth of the shorter one times the turn between them.
  */
-function facet({ pieces, body }: Shapes): { deep: number; at: Point } {
-  const sharp = tips(pieces);
-  const straight = pieces.flatMap((piece) =>
-    piece.line.flatMap((a, i) => {
-      const b = piece.line[(i + 1) % piece.line.length]!;
-      const middle: Point = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-      if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 0.15) return [];
-      return [body, ...pieces].some((other) => other !== piece && other.covers(middle, -1e-4)) ? [] : [{ a, b, part: piece.part }];
-    }),
-  );
+function facet(drawn: Shapes, line: readonly Stretch[]): { deep: number; at: Point } {
+  const sharp = tips(drawn.pieces);
   let most = { deep: 0, at: [0, 0] as Point };
-  for (const one of straight) {
-    for (const next of straight) {
-      if (one === next || one.part !== next.part || Math.hypot(next.a[0] - one.b[0], next.a[1] - one.b[1]) > 0.15) continue;
-      if (sharp.some((tip) => Math.hypot(one.b[0] - tip[0], one.b[1] - tip[1]) < 0.3)) continue;
-      const [along, on] = [one, next].map(({ a, b }): Point => [b[0] - a[0], b[1] - a[1]]) as [Point, Point];
-      const turn = (turnBetween(along, on) * Math.PI) / 180;
-      const deep = (turn * Math.min(Math.hypot(...along), Math.hypot(...on))) / 8;
-      if (deep > most.deep) most = { deep, at: one.b };
+  for (const one of line) {
+    if (one.long < 0.15) continue;
+    let turn = 0;
+    let way = 0;
+    let last = one;
+    while (last.next !== undefined && way <= 0.15) {
+      turn += turnTo(last, last.next);
+      last = last.next;
+      if (last.long >= 0.15) break;
+      way += last.long;
     }
+    const deep = last === one || last.long < 0.15 ? 0 : (((turn * Math.PI) / 180) * Math.min(one.long, last.long)) / 8;
+    if (deep <= most.deep || sharp.some((tip) => Math.hypot(one.b[0] - tip[0], one.b[1] - tip[1]) < 0.3)) continue;
+    if ([one, last].some(({ a, b, part }) => covered(drawn, part, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]))) continue;
+    most = { deep, at: one.b };
   }
   return most;
 }
 
 /** Points every 0.03 units or less on the visible edge of the horns and ears. */
-function edge({ pieces, body }: Shapes): Point[] {
-  return pieces.flatMap((piece) =>
-    piece.line.flatMap((a, i) => {
-      const b = piece.line[(i + 1) % piece.line.length]!;
-      const count = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 0.03);
-      const between = Array.from({ length: count }, (_, j): Point => [a[0] + ((b[0] - a[0]) * j) / count, a[1] + ((b[1] - a[1]) * j) / count]);
-      return between.filter((p) => ![body, ...pieces].some((other) => other !== piece && other.covers(p, -1e-4)));
-    }),
-  );
+function edge(drawn: Shapes): Point[] {
+  return outline(drawn).flatMap(({ a, b, long, part }) => {
+    const count = Math.ceil(long / 0.03);
+    const between = Array.from({ length: count }, (_, j): Point => [a[0] + ((b[0] - a[0]) * j) / count, a[1] + ((b[1] - a[1]) * j) / count]);
+    return between.filter((p) => !covered(drawn, part, p));
+  });
 }
 
 describe("horns and ears", () => {
@@ -263,10 +286,11 @@ describe("horns and ears", () => {
       if (pose === seen) return;
       seen = pose;
       const drawn = shapes(face.frame());
-      const found = corners(drawn);
+      const line = outline(drawn);
+      const found = corners(drawn, line);
       const deep = hollow(drawn, face.pose().headPitch);
       if (deep > gap.deep) gap = { deep, time };
-      const flat = facet(drawn);
+      const flat = facet(drawn, line);
       if (flat.deep > cut.deep) cut = { deep: flat.deep, where: time.toFixed(2) + " s at " + flat.at.map((n) => n.toFixed(1)).join(",") };
       bent = Math.max(bent, Math.abs(face.pose().flapLeft), Math.abs(face.pose().flapRight));
       for (const kind of ["out", "dent"] as const) {
