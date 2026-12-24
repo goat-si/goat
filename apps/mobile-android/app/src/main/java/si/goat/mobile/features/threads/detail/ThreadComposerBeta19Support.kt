@@ -75,9 +75,11 @@ internal object ComposerCopy {
         selection: ComposerSelection,
         indicators: ComposerChipIndicators,
         ko: Boolean = isKorean(),
+        accountName: String? = null,
     ): String {
         val parts = buildList {
             add((if (ko) "모델 " else "Model ") + selection.modelLabel)
+            accountName?.let(::add)
             when (indicators.speedBolts) {
                 1 -> add(if (ko) "빠름" else "Fast")
                 2 -> add(if (ko) "초고속" else "Ultrafast")

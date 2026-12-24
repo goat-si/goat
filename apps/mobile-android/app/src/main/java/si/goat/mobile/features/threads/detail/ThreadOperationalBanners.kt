@@ -54,6 +54,7 @@ import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.ToolCallStatus
+import si.goat.mobile.features.threads.accountOf
 import si.goat.mobile.navigation.GoatThreadRef
 
 /**
@@ -120,12 +121,13 @@ internal fun ThreadOperationalBanners(
     // An open question or approval needs the room and the attention.
     if (!hasOpenRequest) {
         val selection = state.composerSelection
-        val tasks = remember(taskList, state.isStreaming, state.runBoundaries, selection.providerInstanceId, selection.modelId) {
+        val driver = state.availableModels.accountOf(selection)?.providerDriver
+        val tasks = remember(taskList, state.isStreaming, state.runBoundaries, selection.providerInstanceId, selection.modelId, driver) {
             presentThreadTasks(
                 list = taskList,
                 isStreaming = state.isStreaming,
                 runs = state.runBoundaries,
-                keepAcrossRuns = GoatProviderKind.resolve(selection.providerInstanceId, selection.modelId) == GoatProviderKind.CLAUDE,
+                keepAcrossRuns = GoatProviderKind.resolveInstance(driver, selection.providerInstanceId, modelId = selection.modelId) == GoatProviderKind.CLAUDE,
             )
         }
         if (tasks != null) ThreadTasksProgressBanner(tasks)
