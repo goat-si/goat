@@ -24341,7 +24341,18 @@
           "minimum": 0,
           "type": "integer"
         },
+        "subagents": {
+          "description": "This page counts the finished subagents of `parentThreadId`, not its launched threads\n([DESCENDANT_PAGES_CAPABILITY]). Omitted when false.",
+          "type": "boolean"
+        },
         "totalCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unreadCount": {
+          "description": "Unread threads among the held ones of this launch page, including those held under another\nheld thread ([DESCENDANT_PAGES_CAPABILITY]). A held thread is never running, waiting on a\nperson or an unread failure, so those counts need only the cards a client has. Omitted when zero.",
           "format": "uint32",
           "maximum": 4294967295,
           "minimum": 0,
@@ -44148,11 +44159,15 @@
           "type": "boolean"
         },
         "crossMachineLaunchPages": {
-          "description": "This host rolls up and pages quiet launched threads per launcher across local and linked remote\nmachines (capability [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:\n`projectPage.initial.crossMachineLaunchChildren`). Omitted when false.",
+          "description": "The same across this and linked machines ([crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:\n`projectPage.initial.crossMachineLaunchChildren`). Omitted when false.",
           "type": "boolean"
         },
         "decisionFreeText": {
           "description": "This host takes a typed answer to a durable decision: `resolve_request` with outcome\n`answered`, `text` and no `optionId` on a `decision` request, and `decision.answer`\nwith `text`. Clients offer the answer box on a decision only when this is true (a host\nbefore it refuses that outcome). Omitted when false.",
+          "type": "boolean"
+        },
+        "descendantPages": {
+          "description": "[crate::DESCENDANT_PAGES_CAPABILITY]: `projectPage.initial.foldDescendants`. Omitted when false.",
           "type": "boolean"
         },
         "desktopApps": {
@@ -44218,7 +44233,7 @@
           "description": "Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's\nswitch, as a host before this field sends; the UI shows the switch only when present."
         },
         "launchPages": {
-          "description": "This host pages quiet launched threads per launcher (capability\n[crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`,\n`projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.",
+          "description": "Pages quiet launched threads per launcher ([crate::LAUNCH_PAGES_CAPABILITY]: `launchChildren`,\n`projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.",
           "type": "boolean"
         },
         "machineCheck": {
@@ -44292,7 +44307,7 @@
           "type": "array"
         },
         "push": {
-          "description": "This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,\n`subscribe_cards.options`). Omitted when false.",
+          "description": "The push budget ([crate::PUSH_CAPABILITY]: `set_push`, `subscribe_cards.options`). Omitted when false.",
           "type": "boolean"
         },
         "remoteArtifacts": {
@@ -45162,6 +45177,10 @@
         "type": {
           "const": "card_page",
           "type": "string"
+        },
+        "update": {
+          "description": "Merge `pages` into the ones held, each by its scope, and keep the others. A page with\nnothing remaining ends its scope. Sent at any time after a `foldDescendants`\nsubscription's first answer ([crate::DESCENDANT_PAGES_CAPABILITY]). Omitted when false.",
+          "type": "boolean"
         }
       },
       "required": [
