@@ -122,6 +122,10 @@ missing `- Images` line before `permit.rs` was wired. After the change:
   `session_instructions` 10, `mcp_schedule` 12, `artifacts_mcp` and `memory_injection`: pass.
 - goat2-host-mcp: 387 pass with an empty private `/tmp`. Three existing tests use `/tmp/x` as a path that does not exist and fail on a
   machine where another job left that file; they failed the same way before this change.
+- Static checks on `ac26aa099e`: `cargo clippy --locked --all-targets -- -D warnings` on goat2-host-media-gen, goat2-host-ports,
+  goat2-host-mcp, goat2-host-mcp-catalog, goat2-host-core and goat2-host, `cargo fmt --all --check`, `pnpm check:ratchets`,
+  `pnpm check:parity`, `mcp-catalog-codegen.ts --check`, `check-layers.py --manifests` and `check-discipline.ts` (0 findings): pass.
+- Code review round 2 on `ac26aa099e`: APPROVE, 0 P0, 0 P1, 1 P2 (record the static checks here). Later commits change only this file.
 - A one-off run of the real check on that host named the signed-in `antigravity_cli` route, without transparency.
 
 NOT RUN: a live Antigravity model turn that picks the tool, a paid image generation, `cargo test --workspace`, the other goat2-host
