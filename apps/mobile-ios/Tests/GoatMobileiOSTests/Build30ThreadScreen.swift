@@ -60,6 +60,7 @@ final class Build30ThreadScreen {
 
     var feed: UIScrollView? { all(ChatFeedTailMarkerView.self, in: screen.window).lazy.compactMap(\.enclosingFeed).first }
     var editor: ComposerKeyTextView? { all(ComposerKeyTextView.self, in: screen.window).first }
+    var keeper: ThreadFeedOffsetKeeper? { all(ThreadFeedLayoutProbeView.self, in: screen.window).first?.keeper }
 
     /// How far the feed is from its last point.
     var distanceFromEnd: CGFloat {

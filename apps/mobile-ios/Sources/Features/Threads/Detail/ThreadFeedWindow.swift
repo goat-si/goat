@@ -42,8 +42,9 @@ struct ThreadFeedWindow {
 
     func height(of rows: ArraySlice<ThreadFeedRow>) -> CGFloat { rows.reduce(0) { $0 + height(of: $1) } }
 
-    /// The rows to lay out now. Rows come, go and change their ID between two calls.
-    mutating func resolve(_ rows: [ThreadFeedRow], following: Bool, viewport: CGFloat) -> Range<Int> {
+    /// The rows to lay out now. Rows come, go and change their ID between two calls. `reading` is the row at the top of the
+    /// screen, which stays laid out however many rows arrive around it.
+    mutating func resolve(_ rows: [ThreadFeedRow], following: Bool, viewport: CGFloat, reading: String? = nil) -> Range<Int> {
         guard !rows.isEmpty else {
             ids = []
             before = nil
@@ -54,7 +55,10 @@ struct ThreadFeedWindow {
         var range = known(in: rows) ?? tail(of: rows, viewport: viewport)
         let most = max(Self.mostJoined, ids.count)
         if range.count > most {
-            range = following && reachesEnd ? range.upperBound - most..<range.upperBound : range.lowerBound..<range.lowerBound + most
+            let read = following ? nil : reading.flatMap { id in rows[range].firstIndex { $0.id == id } }
+            let wanted = read.map { $0 - most / 2 } ?? (following && reachesEnd ? range.upperBound - most : range.lowerBound)
+            let lower = min(max(wanted, range.lowerBound), range.upperBound - most)
+            range = lower..<lower + most
         }
         hold(range, in: rows)
         return range
@@ -135,5 +139,33 @@ extension ThreadFeedRow {
         // A Hangul letter has three bytes and one UTF-16 unit, and is as wide as two Latin ones. 45 of those fill a line.
         let width = CGFloat(text.utf8.count + text.utf16.count) / 2
         return (row.message.item.role == .user ? 78 : 56) + width / 45 * 22 + CGFloat(text.utf8.count { $0 == 0x0A }) * 14.6
+    }
+}
+
+/// A row's edges in the content of the feed.
+struct ThreadFeedRowFrame: Equatable {
+    let rowID: String
+    let minY: CGFloat
+    let maxY: CGFloat
+
+    /// Where the top of the screen has to be after a new layout, so that the reader still sees what they saw. Both lists go from
+    /// top to bottom.
+    static func top(keeping top: CGFloat, viewport: CGFloat, before: [Self], after: [Self]) -> CGFloat {
+        let now = Dictionary(after.map { ($0.rowID, $0) }) { first, _ in first }
+        let bottom = top + viewport
+        let shown = before.filter { $0.maxY > top && $0.minY < bottom }
+        guard !shown.isEmpty else { return top }
+        // The end of a row, with half a screen for what follows it.
+        func end(of row: Self) -> CGFloat { max(row.minY, row.maxY - viewport / 2) }
+        if let old = shown.first(where: { now[$0.rowID] != nil }), let row = now[old.rowID] {
+            let moved = top + row.minY - old.minY
+            // A row that folded up above the reader takes them back to its end.
+            return row.maxY > moved ? moved : end(of: row)
+        }
+        // All that was on screen is gone, as when a turn folds up. What stood above it shows where that was, with the fold below
+        // it. A row further down says nothing about the place.
+        if let above = before.last(where: { $0.maxY <= top && now[$0.rowID] != nil }), let row = now[above.rowID] { return end(of: row) }
+        if let below = before.first(where: { $0.minY >= bottom && now[$0.rowID] != nil }), let row = now[below.rowID] { return row.minY - viewport / 2 }
+        return top
     }
 }

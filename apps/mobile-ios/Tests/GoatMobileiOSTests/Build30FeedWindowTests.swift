@@ -53,6 +53,18 @@ final class Build30FeedWindowTests: XCTestCase {
         XCTAssertEqual(range, first + 100..<205, "a page of older rows is not")
     }
 
+    func testTheRowBeingReadStaysWhenManyArriveAboveIt() {
+        let old = rows(1...40)
+        var (window, _) = window(old)
+        window.show(20, in: old, viewport: 700)
+        _ = window.resolve(old, following: false, viewport: 700)
+        let many = Array(old[..<16]) + (1...150).map { ThreadFeedRow.thinking(id: "new\($0)", label: "") } + Array(old[16...])
+        let range = window.resolve(many, following: false, viewport: 700, reading: "r21")
+        XCTAssertTrue(many[range].contains { $0.id == "r21" })
+        XCTAssertTrue(many[range].contains { $0.id == "r28" }, "with the rest of the screen")
+        XCTAssertLessThanOrEqual(range.count, ThreadFeedWindow.mostJoined)
+    }
+
     /// The streamed reply is saved under another ID, and it was the only row laid out.
     func testARowThatGetsANewIDKeepsItsPlace() {
         var window = ThreadFeedWindow()
@@ -65,6 +77,41 @@ final class Build30FeedWindowTests: XCTestCase {
         let range = window.resolve(before + [.thinking(id: "saved", label: ""), .thinking(id: "next", label: "")], following: true, viewport: 700)
         XCTAssertEqual(range.upperBound, 12)
         XCTAssertLessThanOrEqual(range.lowerBound, 10)
+    }
+
+    // MARK: The reader's place
+
+    private func frames(_ rows: [(String, CGFloat)]) -> [ThreadFeedRowFrame] {
+        var y: CGFloat = 0
+        return rows.map { id, height in
+            defer { y += height }
+            return ThreadFeedRowFrame(rowID: id, minY: y, maxY: y + height)
+        }
+    }
+
+    func testRowsThatChangeAboveMoveTheTopWithThem() {
+        let before = frames([("a", 500), ("b", 300), ("c", 900)])
+        XCTAssertEqual(ThreadFeedRowFrame.top(keeping: 600, viewport: 700, before: before, after: frames([("old", 4_000), ("a", 500), ("b", 300), ("c", 900)])), 4_600)
+        XCTAssertEqual(ThreadFeedRowFrame.top(keeping: 600, viewport: 700, before: before, after: frames([("a", 200), ("b", 300), ("c", 900)])), 300)
+        XCTAssertEqual(ThreadFeedRowFrame.top(keeping: 600, viewport: 700, before: before, after: frames([("a", 500), ("b", 300), ("c", 9_000)])), 600)
+    }
+
+    /// Everything on screen folds up. The answer far below used to stand for the place, and the feed went 2,120 pt up.
+    func testAFoldThatTakesTheWholeScreenLeavesTheReaderAtIt() {
+        let work = (1...20).map { ("w\($0)", CGFloat(108)) }
+        let before = frames([("turn", 4_996), ("ask", 100)] + work + [("answer", 400)])
+        let after = frames([("turn", 4_996), ("ask", 100), ("fold", 40), ("answer", 400)])
+        let top = ThreadFeedRowFrame.top(keeping: 5_748, viewport: 700, before: before, after: after)
+        XCTAssertEqual(top, 4_996, "the question, with the fold and the answer below it")
+        let first = frames([("w0", 100)] + work + [("answer", 400)]), folded = frames([("fold", 40), ("answer", 400)])
+        XCTAssertLessThanOrEqual(ThreadFeedRowFrame.top(keeping: 900, viewport: 700, before: first, after: folded), 0)
+    }
+
+    func testARowThatFoldsUpAboveTheReaderTakesThemToItsEnd() {
+        let top = ThreadFeedRowFrame.top(
+            keeping: 2_500, viewport: 700, before: frames([("a", 1_000), ("group", 3_000), ("b", 200)]), after: frames([("a", 1_000), ("group", 48), ("b", 200)])
+        )
+        XCTAssertEqual(top, 1_000)
     }
 
     // MARK: Who may go to the end

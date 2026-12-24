@@ -105,6 +105,95 @@ final class Build30ScrollPhysicsTests: XCTestCase {
         XCTAssertTrue(screen.vm.scrollState.isPinnedToBottom, "Latest hides at the end")
     }
 
+    /// The reader is inside a running turn when it ends and folds up. They stay at that turn.
+    func testARunThatEndsAndFoldsLeavesTheReaderAtIt() async throws {
+        for turns in [0, 20] {
+            let screen = try await Build30ThreadScreen(turns == 0 ? [SlowNetHost.message(1, "첫 질문", user: true)] : Build30ThreadScreen.conversation(turns))
+            screen.add("run.started", run: "live")
+            screen.add("item.completed", run: "live", item: ["id": "ask", "type": "user_message", "messageId": "ask", "text": "계속해 줘"])
+            for step in 1...24 {
+                screen.add("item.completed", run: "live", item: [
+                    "id": "note\(step)", "type": "reasoning", "text": Build30ThreadScreen.reply(200), "summary": Build30ThreadScreen.reply(200),
+                ])
+                screen.add("item.completed", run: "live", item: [
+                    "id": "call\(step)", "type": "command_execution", "command": "echo \(step)", "status": "completed", "aggregatedOutput": "ok", "exitCode": 0,
+                ])
+                screen.add("item.completed", run: "live", item: [
+                    "id": "say\(step)", "type": "assistant_message", "messageId": "say\(step)", "text": Build30ThreadScreen.reply(300),
+                ])
+            }
+            await screen.refresh()
+            try await screen.settle(0.8)
+            _ = try await screen.drag(by: -60, times: 45)
+            try await screen.settle(0.3)
+            let feed = try XCTUnwrap(screen.feed), before = screen.look()
+            screen.add("item.completed", run: "live", item: [
+                "id": "answer", "type": "assistant_message", "messageId": "answer", "text": Build30ThreadScreen.reply(900),
+            ])
+            screen.add("run.finished", run: "live", extra: ["outcome": "completed", "at": "2026-12-24T01:09:00Z"])
+            await screen.refresh()
+            screen.vm.feedState.toggleRunFold("live")
+            try await screen.settle(0.6)
+            screen.vm.feedState.toggleRunFold("live")
+            try await screen.settle(0.8)
+            let after = screen.look()
+            print("B30 fold \(turns) before=\(before.rows.keys.sorted()) after=\(after.rows.keys.sorted()) offset=\(feed.contentOffset.y) height=\(feed.contentSize.height)")
+            XCTAssertTrue(after.rows.keys.contains { $0 == "ask" || $0 == "answer" || $0.hasPrefix("run-fold") || $0.hasPrefix("say") }, "\(turns): \(after.rows.keys.sorted())")
+            XCTAssertGreaterThanOrEqual(feed.contentOffset.y, -feed.adjustedContentInset.top - 1)
+            XCTAssertGreaterThanOrEqual(screen.distanceFromEnd, -1)
+            screen.close()
+        }
+    }
+
+    /// A finger rests on the feed at its end while the reply grows. Growth is no scroll, so the feed still follows.
+    func testAReplyThatGrowsUnderTheFingerIsStillFollowed() async throws {
+        let screen = try await show()
+        let feed = try XCTUnwrap(screen.feed)
+        feed.delegate?.scrollViewWillBeginDragging?(feed)
+        try await screen.settle(0.1)
+        let text = Build30ThreadScreen.reply(3_000)
+        screen.vm.applyStreamingDelta(String(text.prefix(400)), offsetUTF16: 0, itemID: "reply")
+        try await screen.settle(0.3)
+        XCTAssertGreaterThan(screen.distanceFromEnd, 48, "nothing moves under the finger")
+        feed.delegate?.scrollViewDidEndDragging?(feed, willDecelerate: false)
+        try await screen.settle(0.4)
+        XCTAssertLessThanOrEqual(abs(screen.distanceFromEnd), 1)
+        XCTAssertTrue(screen.vm.scrollState.isPinnedToBottom)
+        screen.vm.applyStreamingDelta(String(text.dropFirst(400)), offsetUTF16: 400, itemID: "reply")
+        try await screen.settle(0.3)
+        XCTAssertLessThanOrEqual(abs(screen.distanceFromEnd), 1, "and goes on following")
+    }
+
+    /// Find goes to a message far above that was never laid out.
+    func testAJumpToAFarMessageShowsIt() async throws {
+        let screen = try await show(45), keeper = try XCTUnwrap(screen.keeper)
+        screen.vm.markFindReveal()
+        try await screen.settle(0.1)
+        keeper.show("m8", at: .bottom)
+        try await screen.settle(0.5)
+        XCTAssertNotNil(screen.look().rows["m8"], "\(screen.look().rows)")
+        XCTAssertFalse(screen.vm.scrollState.isPinnedToBottom)
+        screen.vm.markJumpedToBottom()
+        try await screen.settle(0.5)
+        XCTAssertLessThanOrEqual(abs(screen.distanceFromEnd), 1, "Latest")
+    }
+
+    /// A jump to a message the feed does not show moves nothing, and holds no later row back. No finger is on the feed (VoiceOver).
+    func testAJumpToAMissingRowLeavesNoBlankFeed() async throws {
+        let screen = try await show(45)
+        let feed = try XCTUnwrap(screen.feed), keeper = try XCTUnwrap(screen.keeper)
+        let start = feed.contentOffset.y
+        keeper.show("no-such-row", at: .bottom)
+        try await screen.settle(0.3)
+        XCTAssertEqual(feed.contentOffset.y, start, accuracy: 1)
+        for _ in 1...12 {
+            feed.contentOffset.y -= 600
+            try await screen.settle(0.05)
+        }
+        try await screen.settle(0.3)
+        XCTAssertFalse(screen.look().rows.isEmpty)
+    }
+
     /// Back down to the newest message: no snap on the way, no bounce at the end, and Latest goes away.
     func testScrollingDownReachesTheEndAndStaysThere() async throws {
         let screen = try await show()

@@ -192,7 +192,8 @@ public struct ThreadFeedScrollView: View {
             }
             .onAppear {
                 scrollTracker.isOnScreen = true
-                scrollTracker.keeper.follows = { [weak scrollTracker] in scrollTracker?.staysAtEnd ?? false }
+                let tracker = scrollTracker
+                tracker.keeper.follows = { [weak tracker] in tracker?.staysAtEnd ?? false }
                 scrollTracker.keeper.onRows = { recheckRows() }
                 scrollTracker.keeper.settle()
                 recoverIfStranded()

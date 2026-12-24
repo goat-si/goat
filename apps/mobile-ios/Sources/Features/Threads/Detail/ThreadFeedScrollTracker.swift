@@ -182,6 +182,8 @@ final class ThreadFeedScrollTracker {
     func noteReader() {
         guard mayMoveReadingPlace, let lastState else { return }
         let atEnd = userScrolling ? lastState.atBottom || lastState.pastEnd : lastState.nearBottom
+        // A reply that grows under the finger, or during a fling that has arrived, moves the end away. The reader did not leave it.
+        if userScrolling, !atEnd, endFollow.isFollowing, keeper.isAttached, !keeper.readerWentUp { return }
         endFollow.geometryChanged(nearBottom: atEnd || lastState.contentFits, userScrolling: userScrolling)
     }
 

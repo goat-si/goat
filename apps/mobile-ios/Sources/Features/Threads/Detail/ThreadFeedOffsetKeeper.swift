@@ -32,10 +32,17 @@ final class ThreadFeedOffsetKeeper {
         onRows?()
         #if canImport(UIKit)
         guard !all else { return (0..<rows.count, 0, 0) }
-        var range = window.resolve(rows, following: follows(), viewport: viewport)
-        if let target, let index = rows.firstIndex(where: { $0.id == target.rowID }), !range.contains(index) {
-            window.show(index, in: rows, viewport: viewport)
-            range = window.resolve(rows, following: false, viewport: viewport)
+        var range = window.resolve(rows, following: follows(), viewport: viewport, reading: topRow)
+        if let wanted = target {
+            if let index = rows.firstIndex(where: { $0.id == wanted.rowID }) {
+                if !range.contains(index) {
+                    window.show(index, in: rows, viewport: viewport)
+                    range = window.resolve(rows, following: false, viewport: viewport)
+                }
+            } else {
+                // The feed has no such row. Waiting for it would hold back the rows the reader gets to.
+                target = nil
+            }
         }
         return (range, window.height(of: rows[..<range.lowerBound]), window.height(of: rows[range.upperBound...]))
         #else
@@ -49,8 +56,11 @@ final class ThreadFeedOffsetKeeper {
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private weak var places: ThreadFeedRowPlaces?
     /// Where the rows were in the feed when they were last laid out, from top to bottom.
-    @ObservationIgnored private var frames: [ThreadFeedRowPlaces.Frame] = []
+    @ObservationIgnored private var frames: [ThreadFeedRowFrame] = []
     @ObservationIgnored private var target: (rowID: String, edge: Edge)?
+    /// The reader moved the feed up since it was last at its end. Growth moves the end away and is no such move.
+    @ObservationIgnored private(set) var readerWentUp = false
+    @ObservationIgnored private var lastOffset: CGFloat = 0
     @ObservationIgnored private var isMoving = false
     @ObservationIgnored private var isLayingOut = false
     @ObservationIgnored private var coverLater = false
@@ -62,6 +72,15 @@ final class ThreadFeedOffsetKeeper {
 
     /// A finger, a fling or a bounce owns the offset.
     private var readerMoves: Bool { scroll.map { $0.isTracking || $0.isDragging || $0.isDecelerating } ?? false }
+
+    var isAttached: Bool { scroll != nil }
+
+    /// The row at the top of the screen.
+    private var topRow: String? {
+        guard let scroll else { return nil }
+        let top = scroll.contentOffset.y + scroll.adjustedContentInset.top
+        return frames.first { $0.maxY > top }?.rowID
+    }
 
     private var end: CGFloat {
         guard let scroll else { return 0 }
@@ -76,6 +95,7 @@ final class ThreadFeedOffsetKeeper {
         guard scroll !== self.scroll else { return }
         self.scroll = scroll
         frames = []
+        lastOffset = scroll.contentOffset.y
         observations = [
             scroll.observe(\.contentOffset) { [weak self] _, _ in MainActor.assumeIsolated { self?.scrolled() } },
             scroll.observe(\.contentInset) { [weak self] _, _ in MainActor.assumeIsolated { self?.settle() } },
@@ -85,6 +105,11 @@ final class ThreadFeedOffsetKeeper {
         probe.onResize = { [weak self] in self?.settle() }
         scroll.addSubview(probe)
         sizeProbe = probe
+    }
+
+    /// A row was laid out. The first one of a layout pass has all of them measured, the others find that done.
+    func laidOut(_ row: ThreadFeedRowFrame) {
+        if frames.first(where: { $0.rowID == row.rowID }) != row { laidOut() }
     }
 
     /// Rows were laid out, and nothing is drawn yet.
@@ -107,16 +132,14 @@ final class ThreadFeedOffsetKeeper {
         cover()
     }
 
-    private func holdRow(from old: [ThreadFeedRowPlaces.Frame]) {
+    private func holdRow(from old: [ThreadFeedRowFrame]) {
         guard let scroll else { return }
-        let top = scroll.contentOffset.y + scroll.adjustedContentInset.top
-        let now = Dictionary(frames.map { ($0.rowID, $0.minY) }) { first, _ in first }
-        // The topmost row on screen that is still there, else the nearest one above.
-        let held = old.first { $0.maxY > top && now[$0.rowID] != nil } ?? old.last { now[$0.rowID] != nil }
-        let shift = held.flatMap { row in now[row.rowID].map { $0 - row.minY } } ?? 0
-        let offset = scroll.contentOffset.y + shift
-        // Only a reader's own bounce may stand past the end.
-        move(to: readerMoves ? offset : min(offset, end))
+        let insets = scroll.adjustedContentInset
+        let offset = ThreadFeedRowFrame.top(
+            keeping: scroll.contentOffset.y + insets.top, viewport: viewport, before: old, after: frames
+        ) - insets.top
+        // Only a reader's own bounce may stand outside of the content.
+        move(to: readerMoves ? offset : max(-insets.top, min(offset, end)))
     }
 
     /// Puts a feed that follows at its end, and one that stands past its end back on it. A finger or a fling is left alone.
@@ -129,7 +152,8 @@ final class ThreadFeedOffsetKeeper {
     /// Latest, a send, or the thread that opens.
     func showEnd() {
         target = nil
-        if let scroll, readerMoves { scroll.setContentOffset(scroll.contentOffset, animated: false) }
+        stopFling()
+        readerWentUp = false
         if window.showEnd(of: rows, viewport: viewport) {
             windowRevision += 1
         } else {
@@ -143,8 +167,13 @@ final class ThreadFeedOffsetKeeper {
         scroll.layoutIfNeeded()
     }
 
+    private func stopFling() {
+        if let scroll, readerMoves { scroll.setContentOffset(scroll.contentOffset, animated: false) }
+    }
+
     /// Brings a row to the screen, laying it out first if need be.
     func show(_ rowID: String, at edge: Edge) {
+        stopFling()
         if let frame = frames.first(where: { $0.rowID == rowID }), window.ids.contains(rowID) {
             target = nil
             move(to: offset(for: frame, edge))
@@ -154,7 +183,7 @@ final class ThreadFeedOffsetKeeper {
         windowRevision += 1
     }
 
-    private func offset(for frame: ThreadFeedRowPlaces.Frame, _ edge: Edge) -> CGFloat {
+    private func offset(for frame: ThreadFeedRowFrame, _ edge: Edge) -> CGFloat {
         guard let scroll else { return 0 }
         let insets = scroll.adjustedContentInset
         let wanted = switch edge {
@@ -169,11 +198,20 @@ final class ThreadFeedOffsetKeeper {
         isMoving = true
         scroll.contentOffset.y = offset
         isMoving = false
+        lastOffset = scroll.contentOffset.y
     }
 
     private func scrolled() {
-        guard !isMoving else { return }
-        if readerMoves { target = nil }
+        guard !isMoving, let scroll else { return }
+        let offset = scroll.contentOffset.y
+        if offset >= end - ChatFeedEnd.tolerance {
+            readerWentUp = false
+        } else if offset < lastOffset, !scroll.isDecelerating {
+            // A fling goes on in the direction of its drag, and what comes back from beyond the end is a bounce.
+            readerWentUp = true
+        }
+        lastOffset = offset
+        if scroll.isTracking { target = nil }
         cover()
     }
 
@@ -203,6 +241,8 @@ final class ThreadFeedOffsetKeeper {
         windowRevision += 1
     }
     #else
+    let isAttached = false
+    let readerWentUp = false
     func settle() {}
     func showEnd() {}
     func show(_ rowID: String, at edge: Edge) {}
@@ -277,7 +317,7 @@ private final class ThreadFeedSizeProbeView: UIView {
 }
 
 final class ThreadFeedLayoutProbeView: UIView {
-    fileprivate weak var keeper: ThreadFeedOffsetKeeper?
+    fileprivate(set) weak var keeper: ThreadFeedOffsetKeeper?
     fileprivate weak var places: ThreadFeedRowPlaces?
 
     private var enclosingScrollView: UIScrollView? {
@@ -288,7 +328,7 @@ final class ThreadFeedLayoutProbeView: UIView {
         super.didMoveToWindow()
         guard window != nil, let places, let scroll = enclosingScrollView else { return }
         keeper?.attach(scroll, places: places)
-        places.onLayout = { [weak keeper] in keeper?.laidOut() }
+        places.onLayout = { [weak keeper] row in keeper?.laidOut(row) }
     }
 
     override func layoutSubviews() {

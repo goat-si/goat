@@ -33,7 +33,7 @@ final class ThreadFeedRowPlaces {
     func isShown(_ rowID: String) -> Bool { shown[rowID] != nil }
 
     /// Called in the layout pass in which a row got another size.
-    var onLayout: (@MainActor () -> Void)?
+    var onLayout: (@MainActor (ThreadFeedRowFrame) -> Void)?
 
     fileprivate func note(_ rowID: String, isShown: Bool) {
         let count = (shown[rowID] ?? 0) + (isShown ? 1 : -1)
@@ -67,19 +67,12 @@ final class ThreadFeedRowPlaces {
         }
     }
 
-    /// A row's edges in the content of the feed.
-    struct Frame: Equatable {
-        let rowID: String
-        let minY: CGFloat
-        let maxY: CGFloat
-    }
-
     /// The rows that are laid out, from top to bottom.
-    func frames(in scroll: UIScrollView) -> [Frame] {
-        markers.allObjects.compactMap { marker -> Frame? in
+    func frames(in scroll: UIScrollView) -> [ThreadFeedRowFrame] {
+        markers.allObjects.compactMap { marker -> ThreadFeedRowFrame? in
             guard marker.window != nil, marker.bounds.height > 0, marker.isDescendant(of: scroll) else { return nil }
             let frame = marker.convert(marker.bounds, to: scroll)
-            return Frame(rowID: marker.rowID, minY: frame.minY, maxY: frame.maxY)
+            return ThreadFeedRowFrame(rowID: marker.rowID, minY: frame.minY, maxY: frame.maxY)
         }
         .sorted { $0.minY < $1.minY }
     }
@@ -182,7 +175,9 @@ final class ThreadFeedRowMarkerView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        places?.onLayout?()
+        guard window != nil, bounds.height > 0, let scroll = enclosingScrollView else { return }
+        let frame = convert(bounds, to: scroll)
+        places?.onLayout?(ThreadFeedRowFrame(rowID: rowID, minY: frame.minY, maxY: frame.maxY))
     }
 
     var enclosingScrollView: UIScrollView? {
