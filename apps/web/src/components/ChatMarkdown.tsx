@@ -77,7 +77,7 @@ import { parseComposerContextHref } from "@goat2/shared/composerContextReference
 import { parseThreadLinkHref } from "~/lib/threadLinks.ts";
 import { AssistantCitationEmbed } from "./chat/AssistantCitationChip";
 import { MarkdownThreadLink } from "./chat/MarkdownThreadLink";
-import { MarkdownArtifactLink } from "./chat/MarkdownArtifactLink";
+import { MarkdownArtifactLink } from "../artifacts/MarkdownArtifactLink";
 import { parseArtifactLinkHref } from "@goat2/shared/artifactLinks";
 import { mathKind } from "@goat2/shared/markdownMath";
 import remarkMath from "remark-math";
