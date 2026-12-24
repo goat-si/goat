@@ -2,11 +2,11 @@
 //! from goat2-host-core.
 
 use goat2_host_ports::core::terminal_handles::issued_terminal;
+use goat2_host_terminal::terminal::TerminalActivity;
 use serde_json::json;
 
 use super::Host;
 use crate::api::{Caller, SurfaceResult};
-use crate::terminal::TerminalActivity;
 
 /// Adds "ports" and "resumeAnnounced" to each listed terminal. Null where they are not known. A refusal stays as it is.
 pub(super) async fn add(host: &Host, caller: &Caller, mut listed: SurfaceResult) -> SurfaceResult {
