@@ -169,11 +169,11 @@ Open:
   (macOS), and on Linux the name of a container service that leads to a folder the session needs, and many `wayland-*`
   names. On macOS a session is refused when a container service lies in a folder that holds its work folder, because the
   service would stay reachable.
-- [ ] **Decided on 2026-12-24, not built yet: with the setting on, Claude starts without the settings of the project.**
-  `--setting-sources user` stopped project hooks, MCP servers, commands, skills and `apiKeyHelper` in Claude Code 2.1.353.
-  The reason: Claude on macOS runs without the fence and reads hooks from `~/.claude` and from `.claude` in the work folder.** A
-  fenced agent can write both, so it could make Claude run a command that reads the secrets. The home can be made read-only.
-  The work folder needs a decision. This has to be settled before fenced and unfenced sessions run side by side.
+- [ ] **Claude on macOS runs without the fence, and reads hooks and commands from the work folder, where a fenced agent can
+  leave one.** Decided on 2026-12-24, not built yet: with the setting on, GOAT starts Claude with `--setting-sources user`. In
+  Claude Code 2.1.353 this stopped the project's hooks, MCP servers, commands, skills and `apiKeyHelper`. When the flag is
+  given twice the last one counts, so GOAT puts its own last and refuses a person's. The home of the account becomes read-only
+  for fenced agents. If something in a project cannot be turned off, the session is refused.
 
 - [ ] **Providers without a fence.** Decided on 2026-12-24: while the setting is on, full-access sessions of every provider
   except Codex (behind the fence) and Claude (without project settings) are refused with a reason, because a fenced agent could
