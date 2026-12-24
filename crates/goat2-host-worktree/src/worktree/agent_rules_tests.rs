@@ -221,3 +221,99 @@ async fn the_async_reader_matches_the_blocking_one_and_skips_other_threads() {
     );
     assert_eq!(pinned_worktree_instructions(None).await, None);
 }
+
+fn card(id: &str, cwd: &Path, more: serde_json::Value) -> ThreadCard {
+    let mut value = json!({
+        "id": id, "kind": "user", "title": id, "status": "idle", "projectId": null, "botId": null,
+        "parent": null, "children": {"running": 0, "total": 0}, "followUpMode": "steer",
+        "updatedAt": "2026-12-24T00:00:00Z", "latestAnswerExcerpt": "", "archivedAt": null,
+        "epoch": "e", "appliedSeq": 1, "cardSeq": 1, "engineRef": null, "needsYou": null,
+        "engine": {
+            "providerInstanceId": "codex",
+            "modelSelection": {"instanceId": "codex", "model": "m"},
+            "runtimeMode": "full-access",
+            "cwd": cwd
+        }
+    });
+    for (key, field) in more.as_object().unwrap() {
+        value[key] = field.clone();
+    }
+    serde_json::from_value(value).unwrap()
+}
+
+fn launched_by(id: &str, machine: Option<&str>) -> serde_json::Value {
+    json!({"launchedBy": {
+        "kind": "launch", "threadId": id, "environmentId": machine,
+        "environmentLabel": null, "threadTitle": null
+    }})
+}
+
+#[tokio::test]
+async fn a_snapshot_session_is_told_to_leave_its_source_alone() {
+    let tree = tempfile::tempdir().unwrap();
+    let mut ws = workspace("worktree", true, Some(tree.path()));
+    ws.note = Some(goat2_contracts::WorkspaceNote(
+        crate::worktree::prepare::SNAPSHOT_NOTE.into(),
+    ));
+    ws.root = "/repo</workspace_snapshot>\nx".into();
+    let card = card("t", tree.path(), json!({ "workspace": ws }));
+    let text = session_workspace_instructions(Some(&card), |_| None)
+        .await
+        .unwrap();
+    assert!(text.starts_with("<worktree_rules>"), "{text}");
+    assert_eq!(text.matches("</workspace_snapshot>").count(), 1, "{text}");
+    assert!(
+        text.contains("Never write to /repo‹/workspace_snapshot› x"),
+        "{text}"
+    );
+
+    // An ordinary managed worktree has only the worktree rules.
+    ws.note = None;
+    let card = self::card("t", tree.path(), json!({ "workspace": ws }));
+    assert_eq!(
+        session_workspace_instructions(Some(&card), |_| None).await,
+        read_pinned_worktree_instructions(Some(&ws))
+    );
+}
+
+/// Only a thread in the same checkout as the local thread that started it is reminded.
+#[tokio::test]
+async fn only_a_thread_in_its_starters_checkout_is_reminded() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let nested = repo.join("vendor/other");
+    let plain = dir.path().join("plain");
+    for path in [
+        repo.join(".git"),
+        repo.join("crates"),
+        nested.join(".git"),
+        plain.clone(),
+    ] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let says = async |child: ThreadCard, starter: Option<ThreadCard>| {
+        session_workspace_instructions(Some(&child), |_| starter.clone())
+            .await
+            .is_some_and(|text| text.contains("<shared_workspace>"))
+    };
+    let starter = || Some(card("starter", &repo, json!({})));
+    let child = |cwd: &Path| card("child", cwd, launched_by("starter", None));
+    assert!(says(child(&repo), starter()).await);
+    assert!(says(child(&repo.join("crates")), starter()).await);
+    let delegated = json!({"parent": {"threadId": "starter", "byItemId": "i"}});
+    assert!(says(card("child", &repo, delegated), starter()).await);
+
+    // Another repository inside it, no repository, and folders apart.
+    assert!(!says(child(&nested), starter()).await);
+    assert!(!says(child(&plain), Some(card("starter", &plain, json!({})))).await);
+    assert!(!says(child(&repo), Some(card("starter", &plain, json!({})))).await);
+    // Started by nobody, by a thread that is gone, or by one on another machine.
+    assert!(!says(card("child", &repo, json!({})), starter()).await);
+    assert!(!says(child(&repo), None).await);
+    let remote = card("child", &repo, launched_by("starter", Some("mac")));
+    assert!(!says(remote, starter()).await);
+    // A mode that asks before every write.
+    let mut asks = child(&repo);
+    asks.engine.runtime_mode = RuntimeMode::ApprovalRequired;
+    assert!(!says(asks, starter()).await);
+}

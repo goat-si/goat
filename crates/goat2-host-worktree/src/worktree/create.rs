@@ -97,6 +97,9 @@ pub struct CreateWorktreeInput {
     /// made, so a checkout found here (another launch's, or one made in between) is refused,
     /// and `git worktree add` itself refuses a branch checked out after this check.
     pub adopt_existing_checkout: bool,
+    /// Link `goat.json` `symlinkDirectories` to the project's own folders. Off for a snapshot:
+    /// a write through such a link changes the source checkout.
+    pub link_project_directories: bool,
     pub carry_snapshot: Option<String>,
     pub carry_snapshot_oid: Option<String>,
 }
@@ -852,7 +855,9 @@ pub async fn create_worktree_cancellable(
     }
 
     if existing != Some(ExistingBranch::Reused) {
-        if let Some(report) = apply_project_symlink_directories(cwd, &path) {
+        if input.link_project_directories
+            && let Some(report) = apply_project_symlink_directories(cwd, &path)
+        {
             if !report.linked.is_empty() {
                 log(&format!(
                     "Symlinked {} configured directories from project root.",

@@ -15,7 +15,9 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::path::Path;
 
-use goat2_contracts::{GOAT_PROJECT_FILE_NAME, ThreadEnvMode, ThreadWorkspace};
+use goat2_contracts::{
+    GOAT_PROJECT_FILE_NAME, RuntimeMode, ThreadCard, ThreadEnvMode, ThreadId, ThreadWorkspace,
+};
 
 use crate::projects::goat_file::{LEGACY_PROJECT_FILE_NAME, parse_goat_project_file};
 
@@ -132,6 +134,77 @@ pub async fn pinned_worktree_instructions(workspace: Option<&ThreadWorkspace>) -
         .await
         .ok()
         .flatten()
+}
+
+/// One line of a path that cannot open or close a tag.
+fn path_text(path: &str) -> String {
+    path.replace('<', "‹")
+        .replace('>', "›")
+        .replace(char::is_control, " ")
+}
+
+/// What a snapshot thread is told about its folder and the one it was copied from.
+fn snapshot_instructions(workspace: &ThreadWorkspace) -> Option<String> {
+    crate::worktree::prepare::is_snapshot(workspace).then(|| {
+        let source = path_text(&workspace.root);
+        format!(
+            "<workspace_snapshot>\nThis worktree is a private snapshot of {source}: its HEAD plus the uncommitted changes when this thread started. Read, build and test here. Never write to {source} or run commands that change it or its Git branches; edits here do not reach it, so report findings or a patch instead.\n</workspace_snapshot>"
+        )
+    })
+}
+
+/// The local thread that started this one.
+fn starter_id(card: &ThreadCard) -> Option<ThreadId> {
+    if let Some(parent) = &card.parent {
+        return Some(parent.thread_id.clone());
+    }
+    card.launched_by
+        .as_ref()
+        .filter(|l| l.environment_id.is_none())
+        .map(|l| ThreadId::new(l.thread_id.as_str()))
+}
+
+fn checkout_root(folder: &Path) -> Option<&Path> {
+    folder.ancestors().find(|p| p.join(".git").exists())
+}
+
+/// The reminder for a thread that writes without asking in the checkout its starter works in. It
+/// only informs: the thread keeps its folder and its mode.
+async fn shared_checkout_reminder(card: &ThreadCard, starter: &ThreadCard) -> Option<String> {
+    if card.engine.runtime_mode == RuntimeMode::ApprovalRequired || starter.archived_at.is_some() {
+        return None;
+    }
+    let folder = Path::new(card.resolved_cwd()).to_owned();
+    let theirs = Path::new(starter.resolved_cwd()).to_owned();
+    let root = goat2_engine_api::fs_gate::probe(folder.clone(), move || {
+        let root = checkout_root(&folder)?;
+        (theirs.starts_with(root) && checkout_root(&theirs) == Some(root)).then(|| root.to_owned())
+    })
+    .await
+    .ok()??;
+    Some(format!(
+        "<shared_workspace>\nYou share the checkout {} with the thread that started you, and it may hold uncommitted work. Unless your task is to change files here, only read them; never discard, stash, reset or overwrite changes you did not make.\n</shared_workspace>",
+        path_text(&root.to_string_lossy())
+    ))
+}
+
+/// Everything a session is told about the folder it works in: the managed worktree rules, that it is
+/// a snapshot, or that it shares its starter's checkout. `card_of` reads a thread of this host.
+pub async fn session_workspace_instructions(
+    card: Option<&ThreadCard>,
+    card_of: impl Fn(&ThreadId) -> Option<ThreadCard>,
+) -> Option<String> {
+    let card = card?;
+    let workspace = card.workspace.as_ref();
+    let mut blocks: Vec<String> = pinned_worktree_instructions(workspace)
+        .await
+        .into_iter()
+        .collect();
+    blocks.extend(workspace.and_then(snapshot_instructions));
+    if let Some(starter) = starter_id(card).and_then(|id| card_of(&id)) {
+        blocks.extend(shared_checkout_reminder(card, &starter).await);
+    }
+    (!blocks.is_empty()).then(|| blocks.join("\n\n"))
 }
 
 #[cfg(test)]

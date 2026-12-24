@@ -80,7 +80,14 @@ pub(super) async fn launch_on_remote_peer(
         client.supports_remote_repo_bootstrap,
         requests_plan,
         client.supports_interaction_mode,
-    ) {
+    )
+    .and_then(|()| {
+        check_workspace_snapshot_capability(
+            peer_host,
+            workspace_strategy.as_ref(),
+            client.supports_workspace_snapshot,
+        )
+    }) {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
         return refused;
     }

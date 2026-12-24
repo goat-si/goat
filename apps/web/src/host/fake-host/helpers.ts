@@ -211,10 +211,10 @@ export function blankCard(id: string, kind: ThreadCard["kind"], title: string, a
  * prepare.rs) and the demo skips straight to ready: a managed worktree on goat/<hex> (unless a branch is given), an
  * existing worktree attached unmanaged; root only records the branch (no checkout, v1 launchBranch.ts). */
 export function demoWorkspace(root: string, strategy: WorkspaceStrategy, threadId: string): ThreadWorkspace {
-  if (strategy.type === "worktree") {
+  if (strategy.type === "worktree" || strategy.type === "snapshot") {
     const hex = Array.from(threadId).reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(16).padStart(8, "0").slice(0, 8);
     const name = root.split("/").filter(Boolean).at(-1) ?? "project";
-    return { mode: "worktree", root, worktreePath: `/Users/you/.goat2/worktrees/${name}-${hex}`, branch: strategy.branch ?? `goat/${hex}`, baseRef: strategy.baseRef ?? "HEAD", managed: true, preparation: "ready" };
+    return { mode: "worktree", root, worktreePath: `/Users/you/.goat2/worktrees/${name}-${hex}`, branch: (strategy.type === "worktree" ? strategy.branch : undefined) ?? `goat/${hex}`, baseRef: (strategy.type === "worktree" ? strategy.baseRef : undefined) ?? "HEAD", managed: true, preparation: "ready" };
   }
   if (strategy.type === "existing_worktree") {
     return { mode: "worktree", root, worktreePath: strategy.worktreePath, branch: strategy.branch ?? null, baseRef: null, managed: false, preparation: "ready" };
