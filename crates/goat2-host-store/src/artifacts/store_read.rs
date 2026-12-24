@@ -80,6 +80,7 @@ impl ArtifactStore {
                 host_id: config.host_id,
                 writes: Permits::new(limits.max_concurrent_writes),
                 reads: Permits::new(limits.max_concurrent_reads),
+                byte_limits: RwLock::new((limits.hard_stored_bytes, limits.soft_stored_bytes)),
                 limits,
                 clock: config.clock,
                 gate: RwLock::new(()),
@@ -166,6 +167,26 @@ impl ArtifactStore {
 
     pub fn limits(&self) -> &ArtifactLimits {
         &self.inner.limits
+    }
+
+    /// Sets the hard byte limit; the warning starts at 80% of it. A limit below what is stored
+    /// refuses new text and deletes nothing.
+    pub fn set_byte_limit(&self, hard_bytes: u64) {
+        *self
+            .inner
+            .byte_limits
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) =
+            (hard_bytes, goat2_contracts::artifact_soft_limit(hard_bytes));
+    }
+
+    /// The hard and the soft byte limit in force.
+    pub fn byte_limits(&self) -> (u64, u64) {
+        *self
+            .inner
+            .byte_limits
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
     }
 
     pub(super) fn now(&self) -> u64 {
@@ -286,7 +307,7 @@ impl ArtifactStore {
     /// Logical quota usage.
     pub fn usage(&self) -> Result<ArtifactUsage, ArtifactStoreError> {
         let conn = self.reader()?;
-        usage_of(&conn, &self.inner.limits)
+        usage_of(&conn, self.byte_limits().1)
     }
 
     /// One page of artifacts, newest first (`createdAtMs`, then id), filtered by every set field

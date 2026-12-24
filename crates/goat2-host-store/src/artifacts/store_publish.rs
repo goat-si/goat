@@ -18,7 +18,8 @@ impl ArtifactStore {
                 .map_err(io_err("could not write the artifact blob"))?;
             self.fail(FailPoint::BeforeRename)?;
             let _publish = lock(&self.inner.publish);
-            blobs::publish(root, &tmp, sha)
+            let owned = matches!(blob_row(&self.writer(), sha)?, Some((_, _, true)));
+            blobs::publish(root, &tmp, sha, owned, &plan.prepared.compressed)
                 .map_err(io_err("could not publish the artifact blob"))?;
         }
         blobs::sync_chain(root, sha)

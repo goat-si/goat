@@ -346,6 +346,11 @@ keepAwakeWhileAgentsWork?: boolean,
  */
 keepAwakeDisplay?: boolean,
 /**
+ * Sets [crate::HostSettings::artifact_storage_limit_gib] (1 to 1024). Absent leaves it.
+ * A person's setting: this frame is the only way to change it.
+ */
+artifactStorageLimitGiB?: number,
+/**
  * Sets [crate::HostSettings::hub_standby_replication]. Absent leaves it; null is invalid.
  * A person's setting: this frame is the only way to change it.
  */

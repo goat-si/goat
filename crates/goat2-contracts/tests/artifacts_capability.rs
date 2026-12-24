@@ -204,3 +204,41 @@ fn library_frames_are_closed_and_a_null_purpose_must_be_named() {
         );
     }
 }
+
+#[test]
+fn the_artifact_storage_limit_is_1_to_1024_gib_and_costs_nothing_at_its_default() {
+    use goat2_contracts::HostSettings;
+    let default = HostSettings::default();
+    assert_eq!(default.artifact_storage_limit_gib, 10);
+    let json = serde_json::to_value(&default).unwrap();
+    assert!(json.get("artifactStorageLimitGiB").is_none());
+    let set = HostSettings {
+        artifact_storage_limit_gib: 50,
+        ..HostSettings::default()
+    };
+    let json = serde_json::to_value(&set).unwrap();
+    assert_eq!(json["artifactStorageLimitGiB"], 50);
+    let read: HostSettings = serde_json::from_value(json).unwrap();
+    assert_eq!(read.artifact_storage_limit_gib, 50);
+    let update = |gib: serde_json::Value| {
+        serde_json::from_value::<ClientFrame>(serde_json::json!({
+            "type": "update_settings", "reqId": "r", "clientRequestId": "c", "artifactStorageLimitGiB": gib,
+        }))
+    };
+    let Ok(ClientFrame::UpdateSettings {
+        artifact_storage_limit_gib,
+        ..
+    }) = update(1024.into())
+    else {
+        panic!("1024 GiB is allowed");
+    };
+    assert_eq!(artifact_storage_limit_gib, Some(1024));
+    for bad in [
+        serde_json::json!(0),
+        1025.into(),
+        1.5.into(),
+        serde_json::Value::Null,
+    ] {
+        assert!(update(bad.clone()).is_err(), "{bad}");
+    }
+}

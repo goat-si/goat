@@ -155,7 +155,7 @@ pub const AGENT_WRITABLE_KEYS: [&str; 21] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 49] = [
+pub const PERSON_ONLY_KEYS: [&str; 50] = [
     "driverDefaultAccounts",
     "providerAccountOrder",
     "pausedAccounts",
@@ -173,6 +173,7 @@ pub const PERSON_ONLY_KEYS: [&str; 49] = [
     "proactiveBot",
     "allowedModelProviders",
     "keepAwakeWhileAgentsWork",
+    "artifactStorageLimitGiB",
     "keepAwakeDisplay",
     "hubStandbyReplication",
     "hubStandbyMachines",
@@ -207,7 +208,7 @@ pub const PERSON_ONLY_KEYS: [&str; 49] = [
     "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 70] = [
+pub const ALL_KNOWN_KEYS: [&str; 71] = [
     "driverDefaultAccounts",
     "providerAccountOrder",
     "pausedAccounts",
@@ -248,6 +249,7 @@ pub const ALL_KNOWN_KEYS: [&str; 70] = [
     "mcpServers",
     "goatBotAlerts",
     "keepAwakeWhileAgentsWork",
+    "artifactStorageLimitGiB",
     "keepAwakeDisplay",
     "hubStandbyReplication",
     "hubStandbyMachines",
@@ -290,7 +292,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 70] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 71] = [
     SettingDescriptor {
         key: "driverDefaultAccounts",
         value_type: "object",
@@ -488,6 +490,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 70] = [
         value_type: "boolean",
         agent_writable: false,
         description: "Keep this machine awake while agents are actively running.",
+    },
+    SettingDescriptor {
+        key: "artifactStorageLimitGiB",
+        value_type: "number",
+        agent_writable: false,
+        description: "How much this machine's artifacts may use, in GiB (1 to 1024, default 10).",
     },
     SettingDescriptor {
         key: "keepAwakeDisplay",
@@ -762,6 +770,7 @@ pub fn person_only_reason(key: &str) -> &'static str {
         "codexAllowExtraCredits" => "It spends paid credits. A person chooses it.",
         "runningSessionSwitchPolicy" => "A person decides what happens to running sessions.",
         "claudeOAuthUsageChecks" => "It uses the person's Claude sign-in. A person allows it.",
+        "artifactStorageLimitGiB" => "This machine's artifact storage limit is person-only.",
         "keepAwakeWhileAgentsWork" | "keepAwakeDisplay" => "Machine sleep policy is person-only.",
         "hubStandbyReplication" | "hubStandbyMachines" => {
             "A person decides whether bot data leaves its home machine."
@@ -1203,6 +1212,14 @@ pub fn parse_mcp_servers(
     Ok(out)
 }
 
+fn parse_artifact_storage_limit(key: &str, value: &Value) -> Result<u32, Box<SurfaceError>> {
+    value
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| (1..=goat2_contracts::ARTIFACT_MAX_STORAGE_LIMIT_GIB).contains(n))
+        .ok_or_else(|| invalid_value_error(key))
+}
+
 fn parse_automatic_git_fetch_interval(key: &str, value: &Value) -> Result<u32, Box<SurfaceError>> {
     let Some(n) = value.as_u64() else {
         return Err(invalid_value_error(key));
@@ -1466,6 +1483,7 @@ pub fn build_update_frame(
         sidebar_auto_settle_keep_pull_requests,
         keep_awake_while_agents_work: None,
         keep_awake_display: None,
+        artifact_storage_limit_gib: None,
         hub_standby_replication: None,
         hub_standby_machines: None,
         lan_connections: None,
@@ -1545,6 +1563,7 @@ pub fn text_generation_update_frame(
         sidebar_auto_settle_keep_pull_requests: None,
         keep_awake_while_agents_work: None,
         keep_awake_display: None,
+        artifact_storage_limit_gib: None,
         hub_standby_replication: None,
         hub_standby_machines: None,
         lan_connections: None,
@@ -1714,6 +1733,7 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             parse_goat_bot_alerts(key, value)?;
             Ok(())
         }
+        "artifactStorageLimitGiB" => parse_artifact_storage_limit(key, value).map(|_| ()),
         "keepAwakeWhileAgentsWork"
         | "keepAwakeDisplay"
         | "hubStandbyReplication"
@@ -1913,6 +1933,7 @@ pub fn build_human_update_frame(
     let mut sidebar_auto_settle_keep_pull_requests = None;
     let mut keep_awake_while_agents_work = None;
     let mut keep_awake_display = None;
+    let mut artifact_storage_limit_gib = None;
     let mut hub_standby_replication = None;
     let mut hub_standby_machines = None;
     let mut driver_default_accounts = None;
@@ -2000,6 +2021,9 @@ pub fn build_human_update_frame(
             }
             "keepAwakeDisplay" => {
                 keep_awake_display = Some(parse_bool_value(key, value)?);
+            }
+            "artifactStorageLimitGiB" => {
+                artifact_storage_limit_gib = Some(parse_artifact_storage_limit(key, value)?);
             }
             "hubStandbyReplication" => {
                 hub_standby_replication = Some(parse_bool_value(key, value)?);
@@ -2222,6 +2246,7 @@ pub fn build_human_update_frame(
         sidebar_auto_settle_keep_pull_requests,
         keep_awake_while_agents_work,
         keep_awake_display,
+        artifact_storage_limit_gib,
         hub_standby_replication,
         hub_standby_machines,
         lan_connections,

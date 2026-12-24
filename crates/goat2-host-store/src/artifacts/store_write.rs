@@ -220,8 +220,8 @@ impl ArtifactStore {
                 plan.prepared.compressed.len() as u64
             };
             if reserve > 0 {
-                let usage = usage_of(&tx, limits)?;
-                if usage.stored_bytes.saturating_add(reserve) > limits.hard_stored_bytes {
+                let usage = usage_of(&tx, 0)?;
+                if usage.stored_bytes.saturating_add(reserve) > self.byte_limits().0 {
                     return Err(
                         err(Code::QuotaExceeded, "the artifact storage quota is full").into(),
                     );

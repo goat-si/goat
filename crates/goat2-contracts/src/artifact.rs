@@ -28,15 +28,31 @@ pub const ARTIFACT_MAX_TEXT_BYTES: u64 = MIB;
 /// Most uncompressed bytes a streaming zstd decode of one blob may produce.
 pub const ARTIFACT_MAX_DECODE_BYTES: u64 = 25 * MIB;
 /// Most artifacts one host keeps.
-pub const ARTIFACT_MAX_ARTIFACTS: u64 = 2_000;
+pub const ARTIFACT_MAX_ARTIFACTS: u64 = 100_000;
 /// Versions per artifact that are neither pinned nor held; older ones are pruned.
 pub const ARTIFACT_MAX_ROLLING_VERSIONS: u32 = 50;
 /// Pinned versions per artifact; the next pin is refused.
 pub const ARTIFACT_MAX_PINNED_VERSIONS: u32 = 25;
-/// Logical quota (compressed stored blob bytes, deduplicated, plus reservations): soft warning.
-pub const ARTIFACT_SOFT_STORED_BYTES: u64 = 500 * MIB;
-/// Logical quota hard cap: a write past it is refused.
-pub const ARTIFACT_HARD_STORED_BYTES: u64 = 2 * 1024 * MIB;
+/// Logical quota (compressed stored blob bytes, deduplicated, plus reservations), in GiB, unless a
+/// person sets another one ([crate::HostSettings::artifact_storage_limit_gib]).
+pub const ARTIFACT_DEFAULT_STORAGE_LIMIT_GIB: u32 = 10;
+/// Largest storage limit a person can set, in GiB.
+pub const ARTIFACT_MAX_STORAGE_LIMIT_GIB: u32 = 1024;
+/// The default quota in bytes: a write past it is refused.
+pub const ARTIFACT_HARD_STORED_BYTES: u64 =
+    artifact_limit_bytes(ARTIFACT_DEFAULT_STORAGE_LIMIT_GIB);
+/// The default soft warning.
+pub const ARTIFACT_SOFT_STORED_BYTES: u64 = artifact_soft_limit(ARTIFACT_HARD_STORED_BYTES);
+
+/// A storage limit in bytes.
+pub const fn artifact_limit_bytes(gib: u32) -> u64 {
+    gib as u64 * 1024 * MIB
+}
+
+/// Where the warning for a hard limit starts: 80% of it.
+pub const fn artifact_soft_limit(hard_bytes: u64) -> u64 {
+    hard_bytes / 5 * 4
+}
 /// Free bytes the data volume must keep before a write.
 pub const ARTIFACT_MIN_FREE_DISK_BYTES: u64 = 512 * MIB;
 /// Concurrent writes per host.

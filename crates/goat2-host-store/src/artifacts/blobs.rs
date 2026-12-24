@@ -175,18 +175,35 @@ pub(super) fn write_tmp(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Publishes the tmp file as the final blob. The caller holds the publish lock, so the existence
-/// check and the rename are one step and a final file is never replaced: when it exists already
-/// (another writer published the same content) the tmp file is removed instead. Returns whether
-/// this call renamed.
-pub(super) fn publish(root: &Path, tmp: &Path, sha: &str) -> io::Result<bool> {
+/// check and the rename are one step. An existing final file stays when a live row owns it
+/// (`owned`) or when it holds the same bytes (another writer published the same content); the tmp
+/// file is removed then. Any other one is a leftover no row describes (an orphan of a crash or of
+/// a restored database, perhaps compressed differently or damaged) and is replaced. Returns
+/// whether this call renamed.
+pub(super) fn publish(
+    root: &Path,
+    tmp: &Path,
+    sha: &str,
+    owned: bool,
+    compressed: &[u8],
+) -> io::Result<bool> {
     let fin = final_path(root, sha);
     let (cd, ab) = shard_dirs(&fin)?;
     ensure_dir_durable(ab)?;
     ensure_dir_durable(cd)?;
     match fs::symlink_metadata(&fin) {
-        Ok(_) => {
-            remove_if_exists(tmp)?;
-            Ok(false)
+        Ok(meta) => {
+            let same = || {
+                meta.is_file()
+                    && meta.len() == compressed.len() as u64
+                    && fs::read(&fin).is_ok_and(|bytes| bytes == compressed)
+            };
+            if owned || same() {
+                remove_if_exists(tmp)?;
+                return Ok(false);
+            }
+            fs::rename(tmp, &fin)?;
+            Ok(true)
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             fs::rename(tmp, &fin)?;

@@ -66,6 +66,9 @@ mod recovery;
 mod schema_v5;
 mod search;
 mod sqlite;
+mod sweep;
+#[cfg(test)]
+mod sweep_tests;
 #[cfg(test)]
 mod tests;
 
@@ -92,6 +95,7 @@ use sha2::{Digest, Sha256};
 pub use library::{LibraryFilter, LibraryQuery};
 pub use recovery::RecoveryReport;
 pub use sqlite::MaintenanceReport;
+pub use sweep::Sweep;
 
 use sqlite::sql;
 
@@ -525,6 +529,8 @@ struct Inner {
     readers: Mutex<Vec<Connection>>,
     writes: Permits,
     reads: Permits,
+    /// Hard and soft limit in bytes; they start from `limits` and follow the person's setting.
+    byte_limits: RwLock<(u64, u64)>,
     writes_since_maintenance: AtomicU64,
     /// Per-artifact `window.goat.storage` files under `kv/` (P1-C).
     kv: kv::ArtifactKv,
