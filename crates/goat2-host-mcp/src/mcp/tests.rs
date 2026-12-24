@@ -7,6 +7,7 @@ mod operation;
 mod pr_create;
 mod registry_contract;
 mod slack_tiers;
+mod status_batch;
 mod tasks_protocol;
 mod tool_listing;
 use async_trait::async_trait;
@@ -19,6 +20,8 @@ struct Fake {
     screen_calls: std::sync::Mutex<Vec<(api::Caller, goat2_contracts::ScreenRunRequest)>>,
     caller_calls: AtomicUsize,
     routes: std::sync::Mutex<Vec<&'static str>>,
+    /// The reads of a thread named "batch-..." that reached the host: caller, thread and host.
+    status_reads: std::sync::Mutex<Vec<(String, String, Option<String>)>>,
     create_result: std::sync::Mutex<Option<SurfaceResult>>,
     deny_create: std::sync::atomic::AtomicBool,
     provider_searches: std::sync::Mutex<Vec<Option<String>>>,

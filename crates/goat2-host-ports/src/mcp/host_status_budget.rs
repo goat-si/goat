@@ -48,14 +48,14 @@ fn tier_index(tier: Tier) -> usize {
     tier as usize
 }
 
-fn rounded(x: f64, places: i32) -> Value {
+pub(super) fn rounded(x: f64, places: i32) -> Value {
     let scale = 10f64.powi(places);
     json!((x * scale).round() / scale)
 }
 
 /// Running, waiting (admission queue) and needsYou (threads waiting on a person) counts from a listed entry's top
 /// level or a queried entry's metrics; a count that is not reported is left out (unknown, never zero).
-fn insert_counts(entry: &Value, out: &mut Map<String, Value>) {
+pub(super) fn insert_counts(entry: &Value, out: &mut Map<String, Value>) {
     let admission = entry.pointer("/metrics/admission");
     let threads = entry.pointer("/metrics/threads");
     let sources = [
@@ -80,7 +80,7 @@ fn insert_counts(entry: &Value, out: &mut Map<String, Value>) {
 }
 
 /// Free disk in GB (decimal, one place) and load per core (two places), the numbers "which host is free" needs.
-fn insert_headroom(entry: &Value, out: &mut Map<String, Value>) {
+pub(super) fn insert_headroom(entry: &Value, out: &mut Map<String, Value>) {
     let free_gb = entry
         .get("freeGb")
         .filter(|v| v.is_number())
@@ -233,7 +233,7 @@ fn apply(result: &mut SurfaceResult, rendered: &[[Value; 5]], chosen: &[Tier]) {
 }
 
 /// The placement ranking keeps its recommendation and top 5, with totals for the rest.
-fn trim_placement(result: &mut SurfaceResult) {
+pub(super) fn trim_placement(result: &mut SurfaceResult) {
     let Some(placement) = ok_value(result)
         .and_then(|v| v.get_mut("placement"))
         .and_then(Value::as_object_mut)
@@ -292,10 +292,33 @@ pub fn compact_host_status(result: &mut SurfaceResult, max_bytes: usize) {
         && !hosts[..listed_from]
             .iter()
             .any(|h| h.get("reachability") == Some(&json!("not_queried")));
+    // A compact answer (host.status compact) starts from short records, read here as full entries are. Its
+    // richest tier stays the record itself.
+    let compact = ok_value(result).is_some_and(|v| v["compact"] == true);
     let rendered: Vec<[Value; 5]> = hosts
         .iter()
         .enumerate()
-        .map(|(i, entry)| TIERS.map(|tier| render(entry, tier, listed_tail && i >= listed_from)))
+        .map(|(i, host)| {
+            let in_tail = listed_tail && i >= listed_from;
+            if !compact {
+                return TIERS.map(|tier| render(host, tier, in_tail));
+            }
+            let entry = super::host_status_compact::for_budget(host);
+            TIERS.map(|tier| match tier {
+                Tier::Full | Tier::Detail | Tier::Summary => host.clone(),
+                Tier::Minimal | Tier::Id => {
+                    let mut out = render(&entry, tier, in_tail);
+                    // An overloaded host says so at every size.
+                    if let Some(level) = host.get("pressure").filter(|l| **l != "unknown") {
+                        if out.is_string() {
+                            out = json!({ "host": out });
+                        }
+                        out["pressure"] = level.clone();
+                    }
+                    out
+                }
+            })
+        })
         .collect();
     if listed_tail && let Some(obj) = ok_value(result).and_then(Value::as_object_mut) {
         obj.insert("notQueriedFrom".into(), json!(listed_from));

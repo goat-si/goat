@@ -145,7 +145,7 @@ fn registry_schema_fields_match_structs() {
                     json!({"type": "worktree", "githubRepo": "owner/repo"});
                 fields::<api::TaskCreateArgs>(&full);
             }
-            "thread.status" => fields::<api::ThreadStatusArgs>(e),
+            "thread.status" => fields::<api::ThreadStatusCallArgs>(e),
             // Absent-only attachments (lane AT 3/4): add them so the round trip lists them.
             "origin.report" => {
                 let mut full = e.clone();

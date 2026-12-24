@@ -359,7 +359,7 @@ pub fn is_automatic(input: &QueuedInput, continuations: &[InputId]) -> bool {
 
 /// A wake the host owes a thread for a board ([is_board_wake] once queued), and a child result a
 /// board may take instead of waking the parent.
-pub use goat2_board::{BoardWake, ChildResult};
+pub use goat2_board::{BoardWake, ChildResult, wake::BOARD_WAKE_TEXT_PREFIX};
 
 /// A board wake the host queued (`Msg::BoardWake`), told from what the queued entry keeps across a
 /// restart: written by the host itself (source `system`, no author or sender, created by the server)

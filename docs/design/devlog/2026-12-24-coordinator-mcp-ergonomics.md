@@ -1,0 +1,110 @@
+# Coordinator MCP ergonomics: launch arguments, compact fleet reads, batch status, overload alert
+
+Branch base: `origin/goat2` `b0c18a7b07`. Class: C4 (public MCP tool schemas), all changes additive.
+Reported from a live run with eight lanes over 15 or more hosts.
+
+## Goal
+
+A coordinator agent can launch a thread without a failed first call, read the whole fleet in a few KB, check all its
+lanes in one call, and is told once when a machine it depends on becomes critically overloaded.
+
+## Baseline
+
+- `goat_call` lists at most three optional arguments per common path (`crates/goat2-host-mcp/src/mcp/listing.rs:85`,
+  `compact_signature` in `handlers.rs:6`), so `thread.launch` never shows `modelSelection`, `runtimeMode`,
+  `workspaceStrategy` or `message`.
+- `BotSessionCapabilities` (`crates/goat2-contracts/src/bot.rs:22`) needs all six booleans. It has no
+  `deny_unknown_fields`, so an unknown key inside `capabilities` is ignored today although the listed schema forbids it.
+- `modelSelection.options` takes only the array form. `task.create` and `thread.set_model` already take a map too.
+- `host.status` and `provider.list` have no short form. The size budget of `host.status`
+  (`crates/goat2-host-ports/src/mcp/host_status_budget.rs`) only cuts what passes the caller's cap.
+- `thread.status` takes one thread.
+- Host pressure is computed in `crates/goat2-host-kit/src/pressure/state.rs`, published by `Host::publish_pressure`
+  (`crates/goat2-host-core/src/core/host_pressure.rs`) and carried to peers in their host status. It holds new runs and
+  is logged, but no running agent hears about it.
+
+## Plan
+
+As corrected after the audit below.
+
+1. Launch arguments
+   - `listing.rs`: a small table (`PINNED_OPTIONALS`) names the optional arguments some common paths show.
+     `thread.launch` shows `host`, `projectId`, `modelSelection`, `runtimeMode`, `workspaceStrategy`, `message`.
+     `host.status` shows `host`, `placement`, `compact`. `provider.list` shows all four. Other paths keep the first
+     three. The 1500 UTF-16 budget test stays as it is.
+   - `crates/goat2-host-api/src/api/mcp_call_args.rs`: a decoder for `capabilities` of `thread.launch` and `task.create`
+     (`thread_group.spawn` decodes the same type). A missing key is false, an unknown key and a value that is not a
+     boolean are refused, null keeps meaning "absent". The stored and wire type `BotSessionCapabilities` stays strict, and
+     so do `thread.start` and `thread.fork`. Everything after decoding (fingerprint, ceiling, intersection, remote session
+     rules) is unchanged.
+   - An unknown key inside `capabilities` was ignored before, against the listed schema. It is now refused. This is the
+     one input that used to pass and no longer does. It is intended: with omitted keys read as false, a misspelled key
+     would otherwise drop a capability without a word.
+   - `modelSelection.options` also takes `{reasoningEffort: "high"}`. It decodes through `ThreadStartMcpOptions` (blank and
+     repeated ids refused) into the same list. The array path is untouched.
+2. `compact: true`
+   - `host.status` (`crates/goat2-host-ports/src/mcp/host_status_compact.rs`): `host`, `name`, `reachability`,
+     `loadPerCore`, `memAvailableGb`, `freeGb`, and `pressure`, `drain`, `running`, `waiting`, `needsYou` where they are not
+     ok, active or zero. `pressure: "unknown"` and `countsUnknown` mark what a host did not report, `lastKnown` marks old
+     numbers. The host status contract has no GPU data and only load per core, so `gpus` and `load1m` are not returned.
+     With placement the ranking keeps its recommendation and top five. The size budget reads the short records too.
+   - `provider.list` (`mcp_ops/provider_list_compact.rs`): one record per usable provider instance with `hosts`, `models`
+     (ids that share effort options together), `moreModels` and `closedOn`. Hosts share a record only when it is the same
+     for each. `hosts: ["*"]` is every entry of `answeredHosts`, `errors` names the hosts that failed, `notReady` maps the
+     other instances to their hosts. It is built from the finished rows, which are already redacted and masked. The rows of
+     other machines name their models only for the compact form.
+   - Without `compact` both answers are what they were.
+3. `thread.status` with `threadIds`
+   - 1 to 50 items, each an id or `{threadId, host}`. `host` at the top is the default for items without one. Exactly one of
+     `threadId` and `threadIds`.
+   - `crates/goat2-host-mcp/src/mcp/status_batch.rs`, called from `Service::execute`, runs each distinct item as a complete
+     single call: circuit breaker by its own host, dispatch, authorization in `McpHost::thread_status`, private-content mark
+     for the rows that were read. Eight at a time, 15 s per item, 45 s in total. Rows read by then are kept.
+   - Answer: `{returned, failed, threads}` in request order. A refused or missing thread is
+     `{threadId, host?, error: {code, reason, message, retryable}}` and carries nothing else.
+4. Overload alert
+   - `crates/goat2-fleet/src/overload_alert.rs`: pure policy. A machine must stay critical for 10 s. A coordinator hears once
+     per critical stretch of a machine, and not again about it within 15 minutes, however often the level flaps.
+   - `crates/goat2-host-mcp-dispatch/src/overload_alerts.rs`: the loop. It wakes on a pressure reading of this machine and every
+     10 s, and does nothing further while no machine is critical. A coordinator is a local thread with a running turn and at
+     least one active child: a local child or launch that runs or is queued, or a remote dispatch whose machine shows it
+     running live, or which still owes its result when that machine shows nothing. Remote pressure counts only from a machine
+     that is online with a reading that is not marked `cached`.
+   - Delivery: `Msg::BoardWake` with `urgent`, sent only while the actor would steer it into the running turn (engine steers, turn
+     acknowledged, not stopping, no hold, no open question, no queued follow-up). Otherwise it is tried again on the next pass.
+     An idle thread is never woken, since a new run would add load to a machine that is already full.
+   - The text carries the board wake prefix, so in the instant between check and actor it could at worst wait as an automatic
+     wake that blocks nothing. It names the machine by a plain name and its id, and the signals as fixed words. It never
+     carries another machine's reason text.
+   - Started by one line in `crates/goat2-host/src/server.rs`. `goat2-host-core` gains no line: `NewInput::system` becomes public.
+
+## Audit
+
+Claude Opus 5.6 (high), read-only, 2026-12-24: NO-GO with two P1 and six P2, all taken into the plan above.
+
+- P1: a board wake that cannot steer is queued and starts a run, and bots always queue. Now steer-only, bots excluded.
+- P1: `allHosts` rows of other machines carry no models. The compact form asks for them. Differing hosts get their own record.
+- P2: per-item circuit breaker, no private mark for refused rows, what counts as an active remote child, stale "online"
+  readings, `lastKnown` and the size budget for short records, a definition of "usable".
+
+## Known limits
+
+- Bots, and threads on engines that do not steer (Antigravity, Cursor), get no alert.
+- An unlinked machine is probed only while someone looks at the fleet, so its overload can go unnoticed until then.
+- The audit log of remote MCP calls records a single `threadId` only, so a batch logs no target.
+- The `prompt-budget` ratchet counts the path names of the common paths and not their arguments, so it does not show the
+  longer `thread.launch` line.
+
+## Tests, written first
+
+- Partial, empty, unknown-key, non-boolean and null `capabilities`; every one of the 64 combinations stays inside what was written;
+  a launch by a restricted caller with a partial object gains nothing.
+- Options as map equal options as list; blank ids and wrong value types refused.
+- Signature of `goat_call` and its budget.
+- Compact sizes with 20 hosts, default answers unchanged, no account or credential fields in the compact provider list.
+- Batch status: bounds, both forms at once, order, duplicates, per-thread refusal without content, a caller without history rights.
+- Alert policy: hold time, one per stretch, flapping, cooldown, recovery, idle coordinator; and one test on a whole host.
+
+## Status
+
+Audit answered, code written, checks running.
