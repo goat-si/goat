@@ -188,7 +188,7 @@ impl Host {
                 .inner
                 .sessions
                 .lock()
-                .expect("sessions")
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .keys()
                 .cloned()
                 .collect();
