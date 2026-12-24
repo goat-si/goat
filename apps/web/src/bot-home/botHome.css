@@ -917,7 +917,7 @@ button.bh-group-row:focus-visible,
 [data-worker-answer-card] [data-slot="composer-banner"][data-composer-banner-surface="attached"] { --chat-composer-attachment-overlap: 0px; }
 [data-worker-answer-card] [data-slot="composer-banner"][data-composer-banner-surface="attached"]::before {
   border-bottom: 1px solid var(--chat-composer-attached-outline);
-  border-radius: var(--goat2-composer-radius, var(--well-radius, 14px));
+  border-radius: var(--radius-card);
   bottom: 0;
 }
 .bh-worker-label {
