@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { lstat, open, readdir, readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { windowsExeIdentityIssues } from "../../apps/desktop/scripts/windows-exe-identity.ts";
 import * as rt from "./release-types.ts";
 import type { CommandRunner, CrossArch, CrossPlatform, MacVerifyInput, MacVerifyReport, PlatformVerifyReport, ReleaseChannel } from "./release-types.ts";
 import {
@@ -401,6 +402,10 @@ export async function inspectWindowsStagedAppDir(params: {
   else if (appPe.machine !== params.arch) {
     params.problems.push(`${label}: ${exeName}: PE arch mismatch (expected ${params.arch}, got ${appPe.machine})`);
   } else params.checks.push(`${label}: ${exeName} PE arch (${appPe.machine})`);
+  // #7235: Electron writes a Start Menu shortcut named after this ProductName, so "Electron" must never ship.
+  const identityIssues = appPe.ok ? await windowsExeIdentityIssues(join(params.stagedAppDir, exeName), { displayName: appName }) : [];
+  params.problems.push(...identityIssues.map((issue) => `${label}: ${issue}`));
+  if (appPe.ok && identityIssues.length === 0) params.checks.push(`${label}: ${exeName} ProductName (${appName})`);
 
   const asarPath = join(params.stagedAppDir, "resources", "app.asar");
   const asarSt = await statRegularNonSymlink(asarPath);
