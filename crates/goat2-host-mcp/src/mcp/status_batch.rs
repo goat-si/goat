@@ -42,6 +42,12 @@ pub(super) fn reads(path: &str, args: Value) -> Reads {
     }
 }
 
+/// The threads to read on one machine, each with its place in the answer.
+struct Machine {
+    host: Option<String>,
+    threads: Vec<(usize, api::ThreadStatusArgs)>,
+}
+
 /// Runs `read` for every thread and answers in the order they were named. Each machine is read on its own,
 /// so one that does not answer costs only its own rows, and its circuit breaker hears once per batch.
 pub(super) async fn run<F, Fut>(
@@ -54,17 +60,20 @@ where
     Fut: std::future::Future<Output = SurfaceResult>,
 {
     let end = Instant::now() + WHOLE;
-    let mut machines: Vec<(Option<String>, Vec<(usize, api::ThreadStatusArgs)>)> = Vec::new();
+    let mut machines: Vec<Machine> = Vec::new();
     for (at, one) in reads.into_iter().enumerate() {
-        match machines.iter_mut().find(|(host, _)| *host == one.host) {
-            Some((_, threads)) => threads.push((at, one)),
-            None => machines.push((one.host.clone(), vec![(at, one)])),
+        match machines.iter_mut().find(|m| m.host == one.host) {
+            Some(machine) => machine.threads.push((at, one)),
+            None => machines.push(Machine {
+                host: one.host.clone(),
+                threads: vec![(at, one)],
+            }),
         }
     }
     let read = &read;
     let machines = machines
         .into_iter()
-        .map(|(host, threads)| one_machine(breaker, host, threads, end, read));
+        .map(|machine| one_machine(breaker, machine, end, read));
     let mut rows: Vec<(usize, Value)> = futures_util::future::join_all(machines)
         .await
         .into_iter()
@@ -82,8 +91,7 @@ where
 
 async fn one_machine<F, Fut>(
     breaker: &circuit_breaker::McpCircuitBreaker,
-    host: Option<String>,
-    threads: Vec<(usize, api::ThreadStatusArgs)>,
+    Machine { host, threads }: Machine,
     end: Instant,
     read: &F,
 ) -> Vec<(usize, Value)>
