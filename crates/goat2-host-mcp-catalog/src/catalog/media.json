@@ -32,6 +32,15 @@
           "enum": ["auto", "openai", "google", "xai", "codex_cli", "antigravity_cli", "grok_cli", "local_cli"],
           "description": "Provider route. Defaults to auto (first enabled configured route matching options)."
         },
+        "transparentBackground": {
+          "type": "boolean",
+          "description": "Request RGBA transparent PNG background (supported on gemini-nano-banana-3 and gpt-image-2.6-*)."
+        },
+        "outputPath": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Optional workspace-relative (or full-access absolute) path to also save the generated file."
+        },
         "model": {
           "type": "string",
           "maxLength": 128,
@@ -58,19 +67,10 @@
           "maxLength": 32,
           "description": "Optional rendering effort (e.g. low, medium, high, auto). Refused before any paid request unless the model lists it in qualities."
         },
-        "transparentBackground": {
-          "type": "boolean",
-          "description": "Request RGBA transparent PNG background (supported on gemini-nano-banana-3 and gpt-image-2.6-*)."
-        },
         "outputFormat": {
           "type": "string",
           "enum": ["png", "webp", "jpeg"],
           "description": "Optional output format: png (default), jpeg or webp. jpeg with transparentBackground is refused."
-        },
-        "outputPath": {
-          "type": "string",
-          "maxLength": 1024,
-          "description": "Optional workspace-relative (or full-access absolute) path to also save the generated file."
         },
         "clientRequestId": {
           "type": "string",
@@ -125,22 +125,31 @@
           "maxLength": 8192,
           "description": "Instructions describing how to edit the input image(s)."
         },
-        "provider": {
-          "type": "string",
-          "enum": ["auto", "openai", "google", "xai", "codex_cli", "antigravity_cli", "grok_cli", "local_cli"],
-          "description": "Provider route. Defaults to auto."
-        },
-        "model": {
-          "type": "string",
-          "maxLength": 128,
-          "description": "Optional explicit model id."
-        },
         "referenceImages": {
           "type": "array",
           "items": { "type": "string", "minLength": 1, "maxLength": 1024 },
           "minItems": 1,
           "maxItems": 16,
           "description": "Primary source image followed by optional style/subject reference image paths."
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["auto", "openai", "google", "xai", "codex_cli", "antigravity_cli", "grok_cli", "local_cli"],
+          "description": "Provider route. Defaults to auto."
+        },
+        "transparentBackground": {
+          "type": "boolean",
+          "description": "Request RGBA transparent PNG background on supported models."
+        },
+        "outputPath": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Optional workspace-relative (or full-access absolute) save path."
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional explicit model id."
         },
         "maskPath": {
           "type": "string",
@@ -162,19 +171,10 @@
           "maxLength": 32,
           "description": "Optional rendering effort (e.g. low, medium, high, auto). Refused before any paid request unless the model lists it in qualities."
         },
-        "transparentBackground": {
-          "type": "boolean",
-          "description": "Request RGBA transparent PNG background on supported models."
-        },
         "outputFormat": {
           "type": "string",
           "enum": ["png", "webp", "jpeg"],
           "description": "Optional output format: png (default), jpeg or webp. jpeg with transparentBackground is refused."
-        },
-        "outputPath": {
-          "type": "string",
-          "maxLength": 1024,
-          "description": "Optional workspace-relative (or full-access absolute) save path."
         },
         "clientRequestId": {
           "type": "string",

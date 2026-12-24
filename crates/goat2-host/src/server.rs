@@ -382,6 +382,14 @@ async fn start_inner(
         goat2_host_cloud::cloud::CloudRuntimeDispatch::new(data_dir.clone()),
     ));
     opts.bot_runtime = Some(goat2_host_bot::BotService::FACTORY);
+    // Real engines only: the check runs the signed-in image CLIs.
+    if real_engine {
+        opts.image_tools = Some(Arc::new(|assets, data_dir| {
+            Box::pin(goat2_host_mcp::media_gen::session_image_tools(
+                assets, data_dir,
+            ))
+        }));
+    }
     opts.host_owner = cfg.owner;
     // GOAT2_MAX_RUNS: a fixed run cap (Part 1 demo, tests). Unset = admission by host pressure.
     opts.max_runs = max_runs_from_env()?;

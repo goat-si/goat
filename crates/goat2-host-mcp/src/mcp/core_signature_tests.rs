@@ -23,6 +23,26 @@ fn core_signature_paths_exclude_unavailable_paths_and_fit_budget() {
 }
 
 #[test]
+fn common_paths_name_the_image_tools_with_their_key_options() {
+    let tool = listed_tools(registry(), goat2_contracts::AgentToolListing::Core, |_| {
+        false
+    })
+    .into_iter()
+    .find(|t| t.name == "goat_call")
+    .expect("goat_call listed");
+    let description = tool.description.as_deref().unwrap_or_default();
+    for signature in [
+        "(media.generate_image :prompt :provider? :transparentBackground? :outputPath? :clientRequestId ...)",
+        "(media.edit_image :prompt :referenceImages :provider? :transparentBackground? :outputPath? :clientRequestId ...)",
+    ] {
+        assert!(
+            description.contains(signature),
+            "{signature}: {description}"
+        );
+    }
+}
+
+#[test]
 fn html_preview_is_blocked_in_plan_even_with_read_effect() {
     assert!(!plan_mode_allows_path(
         "html.preview",

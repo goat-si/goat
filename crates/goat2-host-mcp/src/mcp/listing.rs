@@ -57,7 +57,7 @@ pub(super) fn listed_tools(
         .collect()
 }
 /// Paths whose signatures goat_call's description lists as "Common paths" on every session:
-/// the orchestration core plus the paths the resident rules name. Paths used in one narrow flow
+/// the orchestration core plus the paths the resident rules name (media.* in the `- Images` rule). Paths used in one narrow flow
 /// (review_findings.record, ssh.thread_launch, computer_use.request) are named by that flow's
 /// brief or skill and found with goat_describe.
 pub(super) const CORE_SIGNATURE_PATHS: &[&str] = &[
@@ -81,6 +81,8 @@ pub(super) const CORE_SIGNATURE_PATHS: &[&str] = &[
     "schedule.create",
     "decision.request",
     "handoff.create",
+    "media.generate_image",
+    "media.edit_image",
 ];
 
 pub(super) fn core_signatures(entries: &[Value]) -> Vec<String> {

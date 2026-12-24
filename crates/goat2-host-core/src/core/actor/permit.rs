@@ -554,6 +554,23 @@ impl Actor {
                     let mut spec = spec;
                     spec.provider_catalog_epoch = provider_catalog_epoch;
                     let has_goat_tools = !spec.mcp.url.is_empty();
+                    // Runs beside the skill and memory work below; a failed check only leaves the
+                    // `- Images` rule out. Plan mode refuses `media.*`, so it is not named there.
+                    let image_tools = host
+                        .inner
+                        .opts
+                        .image_tools
+                        .clone()
+                        .filter(|_| {
+                            let card = host.inner.store.card(&spec.thread_id);
+                            has_goat_tools
+                                && card.is_some_and(|c| !host.supplied_card_in_plan_mode(&c))
+                        })
+                        .map(|ready| {
+                            let assets = host.inner.files.assets().clone();
+                            let data_dir = host.inner.opts.data_dir.clone();
+                            tokio::spawn(async move { ready(assets, data_dir).await })
+                        });
                     let screen_capable = factory.screen_approval_identity();
                     spec.mcp.bearer_token = host.issue_token(&spec.thread_id, pgen, screen_capable);
                     let card_workspace = host
@@ -800,6 +817,10 @@ impl Actor {
                         ),
                         artifacts: has_skill("artifacts"),
                         artifacts_skill_path: session_skills.artifacts_skill_path.clone(),
+                        images: match image_tools {
+                            Some(ready) => ready.await.ok().flatten(),
+                            None => None,
+                        },
                         memory_block,
                         worktree_block:
                             goat2_host_worktree::agent_rules::pinned_worktree_instructions(
