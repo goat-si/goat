@@ -125,7 +125,8 @@ for (const scene of ["v1-rich-blocks", "v1-rich-blocks-bot"] as const) {
   // Both settings widen the column past comfortable; at 1440 px the thread's lane already fills its pane under "wide"
   // (ChatCanvas keeps the details card's room on the right), so "full" there may only match "wide".
   test(scene + ": the wide and full chat widths widen the column and its rich blocks together", async ({ page }) => {
-    await open(page, scene, 1440, "light");
+    // A bot's answer has no bubble padding, so at 1440 px "full" is wide enough for the 12-column table to fit.
+    await open(page, scene, scene === "v1-rich-blocks-bot" ? 1360 : 1440, "light");
     const comfortable = await layout(page);
     expectAligned(comfortable, "comfortable");
     let previous = comfortable.prose.width;
@@ -138,7 +139,7 @@ for (const scene of ["v1-rich-blocks", "v1-rich-blocks-bot"] as const) {
       expect(l.prose.width, setting + ": never narrower than the previous setting").toBeGreaterThanOrEqual(previous - 0.5);
       expect(l.shortTable.width, setting + ": short table follows the wider column").toBeGreaterThan(comfortable.shortTable.width + 40);
       previous = l.prose.width;
-      await page.screenshot({ path: test.info().outputPath(scene + "-1440-" + setting + ".png") });
+      await page.screenshot({ path: test.info().outputPath(scene + "-" + setting + ".png") });
     }
   });
 }

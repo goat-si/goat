@@ -176,7 +176,7 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
     if (isChunkLoadError(error) && this.props.route) {
       return <div role="alert" style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 12, padding: 24, color: "var(--goat2-muted, #5D5D5D)", fontFamily: 'var(--font-sans, "SF Pro", system-ui, sans-serif)', fontSize: 13 }}>
         <p style={{ margin: 0 }}>{safeTranslate("app.chunkLoadFailed", "This page could not be loaded.")}</p>
-        <button type="button" className="goat2-btn" onClick={this.handleReload} style={{ backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)", border: "1px solid var(--goat2-input-border, #D8DADF)", borderRadius: 8, color: "var(--goat2-ink, #111215)", cursor: "pointer", fontSize: 13, fontWeight: 500, padding: "7px 14px" }}>{safeTranslate("app.reload", "Reload")}</button>
+        <button type="button" className="goat2-btn" onClick={this.handleReload} style={{ backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)", border: "1px solid var(--goat2-input-border, #D8DADF)", borderRadius: "calc(var(--radius-control) - 2px)", color: "var(--goat2-ink, #111215)", cursor: "pointer", fontSize: 13, fontWeight: 500, padding: "7px 14px" }}>{safeTranslate("app.reload", "Reload")}</button>
       </div>;
     }
 
@@ -219,7 +219,7 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
           style={{
             backgroundColor: "var(--goat2-surface, #FFFFFF)",
             border: "1px solid var(--goat2-border-strong, #DADADA)",
-            borderRadius: 12,
+            borderRadius: "var(--radius-row)",
             boxSizing: "border-box",
             maxWidth: 520,
             padding: 24,
@@ -261,7 +261,7 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
               style={{
                 backgroundColor: "var(--goat2-ink, #0D0D0D)",
                 border: "1px solid transparent",
-                borderRadius: 8,
+                borderRadius: "calc(var(--radius-control) - 2px)",
                 color: "var(--goat2-bg, #FFFFFF)",
                 cursor: "pointer",
                 fontSize: 13,
@@ -278,7 +278,7 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
               style={{
                 backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                 border: "1px solid var(--goat2-border-strong, #DADADA)",
-                borderRadius: 8,
+                borderRadius: "calc(var(--radius-control) - 2px)",
                 color: "var(--goat2-ink, #0D0D0D)",
                 cursor: "pointer",
                 fontSize: 13,
@@ -295,7 +295,7 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
               style={{
                 backgroundColor: "transparent",
                 border: "1px solid var(--goat2-border-strong, #DADADA)",
-                borderRadius: 8,
+                borderRadius: "calc(var(--radius-control) - 2px)",
                 color: "var(--goat2-ink, #0D0D0D)",
                 cursor: "pointer",
                 fontSize: 13,
@@ -310,7 +310,7 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
             style={{
               backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F7F7F8))",
               border: "1px solid var(--goat2-border, #ECECEC)",
-              borderRadius: 8,
+              borderRadius: "calc(var(--radius-control) - 2px)",
               padding: "8px 12px",
             }}
           >
@@ -328,7 +328,7 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
               data-error-boundary-details=""
               style={{
                 backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F7F7F8))",
-                borderRadius: 6,
+                borderRadius: "var(--radius-mark)",
                 color: "var(--goat2-ink, #0D0D0D)",
                 fontFamily:
                   'var(--font-mono, "SF Mono", "SFMono-Regular", Menlo, Consolas, monospace)',

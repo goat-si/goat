@@ -39,7 +39,7 @@ import { BotEmptyState, isBotChatEmpty, seedEmptyDraft } from "../bot-home/BotEm
 import { BotLiveStatusFooter, hasActiveBotTool, hasStreamedBotAssistantText } from "../bot-home/BotLiveStatusFooter.tsx";
 import { useBotActiveWork } from "../bot-home/botActiveWork.ts";
 import { useLocalNodeId } from "../fleet/fleetSnapshot.ts";
-import { hasVisibleBotChatActivity } from "../bot-home/botChatText.ts";
+import { hasVisibleBotChatActivity, localizeAskAnswer } from "../bot-home/botChatText.ts";
 import { addComposerFolders, notifyFileAttachmentsUnavailable } from "../surfaces.ts";
 import { Face } from "../bot-home/Face.tsx";
 import { executeReturnToBotAction, sendComputerUseControl } from "../threads/thread-mode/computerUse.ts";
@@ -71,13 +71,13 @@ import { useProviderEntries } from "../providers/context.tsx";
 import { useMachineProviders, type MachineProviders } from "../providers/machineProviders.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "../host/followUpMode.ts";
 import { appendSnapShotContextToMessage } from "../desktop/snapShot.ts";
-import { t as webTForLocale, useWebLocale } from "../i18n/index.ts";
+import { t as webTForLocale, useWebLocale, webT } from "../i18n/index.ts";
 import { useBotModelDock } from "../bot-home/BotModelDock.tsx";
 import { BotStallDock } from "../bot-home/BotStallDock.tsx";
 import { HostPoolFailoverBanner } from "../bot-home/PoolFailoverBanner.tsx";
 import { ProactiveBriefingCard } from "../bot-home/ProactiveBriefingCard.tsx";
 import { useDeferredMount } from "../bot-home/deferredMount.tsx";
-import { BotTranscriptSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
+import { BotHistoryPlaceholder, BotTranscriptSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
 import { btn } from "./rail.tsx";
 
 function BotModelPicker({ bot, running, openRequestNonce, welcome, machineProviders }: { machineProviders: MachineProviders; bot: BotRowData; running: boolean; openRequestNonce?: number; welcome: ReturnType<typeof useWelcomeBotModel> }) {
@@ -353,7 +353,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   useEffect(() => {
     if (triggers.open) composer.setStashMenuOpen(false);
   }, [triggers.open, composer.setStashMenuOpen]);
-  // Lane C C5-3: the host stopped writing this bot's thread; nothing can be sent until GOAT restarts.
+  // Lane C C5-3: the host stopped writing this bot's thread; nothing can be sent until its log is written again.
   // P0 "A running thread looks finished": the card's run counts while the loaded log has not caught up (cardActiveRun),
   // as in the bot's timeline, so Stop shows whenever the timeline says Working.
   const cardRun = fenced ? null : cardActiveRun(bot.card, view?.lines ?? []);
@@ -454,7 +454,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   const runCommand = async (body: Parameters<typeof client.command>[0]) => {
     setError(null);
     const r = await client.command(body);
-    if (!r.ok) setError(r.error?.message ?? "The host did not take this.");
+    if (!r.ok) setError(r.error?.message ?? webT("app.hostRefused"));
     return r;
   };
   const editCas = useQueueCasControl({ run: runCommand, threadId: bot.threadId, machine: bot.card?.machine, cardQueueRevision: bot.card?.queueRevision });
@@ -576,7 +576,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       else if (e.kind === "bot" && !(e.streaming ? couldBeSuppressedBotAssistantReplyPrefix(e.text) : isSuppressedBotAssistantReply(e.text))) items.push(<P.BotMessage key={e.key} text={<V1BotMarkdown text={sanitizeBotAssistantText(e.text)} streaming={e.streaming} streamingId={e.key.replace(/^stream-/, "")} threadId={chatKey} cwd={effectiveThreadCwd(bot.card)} />} />);
       // Worker threads (child entries) are tasks: the right panel lists them, the chat never shows task cards (D3/D4).
       else if (e.kind === "ask") {
-        items.push(<P.AskedLine key={e.key} text={webTForLocale("botChat.askedPrefix", { summary: e.summary }, locale)} state={"· " + (e.answer ?? webTForLocale("botChat.waitingState", undefined, locale))} />);
+        items.push(<P.AskedLine key={e.key} text={webTForLocale("botChat.askedPrefix", { summary: e.summary }, locale)} state={"· " + (e.answer ? localizeAskAnswer(e.answer, locale) : webTForLocale("botChat.waitingState", undefined, locale))} />);
       }
     }
     for (const o of outbox) {
@@ -667,7 +667,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       <V1Boundary
         data-bot-timeline={chatKey}
         data-transcript=""
-        style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, width: "100%" }}
+        style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, position: "relative", width: "100%" }}
       >
         <V1ThreadTimeline
           threadId={chatKey}
@@ -710,6 +710,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
             />
           }
         />
+        <BotHistoryPlaceholder view={view} connected={snap.connection === "open"} sending={outbox.length > 0 || pending.length > 0 || startingTurn} />
       </V1Boundary>
       </BotChatTranscriptLayer>
     ) : emptyStateNode ?? (
@@ -841,21 +842,21 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     <P.ChatColumn
       transcript={transcript}
       composer={<div style={{ alignItems: "center", backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", containerType: "inline-size", display: "flex", flexDirection: "column", minWidth: 0, width: "100%" }}>
-        <StatusBanners items={statusBanners} maxWidth={700} paddingInline={24} onReconnect={() => client.reconnectNow()} onOpenStorage={() => void navigate({ to: "/settings/memory-storage", hash: "storage" })} workspace={bot.card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={bot.card.id} threadId={bot.card.id} worktreePath={bot.card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${bot.card.status}`} /> : null} />
+        <StatusBanners items={statusBanners} onReconnect={() => client.reconnectNow()} onOpenStorage={() => void navigate({ to: "/settings/memory-storage", hash: "storage" })} workspace={bot.card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={bot.card.id} threadId={bot.card.id} worktreePath={bot.card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${bot.card.status}`} /> : null} />
         {bot.threadId && <PressureHoldBanner threadId={bot.threadId} machine={bot.card?.machine} />}
         {/* W2-Pool Step 3: the Pool's failover notice (only with host_status.poolBrain.failover). */}
         {bot.role === "main" ? <HostPoolFailoverBanner /> : null}
         {bot.role === "main" && !bot.card?.machine ? <ProactiveBriefingCard onOpenThread={onOpenTask} /> : null}
         {modelDock.element}
         <BotStallDock botId={bot.botId} lines={view?.lines} onOpenTask={onOpenTask} />
-        {confirmModel && welcome.kind === "preference" && welcome.selected ? <div role="alert" style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 24px" }}>
+        {confirmModel && welcome.kind === "preference" && welcome.selected ? <div role="alert" data-composer-lane="" style={{ display: "flex", alignItems: "center", gap: 8, paddingBlock: 8 }}>
           <span>{webTForLocale("welcome.bot.confirmModel", { model: `${welcome.selected.instanceId} · ${welcome.selected.model}` }, locale)}</span>
           <ProviderButton onClick={() => { const selected = welcome.selected; if (!selected) return; void welcome.choose(selected).then((ok) => { if (ok) { setConfirmModel(null); if (confirmModel.sendAfter && latestDraftSignature() === confirmModel.draftSignature) void send({ ...(confirmModel.alternateModifier ? { alternateModifier: true } : {}), confirmedPreference: true }); } }); }}>{webTForLocale("welcome.bot.useModel", undefined, locale)}</ProviderButton>
           <ProviderButton onClick={() => setConfirmModel(null)}>{webTForLocale("welcome.bot.cancel", undefined, locale)}</ProviderButton>
         </div> : null}
-        {dock.error && <div role="alert" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px", maxWidth: 700, width: "100%", boxSizing: "border-box" }}>{dock.error}</div>}
+        {dock.error && <div role="alert" data-composer-lane="" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, paddingBottom: 6 }}>{dock.error}</div>}
         {(error || editing) && (
-          <div role={error ? "alert" : undefined} style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px", maxWidth: 700, width: "100%", boxSizing: "border-box" }}>
+          <div role={error ? "alert" : undefined} data-composer-lane="" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, paddingBottom: 6 }}>
             {error ?? <>{webTForLocale("thread.editingQueued", undefined, locale)} · <span {...(btn(webTForLocale("botChat.cancelEditing", undefined, locale), () => { setEditing(null); setEditingDraft(""); }) as object)} style={{ textDecoration: "underline" }}>{webTForLocale("welcome.bot.cancel", undefined, locale)}</span></>}
           </div>
         )}

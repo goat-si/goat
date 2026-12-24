@@ -1,4 +1,5 @@
 import { useWebT } from "../../i18n/index";
+import { localizeHostError } from "../../i18n/hostErrors.ts";
 // Seam (G20) for v1 apps/web/src/components/pullRequest/LinkPullRequestDialog.tsx @916b5ccc1b2 (docs/PROVENANCE.md).
 // Same dialog, copy and validation as v1; GOAT 2 differences: a module store replaces v1's atom, the thread's
 // repository for a bare number comes from the host's pull_request_list for the thread's directory (GOAT 2 projects
@@ -102,7 +103,7 @@ export function LinkPullRequestDialog({ open, threadRef, cwd, onOpenChange }: Li
     try {
       linked = await linking.changeLink(threadRef, resolved.link.url, true);
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : t("pullRequest.linkError"));
+      setSubmitError(error instanceof Error ? localizeHostError(error.message) : t("pullRequest.linkError"));
     }
     submittingRef.current = false;
     setPending(false);

@@ -226,12 +226,9 @@ impl Actor {
                 TurnItemStatus::Completed,
             );
             let run_id = run.run_id.clone();
-            self.append(vec![LogEvent::ItemCompleted(Box::new(ItemCompleted {
-                run_id,
-                item,
-                engine_locator: None,
-                blob: None,
-            }))]);
+            self.append(vec![LogEvent::ItemCompleted(Box::new(ItemCompleted::new(
+                run_id, item, None,
+            )))]);
         }
         if active_output
             && let Phase::Running(run) = &mut self.phase

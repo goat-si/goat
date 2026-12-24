@@ -17,7 +17,6 @@ import {
 } from "../lib/threadLinks.ts";
 import { V1BotMarkdown } from "../BotMarkdown.tsx";
 import {
-  CONVERSATION_UNLINKED_TOAST_TITLE,
   extractConversationSubagents,
   matchConversationSubagent,
   resolveConversationLink,
@@ -551,7 +550,7 @@ describe("ChatMarkdown conversation://<uuid> rendering & click resolution", () =
     act(() => buttons[0]!.click());
     expect(toastSpy).toHaveBeenCalledWith({
       type: "info",
-      title: CONVERSATION_UNLINKED_TOAST_TITLE,
+      title: "Subagent conversation isn't linked on this thread yet.",
     });
   });
 
@@ -669,7 +668,7 @@ describe("ChatMarkdown conversation://<uuid> rendering & click resolution", () =
     expect(onOpenAgentsPanel).not.toHaveBeenCalled();
     expect(toastSpy).toHaveBeenCalledWith({
       type: "info",
-      title: CONVERSATION_UNLINKED_TOAST_TITLE,
+      title: "Subagent conversation isn't linked on this thread yet.",
     });
   });
 

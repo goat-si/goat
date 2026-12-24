@@ -9,10 +9,12 @@ import { HostClient } from "../host/client.ts";
 import { FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { demoWorld } from "../host/demoWorld.ts";
-import type { BotRowData } from "../host/store.ts";
+import { botRows, emptyState, type BotRowData, type HostState } from "../host/store.ts";
+import type { BotProfile } from "../host/wire.ts";
 import { DEFAULT_UI, type UiState } from "../ui-state/uiState.ts";
 import { BotSidebar, PINNED_EXPANDED_MAX_HEIGHT } from "./BotSidebar.tsx";
 import { click, flush, HARNESS_NOW, mountBotHome, setUpDom, tearDown, waitFor } from "./botHomeAppHarness.tsx";
+import { makeBotCard } from "./botChatTestHarness.tsx";
 
 // The whole App mounts per test; on a loaded machine that alone can take seconds.
 vi.setConfig({ testTimeout: 30_000 });
@@ -122,6 +124,26 @@ function setSearchValue(input: HTMLInputElement, value: string) {
 }
 
 describe("pinned grid (A3)", () => {
+  it("lists the bots newest first and moves the lowest one to the top when it replies", () => {
+    const profile = (botId: string, name: string, role: "main" | "member" = "member") =>
+      ({ botId, name, role, purpose: "", sessionThreadId: "s-" + botId, face: { shape: "circle", color: "zinc", goat: false } }) as unknown as BotProfile;
+    const chat = (botId: string, lastActivityAt: string) => makeBotCard("s-" + botId, { botId, lastActivityAt, updatedAt: "2026-12-24T12:00:00Z" });
+    const state: HostState = {
+      ...emptyState(), cardsCaughtUp: true,
+      bots: { a: profile("a", "New bot"), b: profile("b", "New bot 2"), c: profile("c", "셔플"), d: profile("d", "아이린"), goat: profile("goat", "GOAT", "main") },
+      cards: Object.fromEntries([
+        chat("a", "2026-12-16T09:00:00Z"), chat("b", "2026-12-14T09:00:00Z"), chat("c", "2026-12-23T09:00:00Z"), chat("d", "2026-12-24T13:34:00Z"), chat("goat", "2026-12-01T09:00:00Z"),
+      ].map((card) => [card.id, card])),
+    };
+    const names = (next: HostState) => {
+      const view = renderSidebar(botRows(next), { ...DEFAULT_UI, pinned: ["goat"] });
+      try { return qa(view.container, "[data-bot-roster] .bh-row-name").map((el) => el.textContent); } finally { view.close(); }
+    };
+    expect(names(state)).toEqual(["아이린", "셔플", "New bot", "New bot 2"]);
+    const replied = { ...state, cards: { ...state.cards, "s-b": chat("b", "2026-12-24T13:40:00Z") } };
+    expect(names(replied)).toEqual(["New bot 2", "아이린", "셔플", "New bot"]);
+  });
+
   it("shows at most two rows of four faces, then Show more reveals the rest and Show less folds them again", () => {
     const rows = syntheticRows(11);
     const view = renderSidebar(rows, { ...DEFAULT_UI, pinned: rows.map((r) => r.botId) });

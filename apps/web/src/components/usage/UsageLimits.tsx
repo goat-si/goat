@@ -42,11 +42,16 @@ import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { UsageLimitsPooled } from "./UsageLimitsPooled";
 import { PROVIDER_PRESENTATION } from "./usageProviders";
+import "../../i18n/groups/usageView.ts";
+import { useWebLocale, useWebT, webT, type WebLocale, type WebTranslationKey } from "../../i18n/index.ts";
+import { HostErrorText } from "../../i18n/HostErrorText.tsx";
+import { localizeDurationText } from "../../durationText.ts";
+import { localizeUsageWindowLabel } from "../../usageWindowLabel.ts";
 
-const PACE: Record<LimitPace, { readonly label: string; readonly icon: typeof GaugeIcon }> = {
-  ahead: { label: "Ahead of pace: spending faster than the window elapses", icon: TrendingUpIcon },
-  on: { label: "On pace with the window", icon: GaugeIcon },
-  under: { label: "Under pace: headroom left for the rest of the window", icon: TrendingDownIcon },
+const PACE: Record<LimitPace, { readonly labelKey: WebTranslationKey; readonly icon: typeof GaugeIcon }> = {
+  ahead: { labelKey: "usageView.paceAhead", icon: TrendingUpIcon },
+  on: { labelKey: "usageView.paceOn", icon: GaugeIcon },
+  under: { labelKey: "usageView.paceUnder", icon: TrendingDownIcon },
 };
 
 export function barColor(driver: ServerProvider["driver"]): string {
@@ -56,22 +61,38 @@ export function barColor(driver: ServerProvider["driver"]): string {
   return presentation?.color ?? "var(--foreground)";
 }
 
+/** formatResetsIn ("resets in 1h 0m") in the interface language. */
+export function resetsInText(
+  window: ServerProviderUsageWindow,
+  now: number,
+  t: ReturnType<typeof useWebT>,
+  locale: WebLocale,
+): string | null {
+  const text = formatResetsIn(window, now);
+  if (text === null) return null;
+  if (text === "resets now") return t("usage.quota.resetNow");
+  if (text === "Resets momentarily") return t("usage.quota.resetMomentarily");
+  return t("usage.quota.resetIn", { duration: localizeDurationText(text.replace("resets in ", ""), locale) });
+}
+
 export function PaceIcon({ pace }: { readonly pace: LimitPace }) {
+  const t = useWebT();
   const Icon = PACE[pace].icon;
+  const label = t(PACE[pace].labelKey);
   return (
     <Tooltip>
       <TooltipTrigger
         render={
           <span
             role="img"
-            aria-label={PACE[pace].label}
+            aria-label={label}
             className="inline-flex text-muted-foreground"
           />
         }
       >
         <Icon className="size-3.5" aria-hidden />
       </TooltipTrigger>
-      <TooltipPopup side="top">{PACE[pace].label}</TooltipPopup>
+      <TooltipPopup side="top">{label}</TooltipPopup>
     </Tooltip>
   );
 }
@@ -122,17 +143,26 @@ function WindowBar({
   readonly window: ServerProviderUsageWindow;
   readonly now: number;
 }) {
+  const locale = useWebLocale();
+  const t = useWebT();
   const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
   const remaining = remainingPercent(window);
   const timeLeft = paceRemainingPercent(window, now);
   const [barRef, paceMark] = usePaceMark(timeLeft);
-  const resetsIn = formatResetsIn(window, now);
+  const resetsIn = resetsInText(window, now, t, locale);
   const resetsAt = window.resetsAt
-    ? formatUpcomingTimestamp(window.resetsAt, timestampFormat, now)
+    ? formatUpcomingTimestamp(window.resetsAt, timestampFormat, now, undefined, locale)
     : null;
-  const summary = `${window.label}: ${remaining}% left${
-    timeLeft === null ? "" : `, ${timeLeft}% of the window left`
-  }${resetsIn ? `, ${resetsIn}` : ""}`;
+  const summary = t(
+    timeLeft === null
+      ? resetsIn
+        ? "usage.quota.summaryWithReset"
+        : "usage.quota.summary"
+      : resetsIn
+        ? "usage.quota.summaryPaceWithReset"
+        : "usage.quota.summaryPace",
+    { label: localizeUsageWindowLabel(window.label, locale), percent: remaining, pace: timeLeft ?? 0, reset: resetsIn ?? "" },
+  );
 
   return (
     <Tooltip>
@@ -168,14 +198,16 @@ function WindowBar({
       <TooltipPopup side="top">
         <div className="flex flex-col gap-0.5">
           <span className="text-foreground">
-            {remaining}% left{timeLeft !== null ? ` · ${timeLeft}% of the window left` : ""}
+            {timeLeft !== null
+              ? t("usageView.leftPace", { percent: remaining, pace: timeLeft })
+              : t("usageView.left", { percent: remaining })}
           </span>
           {timeLeft !== null ? (
-            <span className="text-muted-foreground">The line is where even spending would be.</span>
+            <span className="text-muted-foreground">{t("usage.quota.paceExplanation")}</span>
           ) : null}
           {resetsAt ? (
             <span className="text-muted-foreground">
-              Resets {resetsAt}
+              {t("usage.quota.resets", { when: resetsAt })}
               {resetsIn ? ` · ${resetsIn}` : ""}
             </span>
           ) : null}
@@ -196,6 +228,8 @@ export function LimitWindows({
   readonly now: number;
   readonly compact?: boolean;
 }) {
+  const t = useWebT();
+  const locale = useWebLocale();
   const color = barColor(driver);
   return (
     <div
@@ -207,13 +241,13 @@ export function LimitWindows({
     >
       {windows.map((window) => {
         const pace = paceOf(window, now);
-        const resetsIn = formatResetsIn(window, now);
+        const resetsIn = resetsInText(window, now, t, locale);
         return (
           <Fragment key={window.id}>
             <span className="flex min-w-0 items-center gap-2 text-xs">
-              <span className="truncate text-muted-foreground">{window.label}</span>
+              <span className="truncate text-muted-foreground">{localizeUsageWindowLabel(window.label, locale)}</span>
               <span className="ms-auto shrink-0 font-medium text-foreground tabular-nums">
-                {remainingPercent(window)}% left
+                {t("usageView.left", { percent: remainingPercent(window) })}
               </span>
             </span>
             <WindowBar color={color} window={window} now={now} />
@@ -228,11 +262,11 @@ export function LimitWindows({
   );
 }
 
-const OUTCOME_TEXT: Record<ProviderConsumeResetCreditOutcome, string> = {
-  reset: "Reset applied. Your windows have cleared.",
-  nothingToReset: "Nothing to reset right now.",
-  noCredit: "No reset credit left.",
-  alreadyRedeemed: "That credit was already redeemed.",
+const OUTCOME_TEXT: Record<ProviderConsumeResetCreditOutcome, WebTranslationKey> = {
+  reset: "usageView.creditReset",
+  nothingToReset: "usageView.creditNothing",
+  noCredit: "usageView.creditNone",
+  alreadyRedeemed: "usageView.creditRedeemed",
 };
 
 function useResetCredit(environmentId: EnvironmentId) {
@@ -252,13 +286,13 @@ function useResetCredit(environmentId: EnvironmentId) {
     const result = await consume({ environmentId, input: choice.input });
     setBusy(false);
     if (result._tag === "Success") {
-      setStatus(result.value.warning ?? OUTCOME_TEXT[result.value.outcome]);
+      setStatus(result.value.warning ?? webT(OUTCOME_TEXT[result.value.outcome]));
       return;
     }
     setStatus(
       "error" in result.cause && result.cause.error instanceof Error
         ? result.cause.error.message
-        : "Could not use the reset credit.",
+        : webT("usageView.creditFailed"),
     );
   };
 
@@ -286,17 +320,18 @@ function ResetCreditDialog({
   readonly onConfirm: () => void;
   readonly disabled?: boolean;
 }) {
+  const t = useWebT();
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogPopup>
         <AlertDialogHeader>
-          <AlertDialogTitle>Use a reset credit?</AlertDialogTitle>
+          <AlertDialogTitle>{t("usageView.creditTitle")}</AlertDialogTitle>
           <AlertDialogDescription>{choice?.confirmDescription}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
+          <AlertDialogClose render={<Button variant="outline" />}>{t("thread.cancel")}</AlertDialogClose>
           <Button disabled={disabled} onClick={onConfirm}>
-            Use credit
+            {t("usageView.useCredit")}
           </Button>
         </AlertDialogFooter>
       </AlertDialogPopup>
@@ -312,12 +347,14 @@ export function resetCreditsSummary(
   const expiresIn = credits.nextExpiresAt
     ? formatDuration(Date.parse(credits.nextExpiresAt) - now)
     : null;
-  if (credits.availableCount === 0) return "No reset credits banked";
-  if (compact)
-    return `${credits.availableCount} banked${expiresIn ? ` · expires in ${expiresIn}` : ""}`;
-  return `${credits.availableCount} ${credits.availableCount === 1 ? "reset credit" : "reset credits"} banked${
-    expiresIn ? ` · next expires in ${expiresIn}` : ""
-  }`;
+  if (credits.availableCount === 0) return webT("usageView.creditsNone");
+  const count = credits.availableCount;
+  if (expiresIn === null)
+    return webT(compact ? "usageView.creditsShort" : count === 1 ? "usageView.creditsOne" : "usageView.creditsOther", { count });
+  return webT(
+    compact ? "usageView.creditsShortExpires" : count === 1 ? "usageView.creditsOneExpires" : "usageView.creditsOtherExpires",
+    { count, duration: localizeDurationText(expiresIn) },
+  );
 }
 
 export function ResetCredits({
@@ -331,6 +368,7 @@ export function ResetCredits({
   readonly credits: ServerProviderResetCredits;
   readonly now: number;
 }) {
+  const t = useWebT();
   const { canManageProviders, choice, confirming, setConfirming, confirm, busy, status, redeem } =
     useResetCredit(environmentId);
   if (credits.availableCount === 0 && status === null) return null;
@@ -346,12 +384,12 @@ export function ResetCredits({
               disabled={busy || !canManageProviders}
               onClick={() => confirm(choice)}
             >
-              {busy ? "Using…" : choice.actionLabel}
+              {busy ? t("usageView.using") : choice.actionLabel}
             </Button>
           ) : null}
         </div>
       ))}
-      {status ? <span className="text-foreground">{status}</span> : null}
+      {status ? <span className="text-foreground"><HostErrorText message={status} /></span> : null}
       <ResetCreditDialog
         open={confirming}
         onOpenChange={setConfirming}
@@ -409,5 +447,6 @@ export function UsageLimitsSection({
 }
 
 export function ZeroSpendCap() {
-  return <span className="text-muted-foreground">Monthly spend: $0 cap</span>;
+  const t = useWebT();
+  return <span className="text-muted-foreground">{t("usageView.zeroCap")}</span>;
 }

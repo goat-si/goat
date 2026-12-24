@@ -309,7 +309,7 @@ export function SidebarOrganizePopover(props: SidebarOrganizePopoverProps) {
                 props.onMarkAllRead?.();
                 setOpen(false);
               }}
-              className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-[7px] px-2 text-left text-xs text-popover-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] motion-reduce:transition-none disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+              className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-[calc(var(--radius-mark)+1px)] px-2 text-left text-xs text-popover-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] motion-reduce:transition-none disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
             >
               <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
               <span className="truncate">{t("ux.sidebar.markAllRead")}</span>
@@ -321,7 +321,7 @@ export function SidebarOrganizePopover(props: SidebarOrganizePopoverProps) {
             aria-expanded={openSection === "group-by"}
             data-organize-section="group-by"
             onClick={() => toggleSection("group-by")}
-            className="flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-[7px] px-2 text-left text-xs font-medium text-popover-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+            className="flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-[calc(var(--radius-mark)+1px)] px-2 text-left text-xs font-medium text-popover-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
           >
             <span className="truncate">{t("sidebar.organize.groupBy")}</span>
             <span className="flex shrink-0 items-center gap-1 text-xs font-normal text-muted-foreground">
@@ -340,7 +340,7 @@ export function SidebarOrganizePopover(props: SidebarOrganizePopoverProps) {
             <div
               role="radiogroup"
               aria-label={t("sidebar.organize.groupBy")}
-              className="my-0.5 flex flex-col gap-0.5 rounded-[8px] bg-[var(--surface-code-well)] p-1"
+              className="my-0.5 flex flex-col gap-0.5 rounded-[calc(var(--radius-control)-2px)] bg-[var(--surface-code-well)] p-1"
             >
               {GROUP_OPTIONS.map((option) => {
                 const selected = groupMode === option.value;
@@ -353,14 +353,14 @@ export function SidebarOrganizePopover(props: SidebarOrganizePopoverProps) {
                     data-organize-group={option.value}
                     onClick={() => handleSelectGroup(option.value)}
                     className={cn(
-                      "flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-[6px] px-2 text-left text-xs transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+                      "flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 text-left text-xs transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
                       selected ? "font-medium text-popover-foreground" : "text-muted-foreground",
                     )}
                   >
                     <span className="flex min-w-0 items-center gap-1.5 truncate">
                       <span className="truncate">{t(option.labelKey)}</span>
                       {option.isDefault ? (
-                        <span className="shrink-0 rounded bg-[var(--goat2-overlay-kbd-bg)] px-1.5 py-0.5 text-xs font-normal leading-none text-muted-foreground">
+                        <span className="shrink-0 rounded-sm bg-[var(--goat2-overlay-kbd-bg)] px-1.5 py-0.5 text-xs font-normal leading-none text-muted-foreground">
                           {t("sidebar.organize.group.defaultTag")}
                         </span>
                       ) : null}
@@ -380,7 +380,7 @@ export function SidebarOrganizePopover(props: SidebarOrganizePopoverProps) {
             aria-expanded={openSection === "sort-by"}
             data-organize-section="sort-by"
             onClick={() => toggleSection("sort-by")}
-            className="flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-[7px] px-2 text-left text-xs font-medium text-popover-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+            className="flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-[calc(var(--radius-mark)+1px)] px-2 text-left text-xs font-medium text-popover-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
           >
             <span className="truncate">{t("sidebar.organize.sortBy")}</span>
             <span className="flex shrink-0 items-center gap-1 text-xs font-normal text-muted-foreground">
@@ -396,7 +396,7 @@ export function SidebarOrganizePopover(props: SidebarOrganizePopoverProps) {
           </button>
 
           {openSection === "sort-by" ? (
-            <div className="my-0.5 flex flex-col gap-1.5 rounded-[8px] bg-[var(--surface-code-well)] p-1">
+            <div className="my-0.5 flex flex-col gap-1.5 rounded-[calc(var(--radius-control)-2px)] bg-[var(--surface-code-well)] p-1">
               {groupMode === "project" ? (
                 <>
                   <div role="radiogroup" aria-label={t("sidebar.organize.sort.projectsSection")} className="flex flex-col gap-0.5">
@@ -416,7 +416,7 @@ export function SidebarOrganizePopover(props: SidebarOrganizePopoverProps) {
                             void updateClientSettings({ sidebarProjectSortOrder: option.value });
                           }}
                           className={cn(
-                            "flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-[6px] px-2 text-left text-xs transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+                            "flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 text-left text-xs transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
                             selected ? "font-medium text-popover-foreground" : "text-muted-foreground",
                           )}
                         >
@@ -449,7 +449,7 @@ export function SidebarOrganizePopover(props: SidebarOrganizePopoverProps) {
                         void updateClientSettings({ sidebarThreadSortOrder: option.value });
                       }}
                       className={cn(
-                        "flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-[6px] px-2 text-left text-xs transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+                        "flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 text-left text-xs transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
                         selected ? "font-medium text-popover-foreground" : "text-muted-foreground",
                       )}
                     >
@@ -467,7 +467,7 @@ export function SidebarOrganizePopover(props: SidebarOrganizePopoverProps) {
           <div className="my-1 h-px bg-[var(--goat2-overlay-divider)]" />
 
           {/* 3. Archived Only */}
-          <label className="flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-[7px] px-2 text-xs font-medium text-popover-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] motion-reduce:transition-none">
+          <label className="flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-[calc(var(--radius-mark)+1px)] px-2 text-xs font-medium text-popover-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] motion-reduce:transition-none">
             <span className="truncate">{t("sidebar.organize.archivedOnly")}</span>
             <Switch
               size="sm"
@@ -486,7 +486,7 @@ export function SidebarOrganizePopover(props: SidebarOrganizePopoverProps) {
             aria-expanded={advancedOpen}
             data-organize-section="advanced"
             onClick={() => setAdvancedOpen((current) => !current)}
-            className="flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-[7px] px-2 text-left text-xs font-medium text-muted-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] hover:text-popover-foreground motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+            className="flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-[calc(var(--radius-mark)+1px)] px-2 text-left text-xs font-medium text-muted-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] hover:text-popover-foreground motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
           >
             <span className="truncate">{t("sidebar.organize.advanced")}</span>
             <ChevronDownIcon
@@ -537,14 +537,14 @@ export function SidebarOrganizePopover(props: SidebarOrganizePopoverProps) {
                 <span className="truncate text-xs font-medium text-muted-foreground">
                   {t("sidebar.organize.rowsPerProject")}
                 </span>
-                <div className="flex items-center gap-1 rounded-[8px] bg-[var(--surface-code-well)] p-0.5">
+                <div className="flex items-center gap-1 rounded-[calc(var(--radius-control)-2px)] bg-[var(--surface-code-well)] p-0.5">
                   <button
                     type="button"
                     data-organize-preview-dec=""
                     aria-label={t("sidebar.organize.decreaseRows")}
                     disabled={previewCount <= MIN_SIDEBAR_THREAD_PREVIEW_COUNT}
                     onClick={() => handleStepPreviewCount(-1)}
-                    className="flex size-5 cursor-pointer items-center justify-center rounded-[5px] text-muted-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] hover:text-popover-foreground motion-reduce:transition-none disabled:pointer-events-none disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+                    className="flex size-5 cursor-pointer items-center justify-center rounded-[calc(var(--radius-mark)-1px)] text-muted-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] hover:text-popover-foreground motion-reduce:transition-none disabled:pointer-events-none disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
                   >
                     <MinusIcon aria-hidden="true" className="size-3" />
                   </button>
@@ -560,7 +560,7 @@ export function SidebarOrganizePopover(props: SidebarOrganizePopoverProps) {
                     aria-label={t("sidebar.organize.increaseRows")}
                     disabled={previewCount >= MAX_SIDEBAR_THREAD_PREVIEW_COUNT}
                     onClick={() => handleStepPreviewCount(1)}
-                    className="flex size-5 cursor-pointer items-center justify-center rounded-[5px] text-muted-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] hover:text-popover-foreground motion-reduce:transition-none disabled:pointer-events-none disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+                    className="flex size-5 cursor-pointer items-center justify-center rounded-[calc(var(--radius-mark)-1px)] text-muted-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] hover:text-popover-foreground motion-reduce:transition-none disabled:pointer-events-none disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
                   >
                     <PlusIcon aria-hidden="true" className="size-3" />
                   </button>
@@ -572,7 +572,7 @@ export function SidebarOrganizePopover(props: SidebarOrganizePopoverProps) {
                 type="button"
                 data-organize-reset=""
                 onClick={handleReset}
-                className="flex h-7 w-full cursor-pointer items-center justify-center gap-1.5 rounded-[7px] border border-[var(--goat2-overlay-border)] px-2 text-xs font-medium text-popover-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+                className="flex h-7 w-full cursor-pointer items-center justify-center gap-1.5 rounded-[calc(var(--radius-mark)+1px)] border border-[var(--goat2-overlay-border)] px-2 text-xs font-medium text-popover-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
               >
                 <RotateCcwIcon aria-hidden="true" className="size-3 shrink-0" />
                 <span className="truncate">{t("sidebar.organize.resetDefault")}</span>

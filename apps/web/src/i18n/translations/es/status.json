@@ -5,7 +5,7 @@
   "status.action.switchModel": "Cambiar de modelo",
   "status.diskFull.detail": "El disco está lleno (ENOSPC). Se pausaron las escrituras locales — libera espacio en Almacenamiento para continuar.",
   "status.diskFull.label": "Disco lleno",
-  "status.fenced.detail": "Este hilo dejó de escribir. Reinicia GOAT para continuar.",
+  "status.fenced.detail": "Este hilo no pudo guardar su registro. GOAT lo está reintentando.",
   "status.fenced.label": "Hilo detenido",
   "status.hostDisconnected.detail": "Se perdió la conexión con el host de GOAT. Reconectando automáticamente; los mensajes sin enviar esperan aquí de forma segura.",
   "status.hostDisconnected.detailWithCount": "Se perdió la conexión con el host GOAT ({count}x). Reconectando automáticamente.",

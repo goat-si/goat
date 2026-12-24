@@ -27,7 +27,7 @@ extension GoatBotChatRow {
 /// The words of a person's bubble. Everything stays as typed except references: a thread is a link, any other is `@label`.
 enum GoatBotUserText {
     private static let referenceRegex = try? NSRegularExpression(
-        pattern: #"(?<!!)\[([^\[\]\n]{1,512})\]\((goat-(?:thread|context)://v1/[^\s)]+)\)"#
+        pattern: #"(?<!!)\[([^\[\]\n]{1,512})\]\((goat-(?:thread|context|artifact)://v1/[^\s)]+)\)"#
     )
 
     static func attributed(_ text: String) -> AttributedString {
@@ -63,7 +63,7 @@ enum GoatBotUserText {
             if code.contains(where: { $0.start < end && match.range.location < $0.end }) { continue }
             result += AttributedString(source.substring(with: NSRange(location: cursor, length: match.range.location - cursor)))
             let label = source.substring(with: match.range(at: 1)), target = source.substring(with: match.range(at: 2))
-            if target.hasPrefix("goat-thread://"), let url = URL(string: target) {
+            if target.hasPrefix("goat-thread://") || GoatArtifactLink(target) != nil, let url = URL(string: target) {
                 var link = AttributedString(label)
                 link.link = url
                 link.underlineStyle = .single

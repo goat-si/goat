@@ -1,5 +1,6 @@
 import { useLatestRef } from "../lib/useLatest";
 import { useWebT } from "../i18n/index";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { GitPreparePullRequestThreadResult, MachineRef, PullRequestSummary, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { newId, type HostClient } from "../host/client.ts";
@@ -38,7 +39,7 @@ export function usePrCheckout(client: HostClient | null, port: ForgePort, key: s
       update((state) => ({ ...state, pending: false, worktreeUnavailable: true, mode: null, message: t("pullRequestPanel.checkoutUnavailableOnMachine", { machine: machine?.name || machine?.nodeId || "" }) }));
       return;
     }
-    const message = unknown ? phase === "checkout" ? t("pullRequestPanel.checkoutUncertainRepo") : t("pullRequestPanel.checkoutUncertainThread") : unavailable ? t("pullRequestPanel.checkoutUnavailableOnMachine", { machine: machine?.name || machine?.nodeId || "" }) : `${error?.reason === "checkout_unsupported" ? `${t("pullRequestPanel.checkoutProviderUnsupported")} ` : ""}${error?.message || fallback}${error?.retryable ? ` ${t("pullRequestPanel.retryHint")}` : ""}`;
+    const message = unknown ? phase === "checkout" ? t("pullRequestPanel.checkoutUncertainRepo") : t("pullRequestPanel.checkoutUncertainThread") : unavailable ? t("pullRequestPanel.checkoutUnavailableOnMachine", { machine: machine?.name || machine?.nodeId || "" }) : `${error?.reason === "checkout_unsupported" ? `${t("pullRequestPanel.checkoutProviderUnsupported")} ` : ""}${error?.message ? localizeHostError(error.message) : fallback}${error?.retryable ? ` ${t("pullRequestPanel.retryHint")}` : ""}`;
     update((state) => ({ ...state, pending: false, uncertain: unknown, unavailable, message }));
   };
   const startPrepared = async (prepared: GitPreparePullRequestThreadResult, canNavigate: () => boolean) => {
@@ -52,7 +53,7 @@ export function usePrCheckout(client: HostClient | null, port: ForgePort, key: s
       if (summary && port.supportsPrMethod?.("link_thread_pull_request")) {
         try {
           const linked = await client.linkThreadPullRequest({ threadId: result.value.threadId, pullRequest: { host: summary.host, repository: summary.repository, number: summary.number }, url: prepared.pullRequest.url, ...(machine ? { machine } : {}) }, newId());
-          if (!linked.ok) linkWarning = linked.error?.code === "unknown_outcome" || linked.error?.reason === "unknown_outcome" ? t("pullRequestPanel.threadStartedLinkUncertain") : t("pullRequestPanel.threadStartedLinkFailed", { reason: linked.error?.message ?? t("pullRequestPanel.unavailableShort") });
+          if (!linked.ok) linkWarning = linked.error?.code === "unknown_outcome" || linked.error?.reason === "unknown_outcome" ? t("pullRequestPanel.threadStartedLinkUncertain") : t("pullRequestPanel.threadStartedLinkFailed", { reason: linked.error ? localizeHostError(linked.error.message) : t("pullRequestPanel.unavailableShort") });
           else port.invalidateThreadPullRequest?.({ threadId: result.value.threadId, ...(machine ? { machine } : {}) });
         } catch { linkWarning = t("pullRequestPanel.threadStartedLinkUncertain"); }
       } else linkWarning = t("pullRequestPanel.threadStartedLinkUnavailable");

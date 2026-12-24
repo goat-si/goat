@@ -141,6 +141,8 @@ export function foldLaunchedThreads<T extends LaunchFoldThread>(input: {
   readonly delegatedAttentionByKey?: ReadonlyMap<string, LaunchAttention>;
   /** A finished thread that would sit in Priority on its own row; folded, it lifts its launcher. */
   readonly unseen?: (thread: T) => boolean;
+  /** Unread threads folded under this one that the host holds back: they lift it as loaded ones do. */
+  readonly heldUnseen?: ((thread: T) => boolean) | undefined;
   /** The thread's lifecycle as the list places it; defaults to its stored settled and snoozed state. */
   readonly settled?: (thread: T) => boolean;
   readonly snoozed?: (thread: T) => boolean;
@@ -219,7 +221,7 @@ export function foldLaunchedThreads<T extends LaunchFoldThread>(input: {
   const decide = (key: string): LaunchLift | null => {
     const thread = visibleByKey.get(key);
     if (thread === undefined) return null;
-    let below: LaunchLift | null = null;
+    let below: LaunchLift | null = input.heldUnseen?.(thread) === true ? "unseen" : null;
     for (const childKey of candidateChildren.get(key) ?? []) {
       const child = visibleByKey.get(childKey);
       const childLift = decide(childKey);

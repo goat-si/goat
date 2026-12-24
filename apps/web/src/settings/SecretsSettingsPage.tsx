@@ -96,7 +96,7 @@ function SecretsLoadingSkeleton({ label }: { readonly label: string }) {
               style={{
                 width: "34%",
                 height: 16,
-                borderRadius: 6,
+                borderRadius: "var(--radius-mark)",
                 backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
               }}
             />
@@ -104,7 +104,7 @@ function SecretsLoadingSkeleton({ label }: { readonly label: string }) {
               style={{
                 width: 140,
                 height: 22,
-                borderRadius: 6,
+                borderRadius: "var(--radius-mark)",
                 backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
               }}
             />
@@ -113,7 +113,7 @@ function SecretsLoadingSkeleton({ label }: { readonly label: string }) {
             style={{
               width: "58%",
               height: 12,
-              borderRadius: 6,
+              borderRadius: "var(--radius-mark)",
               backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
             }}
           />

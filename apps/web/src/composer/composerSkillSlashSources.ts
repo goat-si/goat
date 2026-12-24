@@ -574,7 +574,7 @@ export function buildSlashCommandItems(input: {
       category: "Commands",
       command: "secret",
       label: "/secret",
-      description: webT("composer.slashSecret"),
+      description: webT("composer.slashSecret", undefined, input.locale),
     });
   }
 

@@ -9,6 +9,7 @@ import {
 } from "../../host/devImport.ts";
 import type { DevImportReport } from "../../host/wire.ts";
 import { useWebT } from "../../i18n/index.ts";
+import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 
 export function GeneralDevImportSection() {
   const client = useClient();
@@ -63,7 +64,7 @@ export function GeneralDevImportSection() {
         >
           {error ? (
             <p role="alert" className="mt-2.5 text-xs text-destructive-foreground">
-              {error}
+              <HostErrorText message={error} />
             </p>
           ) : null}
 

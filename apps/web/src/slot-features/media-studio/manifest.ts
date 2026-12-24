@@ -9,5 +9,8 @@ export const manifest = {
   surfaces: { desktop: true, web: true },
   slots: [{ slot: "thread.stage", when: "mode=media" }],
   load: () => import("./feature.tsx"),
-  budget: { entryBytes: 0, chunkGzipMax: 18_500, idleTimers: 0 },
+  // 18_500 until the options stack (PR #7058): one Size decision, Quality, Format and Transparent chips, the model
+  // picker, the Options sheet and per-option menus all render on open, so they belong in this chunk (17_545 B gzip at
+  // the base, 22_532 B with them; the providers panel moved to its own lazy chunk to keep the rise to this).
+  budget: { entryBytes: 0, chunkGzipMax: 23_000, idleTimers: 0 },
 } satisfies WebFeatureManifest;

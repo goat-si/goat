@@ -18,6 +18,8 @@ import { normalizePullRequestInput, resolveForgeCwd, useSharedPullRequestSummary
 import { useForgePort } from "../../forge/forgePort";
 import { pullRequestLinkSubject, type PullRequestLinkSubject } from "./pullRequestLinkSubject";
 import { resolvePullRequestState } from "./pullRequestPresentation";
+import { useWebLocale, useWebT } from "../../i18n/index";
+import { uiTimeLocale } from "../../timestampFormat";
 
 type PullRequestLinkElement = ReactElement<ComponentPropsWithoutRef<"a"> | ComponentPropsWithoutRef<"button">>;
 
@@ -68,6 +70,8 @@ export function PullRequestLinkPreview({
   readonly onOpenFallback?: (targetUrl: string) => unknown;
   readonly fallback?: ReactNode;
 } & Record<string, unknown>) {
+  const t = useWebT();
+  const locale = useWebLocale();
   const [open, setOpen] = useState(false);
   const client = useOptionalHostClient();
   const { port, enabled, version } = useForgePort(client);
@@ -128,7 +132,7 @@ export function PullRequestLinkPreview({
                   {state === null ? null : (
                     <span className="inline-flex shrink-0 items-center gap-1">
                       <state.Icon aria-hidden className={`size-3 ${state.toneClassName}`} />
-                      {state.label}
+                      {t(state.labelKey)}
                     </span>
                   )}
                 </div>
@@ -136,7 +140,7 @@ export function PullRequestLinkPreview({
                 {subject ? <div className="mt-2 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
                   <PullRequestActorAvatar actor={subjectAuthor} />
                   <span>{subjectAuthorLabel}</span>
-                  <time dateTime={subject.kind === "comment" ? subject.createdAt : subject.commit.committedDate}>{new Date(subject.kind === "comment" ? subject.createdAt : subject.commit.committedDate).toLocaleDateString()}</time>
+                  <time dateTime={subject.kind === "comment" ? subject.createdAt : subject.commit.committedDate}>{new Date(subject.kind === "comment" ? subject.createdAt : subject.commit.committedDate).toLocaleDateString(uiTimeLocale(locale))}</time>
                 </div> : author === undefined ? null : (
                   <div className="mt-2 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
                     <PullRequestActorAvatar actor={author ?? null} className="size-4" />

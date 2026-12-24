@@ -22,6 +22,7 @@ import type { DiffList, DiffScope } from "../host/wire.ts";
 import type { Goat2GitDiffFileContentsInput } from "../lib/diffFileContents.ts";
 import { trimOldest } from "../lib/boundedMap.ts";
 import { useTimelineThreadId } from "../timeline/threadContext.ts";
+import { webT } from "../i18n/index.ts";
 
 /** What GOAT 2 adds to a v1 preview input: which thread and which Changes scope (PRD part3/diff.md section 3). */
 export interface Goat2ReviewScope {
@@ -218,7 +219,7 @@ function query<I, A>(
 
 async function readPreview(input: Goat2ReviewPreviewInput): Promise<ReviewDiffPreviewResult> {
   const client = host;
-  if (!client) throw new Error("Not connected to the host.");
+  if (!client) throw new Error(webT("context.offline"));
   const list = await client.vcsDiff({
     threadId: input.goat2.threadId,
     scope: input.goat2.scope,
@@ -237,10 +238,10 @@ async function readPreview(input: Goat2ReviewPreviewInput): Promise<ReviewDiffPr
 
 async function readPatch(input: PatchInput): Promise<ReviewDiffPreviewSource> {
   const client = host;
-  if (!client) throw new Error("Not connected to the host.");
+  if (!client) throw new Error(webT("context.offline"));
   const list = input.preview ? lists.get(listKey(input.preview)) : undefined;
   const threadId = (input.preview as Goat2ReviewPreviewInput | undefined)?.goat2.threadId;
-  if (!list?.from || !list.to || !threadId) throw new Error("Diff no longer available. Refresh the comparison.");
+  if (!list?.from || !list.to || !threadId) throw new Error(webT("appError.diffGone"));
   const file = input.request.file;
   const stat = list.files.find((candidate) => candidate.path === file.path);
   const paths = file.previousPath ? [file.previousPath, file.path] : [file.path];
@@ -286,8 +287,8 @@ async function readDiffFileContents(
   input: Goat2GitDiffFileContentsInput,
 ): Promise<ReviewDiffFileContentsResult> {
   const client = host;
-  if (!client) throw new Error("Not connected to the host.");
-  if (!input.goat2) throw new Error("Diff file contents are unavailable for this selection.");
+  if (!client) throw new Error(webT("context.offline"));
+  if (!input.goat2) throw new Error(webT("appError.diffContentsUnavailable"));
   const contents = await client.vcsDiffFileContents({
     threadId: input.goat2.threadId,
     from: input.goat2.from,

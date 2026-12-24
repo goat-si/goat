@@ -14,7 +14,7 @@ export function PrivacyMaskIndicator({ onOpenSetting }: { readonly onOpenSetting
   const enabled = usePrivacyMaskEnabled();
   // Return before the boundary: an empty boundary element would still take a gap in the rail footer.
   if (!enabled || !isCssHighlightSupported()) return null;
-  const label = t("settings.general.reading.privacyMaskIndicator");
+  const label = t("common.generalReadingPrivacyMaskIndicator");
   return (
     <V1Boundary>
       <HintTooltip label={label} side="right">

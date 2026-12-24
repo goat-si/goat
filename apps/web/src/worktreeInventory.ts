@@ -2,6 +2,7 @@
 import { useState, useSyncExternalStore } from "react";
 import type { CommandError, WorktreeBuildArtifactsCleanup, WorktreeInventory, WorktreeRemoval } from "@goat2/contracts-rs";
 import type { HostClient } from "./host/client";
+import { webT } from "./i18n/index.ts";
 
 export type WorktreeTarget = { path: string; threadId?: never } | { threadId: string; path?: never };
 export type WorktreeRemoveOptions = { force?: boolean; deleteBranch?: boolean; deleteUnsavedBranch?: boolean };
@@ -48,7 +49,7 @@ export function createWorktreeInventory(client: InventoryClient, repo?: string) 
       const result = await client.listWorktrees(repo === undefined ? {} : { repo });
       if (current !== generation) return;
       if (!result.ok) {
-        publish(result.error?.reason === "not_available" ? { status: "unavailable" } : { status: "error", message: result.error?.message ?? "Could not load worktrees." });
+        publish(result.error?.reason === "not_available" ? { status: "unavailable" } : { status: "error", message: result.error?.message ?? webT("settings.projects.checkouts.loadFailed") });
       } else if (result.value?.worktreeInventory) {
         publish({ status: "ready", inventory: result.value.worktreeInventory });
       } else {

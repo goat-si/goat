@@ -93,7 +93,14 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
         "tainted_session" => (
             "tainted_session",
             "Phone session is tainted after an unverifiable action.",
-            "Observe the phone and clear taint before acting.",
+            goat2_phone::recovery_next_step("tainted_session")
+                .unwrap_or("Call phone.observe() before acting."),
+        ),
+        "not_editable" => (
+            "not_editable",
+            "The target element takes no text; nothing was sent.",
+            goat2_phone::recovery_next_step("not_editable")
+                .unwrap_or("Type into a text field from phone.observe()."),
         ),
         "stale_snapshot" | "no_active_snapshot" | "element_not_found" | "stale_reference" => (
             "stale_reference",
@@ -673,6 +680,23 @@ pub(super) fn refusal(raw: &str) -> PhoneError {
         .with_next_step(next_step)
         .with_raw_code(token.clone())
         .with_detail(token)
+}
+
+/// The refusal of a call whose receipt `detail` may name why the surface could not be checked. Only
+/// the fixed texts of [goat2_phone::surface_cause] reach the agent, never text from the receipt.
+pub(super) fn surface_refusal(raw: &str, detail: &Value) -> PhoneError {
+    let err = refusal(raw);
+    let named = |key: &str| detail.get(key).and_then(Value::as_str);
+    let Some(cause) = named("surfaceCause").and_then(goat2_phone::surface_cause) else {
+        return err;
+    };
+    let field = named("surfaceField").and_then(goat2_phone::surface_field);
+    let message = match field {
+        Some(field) => format!("{} Cause: {} (`{field}`).", err.message(), cause.reason),
+        None => format!("{} Cause: {}.", err.message(), cause.reason),
+    };
+    err.with_sanitized_message(message)
+        .with_detail(SafeRefusalCode::parse_or_unknown(cause.token))
 }
 
 /// Builds a `launch_rejected` refusal, appending strictly allowlisted Apple/CoreSimulator error

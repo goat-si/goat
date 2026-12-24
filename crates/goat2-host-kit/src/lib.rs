@@ -31,6 +31,7 @@ pub mod harness;
 pub mod heap;
 pub mod http_guard;
 pub mod idle_reclaim;
+pub mod inline_marks;
 pub mod keep_awake;
 pub mod keychain_write;
 #[cfg(test)]

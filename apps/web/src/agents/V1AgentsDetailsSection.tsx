@@ -3,6 +3,7 @@
 // live running agents (clicking opens focused in right panel), split-action Previous agents
 // (left opens right panel, right count + chevron toggles inline list with pagination), and
 // a folded Launched row with running/needs-you status and paginated inline expansion.
+import { useHeldLaunches } from "../sidebar/heldLaunches.ts";
 import { useId, useState } from "react";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import { useRightPanelStore } from "../rightPanelStore";
@@ -243,10 +244,13 @@ function compareLaunchedRows(a: LaunchedRow, b: LaunchedRow): number {
 function LaunchedThreadGroup({
   threadId,
   rows,
+  held,
   onOpenThread,
 }: {
   readonly threadId: string;
   readonly rows: readonly LaunchedRow[];
+  /** Finished launched threads the host has not sent (launch pages): counted here, listed once loaded. */
+  readonly held: ReturnType<typeof useHeldLaunches>;
   readonly onOpenThread: (threadId: string) => void;
 }) {
   const launchedListId = useId();
@@ -259,7 +263,8 @@ function LaunchedThreadGroup({
     setExpanded(false);
     setVisibleCount(THREAD_LINEAGE_INITIAL_COUNT);
   }
-  if (rows.length === 0) return null;
+  const total = rows.length + held.count;
+  if (total === 0) return null;
   const waitingCount = rows.filter((row) => row.status === "waiting").length;
   const runningCount = rows.filter((row) => row.status === "running" || row.status === "queued").length;
   // Only failures not read yet: once read they stay listed (at the bottom, labelled Failed) without a red count.
@@ -267,16 +272,21 @@ function LaunchedThreadGroup({
   const doneCount = rows.filter((row) => row.status === "completed").length;
   const summaryDotStatus =
     waitingCount > 0 ? "waiting" : runningCount > 0 ? "running" : failedCount > 0 ? "failed" : null;
-  const showDoneBadge = doneCount > 0 && waitingCount === 0 && failedCount === 0;
+  // A held thread may be a read failure, so the done count is known only once every thread is here.
+  const showDoneBadge = held.count === 0 && doneCount > 0 && waitingCount === 0 && failedCount === 0;
   const summaryParts: string[] = [];
   if (waitingCount > 0) summaryParts.push(t("agents.chip.needYou", { count: waitingCount }));
   if (runningCount > 0) summaryParts.push(t("agents.chip.running", { count: runningCount }));
   if (failedCount > 0) summaryParts.push(t("agents.summary.failed", { count: failedCount }));
   if (showDoneBadge) summaryParts.push(t("lineage.doneCount", { count: doneCount }));
-  summaryParts.push(t("lineage.totalCount", { count: rows.length }));
+  summaryParts.push(t("lineage.totalCount", { count: total }));
   const summarySuffix = summaryParts.join(", ");
   const visibleRows = rows.slice(0, visibleCount);
-  const hiddenCount = rows.length - visibleRows.length;
+  const hiddenCount = total - visibleRows.length;
+  const showMore = () => {
+    if (rows.length < visibleCount + THREAD_LINEAGE_PAGE_COUNT && held.count > 0) held.load();
+    setVisibleCount((count) => count + THREAD_LINEAGE_PAGE_COUNT);
+  };
   return (
     <div data-lineage-launched-group="">
       <ThreadDetailsControl
@@ -322,7 +332,7 @@ function LaunchedThreadGroup({
           ) : null}
         </span>
         <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground">
-          {rows.length}
+          {total}
         </span>
         <ChevronRightIcon
           aria-hidden
@@ -370,10 +380,7 @@ function LaunchedThreadGroup({
               </li>
             ))}
           </ul>
-          <ShowMoreRow
-            hiddenCount={hiddenCount}
-            onShowMore={() => setVisibleCount((count) => count + THREAD_LINEAGE_PAGE_COUNT)}
-          />
+          <ShowMoreRow hiddenCount={hiddenCount} onShowMore={showMore} />
         </div>
       ) : null}
     </div>
@@ -625,6 +632,7 @@ export function V1AgentsDetailsSection({
   // A remote launcher never resolves to a same-id local thread; one on this machine's own node does (P2 launcher row).
   const localNodeId = useLocalNodeId();
   const providers = useProviderEntries();
+  const heldLaunches = useHeldLaunches(client?.projectPages, card);
   const projection = useAgents(client, threadId);
   const previousListId = useId();
   const [prevThreadId, setPrevThreadId] = useState(threadId);
@@ -726,7 +734,7 @@ export function V1AgentsDetailsSection({
     close();
   };
 
-  if (!delegatedFrom && !showLaunchedBy && !parentRef && !card.forkedFrom && activeAgents.length === 0 && previousAgents.length === 0 && launchedRows.length === 0) return null;
+  if (!delegatedFrom && !showLaunchedBy && !parentRef && !card.forkedFrom && activeAgents.length === 0 && previousAgents.length === 0 && launchedRows.length + heldLaunches.count === 0) return null;
 
   return (
     <ThreadDetailsSection
@@ -986,7 +994,7 @@ export function V1AgentsDetailsSection({
         ) : null}
       </div> : null}
 
-      <LaunchedThreadGroup threadId={threadId} rows={launchedRows} onOpenThread={openThreadAndClose} />
+      <LaunchedThreadGroup threadId={threadId} rows={launchedRows} held={heldLaunches} onOpenThread={openThreadAndClose} />
     </ThreadDetailsSection>
   );
 }

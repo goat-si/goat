@@ -79,8 +79,15 @@ async fn a_function_wait_is_read_only_bounded_and_masked() {
     let (_, untouched) = ok_parts(ask("window.n === 0", 500).await);
     assert_eq!(untouched.unwrap()["met"], true);
 
-    let (_, masked) = ok_parts(ask("({v: document.getElementById('pw').value})", 500).await);
-    let masked = masked.unwrap().to_string();
-    assert!(!masked.contains("correct-horse-9"), "{masked}");
+    // querySelector: Chrome before 159 counts document.getElementById as a side effect.
+    let (_, masked) = ok_parts(ask("({v: document.querySelector('#pw').value})", 500).await);
+    let masked = masked.unwrap();
+    // The page's value was read (an object is truthy even when its field is missing) and left masked.
+    assert_eq!(masked["met"], true, "{masked}");
+    assert!(
+        masked["value"]["v"].as_str().is_some_and(|v| !v.is_empty()),
+        "{masked}"
+    );
+    assert!(!masked.to_string().contains("correct-horse-9"), "{masked}");
     port.shutdown().await;
 }

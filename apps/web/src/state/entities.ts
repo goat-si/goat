@@ -22,6 +22,7 @@ import { currentPalettePort, usePalettePort } from "../palette/palettePort";
 import { InCommandPalette } from "../palette/inCommandPalette.ts";
 import { useForgeCapability } from "../forge/forgePort.ts";
 import { readThreadOpensVersion, subscribeThreadOpens } from "./threadOpens";
+import { useWebT } from "../i18n/index.ts";
 export { useTurnThreadCardPlace } from "./turnThreadCardPlace.ts";
 
 const EMPTY_KEYS: ReadonlyArray<string> = [];
@@ -89,6 +90,7 @@ const SYNTHETIC_REMOTE_PROJECT_EPOCH = "1970-01-01T00:00:00.000Z";
  * Inside CommandPalette, also synthesizes archived project entries for remote thread cards so ThreadCommandSubtitle
  * shows `<folder> · <Machine>` without polluting pickable local new-thread project groups. */
 export function useProjects(): ReadonlyArray<EnvironmentProject> {
+  const t = useWebT();
   const localProjects = useListedProjects();
   const inNewThreadHero = useContext(InNewThreadHero);
   const activeDraftProjects = useSyncExternalStore(
@@ -120,7 +122,7 @@ export function useProjects(): ReadonlyArray<EnvironmentProject> {
     extra.push({
       ...decodePaletteProject({
         id,
-        title: cardProjectLabel(card) || "Thread",
+        title: cardProjectLabel(card) || t("composer.thread"),
         workspaceRoot: card.workspace?.root || effectiveThreadCwd(card) || "/",
         defaultModelSelection: null,
         scripts: [],

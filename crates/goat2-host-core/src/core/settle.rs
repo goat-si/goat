@@ -12,11 +12,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use goat2_contracts::{ChildResultStatus, LogEvent, RunId, RunOutcome, ThreadCursor, ThreadId};
+use goat2_contracts::{LogEvent, RunId, RunOutcome, ThreadCursor, ThreadId};
 
 use super::actor::{Msg, wake_input};
 use super::{ChildOutcome, Host};
 use crate::store::StoreResult;
+use goat2_host_ports::core::restart_recovery_helpers::lost_child_result;
 
 const RECOVERY_PAGE_LINES: usize = 512;
 
@@ -66,7 +67,7 @@ pub(crate) async fn settle_interrupted_runs(host: &Host, settled: &[ThreadId]) -
             && store
                 .fold(parent)
                 .is_some_and(|fold| fold.last_run_outcome == Some(RunOutcome::Completed));
-        rewake_lost_wait_results(host, parent, completed).await;
+        rewake_lost_wait_results(host, parent, completed, u64::MAX).await;
     }
     // Parents are picked by having children at all, never by the card's running count: once the
     // store derives that from the children's cards (children with an active run), a child this
@@ -77,93 +78,92 @@ pub(crate) async fn settle_interrupted_runs(host: &Host, settled: &[ThreadId]) -
             continue;
         };
         for child_id in &fold.running_child_ids {
-            let (Some(child), Some(child_fold)) = (store.card(child_id), store.fold(child_id))
-            else {
-                continue;
-            };
-            // A run settled now is reported even if the child has queued follow-ups; otherwise
-            // a busy child reports after its next run.
-            let settled_now = restarted.contains(child_id);
-            // A child whose preparation failed holds its task until Retry: it stays running for
-            // the parent, which is told of the failure once (P1-01.7).
-            if !settled_now
-                && child_fold.active_run_id.is_none()
-                && !child_fold.queued_inputs.is_empty()
-                && child.workspace.as_ref().is_some_and(|w| {
-                    w.preparation == Some(goat2_contracts::WorktreePreparation::Failed)
-                })
-            {
-                super::child_preparation::resend_if_missing(host, &parent.id, child_id);
-                continue;
-            }
-            if !settled_now
-                && (child_fold.active_run_id.is_some() || !child_fold.queued_inputs.is_empty())
-            {
-                continue;
-            }
-            let registration = fold
-                .running_child_registrations
-                .iter()
-                .find(|r| r.child_thread_id == *child_id);
-            let never_started = registration
-                .and_then(|r| r.accepted_inputs_before)
-                .is_some_and(|before| child_fold.counters.inputs == before)
-                || (registration
-                    .and_then(|r| r.accepted_inputs_before)
-                    .is_none()
-                    && child_fold.counters.inputs == 0
-                    && child_fold.counters.runs == 0);
-            let status = if let Some(report) = &child_fold.report {
-                match &report.outcome {
-                    goat2_contracts::ThreadReportOutcome::Succeeded => ChildResultStatus::Completed,
-                    goat2_contracts::ThreadReportOutcome::Failed
-                    | goat2_contracts::ThreadReportOutcome::Blocked => ChildResultStatus::Failed,
-                    goat2_contracts::ThreadReportOutcome::Cancelled => {
-                        ChildResultStatus::Interrupted
-                    }
-                    goat2_contracts::ThreadReportOutcome::Unknown(_) => {
-                        ChildResultStatus::KnownUnknown
-                    }
-                }
-            } else if never_started {
-                ChildResultStatus::NotStarted
-            } else if settled_now {
-                ChildResultStatus::InterruptedByRestart
-            } else {
-                match child_fold.last_run_outcome {
-                    Some(RunOutcome::Completed) => ChildResultStatus::Completed,
-                    Some(RunOutcome::Failed) => ChildResultStatus::Failed,
-                    Some(RunOutcome::Interrupted) => ChildResultStatus::Interrupted,
-                    _ => ChildResultStatus::KnownUnknown,
-                }
-            };
-            host.send(
+            report_child(
+                host,
                 &parent.id,
-                Msg::ChildResult {
-                    outcome: ChildOutcome {
-                        child_thread_id: child_id.clone(),
-                        child_run_id: child_fold
-                            .report
-                            .as_ref()
-                            .map(|report| report.run_id.clone()),
-                        status,
-                        summary: goat2_host_kit::harness::restart_note::child_summary(
-                            child_fold.report.as_ref(),
-                            never_started,
-                            settled_now,
-                            &child.latest_answer_excerpt,
-                        ),
-                        cursor: ThreadCursor {
-                            epoch: child.epoch.clone(),
-                            seq: store.last_seq(child_id).unwrap_or(child.applied_seq),
-                        },
-                    },
-                    delivered_in_wait: false,
-                },
+                &fold,
+                child_id,
+                restarted.contains(child_id),
             );
         }
     }
     Ok(())
+}
+
+/// Tell a parent about a child whose result it never recorded.
+fn report_child(
+    host: &Host,
+    parent: &ThreadId,
+    fold: &goat2_contracts::Fold,
+    child_id: &ThreadId,
+    settled_now: bool,
+) {
+    let store = &host.inner.store;
+    let (Some(child), Some(child_fold)) = (store.card(child_id), store.fold(child_id)) else {
+        return;
+    };
+    // A run settled now is reported even if the child has queued follow-ups; otherwise
+    // a busy child reports after its next run. A child whose preparation failed holds its task until Retry: it stays running for
+    // the parent, which is told of the failure once (P1-01.7).
+    if !settled_now
+        && child_fold.active_run_id.is_none()
+        && !child_fold.queued_inputs.is_empty()
+        && child
+            .workspace
+            .as_ref()
+            .is_some_and(|w| w.preparation == Some(goat2_contracts::WorktreePreparation::Failed))
+    {
+        super::child_preparation::resend_if_missing(host, parent, child_id);
+        return;
+    }
+    if !settled_now && (child_fold.active_run_id.is_some() || !child_fold.queued_inputs.is_empty())
+    {
+        return;
+    }
+    let registration = fold
+        .running_child_registrations
+        .iter()
+        .find(|r| r.child_thread_id == *child_id);
+    let result = lost_child_result(&child, &child_fold, registration, settled_now);
+    host.send(
+        parent,
+        Msg::ChildResult {
+            outcome: ChildOutcome {
+                child_thread_id: child_id.clone(),
+                child_run_id: result.run_id,
+                status: result.status,
+                summary: result.summary,
+                cursor: ThreadCursor {
+                    epoch: child.epoch.clone(),
+                    seq: store.last_seq(child_id).unwrap_or(child.applied_seq),
+                },
+            },
+            only_if_running: true,
+        },
+    );
+}
+
+/// What a restart does for one thread, for a thread whose log was out of use and is written again
+/// up to head (#7241): results its children sent meanwhile were lost, and so was its own when its
+/// parent was stopped too.
+pub(crate) async fn settle_recovered(host: Host, id: ThreadId, head: u64) {
+    let store = host.inner.store.clone();
+    // A child that is not busy has sent its result already, so that one is recorded before this.
+    let quiet = |child: &&ThreadId| host.runtime_of(child).is_none_or(|rt| !rt.busy);
+    if let Some(fold) = store.fold(&id) {
+        let completed = fold.last_run_outcome == Some(RunOutcome::Completed);
+        for child in fold.running_child_ids.iter().filter(quiet) {
+            report_child(&host, &id, &fold, child, false);
+        }
+        rewake_lost_wait_results(&host, &id, completed, head + 1).await;
+    }
+    if let Some(parent) = store.card(&id).and_then(|card| card.parent)
+        && let Some(fold) = store.fold(&parent.thread_id)
+        && fold.running_child_ids.contains(&id)
+        && quiet(&&id)
+    {
+        report_child(&host, &parent.thread_id, &fold, &id, false);
+    }
 }
 
 /// Wakes the actors with queued work as recovery ends; their runs start once the barrier opens.
@@ -211,15 +211,15 @@ pub(crate) fn resume_queued_runs(host: &Host, settled: &[ThreadId]) {
     }
 }
 
-/// Visit the durable tail newest first. None signals the end of retained history.
+/// Visit the durable lines below seq before, newest first. None signals the end of retained history.
 async fn scan_back<T: Send + 'static>(
     host: &Host,
     id: &ThreadId,
+    mut before: u64,
     mut visit: impl FnMut(Option<LogEvent>) -> Option<T> + Send + 'static,
 ) -> StoreResult<Option<T>> {
     let (store, id) = (host.inner.store.clone(), id.clone());
     tokio::task::spawn_blocking(move || {
-        let mut before = u64::MAX;
         loop {
             let (page, more, first) = store.read_page_cursor(&id, before, RECOVERY_PAGE_LINES)?;
             if let Some(found) = page
@@ -253,7 +253,7 @@ pub(super) async fn previous_run(host: &Host, id: &ThreadId) -> StoreResult<Opti
     let mut pending = HashMap::<_, (_, Option<String>)>::new();
     let mut tools = HashMap::new();
     let mut warn = false;
-    scan_back(host, id, move |event| {
+    scan_back(host, id, u64::MAX, move |event| {
         let Some(event) = event else {
             return latest.take().map(|id| (id, warn));
         };
@@ -323,9 +323,9 @@ pub(super) async fn previous_run(host: &Host, id: &ThreadId) -> StoreResult<Opti
 }
 
 /// A completed parent's live wait may have consumed results before its last finish.
-async fn rewake_lost_wait_results(host: &Host, parent: &ThreadId, completed: bool) {
+async fn rewake_lost_wait_results(host: &Host, parent: &ThreadId, completed: bool, before: u64) {
     let mut after = Vec::new();
-    let Ok(Some(mut events)) = scan_back(host, parent, move |event| {
+    let Ok(Some(mut events)) = scan_back(host, parent, before, move |event| {
         let event = event?;
         if matches!(
             (&event, completed),

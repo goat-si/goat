@@ -15,6 +15,7 @@ impl AcpEngineFactory {
             probe: false,
             suppress_instance_notifications: false,
             text_generation: false,
+            disposable: None,
             probe_config: Arc::default(),
             deferred_finalize: DEFERRED_FINALIZE_DEBOUNCE,
             background_command_hold: BACKGROUND_COMMAND_HOLD,
@@ -117,6 +118,13 @@ impl AcpEngineFactory {
     pub(crate) fn for_text_generation(mut self) -> Self {
         self.probe = true;
         self.text_generation = true;
+        self
+    }
+
+    /// The session it starts is made for one answer: it is recorded as `owner`'s as soon as it has an
+    /// id ([AcpFlavor::disposable_session_opened]).
+    pub(crate) fn for_disposable(mut self, owner: &crate::disposable::DisposableOwner) -> Self {
+        self.disposable = Some(owner.clone());
         self
     }
 

@@ -270,6 +270,7 @@ impl Store {
             Err((renamed, error)) => {
                 if renamed {
                     slot.health = Health::Poisoned(format!("purge failed after rename: {error}"));
+                    slot.swap_uncertain = true;
                     slot.subs.clear();
                 }
                 return Err(error);

@@ -242,6 +242,9 @@ impl Goat2PhoneEngine {
                 .await
             {
                 receipts.push(refusal_receipt(idx, method, &guard_err));
+                if let Some(old) = last_image.take() {
+                    forget_picture(&mut receipts, &old.image_ref);
+                }
                 let overall_effect = if guard_err.effect() == Effect::Unknown {
                     Effect::Unknown
                 } else if any_started {
@@ -391,8 +394,10 @@ impl Goat2PhoneEngine {
                     step_receipt.insert("value".into(), reply.value.clone());
                     receipts.push(Value::Object(step_receipt));
 
-                    if let Some(img) = reply.image.take() {
-                        last_image = Some(img);
+                    if let Some(img) = reply.image.take()
+                        && let Some(old) = last_image.replace(img)
+                    {
+                        forget_picture(&mut receipts, &old.image_ref);
                     }
 
                     // Update snapshot/foreground tracking.
@@ -468,6 +473,9 @@ impl Goat2PhoneEngine {
                         any_started = true;
                     }
                     receipts.push(refusal_receipt(idx, method, &err));
+                    if let Some(old) = last_image.take() {
+                        forget_picture(&mut receipts, &old.image_ref);
+                    }
                     let overall_effect = if is_unknown {
                         Effect::Unknown
                     } else if any_started {
@@ -526,8 +534,11 @@ impl Goat2PhoneEngine {
                     .unwrap_or_else(|_| Err(closing_read_too_slow()));
                 match closing {
                     Ok(mut reply) => {
-                        if let Some(image) = reply.image.take() {
-                            last_image = Some(image);
+                        if let Some(image) = reply.image.take()
+                            && let Some(old) = last_image.replace(image)
+                            && let Some(steps) = payload["steps"].as_array_mut()
+                        {
+                            forget_picture(steps, &old.image_ref);
                         }
                         if let Some(obj) = reply.value.as_object_mut() {
                             obj.remove("targetRef");
@@ -665,6 +676,23 @@ impl Goat2PhoneEngine {
             self.require_input_budget(ctx, &binding.device_id)?;
         }
         Ok(())
+    }
+}
+
+/// A batch carries its last picture only. A step whose picture gave way says so, and no longer names
+/// a ref that nothing resolves.
+fn forget_picture(receipts: &mut [Value], image_ref: &str) {
+    for receipt in receipts {
+        let Some(value) = receipt.get_mut("value").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        if value.get("imageRef").and_then(Value::as_str) == Some(image_ref) {
+            value.remove("imageRef");
+            value.insert(
+                "imageOmitted".into(),
+                json!("a batch attaches only its last picture; observe outside the batch to keep each one"),
+            );
+        }
     }
 }
 

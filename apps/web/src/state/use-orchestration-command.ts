@@ -13,9 +13,7 @@ import { AsyncResult } from "effect/reactivity";
 
 import { readEnvironmentScope } from "./session";
 import { useAtomCommand } from "./use-atom-command";
-
-export const ORCHESTRATION_OPERATE_DENIED_MESSAGE =
-  "This connection cannot change threads or projects.";
+import { webT } from "../i18n/index.ts";
 
 export function useOrchestrationCommand<W extends { readonly environmentId: EnvironmentId }, A, E>(
   command: AtomCommand<W, A, E>,
@@ -28,7 +26,7 @@ export function useOrchestrationCommand<W extends { readonly environmentId: Envi
         Cause.fail(
           new EnvironmentAuthorizationError({
             requiredScope: AuthOrchestrationOperateScope,
-            message: ORCHESTRATION_OPERATE_DENIED_MESSAGE,
+            message: webT("appError.changeNotAllowed"),
           }),
         ),
       );

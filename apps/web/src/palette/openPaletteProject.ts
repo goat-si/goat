@@ -1,6 +1,7 @@
 import type { MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import type { PaletteHostPort } from "./palettePort.ts";
+import { webT } from "../i18n/index.ts";
 
 /** Request keys of opens and creates whose outcome is unknown (the link dropped after sending), by machine, command and
  * folder: adding the same folder again sends the same key, so the host replays what it did instead of doing it twice
@@ -33,7 +34,7 @@ export async function openPaletteProject(client: Pick<HostClient, "command">, wo
   const create = async (title: string) => {
     const created = await keyedCommand(client, { type: "create_project", title, workspaceRoot, createWorkspaceRootIfMissing: true, ...on }, machine);
     if (created.ok && created.value?.projectCreated) return { project: created.value.projectCreated, created: true };
-    return { error: created.error?.message ?? "The host did not take this." };
+    return { error: created.error?.message ?? webT("app.hostRefused") };
   };
   // A Create & Add whose outcome is unknown is sent again first, under its key, so the host answers what it did
   // (an open in between could find the new folder and leave that create unresolved).
@@ -42,7 +43,7 @@ export async function openPaletteProject(client: Pick<HostClient, "command">, wo
   const opened = r.ok ? r.value?.projectOpened : undefined;
   if (opened) return opened;
   if (options?.createIfMissing && r.error?.code === "not_found" && r.error.reason === "workspace_root_not_found") return create(options.title);
-  return { error: r.error?.message ?? "The host did not take this." };
+  return { error: r.error?.message ?? webT("app.hostRefused") };
 }
 
 export function __resetPaletteProjectKeysForTests(): void {

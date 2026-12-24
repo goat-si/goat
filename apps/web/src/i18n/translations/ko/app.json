@@ -55,5 +55,11 @@
   "app.hostStartRelaunchHint": "문제를 해결한 뒤 GOAT를 종료하고 다시 열어 다시 시도하세요.",
   "app.loading": "불러오는 중…",
   "app.loadingBots": "봇을 불러오는 중…",
-  "app.reload": "다시 불러오기"
+  "app.reload": "다시 불러오기",
+  "app.spinner": "불러오는 중",
+  "app.toast.copyError": "오류 복사",
+  "app.toast.copyFailed": "복사하지 못했어요",
+  "app.toast.dismiss": "알림 닫기",
+  "app.toast.errorCopied": "오류를 복사했어요",
+  "app.toast.showDetails": "세부 정보 보기"
 }

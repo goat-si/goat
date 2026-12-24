@@ -11,7 +11,7 @@
   appearance: none;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   color: var(--goat2-ink, #0D0D0D);
   cursor: pointer;
@@ -78,7 +78,7 @@
   align-items: center;
   background: var(--goat2-surface-subtle, #FAFAFA);
   border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   color: var(--goat2-ink-secondary, #3C3C3C);
   display: inline-flex;
@@ -92,7 +92,7 @@
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   cursor: pointer;
   display: flex;
@@ -112,7 +112,7 @@
   appearance: none;
   background: var(--goat2-input-bg, #EDEDED);
   border: none;
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   color: var(--goat2-faint, #8F8F8F);
   cursor: pointer;
@@ -130,7 +130,7 @@
 }
 .bh-kbd {
   border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 4px;
+  border-radius: max(0px, calc(var(--radius-mark) - 2px));
   color: var(--goat2-muted, #5D5D5D);
   font-size: 12px;
   line-height: 16px;
@@ -139,10 +139,8 @@
 }
 
 .bh-pinned-frame {
-  border-bottom: 1px solid var(--goat2-border, #ECECEC);
   flex-shrink: 0;
-  margin-bottom: 4px;
-  padding-bottom: 8px;
+  padding-bottom: 12px;
 }
 .bh-tile { position: relative; }
 /* A quarter of the row (four per row in the default sidebar), but never narrower than --bh-tile-min (the grid sets it
@@ -159,7 +157,7 @@
   --face-surface: var(--goat2-sidebar, var(--surface-sidebar, #F6F6F8));
   align-items: center;
   border: 1px solid transparent;
-  border-radius: 12px;
+  border-radius: var(--radius-row);
   box-sizing: border-box;
   cursor: pointer;
   display: flex;
@@ -176,18 +174,21 @@
   --face-surface: var(--goat2-selected-strong, #EFEFF0);
   background: var(--goat2-selected-strong, #EFEFF0);
   border-color: var(--border-bevel-inner, rgb(0 0 0 / 9.2%));
-  border-radius: 12px;
+  border-radius: var(--radius-row);
 }
 .bh-tile-face { height: 44px; position: relative; width: 44px; }
+/* Two lines before a name is cut: most names are two words. */
 .bh-tile-name {
   color: var(--goat2-muted, #5D5D5D);
+  display: -webkit-box;
   font-size: 12px;
   line-height: 1.5;
   max-width: 100%;
   overflow: hidden;
-  padding: 0 2px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: break-word;
+  text-align: center;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 .bh-tile-main[data-selected="true"] .bh-tile-name { color: var(--goat2-ink, #0D0D0D); font-weight: 600; }
 
@@ -237,14 +238,43 @@
 /* A running bot steps back in weight and ink, never in opacity (DESIGN.md §8.1). */
 .bh-row-main[data-bot-state="working"] .bh-row-name { font-weight: 400; }
 .bh-row-main[data-bot-state="working"][data-selected="false"] .bh-row-name { color: var(--fg-muted); }
+/* Name over line, and the time or state at the end of both. */
+.bh-row-body {
+  align-items: center;
+  column-gap: 10px;
+  display: grid;
+  flex: 1 1 0%;
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-width: 0;
+  row-gap: 2px;
+}
+.bh-row-body > :first-child { grid-column: 1; grid-row: 1; }
+.bh-row-body > .bh-row-meta { grid-column: 2; grid-row: 1 / 3; }
 .bh-row-line {
   color: var(--fg-faint);
+  display: flex;
   font-size: 12px;
+  grid-column: 1;
+  grid-row: 2;
   line-height: 16px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  min-width: 0;
+}
+.bh-row-line-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* While Pin shows, the line runs to the row's end and keeps the button's own width free there: its label in any language,
+   its icon (12px), gap (4px), padding and border (18px), and 6px of air. The name keeps its place, and the time lies under Pin. */
+.bh-row-line::after {
+  content: attr(data-pin-label);
+  display: none;
+  flex-shrink: 0;
+  height: 16px;
+  margin-inline-start: auto;
+  padding-inline-start: calc(12px + 4px + 18px + 6px);
+  visibility: hidden;
   white-space: nowrap;
 }
+.bh-row:is(:hover, :focus-within) .bh-row-line { grid-column: 1 / -1; }
+.bh-row:is(:hover, :focus-within) .bh-row-line::after { display: block; }
+.bh-row:is(:hover, :focus-within) .bh-row-meta { visibility: hidden; }
 .bh-row-meta {
   align-items: center;
   color: var(--goat2-muted, #5D5D5D);
@@ -276,6 +306,9 @@
 .bh-row:is(:hover, :focus-within) :is(.bh-row-meta .bh-dot, .bh-row-title [data-proactive-attention-dot]) { visibility: hidden; }
 @media (hover: none) {
   .bh-row .bh-row-face-marks { display: flex; }
+  .bh-row .bh-row-line { grid-column: 1 / -1; }
+  .bh-row .bh-row-line::after { display: block; }
+  .bh-row .bh-row-meta { visibility: hidden; }
   .bh-row :is(.bh-row-meta .bh-dot, .bh-row-title [data-proactive-attention-dot]) { visibility: hidden; }
 }
 /* UX audit R5: in a narrow row the bot's name wins; its Needs you / Working state keeps only its dot or icon, with the
@@ -297,7 +330,7 @@
   appearance: none;
   background: var(--goat2-canvas, #FFFFFF);
   border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   color: var(--goat2-ink, #0D0D0D);
   cursor: pointer;
   display: inline-flex;
@@ -322,7 +355,7 @@
 .bh-card {
   background: var(--surface-code-well, var(--goat2-canvas, #FFFFFF));
   border: 1px solid var(--border-subtle, var(--goat2-border, #ECECEC));
-  border-radius: 16px;
+  border-radius: var(--radius-card);
   box-sizing: border-box;
 }
 /* INV-03: Chips nested inside cards use tonal fill only (zero nested pill border). */
@@ -335,12 +368,14 @@
 }
 
 /* Connect Hub ------------------------------------------------------------------------------------------------ */
-.bh-hub { display: flex; flex-direction: column; overflow: hidden; }
+/* The sidebar's foot: plain rows, no frame. */
+.bh-card.bh-hub { background: transparent; border-color: transparent; display: flex; flex-direction: column; overflow: hidden; }
 .bh-hub-row {
   align-items: center;
   appearance: none;
   background: transparent;
   border: none;
+  border-radius: var(--radius-control);
   box-sizing: border-box;
   color: var(--goat2-ink, #0D0D0D);
   cursor: pointer;
@@ -356,7 +391,6 @@
   transition: background-color 120ms ease;
   width: 100%;
 }
-.bh-hub-row + .bh-hub-row { border-top: 1px solid var(--goat2-line, #F0F0F0); }
 .bh-hub-row:hover { background: var(--goat2-surface-muted, #F3F3F3); }
 .bh-hub-row:focus-visible { outline: 2px solid var(--goat2-focus-ring, #0169CC); outline-offset: -2px; }
 .bh-hub-icon {
@@ -472,7 +506,7 @@
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   color: var(--fg-muted);
   cursor: pointer;
   font-family: var(--font-sans);
@@ -488,7 +522,7 @@
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 7px;
+  border-radius: calc(var(--radius-mark) + 1px);
   color: var(--goat2-muted, #5D5D5D);
   cursor: pointer;
   display: inline-flex;
@@ -513,7 +547,7 @@
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 7px;
+  border-radius: calc(var(--radius-mark) + 1px);
   color: var(--goat2-muted, #5D5D5D);
   cursor: pointer;
   display: inline-flex;
@@ -635,7 +669,7 @@ button.bh-group-row:hover { background: var(--goat2-surface-muted, #F3F3F4); }
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   color: var(--fg-link);
   cursor: pointer;
   display: inline-flex;
@@ -693,7 +727,7 @@ button.bh-group-row:hover .bh-row-chevron { color: var(--goat2-muted, #5D5D5D); 
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   color: var(--goat2-muted, #5D5D5D);
   cursor: pointer;
   display: inline-flex;
@@ -783,7 +817,7 @@ button.bh-group-row:focus-visible,
   align-items: center;
   background: var(--goat2-canvas, #FFFFFF);
   border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   color: var(--goat2-ink, #0D0D0D);
   display: inline-flex;
@@ -800,7 +834,7 @@ button.bh-group-row:focus-visible,
 .bh-search-field {
   align-items: center;
   background: var(--goat2-input-bg, #EDEDED);
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   color: var(--goat2-muted, #5D5D5D);
   display: flex;
@@ -832,7 +866,7 @@ button.bh-group-row:focus-visible,
 .bh-input::placeholder { color: var(--goat2-faint, #8F8F8F); opacity: 1; }
 .bh-file-row {
   align-items: center;
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   display: flex;
   gap: 10px;
   min-height: 44px;
@@ -844,7 +878,7 @@ button.bh-group-row:focus-visible,
   align-items: center;
   background: var(--goat2-surface-subtle, #FAFAFA);
   border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   color: var(--goat2-ink-secondary, #3C3C3C);
   display: inline-flex;
@@ -1009,7 +1043,7 @@ button.bh-group-row:focus-visible,
   align-items: center;
   background: var(--goat2-surface-subtle, #FAFAFA);
   border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   color: var(--goat2-ink, #0D0D0D);
   display: flex;
@@ -1074,7 +1108,7 @@ button.bh-group-row:focus-visible,
   appearance: none;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: calc(var(--radius-mark) + 1px);
   box-sizing: border-box;
   color: var(--goat2-muted, #5D5D5D);
   cursor: pointer;
@@ -1208,7 +1242,7 @@ button.bh-group-row:focus-visible,
   .bh-section-action, .bh-section-icon-btn, .bh-group-row, .bh-group-footer, .bh-inline-link, .bh-row-chevron, .bh-icon-dismiss,
   .bh-worker-open, .bh-worker-fold-btn, .bh-worker-fold-chevron { transition: none; }
 }
-/* Activity at a glance (BotActivityBuckets): four quiet counts above the bot's lists. */
+/* Activity at a glance (BotActivityBuckets): quiet counts above the bot's lists, none for zero. */
 .bh-activity-buckets {
   display: flex;
   flex-wrap: wrap;
@@ -1218,6 +1252,15 @@ button.bh-group-row:focus-visible,
   padding: 0;
 }
 .bh-activity-buckets > li { display: inline-flex; }
+/* What this host cannot do, said once and quietly after everything it can (order: the panel body is a flex column). */
+.bh-inspector-footnote {
+  color: var(--fg-faint);
+  font-size: 12px;
+  line-height: 16px;
+  margin: 0;
+  order: 1;
+  padding-inline: 4px;
+}
 /* A toggle: pressing a count filters the lists to it (#7221). */
 .bh-activity-bucket {
   align-items: center;
@@ -1274,7 +1317,7 @@ button.bh-group-row:focus-visible,
   appearance: none;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 16px;
+  border-radius: var(--radius-card);
   cursor: pointer;
   display: inline-flex;
   position: relative;
@@ -1296,7 +1339,7 @@ button.bh-group-row:focus-visible,
   inset-block-end: 0;
   background: var(--surface-popover);
   padding-inline: 0.25rem;
-  border-radius: 0.25rem;
+  border-radius: max(0px, calc(var(--radius-mark) - 2px));
   white-space: nowrap;
   color: var(--goat2-muted, #5D5D5D);
   font-size: 12px;
@@ -1315,7 +1358,7 @@ button.bh-group-row:focus-visible,
 .bh-inspector-face-popover {
   background: var(--goat2-popover, #FFFFFF);
   border: 1px solid var(--goat2-card-border, var(--goat2-border, #ECECEC));
-  border-radius: 14px;
+  border-radius: var(--radius-menu);
   box-shadow: var(--goat2-shadow-popover, 0 12px 32px rgb(0 0 0 / 16%));
   box-sizing: border-box;
   margin-top: 8px;
@@ -1342,7 +1385,7 @@ button.bh-group-row:focus-visible,
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   color: var(--goat2-muted, #5D5D5D);
   cursor: pointer;
   font: inherit;
@@ -1361,7 +1404,7 @@ button.bh-group-row:focus-visible,
   align-items: center;
   background: var(--surface-code-well, var(--goat2-surface-subtle, #FAFAFA));
   border: 1px solid var(--border-subtle, var(--goat2-border, #ECECEC));
-  border-radius: 16px;
+  border-radius: var(--radius-card);
   display: flex;
   gap: 12px;
   padding: 10px 12px;
@@ -1380,31 +1423,15 @@ button.bh-group-row:focus-visible,
   gap: 8px;
   min-width: 0;
 }
-.bh-face-state-strip,
-.bh-face-style-row {
-  display: flex;
+/* The picker's choices use the shared segmented control (app.css .goat2-segmented); long sets wrap inside the track. */
+.bh-face-choice {
+  align-self: flex-start;
   flex-wrap: wrap;
-  gap: 4px;
 }
-.bh-face-state-chip {
-  appearance: none;
-  background: var(--goat2-canvas, #FFFFFF);
-  border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 999px;
-  color: var(--goat2-muted, #5D5D5D);
-  cursor: pointer;
-  font: inherit;
+.bh-face-ai-active-model {
+  color: var(--fg-muted);
   font-size: 12px;
-  font-weight: 500;
   line-height: 16px;
-  padding: 3px 8px;
-  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
-}
-.bh-face-state-chip:hover { color: var(--goat2-ink, #0D0D0D); }
-.bh-face-state-chip[aria-pressed="true"] {
-  background: var(--goat2-ink, #0D0D0D);
-  border-color: var(--goat2-ink, #0D0D0D);
-  color: var(--goat2-primary-ink, #FFFFFF);
 }
 .bh-face-section-label {
   color: var(--goat2-muted, #5D5D5D);
@@ -1422,7 +1449,7 @@ button.bh-group-row:focus-visible,
   appearance: none;
   background: var(--goat2-surface-subtle, #FAFAFA);
   border: 1px solid transparent;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   box-sizing: border-box;
   cursor: pointer;
   display: flex;
@@ -1464,7 +1491,7 @@ button.bh-group-row:focus-visible,
 .bh-face-ai-textarea {
   background: var(--goat2-surface-subtle, #FAFAFA);
   border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   color: var(--goat2-ink, #0D0D0D);
   font: inherit;
@@ -1475,7 +1502,6 @@ button.bh-group-row:focus-visible,
   width: 100%;
 }
 .bh-face-ai-textarea:focus-visible,
-.bh-face-state-chip:focus-visible,
 .bh-face-shape-btn:focus-visible,
 .bh-face-color-swatch:focus-visible,
 .bh-face-upload-drop:focus-visible {
@@ -1503,7 +1529,7 @@ button.bh-group-row:focus-visible,
 .bh-face-ai-empty {
   background: var(--goat2-surface-subtle, #FAFAFA);
   border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   color: var(--goat2-muted, #5D5D5D);
   display: flex;
   flex-direction: column;
@@ -1517,7 +1543,7 @@ button.bh-group-row:focus-visible,
   align-items: center;
   background: var(--goat2-surface-subtle, #FAFAFA);
   border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 12px;
+  border-radius: var(--radius-row);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1538,7 +1564,7 @@ button.bh-group-row:focus-visible,
   align-items: center;
   background: var(--goat2-surface-subtle, #FAFAFA);
   border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 12px;
+  border-radius: var(--radius-row);
   display: flex;
   gap: 12px;
   padding: 10px 12px;
@@ -1553,7 +1579,7 @@ button.bh-group-row:focus-visible,
   appearance: none;
   background: var(--goat2-surface-subtle, #FAFAFA);
   border: 1.5px dashed var(--goat2-border-strong, #DADADA);
-  border-radius: 12px;
+  border-radius: var(--radius-row);
   color: var(--goat2-ink, #0D0D0D);
   cursor: pointer;
   display: flex;

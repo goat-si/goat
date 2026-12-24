@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
+import si.goat.mobile.core.copyWhileShared
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.navigation.GoatThreadRef
 
@@ -199,7 +200,7 @@ object GitActionStateStore {
     }
 
     fun clearAllForTest() {
-        val existing = runners.values.toList()
+        val existing = runners.values.copyWhileShared()
         runners.clear()
         writeStores.clear()
         folders.clear()

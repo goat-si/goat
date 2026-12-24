@@ -192,7 +192,7 @@ export function GrokAuthSection({
                 width: "100%",
                 height: 28,
                 paddingInline: 8,
-                borderRadius: 8,
+                borderRadius: "calc(var(--radius-control) - 2px)",
                 boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
                 opacity: busy ? 0.6 : 1,
                 ...text(13),
@@ -226,7 +226,7 @@ export function GrokAuthSection({
           style={{
             alignItems: "center",
             backgroundColor: "var(--goat2-banner-info-bg, #F4F7FE)",
-            borderRadius: 8,
+            borderRadius: "calc(var(--radius-control) - 2px)",
             display: "flex",
             gap: 8,
             paddingBlock: 8,

@@ -49,6 +49,20 @@ function isolateInlineCode(node: HastNode): void {
   node.children?.forEach(isolateInlineCode);
 }
 
+// Korean words stay whole; Japanese and Chinese have no spaces, so a text with them wraps between any two characters.
+const isKoreanOnly = (prose: string) =>
+  /[가-힣]/.test(prose) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(prose);
+
+function markHangul(node: HastNode): void {
+  node.properties = { ...node.properties, "data-hangul": "" };
+}
+
+/** Marks each item on its own, nested ones included, so one Chinese item does not change its Korean neighbours. */
+function markKoreanItems(node: HastNode): void {
+  if (node.tagName === "li" && isKoreanOnly(proseText(node))) markHangul(node);
+  node.children?.forEach(markKoreanItems);
+}
+
 /**
  * Gives each top-level block the direction of its own words, so an Arabic or
  * Hebrew reply reads right to left beside English ones. Lines inside a list or
@@ -61,10 +75,8 @@ export function rehypeTextDirection() {
       if (block.type !== "element" || block.tagName === "pre") continue;
       const prose = proseText(block);
       const dir = textDirection(prose);
-      // Keep Korean words together without applying a space-based wrapping policy to Japanese or Chinese.
-      if (block.tagName === "p" && /[가-힣]/.test(prose) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(prose)) {
-        block.properties = { ...block.properties, "data-hangul": "" };
-      }
+      if (block.tagName === "p" && isKoreanOnly(prose)) markHangul(block);
+      if (block.tagName === "ul" || block.tagName === "ol") markKoreanItems(block);
       if (dir) block.properties = { ...block.properties, dir };
     }
     isolateInlineCode(tree);

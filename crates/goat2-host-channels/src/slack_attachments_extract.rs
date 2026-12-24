@@ -21,6 +21,7 @@ use crate::slack_native::attachments::parse_slack_files;
 use goat2_contracts::{
     ChatAttachment, ItemId, LogEvent, LogLine, NotifyKind, RequestId, TurnItem, TurnItemBody,
 };
+use goat2_host_kit::inline_marks::strip_inline_marks;
 
 /// Extracted attachment download references and pre-rejected notices from one Slack envelope.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -287,6 +288,7 @@ pub fn classify_sidecar_event(event: &Value) -> SlackSidecarDirective {
 /// Extracted outbound notifications, run status, and request cards from thread log lines.
 #[derive(Debug, Default)]
 pub struct SlackThreadScanItems {
+    /// Without inline mark syntax: no channel draws it.
     pub replies: Vec<(u64, ReplyLine)>,
     pub resolved: Vec<RequestId>,
     pub filed: HashMap<ItemId, TurnItem>,
@@ -299,7 +301,7 @@ pub fn collect_slack_scan_items(lines: &[LogLine]) -> SlackThreadScanItems {
             LogEvent::UserNotified(n) if !n.text.trim().is_empty() => out.replies.push((
                 line.seq,
                 ReplyLine {
-                    text: n.text.clone(),
+                    text: strip_inline_marks(&n.text).into_owned(),
                     is_result: n.kind == NotifyKind::Result,
                     run_id: n.run_id.as_ref().map(|r| r.as_str().to_owned()),
                 },
@@ -333,6 +335,29 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::path::PathBuf;
+
+    #[test]
+    fn a_reply_for_a_channel_has_no_mark_syntax() {
+        let line = |seq: u64, text: &str| {
+            let event = json!({"type": "user.notified", "kind": "result", "text": text});
+            LogLine::new(
+                seq,
+                "2026-12-24T00:00:00Z",
+                serde_json::from_value(event).unwrap(),
+            )
+        };
+        let lines = [
+            line(
+                1,
+                ":mark[**배포** 완료]{rank=1 tone=good}\n- :mark[2 tests]{rank=3}",
+            ),
+            line(2, "```\n:mark[x]{rank=1}\n```"),
+        ];
+        let (replies, last) = crate::unified_runtime::extract_reply_texts(&lines, 0);
+        assert_eq!(last, 2);
+        assert_eq!(replies[0].1, "**배포** 완료\n- 2 tests");
+        assert_eq!(replies[1].1, "```\n:mark[x]{rank=1}\n```");
+    }
 
     #[test]
     fn extracts_routed_attachments_raw_files_and_rejected_notices() {

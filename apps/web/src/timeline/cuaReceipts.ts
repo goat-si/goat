@@ -1,7 +1,9 @@
 // Extracts concise single-line Computer Use approval receipts and Esc emergency-stop
 // history entries from a thread's log lines (zero inline approval cards in chat).
 import type { LogLine, RequestOpened, RequestOutcome } from "../host/wire.ts";
-import { webT } from "../i18n/index.ts";
+import { webT, type WebLocale } from "../i18n/index.ts";
+import "../i18n/groups/workerSteps.ts";
+import { uiDateTimeFormat } from "../uiDateTime.ts";
 import type { ComputerUseReceiptDecision } from "../cua/cuaCopy.ts";
 
 export type ComputerUseHistoryEntry =
@@ -56,21 +58,21 @@ export function cuaHistoryEntryAttachmentId(entryId: string): string {
   return full.length <= 256 ? full : full.slice(0, 256);
 }
 
-export function cuaHistoryEntryTitle(entry: ComputerUseHistoryEntry): string {
+export function cuaHistoryEntryTitle(entry: ComputerUseHistoryEntry, locale?: WebLocale): string {
   if (entry.kind === "esc_stop") {
     return entry.targetSummary && entry.targetSummary.trim().length > 0
-      ? `Stopped computer use · ${entry.targetSummary.trim()}`
-      : "Stopped computer use";
+      ? webT("cua.escStop.historyLineWithTarget", { target: entry.targetSummary.trim() }, locale)
+      : webT("cua.escStop.historyLine", undefined, locale);
   }
   switch (entry.decision) {
     case "allowed_once":
-      return `Allowed ${entry.target} once`;
+      return webT("workerSteps.receipt.allowedOnce", { target: entry.target }, locale);
     case "always_allowed":
-      return `Always allowed ${entry.target}`;
+      return webT("workerSteps.receipt.alwaysAllowed", { target: entry.target }, locale);
     case "denied":
-      return `Denied ${entry.target}`;
+      return webT("workerSteps.receipt.denied", { target: entry.target }, locale);
     case "cancelled":
-      return `Dismissed ${entry.target} request`;
+      return webT("workerSteps.receipt.cancelled", { target: entry.target }, locale);
   }
 }
 
@@ -121,14 +123,7 @@ function extractEscStopTargetSummary(request: RequestOpened | undefined): string
 function formatReceiptTime(at: string): string | null {
   const parsed = Date.parse(at);
   if (!Number.isFinite(parsed)) return null;
-  try {
-    return new Date(parsed).toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  } catch {
-    return null;
-  }
+  return uiDateTimeFormat({ hour: "2-digit", minute: "2-digit" }).format(parsed);
 }
 
 export interface ComputerUseHistoryTracker {

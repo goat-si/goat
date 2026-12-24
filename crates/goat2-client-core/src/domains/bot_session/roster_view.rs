@@ -244,7 +244,7 @@ fn layout_input(
             .map(|entry| BotRosterRow {
                 key: entry.key.clone(),
                 is_main: entry.is_main,
-                activity: entry.activity,
+                last_activity_at_ms: entry.last_activity_at_ms,
             })
             .collect(),
         pinned_keys: request.pinned_keys.clone(),

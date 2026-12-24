@@ -1,7 +1,6 @@
 //! OSC 7501 Program State Protocol streaming parser, sanitizer, and bounded LRU store (`Part 8-3 §4.1`).
 //!
-//! Supports both the pinned `herdr-core 0.1.22` key=value grammar (`]7501;state=...`, `]7501;clear`,
-//! `]7501;?`) and structured JSON payloads (`]7501;{...}`), as well as host-boundary ingestion of
+//! Supports key=value frames (`]7501;state=...`, `]7501;clear`, `]7501;?`, fields split by `;` or `:`, see [kv]) and structured JSON payloads (`]7501;{...}`), as well as host-boundary ingestion of
 //! `herdr-core` `status` events. Enforces strict anti-DoS caps, discards C0/DEL/C1 control chars,
 //! strips Unicode Bidi chars, expires previous state on `OSC 133;A`, and yields to explicit active
 //! native agent self-reported status.
@@ -10,6 +9,8 @@ use std::collections::{HashMap, VecDeque};
 
 use serde::Deserialize;
 use serde_json::Value;
+
+mod kv;
 
 pub const OSC_MAX_RAW_BYTES: usize = 4096;
 pub const OSC_MAX_MESSAGE_BYTES: usize = 2048;
@@ -485,7 +486,7 @@ fn parse_7501_payload(payload: &[u8]) -> Osc7501Event {
     if trimmed.starts_with('{') {
         return parse_7501_json(trimmed.as_bytes());
     }
-    parse_7501_kv(trimmed)
+    kv::parse(trimmed)
 }
 
 fn parse_7501_json(bytes: &[u8]) -> Osc7501Event {
@@ -504,55 +505,6 @@ fn parse_7501_json(bytes: &[u8]) -> Osc7501Event {
         raw.progress,
         raw.revision,
     )
-}
-
-fn parse_7501_kv(text: &str) -> Osc7501Event {
-    let mut state: Option<&str> = None;
-    let mut blocked_kind: Option<&str> = None;
-    let mut id: Option<&str> = None;
-    let mut title: Option<&str> = None;
-    let mut message: Option<&str> = None;
-    let mut progress: Option<u64> = None;
-    let mut revision: Option<u64> = None;
-
-    for part in text.split(';') {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
-        }
-        if part == "clear" {
-            state = Some("clear");
-            continue;
-        }
-        let Some((key, val)) = part.split_once('=') else {
-            return Osc7501Event::Rejected(OscParseRejectReason::InvalidSyntax);
-        };
-        match key.trim() {
-            "state" => state = Some(val.trim()),
-            "kind" | "blockedKind" | "blocked_kind" => blocked_kind = Some(val.trim()),
-            "id" => id = Some(val),
-            "title" => title = Some(val),
-            "msg" | "message" => message = Some(val),
-            "progress" => {
-                let Ok(n) = val.trim().parse::<u64>() else {
-                    return Osc7501Event::Rejected(OscParseRejectReason::InvalidProgress);
-                };
-                progress = Some(n);
-            }
-            "rev" | "revision" => {
-                let Ok(n) = val.trim().parse::<u64>() else {
-                    return Osc7501Event::Rejected(OscParseRejectReason::InvalidRevision);
-                };
-                revision = Some(n);
-            }
-            _ => {}
-        }
-    }
-
-    let Some(state) = state else {
-        return Osc7501Event::Rejected(OscParseRejectReason::InvalidState);
-    };
-    build_record(state, blocked_kind, id, title, message, progress, revision)
 }
 
 fn build_record(

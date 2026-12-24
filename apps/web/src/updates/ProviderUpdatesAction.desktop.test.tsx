@@ -203,6 +203,18 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 describe("desktop update rail", () => {
+  it("gives the rail button the size of its neighbours", async () => {
+    Object.defineProperty(window, "goat2Desktop", { configurable: true, value: {
+      getUpdateState: vi.fn().mockResolvedValue(null), onUpdateState: vi.fn(() => () => {}), checkForUpdate: vi.fn(),
+    } });
+    try {
+      const { container } = mountWithHost(<ProviderUpdatesAction variant="sidebar" />);
+      await flushMicrotasks();
+      const trigger = container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]');
+      expect(trigger?.style.width).toBe("30px");
+      expect(trigger?.style.height).toBe("30px");
+    } finally { delete window.goat2Desktop; }
+  });
   it("offers install and restart for a downloaded app update", async () => {
     const state = { enabled: true, status: "downloaded", currentVersion: "1.0.0", availableVersion: "1.1.0", downloadedVersion: "1.1.0", installPolicy: "restart-when-idle", pendingRestartReason: null, errorContext: null, message: null };
     const installUpdate = vi.fn().mockResolvedValue({ state });

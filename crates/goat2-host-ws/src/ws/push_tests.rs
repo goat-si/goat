@@ -458,6 +458,10 @@ mod project_pages {
     include!("project_pages_tests.rs");
 }
 
+mod project_pages_fold {
+    include!("project_pages_fold_ws_tests.rs");
+}
+
 mod fleet_scale_100 {
     include!("fleet_scale_100_tests.rs");
 }

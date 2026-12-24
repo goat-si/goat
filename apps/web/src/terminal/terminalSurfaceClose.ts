@@ -17,13 +17,15 @@ import { focusPanelTerminalAfterClose } from "../lib/terminalFocus";
 import { selectThreadRightPanelState, useRightPanelStore, type RightPanelSurface } from "../rightPanelStore";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import type { ThreadTerminals } from "../state/threadTerminals";
-import { getTerminalLabel, resolveTerminalSessionLabel } from "./terminalLabels";
+import { webT } from "../i18n/index.ts";
+import { getTerminalLabel, resolveTerminalSessionLabel, terminalDisplayLabel } from "./terminalLabels";
 
 type TerminalSurface = Extract<RightPanelSurface, { kind: "terminal" }>;
 
 function labelOf(registry: ThreadTerminals, terminalId: string): string {
   const summary = registry.getState().summaries?.find((entry) => entry.terminalId === terminalId);
-  return summary ? resolveTerminalSessionLabel(terminalId, { label: summary.title }) : getTerminalLabel(terminalId);
+  const label = summary ? resolveTerminalSessionLabel(terminalId, { label: summary.title }) : getTerminalLabel(terminalId);
+  return terminalDisplayLabel(label, webT);
 }
 
 function releaseTerminals(ref: ScopedThreadRef, registry: ThreadTerminals, surface: TerminalSurface) {

@@ -576,6 +576,8 @@ where
     // them never had evidence the screen was readable, so it reports the curtain, not a timeout.
     let mut saw_unresolved_not_clear = false;
     let mut saw_unresolved_transition_code: Option<&'static str> = None;
+    // Why the frames since the last clear one were not attested.
+    let mut unattested: Option<Value> = None;
     loop {
         let before = curtain();
         if before.active {
@@ -610,6 +612,7 @@ where
                     saw_unresolved_transient_curtain = false;
                     saw_unresolved_not_clear = false;
                     saw_unresolved_transition_code = None;
+                    unattested = None;
                     match wait_stable_fingerprint(&receipt.detail) {
                         None => {
                             run = None;
@@ -653,15 +656,20 @@ where
                 {
                     run = None;
                     saw_unresolved_transition_code = Some(code);
+                } else if is_rereadable_refusal(&receipt) {
+                    run = None;
+                    unattested = Some(receipt.detail);
                 } else {
                     let mut out = receipt;
                     out.effect = ActionEffect::NotSent;
                     out.nothing_sent = true;
-                    out.detail = json!({
+                    let mut detail = json!({
                         "method": method,
                         "observeCode": out.error_code.clone(),
                         "polls": polls,
                     });
+                    copy_surface_cause(&out.detail, &mut detail);
+                    out.detail = detail;
                     return out;
                 }
             }
@@ -678,6 +686,11 @@ where
     }
     if saw_unresolved_transient_curtain || saw_unresolved_not_clear {
         return curtain_refusal(method);
+    }
+    if let Some(frame) = unattested {
+        let mut detail = json!({ "method": method, "stableMs": stable_ms, "timeoutMs": timeout_ms, "polls": polls });
+        copy_surface_cause(&frame, &mut detail);
+        return refused("surface_metadata_invalid", detail);
     }
     if let Some(code) = saw_unresolved_transition_code {
         return refused(
@@ -702,6 +715,26 @@ where
         detail["elementlessPolls"] = json!(elementless_polls);
     }
     refused("wait_timeout", detail)
+}
+
+/// Set on a refused frame of a wait when only its attestation was missing.
+pub(crate) const REREADABLE_KEY: &str = "surfaceRereadable";
+
+fn copy_surface_cause(frame: &Value, detail: &mut Value) {
+    if frame.get("surfaceCause").is_none() {
+        return;
+    }
+    for key in ["reason", "surfaceCause", "surfaceField"] {
+        if let Some(value) = frame.get(key) {
+            detail[key] = value.clone();
+        }
+    }
+}
+
+/// The refusal of a frame that the next read may correct.
+fn is_rereadable_refusal(receipt: &CommandReceipt) -> bool {
+    receipt.error_code.as_deref() == Some("surface_metadata_invalid")
+        && receipt.detail.get(REREADABLE_KEY) == Some(&Value::Bool(true))
 }
 
 /// One layout seen on consecutive clear frames of a [`wait_until_stable`] wait.

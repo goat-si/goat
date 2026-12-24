@@ -253,14 +253,14 @@ export function DesktopAppRow({
       <div className="flex min-w-0 flex-1 items-start gap-2.5">
         <span
           aria-hidden
-          className="mt-0.5 inline-flex size-4.5 shrink-0 items-center justify-center rounded border border-border/80 bg-muted/40 text-muted-foreground sm:size-4"
+          className="mt-0.5 inline-flex size-4.5 shrink-0 items-center justify-center rounded-sm border border-border/80 bg-muted/40 text-muted-foreground sm:size-4"
         >
           <MonitorIcon className="size-3" />
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="truncate text-sm font-medium text-foreground">{local ? kindLabel : machineName}</span>
-            {!local && <span className="rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
+            {!local && <span className="rounded-sm bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
               {t("fleetUpdates.dialog.badgeApp")}
             </span>}
           </div>
@@ -309,7 +309,7 @@ export function DesktopAppRow({
               target="_blank"
               rel="noreferrer noopener"
             >
-              {t("settings.about.manualDownload", { version: manualDownload.version })}
+              {t("common.aboutManualDownload", { version: manualDownload.version })}
             </a>
           ) : null}
         </div>

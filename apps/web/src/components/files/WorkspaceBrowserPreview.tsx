@@ -10,6 +10,8 @@ import { BrowserDocumentFrame, isPdfPreviewFile } from "./BrowserDocumentFrame";
 import { refreshedRevision, workspaceAssetResource } from "./filePreviewMode";
 import { usePdfViewState } from "./pdf/usePdfViewState";
 import { FileSurfaceAction } from "./fileSurfaceChrome";
+import "../../i18n/groups/fileView.ts";
+import { useWebT, webT } from "../../i18n/index.ts";
 
 /**
  * HTML runs in a sandboxed frame with an opaque origin, so a page cannot reach
@@ -25,6 +27,7 @@ export function WorkspaceBrowserPreview(props: {
   readonly workspaceMutationId: string | null;
   readonly refreshRequestId: number;
 }) {
+  const t = useWebT();
   const pdf = isPdfPreviewFile(props.absolutePath);
   const [saving, setSaving] = useState(false);
   const resource = workspaceAssetResource({
@@ -56,7 +59,7 @@ export function WorkspaceBrowserPreview(props: {
   if (assetUrl._tag === "Failure") {
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-xs leading-relaxed text-destructive">
-        Unable to load file preview.
+        {t("fileView.preview.loadFailed")}
       </div>
     );
   }
@@ -72,15 +75,15 @@ export function WorkspaceBrowserPreview(props: {
   }
   const saveAction = pdf ? (
     <FileSurfaceAction
-      label={saving ? "Preparing file…" : "Save file"}
+      label={saving ? t("files.preview.preparing") : t("files.preview.save")}
       disabled={saving}
       onPress={() => {
         setSaving(true);
         void (async () => {
           const url = await refreshAssetUrl();
-          if (!url) throw new Error("Reconnect to the environment and try again.");
+          if (!url) throw new Error(webT("files.preview.reconnect"));
           const response = await fetch(url);
-          if (!response.ok) throw new Error("The file could not be loaded. Try again.");
+          if (!response.ok) throw new Error(webT("files.preview.fileLoadFailed"));
           const downloadUrl = URL.createObjectURL(await response.blob());
           setTimeout(() => URL.revokeObjectURL(downloadUrl), 30_000);
           const anchor = document.createElement("a");
@@ -91,8 +94,8 @@ export function WorkspaceBrowserPreview(props: {
           .catch((cause: unknown) =>
             toastManager.add({
               type: "error",
-              title: "Could not save file",
-              description: cause instanceof Error ? cause.message : "Please try again.",
+              title: webT("files.preview.saveFailedTitle"),
+              description: cause instanceof Error ? cause.message : webT("files.preview.tryAgain"),
             }),
           )
           .finally(() => setSaving(false));

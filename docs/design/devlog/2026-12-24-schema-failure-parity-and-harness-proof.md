@@ -141,6 +141,11 @@ Same model and effort as the plan audit, read-only, with the parser compiled alo
 - **P3.** Fixed: evidence beside a harmless pipe or fallback, checks after a kept status, `pipefail` set after the pipe, the attempt number of a
   billing retry. Left: refused rows live in the cursor state, at most 200 per log file.
 
+### Merge of `goat2` (`2dabcb1fe3`)
+
+One conflict, in `core/settle.rs`. `goat2` had moved the child summary into `goat2-host-ports` (`lost_child_result`), so D9 now adds only the
+restart note there (`restart_note::cut_off_summary`), and `settle.rs` is the same as on `goat2`.
+
 ### Order
 
 1. Shared rules (D1, D4 merge), then host-kit primitives (D6) and contracts (D7).

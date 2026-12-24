@@ -7,6 +7,7 @@ import type { PullRequestActivity, PullRequestDiffResult, PullRequestRef } from 
 import { Button } from "../components/ui/button";
 import { PullRequestCodeTab } from "../components/pullRequest/PullRequestCodeTab";
 import type { ForgePort } from "./forgePort.ts";
+import { localizeForgeError } from "./localizeForgeError.ts";
 import type { useViewedFiles } from "./useViewedFiles.ts";
 
 type DiffInput = Parameters<NonNullable<ForgePort["getPullRequestDiff"]>>[0];
@@ -39,7 +40,7 @@ export function V1PullRequestCode({ port, cwd, reference, threadId, version, ref
     let cancelled = false;
     if (!port.supportsPullRequestTimeline?.() || !port.getPullRequestTimeline) { setActivity(null); return; }
     setActivityError(null);
-    void port.getPullRequestTimeline(base).then((value) => { if (!cancelled) setActivity(value); }).catch((err: unknown) => { if (!cancelled) { setActivity(null); setActivityError(err instanceof Error ? err.message : t("pullRequestPanel.commitsLoadFailed")); } });
+    void port.getPullRequestTimeline(base).then((value) => { if (!cancelled) setActivity(value); }).catch((err: unknown) => { if (!cancelled) { setActivity(null); setActivityError(err instanceof Error ? localizeForgeError(err.message) : t("pullRequestPanel.commitsLoadFailed")); } });
     return () => { cancelled = true; };
   }, [port, cwd, threadId, reference.host, reference.repository, reference.number, version, activityRetry]);
   // ratchet-allow react-effect-hooks -- v1 diff query updates pages from the host and discards obsolete scope requests.
@@ -63,7 +64,7 @@ export function V1PullRequestCode({ port, cwd, reference, threadId, version, ref
         setPages((old) => cursor ? [...old, result] : [result]);
         if (!cursor) setPagesProofScope(requestScope);
       }
-    })().catch((err: unknown) => { if (!cancelled) setError(err instanceof Error ? err.message : t("pullRequestPanel.diffLoadFailed")); }).finally(() => { if (!cancelled) setLoading(false); });
+    })().catch((err: unknown) => { if (!cancelled) setError(err instanceof Error ? localizeForgeError(err.message) : t("pullRequestPanel.diffLoadFailed")); }).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [port, cwd, threadId, reference.host, reference.repository, reference.number, commit, cursor, refreshTick, retry, version, generation]);
   const selectCommit = (oid: string | null) => { onSelectedCommitChange(oid); selectionGeneration.current++; setWithheld({}); setCommit(oid); setPages([]); setCursor(null); setGeneration((n) => n + 1); };

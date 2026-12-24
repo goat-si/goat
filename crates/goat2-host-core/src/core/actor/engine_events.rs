@@ -258,12 +258,9 @@ impl Actor {
                 // The stream leaves the live set before its item.completed is appended: a
                 // subscriber never sends its text after that line (core/mod.rs StreamingText).
                 self.host.stream_done(&self.id, &item_id);
-                pre_events.push(LogEvent::ItemCompleted(Box::new(ItemCompleted {
-                    run_id,
-                    item,
-                    engine_locator: locator,
-                    blob: None,
-                })));
+                pre_events.push(LogEvent::ItemCompleted(Box::new(ItemCompleted::new(
+                    run_id, item, locator,
+                ))));
                 self.append(pre_events);
             }
             EngineEvent::RequestOpened {
@@ -302,7 +299,7 @@ impl Actor {
                     return;
                 }
                 let request_id = RequestId::new(new_id("req"));
-                run.engine_requests.push((key, request_id.clone()));
+                run.engine_requests.push((key.clone(), request_id.clone()));
                 let run_id = run.run_id.clone();
                 let item_id = item
                     .as_ref()
@@ -323,39 +320,35 @@ impl Actor {
                     let mut item = *item;
                     item.run_id = Some(run_id.clone());
                     item.thread_id = self.id.clone();
-                    events.push(LogEvent::ItemCompleted(Box::new(ItemCompleted {
-                        run_id: run_id.clone(),
+                    events.push(LogEvent::ItemCompleted(Box::new(ItemCompleted::new(
+                        run_id.clone(),
                         item,
-                        engine_locator: None,
-                        blob: None,
-                    })));
+                        None,
+                    ))));
                 }
                 let opened = RequestOpened {
-                    response_mode: None,
                     restart_questions,
-                    resumed_after_restart: None,
-                    computer_use_app: None,
-                    opened_at: None,
-                    request_id,
-                    run_id: Some(run_id),
                     item_id: Some(item_id),
-                    kind,
-                    summary: goat2_contracts::text::clamp_chars(
-                        &summary,
-                        goat2_contracts::limits::NEEDS_YOU_SUMMARY_MAX_CHARS,
-                    ),
-                    context: None,
-                    options: None,
-                    recommended: None,
-                    item: None,
-                    origin: None,
-                    expires_at: None,
-                    secret: None,
-                    handoff: None,
-                    code_cell_approval: None,
+                    ..RequestOpened::new(
+                        request_id,
+                        Some(run_id),
+                        kind,
+                        goat2_contracts::text::clamp_chars(
+                            &summary,
+                            goat2_contracts::limits::NEEDS_YOU_SUMMARY_MAX_CHARS,
+                        ),
+                    )
                 };
                 events.push(LogEvent::RequestOpened(opened.clone()));
-                self.append(events);
+                if self.append(events).is_none() {
+                    // Nobody can see it (a fence stops the engine anyway): never leave it waiting.
+                    if let Phase::Running(run) = &mut self.phase {
+                        run.engine_requests.retain(|(k, _)| *k != key);
+                    }
+                    let why = "the request could not be logged";
+                    self.decline_engine_request(&key, why).await;
+                    return;
+                }
                 // A worker's question goes to the thread that started it first (O-1).
                 if self.parent.is_some() {
                     tokio::spawn(crate::bot::routing::opened(
@@ -894,25 +887,13 @@ impl Actor {
                     self.close_signins(&replaced, "a newer sign-in request replaced it");
                 let request_id = RequestId::new(new_id("req"));
                 open_events.push(LogEvent::RequestOpened(RequestOpened {
-                    response_mode: None,
-                    restart_questions: None,
-                    resumed_after_restart: None,
-                    computer_use_app: None,
-                    opened_at: None,
-                    request_id: request_id.clone(),
-                    run_id: run_id.clone(),
                     item_id: Some(goat2_contracts::ItemId::new(format!("signin:{request_id}"))),
-                    kind: RequestKind::Signin,
-                    summary: SIGNIN_SUMMARY.to_owned(),
-                    context: None,
-                    options: None,
-                    recommended: None,
-                    item: None,
-                    origin: None,
-                    expires_at: None,
-                    secret: None,
-                    handoff: None,
-                    code_cell_approval: None,
+                    ..RequestOpened::new(
+                        request_id.clone(),
+                        run_id.clone(),
+                        RequestKind::Signin,
+                        SIGNIN_SUMMARY.to_owned(),
+                    )
                 }));
                 let recorded = self.append(open_events);
                 if recorded.is_none() {

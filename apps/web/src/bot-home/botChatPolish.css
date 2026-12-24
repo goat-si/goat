@@ -10,7 +10,7 @@
   appearance: none;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   color: var(--goat2-muted, #5D5D5D);
   cursor: pointer;
@@ -189,7 +189,7 @@
   appearance: none;
   background: var(--surface-code-well, var(--goat2-surface, #FFFFFF));
   border: 1px solid var(--border-subtle, var(--goat2-border, #ECECEC));
-  border-radius: 16px;
+  border-radius: var(--radius-card);
   box-sizing: border-box;
   color: var(--goat2-ink, #0D0D0D);
   cursor: pointer;
@@ -247,8 +247,8 @@
   line-height: 16px;
 }
 
-/* Message actions: snugly attached to the right side of each bot bubble, revealed on hover / keyboard focus-within
-   (zero vertical bloat below consecutive bubbles; always visible on coarse touch pointers). */
+/* Message actions: snugly attached to the right side of each bot answer, revealed on hover / keyboard focus-within
+   (zero vertical bloat below consecutive answers; always visible on coarse touch pointers). */
 [data-bot-polish] [data-bot-slot="actions"] {
   align-items: center;
   display: inline-flex;
@@ -277,7 +277,7 @@
 }
 .bot-polish-button.bot-bubble-action-btn {
   border-color: transparent;
-  border-radius: 7px;
+  border-radius: calc(var(--radius-mark) + 1px);
   color: var(--goat2-muted, #5D5D5D);
   height: 26px;
   width: 26px;
@@ -312,13 +312,14 @@
   justify-content: flex-end;
 }
 
-/* Soft messenger bot bubbles & multi-bubble grouping with right-side hover actions */
+/* The bot's answer is prose on the open canvas (DESIGN.md 3.4 NO 1): no fill, edge or corner. Only the person's message has a
+   bubble, so the side and the surface say who speaks. Hover actions sit at the right of the text. */
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) {
   align-items: center;
   column-gap: 6px;
   display: grid;
   grid-template-columns: fit-content(min(calc(100% - 144px), 84%, 38rem)) auto;
-  /* v1's answer wrapper (py-0.5) would add 2px above and below every bubble on top of the 4px / 16px rhythm. */
+  /* v1's answer wrapper (py-0.5) would add 2px above and below every answer on top of the 24px / 28px rhythm. */
   padding-block: 0;
   position: relative;
 }
@@ -332,16 +333,12 @@
   grid-column: 1 / -1;
 }
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text] {
-  background: var(--goat2-bot-bubble-bot);
-  border: 1px solid var(--goat2-bot-bubble-bot-border);
-  border-radius: var(--radius-bubble);
   box-sizing: border-box;
   grid-column: 1;
   grid-row: 1;
   max-width: 100%;
   min-width: 0;
   overflow-wrap: anywhere;
-  padding: 10px 14px;
   width: fit-content;
 }
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-bot-slot="fold"] {
@@ -353,11 +350,10 @@
   grid-column: 2;
   grid-row: 1;
   justify-self: start;
-  margin-top: 0;
-  padding-bottom: 6px;
+  margin-block: -2px;
 }
-/* Full-width bubbles (tables, code blocks, Mermaid diagrams, live visuals) span the full lane and place Copy / Reply /
-   time in a calm borderless footer row below the bubble (valid sibling combinator — never nested :has(), which browsers
+/* Full-width answers (tables, code blocks, Mermaid diagrams, live visuals) span the full lane and place Copy / Reply /
+   time in a calm borderless footer row below the answer (valid sibling combinator — never nested :has(), which browsers
    drop). This guarantees zero text/button occlusion and zero horizontal clipping across collapsed/expanded states and
    all chat-width modes. */
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text]:has(table, pre, [data-markdown-mermaid]),
@@ -414,15 +410,6 @@
     pointer-events: auto;
   }
 }
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-group="first"] > :not([data-bot-slot]) > [data-thread-find-text] {
-  border-radius: var(--radius-bubble) var(--radius-bubble) var(--radius-bubble) var(--radius-mark);
-}
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-group="middle"] > :not([data-bot-slot]) > [data-thread-find-text] {
-  border-radius: var(--radius-mark) var(--radius-bubble) var(--radius-bubble) var(--radius-mark);
-}
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-group="last"] > :not([data-bot-slot]) > [data-thread-find-text] {
-  border-radius: var(--radius-mark) var(--radius-bubble) var(--radius-bubble) var(--radius-bubble);
-}
 /* Hide v1's bottom meta row (Copy + time) now that hover actions attach right of the bubble; preserve any
    AssistantStatusBadge (e.g. Interrupted) when present in the meta container. */
 [data-bot-polish] [data-bot-calm-timeline] [data-bot-v1-meta]:not([data-bot-has-badge="true"]),
@@ -435,12 +422,20 @@
   display: none;
 }
 
-/* Long bubbles fold in place (owner 2026-12-06): the toggle lives inside the bubble's bottom edge, on its fade, so no
-   box floats between the bubble and Copy / Reply. The foldable bubble keeps 34px at its foot for the toggle (folded or
-   open); the fold slot, v1's next sibling, pulls up into it. The fade is an inset shadow in the bubble's own surface
-   token, so it matches in light and dark themes and keeps zero gradients. */
+/* Long answers fold in place (owner 2026-12-06): the toggle lives at the answer's foot, on its fade, so no box floats
+   between the text and Copy / Reply. The foldable answer keeps 34px at its foot for the toggle (folded or open); the fold
+   slot, v1's next sibling, pulls up into it. The fade is an inset shadow in the canvas token, so it matches in light and
+   dark themes and keeps zero gradients. */
+/* The clip leaves room at the sides for the focus ring of a link. */
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text][data-bot-foldable="true"] {
+  margin-inline: -4px;
   padding-bottom: 34px;
+  padding-inline: 4px;
+}
+/* Over a theme's picture the canvas is a veil, so an answer that fades out brings its own surface (themeBackground.css). */
+html[data-theme-background] [data-bot-polish] [data-bot-calm-timeline] [data-thread-find-text][data-bot-foldable="true"] {
+  background: var(--surface-well);
+  border-radius: var(--chrome-radius-btn);
 }
 [data-bot-polish] [data-bot-calm-timeline] [data-thread-find-text][data-bot-folded="true"] {
   max-height: 18rem;
@@ -449,8 +444,8 @@
 }
 [data-bot-polish] [data-bot-calm-timeline] [data-thread-find-text][data-bot-folded="true"]::after {
   bottom: 0;
-  /* A solid strip under the toggle, then a soft fade above it, both in the bubble's surface. */
-  box-shadow: inset 0 -34px 0 0 var(--goat2-bot-bubble-bot), inset 0 -88px 36px -20px var(--goat2-bot-bubble-bot);
+  /* A solid strip under the toggle, then a soft fade above it, both in the canvas colour. */
+  box-shadow: inset 0 -34px 0 0 var(--surface-well), inset 0 -88px 36px -20px var(--surface-well);
   content: "";
   height: 96px;
   inset-inline: 0;
@@ -460,7 +455,9 @@
 [data-bot-polish] [data-bot-slot="fold"] {
   display: flex;
   margin-top: -32px;
-  padding: 0 0 6px 6px;
+  /* The toggle's label starts where the text starts. */
+  padding: 0 0 6px;
+  translate: -8px 0;
   position: relative;
   z-index: 1;
 }
@@ -495,7 +492,7 @@
 [data-bot-polish] [data-bot-calm-timeline] [data-thread-find-text] [data-live-visual],
 [data-bot-polish] [data-bot-calm-timeline] [data-thread-find-text] [data-chart-json],
 [data-bot-polish] [data-bot-calm-timeline] [data-thread-find-text] [data-genui-card] {
-  border-radius: 12px;
+  border-radius: var(--radius-row);
   max-width: 100%;
   min-width: 0;
 }
@@ -506,9 +503,9 @@
   width: 100%;
 }
 
-/* Grok-like rhythm and surfaces (owner 2026-12-07, Grok Bot reference; measured there at 2x: 4px between bubbles of one
-   speaker, 16px between speakers, no hidden bands). BotTimelineOverlay stamps data-bot-gap on every message row; v1's
-   own row paddings (pb-2 / pb-4) give way to it, so the gap above a bubble says who spoke before it. */
+/* Rhythm: 4px between two bubbles of the person, 24px between two answers and 28px between speakers, no hidden bands. Prose
+   has no edge, so two answers stand further apart than two paragraphs of one (1rem, index.css .chat-markdown > p). data-bot-gap on every message row (timeline/botChatRhythm.ts) says who spoke before; v1's own
+   row paddings (pb-2 / pb-4) give way to it. */
 [data-bot-polish] [data-bot-calm-timeline] {
   /* v1's bg-message / text-message-foreground user bubble reads these (theme tokens on [data-v1]; the build inlines
      either name, so both are set here). */
@@ -523,11 +520,19 @@
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-bot-gap="tight"] {
   padding-top: 4px;
 }
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-gap="tight"] {
+  padding-top: 24px;
+}
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-bot-gap="speaker"] {
-  padding-top: 16px;
+  padding-top: 28px;
 }
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="assistant-meta"] {
   padding-bottom: 0;
+}
+/* A status line under an answer ("Asked: ...", an error) stands a little below the text, its icon on the text's edge. */
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="work"] {
+  margin-inline-start: -4px;
+  padding-top: 8px;
 }
 /* A row that renders nothing in the bot chat leaves no band. */
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind]:empty {
@@ -556,6 +561,8 @@
 [data-bot-polish] [data-bot-calm-timeline] [data-message-role="user"] > .group:not([data-user-message-attribution]) > :is([data-user-message-bubble], [data-user-message-editor]) {
   grid-column: 2;
   max-width: 100%;
+  /* Forced colors drop the fill, which is all that marks the person's words; the outline shows only there. */
+  outline: 1px solid transparent;
   padding: 8px 14px;
 }
 [data-bot-polish] [data-bot-calm-timeline] [data-message-role="user"] > .group:not([data-user-message-attribution]) > [data-user-message-meta]:not([data-bot-read-meta]) {
@@ -636,7 +643,7 @@
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   box-sizing: border-box;
   color: var(--goat2-muted, #5D5D5D);
   display: inline-flex;
@@ -756,7 +763,7 @@ html[data-reduced-motion="true"] .bot-active-work-dot {
 .bot-active-work-picker {
   background: var(--goat2-popover);
   border: 1px solid var(--goat2-card-border);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   bottom: calc(100% + 6px);
   box-shadow: var(--goat2-shadow-popover);
   box-sizing: border-box;
@@ -773,7 +780,7 @@ html[data-reduced-motion="true"] .bot-active-work-dot {
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   color: var(--goat2-ink);
   cursor: pointer;
   font: inherit;
@@ -815,53 +822,127 @@ html[data-reduced-motion="true"] .bot-active-work-dot {
   gap: 6px;
 }
 
-/* Bot view placeholders (BotTranscriptSkeleton.tsx): the same slot as the transcript and the inspector, neutral fills
-   only, no perpetual shimmer; the rows fade in after a short delay (motion.css [data-goat-skeleton-delay]). */
-.bot-transcript-skeleton {
-  box-sizing: border-box;
+/* Bot view placeholders (BotTranscriptSkeleton.tsx): the slot, floor and corners of the transcript, the composer and the
+   inspector. Neutral fills only, no shimmer. The shapes fade in after a short delay (microMotion.css
+   [data-goat-skeleton-delay]). */
+.bot-chat-skeleton {
   display: flex;
   flex: 1;
   flex-direction: column;
-  margin-inline: auto;
-  max-width: 700px;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+}
+.bot-transcript-skeleton {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: flex-end;
   min-height: 0;
   min-width: 0;
   overflow: hidden;
-  padding: 24px 24px 0;
+  padding-block: 24px 16px;
   width: 100%;
 }
-.bot-panel-skeleton {
+.bot-skeleton-bubbles {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 16px;
+  margin-inline: auto;
+  max-width: var(--chat-content-max-width, 52rem);
+  width: 100%;
+}
+.bot-skeleton-bubble {
+  background: var(--goat2-surface-muted);
+  border-radius: var(--radius-bubble);
+  display: block;
+  flex-shrink: 0;
+}
+.bot-skeleton-bubble[data-side="user"] {
+  align-self: flex-end;
+}
+.bot-skeleton-composer-slot {
+  box-sizing: border-box;
+  flex-shrink: 0;
+  margin-inline: auto;
+  max-width: calc(var(--chat-content-max-width, 52rem) + 4px);
+  padding: 0 24px 21px;
+  width: 100%;
+}
+.bot-skeleton-composer {
+  background: var(--surface-bevel-inner);
+  border: 1px solid var(--border-bevel-inner);
+  border-radius: var(--radius-composer);
+  box-sizing: border-box;
+  display: block;
+  height: 76px;
+}
+.bot-thread-panel-skeleton {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   height: 100%;
   min-width: 0;
   overflow: hidden;
-  padding: 28px 20px;
+  padding: 16px;
   width: 100%;
 }
 .bot-skeleton-rows {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
+}
+/* The inspector's floor is --surface-page, where the usual bar fill would not show. */
+.bot-skeleton-row,
+.bot-skeleton-face,
+.bot-panel-skeleton-tabs {
+  background: var(--segment-track);
+  display: block;
+  flex-shrink: 0;
 }
 .bot-skeleton-row {
-  background: var(--goat2-surface-subtle);
-  border-radius: 8px;
-  display: block;
-  height: 14px;
-}
-.bot-skeleton-row[data-side="user"] {
-  align-self: flex-end;
-  border-radius: 12px;
-  height: 30px;
+  border-radius: var(--radius-mark);
+  height: 12px;
 }
 .bot-skeleton-face {
-  align-self: center;
-  background: var(--goat2-surface-subtle);
-  border-radius: 16px;
+  border-radius: var(--radius-card);
   height: 54px;
   width: 54px;
+}
+.bot-panel-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.bot-panel-skeleton-hero {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  height: 56px;
+  justify-content: center;
+}
+.bot-panel-skeleton-tabs {
+  align-self: center;
+  border-radius: var(--radius-control);
+  height: 34px;
+  width: 181px;
+}
+.bot-panel-skeleton-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 6px;
+}
+.bot-panel-skeleton-card {
+  background: var(--surface-card);
+  border-radius: var(--radius-card);
+  display: block;
+  height: 77px;
+}
+.bot-panel-skeleton-card[data-line] {
+  border-radius: var(--radius-control);
+  height: 42px;
 }
 .bot-visually-hidden {
   border: 0;
@@ -875,3 +956,50 @@ html[data-reduced-motion="true"] .bot-active-work-dot {
   width: 1px;
 }
 
+/* Another bot's message in this conversation (timeline/CrossThreadRow.tsx) is a break between two hairlines: face, name and
+   preview in the middle. Opened, its text sits on a soft fill. */
+[data-bot-polish] [data-bot-calm-timeline] [data-cross-thread-row] {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+[data-bot-polish] [data-bot-calm-timeline] [data-cross-thread-row] > :first-child {
+  gap: 4px;
+  justify-content: center;
+  padding-inline: 0;
+}
+[data-bot-polish] [data-bot-calm-timeline] [data-cross-thread-row] > :first-child::before,
+[data-bot-polish] [data-bot-calm-timeline] [data-cross-thread-row] > :first-child::after {
+  background: var(--border-subtle);
+  content: "";
+  flex: 1 1 0%;
+  height: var(--hairline-width, 1px);
+  min-width: 24px;
+}
+[data-bot-polish] [data-bot-calm-timeline] [data-cross-thread-row] button[aria-expanded] {
+  border-radius: var(--chrome-radius-btn);
+  flex: 0 1 auto;
+  font-size: 12px;
+  line-height: 16px;
+  padding: 4px 8px;
+}
+[data-bot-polish] [data-bot-calm-timeline] [data-cross-thread-row] [data-cross-thread-body]:not([hidden]) {
+  background: var(--surface-bevel-outer);
+  border-radius: var(--well-radius);
+  margin-top: 6px;
+  padding-top: 8px;
+}
+
+/* An open question in the bot's composer has one header row: Not now stands at the end of the row with the title, the fold
+   button and Dismiss. That row is a flex box, so it shrinks beside the float whatever the word's length in a language. */
+[data-composer-variant="bot"] [data-dock-utility-bar]:has(+ [data-slot="collapsible"]) {
+  border-bottom: 0;
+  float: inline-end;
+  height: 24px;
+  margin-inline-start: 8px;
+  margin-top: 6px;
+  padding-inline: 0 8px;
+}
+[data-composer-variant="bot"] [data-dock-utility-bar] + [data-slot="collapsible"] > :first-child {
+  padding-inline-end: 0;
+}

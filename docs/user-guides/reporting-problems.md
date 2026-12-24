@@ -2,6 +2,16 @@
 
 You do **not** need a GitHub account or developer tools to report an issue in GOAT.
 
+## Check Your Computer First
+
+If GOAT does not start, a provider will not install, or GOAT says a tool is missing that works in your terminal, run this in a terminal:
+
+```
+goat2 doctor
+```
+
+It looks at GOAT itself, its databases, the provider tools (Codex, Claude Code and the others) and what they need, such as Node.js. Each problem comes with a fix. It changes nothing and also works while GOAT is not running. `goat2 --json doctor` prints the same for a script, and the command ends with exit code 1 when a check failed.
+
 ## How to Open Report a Problem
 
 - Click your **account avatar** at the bottom-left of the sidebar and choose **Report a problem**.

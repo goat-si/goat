@@ -1,3 +1,6 @@
+import "../../i18n/groups/mediaView.ts";
+import { webT } from "../../i18n/index.ts";
+
 /** Resolves web references without inheriting the desktop renderer's custom app scheme. */
 export function resolveProtocolRelativeMediaUrl(src: string): string {
   if (!src.startsWith("//")) return src;
@@ -36,7 +39,7 @@ function readDataUrlBlob(src: string): Blob {
       : decodePercentBytes(payload);
     return new Blob([bytes], { type: mimeType || "text/plain" });
   } catch (cause) {
-    throw new Error("This inline media could not be decoded.", { cause });
+    throw new Error(webT("mediaView.media.inlineDecodeFailed"), { cause });
   }
 }
 
@@ -47,14 +50,14 @@ async function readMediaBlob(src: string): Promise<Blob> {
     response = await fetch(src);
   } catch (cause) {
     throw new Error(
-      "The file could not be fetched. The host may block browser access (CORS), or the connection may be unavailable.",
+      webT("mediaView.media.fetchBlocked"),
       { cause },
     );
   }
-  if (!response.ok) throw new Error(`The file could not be fetched (HTTP ${response.status}).`);
+  if (!response.ok) throw new Error(webT("mediaView.media.fetchStatus", { status: response.status }));
   const blob = await response.blob();
   if (blob.type.split(";", 1)[0] === "text/html") {
-    throw new Error("This link returned a web page instead of media. Open the original URL.");
+    throw new Error(webT("mediaView.media.webPage"));
   }
   return blob;
 }
@@ -83,7 +86,7 @@ export async function readMediaPng(src: string): Promise<Blob> {
       await image.decode();
     } catch (cause) {
       throw new Error(
-        "The browser could not decode this image for copying. Try saving it instead.",
+        webT("mediaView.image.decodeFailed"),
         {
           cause,
         },
@@ -92,19 +95,19 @@ export async function readMediaPng(src: string): Promise<Blob> {
     const { naturalWidth: width, naturalHeight: height } = image;
     if (width <= 0 || height <= 0 || width * height > 64_000_000) {
       throw new Error(
-        "This image is too large or has no usable dimensions. Try saving it instead.",
+        webT("mediaView.image.dimensions"),
       );
     }
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
     const context = canvas.getContext("2d");
-    if (!context) throw new Error("Image copying is unavailable in this browser.");
+    if (!context) throw new Error(webT("mediaView.image.copyUnsupported"));
     context.drawImage(image, 0, 0);
     return await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob(
         (png) =>
-          png ? resolve(png) : reject(new Error("The image could not be converted to PNG.")),
+          png ? resolve(png) : reject(new Error(webT("mediaView.image.convertFailed"))),
         "image/png",
       );
     });

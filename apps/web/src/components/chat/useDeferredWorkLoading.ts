@@ -5,9 +5,9 @@ import { use, useEffect, useEffectEvent, useState } from "react";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { TimelineRowCtx } from "./timelineRowContext";
+import "../../i18n/groups/threadView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
-/** What a fold row says when its work did not load; clicking the row again retries. */
-const WORK_LOAD_ERROR = "Couldn't load work. Click to retry.";
 
 type HostFoldRow = {
   readonly expanded: boolean;
@@ -23,6 +23,7 @@ type HostFoldRow = {
  * failure there stays quiet until the row is opened.
  */
 function useHostFoldLoading(row: HostFoldRow, onToggle: () => void) {
+  const t = useWebT();
   const ctx = use(TimelineRowCtx);
   const hostFold = row.hostFold;
   const failed = hostFold !== undefined && hostFold.error !== null;
@@ -41,7 +42,7 @@ function useHostFoldLoading(row: HostFoldRow, onToggle: () => void) {
   };
   return {
     loading: row.expanded && hostFold !== undefined && !failed,
-    error: failed && row.expanded ? WORK_LOAD_ERROR : null,
+    error: failed && row.expanded ? t("threadView.workLoadFailed") : null,
     toggle,
   };
 }
@@ -55,6 +56,7 @@ export function useDeferredWorkLoading(
   },
   onToggle: () => void,
 ) {
+  const t = useWebT();
   const ctx = use(TimelineRowCtx);
   const hostFolded = useHostFoldLoading(row, onToggle);
   const loadWork = useAtomCommand(threadEnvironment.loadEarlierHistory, { reportFailure: false });
@@ -80,7 +82,7 @@ export function useDeferredWorkLoading(
   useEffect(() => {
     if (row.expanded && anchorsKey && environmentId && threadId) loadOnExpand();
   }, [row.expanded, anchorsKey, environmentId, threadId]);
-  const error = anchorsKey && failed ? WORK_LOAD_ERROR : null;
+  const error = anchorsKey && failed ? t("threadView.workLoadFailed") : null;
   const loading = ref !== null && row.expanded && anchorsKey !== "" && !failed;
   const toggle = () => {
     setFailed(false);

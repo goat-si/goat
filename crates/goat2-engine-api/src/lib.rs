@@ -12,6 +12,7 @@ pub mod agent_memory_limit;
 pub mod audio;
 pub mod brain_deadline;
 pub mod cli;
+pub mod cli_dirs;
 #[cfg(windows)]
 pub mod conpty;
 pub mod fs_gate;
@@ -43,6 +44,7 @@ pub mod windows_installs;
 #[cfg(windows)]
 pub mod windows_job;
 pub mod windows_junction;
+pub mod windows_path;
 #[cfg(windows)]
 pub mod windows_process;
 pub mod windows_shim;

@@ -3,7 +3,8 @@
 //! probe, project scripts, git, terminals and agents all inherit the host's environment, and an
 //! Electron app (`code`, Cursor, Slack, GOAT) started from any of them would run as Node and exit.
 //! The login-shell probe of `serve` is the first shell the host starts; `SHELL` here is a
-//! stand-in that writes only whether the variable is present, then runs the probe in `/bin/sh`.
+//! stand-in that writes only whether the variable is present, then runs the probe in `/bin/sh`. What
+//! an AppImage's launcher put into the environment is dropped at the same point.
 #![cfg(unix)]
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
@@ -13,7 +14,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const SHELL: &str = "#!/bin/sh
-if [ -n \"${ELECTRON_RUN_AS_NODE+x}\" ]; then seen=present; else seen=absent; fi
+seen=absent
+if [ -n \"${ELECTRON_RUN_AS_NODE+x}\" ]; then seen=node; fi
+if [ -n \"${ARGV0+x}${LD_LIBRARY_PATH+x}\" ]; then seen=image; fi
+case \":$PATH:\" in *mount_GOAT*) seen=image-path;; esac
 printf %s \"$seen\" > \"$RUN_AS_NODE_TEST_MARKER.tmp\" && mv \"$RUN_AS_NODE_TEST_MARKER.tmp\" \"$RUN_AS_NODE_TEST_MARKER\"
 exec /bin/sh -c \"$2\"
 ";
@@ -29,6 +33,7 @@ fn the_host_drops_an_inherited_electron_run_as_node_before_its_first_shell() {
         std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let marker = dir.path().join("marker");
+    let path = std::env::var("PATH").unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_goat2-host"));
     goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
     let mut serve = cmd
@@ -39,6 +44,11 @@ fn the_host_drops_an_inherited_electron_run_as_node_before_its_first_shell() {
         .env("SHELL", &shell)
         .env("RUN_AS_NODE_TEST_MARKER", &marker)
         .env("ELECTRON_RUN_AS_NODE", "1")
+        .env("APPIMAGE", "/home/a/GOAT.AppImage")
+        .env("APPDIR", "/tmp/.mount_GOATab")
+        .env("ARGV0", "GOAT")
+        .env("LD_LIBRARY_PATH", "/tmp/.mount_GOATab/usr/lib:")
+        .env("PATH", format!("/tmp/.mount_GOATab/usr/bin:{path}"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
