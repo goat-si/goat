@@ -100,6 +100,7 @@ function statusTone(
     state === "expired" ||
     health === "needs_auth" ||
     health === "degraded" ||
+    health === "unreachable" ||
     health === "needs_reconsent"
   ) {
     return "warn";
