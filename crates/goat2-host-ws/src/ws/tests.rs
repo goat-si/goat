@@ -2983,6 +2983,7 @@ async fn thread_caught_up_carries_native_agents_from_before_the_checkpoint() {
         ),
         (json!("first-run"), json!(1))
     );
+    assert!(none_yet.get("lastSettledTurnId").is_none(), "{none_yet}");
     host.store
         .append(
             &id,
@@ -3050,6 +3051,8 @@ async fn thread_caught_up_carries_native_agents_from_before_the_checkpoint() {
         "replayed from the checkpoint: {seqs:?}"
     );
     assert_eq!(caught_up(&done), expected);
+    // r2 is still running: the turn that settled last is the filler before it.
+    assert_eq!(done["lastSettledTurnId"], "f9", "{done}");
     // Resume from that cursor: nothing to replay, same history.
     let cursor = done["cursor"].clone();
     let mut again = connect(&url).await;
@@ -3065,6 +3068,7 @@ async fn thread_caught_up_carries_native_agents_from_before_the_checkpoint() {
         }
     };
     assert_eq!(caught_up(&resumed), expected);
+    assert_eq!(resumed["lastSettledTurnId"], "f9", "{resumed}");
 }
 
 #[tokio::test]
@@ -6210,6 +6214,12 @@ async fn inbox_without_a_feed_is_refused_with_its_sub_id() {
     assert_eq!(err["type"], "error", "{err}");
     assert_eq!(err["code"], "not_available", "{err}");
     assert_eq!(err["subId"], "in", "{err}");
+    assert_eq!(err["message"], "this host has no inbox feed", "{err}");
+    write(&mut ws, json!({"type":"subscribe_phones","subId":"ph"})).await;
+    let err = read(&mut ws).await;
+    assert_eq!(err["code"], "not_available", "{err}");
+    assert_eq!(err["subId"], "ph", "{err}");
+    assert_eq!(err["message"], "this host does not serve phones", "{err}");
 }
 
 /// P4-B: the host starts its inbox feed in restart recovery, after its listener answers. A
