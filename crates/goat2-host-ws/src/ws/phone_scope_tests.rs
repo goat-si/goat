@@ -1196,6 +1196,11 @@ fn phones_read_the_appearance_and_answer_a_review_only_under_their_scopes() {
         json!({"type": "update_appearance", "reqId": "r", "clientRequestId": "c", "themeId": "grove",
             "themeAction": {"kind": "resetToDefault"}}),
         json!({"type": "update_appearance", "reqId": "r", "clientRequestId": "c"}),
+        json!({"type": "update_appearance", "reqId": "r", "clientRequestId": "c",
+            "layout": {"sidebarRowSlots": {"top": ["title"]}}}),
+        json!({"type": "update_appearance", "reqId": "r", "clientRequestId": "c",
+            "layout": {"sidebarRowSlots": {"top": ["title"]}},
+            "themeAction": {"kind": "keep", "generation": 1}}),
     ] {
         let desktop_only = frame(desktop_only);
         assert_eq!(

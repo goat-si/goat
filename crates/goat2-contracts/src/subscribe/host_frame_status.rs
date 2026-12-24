@@ -394,21 +394,21 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 keybindings: bool,
-                /// This host keeps this machine's appearance settings for its local windows (`read_appearance`,
-                /// `update_appearance`, `appearance_updated`; Settings > Appearance saves to
-                /// `<dataDir>/settings/client.json`). Clients send those frames only when this is true. Sent to local
-                /// UI connections only; omitted when false, as a host before this field sends.
+                /// This host keeps this machine's appearance settings (`read_appearance`, `update_appearance`,
+                /// `appearance_updated`). Sent to local UI connections only; omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 appearance_sync: bool,
-                /// This host knows appearance layout slots, theme history and the agent theme review
-                /// (`layout`, `themeHistory`, `themeReview` on the appearance value, `themeAction` on
-                /// `update_appearance`). On a phone connection it also means the phone may read the
-                /// appearance (`orchestration:read`), receive `appearance_updated`, and answer a review
-                /// (`settings:write`, `themeAction` only). Omitted when false, as an older host sends.
+                /// This host knows layout slots, theme history and the agent theme review. On a phone connection the
+                /// phone may also read the appearance (`orchestration:read`), receive `appearance_updated` and answer a
+                /// review (`settings:write`, `themeAction` only). Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 appearance_review: bool,
+                /// This host takes `update_appearance.layout` and serves `/api/appearance/themes/*`. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                theme_studio: bool,
                 /// This host accepts `measure_storage`. Omitted on older hosts.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]

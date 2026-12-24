@@ -153,6 +153,7 @@ pub mod subscribe;
 pub mod tailnet;
 pub mod terminal;
 pub mod text;
+pub mod theme_customization;
 pub mod thread_group;
 pub mod thread_reply;
 pub mod thread_search;
