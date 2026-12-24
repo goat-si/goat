@@ -54,14 +54,16 @@ another account can take over once the folder is gone). Its corrections are part
 6. At app start an unpacked release folder links only `goat2` (finding 4), with the lock and rules macOS has. The channel of a
    live link is read from the app folder it leads into. The other three names are only inspected, as before. A dangling
    link is repaired only when it names a desktop app (`.../resources/bin/goat2`).
-7. No link is made when another account can write to the app folder or any folder above it, sticky folders included.
+7. No link is made when another account can write to the app's bin folder or any folder above it, sticky folders and
+   folders of a shared group included.
    An AppImage mount and a developer run only inspect.
 8. `install-goat2-server.sh` and `goat2-host update` may replace a `goat2` link that leads into a desktop app or names one that is
    gone. Every other foreign launcher still stops them. The app leaves the server's link alone and links again after the
    server is uninstalled.
 9. `goat2 uninstall` removes the `goat2` link of the desktop app it was started from, and one whose app is gone. A link into
    another live app stays, and the preview says whose it is. This does not depend on who else uses the server's install.
-   Linux has no desktop uninstaller, so the user guide names this command.
+   It also removes the server of the data folder, as before, so
+   the user guide tells people to delete the app folder and the link.
 
 `goat2 doctor` needed no change: it reads neither the launcher nor the PATH.
 

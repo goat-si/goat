@@ -52,7 +52,12 @@ async function buildCli(dir: string): Promise<string> {
   return exe;
 }
 
-async function buildSetup(root: string, stageName = "stage", channel: "nightly" | "stable" = "nightly"): Promise<{ readonly setup: string; readonly warnings: string }> {
+async function buildSetup(
+  root: string,
+  stageName = "stage",
+  channel: "nightly" | "stable" = "nightly",
+  change: (nsi: string) => string = (nsi) => nsi,
+): Promise<{ readonly setup: string; readonly warnings: string }> {
   const appName = channel === "nightly" ? APP : "GOAT 2";
   const exeName = appName + ".exe";
   const sleeper = await buildSleeper(root);
@@ -66,11 +71,11 @@ async function buildSetup(root: string, stageName = "stage", channel: "nightly" 
   await writeFile(join(stage, "LICENSE.electron.txt"), "license");
   const programs = windowsInstalledPrograms(await collectWindowsUninstallInventory(stage));
   await writeFile(join(stage, ...WINDOWS_UNINSTALL_CLOSE_SCRIPT.split("\\")), buildWindowsUninstallCloseScript(exeName, programs));
-  const setup = join(root, stageName === "stage" ? "setup.exe" : "setup-" + channel + ".exe");
+  const setup = join(root, stageName === "stage" ? "setup.exe" : "setup-" + stageName.replaceAll("$", "") + ".exe");
   const script = join(root, "installer.nsi");
   await writeFile(
     script,
-    buildWindowsNsisScript({
+    change(buildWindowsNsisScript({
       appName,
       exeName,
       version: VERSION,
@@ -79,7 +84,7 @@ async function buildSetup(root: string, stageName = "stage", channel: "nightly" 
       stageDir: stage,
       outputExePath: setup,
       uninstallInventory: await collectWindowsUninstallInventory(stage),
-    }),
+    })),
   );
   return { setup, warnings: makensis(script) };
 }
@@ -316,6 +321,13 @@ describe("the generated installer under Wine", { skip: hasMakensis && wine ? fal
       assert.equal(await uninstall(), 0);
       assert.equal(userPath(), "REG_EXPAND_SZ C:\\one;;C:\\two;" + CLI + "x;C:\\other\\resources\\cli");
     }
+    // A piece of a quoted entry that has a semicolon in it is not ours.
+    const quoted = "\"D:\\x;" + CLI + "\";\"" + CLI + ";D:\\y\";C:\\one";
+    await setUserPath(quoted);
+    assert.equal(install(), 0);
+    assert.equal(userPath(), "REG_EXPAND_SZ " + quoted + ";" + CLI);
+    assert.equal(await uninstall(), 0);
+    assert.equal(userPath(), "REG_EXPAND_SZ " + quoted);
     // Twice, first and last.
     await setUserPath(CLI + ";C:\\one;" + CLI);
     assert.equal(install(), 0);
@@ -398,21 +410,50 @@ describe("the generated installer under Wine", { skip: hasMakensis && wine ? fal
     assert.equal(userPath(), "REG_EXPAND_SZ " + server);
   });
 
-  it("two channels installed at the same time both keep their entry", async () => {
-    const stable = join(root, "setup-stable.exe");
-    for (let round = 0; round < 3; round++) {
-      await setUserPath("C:\\one");
-      const codes = await Promise.all([setup, stable].map((exe) => new Promise((done) => {
-        const child = spawn(wine as string, [exe, "/S"], { env, stdio: "ignore" });
-        children.push(child);
-        child.once("exit", done);
-      })));
-      assert.deepEqual(codes, [0, 0]);
-      assert.deepEqual(userPath()?.split(";").slice(1).sort(), [CLI, STABLE_CLI].sort());
-      assert.equal(await uninstall(), 0);
-      assert.equal(await cmd("\"" + STABLE + "\\Uninstall.exe\" /S _?=" + STABLE), 0);
-      assert.equal(userPath(), "REG_EXPAND_SZ C:\\one");
-    }
+  /** Puts lines into the PATH edit of setup, in front of the only line that starts so. */
+  const inEdit = (before: string, lines: readonly string[]) => (nsi: string): string => {
+    const start = nsi.indexOf("Function goat2_path_add\n");
+    const at = nsi.indexOf("\n  " + before, start) + 1;
+    assert.ok(start > 0 && at > start);
+    return nsi.slice(0, at) + lines.map((line) => line + "\n").join("") + nsi.slice(at);
+  };
+
+  it("starts over when another program changes the PATH before the write, with everything it was asked to do", async () => {
+    const other = "C:\\two;" + CLI + ";%GOAT_UNSET%\\three";
+    const { setup: stable } = await buildSetup(root, "stable-changed", "stable", inEdit("IntOp $R5 $0 + 4096\n  System::Call 'kernel32::GlobalAlloc(i 0x40, p R5) p .r4'", [
+      '  StrCmp $9 "0" 0 test_changed',
+      '  WriteRegExpandStr HKCU "Environment" "Path" "' + other + '"',
+      "test_changed:",
+    ]));
+    await setUserPath("C:\\one");
+    assert.equal(install(), 0);
+    assert.equal(run([stable, "/S"]).code, 0);
+    assert.equal(userPath(), "REG_EXPAND_SZ " + other.replace(CLI, STABLE_CLI + ";" + CLI));
+    assert.equal(await cmd("\"" + STABLE + "\\Uninstall.exe\" /S _?=" + STABLE), 0);
+    assert.equal(await uninstall(), 0);
+    assert.equal(userPath(), "REG_EXPAND_SZ C:\\two;%GOAT_UNSET%\\three");
+  });
+
+  it("a second channel waits while the first one is about to write", async () => {
+    const TEST_KEY = "HKCU\\Software\\goat2-path-test";
+    // The last moment at which a write of the other channel would be lost.
+    const { setup: slow } = await buildSetup(root, "stable-slow", "stable", inEdit("System::Call 'advapi32::RegSetValueExW(", [
+      '  WriteRegStr HKCU "Software\\goat2-path-test" "at" "write"',
+      "  Sleep 4000",
+    ]));
+    await setUserPath("C:\\one");
+    const first = spawn(wine as string, [slow, "/S"], { env, stdio: "ignore" });
+    children.push(first);
+    const ended = new Promise((done) => first.once("exit", done));
+    const deadline = Date.now() + 20_000;
+    // discipline-allow: test-wall-clock waits for the first setup to prove it holds the PATH; nothing is timed against it.
+    while (reg(TEST_KEY, "at") === null) assert.ok(Date.now() < deadline, "the first setup never came to its write");
+    assert.equal(install(), 0);
+    assert.equal(await ended, 0);
+    assert.equal(userPath(), "REG_EXPAND_SZ " + ["C:\\one", STABLE_CLI, CLI].join(";"));
+    assert.equal(await cmd("\"" + STABLE + "\\Uninstall.exe\" /S _?=" + STABLE), 0);
+    assert.equal(await uninstall(), 0);
+    assert.equal(userPath(), "REG_EXPAND_SZ C:\\one");
   });
 
   it("an uninstall that removes nothing keeps the entry", async () => {

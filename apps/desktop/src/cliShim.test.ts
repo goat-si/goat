@@ -561,7 +561,7 @@ describe("cliShim on Linux", { skip: process.platform === "win32" }, () => {
       // The test's own folder lies in the shared temporary folder.
       if (tmpdir() === "/tmp") {
         assert.equal(outcome, "inspected");
-        assert.ok(lines.some((line) => line.includes("other accounts on this computer can write to a folder above " + app)), lines.join(" | "));
+        assert.ok(lines.some((line) => line.includes("other accounts on this computer can write to its folder or one above it: " + app)), lines.join(" | "));
         assert.throws(() => lstatSync(env.goat2));
       }
       assert.equal(othersCanReplace("/usr/bin"), false);
@@ -569,13 +569,22 @@ describe("cliShim on Linux", { skip: process.platform === "win32" }, () => {
       const mine = lstatSync(app);
       const home = mkdtempSync(join(homedir(), ".goat2-clishim-"));
       try {
-        for (const [mode, unsafe] of [[0o755, false], [0o775, false], [0o777, true], [0o1777, true]] as const) {
+        for (const [mode, unsafe] of [[0o755, false], [0o775, mine.uid !== mine.gid], [0o777, true], [0o1777, true]] as const) {
           chmodSync(home, mode);
           mkdirSync(join(home, "app"), { recursive: true });
           assert.equal(othersCanReplace(join(home, "app")), unsafe, mode.toString(8));
         }
         chmodSync(home, 0o775);
         assert.equal(othersCanReplace(home, mine.uid, mine.gid + 1), true, "a group of others may write");
+        chmodSync(home, 0o755);
+        mkdirSync(join(home, "bare", "resources", "bin"), { recursive: true });
+        writeFileSync(join(home, "bare", EXE.stable), "electron");
+        writeFileSync(join(home, "bare", "resources", "bin", "goat2"), "cli");
+        chmodSync(join(home, "bare", "resources", "bin"), 0o777);
+        assert.equal((await env.start(join(home, "bare"), "stable", othersCanReplace)).outcome, "inspected");
+        assert.throws(() => lstatSync(env.goat2));
+        chmodSync(join(home, "bare", "resources", "bin"), 0o755);
+        assert.equal((await env.start(join(home, "bare"), "stable", othersCanReplace)).outcome, "synced");
         assert.equal(othersCanReplace(home, mine.uid + 1, mine.gid), true, "it belongs to someone else");
       } finally {
         rmSync(home, { recursive: true });

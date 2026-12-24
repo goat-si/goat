@@ -23,14 +23,17 @@ function sameFolder(side: NsisSide): string[] {
     label + ":",
   ];
   return block(side, "goat2_path_same", [
-    "  StrCpy $R3 $R2 1",
-    '  StrCmp $R3 "$\\"" 0 goat2_same_open',
-    '  StrCpy $R2 $R2 "" 1',
-    "goat2_same_open:",
+    // One quote alone belongs to a quoted entry with a semicolon in it, which this is only a piece of.
     '  StrCpy $R3 $R2 "" -1',
-    '  StrCmp $R3 "$\\"" 0 goat2_same_close',
+    "  StrCpy $R4 $R2 1",
+    '  StrCmp $R4 "$\\"" 0 goat2_same_open',
+    '  StrCmp $R3 "$\\"" 0 goat2_same_no',
+    '  StrCpy $R2 $R2 "" 1',
     "  StrCpy $R2 $R2 -1",
-    "goat2_same_close:",
+    "  Goto goat2_same_bare",
+    "goat2_same_open:",
+    '  StrCmp $R3 "$\\"" goat2_same_no',
+    "goat2_same_bare:",
     ...trim("goat2_same_plain"),
     "  StrCmp $R2 $R0 goat2_same_yes",
     "  System::Call 'kernel32::ExpandEnvironmentStringsW(w R2, w .R3, i 1024) i .R4'",

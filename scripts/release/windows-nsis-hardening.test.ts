@@ -213,6 +213,10 @@ describe("Windows NSIS setup and uninstall on a computer in use", () => {
     assert.ok(calls.length > 0);
     for (const call of calls) assert.match(call, /RegCloseKey|w "Environment"|w "Path"/u, call);
     assert.doesNotMatch(script(), /(?:ReadReg|WriteReg|DeleteReg)\w+ .*"Environment"/u);
+    // Setup and uninstaller each tell the open windows once, and only behind a write that worked.
+    const told = /goat2_path_written:\n {2}StrCmp \$R4 "0" 0 goat2_path_close\n {2}System::Call 'user32::SendMessageTimeoutW\(p 0xFFFF, i 0x1A, p 0, w "Environment", i 2, i 1000,/gu;
+    assert.equal(script().match(told)?.length, 2);
+    assert.equal(script().match(/SendMessageTimeoutW/gu)?.length, 2);
   });
   it("only writes registry keys of its own: no file type, no per-machine entry", () => {
     const keys = [...script().matchAll(/Write(?:RegStr|RegDWORD) (\w+) "([^"]+)"/gu)].map((m) => m[1] + "\\" + (m[2] as string));

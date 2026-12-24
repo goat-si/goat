@@ -168,14 +168,14 @@ const LINUX_CLI_SUFFIX = "/resources/bin/goat2";
 /**
  * Whether another account on this computer could put a program of its own at a path in folder, now or once the folder is
  * gone (/tmp: anyone may make a deleted folder again). A link on the PATH must not lead there. A folder its group may
- * write to is fine only for the person's own group.
+ * write to is fine only for the person's private group, which Linux gives the number of the account.
  */
 export function othersCanReplace(folder: string, uid = process.getuid?.(), gid = process.getgid?.()): boolean {
   try {
     for (let path = realpathSync(folder); ; path = dirname(path)) {
       const stat = lstatSync(path);
       if ((stat.uid !== 0 && stat.uid !== uid) || (stat.mode & 0o002) !== 0) return true;
-      if ((stat.mode & 0o020) !== 0 && stat.gid !== 0 && stat.gid !== gid) return true;
+      if ((stat.mode & 0o020) !== 0 && stat.gid !== 0 && (stat.gid !== gid || gid !== uid)) return true;
       if (path === dirname(path)) return false;
     }
   } catch {
@@ -702,8 +702,8 @@ function linuxReleaseFolder(options: CliShimStartupOptions): boolean {
   const app = dirname(options.resourcesPath);
   // An AppImage is mounted in a new folder at every start.
   if (app.includes("/.mount_") || linuxTargetChannel(app + LINUX_CLI_SUFFIX) === null) return false;
-  if (!(options.othersCanReplace ?? othersCanReplace)(app)) return true;
-  options.log(`cli-shim: goat2 was not linked, because other accounts on this computer can write to a folder above ${app}`);
+  if (!(options.othersCanReplace ?? othersCanReplace)(join(options.resourcesPath, "bin"))) return true;
+  options.log(`cli-shim: goat2 was not linked, because other accounts on this computer can write to its folder or one above it: ${app}`);
   return false;
 }
 
