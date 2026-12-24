@@ -20,6 +20,7 @@ pub mod notes;
 pub mod prs;
 pub mod settings_suite;
 pub mod terminal;
+pub mod thread_groups;
 pub mod usage_queue;
 
 use crate::contracts::CoreContractError;
