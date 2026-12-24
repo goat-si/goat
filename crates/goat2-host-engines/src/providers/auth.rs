@@ -809,9 +809,7 @@ impl Providers {
         let state = match self.install_recipe(&instance, factory.as_ref()) {
             Some(recipe) => {
                 // A repair goes into the npm install the check found, when it is provably one.
-                let last = (self.state.lock().expect("providers").probes)
-                    .get(instance_id)
-                    .cloned();
+                let last = self.last_probe(instance_id);
                 let missing = last.as_ref().and_then(install_known) == Some(false);
                 let seems_here = missing && install_recipes::is_on_host_path(recipe);
                 if (self.is_installed_after_all(host, instance_id, seems_here)).await {
@@ -820,9 +818,7 @@ impl Providers {
                     return Ok(state);
                 }
                 // The check just made may have found a copy that does not start.
-                let last = (self.state.lock().expect("providers").probes)
-                    .get(instance_id)
-                    .cloned();
+                let last = self.last_probe(instance_id);
                 let known = last.filter(|p| install_known(p) == Some(true));
                 let found = known.as_ref().and_then(|p| p.binary_path.clone());
                 // A self-updating CLI's installer would end at once over an installed copy and

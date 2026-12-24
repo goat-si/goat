@@ -169,12 +169,18 @@ impl Providers {
         if checked.await.is_err() {
             return false;
         }
-        let state = self
-            .state
+        self.last_probe(instance_id)
+            .is_some_and(|probe| install_known(&probe) == Some(true) && probe.version.is_some())
+    }
+
+    /// What the last check of `instance_id` found.
+    pub(super) fn last_probe(&self, instance_id: &str) -> Option<ProviderProbeResult> {
+        self.state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (state.probes.get(instance_id))
-            .is_some_and(|probe| install_known(probe) == Some(true) && probe.version.is_some())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .probes
+            .get(instance_id)
+            .cloned()
     }
 
     /// The answer for [Self::is_installed_after_all]: done, with nothing installed.
