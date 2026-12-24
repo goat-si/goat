@@ -1243,6 +1243,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         push: false,
         launch_pages: false,
         cross_machine_launch_pages: false,
+        descendant_pages: false,
         fleet_thread_pages: false,
         archived_pages: false,
         remote_assets: false,

@@ -691,3 +691,8 @@ fn archived_paging_is_opt_in_on_the_wire_and_advertised() {
         assert_eq!(serde_json::to_value(&request).unwrap(), wire);
     }
 }
+
+/// `foldDescendants` and `archivedPages` on one subscription.
+mod with_folding {
+    include!("project_pages_archived_fold_tests.rs");
+}

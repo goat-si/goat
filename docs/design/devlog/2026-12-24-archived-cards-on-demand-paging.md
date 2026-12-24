@@ -68,16 +68,32 @@ The first version of this plan failed its audit (see Plan audit). These are the 
    Settings can show different searches at the same time. A window reads again after a full answer or a machine's new
    summary, and drops answers that a newer read replaced. A read that a machine's reset cut off starts again. Cards that
    pages bring are not written to the cache.
-10. **First answer.** The first subscription of every connection opts in, before host_status names the capability.
-    Waiting would send every archived card once per connection. Each host since paged subscriptions began refuses an
-    unknown field with the subscription's id, so an older host costs one more round trip, and the client does not ask it
-    again while it runs. The first build remembered the capability in the card cache instead. The real app showed that
-    this did not work: that cache needs a signed-in account, and its key changes whenever the host restarts. Launch pages
-    keep waiting for each connection's own status, as before.
+10. **First answer.** The web client's first subscription waits up to 250 ms for host_status (launch_pages/3) and asks for
+    what the host names. When the status is late, it asks for archived pages anyway, because waiting without them would
+    send every archived card. Each host since paged subscriptions began refuses an unknown field with the subscription's
+    id, so an older host costs one more round trip. The first build remembered the capability in the card cache instead.
+    The real app showed that this did not work: that cache needs a signed-in account, and its key changes whenever the
+    host restarts.
 11. **Search.** With Archived Only on, the sidebar's search field searches archived titles on the host, and its arrows and
     Enter walk those rows. Without it, search is unchanged.
 12. **Spaces.** One archived thread now makes the client's cards partial, so panes of deleted threads would never be
     removed. A lookup that the host answered without the card now counts as deleted, for this host's threads.
+
+## Together with descendant folding
+
+launch_pages/3 (foldDescendants, 2026-12-25) landed on goat2 first and holds back finished subagents and quiet launched
+threads. Both rules run on one subscription. The folding set never contains an archived card, so each card has one owner:
+folding decides first, then archived cards are taken out of what is left. Four points needed code:
+
+- A linked machine's cards are projected on a path of their own when folding is on. That path now takes the archived cards
+  out too, and the full answer carries the archived counts.
+- A live change of a linked machine asks the archived rule first, also when folding is on.
+- Folding counts the finished subagents of an archived thread. Their page is not sent while the client does not have the
+  thread. It follows when a read, an unarchive or a subagent brings the thread.
+- A held subagent that starts to matter goes out with the threads it names. An archived one among them is sent as well,
+  with its side chats, and stays live from then on.
+
+A client that is refused drops archivedPages first, then one folding step at a time.
 
 ## Plan audit
 
@@ -128,8 +144,9 @@ Round 2 of the same review, on the fixes: 0 P0, 0 P1, 2 P2, 3 P3. Every round 1 
 
 | Area | File |
 |---|---|
+| Tests with folding | crates/goat2-host-ws/src/ws/project_pages_archived_fold_tests.rs (new) |
 | Rules, page read, held set | crates/goat2-host-ws/src/ws/project_pages_archived.rs (new) |
-| Hooks | project_pages.rs, project_pages_hidden.rs, project_pages_list.rs, project_pages_terminal.rs, cards_feed.rs, cards_answer.rs, cards_remote.rs, dispatch.rs |
+| Hooks | project_pages.rs, project_pages_hidden.rs, project_pages_list.rs, project_pages_terminal.rs, project_pages_fold.rs, project_pages_fold_feed.rs, cards_feed.rs, cards_answer.rs, cards_remote.rs, dispatch.rs |
 | Contract | crates/goat2-contracts/src/subscribe/project_cards.rs, host_frame_status.rs, generated types |
 | Client | packages/goat2-client/src/archivedPages.ts (new), projectPages.ts, hostClient/connection.ts, hostStatusFlags.ts |
 | Web | sidebar/archivedThreads.ts (new), ThreadSidebarGroupedViews.tsx, ThreadSidebarList.tsx, settings/ArchivedThreadsPage.tsx, useThreadMux.tsx |
@@ -140,9 +157,28 @@ crates/goat2-host-core/src is not touched.
 
 | Branch | Scope | Tip |
 |---|---|---|
-| goat/4f192cf0 | archived paging | one commit on goat2 at e7168acd8a |
+| goat/4f192cf0 (PR 7293) | archived paging | 567a100100, then a merge of goat2 at 3cf5ebd1fd |
 
 ## Verification Proofs
+
+### With descendant folding (merge of goat2 at 3cf5ebd1fd)
+
+Run on 2026-12-24 on Linux, on the merged tree.
+
+- cargo test -p goat2-host-ws --lib: 737 passed, 0 failed, 1 ignored. Five of them run foldDescendants and archivedPages on
+  one subscription, for this host and for a linked machine that is there at connect or syncs later.
+- The five fail when the folding set no longer asks what the archive leaves out.
+- cargo test -p goat2-contracts, tests generated, project_cards, host_status, dev_import, pr_card_state and roundtrip:
+  77 passed.
+- cargo clippy --all-targets -- -D warnings for goat2-host-ws and goat2-contracts: clean.
+- pnpm --filter @goat2/client test: 4158 passed. Web unit tests for host, sidebar, settings, thread mode, palette, spaces,
+  bot home, agents and orchestration: 3092 passed. Both typechecks are clean.
+- check-discipline, check-ratchets, check-surface-parity, check-web-i18n, check-client-parity-pairs, check-perf-guards,
+  cargo fmt --check and check-layers: clean.
+- NOT RUN: the web app against a real host after this merge, the other goat2-contracts tests, and an independent review of
+  the merge.
+
+### Archived paging alone (e7168acd8a)
 
 Run on 2026-12-24 on Linux. Results are for the final tree on e7168acd8a unless a line says otherwise.
 

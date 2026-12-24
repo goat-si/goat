@@ -222,6 +222,7 @@ export interface BuildSidebarVirtualItemsInput {
     readonly childrenByParentKey: ReadonlyMap<string, readonly EnvironmentThreadShell[]>;
     readonly shownChildren: (key: string) => readonly EnvironmentThreadShell[];
     readonly remaining?: (key: string) => number;
+    readonly isExpanded?: (key: string) => boolean;
     readonly sectionOf: (child: EnvironmentThreadShell) => SidebarSection;
   };
 }
@@ -246,12 +247,14 @@ export function buildSidebarVirtualItems(input: BuildSidebarVirtualItemsInput): 
     const threadId = input.openKey?.(thread) ?? thread.id;
     const children = launch?.childrenByParentKey.get(key);
     const shown = launch && children ? launch.shownChildren(key) : undefined;
+    // An open group can have no loaded thread yet: its page control still loads the first ones.
+    const open = Boolean(shown?.length) || (children?.length === 0 && launch?.isExpanded?.(key) === true);
     items.push({
       kind: "thread", key, threadId, thread, section, unread: input.isUnread(key),
-      depth, parentKey, parentVariant, expanded: Boolean(shown?.length),
+      depth, parentKey, parentVariant, expanded: open,
     });
     orderedThreadIds.push(threadId);
-    if (!launch || !children || !shown?.length) return;
+    if (!launch || !children || !shown || !open) return;
     const variant = resolveSidebarRowVariant(section, parentVariant, launch.layout);
     for (const child of shown) pushThread(child, launch.sectionOf(child), depth + 1, key, variant);
     const hidden = children.length - shown.length + (launch.remaining?.(key) ?? 0);

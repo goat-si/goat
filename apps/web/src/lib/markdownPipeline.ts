@@ -28,6 +28,7 @@ import {
   parseConversationLinkHref,
 } from "./threadLinks.ts";
 import { parseThreadAppLinkHref } from "./threadAppLinks.ts";
+import { ARTIFACT_LINK_PROTOCOL } from "@goat2/shared/artifactLinks";
 
 export * from "@goat2/shared/markdownPipeline";
 
@@ -130,6 +131,8 @@ function withConversationLinkSanitizer(plugins: PluggableList): PluggableList {
       if (!hrefProtocols.includes(COMPOSER_THREAD_LINK_PROTOCOL)) {
         hrefProtocols.push(COMPOSER_THREAD_LINK_PROTOCOL);
       }
+      // goat-artifact://v1/<id>: ChatMarkdown's URL transform keeps only a well-formed one.
+      hrefProtocols.push(ARTIFACT_LINK_PROTOCOL);
       out.push(rehypeNormalizeConversationLinks);
       out.push([
         rehypeSanitize,

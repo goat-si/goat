@@ -47,6 +47,8 @@ struct Machine {
     owned: HashMap<ThreadId, Vec<ThreadId>>,
     /// The machine's bots. A thread one of them launched is the bot's work, also on another machine.
     bots: HashSet<String>,
+    /// Cards that went to the client since [ArchivedFold::arrivals]: the pages of what they own can follow.
+    arrived: Vec<ThreadId>,
 }
 
 impl Machine {
@@ -80,6 +82,9 @@ impl Machine {
             };
             if !seen.insert(id.clone()) {
                 continue;
+            }
+            if held.sent == Sent::No {
+                self.arrived.push(id.clone());
             }
             if held.sent != Sent::Live {
                 held.sent = by;
@@ -262,9 +267,60 @@ impl ArchivedFold {
                     machine.cards.remove(&id);
                 }
             }
+            machine.arrived.clear();
         }
         cards.retain(|card| card_of(card).is_none_or(|c| !machine.cards.contains_key(&c.id)));
         machines.insert(node.unwrap_or(LOCAL).to_owned(), machine);
+    }
+
+    /// Whether the client was never sent this archived card. A `foldDescendants` subscription asks before it counts what
+    /// the card owns, or sends a card that names it.
+    pub(super) fn withheld(&self, node: Option<&str>, id: &str) -> bool {
+        self.machines().is_some_and(|machines| {
+            machines
+                .get(node.unwrap_or(LOCAL))
+                .and_then(|machine| machine.cards.get(&ThreadId::from(id)))
+                .is_some_and(|held| held.sent == Sent::No)
+        })
+    }
+
+    pub(super) fn has_arrivals(&self) -> bool {
+        self.machines()
+            .is_some_and(|machines| machines.values().any(|m| !m.arrived.is_empty()))
+    }
+
+    /// The archived cards the client got since the last call.
+    pub(super) fn arrivals(&self) -> Vec<LauncherKey> {
+        let Some(mut machines) = self.machines() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (node, machine) in machines.iter_mut() {
+            let node = (node != LOCAL).then_some(node);
+            let ids = std::mem::take(&mut machine.arrived);
+            out.extend(ids.into_iter().map(|id| (node.cloned(), id.0)));
+        }
+        out
+    }
+
+    /// These cards go out live next. Adds what goes with the archived ones among them.
+    pub(super) fn bring(&self, keys: Vec<ChildKey>) -> Vec<ChildKey> {
+        if self.machines.is_none() || keys.is_empty() {
+            return keys;
+        }
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for key in keys {
+            let with = self.on(key.0.as_deref(), |machine| {
+                machine.take(&ThreadId::from(""), vec![key.1.clone()], Sent::Live)
+            });
+            out.extend(
+                std::iter::once(key)
+                    .chain(with)
+                    .filter(|key| seen.insert(key.clone())),
+            );
+        }
+        out
     }
 
     pub(super) fn forget(&self, node: &str) {
@@ -299,7 +355,11 @@ impl ArchivedFold {
         let local = self.local_node.as_deref();
         self.on(node, |machine| {
             if card.archived_at.is_none() {
-                machine.cards.remove(&card.id);
+                if let Some(held) = machine.cards.remove(&card.id)
+                    && held.sent == Sent::No
+                {
+                    machine.arrived.push(card.id.clone());
+                }
             } else {
                 match machine.cards.get_mut(&card.id) {
                     Some(held) if held.sent == Sent::Read => held.sent = Sent::Live,
@@ -369,8 +429,11 @@ impl ArchivedFold {
             with.extend(archived.take(id, named, Sent::Read));
         }
         self.on(node, |machine| {
-            for id in &with {
+            for id in with.iter().chain(&unarchived) {
                 if let Some(held) = machine.cards.get_mut(id) {
+                    if held.sent == Sent::No {
+                        machine.arrived.push(id.clone());
+                    }
                     held.sent = Sent::Live;
                 }
             }
@@ -389,15 +452,16 @@ impl ArchivedFold {
     /// The card is on its way to the client. True: it changed after the read took this version from the index.
     fn delivered(&self, node: Option<&str>, id: &ThreadId) -> bool {
         self.machines().is_some_and(|mut machines| {
-            machines
-                .get_mut(node.unwrap_or(LOCAL))
-                .and_then(|machine| machine.cards.get_mut(id))
-                .is_some_and(|held| {
-                    if held.sent == Sent::No {
-                        held.sent = Sent::Read;
-                    }
-                    std::mem::take(&mut held.changed)
-                })
+            let Some(machine) = machines.get_mut(node.unwrap_or(LOCAL)) else {
+                return false;
+            };
+            machine.cards.get_mut(id).is_some_and(|held| {
+                if held.sent == Sent::No {
+                    held.sent = Sent::Read;
+                    machine.arrived.push(id.clone());
+                }
+                std::mem::take(&mut held.changed)
+            })
         })
     }
 
@@ -421,6 +485,8 @@ impl ArchivedFold {
                     remaining: threads,
                     omitted_count: 0,
                     archived: true,
+                    subagents: false,
+                    unread_count: 0,
                 })
             })
             .collect()
@@ -434,6 +500,9 @@ impl ProjectFeed {
             machines: on.then(Arc::default),
             local_node: self.local_node_id.as_deref().map(Arc::from),
         };
+        if let Some(mut fold) = self.hidden.fold() {
+            fold.archived = self.hidden.archived.clone();
+        }
         self
     }
 
@@ -449,6 +518,22 @@ impl ProjectFeed {
         for m in remote {
             archived.hold_back(Some(&m.cursor.node_id), &mut m.changes, changed);
         }
+    }
+
+    /// [ArchivedFold::recover] for the changes of one linked machine after the client's cursor.
+    pub(in crate::ws) fn recover_archived(
+        &self,
+        hub: &goat2_mesh::remote::RemoteCards,
+        node: &str,
+        changes: &mut Vec<CardChange>,
+    ) {
+        let index = || {
+            let held = hub.answer_one(node).map(|held| held.changes);
+            let cards = held.iter().flatten().filter_map(changed);
+            cards.cloned().collect()
+        };
+        let with = (self.hidden.archived).recover(Some(node), changes, card_of, index);
+        changes.extend(with.into_iter().map(|c| CardChange::Changed(Arc::new(c))));
     }
 
     /// The page metadata of every machine, with the counts of their archived threads.
@@ -467,6 +552,14 @@ impl ProjectFeed {
     ) {
         pages.extend(self.hidden.archived.counts(Some(&node)));
         ack(tx, sub_id, pages, Some(node));
+    }
+}
+
+/// The changed card, or the id of the removed one.
+fn card_of(change: &CardChange) -> Result<&ThreadCard, &ThreadId> {
+    match change {
+        CardChange::Changed(card) => Ok(card),
+        CardChange::Removed { thread_id, .. } => Err(thread_id),
     }
 }
 
@@ -730,6 +823,8 @@ pub(super) fn list(ctx: TerminalCtx<'_>, params: ArchivedParams) -> Result<(), &
         remaining,
         omitted_count,
         archived: true,
+        subagents: false,
+        unread_count: 0,
     };
     let cards = with_owned(host, subs, cards, &mut deferred);
     send_terminal_cards(host, tx, sub_id, subs, cards, vec![page], deferred);

@@ -446,6 +446,7 @@ pub(super) async fn host_status(
                         push,
                         launch_pages: true,
                         cross_machine_launch_pages: true,
+                        descendant_pages: true,
                         fleet_thread_pages: true,
                         archived_pages: true,
                         remote_assets: true,

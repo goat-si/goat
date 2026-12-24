@@ -88,7 +88,7 @@ fn phone_hello_lists_push_only_when_the_host_serves_it() {
         let base = phone_mesh_hello_for(&services).capabilities;
         assert_eq!(
             caps.len(),
-            base.len() + usize::from(push) + 4,
+            base.len() + usize::from(push) + 5,
             "nothing else changes"
         );
     }
@@ -1963,6 +1963,10 @@ fn phone_hello_advertises_launch_pages() {
         assert!(
             caps.iter()
                 .any(|c| c == goat2_contracts::LAUNCH_PAGES_CAPABILITY)
+        );
+        assert!(
+            caps.iter()
+                .any(|c| c == goat2_contracts::DESCENDANT_PAGES_CAPABILITY)
         );
     }
 }

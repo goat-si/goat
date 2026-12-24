@@ -59,7 +59,8 @@ type ListFlight = {
 };
 
 const sameScope = (a: ProjectCardPage, b: ProjectCardPage) =>
-  a.nodeId === b.nodeId && a.projectId === b.projectId && a.parentThreadId === b.parentThreadId && !a.archived === !b.archived;
+  a.nodeId === b.nodeId && a.projectId === b.projectId && a.parentThreadId === b.parentThreadId &&
+  (a.subagents ?? false) === (b.subagents ?? false) && !a.archived === !b.archived;
 
 const identity = (id: string, node?: string) => JSON.stringify([node, id]);
 
@@ -73,6 +74,8 @@ export class ProjectCardPager {
   private pages: readonly ProjectPageState[] = [];
   /** Launch pages: the quiet launched threads each launcher holds back. */
   private launches: readonly ProjectPageState[] = [];
+  /** Subagent pages (launch_pages/3): the finished subagents each parent's row stands for. */
+  private subagents: readonly ProjectPageState[] = [];
   private readonly listeners = new Set<() => void>();
   private readonly flights = new Map<string, Flight>();
   private ready = false;
@@ -149,7 +152,8 @@ export class ProjectCardPager {
     // A launch page update keeps the project snapshot's identity, and the other way round. An archived count is no
     // project window: nothing in it can be paged with a project read.
     const projects = pages.filter(page => page.parentThreadId === undefined && !page.archived);
-    const launches = pages.filter(page => page.parentThreadId !== undefined);
+    const launches = pages.filter(page => page.parentThreadId !== undefined && !page.subagents);
+    this.subagents = pages.filter(page => page.subagents);
     if (!sameEntries(projects, this.pages)) this.pages = projects;
     if (!sameEntries(launches, this.launches)) this.launches = launches;
     for (const listener of this.listeners) listener();
@@ -202,6 +206,29 @@ export class ProjectCardPager {
     return pages.some(page => page.archived === true && (nodeId === undefined || page.nodeId === nodeId));
   }
 
+  /** Merges pages the host sent on its own or with an answer (launch_pages/3), each by its scope. A read in flight
+   * keeps its cursor until its answer is merged here too, and so does a failed one until the retry. */
+  merge(pages: readonly ProjectCardPage[], answered = false) {
+    if (!this.ready || !pages.length) return;
+    const next = [...this.all];
+    for (const page of pages) {
+      const at = next.findIndex(entry => sameScope(entry, page));
+      const old = next[at];
+      const keepsCursor = !answered && old !== undefined && (old.loading || old.failed) && page.remaining > 0;
+      const state: ProjectPageState = {
+        ...page,
+        before: keepsCursor ? old.before : page.before,
+        loading: !answered && (old?.loading ?? false),
+        failed: !answered && page.remaining > 0 && (old?.failed ?? false),
+        sort: old?.sort ?? "updated_at",
+      };
+      if (at < 0) { if (page.remaining > 0) next.push(state); }
+      else if (page.remaining > 0 || state.loading) next[at] = state;
+      else next.splice(at, 1);
+    }
+    this.publish(next);
+  }
+
   // A live removal, same-sequence read refresh, or promotion wins over an
   // overlapping index read. Keep this set only for the lifetime of that read.
   changed(id: string, nodeId?: string) {
@@ -243,7 +270,10 @@ export class ProjectCardPager {
         }
         return true;
       } catch {
-        if (page && this.flights.get(key) === flight) update({ ...page, loading: false, failed: true });
+        // The page may have been merged since: only this read's own marks change.
+        if (page && this.flights.get(key) === flight) {
+          this.publish(this.all.map(entry => sameScope(entry, page) ? { ...entry, loading: false, failed: true } : entry));
+        }
         return false;
       } finally {
         if (this.flights.get(key) === flight) this.flights.delete(key);
@@ -283,6 +313,50 @@ export class ProjectCardPager {
     };
     if (page.loading) return this.flights.get(JSON.stringify(request))?.result ?? Promise.resolve(false);
     return this.read(request, page, page.sort);
+  }
+
+  /** The page counting one parent's finished subagents that the host has not sent (launch_pages/3). */
+  subagentPage(parentThreadId: string, nodeId?: string): ProjectPageState | undefined {
+    return this.subagents.find(page => page.parentThreadId === parentThreadId && page.nodeId === nodeId);
+  }
+
+  /** Loads every finished subagent of one parent. False when a read failed or the connection ended. */
+  async loadSubagents(parentThreadId: string, nodeId?: string): Promise<boolean> {
+    for (;;) {
+      const page = this.subagentPage(parentThreadId, nodeId);
+      if (!page || page.remaining <= 0) return true;
+      if (!this.ready) return false;
+      const request: ProjectCardRequest = {
+        kind: "children", parentThreadId,
+        ...(nodeId === undefined ? {} : { nodeId }),
+        before: page.before, subagents: true,
+      };
+      if (!await this.read(request, page, page.sort)) return false;
+      if (this.subagentPage(parentThreadId, nodeId)?.before === page.before) return false;
+    }
+  }
+
+  /** Loads every unread thread held anywhere under one launcher and returns them; null when a read failed. */
+  async loadUnread(parentThreadId: string, nodeId?: string): Promise<readonly ThreadCard[] | null> {
+    const cards: ThreadCard[] = [];
+    while (this.launchPage(parentThreadId, nodeId)?.unreadCount) {
+      if (!this.ready) return null;
+      const request: ProjectCardRequest = {
+        kind: "children", parentThreadId,
+        ...(nodeId === undefined ? {} : { nodeId }),
+        before: null, unreadOnly: true,
+      };
+      try {
+        const answer = await this.load(request);
+        this.accept(answer.cards, request);
+        this.merge(answer.pages);
+        if (!answer.cards.length) break;
+        cards.push(...answer.cards);
+      } catch {
+        return null;
+      }
+    }
+    return cards;
   }
 
   search(query: string, scopes?: readonly ProjectCardScope[]): Promise<boolean> {

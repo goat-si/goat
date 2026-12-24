@@ -23,7 +23,8 @@ pub enum LinkTarget {
     /// `goat-citation://v1/...` (or `t3-citation`): a source the agent cited.
     Citation { href: String },
     /// `goat-context://v1/<kind>/<id>` (or `t3-context`): a context reference from the composer. Also an app link
-    /// (`goat2://threads/<env>/<id>`), for the app's own deep link parser.
+    /// (`goat2://threads/<env>/<id>`), for the app's own deep link parser, and an artifact link as written
+    /// (`goat-artifact://v1/<artifact id>[?version=<n>&host=<node id>]`), which the app's artifact link parser reads.
     Context { href: String },
     /// A local file: `file://` URL, absolute path or workspace-relative path. `line` / `column` /
     /// `end_line` come from `:42`, `:42:7`, `:42-64`, `#L42`, `#L42C7` or `#L42-L64`. `network`: a UNC
@@ -88,6 +89,7 @@ pub fn classify_link(href: &str) -> LinkTarget {
             },
             "goat-thread" | "t3-thread" => thread_target(rest),
             "thread" => mentioned_thread(rest),
+            "goat-artifact" if is_artifact_link(href) => LinkTarget::Context { href: cleaned },
             "goat2" | "goat" if is_place_in_app(rest) => LinkTarget::Context { href: cleaned },
             "goat-citation" | "t3-citation" if rest.starts_with("//v1/") => {
                 LinkTarget::Citation { href: cleaned }
@@ -164,6 +166,42 @@ fn thread_target(rest: &str) -> LinkTarget {
     LinkTarget::Thread {
         thread_id: id.to_string(),
     }
+}
+
+/// `packages/shared/src/artifactLinks.ts` `parseArtifactLinkHref`: `version` and `host` at most once each, and
+/// nothing else (vectors in `artifactLinks.vectors.json`). Read from the text as written, never cleaned up first.
+fn is_artifact_link(href: &str) -> bool {
+    let Some(rest) = href.strip_prefix("goat-artifact://v1/") else {
+        return false;
+    };
+    let (id, query) = match rest.split_once('?') {
+        Some((id, query)) => (id, Some(query)),
+        None => (rest, None),
+    };
+    let id_ok = id.strip_prefix("art_").is_some_and(|hex| {
+        hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    });
+    let (mut version, mut host) = (false, false);
+    id_ok
+        && query.is_none_or(|query| {
+            query.split('&').all(|part| match part.split_once('=') {
+                Some(("version", v)) => {
+                    !std::mem::replace(&mut version, true)
+                        && v.len() <= 9
+                        && !v.starts_with('0')
+                        && !v.is_empty()
+                        && v.bytes().all(|b| b.is_ascii_digit())
+                }
+                Some(("host", h)) => {
+                    !std::mem::replace(&mut host, true)
+                        && h.len() <= 256
+                        && h.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+                        && h.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                }
+                _ => false,
+            })
+        })
 }
 
 /// `thread:<id>` or `thread:<node>:<id>`, as the composer writes a mention into a sent message

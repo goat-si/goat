@@ -20,4 +20,15 @@ omittedCount?: number,
 /**
  * This page counts archived threads ([ARCHIVED_PAGES_CAPABILITY]). Omitted when false.
  */
-archived?: boolean, };
+archived?: boolean,
+/**
+ * This page counts the finished subagents of `parentThreadId`, not its launched threads
+ * ([DESCENDANT_PAGES_CAPABILITY]). Omitted when false.
+ */
+subagents?: boolean,
+/**
+ * Unread threads among the held ones of this launch page, including those held under another
+ * held thread ([DESCENDANT_PAGES_CAPABILITY]). A held thread is never running, waiting on a
+ * person or an unread failure, so those counts need only the cards a client has. Omitted when zero.
+ */
+unreadCount?: number, };

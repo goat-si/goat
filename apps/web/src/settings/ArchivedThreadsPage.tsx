@@ -340,7 +340,7 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
         })}
         {pages.state.loading || pages.state.failed || unseen > 0 ? (
           <button type="button" data-archived-more="" disabled={pages.state.loading} aria-busy={pages.state.loading || undefined} onClick={pages.more}
-            style={{ alignSelf: "flex-start", border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 6, background: "var(--goat2-surface, #FFFFFF)", cursor: pages.state.loading ? "default" : "pointer", opacity: pages.state.loading ? 0.6 : 1, paddingBlock: 4, paddingInline: 10, ...text(12, INK, 500) }}>
+            style={{ alignSelf: "flex-start", border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: "var(--radius-control)", background: "var(--goat2-surface, #FFFFFF)", cursor: pages.state.loading ? "default" : "pointer", opacity: pages.state.loading ? 0.6 : 1, paddingBlock: 4, paddingInline: 10, ...text(12, INK, 500) }}>
             {pages.state.loading ? webT("sidebar.projects.loading") : pages.state.failed ? webT("sidebar.projects.retry")
               : webT("sidebar.list.showMore", { count: Math.min(unseen, ARCHIVED_PAGE_STEP) })}
           </button>

@@ -611,6 +611,18 @@ async fn managed_filters_listings_and_frames_minimal_history() {
 }
 
 #[tokio::test]
+async fn a_sent_message_has_no_mark_syntax() {
+    let (m, _dir) = manager(&["a"], true);
+    configure(&m, ChannelConnectionMode::OAuthManaged, Some("11"));
+    let bridge = Bridge::new(vec![thread(), json!({"id":"33"})]);
+    let r = DiscordToolRuntime::new(&m, None).with_managed(&bridge);
+    let text = ":mark[배포 완료]{rank=1 tone=good}, see `:mark[x]`";
+    let args = json!({"channelId":"24","text":text,"connectionId":"a","clientRequestId":"k"});
+    r.run(true, "discord.send", args).await.unwrap();
+    assert_eq!(bridge.take()[1].1["text"], "배포 완료, see `:mark[x]`");
+}
+
+#[tokio::test]
 async fn managed_writes_forward_only_worker_fields_and_never_retry() {
     let (m, _dir) = manager(&["a"], true);
     configure(&m, ChannelConnectionMode::OAuthManaged, Some("11"));
@@ -711,8 +723,7 @@ async fn direct_upload_checks_scope_before_read_and_uses_multipart() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let r = DiscordToolRuntime::new(&m, Some(&api));
     let file = dir.path().join("image.png");
-    let args =
-        json!({"channelId":"20","path":file,"caption":"example caption","clientRequestId":"k"});
+    let args = json!({"channelId":"20","path":file,"caption":"example :mark[caption]{rank=1}","clientRequestId":"k"});
     r.authorize("discord.upload", &args).await.unwrap();
     assert!(r.run(true, "discord.upload", args.clone()).await.is_err());
     std::fs::write(file, b"\x89PNG\r\n\x1a\nupload-body").unwrap();

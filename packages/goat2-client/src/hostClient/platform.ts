@@ -80,4 +80,7 @@ export interface HostClientOptions {
   readonly cache: CacheStorage | null;
   readonly demo: string | null;
   readonly platform: HostClientPlatform;
+  /** Hold a connection's first full cards subscription until its host_status says how the host pages cards, for at most
+   * CARDS_STATUS_WAIT_MS. Without it the host first sends every card unpaged, then the paged answer. */
+  readonly cardsWaitForStatus?: boolean;
 }

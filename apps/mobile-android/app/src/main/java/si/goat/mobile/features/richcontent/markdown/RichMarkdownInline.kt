@@ -174,6 +174,7 @@ private fun appendInline(
             if (link != null) {
                 flush()
                 val threadId = parseThreadLinkHref(link.href)
+                val artifact = parseArtifactLinkHref(link.href)
                 val parsedFile = if (threadId == null && rules.allowFileLinks) {
                     parseMarkdownFileLink(link.href)?.takeIf { resolveFileLinkPath(it.path) != null }
                 } else {
@@ -184,12 +185,19 @@ private fun appendInline(
                         .apply { appendInline(this, link.label, colors, rules.copy(allowFileLinks = false, insideLink = true), depth + 1) }
                         .toAnnotatedString()
                         .text
+                        .let(::threadChipItem)
                         .ifBlank { threadId }
                     builder.pushStringAnnotation(LINK_TAG, link.href)
                     builder.pushStringAnnotation(THREAD_CHIP_TAG, label)
                     builder.appendInlineContent(THREAD_CHIP_ID_PREFIX + label, label)
                     builder.pop()
                     builder.pop()
+                } else if (artifact != null && isOpenableMarkdownHref(link.href, canOpenAppLink = rules.canOpenAppLink)) {
+                    val label = AnnotatedString.Builder()
+                        .apply { appendInline(this, link.label, colors, rules.copy(allowFileLinks = false, insideLink = true), depth + 1) }
+                        .toAnnotatedString()
+                        .text
+                    appendArtifactChip(builder, link.href, artifact, label)
                 } else if (parsedFile != null) {
                     val label = AnnotatedString.Builder()
                         .apply { appendInline(this, link.label, colors, rules.copy(allowFileLinks = false, insideLink = true), depth + 1) }

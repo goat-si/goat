@@ -122,6 +122,8 @@ pub(super) fn window_cross_launch(
             remaining,
             omitted_count,
             archived: false,
+            subagents: false,
+            unread_count: 0,
         },
     )
 }

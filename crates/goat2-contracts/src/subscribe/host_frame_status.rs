@@ -273,9 +273,8 @@ macro_rules! host_frame_status {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 soft_delete_receipts: Option<bool>,
-                /// This host routes machine-targeted settings and provider frames (`subscribe_settings`,
-                /// `subscribe_providers`, `update_settings`, `set_provider_instance`,
-                /// `delete_provider_instance`, `refresh_providers`) to the named Pen peer. Omitted when
+                /// Routes `subscribe_settings`, `subscribe_providers`, `update_settings`, `set_provider_instance`,
+                /// `delete_provider_instance` and `refresh_providers` with a `machine` to that Pen peer. Omitted when
                 /// false (older hosts drop unknown `machine` fields and would apply writes locally).
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
@@ -431,26 +430,27 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 decision_free_text: bool,
-                /// This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,
-                /// `subscribe_cards.options`). Omitted when false.
+                /// The push budget ([crate::PUSH_CAPABILITY]: `set_push`, `subscribe_cards.options`). Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 push: bool,
-                /// This host pages quiet launched threads per launcher ([crate::LAUNCH_PAGES_CAPABILITY]).
-                /// Omitted when false.
+                /// [crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`. Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 launch_pages: bool,
-                /// This host pages quiet launched threads per launcher across local and linked remote
-                /// machines ([crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]). Omitted when false.
+                /// [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]: `crossMachineLaunchChildren`. Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 cross_machine_launch_pages: bool,
-                /// This host lists the fleet's threads in pages ([crate::FLEET_THREAD_PAGES_CAPABILITY]).
+                /// [crate::DESCENDANT_PAGES_CAPABILITY]: `projectPage.initial.foldDescendants`. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                descendant_pages: bool,
+                /// [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`. Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 fleet_thread_pages: bool,
-                /// Archived threads are served in pages ([crate::ARCHIVED_PAGES_CAPABILITY]).
+                /// [crate::ARCHIVED_PAGES_CAPABILITY]: `projectPage.archived`. Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 archived_pages: bool,

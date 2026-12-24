@@ -26,15 +26,16 @@ pub(super) async fn cards_answer(
         _ => 0,
     });
     if let (Some(reason), Some(_)) = (read.reset, &client.cursor) {
-        send(
-            tx,
-            HostFrame::CardsReset {
-                machine: None,
-                sub_id: sub_id.to_owned(),
-                reason,
-                epoch: read.cursor.epoch.clone(),
-            },
-        );
+        let reset = HostFrame::CardsReset {
+            machine: None,
+            sub_id: sub_id.to_owned(),
+            reason,
+            epoch: read.cursor.epoch.clone(),
+        };
+        match &client.pages {
+            Some(pages) => pages.hidden.reset(None, || send(tx, reset)),
+            None => send(tx, reset),
+        }
     }
     // push/1 known cards: a client without a cursor names what it holds; same epoch and cardSeq is
     // not sent again, and a listed card the store no longer has is removed.
@@ -124,9 +125,10 @@ pub(super) async fn cards_answer(
                 if unknown {
                     deferred.push(card.id.clone());
                 }
-                if let Some(pages) = &client.pages {
-                    pages.hidden.reveal(&card.id);
-                }
+                let Some(named) = client.local_changed(&card) else {
+                    continue;
+                };
+                cards_remote::send_child_keys_raw(host, None, tx, sub_id, named);
                 card
             };
             if known_local.get(&card.id) == Some(&card.card_seq) && !refreshed.contains(&card.id) {
@@ -200,11 +202,8 @@ pub(super) async fn cards_answer(
             if unknown {
                 deferred.push(card.id.clone());
             }
-            if client
-                .pages
-                .as_ref()
-                .is_none_or(|pages| pages.hidden.refresh(&card))
-            {
+            if let Some(named) = client.local_refreshed(&card) {
+                cards_remote::send_child_keys_raw(host, None, tx, sub_id, named);
                 send(
                     tx,
                     HostFrame::CardChanged {
@@ -248,9 +247,10 @@ pub(super) async fn cards_answer(
                 if unknown {
                     deferred.push(card.id.clone());
                 }
-                if let Some(pages) = &client.pages {
-                    pages.hidden.reveal(&card.id);
-                }
+                let Some(named) = client.local_changed(&card) else {
+                    continue;
+                };
+                cards_remote::send_child_keys_raw(host, None, tx, sub_id, named);
                 if known_local.get(&card.id) == Some(&card.card_seq)
                     && !refreshed.contains(&card.id)
                 {

@@ -11,6 +11,7 @@ export interface HostStatusFlags {
   readonly push: boolean;
   readonly launchPages: boolean;
   readonly crossMachineLaunchPages: boolean;
+  readonly descendantPages: boolean;
   readonly fleetThreadPages: boolean;
   /** host_status.archivedPages: the host serves archived threads in pages (archived_pages/1). */
   readonly archivedPages: boolean;
@@ -119,6 +120,7 @@ export function readHostStatusFlags(status: object | null | undefined, event: Ho
     push: known("push") === true,
     launchPages: known("launchPages") === true,
     crossMachineLaunchPages: known("crossMachineLaunchPages") === true,
+    descendantPages: known("descendantPages") === true,
     fleetThreadPages: known("fleetThreadPages") === true,
     archivedPages: known("archivedPages") === true,
     workspaceFilesThreadScope: s?.workspaceFilesThreadScope === true,

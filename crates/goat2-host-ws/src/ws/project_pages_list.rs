@@ -270,6 +270,8 @@ pub(super) fn search(
             total_count,
             omitted_count,
             archived: false,
+            subagents: false,
+            unread_count: 0,
         });
     }
     let cards = shown.into_iter().map(|entry| entry.card.into_card());
@@ -399,6 +401,8 @@ pub(super) fn list(ctx: TerminalCtx<'_>, params: ListParams) -> Result<(), &'sta
         remaining,
         omitted_count,
         archived: false,
+        subagents: false,
+        unread_count: 0,
     }];
     send_terminal_cards(
         host,

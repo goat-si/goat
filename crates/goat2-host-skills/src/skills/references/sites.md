@@ -135,7 +135,9 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
   open request for half a second. Workers, event streams, media and pings do not count. A page that keeps polling never
   gets there: wait for its text or an element instead.
 - `await tab.waitForFunction("window.app?.ready === true", { timeoutMs: 5000 })` polls a read-only expression until
-  it is truthy. The browser refuses any side effect (`evaluation_failed`), cookie reads are refused before anything
+  it is truthy. The browser refuses any side effect (`evaluation_failed`), and some browser versions count
+  `document.getElementById` as one, so select by id with
+  `tab.waitForFunction('document.querySelector("#total") !== null')`. Cookie reads are refused before anything
   runs, and the value is masked. Like `evaluate`, it is refused after a secret fill on the page, and a fill on a page
   it read is refused afterwards.
 - `await tab.waitFor({ download: { filename: ".csv" } }, { timeoutMs: 60000 })` after the click that starts a download

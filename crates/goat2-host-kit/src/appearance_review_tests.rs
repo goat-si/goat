@@ -21,6 +21,7 @@ fn theme(id: &str, at: i64) -> EnvironmentThemeRecord {
         .collect(),
         variants: None,
         css: None,
+        marks: None,
         updated_at: stamp(t(at)),
     }
 }

@@ -15,10 +15,18 @@ pub const LAUNCH_PAGES_CAPABILITY: &str = "launch_pages/1";
 /// `host_status.crossMachineLaunchPages`. A client sends `crossMachineLaunchChildren` only to a
 /// host that advertises it: an older host refuses the unknown field.
 pub const CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY: &str = "launch_pages/2";
+/// The host also holds back finished subagents and quiet launched threads whose descendants are all
+/// quiet ([ProjectCardRequest::Initial] `foldDescendants`, [ProjectCardRequest::Children]
+/// `subagents` and `unreadOnly`, [ProjectCardPage] `subagents` and `unreadCount`, `card_page.update`).
+/// Advertised in `phone_hello.hello.capabilities` and as `host_status.descendantPages`. A client
+/// sends none of these to a host that does not advertise it: an older host refuses the fields.
+pub const DESCENDANT_PAGES_CAPABILITY: &str = "launch_pages/3";
 /// Quiet launched threads each launcher keeps in the first answer of a paged subscription.
 pub const LAUNCH_PAGE_INITIAL: usize = 10;
 /// Most launched threads one [ProjectCardRequest::Children] read answers.
 pub const LAUNCH_PAGE_STEP: usize = 25;
+/// Most cards one [ProjectCardRequest::Children] read with `subagents` answers.
+pub const DESCENDANT_PAGE_STEP: usize = 100;
 
 /// The host serves cursor-paged all-threads / per-machine / status / title-filtered listing
 /// ([ProjectCardRequest::List]) across the local host and all linked remote peers.
@@ -76,6 +84,12 @@ pub enum ProjectCardRequest {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         archived_pages: bool,
+        /// Also hold back finished subagents and quiet launched threads whose descendants are all
+        /// quiet ([DESCENDANT_PAGES_CAPABILITY]). Implies `crossMachineLaunchChildren`. Running and
+        /// waiting threads, unread failures and everything above them are always sent. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        fold_descendants: bool,
     },
     /// Up to twenty more roots from one machine and project.
     Next {
@@ -183,6 +197,16 @@ pub enum ProjectCardRequest {
             length(min = 1, max = 4096)
         )]
         before: Option<String>,
+        /// Read the finished subagents of `parentThreadId` instead, up to [DESCENDANT_PAGE_STEP]
+        /// ([DESCENDANT_PAGES_CAPABILITY]). Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        subagents: bool,
+        /// Read every unread thread held anywhere under this launcher
+        /// ([DESCENDANT_PAGES_CAPABILITY]). `before` is ignored. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        unread_only: bool,
     },
     /// Cursor-paged listing of all threads across this host and (when `includeRemote` is true)
     /// all linked remote machines, or scoped to one machine (`nodeId`), with optional status,
@@ -353,6 +377,18 @@ pub struct ProjectCardPage {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub archived: bool,
+    /// This page counts the finished subagents of `parentThreadId`, not its launched threads
+    /// ([DESCENDANT_PAGES_CAPABILITY]). Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub subagents: bool,
+    /// Unread threads among the held ones of this launch page, including those held under another
+    /// held thread ([DESCENDANT_PAGES_CAPABILITY]). A held thread is never running, waiting on a
+    /// person or an unread failure, so those counts need only the cards a client has. Omitted when zero.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[ts(as = "Option<u32>", optional)]
+    #[schemars(with = "u32")]
+    pub unread_count: u32,
 }
 
 fn is_zero_u32(v: &u32) -> bool {

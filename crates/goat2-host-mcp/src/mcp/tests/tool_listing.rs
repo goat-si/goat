@@ -25,6 +25,19 @@ async fn core_listing_lists_only_core_and_gated_tools() {
     }
 }
 
+/// An agent waits for tools/list before its first turn, and `agy` gives up on it after about 5 s. The media gate
+/// probes the signed-in media CLIs, so a listing that never shows media.* tools must not ask for it.
+#[tokio::test]
+async fn only_the_full_listing_resolves_the_media_gate() {
+    let (url, host) = serve().await;
+    for token in ["good", "listing-core-eval"] {
+        rpc(&url, token, "tools/list", json!({})).await;
+        assert_eq!(host.media_gate_lookups.load(Ordering::SeqCst), 0, "{token}");
+    }
+    rpc(&url, "listing-full", "tools/list", json!({})).await;
+    assert_eq!(host.media_gate_lookups.load(Ordering::SeqCst), 1);
+}
+
 /// Part 90 G-02: with every screen surface off, goat_screen_run leaves tools/list and goat_describe
 /// shows screen.run nowhere (entries, search, full listing), so the agent pays 0 bytes for it.
 #[tokio::test]
