@@ -188,57 +188,21 @@ async function pixels(base64: string): Promise<ImageData> {
   return ctx.getImageData(0, 0, canvas.width, canvas.height)
 }
 
-// PERF-P0-04 (docs/parity/sidebar-row-recede.md): a receding working row dims its parts, not the whole row. On its
-// transparent surface that draws what v1's whole-row opacity-70 draws, and hover or focus still brings it to full ink.
-it('draws a receding working row as v1 does and brings it to full ink on hover', async () => {
-  const recedes = (el: HTMLElement) => getComputedStyle(el).getPropertyValue('--sidebar-row-recede').trim() === '0.7'
-  const rows = [...document.querySelectorAll<HTMLElement>('[data-testid="sidebar-row-card"]')].filter(recedes)
-  expect(rows.length).toBeGreaterThan(0)
-  const row = rows[0]!
-  for (const a of document.getAnimations()) { a.pause(); a.currentTime = 0 }
-  // The spinners turn in 80 ms steps from a timer (sidebarSpinner.ts): hold them at one angle for both captures.
-  const holdSpinners = document.createElement('style')
-  holdSpinners.textContent = 'svg[data-sidebar-spinner] { rotate: 0deg !important; }'
-  document.head.append(holdSpinners)
-  await frames(3)
-  // Each part fades its opacity over 150 ms (v1's transition-opacity): capture once every started transition finished.
-  const settled = async () => { await frames(2); await Promise.all(document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished)); await frames(2) }
-  const shot = async () => { await settled(); return pixels((await page.screenshot({ element: page.elementLocator(row), base64: true, save: false })) as unknown as string) }
-  // Both captures draw text the same way: Chromium on Linux draws subpixel (LCD) text, except inside a group with
-  // opacity below 1, where it falls back to grayscale. The whole-row capture is such a group; the parts capture is not,
-  // so without this its title would carry colour fringes the other lacks (up to 40/255). An ancestor at 0.999 puts both
-  // in grayscale and adds at most 1/255; macOS Chrome draws grayscale text in both anyway.
-  const group = row.parentElement!
-  group.style.setProperty('opacity', '0.999', 'important')
-  const parts = await shot()
-  // v1: every part at full ink, the whole row at 0.7.
-  row.style.setProperty('--sidebar-row-recede', '1', 'important')
-  row.style.setProperty('opacity', '0.7', 'important')
-  await frames(3)
-  const whole = await shot()
-  group.style.removeProperty('opacity')
-  row.style.removeProperty('--sidebar-row-recede')
-  row.style.removeProperty('opacity')
-  expect([parts.width, parts.height]).toEqual([whole.width, whole.height])
-  let worst = 0
-  let differing = 0
-  for (let i = 0; i < parts.data.length; i += 4) {
-    let d = 0
-    for (let c = 0; c < 4; c++) d = Math.max(d, Math.abs(parts.data[i + c]! - whole.data[i + c]!))
-    if (d > 0) differing++
-    worst = Math.max(worst, d)
-  }
-  console.log('RECEDE pixels ' + parts.width + 'x' + parts.height + ' differing ' + differing + ' worst channel difference ' + worst)
-  expect(worst).toBeLessThanOrEqual(2)
-  for (const a of document.getAnimations()) a.play()
-  holdSpinners.remove()
-  const dimmed = () => [...row.querySelectorAll<Element>('*')].filter((el) => Number(getComputedStyle(el).opacity) === 0.7)
-  await vi.waitFor(() => expect(dimmed().length).toBeGreaterThan(0))
+// PERF-P0-04 (docs/parity/sidebar-row-recede.md): a running row steps back in weight and ink, never in opacity, so no
+// group opacity sits over its spinner and every line stays readable (DESIGN.md §8.1).
+it('draws a running row in quiet ink without opacity and brings it to full ink on hover', async () => {
+  const running = [...document.querySelectorAll<HTMLElement>('[data-testid="sidebar-row-card"][data-row-status="running"]:not([aria-current="page"])')]
+  expect(running.length).toBeGreaterThan(0)
+  const row = running[0]!
+  const title = row.querySelector<HTMLElement>('span[dir]')!
+  const ink = (token: string) => { const probe = document.createElement('i'); probe.style.color = 'var(' + token + ')'; row.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color }
+  expect(getComputedStyle(title).fontWeight).toBe('400')
+  for (let el: HTMLElement | null = title; el && el !== row.parentElement; el = el.parentElement) expect(getComputedStyle(el).opacity).toBe('1')
+  expect(getComputedStyle(title).color).not.toBe(ink('--foreground'))
   await userEvent.hover(row)
-  await vi.waitFor(() => expect(dimmed()).toEqual([]))
+  await vi.waitFor(() => expect(getComputedStyle(title).color).toBe(ink('--foreground')))
   await userEvent.unhover(row)
 })
-
 
 const sidebarSpinners = () => [...document.querySelectorAll<SVGSVGElement>('[data-testid="sidebar-row-card"] svg[data-sidebar-spinner]')]
 

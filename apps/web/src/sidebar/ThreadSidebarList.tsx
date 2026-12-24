@@ -724,7 +724,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       setReleaseVersion((v) => v + 1);
     });
   };
-  // Unread is a bold title (structure/71 O-4); virtualized rows use data-goat2-unread in sidebar.css (O(1)),
+  // Unread is the --signal-unread dot (DESIGN.md §4.3); virtualized rows use data-goat2-unread in sidebar.css (O(1)),
   // grouped views emit bounded rules only for their windowed rows, and Activity non-virtualized mode checks only drawn rows.
   const unreadRules = (() => {
     if (archivedOnly || isGroupedNonActivity || virtualized) return "";
@@ -742,7 +742,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     for (const root of renderedRoots) visit(root);
     if (unreadKeys.length === 0) return "";
     return unreadKeys
-      .map((key) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(key) + '"] span[dir] { font-weight: 600; }')
+      .map((key) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(key) + '"] { --sidebar-unread-dot: block; }')
       .join("\n");
   })();
   const searchHighlightedIndex = activeResultIndex(search);
@@ -905,7 +905,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         <ul ref={attachList} role="presentation" data-goat2-thread-list="" data-sidebar-view="activity" className="relative flex min-w-0 flex-1 flex-col gap-px px-1">
           {/* Pinned sits at the very top, BEFORE Priority (PRD §8.4). */}
           {pinnedRows.length > 0 ? (
-            <li key="pinned-header" data-sidebar-unparent-target="" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2"><span className="text-xs font-medium text-sidebar-foreground">{tl("sidebar.list.pinned")}</span></li>
+            <li key="pinned-header" data-sidebar-unparent-target="" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2"><span className="text-xs font-medium text-sidebar-muted-foreground">{tl("sidebar.list.pinned")}</span></li>
           ) : null}
           {pinnedWindow.shown.map((thread) => renderRow(thread, "pinned"))}
           {pinnedWindow.hidden > 0 ? <ShowMoreRow id="pinned:more" count={pinnedWindow.next} onClick={() => setPinnedCount((n) => n + SECTION_PAGE_COUNT)} /> : null}

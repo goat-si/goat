@@ -77,7 +77,7 @@ function buildUnreadStyleCss(
     seen.add(key);
     if (cardByKey.get(key)?.unread === true) {
       selectors.push(
-        ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(key) + '"] span[dir] { font-weight: 600; }',
+        ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(key) + '"] { --sidebar-unread-dot: block; }',
       );
     }
   }
@@ -488,7 +488,7 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
       {unreadStyleCss ? <style data-goat2-unread-rows="">{unreadStyleCss}</style> : null}
       {pinned.length > 0 ? (
         <li key="pinned-header" data-sidebar-unparent-target="" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
-          <span className="text-xs font-medium text-sidebar-foreground">{t("sidebar.list.pinned")}</span>
+          <span className="text-xs font-medium text-sidebar-muted-foreground">{t("sidebar.list.pinned")}</span>
         </li>
       ) : null}
       {pinnedWindow.shown.map((thread) => props.renderRow(thread, "pinned"))}
@@ -572,7 +572,7 @@ export function ThreadSidebarFlatView(props: ThreadSidebarGroupedViewProps) {
       {unreadStyleCss ? <style data-goat2-unread-rows="">{unreadStyleCss}</style> : null}
       {pinned.length > 0 ? (
         <li key="pinned-header" data-sidebar-unparent-target="" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
-          <span className="text-xs font-medium text-sidebar-foreground">{t("sidebar.list.pinned")}</span>
+          <span className="text-xs font-medium text-sidebar-muted-foreground">{t("sidebar.list.pinned")}</span>
         </li>
       ) : null}
       {pinnedWindow.shown.map((thread) => props.renderRow(thread, "pinned"))}
@@ -777,7 +777,7 @@ export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps)
       className="flex min-w-0 flex-1 flex-col gap-1 px-1"
     >
       <div className="mx-0.5 flex h-8 items-center justify-between gap-2 px-2">
-        <span className="flex items-center gap-1.5 text-xs font-medium text-sidebar-foreground">
+        <span className="flex items-center gap-1.5 text-xs font-medium text-sidebar-muted-foreground">
           <ArchiveIcon aria-hidden="true" className="size-3.5 text-sidebar-muted-foreground" />
           <span>{t("sidebar.archived.heading")}</span>
           <span className="font-normal tabular-nums text-sidebar-muted-foreground">

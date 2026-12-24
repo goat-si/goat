@@ -357,7 +357,7 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
         </div>
       ) : null}
       <div {...dropOnRoster} data-bot-roster="" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, overflowY: "auto" }}>
-        <h2 id={rosterTitleId} style={{ color: "var(--goat2-ink, #0D0D0D)", fontSize: 12, fontWeight: 500, lineHeight: "16px", margin: 0, padding: "8px 10px 4px" }}>{copy.botsHeader}</h2>
+        <h2 id={rosterTitleId} style={{ color: "var(--fg-muted)", fontSize: 12, fontWeight: 500, lineHeight: "16px", margin: 0, padding: "8px 10px 4px" }}>{copy.botsHeader}</h2>
         {rows.length === 0 ? (
           connection === "open" || connection === "connecting" ? (
             <div role="status" aria-busy="true" data-bot-roster-state="loading" style={{ padding: "6px 10px" }}>

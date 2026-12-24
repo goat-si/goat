@@ -89,7 +89,7 @@ export function SidebarOrganizeProvider({ children, ...value }: SidebarOrganizeA
 export function SidebarOrganizeRow({ label }: { readonly label: string }) {
   return (
     <div data-sidebar-organize-row="" className="mx-1.5 flex h-8 shrink-0 items-center justify-between px-2">
-      <span className="min-w-0 truncate text-xs font-medium text-sidebar-foreground">{label}</span>
+      <span className="min-w-0 truncate text-xs font-medium text-sidebar-muted-foreground">{label}</span>
       <SidebarOrganizeFromContext compact />
     </div>
   );

@@ -661,7 +661,7 @@ export function ThreadSidebarProjectsView({
     return { bucket, expanded, extra, urgentThreads, visibleThreads, hidden, sections, unseen, needed };
   });
   const unreadStyleCss = unreadRenderedKeys
-    .map((key) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(key) + '"] span[dir] { font-weight: 600; }')
+    .map((key) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(key) + '"] { --sidebar-unread-dot: block; }')
     .join("\n");
 
   // Collapse all / Expand all acts on the projects listed now (the project filter applies); projects outside it keep
@@ -699,7 +699,7 @@ export function ThreadSidebarProjectsView({
       {unreadStyleCss ? <style data-goat2-unread-rows="">{unreadStyleCss}</style> : null}
       {effectivePinnedRows.length > 0 ? (
         <li key="pinned-header" data-sidebar-unparent-target="" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
-          <span className="text-xs font-medium text-sidebar-foreground">{webT("sidebar.projects.pinned")}</span>
+          <span className="text-xs font-medium text-sidebar-muted-foreground">{webT("sidebar.projects.pinned")}</span>
         </li>
       ) : null}
       {effectivePinnedRows.map((thread) => renderRow(thread, "pinned"))}
@@ -712,7 +712,7 @@ export function ThreadSidebarProjectsView({
           data-testid="sidebar-projects-header"
           className="mx-0.5 flex h-8 list-none items-center gap-0.5 pr-1 pl-2"
         >
-          <span className="min-w-0 flex-1 truncate text-xs font-medium text-sidebar-foreground">
+          <span className="min-w-0 flex-1 truncate text-xs font-medium text-sidebar-muted-foreground">
             {webT("sidebar.projects.header")}
           </span>
           <Tooltip>
