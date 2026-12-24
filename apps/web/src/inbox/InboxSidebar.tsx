@@ -52,12 +52,12 @@ function SidebarLoadingSkeleton() {
             className="flex h-[57px] flex-col justify-center gap-2 px-2.5"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="goat2-skeleton-bar h-3.5 w-32" />
-              <span className="goat2-skeleton-bar h-3 w-10" />
+              <span style={{ backgroundColor: "var(--segment-track)" }} className="goat2-skeleton-bar h-3.5 w-32" />
+              <span style={{ backgroundColor: "var(--segment-track)" }} className="goat2-skeleton-bar h-3 w-10" />
             </div>
             <div className="flex items-center gap-1.5">
-              <span className="goat2-skeleton-bar h-3 w-14 shrink-0" />
-              <span className="goat2-skeleton-bar h-3 w-28 max-w-full" />
+              <span style={{ backgroundColor: "var(--segment-track)" }} className="goat2-skeleton-bar h-3 w-14 shrink-0" />
+              <span style={{ backgroundColor: "var(--segment-track)" }} className="goat2-skeleton-bar h-3 w-28 max-w-full" />
             </div>
           </div>
         ))}

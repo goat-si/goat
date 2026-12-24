@@ -19,6 +19,11 @@ Follow-up to #7249, lane S. Base: 66c4f93c040 on feat/desktop-parity-finish. Own
 | Scroll bars | The sidebar's resize handle stands beside the list, so its scroll bar can be dragged. A shown thumb has 3:1 on every surface and takes the system colour in forced colours. |
 | Reduce motion | Motion started by script reads `lib/reducedMotion.ts`, which knows the system setting and the app's own switch. `settings/settingsLayout.tsx` belongs to the settings lane. |
 | Panel animation speed | The setting was visible and did nothing for the docked right panel, on goat2 too. The row that holds the chat and the panel now sets `data-panel-animations`. The default stays off. |
+| Loading bars | Bars on a card use `--goat2-surface-muted` everywhere, so in dark they are lighter than their card in Settings too. Bars on the Inbox sidebar use `--segment-track`, like the bars on the page floor. |
+
+## Open for the owner
+
+- "Sign in needed" has a red dot in the first run and a blue one in Providers. `DESIGN.md` says red, `providers/view.ts` uses blue on purpose since #4258. Both stay as they are until the owner decides.
 
 ## Guards
 

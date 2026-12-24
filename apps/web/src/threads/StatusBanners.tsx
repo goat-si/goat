@@ -355,7 +355,7 @@ export function StatusBanners(props: {
                 width: 6,
               }}
             />
-            <span style={{ minWidth: 0, flex: 1 }}>
+            <span className="[&:lang(ko)]:break-keep" style={{ minWidth: 0, flex: 1 }}>
               <strong style={{ fontWeight: 600, marginRight: 6 }}>{item.label}</strong>
               <span style={{ color: "var(--goat2-muted, #5E5E64)" }}>{item.detail}</span>
             </span>
