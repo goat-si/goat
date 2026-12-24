@@ -382,8 +382,9 @@ async fn work_that_exists_nowhere_else_is_named_and_kept_unless_it_was_chosen() 
 #[tokio::test(flavor = "multi_thread")]
 async fn unpushed_commits_are_named_after_the_worker_switched_branches() {
     let world = World::new().await;
+    // Different work: equal commits of the same second would be one commit, held by each other's branches.
     let commit = |folder: &Path| {
-        std::fs::write(folder.join("done.txt"), "1").unwrap();
+        std::fs::write(folder.join("done.txt"), folder.display().to_string()).unwrap();
         git(folder, &["add", "-A"]);
         git(folder, &["commit", "-q", "-m", "only here"]);
     };
