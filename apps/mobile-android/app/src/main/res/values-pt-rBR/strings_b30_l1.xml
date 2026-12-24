@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b30_account_change">Trocar conta</string>
+    <string name="b30_picker_favorites">Favoritos</string>
+    <string name="b30_picker_default">Padrão</string>
+    <string name="b30_picker_legacy">Legado</string>
+    <string name="b30_picker_hidden">Oculto</string>
+    <string name="b30_picker_unavailable">Indisponível</string>
+    <string name="b30_picker_options">Opções</string>
+    <string name="b30_picker_speed">Velocidade, %1$s</string>
+    <string name="b30_picker_persistent">Persistente</string>
+    <string name="b30_picker_persistence_mode">Modo persistente</string>
+    <string name="b30_picker_on">Ativado</string>
+    <string name="b30_picker_off">Desativado</string>
+    <string name="b30_picker_show_model">Mostrar %1$s</string>
+    <string name="b30_picker_hide_model">Ocultar %1$s</string>
+    <string name="b30_picker_favorite_add">Adicionar aos favoritos: %1$s</string>
+    <string name="b30_picker_favorite_remove">Remover dos favoritos: %1$s</string>
+    <string name="b30_picker_change_model">Trocar modelo, atual: %1$s</string>
+    <string name="b30_picker_effort">Nível de raciocínio</string>
+    <string name="b30_picker_effort_none">Nível de raciocínio. Não há níveis para escolher</string>
+    <string name="b30_resend_title">Mensagem não confirmada</string>
+    <string name="b30_resend_detail">Não há certeza de que esta mensagem chegou ao agente. Reenvie ou descarte antes de trocar de provedor.</string>
+    <string name="b30_resend_send">Reenviar</string>
+    <string name="b30_resend_sending">Reenviando…</string>
+    <string name="b30_resend_drop">Descartar</string>
+    <string name="b30_resend_dropping">Descartando…</string>
+    <string name="b30_resend_more">Mais %1$d</string>
+    <string name="b30_op_title">Contas do 1Password</string>
+    <string name="b30_op_manage">Gerenciar contas</string>
+    <string name="b30_op_this_computer">Este computador</string>
+    <string name="b30_op_intro">Contas de onde as referências op:// são lidas. Nenhuma senha ou chave é guardada aqui.</string>
+    <string name="b30_op_empty">%1$s ainda não tem uma conta do 1Password.</string>
+    <string name="b30_op_loading">Carregando…</string>
+    <string name="b30_op_add">Adicionar conta</string>
+    <string name="b30_op_remove">Remover conta</string>
+    <string name="b30_op_remove_anyway">Remover mesmo assim</string>
+    <string name="b30_op_cancel">Cancelar</string>
+    <string name="b30_op_save">Salvar</string>
+    <string name="b30_op_saving">Salvando…</string>
+    <string name="b30_op_retry">Tentar novamente</string>
+    <string name="b30_op_test">Testar conexão</string>
+    <string name="b30_op_testing">Testando. Desbloqueie o 1Password no computador se ele pedir.</string>
+    <string name="b30_op_id_field">Nome (ex.: work)</string>
+    <string name="b30_op_label_field">Rótulo (opcional)</string>
+    <string name="b30_op_account_field">Endereço de login (ex.: team.1password.com)</string>
+    <string name="b30_op_vault_field">Cofre padrão (opcional)</string>
+    <string name="b30_op_id_hint">As referências encontram a conta por este nome. Aceita letras, números, - e _, e não pode ser alterado depois.</string>
+    <string name="b30_op_used_by">Usado por</string>
+    <string name="b30_op_unused">Nada a usa.</string>
+    <string name="b30_op_use_project">Projeto · %1$s</string>
+    <string name="b30_op_use_mcp">Servidor MCP · %1$s</string>
+    <string name="b30_op_remove_title">Remover %1$s?</string>
+    <string name="b30_op_remove_unused">Seus itens no 1Password continuam como estão.</string>
+    <string name="b30_op_remove_used">Ela ainda é usada aqui.\n%1$s\n\nSem ela, estes não conseguem ler seus valores ou usam a conta padrão do 1Password no computador.</string>
+    <string name="b30_op_result_ok">Conectado.</string>
+    <string name="b30_op_result_cli_missing">A CLI do 1Password (op) não está instalada neste computador. Instale e teste novamente.</string>
+    <string name="b30_op_result_signed_out">O 1Password está desconectado. Entre na conta pelo computador.</string>
+    <string name="b30_op_result_no_vault">Esta conta não tem esse cofre. Confira o nome.</string>
+    <string name="b30_op_result_timeout">Não houve resposta a tempo. Desbloqueie o 1Password no computador e teste novamente.</string>
+    <string name="b30_op_result_busy">Outro teste está em andamento. Tente novamente em instantes.</string>
+    <string name="b30_op_result_failed">Não foi possível conectar. Confira o endereço de login.</string>
+    <string name="b30_op_problem_offline">%1$s não está conectado.</string>
+    <string name="b30_op_problem_old">Atualize o GOAT2 em %1$s para gerenciar as contas aqui.</string>
+    <string name="b30_op_problem_denied">Este celular não pode alterar as configurações de %1$s.</string>
+    <string name="b30_op_problem_changed">As contas foram alteradas em outro lugar ou o nome já está em uso. Confira a nova lista e tente novamente.</string>
+    <string name="b30_op_problem_damaged">Não foi possível ler as contas de %1$s. Confira o secret-providers.json nesse computador.</string>
+    <string name="b30_op_problem_id">O nome tem até 64 letras, números, - e _, e deve ser diferente das outras contas.</string>
+    <string name="b30_op_problem_label">O rótulo é longo demais ou tem caracteres não permitidos.</string>
+    <string name="b30_op_problem_account">O endereço de login ou o ID da conta não é válido.</string>
+    <string name="b30_op_problem_vault">O nome do cofre não é válido.</string>
+    <string name="b30_op_problem_refused">O computador não aceitou estes dados. Confira o endereço de login e o nome do cofre.</string>
+    <string name="b30_op_problem_failed">A alteração não funcionou. Tente novamente.</string>
+    <string-array name="b30_picker_text">
+        <item>Modelo e raciocínio</item>
+        <item>Pesquisar modelos de {0}</item>
+        <item>Pesquisar todos os modelos</item>
+        <item>Nenhum modelo favorito</item>
+        <item>Nenhum modelo correspondente</item>
+        <item>Nenhum modelo disponível</item>
+        <item>Filtros de modelo</item>
+        <item>Mostrar modelos legados</item>
+        <item>Gerenciar modelos ocultos</item>
+        <item>Voltar ao raciocínio</item>
+        <item>Limpar busca de modelos</item>
+        <item>Filtrar modelos</item>
+        <item>{0} não tem níveis de raciocínio para escolher.</item>
+        <item>Escolha um modelo para definir o raciocínio.</item>
+        <item>A execução {0} talvez não tenha chegado ao mecanismo. Reenvie ou descarte.</item>
+    </string-array>
+</resources>

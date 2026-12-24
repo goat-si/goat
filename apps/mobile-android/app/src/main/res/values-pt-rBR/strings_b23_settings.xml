@@ -43,7 +43,7 @@
     <string name="b23_mem_filter_reverts">Reversões</string>
     <string name="b23_mem_kind_revert">Reversão</string>
     <string name="b23_mem_kind_edit">Edição</string>
-    <string name="b23_mem_retention_never">Nunca</string>
+    <string name="b23_mem_retention_never">Nunca excluir</string>
     <string name="b23_mem_retention_30">30 dias</string>
     <string name="b23_mem_retention_90">90 dias</string>
     <string name="b23_mem_group_core">Essencial</string>

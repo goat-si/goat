@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b30_account_change">Konto wechseln</string>
+    <string name="b30_picker_favorites">Favoriten</string>
+    <string name="b30_picker_default">Standard</string>
+    <string name="b30_picker_legacy">Älter</string>
+    <string name="b30_picker_hidden">Ausgeblendet</string>
+    <string name="b30_picker_unavailable">Nicht verfügbar</string>
+    <string name="b30_picker_options">Optionen</string>
+    <string name="b30_picker_speed">Geschwindigkeit, %1$s</string>
+    <string name="b30_picker_persistent">Persistent</string>
+    <string name="b30_picker_persistence_mode">Persistenzmodus</string>
+    <string name="b30_picker_on">Ein</string>
+    <string name="b30_picker_off">Aus</string>
+    <string name="b30_picker_show_model">%1$s einblenden</string>
+    <string name="b30_picker_hide_model">%1$s ausblenden</string>
+    <string name="b30_picker_favorite_add">Zu Favoriten hinzufügen: %1$s</string>
+    <string name="b30_picker_favorite_remove">Aus Favoriten entfernen: %1$s</string>
+    <string name="b30_picker_change_model">Modell wechseln, aktuell %1$s</string>
+    <string name="b30_picker_effort">Denkaufwand</string>
+    <string name="b30_picker_effort_none">Denkaufwand. Keine Stufen zur Auswahl</string>
+    <string name="b30_resend_title">Unbestätigte Nachricht</string>
+    <string name="b30_resend_detail">Es ist unklar, ob diese Nachricht den Agenten erreicht hat. Sende sie erneut oder verwirf sie, bevor du den Anbieter wechselst.</string>
+    <string name="b30_resend_send">Erneut senden</string>
+    <string name="b30_resend_sending">Wird erneut gesendet…</string>
+    <string name="b30_resend_drop">Verwerfen</string>
+    <string name="b30_resend_dropping">Wird verworfen…</string>
+    <string name="b30_resend_more">+%1$d weitere</string>
+    <string name="b30_op_title">1Password-Konten</string>
+    <string name="b30_op_manage">Konten verwalten</string>
+    <string name="b30_op_this_computer">Dieser Computer</string>
+    <string name="b30_op_intro">Konten, aus denen op://-Verweise gelesen werden. Hier werden keine Passwörter oder Schlüssel gespeichert.</string>
+    <string name="b30_op_empty">%1$s hat noch kein 1Password-Konto.</string>
+    <string name="b30_op_loading">Wird geladen…</string>
+    <string name="b30_op_add">Konto hinzufügen</string>
+    <string name="b30_op_remove">Konto entfernen</string>
+    <string name="b30_op_remove_anyway">Trotzdem entfernen</string>
+    <string name="b30_op_cancel">Abbrechen</string>
+    <string name="b30_op_save">Speichern</string>
+    <string name="b30_op_saving">Wird gespeichert…</string>
+    <string name="b30_op_retry">Erneut versuchen</string>
+    <string name="b30_op_test">Verbindung testen</string>
+    <string name="b30_op_testing">Test läuft. Entsperre 1Password auf dem Computer, wenn du dazu aufgefordert wirst.</string>
+    <string name="b30_op_id_field">Name (z. B. work)</string>
+    <string name="b30_op_label_field">Bezeichnung (optional)</string>
+    <string name="b30_op_account_field">Anmeldeadresse (z. B. team.1password.com)</string>
+    <string name="b30_op_vault_field">Standardtresor (optional)</string>
+    <string name="b30_op_id_hint">Verweise finden das Konto über diesen Namen. Erlaubt sind Buchstaben, Ziffern, - und _. Er lässt sich später nicht ändern.</string>
+    <string name="b30_op_used_by">Verwendet von</string>
+    <string name="b30_op_unused">Wird nirgends verwendet.</string>
+    <string name="b30_op_use_project">Projekt · %1$s</string>
+    <string name="b30_op_use_mcp">MCP-Server · %1$s</string>
+    <string name="b30_op_remove_title">%1$s entfernen?</string>
+    <string name="b30_op_remove_unused">Deine Einträge in 1Password bleiben unverändert.</string>
+    <string name="b30_op_remove_used">Es wird hier noch verwendet.\n%1$s\n\nOhne das Konto können diese ihre Werte nicht lesen oder nutzen das 1Password-Standardkonto des Computers.</string>
+    <string name="b30_op_result_ok">Verbunden.</string>
+    <string name="b30_op_result_cli_missing">Die 1Password-CLI (op) ist auf diesem Computer nicht installiert. Installiere sie und teste erneut.</string>
+    <string name="b30_op_result_signed_out">1Password ist abgemeldet. Melde dich auf dem Computer an.</string>
+    <string name="b30_op_result_no_vault">Dieses Konto hat keinen solchen Tresor. Prüfe den Namen.</string>
+    <string name="b30_op_result_timeout">Keine rechtzeitige Antwort. Entsperre 1Password auf dem Computer und teste erneut.</string>
+    <string name="b30_op_result_busy">Ein anderer Test läuft gerade. Versuche es gleich noch einmal.</string>
+    <string name="b30_op_result_failed">Verbindung fehlgeschlagen. Prüfe die Anmeldeadresse.</string>
+    <string name="b30_op_problem_offline">%1$s ist nicht verbunden.</string>
+    <string name="b30_op_problem_old">Aktualisiere GOAT2 auf %1$s, um die Konten hier zu verwalten.</string>
+    <string name="b30_op_problem_denied">Dieses Telefon darf die Einstellungen von %1$s nicht ändern.</string>
+    <string name="b30_op_problem_changed">Die Konten wurden anderswo geändert, oder der Name ist vergeben. Prüfe die neue Liste und versuche es erneut.</string>
+    <string name="b30_op_problem_damaged">Die Konten von %1$s konnten nicht gelesen werden. Prüfe secret-providers.json auf diesem Computer.</string>
+    <string name="b30_op_problem_id">Ein Name hat bis zu 64 Buchstaben, Ziffern, - und _ und unterscheidet sich von den anderen Konten.</string>
+    <string name="b30_op_problem_label">Die Bezeichnung ist zu lang oder enthält unzulässige Zeichen.</string>
+    <string name="b30_op_problem_account">Die Anmeldeadresse oder Konto-ID ist ungültig.</string>
+    <string name="b30_op_problem_vault">Der Tresorname ist ungültig.</string>
+    <string name="b30_op_problem_refused">Der Computer hat dies nicht akzeptiert. Prüfe die Anmeldeadresse und den Tresornamen.</string>
+    <string name="b30_op_problem_failed">Die Änderung hat nicht geklappt. Versuche es erneut.</string>
+    <string-array name="b30_picker_text">
+        <item>Modell und Denkaufwand</item>
+        <item>Modelle von {0} durchsuchen</item>
+        <item>Alle Modelle durchsuchen</item>
+        <item>Keine favorisierten Modelle</item>
+        <item>Keine passenden Modelle</item>
+        <item>Keine verfügbaren Modelle</item>
+        <item>Modellfilter</item>
+        <item>Ältere Modelle anzeigen</item>
+        <item>Ausgeblendete Modelle verwalten</item>
+        <item>Zurück zum Denkaufwand</item>
+        <item>Modellsuche leeren</item>
+        <item>Modelle filtern</item>
+        <item>{0} hat keine auswählbaren Denkstufen.</item>
+        <item>Wähle ein Modell, um den Denkaufwand festzulegen.</item>
+        <item>Lauf {0} hat die Engine möglicherweise nicht erreicht. Sende ihn erneut oder verwirf ihn.</item>
+    </string-array>
+</resources>

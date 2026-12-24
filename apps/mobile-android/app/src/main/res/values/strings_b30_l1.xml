@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Model picker, resend request and 1Password accounts page. -->
+    <string name="b30_account_change">Change account</string>
+    <string name="b30_picker_favorites">Favorites</string>
+    <string name="b30_picker_default">Default</string>
+    <string name="b30_picker_legacy">Legacy</string>
+    <string name="b30_picker_hidden">Hidden</string>
+    <string name="b30_picker_unavailable">Unavailable</string>
+    <string name="b30_picker_options">Options</string>
+    <string name="b30_picker_speed">Speed, %1$s</string>
+    <string name="b30_picker_persistent">Persistent</string>
+    <string name="b30_picker_persistence_mode">Persistence mode</string>
+    <string name="b30_picker_on">On</string>
+    <string name="b30_picker_off">Off</string>
+    <string name="b30_picker_show_model">Show %1$s</string>
+    <string name="b30_picker_hide_model">Hide %1$s</string>
+    <string name="b30_picker_favorite_add">Add to favorites: %1$s</string>
+    <string name="b30_picker_favorite_remove">Remove from favorites: %1$s</string>
+    <string name="b30_picker_change_model">Change model, current %1$s</string>
+    <string name="b30_picker_effort">Effort</string>
+    <string name="b30_picker_effort_none">Effort. No reasoning levels to choose from</string>
+    <string name="b30_resend_title">Unconfirmed message</string>
+    <string name="b30_resend_detail">Not sure this message reached the agent. Resend or drop it before switching providers.</string>
+    <string name="b30_resend_send">Resend</string>
+    <string name="b30_resend_sending">Resending…</string>
+    <string name="b30_resend_drop">Drop</string>
+    <string name="b30_resend_dropping">Dropping…</string>
+    <string name="b30_resend_more">+%1$d more</string>
+    <string name="b30_op_title">1Password accounts</string>
+    <string name="b30_op_manage">Manage accounts</string>
+    <string name="b30_op_this_computer">This computer</string>
+    <string name="b30_op_intro">Accounts that op:// references are read from. No password or key is stored here.</string>
+    <string name="b30_op_empty">%1$s has no 1Password account yet.</string>
+    <string name="b30_op_loading">Loading…</string>
+    <string name="b30_op_add">Add account</string>
+    <string name="b30_op_remove">Remove account</string>
+    <string name="b30_op_remove_anyway">Remove anyway</string>
+    <string name="b30_op_cancel">Cancel</string>
+    <string name="b30_op_save">Save</string>
+    <string name="b30_op_saving">Saving…</string>
+    <string name="b30_op_retry">Try again</string>
+    <string name="b30_op_test">Test connection</string>
+    <string name="b30_op_testing">Testing. Unlock 1Password on the computer if it asks.</string>
+    <string name="b30_op_id_field">Name (e.g. work)</string>
+    <string name="b30_op_label_field">Label (optional)</string>
+    <string name="b30_op_account_field">Sign-in address (e.g. team.1password.com)</string>
+    <string name="b30_op_vault_field">Default vault (optional)</string>
+    <string name="b30_op_id_hint">References find the account by this name. Letters, digits, - and _ work, and it cannot be changed later.</string>
+    <string name="b30_op_used_by">Used by</string>
+    <string name="b30_op_unused">Nothing uses it.</string>
+    <string name="b30_op_use_project">Project · %1$s</string>
+    <string name="b30_op_use_mcp">MCP server · %1$s</string>
+    <string name="b30_op_remove_title">Remove %1$s?</string>
+    <string name="b30_op_remove_unused">Your items in 1Password stay as they are.</string>
+    <string name="b30_op_remove_used">It is still used here.\n%1$s\n\nWithout it, these cannot read their values, or use the computer\'s default 1Password account.</string>
+    <string name="b30_op_result_ok">Connected.</string>
+    <string name="b30_op_result_cli_missing">The 1Password CLI (op) is not installed on this computer. Install it and test again.</string>
+    <string name="b30_op_result_signed_out">1Password is signed out. Sign in on the computer.</string>
+    <string name="b30_op_result_no_vault">This account has no such vault. Check the vault name.</string>
+    <string name="b30_op_result_timeout">No answer in time. Unlock 1Password on the computer and test again.</string>
+    <string name="b30_op_result_busy">Another test is running. Try again in a moment.</string>
+    <string name="b30_op_result_failed">It could not connect. Check the sign-in address.</string>
+    <string name="b30_op_problem_offline">%1$s is not connected.</string>
+    <string name="b30_op_problem_old">Update GOAT2 on %1$s to manage its accounts here.</string>
+    <string name="b30_op_problem_denied">This phone may not change the settings of %1$s.</string>
+    <string name="b30_op_problem_changed">The accounts were changed elsewhere, or the name is taken. Check the new list and try again.</string>
+    <string name="b30_op_problem_damaged">The accounts of %1$s could not be read. Check secret-providers.json on that computer.</string>
+    <string name="b30_op_problem_id">A name has up to 64 letters, digits, - and _, and differs from the other accounts.</string>
+    <string name="b30_op_problem_label">The label is too long or has characters that cannot be used.</string>
+    <string name="b30_op_problem_account">The sign-in address or account id is not valid.</string>
+    <string name="b30_op_problem_vault">The vault name is not valid.</string>
+    <string name="b30_op_problem_refused">The computer did not accept this. Check the sign-in address and the vault name.</string>
+    <string name="b30_op_problem_failed">The change did not work. Try again.</string>
+    <!-- English copy that the picker logic writes, and below it the same lines in this language (CopyTranslator). -->
+    <string-array name="b30_picker_source" translatable="false">
+        <item>Model &amp; reasoning</item>
+        <item>Search {0} models</item>
+        <item>Search all models</item>
+        <item>No favorite models</item>
+        <item>No matching models</item>
+        <item>No available models</item>
+        <item>Model filters</item>
+        <item>Show legacy models</item>
+        <item>Manage hidden models</item>
+        <item>Back to reasoning</item>
+        <item>Clear model search</item>
+        <item>Filter models</item>
+        <item>{0} has no reasoning levels to choose from.</item>
+        <item>Choose a model to set its reasoning.</item>
+        <item>Run {0} may not have reached the engine. Resend or drop it.</item>
+    </string-array>
+    <string-array name="b30_picker_text">
+        <item>Model &amp; reasoning</item>
+        <item>Search {0} models</item>
+        <item>Search all models</item>
+        <item>No favorite models</item>
+        <item>No matching models</item>
+        <item>No available models</item>
+        <item>Model filters</item>
+        <item>Show legacy models</item>
+        <item>Manage hidden models</item>
+        <item>Back to reasoning</item>
+        <item>Clear model search</item>
+        <item>Filter models</item>
+        <item>{0} has no reasoning levels to choose from.</item>
+        <item>Choose a model to set its reasoning.</item>
+        <item>Run {0} may not have reached the engine. Resend or drop it.</item>
+    </string-array>
+</resources>

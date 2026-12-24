@@ -43,7 +43,7 @@
     <string name="b23_mem_filter_reverts">还原记录</string>
     <string name="b23_mem_kind_revert">还原</string>
     <string name="b23_mem_kind_edit">编辑</string>
-    <string name="b23_mem_retention_never">永不</string>
+    <string name="b23_mem_retention_never">永不删除</string>
     <string name="b23_mem_retention_30">30 天</string>
     <string name="b23_mem_retention_90">90 天</string>
     <string name="b23_mem_group_core">核心</string>

@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b30_account_change">Сменить аккаунт</string>
+    <string name="b30_picker_favorites">Избранное</string>
+    <string name="b30_picker_default">По умолчанию</string>
+    <string name="b30_picker_legacy">Устаревшая</string>
+    <string name="b30_picker_hidden">Скрыта</string>
+    <string name="b30_picker_unavailable">Недоступна</string>
+    <string name="b30_picker_options">Параметры</string>
+    <string name="b30_picker_speed">Скорость, %1$s</string>
+    <string name="b30_picker_persistent">Продолжительный</string>
+    <string name="b30_picker_persistence_mode">Режим продолжительной работы</string>
+    <string name="b30_picker_on">Вкл.</string>
+    <string name="b30_picker_off">Выкл.</string>
+    <string name="b30_picker_show_model">Показать %1$s</string>
+    <string name="b30_picker_hide_model">Скрыть %1$s</string>
+    <string name="b30_picker_favorite_add">Добавить в избранное: %1$s</string>
+    <string name="b30_picker_favorite_remove">Убрать из избранного: %1$s</string>
+    <string name="b30_picker_change_model">Сменить модель, сейчас %1$s</string>
+    <string name="b30_picker_effort">Уровень рассуждения</string>
+    <string name="b30_picker_effort_none">Уровень рассуждения. Нет уровней для выбора</string>
+    <string name="b30_resend_title">Неподтверждённое сообщение</string>
+    <string name="b30_resend_detail">Неизвестно, дошло ли это сообщение до агента. Отправьте его снова или отбросьте, прежде чем менять провайдера.</string>
+    <string name="b30_resend_send">Отправить снова</string>
+    <string name="b30_resend_sending">Отправка…</string>
+    <string name="b30_resend_drop">Отбросить</string>
+    <string name="b30_resend_dropping">Удаление…</string>
+    <string name="b30_resend_more">Ещё %1$d</string>
+    <string name="b30_op_title">Аккаунты 1Password</string>
+    <string name="b30_op_manage">Управление аккаунтами</string>
+    <string name="b30_op_this_computer">Этот компьютер</string>
+    <string name="b30_op_intro">Аккаунты, из которых читаются ссылки op://. Пароли и ключи здесь не хранятся.</string>
+    <string name="b30_op_empty">На %1$s пока нет аккаунта 1Password.</string>
+    <string name="b30_op_loading">Загрузка…</string>
+    <string name="b30_op_add">Добавить аккаунт</string>
+    <string name="b30_op_remove">Удалить аккаунт</string>
+    <string name="b30_op_remove_anyway">Всё равно удалить</string>
+    <string name="b30_op_cancel">Отмена</string>
+    <string name="b30_op_save">Сохранить</string>
+    <string name="b30_op_saving">Сохранение…</string>
+    <string name="b30_op_retry">Повторить</string>
+    <string name="b30_op_test">Проверить подключение</string>
+    <string name="b30_op_testing">Проверка. Разблокируйте 1Password на компьютере, если он попросит.</string>
+    <string name="b30_op_id_field">Имя (например, work)</string>
+    <string name="b30_op_label_field">Метка (необязательно)</string>
+    <string name="b30_op_account_field">Адрес для входа (например, team.1password.com)</string>
+    <string name="b30_op_vault_field">Хранилище по умолчанию (необязательно)</string>
+    <string name="b30_op_id_hint">По этому имени ссылки находят аккаунт. Можно использовать буквы, цифры, - и _. Позже изменить его нельзя.</string>
+    <string name="b30_op_used_by">Где используется</string>
+    <string name="b30_op_unused">Нигде не используется.</string>
+    <string name="b30_op_use_project">Проект · %1$s</string>
+    <string name="b30_op_use_mcp">Сервер MCP · %1$s</string>
+    <string name="b30_op_remove_title">Удалить %1$s?</string>
+    <string name="b30_op_remove_unused">Ваши записи в 1Password останутся без изменений.</string>
+    <string name="b30_op_remove_used">Он ещё используется здесь.\n%1$s\n\nБез него они не смогут прочитать свои значения или будут использовать аккаунт 1Password, заданный на компьютере по умолчанию.</string>
+    <string name="b30_op_result_ok">Подключено.</string>
+    <string name="b30_op_result_cli_missing">На этом компьютере не установлен 1Password CLI (op). Установите его и повторите проверку.</string>
+    <string name="b30_op_result_signed_out">Вход в 1Password не выполнен. Войдите на компьютере.</string>
+    <string name="b30_op_result_no_vault">В этом аккаунте нет такого хранилища. Проверьте его название.</string>
+    <string name="b30_op_result_timeout">Ответ не пришёл вовремя. Разблокируйте 1Password на компьютере и повторите проверку.</string>
+    <string name="b30_op_result_busy">Выполняется другая проверка. Повторите попытку чуть позже.</string>
+    <string name="b30_op_result_failed">Не удалось подключиться. Проверьте адрес для входа.</string>
+    <string name="b30_op_problem_offline">Нет подключения к %1$s.</string>
+    <string name="b30_op_problem_old">Обновите GOAT2 на %1$s, чтобы управлять его аккаунтами здесь.</string>
+    <string name="b30_op_problem_denied">Этому телефону нельзя менять настройки %1$s.</string>
+    <string name="b30_op_problem_changed">Аккаунты изменили в другом месте, или имя уже занято. Проверьте новый список и повторите попытку.</string>
+    <string name="b30_op_problem_damaged">Не удалось прочитать аккаунты %1$s. Проверьте файл secret-providers.json на том компьютере.</string>
+    <string name="b30_op_problem_id">Имя может содержать до 64 букв, цифр, - и _ и должно отличаться от имён других аккаунтов.</string>
+    <string name="b30_op_problem_label">Метка слишком длинная или содержит недопустимые символы.</string>
+    <string name="b30_op_problem_account">Неверный адрес для входа или идентификатор аккаунта.</string>
+    <string name="b30_op_problem_vault">Неверное название хранилища.</string>
+    <string name="b30_op_problem_refused">Компьютер не принял эти данные. Проверьте адрес для входа и название хранилища.</string>
+    <string name="b30_op_problem_failed">Не удалось внести изменение. Повторите попытку.</string>
+    <string-array name="b30_picker_text">
+        <item>Модель и рассуждение</item>
+        <item>Искать модели {0}</item>
+        <item>Искать по всем моделям</item>
+        <item>Нет избранных моделей</item>
+        <item>Подходящих моделей нет</item>
+        <item>Нет доступных моделей</item>
+        <item>Фильтры моделей</item>
+        <item>Показать устаревшие модели</item>
+        <item>Управление скрытыми моделями</item>
+        <item>Назад к рассуждению</item>
+        <item>Очистить поиск моделей</item>
+        <item>Фильтровать модели</item>
+        <item>У {0} нет уровней рассуждения для выбора.</item>
+        <item>Выберите модель, чтобы настроить её рассуждение.</item>
+        <item>Запуск {0} мог не дойти до движка. Отправьте его снова или отбросьте.</item>
+    </string-array>
+</resources>

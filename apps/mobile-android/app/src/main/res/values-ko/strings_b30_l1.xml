@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b30_account_change">계정 변경</string>
+    <string name="b30_picker_favorites">즐겨찾기</string>
+    <string name="b30_picker_default">기본값</string>
+    <string name="b30_picker_legacy">이전 모델</string>
+    <string name="b30_picker_hidden">숨겨짐</string>
+    <string name="b30_picker_unavailable">사용 불가</string>
+    <string name="b30_picker_options">옵션</string>
+    <string name="b30_picker_speed">속도, %1$s</string>
+    <string name="b30_picker_persistent">지속 모드</string>
+    <string name="b30_picker_persistence_mode">지속 모드</string>
+    <string name="b30_picker_on">켜짐</string>
+    <string name="b30_picker_off">꺼짐</string>
+    <string name="b30_picker_show_model">%1$s 표시</string>
+    <string name="b30_picker_hide_model">%1$s 숨기기</string>
+    <string name="b30_picker_favorite_add">즐겨찾기에 추가: %1$s</string>
+    <string name="b30_picker_favorite_remove">즐겨찾기에서 제거: %1$s</string>
+    <string name="b30_picker_change_model">모델 변경, 현재 %1$s</string>
+    <string name="b30_picker_effort">추론 수준</string>
+    <string name="b30_picker_effort_none">추론 수준. 선택할 수 있는 수준이 없어요</string>
+    <string name="b30_resend_title">확인되지 않은 메시지</string>
+    <string name="b30_resend_detail">이전 메시지가 에이전트에 전달되었는지 확인되지 않았습니다. 제공자를 전환하기 전에 다시 보내거나 버려주세요.</string>
+    <string name="b30_resend_send">다시 보내기</string>
+    <string name="b30_resend_sending">다시 보내는 중…</string>
+    <string name="b30_resend_drop">버리기</string>
+    <string name="b30_resend_dropping">버리는 중…</string>
+    <string name="b30_resend_more">외 %1$d건의 메시지</string>
+    <string name="b30_op_title">1Password 계정</string>
+    <string name="b30_op_manage">계정 관리</string>
+    <string name="b30_op_this_computer">이 컴퓨터</string>
+    <string name="b30_op_intro">에이전트가 op:// 참조를 읽을 때 쓰는 계정이에요. 비밀번호나 키는 여기에 저장하지 않아요.</string>
+    <string name="b30_op_empty">%1$s에 등록된 1Password 계정이 없어요.</string>
+    <string name="b30_op_loading">불러오는 중…</string>
+    <string name="b30_op_add">계정 추가</string>
+    <string name="b30_op_remove">계정 제거</string>
+    <string name="b30_op_remove_anyway">그래도 제거</string>
+    <string name="b30_op_cancel">취소</string>
+    <string name="b30_op_save">저장</string>
+    <string name="b30_op_saving">저장하는 중…</string>
+    <string name="b30_op_retry">다시 시도</string>
+    <string name="b30_op_test">연결 테스트</string>
+    <string name="b30_op_testing">테스트 중. 컴퓨터에서 1Password 잠금을 풀어 주세요.</string>
+    <string name="b30_op_id_field">이름 (예: work)</string>
+    <string name="b30_op_label_field">표시 이름 (선택)</string>
+    <string name="b30_op_account_field">로그인 주소 (예: team.1password.com)</string>
+    <string name="b30_op_vault_field">기본 보관함 (선택)</string>
+    <string name="b30_op_id_hint">참조가 이 이름으로 계정을 찾아요. 영문, 숫자, -, _를 쓸 수 있고 나중에 바꿀 수 없어요.</string>
+    <string name="b30_op_used_by">사용하는 곳</string>
+    <string name="b30_op_unused">사용하는 곳이 없어요.</string>
+    <string name="b30_op_use_project">프로젝트 · %1$s</string>
+    <string name="b30_op_use_mcp">MCP 서버 · %1$s</string>
+    <string name="b30_op_remove_title">%1$s 계정을 제거할까요?</string>
+    <string name="b30_op_remove_unused">1Password의 항목은 그대로 있어요.</string>
+    <string name="b30_op_remove_used">아직 여기에서 사용해요.\n%1$s\n\n제거하면 이곳들이 값을 읽지 못하거나 컴퓨터의 기본 1Password 계정을 쓰게 돼요.</string>
+    <string name="b30_op_result_ok">연결됐어요.</string>
+    <string name="b30_op_result_cli_missing">이 컴퓨터에 1Password CLI(op)가 없어요. 설치한 뒤 다시 테스트해 주세요.</string>
+    <string name="b30_op_result_signed_out">1Password에 로그인되어 있지 않아요. 컴퓨터에서 로그인해 주세요.</string>
+    <string name="b30_op_result_no_vault">이 계정에 그 보관함이 없어요. 보관함 이름을 확인해 주세요.</string>
+    <string name="b30_op_result_timeout">시간 안에 응답이 없었어요. 컴퓨터에서 1Password 잠금을 풀고 다시 테스트해 주세요.</string>
+    <string name="b30_op_result_busy">다른 테스트가 진행 중이에요. 잠시 뒤 다시 시도해 주세요.</string>
+    <string name="b30_op_result_failed">연결하지 못했어요. 로그인 주소를 확인해 주세요.</string>
+    <string name="b30_op_problem_offline">%1$s에 연결되어 있지 않아요.</string>
+    <string name="b30_op_problem_old">%1$s의 GOAT2를 업데이트하면 여기에서 관리할 수 있어요.</string>
+    <string name="b30_op_problem_denied">이 폰은 %1$s의 설정을 바꿀 수 없어요.</string>
+    <string name="b30_op_problem_changed">다른 곳에서 계정을 바꿨거나 이 이름을 이미 써요. 새 목록을 확인하고 다시 해 주세요.</string>
+    <string name="b30_op_problem_damaged">%1$s의 계정 목록을 읽지 못했어요. 그 컴퓨터의 secret-providers.json 파일을 확인해 주세요.</string>
+    <string name="b30_op_problem_id">이름은 영문, 숫자, -, _로 64자까지 쓸 수 있고 다른 계정과 달라야 해요.</string>
+    <string name="b30_op_problem_label">표시 이름이 너무 길거나 쓸 수 없는 문자가 있어요.</string>
+    <string name="b30_op_problem_account">로그인 주소나 계정 ID가 올바르지 않아요.</string>
+    <string name="b30_op_problem_vault">보관함 이름이 올바르지 않아요.</string>
+    <string name="b30_op_problem_refused">컴퓨터가 이 내용을 받지 않았어요. 로그인 주소와 보관함 이름을 확인해 주세요.</string>
+    <string name="b30_op_problem_failed">변경하지 못했어요. 다시 시도해 주세요.</string>
+    <string-array name="b30_picker_text">
+        <item>모델 및 추론</item>
+        <item>{0} 모델 검색</item>
+        <item>전체 모델 검색</item>
+        <item>즐겨찾는 모델 없음</item>
+        <item>일치하는 모델 없음</item>
+        <item>사용 가능한 모델 없음</item>
+        <item>모델 필터</item>
+        <item>이전 모델 표시</item>
+        <item>숨겨진 모델 관리</item>
+        <item>추론으로 돌아가기</item>
+        <item>모델 검색 지우기</item>
+        <item>모델 필터링</item>
+        <item>{0}에는 선택할 수 있는 추론 수준이 없어요.</item>
+        <item>추론 수준을 정하려면 모델을 선택하세요.</item>
+        <item>실행 {0}이(가) 엔진에 전달되지 않았을 수 있어요. 다시 보내거나 버리세요.</item>
+    </string-array>
+</resources>

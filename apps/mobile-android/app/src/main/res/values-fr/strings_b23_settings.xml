@@ -43,7 +43,7 @@
     <string name="b23_mem_filter_reverts">Annulations</string>
     <string name="b23_mem_kind_revert">Annulation</string>
     <string name="b23_mem_kind_edit">Modification</string>
-    <string name="b23_mem_retention_never">Jamais</string>
+    <string name="b23_mem_retention_never">Ne jamais supprimer</string>
     <string name="b23_mem_retention_30">30 jours</string>
     <string name="b23_mem_retention_90">90 jours</string>
     <string name="b23_mem_group_core">Essentiel</string>
