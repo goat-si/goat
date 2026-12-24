@@ -154,7 +154,8 @@ internal class LiveGoatCoreClientFrames(
     private val terminalResumeByKey = ConcurrentHashMap<String, JSONObject>()
 
     val inbox = LiveInboxLists(workspaceFlow, isDirectlyConnected, ::localNodeIdToEnvironmentIdSnapshot, clockMs)
-    private val threadRequestTargets = ConcurrentHashMap<String, Pair<String, String>>()
+    /** Every computer and thread that showed a request with this id. Two computers can use one id. */
+    private val threadRequestTargets = ConcurrentHashMap<String, Set<Pair<String, String>>>()
     private val askQuestionIds = ConcurrentHashMap<String, String>()
 
     private val previewFrameListeners = ConcurrentHashMap<String, Pair<String?, (JSONObject) -> Unit>>()
@@ -265,9 +266,14 @@ internal class LiveGoatCoreClientFrames(
         onRecordAttachmentThread?.invoke(environmentId, rawThreadId, attachmentId)
     }
     fun recordThreadRequestTarget(requestId: String, environmentId: String, rawThreadId: String) {
-        if (requestId.isNotBlank() && environmentId.isNotBlank() && rawThreadId.isNotBlank()) threadRequestTargets[requestId] = environmentId to rawThreadId
+        if (requestId.isBlank() || environmentId.isBlank() || rawThreadId.isBlank()) return
+        // A computer can also be named by its node, and is still one computer.
+        val owner = localNodeIdToEnvironmentIdSnapshot()[environmentId] ?: environmentId
+        threadRequestTargets.merge(requestId, setOf(owner to rawThreadId)) { known, new -> known + new }
     }
-    fun threadRequestTarget(requestId: String): Pair<String, String>? = threadRequestTargets[requestId]
+
+    /** Null also when the id alone does not say which request is meant. */
+    fun threadRequestTarget(requestId: String): Pair<String, String>? = threadRequestTargets[requestId]?.singleOrNull()
     fun recordAskQuestionId(askId: String, questionId: String) {
         if (askId.isNotBlank() && questionId.isNotBlank()) askQuestionIds[askId] = questionId
     }
@@ -327,7 +333,7 @@ internal class LiveGoatCoreClientFrames(
         SettingsLiveSubscriptionStore.clearEnvironment(environmentId)
         _fleetVersion.value += 1L
         inbox.remove(environmentId)
-        threadRequestTargets.entries.removeAll { it.value.first == environmentId }
+        for (id in threadRequestTargets.keys) threadRequestTargets.computeIfPresent(id) { _, all -> all.filter { it.first != environmentId }.toSet().ifEmpty { null } }
         botRoster.disconnect(environmentId)
         botRoster.clearHostPoolState(environmentId)
         fleetState.clearEnvironment(environmentId)

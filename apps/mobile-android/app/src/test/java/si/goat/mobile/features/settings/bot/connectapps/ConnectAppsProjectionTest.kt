@@ -49,6 +49,21 @@ class ConnectAppsProjectionTest {
         cases.forEach { (case, expected) -> assertEquals(case.first, expected, notion(case.second)) }
     }
 
+    @Test
+    fun anUnavailableAppThatNobodyIsSignedInToIsNotConnected() {
+        for (count in 1..2) {
+            val figma = Wire.connector("figma", "connected") { put("accounts", accounts(*BooleanArray(count) { true })) }
+            val view = view(Wire.snapshot(figma))
+            val app = checkNotNull(view.app("figma"))
+            assertTrue("The catalog says so", app.unavailable)
+            assertEquals(ConnectAppState.SIGN_IN_AGAIN to ConnectAppAction.UNAVAILABLE, app.state to app.action)
+            assertEquals(0 to false, view.connectedCount to view.showReauthDot)
+            assertTrue(view.sections(ConnectAppsFilter(connectedOnly = true)) { "" }.isEmpty())
+        }
+        val one = view(Wire.snapshot(Wire.connector("figma", "connected") { put("accounts", accounts(true, false)) }))
+        assertEquals("One account still works", ConnectAppState.CONNECTED to 1, one.app("figma")?.state to one.connectedCount)
+    }
+
     private fun accounts(vararg signedOut: Boolean) = JSONArray(signedOut.mapIndexed { index, out -> Wire.account("a$index", "Account $index", needsSignIn = out, isDefault = index == 0) })
 
     @Test
