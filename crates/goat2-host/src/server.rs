@@ -499,6 +499,7 @@ async fn start_inner(
     if real_engine {
         host.start_real_server_services()?;
     }
+    goat2_host_mcp_dispatch::overload_alerts::start(&host);
     cua_desk.attach(&host);
     if let Some(engine) = &cua_engine {
         engine.attach_settings(crate::api::WsHost::watch_settings(&host));

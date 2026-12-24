@@ -58,7 +58,6 @@
     <string name="b22_bot_stop_silent">%1$s 没有回应。机器人可能仍在工作。</string>
     <string name="b22_bot_stop_again">再次停止</string>
     <string name="b22_bot_queued_waiting">等待本轮结束的消息：%1$d</string>
-    <string name="b22_bot_unsent_waiting">未发送的消息：%1$d。电脑恢复连接后会发出。</string>
     <string name="b22_bot_no_other_work">没有其他工作。</string>
     <string name="b22_bot_suggest_hide">隐藏建议：%1$s</string>
 </resources>

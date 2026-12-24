@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.push.ClientPresenceClient
+import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport
 import si.goat.mobile.features.bots.editor.MemberBotEditorSheet
 import si.goat.mobile.features.bots.face.BotFaceInput
@@ -511,6 +512,7 @@ private fun GoatBotChatHeader(
                 tint = colors.foreground,
             )
         }
+        val opensHome = threadCopy()("Opens $botName's home")
         Row(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
@@ -523,7 +525,7 @@ private fun GoatBotChatHeader(
                     .clickable(role = Role.Button, onClick = onOpenHome)
                     .semantics {
                         contentDescription = botName
-                        stateDescription = "Opens $botName's home"
+                        stateDescription = opensHome
                     },
                 contentAlignment = Alignment.CenterStart,
             ) {

@@ -3,28 +3,58 @@ import Foundation
 /// Opens a bot chat on a slow connection the way a thread opens (`LiveGoatCoreClient+ThreadOpen.swift`): the messages
 /// saved on this phone, then a short newest page, then the subscription, whose replay is much larger and shares the socket.
 extension LiveGoatCoreClient {
+    /// The same key as a thread's page has (`resolveReadPageTarget`), so the chat on screen keeps its lines.
     private func savedPageScope(botEnvironmentID: String, chatID: String) -> String {
-        HostScopedThreadID.format(environmentID: botEnvironmentID, threadID: chatID)
+        let owner = frames.catalog.transportEnvironmentID(forLocalNodeID: botEnvironmentID) ?? botEnvironmentID
+        return HostScopedThreadID.format(environmentID: owner, threadID: chatID)
+    }
+
+    /// The bot's own route, which can lead through a Hub that no thread list knows.
+    private func readPageTarget(_ target: ConfirmedBotTarget, chatID: String) -> ReadPageTarget {
+        ReadPageTarget(
+            transportEnvironmentID: target.transportEnvironmentID, logicalEnvironmentID: target.botEnvironmentID, wireThreadID: chatID,
+            cacheScopedID: savedPageScope(botEnvironmentID: target.botEnvironmentID, chatID: chatID),
+            remoteMachineNodeID: target.remoteMachine?.nodeID, remoteMachineName: target.remoteMachine?.name,
+            remoteMachineWire: target.remoteMachine?.wireObject
+        )
+    }
+
+    /// The page with what the computer has before it. A bot chat does not show the thread it was forked from.
+    private func ownWindow(_ page: ThreadParsedPage, scoped: String) -> ThreadParsedPage {
+        // The store can have read on since. Then there are more lines before these.
+        var hasMore = page.hasMore
+        if let place = historyPages.readingPosition(scopedThreadID: scoped) {
+            if place.oldestSeq == page.oldestSeq {
+                hasMore = place.hasOwnMore
+            } else if let held = place.oldestSeq, let own = page.oldestSeq, held < own {
+                hasMore = true
+            }
+        }
+        return ThreadParsedPage(
+            lines: page.lines, hasMore: hasMore, oldestSeq: page.oldestSeq, newestSeq: page.newestSeq, foldedTurns: page.foldedTurns
+        )
     }
 
     /// The messages this phone has of the chat. No request comes with them: only a page from the computer says which are open.
     public func goatBotSavedChat(botID: String, chatID: String) async -> GoatBotChatSnapshot? {
         // Removing a computer leaves its pages in the store; they must not come back through an old bot.
         guard let environmentID = try? liveBotEnvironmentID(botID: botID), isPairedOrRelayed(environmentID) else { return nil }
-        let page = mergeLatestPageParsedWithHistoryCache(
-            scoped: savedPageScope(botEnvironmentID: environmentID, chatID: chatID), pageJSON: nil
-        )
-        guard !page.lines.isEmpty, let pageJSON = Self.pageJSON(page, chatID: chatID) else { return nil }
+        let scoped = savedPageScope(botEnvironmentID: environmentID, chatID: chatID)
+        let page = mergeLatestPageParsedWithHistoryCache(scoped: scoped, pageJSON: nil)
+        guard !page.lines.isEmpty else { return nil }
         let projected = GoatBotPageProjection.project(
-            pageJSON: pageJSON, activeMarkdownOverride: nil, botID: botID, chatID: chatID, canOperate: false,
+            pageJSON: nil, window: ownWindow(page, scoped: scoped), activeMarkdownOverride: nil, botID: botID, chatID: chatID, canOperate: false,
             peerBot: peerBots(ofBot: botID, environmentID: environmentID)
         )
         guard !projected.rows.isEmpty else { return nil }
-        return GoatBotChatSnapshot(
+        var saved = GoatBotChatSnapshot(
             botID: botID, chatID: chatID, rows: projected.rows,
             hasMoreHistory: projected.hasMoreHistory, oldestSeq: projected.oldestSeq, activityPlacement: projected.activityPlacement,
             lastRunEnd: projected.lastRunEnd
         )
+        saved.isWindow = true
+        saved.newestSeq = page.newestSeq
+        return saved
     }
 
     private func isPairedOrRelayed(_ environmentID: String) -> Bool {
@@ -33,8 +63,11 @@ extension LiveGoatCoreClient {
             || paired.contains { frames.botSettings.snapshot(for: $0).poolOwner?.nodeID == environmentID }
     }
 
-    /// The newest page, and the subscription after it. The first page of a chat is short; `chatEvents` asks for the rest.
-    func loadBotPage(_ target: ConfirmedBotTarget, chatID: String, feed: LiveBotChatFeed) async throws -> String? {
+    /// The newest page, and the subscription after it. The first page of a chat is short; `chatEvents` asks for the rest. The window
+    /// has all lines this phone holds up to it, those the reader scrolled up to included.
+    func loadBotPage(
+        _ target: ConfirmedBotTarget, chatID: String, feed: LiveBotChatFeed
+    ) async throws -> (window: ThreadParsedPage, pageJSON: String?, isGapClosing: Bool) {
         let environmentID = target.transportEnvironmentID
         let chats = frames.botSettings.botChats
         feed.pageAsked(sharesEarlierRead: chats.beginPageRead(chatID: chatID, environmentID: environmentID))
@@ -47,7 +80,7 @@ extension LiveGoatCoreClient {
             // Another part of the app may have asked for this chat's updates while the page was on its way.
             if isFirst, threadOpens.releaseSubscription(environmentID: environmentID, key: key) { subscribe(target) }
         }
-        let raw: String?
+        var raw: String?
         do {
             raw = try await readBotPage(target, chatID: chatID, limit: limit)
         } catch {
@@ -56,17 +89,60 @@ extension LiveGoatCoreClient {
             throw error
         }
         subscribe(target)
-        let page = mergeLatestPageParsedWithHistoryCache(
-            scoped: savedPageScope(botEnvironmentID: target.botEnvironmentID, chatID: chatID), pageJSON: raw, requestedLimit: limit
-        )
-        // The saved lines that reach the short page stay on screen above it.
-        guard isFirst, page.lines.count > limit else { return raw }
-        return Self.pageJSON(page, chatID: chatID) ?? raw
+        let read = readPageTarget(target, chatID: chatID), scoped = read.cacheScopedID
+        var page = mergeLatestPageParsedWithHistoryCache(scoped: scoped, pageJSON: raw, requestedLimit: limit)
+        if page.isUndecodable {
+            raw = try await readPastUndecodableLines(read, before: UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger), limit: limit)
+            page = mergeLatestPageParsedWithHistoryCache(scoped: scoped, pageJSON: raw, requestedLimit: limit)
+        }
+        var isGapClosing = false
+        if historyPages.hasGap(scopedThreadID: scoped), let socketID = lock.withLock({ socketIDByEnv[environmentID] }) {
+            let botID = HostScopedThreadID.format(environmentID: target.botEnvironmentID, threadID: target.rawBotID)
+            // Many lines are not all read at once. Those the reader had come back when they scroll up.
+            let closed = await closingBotGap(page, botID: botID, chatID: chatID, scoped: scoped, socketID: socketID)
+            (page, isGapClosing) = (closed ?? page, closed == nil)
+        }
+        // The short page says too little about the turn that runs. The saved lines that reach it say the rest.
+        let json = isFirst && page.lines.count > limit ? Self.pageJSON(page, chatID: chatID) ?? raw : raw
+        return (ownWindow(page, scoped: scoped), json, isGapClosing)
     }
 
-    /// The lines this phone has of the chat, older ones than the newest page included.
-    func savedBotLines(_ target: ConfirmedBotTarget, chatID: String) -> [[String: Any]] {
-        historyPages.cachedParsedPage(scopedThreadID: savedPageScope(botEnvironmentID: target.botEnvironmentID, chatID: chatID))?.lines ?? []
+    /// Lines between the newest page and those the reader had are missing.
+    func hasBotGap(_ target: ConfirmedBotTarget, chatID: String) -> Bool {
+        historyPages.hasGap(scopedThreadID: savedPageScope(botEnvironmentID: target.botEnvironmentID, chatID: chatID))
+    }
+
+    /// Reads the lines between this page and those the reader had. Nil while they are on their way. On a slow link they follow as an update.
+    private func closingBotGap(
+        _ page: ThreadParsedPage, botID: String, chatID: String, scoped: String, socketID: String
+    ) async -> ThreadParsedPage? {
+        let closing = Task {
+            guard let target = try? self.confirmedBotTarget(botID, thread: chatID) else { return false }
+            return await self.closeGap(self.readPageTarget(target, chatID: chatID), socketID: socketID)
+        }
+        if await ThreadRefreshRace.finishes(within: threadOpens.timing.gapWait, { _ = await closing.value }) {
+            return historyPages.cachedParsedPage(scopedThreadID: scoped) ?? page
+        }
+        let owner = HostScopedThreadID.environmentID(from: botID) ?? ""
+        Task { if await closing.value { self.notifyThreadChanged(environmentID: owner, rawThreadID: chatID) } }
+        return nil
+    }
+
+    /// Reads the lines before "before" and gives back all the phone holds then.
+    func loadOlderBotWindow(_ target: ConfirmedBotTarget, chatID: String, before: UInt64, limit: Int) async throws -> ThreadParsedPage {
+        let read = readPageTarget(target, chatID: chatID), scoped = read.cacheScopedID
+        guard let socketID = lock.withLock({ socketIDByEnv[read.transportEnvironmentID] }) else {
+            throw GoatCoreError.environmentOffline(environmentID: read.transportEnvironmentID)
+        }
+        // From now on nothing trims the chat. Before the request, because a live page meanwhile would move the window away.
+        historyPages.beginReadingBack(scopedThreadID: scoped)
+        if try await restoreWindow(read, socketID: socketID, downTo: before), let page = historyPages.cachedParsedPage(scopedThreadID: scoped),
+           let oldest = page.oldestSeq, oldest < before {
+            return ownWindow(page, scoped: scoped)
+        }
+        let held = historyPages.readingPosition(scopedThreadID: scoped)?.oldestSeq
+        let page = try await readPage(read, socketID: socketID, before: max(before, held ?? 0), limit: limit).page
+        return ownWindow(page, scoped: scoped)
     }
 
     /// Whether the chat's page is still the short first one.

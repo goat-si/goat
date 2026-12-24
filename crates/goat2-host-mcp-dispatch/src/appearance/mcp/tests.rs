@@ -143,6 +143,7 @@ async fn theme_and_machine_color_handlers_enforce_toggle_and_sanitizer() {
             colors: None,
             variants: None,
             css: Some(".note { color: #ececec; }".into()),
+            marks: None,
             layout: None,
             clear: None,
             client_request_id: "k-disabled".into(),
@@ -215,6 +216,7 @@ async fn theme_and_machine_color_handlers_enforce_toggle_and_sanitizer() {
             colors: None,
             variants: None,
             css: Some(".card { background: #ffffff; color: #dddddd; }".into()),
+            marks: None,
             layout: None,
             clear: None,
             client_request_id: "k-low".into(),
@@ -243,6 +245,7 @@ async fn theme_and_machine_color_handlers_enforce_toggle_and_sanitizer() {
             ])),
             variants: None,
             css: Some(".badge { color: #ececec; background-color: #141414; }".into()),
+            marks: None,
             layout: None,
             clear: None,
             client_request_id: "k-ok".into(),
@@ -294,6 +297,7 @@ async fn theme_and_machine_color_handlers_enforce_toggle_and_sanitizer() {
             colors: None,
             variants: None,
             css: None,
+            marks: None,
             layout: None,
             clear: Some(true),
             client_request_id: "k-clear".into(),
@@ -358,6 +362,7 @@ async fn stopped_or_fenced_run_cannot_commit_appearance_writes() {
             colors: None,
             variants: None,
             css: None,
+            marks: None,
             layout: None,
             clear: None,
             client_request_id: "k-stopped-theme".into(),
@@ -416,6 +421,7 @@ async fn stopped_or_fenced_run_cannot_commit_appearance_writes() {
                 colors: None,
                 variants: None,
                 css: None,
+                marks: None,
                 layout: None,
                 clear: None,
                 client_request_id: "k-fenced-ok".into(),
@@ -498,6 +504,38 @@ async fn wait_for(mut done: impl FnMut() -> bool, what: &str) {
         assert!(start.elapsed() < Duration::from_secs(10), "{what}");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+/// The marks an agent publishes reach the saved theme every client reads, and a wrong one is refused.
+#[tokio::test]
+async fn a_theme_carries_its_marks_and_those_of_its_variants_to_every_client() {
+    let (dir, host, engine) = open_test_host().await;
+    let cwd = dir.path().display().to_string();
+    host.settings_store()
+        .update(|s| s.enable_agent_theme_writes = true)
+        .unwrap();
+    let (_tid, caller) = start_active_caller(&host, &engine, "appearance-marks", &cwd).await;
+    let marks =
+        serde_json::json!({"shape": "band", "intensity": "high", "ranks": {"1": "#f5b83d"}});
+    let dark = serde_json::json!({
+        "canvas": "#16171a", "text": "#f1f2f5", "marks": {"tones": {"warn": "#d9663f"}}
+    });
+    let call = |marks: &serde_json::Value| {
+        serde_json::json!({
+            "clientRequestId": "k-marks", "themeId": "marks", "label": "Marks", "appearance": "light",
+            "colors": {"canvas": "#fbfcfd", "text": "#15171b"},
+            "variants": {"dark": dark}, "marks": marks
+        })
+    };
+    let bad = call(&serde_json::json!({"shape": "glow"}));
+    let refused = crate::appearance::mcp::precheck(&host, "appearance.theme_set", &bad);
+    assert!(matches!(refused, Err(SurfaceResult::Error { .. })));
+
+    let args = serde_json::from_value(call(&marks)).unwrap();
+    ok_value(crate::appearance::mcp::theme_set(&host, &caller, args).await);
+    let read = ok_value(crate::appearance::mcp::theme_read(&host).await);
+    assert_eq!(read["environmentTheme"]["marks"], marks);
+    assert_eq!(read["environmentTheme"]["variants"]["dark"], dark);
 }
 
 #[tokio::test]

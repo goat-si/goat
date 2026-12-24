@@ -276,7 +276,6 @@ function GlobalInstructionsCardBody({
             data-global-instructions-offline=""
             style={{
               backgroundColor: "var(--surface-code-well)",
-              border: "1px solid var(--border-subtle)",
               borderRadius: 8,
               padding: "8px 12px",
               fontSize: 12.5,
@@ -299,7 +298,6 @@ function GlobalInstructionsCardBody({
             data-global-instructions-unavailable=""
             style={{
               backgroundColor: "var(--surface-code-well)",
-              border: "1px solid var(--border-subtle)",
               borderRadius: 8,
               padding: "8px 12px",
               fontSize: 12.5,

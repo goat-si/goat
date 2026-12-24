@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use goat2_contracts::{MemoryScope, ThreadId};
+use goat2_host_kit::inline_marks::strip_inline_marks;
 use goat2_memory::search::HybridSearchV2Request;
 use goat2_memory::{EditRequest, ForgetRequest, MemoryError, RememberRequest};
 use serde_json::{Value, json};
@@ -345,6 +346,19 @@ pub async fn handle_edit(
     handle_edit_with_scope(service, caller, args, &BotMemoryScope::default()).await
 }
 
+/// The page an agent writes, without the mark syntax it may carry over from an answer. A page that already shows the
+/// syntax keeps it: those are a person's words, such as a rule about how to write marks.
+async fn page_from_agent(service: &MemoryService, path: &str, content: String) -> String {
+    let std::borrow::Cow::Owned(plain) = strip_inline_marks(&content) else {
+        return content;
+    };
+    let shown = service.read_file(path.to_owned(), false).await;
+    if shown.is_ok_and(|page| page.content.contains(":mark[")) {
+        return content;
+    }
+    plain
+}
+
 pub async fn handle_edit_with_scope(
     service: &MemoryService,
     caller: &Caller,
@@ -363,10 +377,11 @@ pub async fn handle_edit_with_scope(
     if let Err(err) = authorize_bot_path(&caller.thread_id, bot_scope, &args.path) {
         return SurfaceResult::Error { error: err.into() };
     }
-    let excerpt_for_receipt = first_content_line(&args.content);
+    let content = page_from_agent(service, &args.path, args.content).await;
+    let excerpt_for_receipt = first_content_line(&content);
     let req = EditRequest {
         path: args.path,
-        content: args.content,
+        content,
         base_revision: args.base_revision,
         require_base_if_exists: false,
         allow_shrink: args.allow_shrink.unwrap_or(false),
@@ -455,11 +470,12 @@ pub async fn handle_remember_with_scope(
     } else {
         None
     };
-    let text_for_receipt = args.text.clone();
+    let text = strip_inline_marks(&args.text).into_owned();
+    let text_for_receipt = text.clone();
     let req = RememberRequest {
         taxonomy,
         scope: args.scope,
-        text: args.text,
+        text,
         memory_id: args.memory_id,
         project_key,
         thread_id,

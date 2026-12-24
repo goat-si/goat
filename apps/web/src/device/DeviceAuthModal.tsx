@@ -235,7 +235,7 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
     <DialogPopup initialFocus={headingRef} showCloseButton={false}>
       <DialogHeader><DialogTitle ref={headingRef} tabIndex={-1} className="rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t("deviceAuth.title")}</DialogTitle><DialogDescription>{t("deviceAuth.description")}</DialogDescription></DialogHeader>
       <DialogPanel className="[html:lang(ko)_&]:break-keep">
-        <div role="tablist" className="grid grid-cols-2 gap-0.5 rounded-[8px] bg-[var(--surface-code-well)] p-0.5">
+        <div role="tablist" className="goat2-segmented" data-size="lg" data-fill="">
           {(["apple", "android"] as const).map((name) => (
             <button
               key={name}
@@ -262,7 +262,7 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
                 }
               }}
               onClick={() => { setTab(name); resetFeedback(); }}
-              className="cursor-pointer rounded-[6px] border border-transparent px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:text-foreground motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-selected:border-[var(--border-bevel-inner)] aria-selected:bg-[var(--surface-bevel-inner)] aria-selected:font-semibold aria-selected:text-foreground"
+              className="goat2-segment"
             >
               {t(name === "apple" ? "deviceAuth.apple" : "deviceAuth.android")}
             </button>
@@ -318,7 +318,7 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
           {pairedStatus?.kind === "android-enabled" && <p role="status" className="flex items-center gap-2"><CircleAlertIcon aria-hidden="true" className="size-4 shrink-0" />{t("deviceAuth.pairedAndroidAgentOn")}</p>}
           {error && !invalidField && <p role="alert" className="flex items-center gap-2 text-xs text-[var(--goat2-danger-text)]"><CircleAlertIcon aria-hidden="true" className="size-4 shrink-0" />{error}</p>}
         </div>
-      </DialogPanel><DialogFooter className="items-center sm:justify-between"><a href={guideUrl} target="_blank" rel="noopener noreferrer" className="rounded-sm text-xs text-[var(--goat2-accent-blue)] underline decoration-current/40 underline-offset-2 hover:decoration-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t("deviceAuth.setupGuide")}</a><Button variant="outline" size="sm" onClick={() => close(false)}>{t("deviceAuth.close")}</Button></DialogFooter>
+      </DialogPanel><DialogFooter className="items-center sm:justify-between"><a href={guideUrl} target="_blank" rel="noopener noreferrer" className="rounded-sm text-xs text-[var(--fg-link)] underline decoration-current/40 underline-offset-2 hover:decoration-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t("deviceAuth.setupGuide")}</a><Button variant="outline" size="sm" onClick={() => close(false)}>{t("deviceAuth.close")}</Button></DialogFooter>
     </DialogPopup>
   </Dialog>;
 }

@@ -144,7 +144,7 @@ enum ThreadMarkdownInlineAttachments {
     ) {
         let linkURL = URL(string: href)
         #if canImport(UIKit)
-        if let symbolImage = UIImage(systemName: "text.bubble")?
+        if let symbolImage = UIImage(systemName: GoatArtifactLink.chipSymbol(href: href))?
             .withConfiguration(UIImage.SymbolConfiguration(pointSize: 12, weight: .medium))
             .withTintColor(iconMutedColor, renderingMode: .alwaysOriginal)
         {
@@ -163,7 +163,7 @@ enum ThreadMarkdownInlineAttachments {
             output.append(iconPart)
         }
         #elseif canImport(AppKit)
-        if let baseSymbol = NSImage(systemSymbolName: "text.bubble", accessibilityDescription: nil) {
+        if let baseSymbol = NSImage(systemSymbolName: GoatArtifactLink.chipSymbol(href: href), accessibilityDescription: nil) {
             let config = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
                 .applying(.init(paletteColors: [iconMutedColor]))
             let symbolImage = baseSymbol.withSymbolConfiguration(config) ?? baseSymbol
@@ -272,7 +272,7 @@ enum ThreadMarkdownInlineAttachments {
 
             case .threadReference(let label, let urlString):
                 flushBuffer()
-                let iconText = Text(Image(systemName: "text.bubble"))
+                let iconText = Text(Image(systemName: GoatArtifactLink.chipSymbol(href: urlString)))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(palette.iconMuted.color)
                 var labelAttr = AttributedString("\u{00A0}\(label)\u{00A0}")

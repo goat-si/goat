@@ -32,6 +32,8 @@
   "newThread.groups.selected": "Espacio de trabajo: {name}",
   "newThread.groups.title": "Espacio de trabajo",
   "newThread.groups.useProject": "Usar la carpeta del proyecto",
+  "newThread.hero.question": "¿Qué necesitas que haga en {project}?",
+  "newThread.hero.questionPlain": "¿Qué necesitas que haga?",
   "newThread.machine.empty": "No hay máquinas que coincidan.",
   "newThread.machine.heldCount": "{count} esperando para empezar",
   "newThread.machine.moreProjects": "+{count} más",

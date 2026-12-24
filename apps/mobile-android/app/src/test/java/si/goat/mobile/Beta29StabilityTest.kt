@@ -231,6 +231,21 @@ class Beta29StabilityTest {
     }
 
     @Test
+    fun decliningASecretThatJustEndedClosesItsCardWithoutAnError() = runTest {
+        val pc = Beta26Computer.start(this)
+        pc.pages["thr-r"] = page("thr-r", secretLine())
+        pc.inbox(summary("secret", "npm token"))
+        pc.refuse("answer_secret_request", "request_not_found")
+        val controller = ThreadFeedController(HostScopedThreadId(REMOTE, "thr-r").compositeId, pc.client, backgroundScope)
+        pc.pump()
+        controller.declineSecret("sec-1")
+        pc.pump()
+        assertEquals("The decline went out", 1, pc.sent("answer_secret_request").size)
+        assertNull(controller.uiState.value.errorMessage)
+        assertNull(controller.uiState.value.secretRequest)
+    }
+
+    @Test
     fun theNextSecretIsStillFollowedAfterThePersonLeftAndCameBack() = runTest {
         val pc = Beta26Computer.start(this)
         val thread = HostScopedThreadId(REMOTE, "thr-r").compositeId

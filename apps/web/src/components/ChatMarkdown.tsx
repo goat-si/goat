@@ -77,6 +77,8 @@ import { parseComposerContextHref } from "@goat2/shared/composerContextReference
 import { parseThreadLinkHref } from "~/lib/threadLinks.ts";
 import { AssistantCitationEmbed } from "./chat/AssistantCitationChip";
 import { MarkdownThreadLink } from "./chat/MarkdownThreadLink";
+import { MarkdownArtifactLink } from "../artifacts/MarkdownArtifactLink";
+import { parseArtifactLinkHref } from "@goat2/shared/artifactLinks";
 import { mathKind } from "@goat2/shared/markdownMath";
 import remarkMath from "remark-math";
 import {
@@ -107,6 +109,7 @@ import {
   usePreferredEditor,
 } from "../editorPreferences";
 import { openInEditorMenuLabel } from "../editorLabels";
+import { useWebT } from "../i18n/index.ts";
 import { resolveDiffThemeName } from "../lib/diffRendering";
 import { RenderErrorBoundary } from "./RenderErrorBoundary";
 import { useRenderedAppearance } from "../hooks/useTheme";
@@ -358,6 +361,7 @@ function markdownUrlTransform(href: string) {
   if (parseAssistantCitationHref(href)) return href;
   if (parseComposerContextHref(href)) return href;
   if (parseThreadLinkHref(href)) return href;
+  if (parseArtifactLinkHref(href)) return href;
   if (isWindowsDrivePathHref(href)) return href;
   return rewriteMarkdownFileUriHref(href) ?? defaultUrlTransform(href);
 }
@@ -604,7 +608,8 @@ function useChatMarkdownState({
   );
   const projects = useProjects();
   const [preferredEditor] = usePreferredEditor(availableEditors);
-  const preferredEditorMenuLabel = openInEditorMenuLabel(preferredEditor);
+  const t = useWebT();
+  const preferredEditorMenuLabel = openInEditorMenuLabel(preferredEditor, t);
   const openInPreferredEditor = useOpenInPreferredEditor(
     environmentId,
     availableEditors,
@@ -1169,6 +1174,8 @@ const CHAT_MARKDOWN_COMPONENTS = {
       );
     }
     const contextReference = href ? parseComposerContextHref(href) : null;
+    const artifactLink = href ? parseArtifactLinkHref(href) : null;
+    if (artifactLink) return <MarkdownArtifactLink link={artifactLink} label={hastPlainTextDeep(node)} threadRef={threadRef} />;
     if (contextReference) {
       const label = hastPlainTextDeep(node) || contextReference.contextId;
       return renderContextReference ? (

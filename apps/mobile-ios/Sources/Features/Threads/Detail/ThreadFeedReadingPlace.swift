@@ -100,6 +100,13 @@ final class ThreadFeedRowPlaces {
         return .topmost(of: markers.allObjects.compactMap { place(of: $0)?.place })
     }
 
+    /// The rows that reach into the visible area, from top to bottom.
+    var onScreen: [ThreadFeedReadingPlace] {
+        markers.allObjects.compactMap { place(of: $0)?.place }
+            .filter { $0.top + $0.height > 0 && $0.top < $0.viewport }
+            .sorted { $0.top < $1.top }
+    }
+
     /// How many rows reach into the visible area. Rows below the lazy stack are laid out wherever they are.
     var shownCount: Int {
         markers.allObjects.count { marker in
@@ -114,10 +121,13 @@ final class ThreadFeedRowPlaces {
     }
 
     /// Moves the feed by what `scrollTo` left over. Row heights off screen are estimates, so it does not land exactly.
-    func correct(to wanted: ThreadFeedReadingPlace) {
-        guard let (scroll, now) = markers.allObjects.lazy.filter({ $0.rowID == wanted.rowID }).compactMap({ self.place(of: $0) }).first,
-              abs(now.top - wanted.top) > 0.5 else { return }
-        scroll.contentOffset.y += now.top - wanted.top
+    /// False when the row is not laid out.
+    @discardableResult
+    func correct(to wanted: ThreadFeedReadingPlace) -> Bool {
+        guard let (scroll, now) = markers.allObjects.lazy.filter({ $0.rowID == wanted.rowID }).compactMap({ self.place(of: $0) }).first
+        else { return false }
+        if abs(now.top - wanted.top) > 0.5 { scroll.contentOffset.y += now.top - wanted.top }
+        return true
     }
     #else
     static let canMeasure = false
@@ -127,7 +137,8 @@ final class ThreadFeedRowPlaces {
     func isFarAbove(_ rowID: String) -> Bool { false }
     func nudge() {}
     var current: ThreadFeedReadingPlace? { nil }
-    func correct(to wanted: ThreadFeedReadingPlace) {}
+    @discardableResult
+    func correct(to wanted: ThreadFeedReadingPlace) -> Bool { false }
     #endif
 }
 

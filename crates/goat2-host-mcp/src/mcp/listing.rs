@@ -85,6 +85,32 @@ pub(super) const CORE_SIGNATURE_PATHS: &[&str] = &[
     "media.edit_image",
 ];
 
+/// The optional arguments a common path shows when its first three are not the ones a first call
+/// needs. Every other argument is behind "..." and in goat_describe.
+pub(super) const PINNED_OPTIONALS: &[(&str, &[&str])] = &[
+    (
+        "thread.launch",
+        &[
+            "host",
+            "projectId",
+            "modelSelection",
+            "runtimeMode",
+            "workspaceStrategy",
+            "message",
+        ],
+    ),
+    ("host.status", &["host", "placement", "compact"]),
+    ("provider.list", &["search", "host", "allHosts", "compact"]),
+    (
+        "media.generate_image",
+        &["provider", "transparentBackground", "outputPath"],
+    ),
+    (
+        "media.edit_image",
+        &["provider", "transparentBackground", "outputPath"],
+    ),
+];
+
 pub(super) fn core_signatures(entries: &[Value]) -> Vec<String> {
     let selected: Vec<&Value> = CORE_SIGNATURE_PATHS
         .iter()
@@ -99,6 +125,12 @@ pub(super) fn core_signatures(entries: &[Value]) -> Vec<String> {
     }
     selected
         .into_iter()
-        .map(|e| compact_signature(e, 3))
+        .map(|e| {
+            let pinned = PINNED_OPTIONALS
+                .iter()
+                .find(|(path, _)| e["path"] == *path)
+                .map(|(_, keys)| *keys);
+            compact_signature(e, 3, pinned)
+        })
         .collect()
 }

@@ -151,7 +151,7 @@ struct ThreadRowView: View, Equatable {
     var showsMachineLabel = true
     /// The row can mark its wake read (the Woke label's dismiss action).
     var canDismissWoke = false
-    /// Selected in split-view sidebar: prevents receding emphasis (RN `shouldRecedeThreadRow`).
+    /// Open beside the list: filled, and never receding (RN `shouldRecedeThreadRow`).
     var isSelected = false
     /// Phone card rows carry RN's `ml-5 h-px bg-border-subtle` trailing divider (`thread-list-v2-items.tsx:1300-1302`).
     var showsTrailingDivider = true
@@ -262,6 +262,13 @@ struct ThreadRowView: View, Equatable {
                     .padding(.leading, 20 + indentWidth)
             }
         }
+        .background {
+            if isSelected {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(palette.rowSelected.color)
+                    .padding(.horizontal, 8)
+            }
+        }
         .contentShape(Rectangle())
         .background {
             ThreadRowVisibilityProbe(rowKey: row.id, state: $visibilityState)
@@ -273,7 +280,7 @@ struct ThreadRowView: View, Equatable {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityHint(accessibilityHint)
-        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction(.default) { onOpen() }
         .threadRowPullRequestAction(pullRequest, open: onOpenPullRequest)
         .threadRowDismissWokeAction(canDismissWoke && ThreadRowTrailing.showsWoke(row) && !isSlim) { onAction(.dismissWoke) }

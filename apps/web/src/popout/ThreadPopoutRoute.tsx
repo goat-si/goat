@@ -85,7 +85,7 @@ const STATUS_OF: Readonly<Record<string, PopoutStatus>> = {
 const STATUS_DOT: Readonly<Record<PopoutStatus, string>> = {
   running: "var(--fg-primary)",
   queued: "var(--fg-muted)",
-  needsYou: "var(--signal-needs, var(--goat2-accent-blue))",
+  needsYou: "var(--signal-needs)",
   failed: "var(--fg-muted)",
   idle: "var(--fg-faint)",
 };

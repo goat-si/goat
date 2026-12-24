@@ -78,7 +78,7 @@ goat2-host-mcp-catalog, goat2-host-core; `cargo test -p goat2-host --test sessio
 - Plan audit round 1 (independent Opus 5.6 high): REQUEST_CHANGES, 0 P0, 2 P1, 6 P2. P1-1 (the planned "last known
   sign-in state" is wrong after a hang): that fallback is removed. P1-2 (host tests would start real CLIs): the check is now
   a `HostOptions` port. All P2 items are taken except `spawn_blocking` for the key and preference reads: the same small reads
-  already run this way on every `tools/list`, and here they run in their own task.
+  already run this way for goat_describe, and here they run in their own task.
 - Plan audit round 2: APPROVE, 0 P0, 0 P1, 3 P2, all taken. The facade installs the port only with a real engine, a check that
   panics leaves the rule out and the session starts, and a hung CLI beside a signed-in one has a test.
 - goat2-host-mcp gains a dev-dependency on the internal goat2-host-store, for a real `AssetService` in the readiness test.
@@ -98,7 +98,7 @@ Rendered lines of an Antigravity session with an OpenAI key and a signed-in Code
 
 | Measure | Before | After | Limit |
 |---|---|---|---|
-| prompt-budget ratchet (B) | 15,099 | 15,123 | 15,129 |
+| prompt-budget ratchet (B) | 15,099 | 15,124 | 15,129 |
 | codex profile, no image route (B) | 5,167 | 5,167 | |
 | antigravity profile, one image route from now on (B) | 5,375 | 5,723 | |
 | bot profile (B) | 4,940 | 4,943 | |
@@ -108,6 +108,21 @@ The unchanged codex profile shows that merging the literals did not change its t
 change wording without losing a rule: a surface that lists only `thread.start` says "same-provider foreground work without model
 options", a bot without `provider.list` says "check selection", and bots read "late or prefixed". The artifact section's retry clause
 reads "(same one on retry)".
+
+### Update after merging `goat2` with #7280, #7286 and #7289
+- #7286 stopped the Core `tools/list` from checking the providers, because `agy` gives up on a slow listing. That stays as
+  merged: Common paths are static text and need no check. The plan above still says `tools/list` awaits the same check. That
+  now holds only for the Full listing, so on the default listing the check at session start is no longer work the session
+  did anyway. It ends before the engine process starts, outside the window in which `agy` loads its tools.
+- #7289 added `PINNED_OPTIONALS`, which names the arguments a common path shows. The two image paths use it, so the property
+  reorder of `catalog/media.json` planned above is gone and that file is unchanged.
+- #7280's artifact text is taken as it is, in place of the shorter retry clause described above. The room for it came from
+  merging the path names of the child work rule, with the rendered text unchanged.
+- Checked on the tree merged with `df21f5ff99`: goat2-host-ports 651, goat2-host-media-gen 85, goat2-host-mcp-catalog 36,
+  goat2-host-mcp 398 (private `/tmp`), goat2-host-core 728 (2 ignored), goat2-host lib 60 (2 ignored), `session_instructions` 10,
+  `mcp_schedule` 12, `artifacts_mcp`, `memory_injection`, and #7286's `antigravity_idle_resume` 10: pass. Prompt budget 15,124 of
+  15,129 B, Common paths 1,417 of 1,500 units.
+- NOT RUN: an independent review of the merge resolution.
 
 ## Active Branches/SHAs
 | Branch | Scope | Tip |
@@ -132,4 +147,8 @@ NOT RUN: a live Antigravity model turn that picks the tool, a paid image generat
 integration tests, macOS and Windows.
 
 ## Open Gaps
+- `sign_in_environment_writes_make_older_probes_stale` (goat2-host-core) can hang. It hung in one full run and in 1 of 40 runs by
+  itself, and passed in the two full runs after that. Inferred from the code: it sends one release signal, so a second settings
+  save that parks at the same time waits forever. This change touches neither the test nor the provider settings code. Not
+  reproduced on plain `goat2`.
 - Three goat2-host-mcp tests depend on `/tmp/x` being absent (`outbound_upload_guard`, `slack_tiers`). Not changed here.

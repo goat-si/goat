@@ -102,7 +102,7 @@ function runText(routine: RoutineEntry, now: Date, copy: BotHomeCopy): string {
   }
 }
 
-/** A 32x18 pill toggle inside a 24px-tall hit area (WCAG 2.2 target size); accent blue when on, neutral track when off. */
+/** A 32x18 pill toggle inside a 24px-tall hit area (WCAG 2.2 target size); ink when on, neutral track when off. */
 function ScheduleSwitch({ on, busy, disabled, label, onToggle }: { readonly on: boolean; readonly busy: boolean; readonly disabled: boolean; readonly label: string; readonly onToggle: () => void }) {
   const inactive = disabled || busy;
   return (
@@ -121,7 +121,7 @@ function ScheduleSwitch({ on, busy, disabled, label, onToggle }: { readonly on: 
         aria-hidden="true"
         style={{
           alignItems: "center",
-          backgroundColor: on ? "var(--goat2-accent-blue, #0169CC)" : "var(--goat2-toggle-off, #D4D6DC)",
+          backgroundColor: on ? INK : "var(--goat2-toggle-off, #D4D6DC)",
           borderRadius: 99,
           boxSizing: "border-box",
           display: "flex",
@@ -256,20 +256,21 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
   const hiddenCount = routines.length - BOT_ROUTINES_ROW_LIMIT;
   const nowDate = now();
 
+  // No routines: only the way to make one, without a section around nothing (DESIGN.md 4.4).
+  if (load.kind === "ready" && open && routines.length === 0) {
+    return (
+      <div data-bot-routines="" data-routines-empty="">
+        <button type="button" className="bh-section-action" data-routines-new="" aria-label={copy.routinesNewLabel} onClick={onOpenRoutines}>
+          <PlusChromeIcon size={12} />
+          {copy.routinesNew}
+        </button>
+      </div>
+    );
+  }
+
   let body;
-  if (load.kind === "ready" && (open || routines.length > 0)) {
-    body =
-      routines.length === 0 ? (
-        <div className="bh-group-card">
-          <div className="bh-group-empty">
-            <span data-routines-empty="">{copy.routinesEmpty}</span>
-            <button type="button" className="bh-inline-link" data-routines-empty-new="" onClick={onOpenRoutines}>
-              <PlusChromeIcon size={12} />
-              {copy.routinesNewShort}
-            </button>
-          </div>
-        </div>
-      ) : (
+  if (load.kind === "ready" && routines.length > 0) {
+    body = (
         <div className="bh-group-card">
           {!open ? <div data-routines-offline="" role="status" className="bh-group-status-bar">{copy.routinesOfflineSaved}</div> : null}
           <ul data-routines-list="" className="bh-group-list">
@@ -314,9 +315,9 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
                           {runLine}
                         </span>
                         {cadence ? (
-                          <span className="bh-chip" data-tone="compact" data-chrome-chip="cadence">
+                          <span className="bh-fact" data-routine-cadence="">
                             <ClockChromeIcon size={11} />
-                            <span className="bh-chip-text">{cadence}</span>
+                            <span className="bh-fact-text">{cadence}</span>
                           </span>
                         ) : null}
                       </span>
@@ -350,11 +351,8 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
       </div>
     );
   } else if (load.kind === "unavailable") {
-    body = (
-      <div className="bh-group-card">
-        <div data-routines-unavailable="" role="status" className="bh-group-empty">{copy.routinesUnavailable}</div>
-      </div>
-    );
+    // Nothing to list and nothing to add on this host: one quiet line at the panel's end (botHome.css) instead of a section.
+    return <p data-bot-routines="" data-routines-unavailable="" role="status" className="bh-inspector-footnote">{copy.routinesUnavailable}</p>;
   } else if (load.kind === "error") {
     body = (
       <div className="bh-group-card">
@@ -379,7 +377,7 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
         <span className="bh-section-head-left">
           <h3 id={titleId} className="bh-section-label">{copy.routinesTitle}</h3>
           {load.kind === "ready" && routines.length > 0 ? (
-            <span className="bh-chip" data-tone="compact" data-chrome-chip="count" data-routines-count="">
+            <span data-routines-count="" className="bh-section-count">
               {routines.length}
             </span>
           ) : (

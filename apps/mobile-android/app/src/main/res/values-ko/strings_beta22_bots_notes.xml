@@ -58,7 +58,6 @@
     <string name="b22_bot_stop_silent">%1$s이(가) 응답하지 않아요. 봇이 아직 작업 중일 수 있어요.</string>
     <string name="b22_bot_stop_again">다시 중지</string>
     <string name="b22_bot_queued_waiting">이 작업이 끝나기를 기다리는 메시지 %1$d개</string>
-    <string name="b22_bot_unsent_waiting">보내지 못한 메시지 %1$d개. 컴퓨터가 돌아오면 보내요.</string>
     <string name="b22_bot_no_other_work">다른 작업이 없어요.</string>
     <string name="b22_bot_suggest_hide">제안 숨기기: %1$s</string>
 </resources>

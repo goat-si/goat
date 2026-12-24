@@ -112,7 +112,10 @@ impl Goat2PhoneEngine {
     /// (#6793), never overriding operator pause, human takeover, or emergency stop.
     pub async fn sync_clear_ephemeral_pause(&self, device_id: &str) {
         self.screenshot_cache.evict_device(device_id);
-        let _ = self.adapter.clear_ephemeral_pause(device_id).await;
+        let _ = self
+            .adapter
+            .clear_ephemeral_pause(device_id, &|| self.is_person_active(device_id))
+            .await;
     }
 
     /// Propagates a host-side global emergency-stop resume across all managed phone devices.

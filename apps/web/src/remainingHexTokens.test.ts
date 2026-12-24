@@ -43,15 +43,15 @@ describe("remaining raw hex CSS tokenization (W7-3c)", () => {
 
   it("leaves zero raw non-fallback hex literals in the 6 tokenized files", () => {
     const files = [
-      { path: "agents/AgentAvatar.tsx", tokens: ["var(--goat2-accent-blue, #0169CC)"] },
+      { path: "agents/AgentAvatar.tsx", tokens: ["var(--signal-needs)"] },
       // The detail header's needs-you dot is AgentRowStatus's NeedsYouDot (AgentAvatar.tsx, checked above) since
       // goat2_ts_agents_panel_render; the file keeps the zero-raw-hex rule.
       { path: "agents/AgentDetail.tsx", tokens: [] },
-      { path: "components/RightPanelTab.tsx", tokens: ["var(--goat2-accent-blue, #0169CC)"] },
+      { path: "components/RightPanelTab.tsx", tokens: ["var(--signal-unread)"] },
       {
         path: "face/BotFaceV1.tsx",
         tokens: [
-          "var(--signal-needs, var(--goat2-accent-blue, #115EA6))",
+          "var(--signal-needs)",
           "var(--face-surface, var(--goat2-surface, #FFFFFF))",
         ],
       },

@@ -4,11 +4,17 @@ import { useSyncExternalStore } from "react";
 import {
   createMediaStudioStore,
   EMPTY_MEDIA_STUDIO_DRAFT,
+  MEDIA_STUDIO_OPTIONS_STORAGE_KEY,
   mediaStudioDraftFromItem,
+  parseMediaStudioOptionsMemory,
+  rememberMediaStudioOptions,
   resolveMediaStudioModel,
+  serializeMediaStudioOptionsMemory,
+  withRememberedMediaStudioOptions,
   type MediaLibraryItem,
   type MediaStudioDraft,
   type MediaStudioItemIntent,
+  type MediaStudioOptionsMemory,
   type MediaStudioState,
   type MediaStudioStore,
 } from "@goat2/client";
@@ -52,8 +58,35 @@ export function useMediaStudioState(): MediaStudioState {
   return useSyncExternalStore(store.subscribe, store.getState, store.getState);
 }
 
+// The last options of each mode survive a restart (localStorage); prompts, references and masks never do.
+function readOptionsMemory(): MediaStudioOptionsMemory {
+  try {
+    return parseMediaStudioOptionsMemory(globalThis.localStorage?.getItem(MEDIA_STUDIO_OPTIONS_STORAGE_KEY));
+  } catch {
+    return {};
+  }
+}
+
+let optionsMemory: MediaStudioOptionsMemory = readOptionsMemory();
+
+/** The remembered options per mode (a mode switch brings its own back). */
+export function getMediaStudioOptionsMemory(): MediaStudioOptionsMemory {
+  return optionsMemory;
+}
+
+function rememberOptions(value: MediaStudioDraft): void {
+  const next = rememberMediaStudioOptions(optionsMemory, value);
+  if (next === optionsMemory) return;
+  optionsMemory = next;
+  try {
+    globalThis.localStorage?.setItem(MEDIA_STUDIO_OPTIONS_STORAGE_KEY, serializeMediaStudioOptionsMemory(next));
+  } catch {
+    // Storage full or blocked: the options still hold for this session.
+  }
+}
+
 const draftListeners = new Set<() => void>();
-let draft: MediaStudioDraft = EMPTY_MEDIA_STUDIO_DRAFT;
+let draft: MediaStudioDraft = withRememberedMediaStudioOptions(EMPTY_MEDIA_STUDIO_DRAFT, optionsMemory);
 /** Bumped when something outside the prompt bar fills it, so the bar can focus its prompt. */
 let draftFocusNonce = 0;
 
@@ -81,6 +114,7 @@ export function setMediaStudioDraft(next: MediaStudioDraft | ((current: MediaStu
     if (r.previewUrl?.startsWith("blob:") && !kept.has(r.previewUrl)) URL.revokeObjectURL(r.previewUrl);
   }
   draft = value;
+  rememberOptions(value);
   emitDraft();
 }
 
@@ -154,6 +188,10 @@ export {
   formatMediaModelDisplayName,
   formatMediaProviderName,
   formatMediaRatioLabel,
+  formatMediaSizeLabel,
+  mediaErrorKindMessage,
+  mediaFormatLabel,
+  mediaQualityLabel,
   mediaRatioDescriptorKey,
   sanitizeMediaErrorMessage,
 } from "./displayFormat.ts";

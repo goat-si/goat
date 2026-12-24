@@ -259,8 +259,9 @@ pub fn handles(path: &str) -> bool {
     MEDIA_PATHS.contains(&path)
 }
 
-/// The image routes a session's instructions name (the `HostOptions::image_tools` port): the same
-/// readiness check `tools/list` awaits, so its 15 s cache serves both.
+/// The image routes a session's instructions name (the `HostOptions::image_tools` port): the readiness
+/// check of goat_describe and the Full `tools/list`, whose 15 s cache it shares. It runs before the
+/// engine starts: the Core `tools/list` an engine waits for never checks a provider.
 pub async fn session_image_tools(
     assets: Arc<AssetService>,
     data_dir: PathBuf,

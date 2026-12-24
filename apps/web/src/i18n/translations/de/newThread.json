@@ -32,6 +32,8 @@
   "newThread.groups.selected": "Arbeitsbereich: {name}",
   "newThread.groups.title": "Arbeitsbereich",
   "newThread.groups.useProject": "Projektordner verwenden",
+  "newThread.hero.question": "Was soll in {project} erledigt werden?",
+  "newThread.hero.questionPlain": "Was soll erledigt werden?",
   "newThread.machine.empty": "Keine passenden Rechner.",
   "newThread.machine.heldCount": "{count} warten auf Start",
   "newThread.machine.moreProjects": "+{count} weitere",

@@ -11,8 +11,11 @@ final class GoatBotChatRecovery {
     /// The banner this recovery put up, so that it takes only its own away.
     var banner: String?
     var delay: @Sendable (_ failures: Int) -> Duration = { GoatBotChatRecovery.delay(afterFailures: $0) }
-    /// Nothing failed since the chat last loaded, or since the person tried again.
-    var isFirstFailure: Bool { failures == 0 }
+    /// This outage was put into words. A banner the person closed does not return with every try.
+    private var hasSaidIt = false
+    /// The app was in the background, so its connections are gone and come back by themselves.
+    private var isWaking = false
+    static let quietFailures = 2
     private let wait = GoatBotViewModelTaskBox()
 
     /// 1, 2, 4 … 30 seconds.
@@ -23,6 +26,8 @@ final class GoatBotChatRecovery {
         failures = 0
         earlierFailures = 0
         banner = nil
+        hasSaidIt = false
+        isWaking = false
     }
 
     func noteLoaded() {
@@ -30,6 +35,22 @@ final class GoatBotChatRecovery {
         earlierFailures = failures
         failures = 0
         banner = nil
+        hasSaidIt = false
+        isWaking = false
+    }
+
+    func noteWake() {
+        cancelWait()
+        isWaking = true
+    }
+
+    /// Whether to say this failure. What usually passes by itself waits for a few tries first.
+    func shouldSay(_ error: any Error) -> Bool {
+        guard !hasSaidIt else { return false }
+        let mayPass = isWaking || GoatBotRefusal.isRefusal(error) || GoatBotRefusal.isRosterOnItsWay(error)
+        guard !mayPass || failures >= Self.quietFailures else { return false }
+        hasSaidIt = true
+        return true
     }
 
     func noteStreamEvent() { earlierFailures = 0 }
@@ -76,9 +97,9 @@ extension GoatBotFullViewModel {
         }
     }
 
-    /// Says it once per outage: a banner the person closed does not return with every try.
     func showRecoveryBanner(_ error: any Error) {
-        guard recovery.isFirstFailure else { return }
+        if GoatBotRefusal.isRefusal(error) { GoatCoreLog.warning("A computer refused to sync a bot chat: \(error.localizedDescription)") }
+        guard recovery.shouldSay(error) else { return }
         banner = Self.message(for: error)
         recovery.banner = banner
     }

@@ -37,6 +37,15 @@ pub struct PrivacyCurtainGate {
     manual_holds: Mutex<BTreeMap<String, usize>>,
     security_epoch: AtomicU64,
     transitions: Mutex<()>,
+    /// How often everything, and each device (in lowercase), was paused or stopped.
+    stops: Mutex<(u64, BTreeMap<String, u64>)>,
+    /// Shared by every adapter on one sidecar, as the curtain is.
+    pub(crate) pauses: crate::adapter::SharedPauses,
+}
+
+/// Device ids arrive in different letter cases (iOS UDIDs), and name one device all the same.
+fn curtain_key(device_id: &str) -> String {
+    device_id.trim().to_ascii_lowercase()
 }
 
 /// Curtain state and transition epoch for one device, read atomically with respect to every
@@ -107,6 +116,32 @@ impl PrivacyCurtainGate {
         }
     }
 
+    /// Counts a pause or emergency stop of one device, or of all of them. Every adapter on one
+    /// sidecar shares this gate, so a resume made through one notices a stop made through another.
+    pub(crate) fn count_stop(&self, device_id: Option<&str>) {
+        let mut stops = self.stops.lock().unwrap_or_else(|e| e.into_inner());
+        match device_id {
+            None => stops.0 += 1,
+            Some(id) => *stops.1.entry(curtain_key(id)).or_default() += 1,
+        }
+    }
+
+    /// The stops of everything and of this device so far.
+    pub(crate) fn stops_of(&self, device_id: &str) -> (u64, u64) {
+        let stops = self.stops.lock().unwrap_or_else(|e| e.into_inner());
+        let one = stops.1.get(&curtain_key(device_id));
+        (stops.0, one.copied().unwrap_or(0))
+    }
+
+    /// Every device's stops so far, by its id in lowercase.
+    pub(crate) fn stops_by_device(&self) -> BTreeMap<String, u64> {
+        self.stops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .clone()
+    }
+
     pub fn is_global_curtain(&self) -> bool {
         self.global.load(Ordering::SeqCst)
     }
@@ -118,9 +153,9 @@ impl PrivacyCurtainGate {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if active {
-            devices.insert(device_id.to_owned());
+            devices.insert(curtain_key(device_id));
         } else {
-            devices.remove(device_id);
+            devices.remove(&curtain_key(device_id));
         }
         drop(devices);
         self.security_epoch.fetch_add(1, Ordering::SeqCst);
@@ -133,19 +168,19 @@ impl PrivacyCurtainGate {
     pub fn acquire_device_hold(self: &Arc<Self>, device_id: &str) -> PrivacyCurtainHold {
         let _transition = self.lock_transitions();
         let mut holds = self.manual_holds.lock().unwrap_or_else(|e| e.into_inner());
-        let count = holds.entry(device_id.to_owned()).or_insert(0);
+        let count = holds.entry(curtain_key(device_id)).or_insert(0);
         *count = count.saturating_add(1);
         drop(holds);
         self.security_epoch.fetch_add(1, Ordering::SeqCst);
         PrivacyCurtainHold {
             gate: Arc::clone(self),
-            device_id: device_id.to_owned(),
+            device_id: curtain_key(device_id),
         }
     }
 
     pub fn active_hold_count(&self, device_id: &str) -> usize {
         let holds = self.manual_holds.lock().unwrap_or_else(|e| e.into_inner());
-        holds.get(device_id).copied().unwrap_or(0)
+        holds.get(&curtain_key(device_id)).copied().unwrap_or(0)
     }
 
     pub fn is_active(&self, device_id: &str) -> bool {
@@ -157,12 +192,12 @@ impl PrivacyCurtainGate {
                 .observation_devices
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if devices.contains(device_id) {
+            if devices.contains(&curtain_key(device_id)) {
                 return true;
             }
         }
         let holds = self.manual_holds.lock().unwrap_or_else(|e| e.into_inner());
-        holds.get(device_id).copied().unwrap_or(0) > 0
+        holds.get(&curtain_key(device_id)).copied().unwrap_or(0) > 0
     }
 }
 

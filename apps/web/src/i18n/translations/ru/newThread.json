@@ -32,6 +32,8 @@
   "newThread.groups.selected": "Рабочее пространство: {name}",
   "newThread.groups.title": "Рабочая область",
   "newThread.groups.useProject": "Использовать папку проекта",
+  "newThread.hero.question": "Что нужно сделать в проекте {project}?",
+  "newThread.hero.questionPlain": "Что нужно сделать?",
   "newThread.machine.empty": "Нет подходящих машин.",
   "newThread.machine.heldCount": "Ждут запуска: {count}",
   "newThread.machine.moreProjects": "ещё {count}",

@@ -21,9 +21,13 @@ extension GoatBotFullViewModel {
     /// Reads and writes this chat's draft for as long as the recording lasts, also after the person moved on.
     func dictationEndpoint(isOnScreen: @escaping @MainActor (String) -> Bool) -> VoiceDraftEndpoint {
         let owner = dictationOwnerKey
+        let key = draftKey, store = draftStore
         return VoiceDraftEndpoint(
             read: {
-                let text = self.dictationOwnerKey == owner ? self.composerText : GoatBotDictatedDrafts.shared.draft(for: owner) ?? ""
+                // Away from the chat, the words it holds are the dictated ones, which contain the stored ones, or the stored ones.
+                let text = self.dictationOwnerKey == owner
+                    ? self.composerText
+                    : GoatBotDictatedDrafts.shared.draft(for: owner) ?? key.flatMap { store?.draft(for: $0)?.text } ?? ""
                 return VoiceDraftSnapshot(ownerKey: owner, text: text, selectionStart: text.count, selectionEnd: text.count, revision: 0)
             },
             commit: { text, _ in

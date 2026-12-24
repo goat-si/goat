@@ -523,7 +523,7 @@ public enum ClearSessionBlockerPresentation {
                 alert: ComposerAlert(
                     title: isKo ? "확인되지 않은 메시지를 먼저 처리하세요" : "Resolve unconfirmed message first",
                     message: isKo
-                        ? "세션을 비우기 전에 확인되지 않은 메시지를 다시 보내거나 삭제하세요."
+                        ? "세션을 비우기 전에 확인되지 않은 메시지를 다시 보내거나 버리세요."
                         : "Resend or drop the unconfirmed message before clearing the session."
                 )
             )

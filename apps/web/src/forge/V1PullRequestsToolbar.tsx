@@ -3,11 +3,7 @@
 import { useId, type ReactNode, type RefObject } from "react";
 import type { PullRequestInvolvement, PullRequestListState } from "@goat2/contracts-rs";
 import {
-  ArrowDownUpIcon,
-  EyeIcon,
-  LayersIcon,
   ListFilterIcon,
-  PenLineIcon,
   SearchIcon,
   XIcon,
 } from "../components/solar";
@@ -24,9 +20,8 @@ import {
   SelectValue,
 } from "../components/ui/select";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
-import { cn } from "../lib/utils";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
-import { SEGMENTED_GROUP_CLASS, segmentedOptionClass } from "./ForgeListViewSwitch.tsx";
+import { PullRequestsViewMenu } from "./PullRequestsViewMenu.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import {
   hasSecondaryFilters,
@@ -34,25 +29,10 @@ import {
   type PullRequestChecksFilter,
   type PullRequestDraftFilter,
   type PullRequestReviewFilter,
-  type PullRequestRowDensity,
   type PullRequestScreenFilters,
-  type PullRequestSortOption,
   type WorkspacePullRequestProject,
 } from "./pullRequestsScreen.logic.ts";
 import type { PullRequestListScope } from "./pullRequestSearch.logic.ts";
-
-const SCOPE_OPTIONS: ReadonlyArray<{ readonly value: PullRequestListScope; readonly labelKey: WebTranslationKey }> = [
-  { value: "workspace", labelKey: "pulls.scope.workspace" },
-  { value: "github", labelKey: "pulls.scope.github" },
-];
-
-const DENSITY_OPTIONS: ReadonlyArray<{
-  readonly value: PullRequestRowDensity;
-  readonly labelKey: WebTranslationKey;
-}> = [
-  { value: "detailed", labelKey: "pulls.density.detailed" },
-  { value: "compact", labelKey: "pulls.density.compact" },
-];
 
 const STATE_OPTIONS: ReadonlyArray<{
   readonly value: PullRequestListState;
@@ -67,26 +47,12 @@ const STATE_OPTIONS: ReadonlyArray<{
 const INVOLVEMENT_OPTIONS: ReadonlyArray<{
   readonly value: PullRequestInvolvement;
   readonly labelKey: WebTranslationKey;
-  readonly Icon: typeof LayersIcon;
 }> = [
-  { value: "all", labelKey: "pulls.involvement.all", Icon: LayersIcon },
-  { value: "reviewing", labelKey: "pulls.involvement.reviewing", Icon: EyeIcon },
-  { value: "authored", labelKey: "pulls.involvement.authored", Icon: PenLineIcon },
-  { value: "assigned", labelKey: "pulls.involvement.assigned", Icon: LayersIcon },
-  { value: "mentions", labelKey: "pulls.involvement.mentions", Icon: EyeIcon },
-];
-
-const SORT_OPTIONS: ReadonlyArray<{
-  readonly value: PullRequestSortOption;
-  readonly labelKey: WebTranslationKey;
-}> = [
-  { value: "ready", labelKey: "pulls.sort.ready" },
-  { value: "blocked", labelKey: "pulls.sort.blocked" },
-  { value: "updated", labelKey: "pulls.sort.updated" },
-  { value: "newest", labelKey: "pulls.sort.newest" },
-  { value: "oldest", labelKey: "pulls.sort.oldest" },
-  { value: "largest", labelKey: "pulls.sort.largest" },
-  { value: "smallest", labelKey: "pulls.sort.smallest" },
+  { value: "all", labelKey: "pulls.involvement.all" },
+  { value: "reviewing", labelKey: "pulls.involvement.reviewing" },
+  { value: "authored", labelKey: "pulls.involvement.authored" },
+  { value: "assigned", labelKey: "pulls.involvement.assigned" },
+  { value: "mentions", labelKey: "pulls.involvement.mentions" },
 ];
 
 const DRAFT_OPTIONS: ReadonlyArray<{
@@ -221,6 +187,10 @@ export function V1PullRequestsToolbar({
   const webT = useWebT();
   const labelHintId = useId();
   const secondaryFilterActive = hasSecondaryFilters(filters);
+  const involvementOptions = INVOLVEMENT_OPTIONS.filter(
+    (option) =>
+      (option.value !== "assigned" && option.value !== "mentions") || (supportsListInvolvement && scope !== "github"),
+  );
   const authorChoices =
     filters.author && !availableAuthors.some((login) => login.toLowerCase() === filters.author.toLowerCase())
       ? [filters.author, ...availableAuthors]
@@ -273,35 +243,13 @@ export function V1PullRequestsToolbar({
         ) : null}
 
         <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-          <Select
-            value={filters.sort}
-            onValueChange={(next) => {
-              if (next !== null) {
-                onUpdateFilters({ sort: String(next) as PullRequestSortOption });
-              }
-            }}
-          >
-            <SelectTrigger
-              size="sm"
-              aria-label={webT("pulls.sortAria")}
-              className="w-auto min-w-0 gap-1.5 px-2.5 text-xs font-medium"
-            >
-              <ArrowDownUpIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-              <SelectValue className={COMPACT_LABEL_CLASS}>
-                {webT(
-                  SORT_OPTIONS.find((option) => option.value === filters.sort)?.labelKey ??
-                    "pulls.sort.ready",
-                )}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="end" alignItemWithTrigger={false}>
-              {SORT_OPTIONS.map((option) => (
-                <SelectItem key={option.value} value={option.value} className="text-xs sm:text-xs">
-                  {webT(option.labelKey)}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
+          <PullRequestsViewMenu
+            filters={filters}
+            scope={scope}
+            labelClassName={COMPACT_LABEL_CLASS}
+            onScopeChange={onScopeChange}
+            onUpdateFilters={onUpdateFilters}
+          />
 
           <Popover>
             <PopoverTrigger
@@ -427,30 +375,6 @@ export function V1PullRequestsToolbar({
             </PopoverPopup>
           </Popover>
 
-          <div
-            role="group"
-            aria-label={webT("pulls.density.aria")}
-            data-pulls-density-toggle=""
-            data-pulls-density={filters.density}
-            className={SEGMENTED_GROUP_CLASS}
-          >
-            {DENSITY_OPTIONS.map((option) => {
-              const active = filters.density === option.value;
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  aria-pressed={active}
-                  data-pulls-density-option={option.value}
-                  onClick={() => onUpdateFilters({ density: option.value })}
-                  className={segmentedOptionClass(active)}
-                >
-                  {webT(option.labelKey)}
-                </button>
-              );
-            })}
-          </div>
-
           {trailing}
 
           <Tooltip>
@@ -472,99 +396,65 @@ export function V1PullRequestsToolbar({
         </div>
       </div>
 
-      <div data-pulls-toolbar-filters="" className="flex flex-col gap-2">
-        <div className="flex min-h-7 flex-wrap items-center justify-between gap-2">
-          {scope !== undefined && onScopeChange ? (
-            <div
-              data-pulls-scope=""
-              className="flex flex-wrap items-center gap-1"
-              role="tablist"
-              aria-label={webT("pulls.scopeAria")}
-            >
-              {SCOPE_OPTIONS.map((option) => {
-                const active = scope === option.value;
-                const tab = (
-                  <button
-                    key={option.value}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    data-pulls-scope-option={option.value}
-                    onClick={() => onScopeChange(option.value)}
-                    className={cn(
-                      "inline-flex h-7 cursor-pointer items-center rounded-md px-2.5 text-xs transition-colors",
-                      active
-                        ? "bg-accent font-medium text-foreground"
-                        : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
-                    )}
-                  >
-                    {webT(option.labelKey)}
-                  </button>
-                );
-                if (option.value !== "github") return tab;
-                return (
-                  <Tooltip key={option.value}>
-                    <TooltipTrigger render={tab} />
-                    <TooltipPopup side="bottom">{webT("pulls.scope.githubHint")}</TooltipPopup>
-                  </Tooltip>
-                );
-              })}
-            </div>
-          ) : null}
-          <div
-            className="ml-auto flex flex-wrap items-center gap-1"
-            role="tablist"
-            aria-label={webT("pulls.stateFilterAria")}
-          >
-            {STATE_OPTIONS.map((option) => {
-              const active = filters.state === option.value;
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => onUpdateFilters({ state: option.value })}
-                  className={cn(
-                    "inline-flex h-7 cursor-pointer items-center rounded-md px-2.5 text-xs transition-colors",
-                    active
-                      ? "bg-accent font-medium text-foreground"
-                      : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
-                  )}
-                >
-                  {webT(option.labelKey)}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div
-          className="flex min-h-7 flex-wrap items-center gap-1"
-          role="tablist"
-          aria-label={webT("pulls.involvementFilterAria")}
-        >
-          {INVOLVEMENT_OPTIONS.filter((option) => (option.value !== "assigned" && option.value !== "mentions") || (supportsListInvolvement && scope !== "github")).map((option) => {
-            const active = filters.involvement === option.value;
-            return (
+      <div data-pulls-toolbar-filters="" className="flex min-h-7 flex-wrap items-center justify-between gap-2">
+        {/* From 56rem both groups fit on one row in every language. Narrower, as beside an open detail pane, this one is
+            a select. The wrapper hides it because the shared segmented class outranks utilities. */}
+        <div className="@max-4xl/pr-list:hidden">
+          <div className="goat2-segmented" role="tablist" aria-label={webT("pulls.involvementFilterAria")}>
+            {involvementOptions.map((option) => (
               <button
                 key={option.value}
                 type="button"
                 role="tab"
-                aria-selected={active}
+                aria-selected={filters.involvement === option.value}
                 onClick={() => onUpdateFilters({ involvement: option.value })}
-                className={cn(
-                  "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors",
-                  active
-                    ? "bg-accent font-medium text-foreground"
-                    : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
-                )}
+                className="goat2-segment"
               >
-                <option.Icon aria-hidden className="size-3.5" />
-                <span>{webT(option.labelKey)}</span>
+                {webT(option.labelKey)}
               </button>
-            );
-          })}
+            ))}
+          </div>
+        </div>
+        <Select
+          value={filters.involvement}
+          onValueChange={(next) => {
+            if (next !== null) onUpdateFilters({ involvement: next as PullRequestInvolvement });
+          }}
+        >
+          <SelectTrigger
+            size="sm"
+            aria-label={webT("pulls.involvementFilterAria")}
+            className="hidden w-auto max-w-fit min-w-20 flex-[1_1_5rem] text-xs font-medium @max-4xl/pr-list:inline-flex"
+          >
+            <SelectValue>
+              {webT(
+                INVOLVEMENT_OPTIONS.find((option) => option.value === filters.involvement)?.labelKey ??
+                  "pulls.involvement.all",
+              )}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="start" alignItemWithTrigger={false}>
+            {involvementOptions.map((option) => (
+              <SelectItem key={option.value} value={option.value} className="text-xs sm:text-xs">
+                {webT(option.labelKey)}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+
+        <div className="goat2-segmented ml-auto" role="tablist" aria-label={webT("pulls.stateFilterAria")}>
+          {STATE_OPTIONS.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              role="tab"
+              aria-selected={filters.state === option.value}
+              onClick={() => onUpdateFilters({ state: option.value })}
+              className="goat2-segment"
+            >
+              {webT(option.labelKey)}
+            </button>
+          ))}
         </div>
       </div>
     </div>

@@ -46,7 +46,7 @@ function FleetSkeleton() {
         {[0, 1].map((index) => (
           <div
             key={index}
-            className="flex flex-col gap-3 rounded-xl border border-border/60 bg-card/40 p-4"
+            className="flex flex-col gap-3 rounded-(--radius-card) bg-(--surface-card) p-4"
           >
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
@@ -102,7 +102,7 @@ function FleetPartialNotice({ fleetView }: { readonly fleetView: FleetQuotaView 
     <div
       role="status"
       data-usage-fleet-partial=""
-      className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-border/70 bg-muted/35 px-3.5 py-2 text-xs text-muted-foreground tabular-nums"
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-(--radius-control) bg-(--surface-card) px-4 py-2.5 text-xs text-muted-foreground tabular-nums"
     >
       <span className="font-medium text-foreground/85">
         {t("usage.fleet.reportedOf", {
@@ -159,14 +159,14 @@ function AccountCard({
   return (
     <article
       data-usage-account-card={account.id}
-      className="flex flex-col gap-3 rounded-xl border border-border/70 bg-card/45 px-4 py-3.5"
+      className="flex flex-col gap-3 rounded-(--radius-card) bg-(--surface-card) px-4 py-3.5"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
           <ProviderInstanceIcon
             driverKind={asV1DriverKind(account.driver)}
             displayName={account.displayName ?? account.driverLabel}
-            indicatorBackground="var(--background)"
+            indicatorBackground="var(--surface-card)"
             className="size-6 shrink-0"
             iconClassName="size-4 text-foreground/85"
           />
@@ -341,7 +341,7 @@ function ProviderFleetSection({
           <ProviderInstanceIcon
             driverKind={asV1DriverKind(group.driver)}
             displayName={group.driverLabel}
-            indicatorBackground="var(--background)"
+            indicatorBackground="var(--surface-page)"
             className="size-5 shrink-0"
             iconClassName="size-4 text-foreground/85"
           />
@@ -430,7 +430,7 @@ export function AccountQuotaDistribution({
         <FleetPartialNotice fleetView={fleetView} />
         <div
           role="status"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/30 px-4 py-5 text-sm text-muted-foreground"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-(--radius-card) bg-(--surface-card) px-4 py-5 text-sm text-muted-foreground"
         >
           <span>
             {hasActiveFilter
@@ -474,7 +474,7 @@ export function AccountQuotaDistribution({
           data-usage-quiet-providers=""
           className={cn(
             "flex flex-col gap-2 text-xs text-muted-foreground",
-            fleetView.providers.length > 0 && "border-t border-border/60 pt-4",
+            fleetView.providers.length > 0 && "px-1",
           )}
         >
           {noReading.length > 0 ? (

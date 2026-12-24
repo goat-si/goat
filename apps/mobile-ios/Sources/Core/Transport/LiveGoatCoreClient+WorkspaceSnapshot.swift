@@ -319,7 +319,8 @@ extension LiveGoatCoreClient {
                     machines: candidate.machines, cards: candidate.cards, bots: candidate.bots + preserved, inboxCounts: candidate.inboxCounts
                 )
             }
-            let sig = "\(candidate.activeMachineID ?? "")|\(candidate.machines.count)|\(candidate.cards.count)|\(candidate.cards.first?.threadID ?? "")|\(candidate.cards.first?.updatedAtMs ?? 0)|\(candidate.bots.count)|\(candidate.inboxCounts.needsYou)"
+            let botTimes = candidate.bots.map { "\($0.id)@\($0.lastActivityAtMs ?? 0)" }.joined(separator: ",")
+            let sig = "\(candidate.activeMachineID ?? "")|\(candidate.machines.count)|\(candidate.cards.count)|\(candidate.cards.first?.threadID ?? "")|\(candidate.cards.first?.updatedAtMs ?? 0)|\(botTimes)|\(candidate.inboxCounts.needsYou)"
             cachedHotShellSnapshot = candidate; hotShellLastPersistAt = now; hotShellLastPreBuildKey = preBuildKey
             guard sig != hotShellLastPersistKey else { return false }
             hotShellLastPersistKey = sig

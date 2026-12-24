@@ -74,7 +74,7 @@ async fn the_sidecar_is_told_nothing_about_a_companion_phone() {
         let _ = adapter.pause(COMPANION).await;
         let _ = adapter.resume(COMPANION).await;
         let _ = adapter.resume_device_best_effort(COMPANION).await;
-        let _ = adapter.clear_ephemeral_pause(COMPANION).await;
+        let _ = adapter.clear_ephemeral_pause(COMPANION, &|| false).await;
         let _ = adapter.stop_streams(Some(COMPANION)).await;
         let _ = adapter.observe(CommandTarget::new(COMPANION)).await;
         adapter.record_operator_pause(COMPANION);
