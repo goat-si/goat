@@ -69,13 +69,14 @@ pub mod sched;
 /// Pure side-chat parent context rendering and numbering (extracted from goat2-host-core).
 pub mod side_chat;
 pub mod slack_origin;
+/// Pure rules of a thread's usage-limit request (moved from goat2-host-core, host free).
+pub mod thread_links;
 /// Pure thread-list and thread-read pagination/filtering helpers (moved from goat2-host-core, host free).
 pub mod thread_list;
 /// Persisting base64 tool result images as thread attachments (moved from goat2-host-core, host free).
 pub mod tool_images;
 /// Pure turn-item lookup, blob hydration, and transport detail bounds (moved from goat2-host-core, host free).
 pub mod turn_item;
-/// Pure rules of a thread's usage-limit request (moved from goat2-host-core, host free).
 pub mod usage_limit;
 /// The Files tab's writes in a thread's workspace and Add project's New folder (moved from goat2-host-core).
 pub mod workspace_files;

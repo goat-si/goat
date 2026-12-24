@@ -402,7 +402,7 @@ pub(super) fn queue_closed(host: &Host, thread_id: &ThreadId) -> Option<&'static
     // What the person queued themselves still runs; the reports and wakes beside it stay.
     host.inner.store.card(thread_id)?.archived_at?;
     let queued = host.inner.store.fold(thread_id)?.queued_inputs;
-    (!queued.iter().any(|q| runs_while_archived(q, None)))
+    (!queued.iter().any(|q| runs_while_archived(q, &[])))
         .then_some("this thread is archived; unarchive it before resuming its queue")
 }
 

@@ -381,9 +381,6 @@ impl Actor {
         expired_snooze_reset: Option<String>,
         automatic: bool,
     ) -> Result<bool, Refusal> {
-        if !automatic {
-            self.asked_retry = Some(origin_run_id.clone());
-        }
         let lines = self
             .host
             .store()
@@ -425,6 +422,12 @@ impl Actor {
             .collect();
         if inputs.is_empty() {
             return Ok(false);
+        }
+        if !automatic {
+            let retries = inputs
+                .iter()
+                .map(|a| retry_input_id(&origin_run_id, &a.input_id));
+            self.asked.extend(retries);
         }
         let fold = self
             .host

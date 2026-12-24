@@ -167,7 +167,7 @@ pub fn thread_busy(host: &Host, thread_id: &ThreadId) -> bool {
     let card = host.inner.store.card(thread_id);
     // What an archived thread may not run is no work in flight (#7240).
     let archived = (card.as_ref()).is_some_and(|c| c.archived_at.is_some());
-    let runs = |q| !archived || crate::core::queue_policy::runs_while_archived(q, None);
+    let runs = |q| !archived || crate::core::queue_policy::runs_while_archived(q, &[]);
     fold.active_run_id.is_some()
         || !fold.starting_input_ids.is_empty()
         || fold.queued_inputs.iter().any(runs)

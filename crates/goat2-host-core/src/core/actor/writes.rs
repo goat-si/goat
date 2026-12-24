@@ -141,6 +141,7 @@ impl Actor {
     /// Persist and update the Stop-held queue flag so queued messages stay held across restarts
     /// until explicitly resumed, superseded by a new send, or emptied.
     pub(super) fn set_held(&mut self, held: bool) {
+        self.parked = false;
         // A Stop ends the start a failed restore belonged to: the next start restores again.
         if held {
             self.restore_failure = None;
@@ -297,11 +298,10 @@ impl Actor {
     pub(super) fn batch_from(&self, pending: &[QueuedInput]) -> Vec<QueuedInput> {
         let card = self.host.inner.store.card(&self.id);
         let archived = card.as_ref().is_some_and(|c| c.archived_at.is_some());
-        let asked_retry = self.asked_retry.as_ref().map(|run| run.as_str());
         if let Some(only) = &self.start_only {
             return (pending.iter())
                 .filter(|q| q.input_id == *only)
-                .filter(|q| !archived || runs_while_archived(q, asked_retry))
+                .filter(|q| !archived || runs_while_archived(q, &self.asked))
                 .cloned()
                 .collect();
         }
@@ -314,7 +314,7 @@ impl Actor {
                 continuations: &continuations,
                 usage_limit_open: self.has_open_usage_limit(),
                 archived,
-                asked_retry,
+                asked: &self.asked,
             },
         )
     }
@@ -333,6 +333,19 @@ impl Actor {
         let pending = self.pending();
         if !pending.is_empty() && self.batch_from(&pending).is_empty() {
             self.set_held(true);
+            self.parked = true;
+        }
+    }
+
+    /// A person's answer goes on in an archived thread, as their message does. It ends the hold of
+    /// [Self::park_archived], never a Stop's.
+    pub(super) fn run_answer_while_archived(&mut self, answer: InputId) {
+        if self.archived() {
+            self.asked.push(answer);
+            if self.parked {
+                self.set_held(false);
+            }
+            self.maybe_start();
         }
     }
 
@@ -389,7 +402,7 @@ impl Actor {
         }
         if self.archived()
             && !(pending_in(&fold).iter())
-                .any(|q| q.input_id == *input_id && runs_while_archived(q, None))
+                .any(|q| q.input_id == *input_id && runs_while_archived(q, &self.asked))
         {
             return Err(Refusal::new(Reason::NotAllowed, "the thread is archived"));
         }

@@ -9,6 +9,9 @@ use goat2_contracts::McpServerConfig;
 use goat2_host_ports::connectors::provenance::private_output::{
     PrivateOutputStatus, is_google_workspace_source, names_google_workspace_tool,
 };
+use goat2_host_ports::core::thread_links::{
+    adjacency, collect_known_thread_ids, connected_component,
+};
 use goat2_host_ports::thread_actions::detach::linked;
 
 use super::*;
@@ -123,59 +126,6 @@ impl Host {
             }
             PrivateOutputStatus::Clean => {}
         }
-    }
-}
-
-fn adjacency(links: Vec<(String, String)>) -> std::collections::HashMap<String, Vec<String>> {
-    let mut near: std::collections::HashMap<String, Vec<String>> = Default::default();
-    for (a, b) in links {
-        near.entry(a.clone()).or_default().push(b.clone());
-        near.entry(b).or_default().push(a);
-    }
-    near
-}
-
-fn connected_component(
-    seed: &str,
-    near: &std::collections::HashMap<String, Vec<String>>,
-) -> Vec<String> {
-    let mut seen = std::collections::BTreeSet::from([seed.to_owned()]);
-    let mut open = vec![seed.to_owned()];
-    let mut others = Vec::new();
-    while let Some(current) = open.pop() {
-        if let Some(neighbors) = near.get(&current) {
-            for next in neighbors {
-                if seen.insert(next.clone()) {
-                    others.push(next.clone());
-                    open.push(next.clone());
-                }
-            }
-        }
-    }
-    others
-}
-
-fn collect_known_thread_ids(
-    value: &serde_json::Value,
-    except: &str,
-    known: &std::collections::BTreeSet<String>,
-    out: &mut std::collections::BTreeSet<String>,
-) {
-    match value {
-        serde_json::Value::String(text) if text != except && known.contains(text) => {
-            out.insert(text.clone());
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                collect_known_thread_ids(item, except, known, out);
-            }
-        }
-        serde_json::Value::Object(fields) => {
-            for item in fields.values() {
-                collect_known_thread_ids(item, except, known, out);
-            }
-        }
-        _ => {}
     }
 }
 

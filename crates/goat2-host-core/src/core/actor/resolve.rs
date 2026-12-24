@@ -500,9 +500,6 @@ impl Actor {
             };
             Some(NewInput {
                 mode: Some(deliver_mode),
-                // A person's answer runs on an archived thread too, as their message does.
-                created_by: (r.answered_by.is_none() && r.outcome != RequestOutcome::Expired)
-                    .then_some(goat2_contracts::Actor::User),
                 ..NewInput::system(text, format!("answer:{}", r.request_id))
             })
         } else {
@@ -512,6 +509,9 @@ impl Actor {
             let ack = self
                 .accept_with(input, vec![LogEvent::RequestResolved(resolved)], false)
                 .await?;
+            if r.answered_by.is_none() && r.outcome != RequestOutcome::Expired {
+                self.run_answer_while_archived(ack.input_id.clone());
+            }
             if late_card_answer {
                 self.carried_cua_answers
                     .push((ack.input_id, request.clone(), r.outcome.clone()));

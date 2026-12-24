@@ -339,6 +339,11 @@ async fn a_persons_answer_still_runs_on_an_archived_thread() {
     assert!(matches!(asked.await, SurfaceResult::NeedsHuman { .. }));
     finish(&t, &id).await;
     archive(&t, &id, true).await;
+    // A report kept beside the question must not hold back the answer.
+    t.host
+        .wake_wait_completion(&id, &id, serde_json::json!({"status": "completed"}))
+        .await;
+    kept(&t, &id, 1).await;
     let open = t.host.store().fold(&id).unwrap().open_requests;
     t.host
         .command(ClientFrame::ResolveRequest {
@@ -355,4 +360,57 @@ async fn a_persons_answer_still_runs_on_an_archived_thread() {
         .await
         .unwrap();
     eventually("the answer runs", || turns(&t, &id).len() == 2).await;
+    let answer = &inputs(&t, &id, "answer:")[0];
+    assert_eq!(turns(&t, &id)[1], vec![answer.input_id.to_string()]);
+    assert!(
+        answer.created_by.is_none(),
+        "clients read it as a host note"
+    );
+    finish(&t, &id).await;
+    kept(&t, &id, 2).await;
+}
+
+/// An agent cannot start what a person left queued in a child the person then archived.
+#[tokio::test]
+async fn an_agent_cannot_start_the_queue_of_its_archived_child() {
+    let t = setup(manual()).await;
+    let parent = start_user_thread(&t, "ax-parent", Some("go")).await;
+    eventually("parent running", || running(&t, &parent)).await;
+    let child = start_child(&t, &parent).await;
+    eventually("child running", || running(&t, &child)).await;
+    let mine = send(&t, &child, "ax-mine", "next", InputMode::Followup).await;
+    let mine = mine.input_id.unwrap();
+    assert!(t.host.send(
+        &child,
+        goat2_host::core::actor::Msg::Stop {
+            hold: true,
+            reply: None
+        }
+    ));
+    eventually("stopped", || {
+        !running(&t, &child) && t.host.is_queue_held(&child)
+    })
+    .await;
+    archive(&t, &child, true).await;
+    let me = caller(&t, &parent).await;
+    let mcp = t.host.mcp();
+    let start = serde_json::json!({"threadId": child, "queuedRunId": mine});
+    let start = serde_json::from_value(start).unwrap();
+    // What queue.resume runs once the caller is checked, here and for another machine.
+    let resume = serde_json::json!({"threadId": child, "clientRequestId": "ax-resume"});
+    let resume = goat2_host_ports::remote_symmetry::RemoteQueueCall::Resume(
+        serde_json::from_value(resume).unwrap(),
+    );
+    let card = t.host.store().card(&child).unwrap();
+    let key = |k: &str| k.to_owned();
+    for answer in [
+        mcp.queued_run_start(&me, start).await,
+        goat2_host::core::queue_ops::queue_effect(&t.host, &card, resume, &key).await,
+    ] {
+        let SurfaceResult::Error { error } = answer else {
+            panic!("an agent started an archived thread's queue: {answer:?}")
+        };
+        assert_eq!(error.reason, "not_allowed");
+    }
+    assert_eq!(count(&t, &child, "run.started"), 1);
 }

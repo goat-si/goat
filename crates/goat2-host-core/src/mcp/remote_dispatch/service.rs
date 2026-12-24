@@ -179,6 +179,10 @@ impl RemoteDispatchService {
             if let Some(watcher) = guard.watchers.remove(thread) {
                 watcher.abort();
             }
+            // A launch call repeated meanwhile read the old card and bound the thread again.
+            if (guard.persisted.local_launches.remove(thread.as_str())).is_some() {
+                self.persist_locked(&guard.persisted);
+            }
         } else if let Some(cut) = cut.take() {
             let mut cut = Some(cut);
             let restored = edit(&mut |state| {

@@ -1781,6 +1781,10 @@ impl McpHost for McpSurface {
             Ok(c) => c,
             Err(e) => return *e,
         };
+        if card.archived_at.is_some() {
+            let why = "the thread is archived; only the person can start its queue";
+            return SurfaceResult::err(ErrorCode::PermissionDenied, "not_allowed", why, false);
+        }
         match self
             .start_queued_input_after_probe(&card.id, &args.queued_run_id)
             .await

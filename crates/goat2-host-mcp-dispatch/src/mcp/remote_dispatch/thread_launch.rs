@@ -645,7 +645,8 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         }
     };
     drop(capability_fence);
-    // A retried launch whose thread was detached since stays detached.
+    // A retried launch whose thread was detached since (also while this call waited) stays detached.
+    let card = (host.store().card(&card.id).filter(|_| is_recovered)).unwrap_or(card);
     let unlinked =
         unlinked || (is_recovered && outside_client.is_none() && card.launched_by.is_none());
     let notify_on_completion = notify_on_completion && !unlinked;
@@ -696,32 +697,38 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 return SurfaceResult::err(ErrorCode::Internal, "internal", message, true);
             }
         }
-        {
+        let linked = {
             let mut guard = host
                 .mesh_state()
                 .remote_dispatch()
                 .state
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            guard.persisted.local_launches.insert(
-                card.id.as_str().to_owned(),
-                LocalLaunchBinding {
-                    thread_id: card.id.clone(),
-                    launcher_thread_id: caller.thread_id.clone(),
-                    correlation_id: correlation_id.clone(),
-                    notify_on_completion,
-                    report_delivery,
-                    next_report_seq: 0,
-                    report_receipts: HashMap::new(),
-                    created_at: now_rfc3339(),
-                    completion_seq: None,
-                },
-            );
-            host.mesh_state()
-                .remote_dispatch()
-                .persist_locked(&guard.persisted);
-        }
-        if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
+            // Checked under the lock a detach cuts the launch in.
+            let linked = !is_recovered
+                || (host.store().card(&card.id)).is_some_and(|c| c.launched_by.is_some());
+            if linked {
+                guard.persisted.local_launches.insert(
+                    card.id.as_str().to_owned(),
+                    LocalLaunchBinding {
+                        thread_id: card.id.clone(),
+                        launcher_thread_id: caller.thread_id.clone(),
+                        correlation_id: correlation_id.clone(),
+                        notify_on_completion,
+                        report_delivery,
+                        next_report_seq: 0,
+                        report_receipts: HashMap::new(),
+                        created_at: now_rfc3339(),
+                        completion_seq: None,
+                    },
+                );
+                host.mesh_state()
+                    .remote_dispatch()
+                    .persist_locked(&guard.persisted);
+            }
+            linked
+        };
+        if linked && notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
             host.mesh_state().remote_dispatch().await_result(
                 host,
                 &correlation_id,

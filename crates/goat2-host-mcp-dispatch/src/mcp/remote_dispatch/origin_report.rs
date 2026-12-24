@@ -446,8 +446,8 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
                 // answered, no report reaches the old launcher. Only files keep it to the end.
                 let admission = dispatch.wake_admission(&binding.launcher_thread_id);
                 let admitted = admission.lock().await;
-                if !(dispatch.local_launch(&caller.thread_id))
-                    .is_some_and(|b| b.correlation_id == binding.correlation_id)
+                if (dispatch.local_launch(&caller.thread_id))
+                    .is_none_or(|b| b.correlation_id != binding.correlation_id)
                 {
                     return no_origin();
                 }
