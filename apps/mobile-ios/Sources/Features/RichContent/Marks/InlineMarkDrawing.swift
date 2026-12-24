@@ -6,8 +6,20 @@ import AppKit
 #endif
 
 extension NSAttributedString.Key {
-    /// The look of a mark over a range. The text view draws it behind the text.
+    /// The fill of a mark over a range (GoatMarkLook.attribute). The text view draws it behind the text.
     static let goatMark = NSAttributedString.Key("GoatMobileiOS.InlineMark")
+}
+
+extension GoatMarkLook {
+    /// A string, since the system may archive the text it copies or drags, and fails on a value it cannot encode.
+    var attribute: String { "\(shape.rawValue) \(color.red) \(color.green) \(color.blue)" }
+
+    static func fill(_ attribute: String) -> (shape: GoatMarkTheme.Shape, color: GoatHexColor)? {
+        let words = attribute.split(separator: " ")
+        guard words.count == 4, let shape = GoatMarkTheme.Shape(rawValue: String(words[0])),
+              let red = UInt8(words[1]), let green = UInt8(words[2]), let blue = UInt8(words[3]) else { return nil }
+        return (shape, GoatHexColor(red: red, green: green, blue: blue))
+    }
 }
 
 extension InlineMark {
@@ -51,7 +63,7 @@ extension InlineMark {
             text.addAttributes([.underlineStyle: line.rawValue, .underlineColor: color], range: range)
             return
         }
-        text.addAttribute(.goatMark, value: look, range: range)
+        text.addAttribute(.goatMark, value: look.attribute, range: range)
         var plain: [NSRange] = []
         text.enumerateAttribute(.backgroundColor, in: range) { if $0 == nil { plain.append($1) }; _ = $2 }
         for part in plain {
@@ -79,26 +91,33 @@ extension GoatSelectableProseUITextView {
         guard let layout = textLayoutManager, let content = layout.textContentManager, textStorage.length > 0 else { return }
         let whole = NSRange(location: 0, length: textStorage.length)
         textStorage.enumerateAttribute(.goatMark, in: whole) { value, range, _ in
-            guard let look = value as? GoatMarkLook,
+            guard let fill = (value as? String).flatMap(GoatMarkLook.fill),
                   let start = content.location(content.documentRange.location, offsetBy: range.location),
                   let end = content.location(start, offsetBy: range.length),
                   let textRange = NSTextRange(location: start, end: end) else { return }
             let font = textStorage.attribute(.font, at: range.location, effectiveRange: nil) as? UIFont ?? .systemFont(ofSize: 16)
-            UIColor(look.color.color).setFill()
-            layout.enumerateTextSegments(in: textRange, type: .standard, options: []) { segment, frame, baseline, _ in
-                // The segment is as high as its line with the space below it. The mark is as high as the letters.
-                let top = frame.minY + baseline - font.ascender
-                var letters = CGRect(x: frame.minX, y: top, width: frame.width, height: font.ascender - font.descender)
-                // The space a line wraps at is not filled.
-                if let segment {
-                    let last = content.offset(from: content.documentRange.location, to: segment.endLocation) - 1
-                    if last >= range.location, last < NSMaxRange(range) - 1, (textStorage.string as NSString).character(at: last) == 0x20 {
-                        letters.size.width -= (" " as NSString).size(withAttributes: [.font: font]).width
-                    }
-                }
-                guard letters.width > 0 else { return true }
-                Self.path(look.shape, around: letters).fill()
+            UIColor(fill.color.color).setFill()
+            var lines: [NSTextRange] = []
+            layout.enumerateTextSegments(in: textRange, type: .standard, options: []) { segment, _, _, _ in
+                if let segment { lines.append(segment) }
                 return true
+            }
+            let string = textStorage.string as NSString
+            for line in lines {
+                // The spaces a line wraps at are not filled, on whichever side they are.
+                let first = content.offset(from: content.documentRange.location, to: line.location)
+                var last = content.offset(from: content.documentRange.location, to: line.endLocation)
+                if last < NSMaxRange(range) { while last > first, string.character(at: last - 1) == 0x20 { last -= 1 } }
+                guard last > first, let stop = content.location(content.documentRange.location, offsetBy: last),
+                      let words = NSTextRange(location: line.location, end: stop) else { continue }
+                layout.enumerateTextSegments(in: words, type: .standard, options: []) { _, frame, baseline, _ in
+                    // The segment is as high as its line with the space below it. The mark is as high as the letters.
+                    let letters = CGRect(
+                        x: frame.minX, y: frame.minY + baseline - font.ascender, width: frame.width, height: font.ascender - font.descender
+                    )
+                    if letters.width > 0 { Self.path(fill.shape, around: letters).fill() }
+                    return true
+                }
             }
         }
     }

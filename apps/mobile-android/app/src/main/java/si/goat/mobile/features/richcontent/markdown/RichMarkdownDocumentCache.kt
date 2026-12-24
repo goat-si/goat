@@ -4,6 +4,7 @@ import si.goat.mobile.features.richcontent.genui.card.budgetedGenUiFenceOffsets
 import si.goat.mobile.features.richcontent.genui.card.spendAssistantMarkdownGenUi
 import si.goat.mobile.features.richcontent.livehtml.GENUI_MESSAGE_BUDGET
 import si.goat.mobile.features.richcontent.livehtml.GenUiBudget
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.richcontent.media.MarkdownImageRef
 
 /** Parsed document payload cached across 120Hz LazyColumn scroll recycles and streaming updates. */
@@ -145,7 +146,8 @@ internal class StreamingRichMarkdownParser(
             return lastDocument
         }
         reprojectCountForTests += 1L
-        if (!markdown.contains("::artifact-template")) {
+        // The session takes the backslash of an escaped ":mark[" away, so a text with one is parsed without it.
+        if (!markdown.contains("::artifact-template") && !InlineMarkScanner.hasEscapedOpener(markdown)) {
             val session = acquireRustSession()
             if (session != null) {
                 val updated = runCatching {

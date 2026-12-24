@@ -17,8 +17,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.push.alertPreviewLine
+import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.designsystem.theme.GoatMarkTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.bots.botPlainLine
 import si.goat.mobile.features.richcontent.markdown.InlineMarkdownColors
 import si.goat.mobile.features.richcontent.markdown.LINK_TAG
 import si.goat.mobile.features.richcontent.markdown.RichBlock
@@ -35,6 +37,8 @@ import si.goat.mobile.features.threads.detail.ThreadMessageActionsResolver
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import si.goat.mobile.features.threads.detail.ThreadSpokenText
 import si.goat.mobile.features.threads.detail.buildInlineMarkdownAnnotatedString
+import si.goat.mobile.features.threads.find.plainFindText
+import si.goat.mobile.features.threads.list.childThreadPreview
 
 /** `:mark[text]{rank tone}` in replies: the vectors shared with iOS, parsed Rust text, and what Copy takes. */
 @RunWith(RobolectricTestRunner::class)
@@ -107,10 +111,11 @@ class InlineMarkTest {
     }
 
     @Test fun longInputTakesLinearTime() {
-        for (unit in listOf(":mark[", "]{rank=1", ":mark[a]{", "\u0060", ":mark[a [b]{rank=1} ")) {
+        for (unit in listOf(":mark[", "]{rank=1", ":mark[a]{", "\u0060", ":mark[a [b]{rank=1} ", "\\:mark[a]", ":mark[a]{rank   ")) {
             val text = unit.repeat(40_000)
             val start = System.nanoTime()
             InlineMarkScanner.strip(text)
+            InlineMarkScanner.pieces(InlineMarkScanner.guardingEscapes(text))
             assertTrue(unit, System.nanoTime() - start < 8_000_000_000)
         }
     }
@@ -184,6 +189,23 @@ class InlineMarkTest {
         assertEquals("docs and docs", inlineMarkdown(paragraph.text, colors).text)
     }
 
+    @Test fun codeKeepsAnEscapedOpenerAsTyped() {
+        val source = "\\:mark[a] \u0060\\:mark[b]\u0060"
+        assertEquals(":mark[a] \\:mark[b]", inlineMarkdown(source, colors).text)
+        assertEquals(source.length, InlineMarkScanner.guardingEscapes(source).length)
+    }
+
+    /** Making a link tappable cuts the mark around it. It is drawn and spoken as one. */
+    @Test fun aMarkCutAtALinkIsOneAgain() {
+        val source = AnnotatedString.Builder().apply {
+            append("see this now")
+            addStringAnnotation(INLINE_MARK_TAG, "1:good", 0, 4)
+            addStringAnnotation(INLINE_MARK_TAG, "1:good", 4, 8)
+            addStringAnnotation(INLINE_MARK_TAG, "1:warn", 8, 12)
+        }.toAnnotatedString()
+        assertEquals(listOf(0 to 8, 8 to 12), source.inlineMarks().map { it.start to it.end })
+    }
+
     @Test fun reasoningAndPlansReadCleanToo() {
         val text = buildInlineMarkdownAnnotatedString("**:mark[Done]{rank=1}** \u0060:mark[x]\u0060", GoatTokens.LightColors)
         assertEquals("Done :mark[x]", text.text)
@@ -195,5 +217,9 @@ class InlineMarkTest {
         assertEquals("careful now", ThreadRemoteReportsParser.previewText(source))
         assertEquals("careful now", ThreadSpokenText.of(source, "code"))
         assertEquals("careful now", ThreadMessageActionsResolver.plainTextForCopy(source))
+        assertEquals("careful now", botPlainLine(source))
+        assertEquals("careful now", plainFindText(source))
+        assertEquals("careful now", childThreadPreview(source))
+        assertEquals("careful now", LiveGoatCoreClientFeedParser.plainLine(source))
     }
 }

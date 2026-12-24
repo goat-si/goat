@@ -194,7 +194,7 @@ extension GoatBotFullViewModel {
         guard chatCanSend else { return }
         let merged = GoatBotMessageActionsResolver.mergeQuotedReplyIntoDraft(
             existingDraft: composerText,
-            messageText: text
+            messageText: InlineMarkScanner.strip(text)
         )
         guard merged != composerText else { return }
         composerText = merged

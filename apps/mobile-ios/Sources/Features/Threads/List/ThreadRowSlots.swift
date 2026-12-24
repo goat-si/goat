@@ -40,7 +40,7 @@ public struct ThreadRowSlots: Hashable, Sendable {
         guard let value = value as? [String: Any] else { return nil }
         func entries(_ key: String) -> [String] { ((value[key] as? [Any]) ?? []).prefix(Self.maximumEntries).compactMap { $0 as? String } }
         func part(_ entry: String) -> Part? {
-            let words = entry.split(separator: ":", maxSplits: 1).map(String.init)
+            let words = entry.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
             return words.first.flatMap(Item.init(rawValue:)).map { Part(item: $0, wraps: $0 == .title && words.last == "wrap") }
         }
         let hidden = Set(entries("hidden").compactMap(part).map(\.item)).subtracting([.title, .spacer])

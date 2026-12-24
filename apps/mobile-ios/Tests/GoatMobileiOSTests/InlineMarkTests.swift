@@ -90,10 +90,12 @@ final class InlineMarkTests: XCTestCase {
     }
 
     func testLongInputTakesLinearTime() {
-        for unit in [":mark[", "]{rank=1", ":mark[a]{", "\u{60}", ":mark[a [b]{rank=1} "] {
+        for unit in [":mark[", "]{rank=1", ":mark[a]{", "\u{60}", ":mark[a [b]{rank=1} ", "\\:mark[a]", ":mark[a]{rank   "] {
             let text = String(repeating: unit, count: 40_000)
             let start = ContinuousClock.now
             _ = InlineMarkScanner.strip(text)
+            _ = InlineMarkScanner.guardingEscapes(text)
+            _ = InlineMarkSpans.applied(to: [.text(text)])
             XCTAssertLessThan(ContinuousClock.now - start, .seconds(8), unit)
         }
     }
@@ -159,13 +161,15 @@ final class InlineMarkTests: XCTestCase {
     func testMarksReachTextWithoutAParsedDocument() throws {
         let text = prose("# :mark[Done]{rank=1 tone=good}\n\n- a :mark[b]{rank=1 tone=warn}\n\n> :mark[c]{rank=1}")
         XCTAssertFalse(text.string.contains("mark"))
-        var looks: [String: GoatMarkLook] = [:]
+        var fills: [String: GoatHexColor] = [:]
         text.enumerateAttribute(.goatMark, in: NSRange(location: 0, length: text.length)) { value, range, _ in
-            if let look = value as? GoatMarkLook { looks[(text.string as NSString).substring(with: range)] = look }
+            guard let fill = (value as? String).flatMap(GoatMarkLook.fill) else { return }
+            XCTAssertEqual(fill.shape, .plate)
+            fills[(text.string as NSString).substring(with: range)] = fill.color
         }
-        XCTAssertEqual(Set(looks.keys), ["Done", "b", "c"])
-        XCTAssertEqual(looks["Done"]?.color, GoatHexColor(hex: 0x15803D))
-        XCTAssertEqual(looks["b"]?.color, GoatHexColor(hex: 0xC2410C))
+        XCTAssertEqual(Set(fills.keys), ["Done", "b", "c"])
+        XCTAssertEqual(fills["Done"], GoatHexColor(hex: 0x15803D))
+        XCTAssertEqual(fills["b"], GoatHexColor(hex: 0xC2410C))
     }
 
     func testAnotherMarkStyleRedrawsTheSameText() {
@@ -215,5 +219,33 @@ final class InlineMarkTests: XCTestCase {
         XCTAssertEqual(ThreadRemoteReportsParser.previewText(for: source), "careful now")
         XCTAssertEqual(ThreadReadAloud.spokenText(source), "careful now")
         XCTAssertEqual(subagentCardDetail(source), "careful now")
+        XCTAssertEqual(goatBotPlainLine(source), "careful now")
+        XCTAssertEqual(BotStatusLine.sanitizedRosterExcerpt(source), "careful now")
+        XCTAssertEqual(ConversationFindEngine.plainFindText(source), "careful now")
     }
+
+    func testCodeKeepsAnEscapedOpenerAsTyped() {
+        let source = "\\:mark[a] \u{60}\\:mark[b]\u{60}"
+        XCTAssertEqual(shown(RustRichMarkdownBridge.parseInlineSpansCached(source)), ":mark[a] \\:mark[b]")
+        XCTAssertEqual(InlineMarkScanner.guardingEscapes(source).utf8.count, source.utf8.count)
+    }
+
+    /// The system may archive the text it copies or drags. It can only do that with values it can encode.
+    func testMarkedTextCanBeArchived() throws {
+        let text = prose("a :mark[b]{rank=1} c")
+        let mark = try XCTUnwrap(text.attribute(.goatMark, at: 2, effectiveRange: nil))
+        XCTAssertNoThrow(try NSKeyedArchiver.archivedData(withRootObject: ["mark": mark], requiringSecureCoding: true))
+    }
+
+    #if canImport(UIKit)
+    /// Reading the pasteboard back would ask for permission.
+    func testCopyingSelectedMarksWorks() {
+        let view = GoatSelectableProseUITextView()
+        view.attributedText = prose("a :mark[ship it]{rank=1 tone=good} now")
+        view.selectedRange = NSRange(location: 0, length: view.textStorage.length)
+        let before = UIPasteboard.general.changeCount
+        view.copy(nil)
+        XCTAssertGreaterThan(UIPasteboard.general.changeCount, before)
+    }
+    #endif
 }

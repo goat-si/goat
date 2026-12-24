@@ -394,6 +394,15 @@ struct ThreadRowView: View, Equatable {
         }
     }
 
+    /// An arrangement gives the time a place of its own, so a row with nothing else at the end keeps no gap there.
+    var showsTrailing: Bool {
+        if ThreadRowTrailing.showsQueuedIcon(row) || row.pinned { return true }
+        return switch ThreadRowTrailing.resolve(row, snoozeWakeLabel: resolvedSnoozeWakeLabel, canDismissWoke: canDismissWoke) {
+        case .time, .none: false
+        case .wake, .woke, .status: true
+        }
+    }
+
     /// The relative time of a row that shows no status, nothing for another row.
     @ViewBuilder
     var slottedTime: some View {

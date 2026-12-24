@@ -49,7 +49,7 @@ final class HostMarksAndRowSlotsTests: XCTestCase {
     }
 
     func testWordsAndLinesCanBeReadInAnyThemeColor() throws {
-        let colors: [UInt32] = [0x000000, 0xFFFFFF, 0xFFFF00, 0x0000FF, 0x15171B, 0xF1F2F5, 0x757575, 0x808080]
+        let colors: [UInt32] = [0x000000, 0xFFFFFF, 0xFFFF00, 0x0000FF, 0x15171B, 0xF1F2F5, 0x757575, 0x777777, 0x797979, 0x7B7B7B, 0x808080]
         for base in [GoatColorPalette.light, .dark] {
             for color in colors.map(GoatHexColor.init(hex:)) {
                 for shape in [GoatMarkTheme.Shape.highlighter, .plate, .band, .pill, .underline] {

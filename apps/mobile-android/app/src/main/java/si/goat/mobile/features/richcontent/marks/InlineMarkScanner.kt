@@ -24,6 +24,9 @@ internal object InlineMarkScanner {
     data class Piece(val start: Int, val end: Int, val mark: InlineMark?)
 
     const val BLANK = '\u0000'
+
+    /** Stands for the backslash of an escaped opener, which the parser would take away. As long as it, so offsets stay. */
+    private const val ESCAPE = '\u0001'
     private const val OPENER = ":mark["
     private const val PLAIN_BRACKET = -1
 
@@ -36,6 +39,26 @@ internal object InlineMarkScanner {
             previous = char
         }
         return false
+    }
+
+    /** "\:mark[" outside code is text. */
+    fun hasEscapedOpener(source: String): Boolean = mayContain(source) && "\\$OPENER" in source
+
+    /** The source as the parser gets it, with the backslash of every escaped opener kept for the scan of the parsed text. */
+    fun guardingEscapes(source: String): String {
+        if (!hasEscapedOpener(source)) return source
+        val masked = InlineMarkCode.masked(source)
+        val guarded = StringBuilder(source)
+        var index = 0
+        while (index < source.length) {
+            if (masked[index] != '\\') {
+                index++
+                continue
+            }
+            if (isOpener(masked, index + 1)) guarded.setCharAt(index, ESCAPE)
+            index += 2
+        }
+        return guarded.toString()
     }
 
     /** Null when the text holds no mark syntax. An opener without its bracket and a closer without its opener are cut as well. */
@@ -57,6 +80,12 @@ internal object InlineMarkScanner {
             val char = text[index]
             if (char == '\\' && escapes) {
                 index += 2
+                continue
+            }
+            if (char == ESCAPE && isOpener(text, index + 1)) {
+                cut(index, index + 1)
+                open.addLast(PLAIN_BRACKET)
+                index += 1 + OPENER.length
                 continue
             }
             if (char == ':' && isOpener(text, index)) {
@@ -170,22 +199,34 @@ internal class InlineMarkAttributes private constructor(
                     index++
                     continue
                 }
-                val wordStart = index
-                while (index < end && !isGap(text[index])) index++
                 isEmpty = false
-                val word = text.substring(wordStart, index)
-                val separator = word.indexOfFirst { it == '=' || it == ':' }
-                if (separator <= 0 || (separator == word.lastIndex && !isClosed && index < text.length)) {
+                val nameStart = index
+                while (index < end && !isGap(text[index]) && !isSeparator(text[index])) index++
+                val nameEnd = index
+                val name = text.substring(nameStart, nameEnd).lowercase()
+                // "rank = 1" is as good as "rank=1".
+                var separator = nameEnd
+                while (separator < end && isSpace(text[separator])) separator++
+                val isPair = name.isNotEmpty() && separator < end && isSeparator(text[separator])
+                var valueStart = if (isPair) separator + 1 else nameEnd
+                while (isPair && valueStart < end && isSpace(text[valueStart])) valueStart++
+                var valueEnd = valueStart
+                while (isPair && valueEnd < end && !isGap(text[valueEnd])) valueEnd++
+                // In braces nobody closed "note: call me" is prose. Only a rank or a tone may have the space there.
+                val isTight = separator == nameEnd && valueStart == separator + 1 && valueStart < valueEnd
+                if (!isPair || !(isClosed || isTight || name == "rank" || name == "tone" || valueEnd == text.length)) {
                     // "ran" at the very end of the text is an attribute that is still being written.
-                    if (isLeading && index == text.length && ("rank".startsWith(word) || "tone".startsWith(word))) leadingEnd = index
+                    if (isLeading && name.isNotEmpty() && separator == text.length && ("rank".startsWith(name) || "tone".startsWith(name))) leadingEnd = separator
                     isLeading = false
+                    if (index == nameStart) index++
                     continue
                 }
+                index = valueEnd
                 hasPair = true
                 if (isLeading) leadingEnd = index
                 if (!isLeading && !isClosed) continue
-                val value = word.substring(separator + 1).trim('"', '\'')
-                when (word.substring(0, separator).lowercase()) {
+                val value = text.substring(valueStart, valueEnd).trim('"', '\'')
+                when (name) {
                     "rank" -> {
                         isMark = true
                         value.toIntOrNull()?.takeIf { it in 1..3 }?.let { rank = it }
@@ -205,6 +246,8 @@ internal class InlineMarkAttributes private constructor(
         }
 
         private fun isStop(char: Char) = char == '{' || char == '}' || char == '[' || char == ']' || char == InlineMarkScanner.BLANK
-        private fun isGap(char: Char) = char == ' ' || char == '\t' || char == '\n' || char == '\r' || char == ','
+        private fun isSpace(char: Char) = char == ' ' || char == '\t' || char == '\n' || char == '\r'
+        private fun isGap(char: Char) = isSpace(char) || char == ','
+        private fun isSeparator(char: Char) = char == '=' || char == ':'
     }
 }

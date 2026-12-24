@@ -112,6 +112,7 @@ internal fun isMarkBracket(text: CharSequence, index: Int): Boolean =
  */
 internal fun RustRichMarkdownText.repairedForMarks(): RustRichMarkdownText {
     if (!text.contains(MARK_WORD) && !InlineMarkScanner.mayContain(text) && mathRanges.none { isMarkSyntaxInFormula(it.tex) }) return this
+    val hasOpener = text.contains("$MARK_WORD[")
     val out = StringBuilder(text.length)
     val newRuns = ArrayList<RustRichMarkdownInlineRun>(runs.size)
     val newLinks = ArrayList(links)
@@ -134,7 +135,7 @@ internal fun RustRichMarkdownText.repairedForMarks(): RustRichMarkdownText {
         when {
             tex != null && isMarkSyntaxInFormula(tex) -> emit(run.copy(kind = RustRichMarkdownRunKind.TEXT, mathIndex = null), "$$tex$")
             link != null && run.kind == RustRichMarkdownRunKind.TEXT -> {
-                val end = if (link.kind == RustMarkdownLinkKind.AUTOLINK && out.contains("$MARK_WORD[")) unmatchedBracket(value) else -1
+                val end = if (link.kind == RustMarkdownLinkKind.AUTOLINK && hasOpener) unmatchedBracket(value) else -1
                 if (end > 0) {
                     newLinks += RustMarkdownLink(link.kind, link.href.dropLast(value.length - end), link.title, link.blockedReason)
                     emit(run.copy(linkIndex = newLinks.lastIndex), value.substring(0, end))

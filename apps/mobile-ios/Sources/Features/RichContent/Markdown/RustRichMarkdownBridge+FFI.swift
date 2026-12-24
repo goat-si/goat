@@ -489,11 +489,7 @@ public final class RustStreamingMarkdownBridge: @unchecked Sendable {
             do {
                 let snapshot = try session.reset(fullText: fullText)
                 revision = snapshot.revision
-                let rich = try session.richSnapshot(options: GoatClientCore.defaultRichMarkdownOptions())
-                return RustRichMarkdownBridge.project(
-                    document: RustRichMarkdownBridge.mapFFIDocument(rich, sourceMarkdown: buffer),
-                    preserveSoftBreaks: preserveSoftBreaks
-                )
+                return try projectSnapshot(preserveSoftBreaks: preserveSoftBreaks)
             } catch {
                 return rebuildSessionAndProject(finishAfterReset: false, preserveSoftBreaks: preserveSoftBreaks)
             }
@@ -513,11 +509,7 @@ public final class RustStreamingMarkdownBridge: @unchecked Sendable {
             do {
                 let delta = try session.appendDelta(base: revision, chunk: chunk)
                 revision = delta.revision
-                let rich = try session.richSnapshot(options: GoatClientCore.defaultRichMarkdownOptions())
-                return RustRichMarkdownBridge.project(
-                    document: RustRichMarkdownBridge.mapFFIDocument(rich, sourceMarkdown: buffer),
-                    preserveSoftBreaks: preserveSoftBreaks
-                )
+                return try projectSnapshot(preserveSoftBreaks: preserveSoftBreaks)
             } catch {
                 return rebuildSessionAndProject(finishAfterReset: false, preserveSoftBreaks: preserveSoftBreaks)
             }
@@ -536,11 +528,7 @@ public final class RustStreamingMarkdownBridge: @unchecked Sendable {
             do {
                 let delta = try session.finish(base: revision)
                 revision = delta.revision
-                let rich = try session.richSnapshot(options: GoatClientCore.defaultRichMarkdownOptions())
-                parsed = RustRichMarkdownBridge.project(
-                    document: RustRichMarkdownBridge.mapFFIDocument(rich, sourceMarkdown: buffer),
-                    preserveSoftBreaks: preserveSoftBreaks
-                )
+                parsed = try projectSnapshot(preserveSoftBreaks: preserveSoftBreaks)
             } catch {
                 parsed = rebuildSessionAndProject(finishAfterReset: true, preserveSoftBreaks: preserveSoftBreaks)
             }
@@ -553,6 +541,18 @@ public final class RustStreamingMarkdownBridge: @unchecked Sendable {
     }
 
     #if canImport(GoatClientCore)
+    /// The session as shown. It has taken the backslash of an escaped `:mark[` away, so a text with one is parsed whole.
+    private func projectSnapshot(preserveSoftBreaks: Bool) throws -> RustRichMarkdownParsedDocument {
+        guard !InlineMarkScanner.hasEscapedOpener(buffer) else {
+            return RustRichMarkdownBridge.parseDocumentCached(buffer, preserveSoftBreaks: preserveSoftBreaks)
+        }
+        let rich = try session.richSnapshot(options: GoatClientCore.defaultRichMarkdownOptions())
+        return RustRichMarkdownBridge.project(
+            document: RustRichMarkdownBridge.mapFFIDocument(rich, sourceMarkdown: buffer),
+            preserveSoftBreaks: preserveSoftBreaks
+        )
+    }
+
     private func rebuildSessionAndProject(
         finishAfterReset: Bool,
         preserveSoftBreaks: Bool
@@ -567,11 +567,7 @@ public final class RustStreamingMarkdownBridge: @unchecked Sendable {
                 let finished = try fresh.finish(base: revision)
                 revision = finished.revision
             }
-            let rich = try fresh.richSnapshot(options: GoatClientCore.defaultRichMarkdownOptions())
-            return RustRichMarkdownBridge.project(
-                document: RustRichMarkdownBridge.mapFFIDocument(rich, sourceMarkdown: buffer),
-                preserveSoftBreaks: preserveSoftBreaks
-            )
+            return try projectSnapshot(preserveSoftBreaks: preserveSoftBreaks)
         } catch {
             return RustRichMarkdownBridge.parseDocumentCached(buffer, preserveSoftBreaks: preserveSoftBreaks)
         }

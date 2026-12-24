@@ -140,8 +140,25 @@ class HostMarksRenderTest {
         assertTrue(count(tokens.warning, slotted[0]) > 60)
     }
 
+    /** The status keeps its whole width beside names that would fill the row. */
+    @Test
+    @Config(qualifiers = "w360dp-h420dp-xxhdpi")
+    fun aStatusKeepsItsRoomOnANarrowPhone() {
+        val layouts = listOf(
+            """{"top":["title"],"middle":["projectName"]}""",
+            """{"top":["title","projectName","environment","pullRequest"]}""",
+            """{"top":["projectName","spacer","environment","pullRequest","agents"],"middle":["title"]}""",
+        )
+        val counts = layouts.mapIndexed { index, slots ->
+            val look = appearance("plate", """{"sidebarRowSlots":$slots}""")
+            val picture = write("rows-narrow-$index", look) { Rows(project = "a project with a very long name", machine = "Mac Studio in the office upstairs", pullRequestOnAll = true) }[0]
+            count(checkNotNull(computerThemeTokens(look, darkTheme = false, phoneHasOwnTheme = false)).warning, picture)
+        }
+        assertTrue("$counts", counts.first() > 60 && counts.all { it == counts.first() })
+    }
+
     @Composable
-    private fun Rows() {
+    private fun Rows(project: String = "goat", machine: String = "Mac Studio", pullRequestOnAll: Boolean = false) {
         val pullRequest = ThreadListV2PrControl(
             label = "7244", state = PullRequestBadgeState.OPEN, isDraft = false, isStack = false, number = 7244, linkedCount = 1, opensList = false, route = GoatRoute.Settings,
         )
@@ -155,8 +172,8 @@ class HostMarksRenderTest {
                     thread = ThreadSummary(id = "t$index", title = title, projectName = "goat", environmentName = "Mac Studio", updatedRelativeLabel = "12m", environmentId = "studio"),
                     variant = ThreadListV2RowVariant.CARD, status = status, statusWord = resolveThreadStatusWord(status), workingDurationLabel = null,
                     isUnread = false, isWoke = false, isPinned = index == 0, isSnoozed = false, snoozeWakeLabel = null, timeLabel = "12m", depth = 0,
-                    providerId = "claudeAgent", providerHistory = emptyList(), folderAndOriginLabel = "goat", hasProject = true, lastError = null,
-                    searchExcerpt = null, showWorktreeGlyph = false, prControl = pullRequest.takeIf { index == 0 }, machineLabel = "Mac Studio",
+                    providerId = "claudeAgent", providerHistory = emptyList(), folderAndOriginLabel = project, hasProject = true, lastError = null,
+                    searchExcerpt = null, showWorktreeGlyph = false, prControl = pullRequest.takeIf { index == 0 || pullRequestOnAll }, machineLabel = machine,
                     hasQueuedMessages = false, showTrailingDivider = true,
                 ),
                 onOpenThread = {}, onOpenPullRequest = {}, onDismissWoke = null,

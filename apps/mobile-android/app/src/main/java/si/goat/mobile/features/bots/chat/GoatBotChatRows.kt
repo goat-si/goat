@@ -266,13 +266,13 @@ internal fun GoatBotProseRow(
             ) {
                 if (isFailure) {
                     Text(
-                        text = text,
+                        text = InlineMarkScanner.strip(text),
                         style = MaterialTheme.typography.bodyLarge,
                         color = colors.danger,
                         textAlign = TextAlign.Start,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .semantics { contentDescription = "$botName: $text" },
+                            .semantics { contentDescription = "$botName: ${InlineMarkScanner.strip(text)}" },
                     )
                     if (failureDetail != null) GoatBotFailureDetails(entryId, failureDetail)
                 } else {
@@ -286,7 +286,7 @@ internal fun GoatBotProseRow(
                                 visualScopeId = visualScopeId,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .semantics { contentDescription = "$botName: $text" },
+                                    .semantics { contentDescription = "$botName: ${InlineMarkScanner.strip(text)}" },
                             )
                         }
                     }

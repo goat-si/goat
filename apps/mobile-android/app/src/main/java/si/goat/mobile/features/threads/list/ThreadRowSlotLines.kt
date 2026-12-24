@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
@@ -50,15 +51,16 @@ internal fun SlottedThreadRowLines(
         ThreadRowSlots.Item.SPACER -> false
     }
     val lines = slots.lines.filter { line -> line.keepsHeight || line.parts.any { isShown(it.item) } }
+    val showsTrailing = entry.hasQueuedMessages || entry.isPinned || entry.isWoke || entry.statusWord != null
     lines.forEachIndexed { index, line ->
-        Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = if (line.keepsHeight) 16.dp else 0.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
+        val lineModifier = Modifier.fillMaxWidth().heightIn(min = if (line.keepsHeight) 16.dp else 0.dp)
+        // A status is measured before the parts beside it, so nothing they say can take its width.
+        StatusLast(lineModifier, trailing.takeIf { index == 0 && showsTrailing }) {
             if (line.parts.any { it.item == ThreadRowSlots.Item.TITLE }) {
                 // The title takes the free width of its line, so a spacer beside it needs none.
-                for (part in line.parts) Slot(part, entry, showsTime, prControl, colors, onOpenPullRequest, Modifier.widthIn(max = BESIDE_TITLE_WIDTH))
+                val names = line.parts.count { it.item == ThreadRowSlots.Item.PROJECT_NAME || it.item == ThreadRowSlots.Item.ENVIRONMENT }
+                val nameWidth = Modifier.widthIn(max = BESIDE_TITLE_WIDTH / names.coerceAtLeast(1))
+                for (part in line.parts) Slot(part, entry, showsTime, prControl, colors, onOpenPullRequest, nameWidth)
             } else {
                 // Each spacer pushes what follows it to the end. What comes before the first one gives way when the line is full.
                 val groups = line.parts.splitAtSpacers()
@@ -72,7 +74,6 @@ internal fun SlottedThreadRowLines(
                     }
                 }
             }
-            if (index == 0) trailing()
         }
     }
     // Why a thread failed and what a search found have no slot, so no arrangement can take them away.
@@ -81,6 +82,19 @@ internal fun SlottedThreadRowLines(
             entry.childKind?.let { ThreadChildKindBadge(kind = it, colors = colors) }
             ThreadRowDetail(entry, colors)
         }
+    }
+}
+
+@Composable
+private fun StatusLast(modifier: Modifier, status: (@Composable () -> Unit)?, parts: @Composable RowScope.() -> Unit) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.weight(1f).clipToBounds(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            content = parts,
+        )
+        status?.invoke()
     }
 }
 

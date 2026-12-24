@@ -507,6 +507,78 @@
           "tone": "neutral"
         }
       ]
+    },
+    {
+      "name": "spaces around the equals sign",
+      "input": "a :mark[b]{rank = 1} c",
+      "strip": "a b c",
+      "shown": "a b c",
+      "marks": [
+        {
+          "text": "b",
+          "rank": 1,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "spaces behind colons",
+      "input": ":mark[b]{rank: 1, tone: danger} c",
+      "strip": "b c",
+      "shown": "b c",
+      "marks": [
+        {
+          "text": "b",
+          "rank": 1,
+          "tone": "danger"
+        }
+      ]
+    },
+    {
+      "name": "spaces in open braces",
+      "input": ":mark[Check]{rank = 1 before you go",
+      "strip": "Check before you go",
+      "shown": "Check before you go",
+      "marks": [
+        {
+          "text": "Check",
+          "rank": 1,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "prose with a colon in open braces",
+      "input": ":mark[Check]{rank=1 before: you go",
+      "strip": "Check before: you go",
+      "shown": "Check before: you go",
+      "marks": [
+        {
+          "text": "Check",
+          "rank": 1,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "escaped opener on screen",
+      "input": "a \\:mark[x]{rank=1} b",
+      "strip": "a \\:mark[x]{rank=1} b",
+      "shown": "a :mark[x]{rank=1} b",
+      "marks": []
+    },
+    {
+      "name": "escaped opener beside a mark",
+      "input": "\\:mark[x] and :mark[y]{rank=1}",
+      "strip": "\\:mark[x] and y",
+      "shown": ":mark[x] and y",
+      "marks": [
+        {
+          "text": "y",
+          "rank": 1,
+          "tone": "neutral"
+        }
+      ]
     }
   ],
   "blocks": [

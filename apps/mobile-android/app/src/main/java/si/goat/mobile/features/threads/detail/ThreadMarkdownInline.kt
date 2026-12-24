@@ -15,6 +15,7 @@ import androidx.compose.ui.text.withLink
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatMarkTheme
 import si.goat.mobile.features.richcontent.marks.InlineMark
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.richcontent.marks.withInlineMarks
 import si.goat.mobile.features.threads.composer.ComposerInlineTokenPalette
 import si.goat.mobile.features.threads.composer.ComposerInlineTokenType
@@ -306,7 +307,7 @@ internal fun buildInlineMarkdownPresentation(
     onOpenUrl: ((String) -> Unit)? = null,
     markLook: (InlineMark) -> GoatMarkTheme.Look? = { null },
 ): InlineMarkdownPresentation {
-    val tokens = parseInlineMarkdownTokens(raw)
+    val tokens = parseInlineMarkdownTokens(InlineMarkScanner.guardingEscapes(raw))
     val externalLinkStyles = TextLinkStyles(
         style = SpanStyle(color = colors.link, textDecoration = TextDecoration.Underline),
     )

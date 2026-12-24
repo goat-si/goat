@@ -63,6 +63,7 @@ import si.goat.mobile.features.liveview.overlay.Wave11FText
 import si.goat.mobile.features.liveview.overlay.resolve
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 
 private val HistoryHairlineHeight = 0.5.dp
 
@@ -428,7 +429,7 @@ private fun HistoryHitRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = hit.snippet,
+                text = InlineMarkScanner.strip(hit.snippet),
                 style = HistoryHitSnippetStyle,
                 color = colors.foreground,
                 maxLines = 3,

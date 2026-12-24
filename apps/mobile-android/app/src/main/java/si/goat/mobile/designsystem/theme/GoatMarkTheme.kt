@@ -36,7 +36,8 @@ data class GoatMarkTheme(
         val surfaces = listOf(colors.screen, colors.card, colors.groupedCard, colors.navSelectedIndicator)
         if (mark.rank == 1 && shape != Shape.UNDERLINE) {
             val fill = wanted.compositeOver(colors.screen)
-            val ink = listOf(DARK_INK, LIGHT_INK).maxBy { goatContrast(it, fill) }
+            // A mid gray leaves both inks just short of readable. Black is not.
+            val ink = listOf(DARK_INK, LIGHT_INK).maxBy { goatContrast(it, fill) }.takeIf { goatContrast(it, fill) >= MIN_INK_CONTRAST } ?: Color.Black
             return Look(shape, fill, ink, lineWidthDp = 0, isBold = true)
         }
         val line = listOf(wanted, stock).map { it.compositeOver(colors.screen) }
@@ -47,6 +48,7 @@ data class GoatMarkTheme(
     companion object {
         val None = GoatMarkTheme(shape = Shape.NONE)
         private const val MIN_LINE_CONTRAST = 3f
+        private const val MIN_INK_CONTRAST = 4.5f
         private val DARK_INK = Color(0xFF111111)
         private val LIGHT_INK = Color(0xFFFFFFFF)
 

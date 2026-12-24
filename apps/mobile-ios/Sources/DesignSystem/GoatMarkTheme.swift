@@ -76,15 +76,19 @@ struct GoatMarkLook: Hashable, Sendable {
 struct GoatMarkKey: Hashable, Sendable {
     let marks: GoatMarkTheme
     let surfaces: [GoatHexColor]
+    /// The text carries what VoiceOver says for a mark.
+    let language: String
 
     init(_ palette: GoatColorPalette) {
         marks = palette.marks
         surfaces = [palette.screen, palette.card, palette.rowSelected]
+        language = GoatL10n.activeLocale.identifier
     }
 }
 
 extension GoatColorPalette {
     private static let minimumLineContrast = 3.0
+    private static let minimumInkContrast = 4.5
     private static let darkInk = GoatHexColor(hex: 0x111111)
     private static let lightInk = GoatHexColor(hex: 0xFFFFFF)
 
@@ -102,7 +106,10 @@ extension GoatColorPalette {
         let wanted = (mark.tone == .neutral ? marks.ranks[mark.rank] : nil) ?? marks.tones[mark.tone] ?? stock
         if mark.rank == 1, marks.shape != .underline {
             let isDarkBetter = Self.darkInk.contrastRatio(against: wanted) > Self.lightInk.contrastRatio(against: wanted)
-            return GoatMarkLook(shape: marks.shape, color: wanted, ink: isDarkBetter ? Self.darkInk : Self.lightInk, lineWidth: 0, isBold: true)
+            var ink = isDarkBetter ? Self.darkInk : Self.lightInk
+            // A mid gray leaves both inks just short of readable. Black is not.
+            if ink.contrastRatio(against: wanted) < Self.minimumInkContrast { ink = GoatHexColor(hex: 0x000000) }
+            return GoatMarkLook(shape: marks.shape, color: wanted, ink: ink, lineWidth: 0, isBold: true)
         }
         // Replies also sit on the feed's own canvas, in quotes and in user bubbles.
         let surfaces = [

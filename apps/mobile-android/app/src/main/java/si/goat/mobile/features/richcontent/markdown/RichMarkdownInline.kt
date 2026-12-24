@@ -84,7 +84,7 @@ fun inlineMarkdown(
         mathEnabled = mathEnabled,
     )?.let { return it }
     val builder = AnnotatedString.Builder()
-    appendInline(builder, text, colors, LinkRules(allowFileLinks, canOpenAppLink, canOpenThreadLink, mathEnabled))
+    appendInline(builder, InlineMarkScanner.guardingEscapes(text), colors, LinkRules(allowFileLinks, canOpenAppLink, canOpenThreadLink, mathEnabled))
     return builder.toAnnotatedString().withInlineMarks(colors.markLook)
 }
 

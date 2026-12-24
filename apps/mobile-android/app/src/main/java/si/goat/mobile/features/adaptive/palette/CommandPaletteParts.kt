@@ -58,6 +58,7 @@ import si.goat.mobile.features.threads.find.unavailableSearchHosts
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.ThreadMessageSearchMatch
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 
 /** The palette's labels from string resources. */
 @Composable
@@ -176,7 +177,7 @@ internal fun PaletteRow(result: CommandPaletteResult, selected: Boolean, snippet
             )
             val hint = result.matchHint
             val second = when {
-                snippet != null -> AnnotatedString(snippet)
+                snippet != null -> AnnotatedString(InlineMarkScanner.strip(snippet))
                 hint != null -> buildAnnotatedString {
                     append(hintLabel(hint.label) + ": ")
                     append(highlighted(hint.text, hint.ranges))

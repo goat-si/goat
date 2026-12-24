@@ -100,7 +100,7 @@ public enum RustRichMarkdownBridge {
     ) -> (blocks: [MarkdownBlock], alignmentsByBlockID: [Int: [MarkdownTableAlignment]]) {
         var options = GoatClientCore.defaultRichMarkdownOptions()
         options.enableMath = rendersMath
-        guard let ffiDoc = try? GoatClientCore.parseRichMarkdownWithOptions(text: markdown, options: options) else {
+        guard let ffiDoc = try? GoatClientCore.parseRichMarkdownWithOptions(text: InlineMarkScanner.guardingEscapes(markdown), options: options) else {
             return ([.paragraph(id: startingBlockID, text: markdown)], [:])
         }
         let dto = mapFFIDocument(ffiDoc, sourceMarkdown: markdown)
@@ -127,7 +127,7 @@ public enum RustRichMarkdownBridge {
         #if canImport(GoatClientCore)
         var options = GoatClientCore.defaultRichMarkdownOptions()
         options.enableMath = rendersMath
-        if let ffiDoc = try? GoatClientCore.parseRichMarkdownWithOptions(text: markdown, options: options) {
+        if let ffiDoc = try? GoatClientCore.parseRichMarkdownWithOptions(text: InlineMarkScanner.guardingEscapes(markdown), options: options) {
             return project(document: mapFFIDocument(ffiDoc, sourceMarkdown: markdown), preserveSoftBreaks: preserveSoftBreaks)
         }
         return RustRichMarkdownParsedDocument(
@@ -174,10 +174,10 @@ public enum RustRichMarkdownBridge {
             enableMath: rendersMath,
             enableGithubAlerts: false
         )
-        guard let ffiDoc = try? GoatClientCore.parseRichMarkdownWithOptions(text: source, options: options),
+        guard let ffiDoc = try? GoatClientCore.parseRichMarkdownWithOptions(text: InlineMarkScanner.guardingEscapes(source), options: options),
               !ffiDoc.blocks.isEmpty
         else {
-            return InlineMarkSpans.applied(to: [.text(source)])
+            return InlineMarkSpans.applied(to: [.text(InlineMarkScanner.guardingEscapes(source))])
         }
         var combined: [RichMarkdownSpan] = []
         var allParagraphs = true
@@ -199,9 +199,9 @@ public enum RustRichMarkdownBridge {
             if !flattened.isEmpty, !next.isEmpty { flattened.append(.text("\n")) }
             flattened.append(contentsOf: next)
         }
-        return flattened.isEmpty ? InlineMarkSpans.applied(to: [.text(source)]) : flattened
+        return flattened.isEmpty ? InlineMarkSpans.applied(to: [.text(InlineMarkScanner.guardingEscapes(source))]) : flattened
         #else
-        let spans = InlineMarkdownParser.parseCached(source)
+        let spans = InlineMarkdownParser.parseCached(InlineMarkScanner.guardingEscapes(source))
         let shown: [MarkdownInlineSpan] = rendersMath ? spans : spans.reduce(into: []) { result, span in
             if case .inlineMath(let tex) = span { appendMathSource("$\(tex)$", to: &result) }
             else if case .text(let text) = span { appendMathSource(text, to: &result) }

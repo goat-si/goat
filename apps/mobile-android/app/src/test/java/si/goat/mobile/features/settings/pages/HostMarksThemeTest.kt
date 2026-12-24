@@ -47,7 +47,7 @@ class HostMarksThemeTest {
 
     @Test fun wordsAndLinesCanBeReadInAnyThemeColor() {
         for (tokens in listOf(GoatTokens.LightColors, GoatTokens.DarkColors)) {
-            for (color in listOf(0xFF000000, 0xFFFFFFFF, 0xFFFFFF00, 0xFF0000FF, 0xFF757575, 0xFF808080, 0x40FF0000).map(::Color)) {
+            for (color in listOf(0xFF000000, 0xFFFFFFFF, 0xFFFFFF00, 0xFF0000FF, 0xFF757575, 0xFF777777, 0xFF797979, 0xFF7B7B7B, 0xFF808080, 0x40FF0000).map(::Color)) {
                 for (shape in GoatMarkTheme.Shape.entries - GoatMarkTheme.Shape.NONE) {
                     val marks = GoatMarkTheme(shape, GoatMarkTheme.Intensity.HIGH, tones = InlineMark.Tone.entries.associateWith { color })
                     for (rank in 1..3) {

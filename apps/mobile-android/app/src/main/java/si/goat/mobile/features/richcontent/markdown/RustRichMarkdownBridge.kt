@@ -8,6 +8,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import si.goat.mobile.core.ffi.DirectRichMarkdownUniFfi
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.richcontent.marks.repairedForMarks
 import si.goat.mobile.features.richcontent.marks.withInlineMarks
 import si.goat.mobile.features.richcontent.math.INLINE_MATH_ID_PREFIX
@@ -59,8 +60,9 @@ internal object RustRichMarkdownBridge {
         markdown: String,
         options: RustRichMarkdownOptions = RustRichMarkdownOptions(),
     ): RustRichMarkdownDocument? {
-        runtimeParserOverride?.let { return it(markdown, options) }
-        return DirectRichMarkdownUniFfi.parseRichMarkdownOrNull(markdown, options)
+        val guarded = InlineMarkScanner.guardingEscapes(markdown)
+        runtimeParserOverride?.let { return it(guarded, options) }
+        return DirectRichMarkdownUniFfi.parseRichMarkdownOrNull(guarded, options)
     }
 
     fun openStreamingSessionOrNull(): RustStreamingMarkdownSession? {
