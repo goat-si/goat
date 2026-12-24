@@ -33,6 +33,7 @@ import { ArtifactQuickActions } from "./ArtifactQuickActions.tsx";
 import { Popover, PopoverPopup, PopoverTrigger } from "../surfaces.ts";
 import type { HostClient } from "../host/client.ts";
 import "./artifacts.css";
+import { EmptyList, EmptyState } from "../components/ui/empty.tsx";
 
 
 export interface ArtifactsModeProps {
@@ -116,7 +117,7 @@ const MachineSection = memo(function MachineSection(props: MachineSectionProps) 
       {count === 0 ? (
         status === "loading" ? <LoadingArtifacts />
           : status === "unavailable" ? null
-          : <div className="artifact-list-state">{props.query || props.kind || props.project || props.starred ? webT("artifacts.list.noMatch") : webT("artifacts.list.empty")}</div>
+          : <EmptyList>{props.query || props.kind || props.project || props.starred ? webT("artifacts.list.noMatch") : webT("artifacts.list.empty")}</EmptyList>
       ) : projects.map((project) => (
         <div key={(project.projectId ?? "") + ":" + (project.artifacts[0]?.artifactId ?? "")} className="artifact-list-project" data-artifact-project={project.projectId ?? ""}>
           {project.artifacts.map((artifact) => <div className="artifact-list-select-row" key={artifact.artifactId}>
@@ -355,9 +356,7 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
             {machine ? <span className="artifact-recent-machine">{machine.name || machine.nodeId}</span> : null}
           </button>)}
         </div> : <div className="artifact-well-empty" data-artifacts-well-empty="">
-          <span className="artifact-well-empty-icon"><ArtifactsIcon size={22} /></span>
-          <p className="artifact-well-empty-title">{webT("artifacts.list.empty")}</p>
-          <p className="artifact-well-empty-body">{webT("artifacts.well.body")}</p>
+          <EmptyState icon={<ArtifactsIcon size={24} />} title={webT("artifacts.list.empty")} description={webT("artifacts.well.body")} />
         </div>
       )}
       <V1Boundary data-right-panel-column="" data-artifacts-page-panel="" style={{ display: "flex", flex: panel.open ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>

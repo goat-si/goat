@@ -489,13 +489,14 @@ class Beta23Perf20HostAndCoreTest {
             assertTrue("The thread fills the window", visibility.isHidden)
             val send = listOf("Queue message", "Send message").first(screen::has)
             screen.click(send)
-            screen.settleUntil { screen.has(OutboxCopy.messageSaved()) }
-            assertTrue("Shown: ${screen.texts()}", screen.has(OutboxCopy.messageSaved()))
+            screen.settleUntil { screen.has("Waiting for connection") }
+            assertTrue("The message says that it waits: ${screen.texts()}", screen.has("Waiting for connection"))
+            assertFalse("Nothing says it a second time", screen.has(OutboxCopy.messageSaved()))
             bridge.fake.rpcResponder = { true to "{}" }
             connect(bridge, 1)
-            screen.settleUntil { !screen.has(OutboxCopy.messageSaved()) }
+            screen.settleUntil { !screen.has("Waiting for connection") }
             assertTrue(bridge.fake.sentRpcs.any { it.method == "send_input" && "Fly" in it.paramsJson })
-            assertFalse("The notice goes with the delivery", screen.has(OutboxCopy.messageSaved()))
+            assertFalse("It goes with the delivery", screen.has("Waiting for connection"))
         } finally {
             screen.close()
             list.cancel()

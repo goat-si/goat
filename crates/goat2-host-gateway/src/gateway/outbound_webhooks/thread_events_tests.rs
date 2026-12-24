@@ -123,6 +123,18 @@ fn thread_events() -> Vec<OutboundEvent> {
 }
 
 #[test]
+fn a_question_goes_out_without_mark_syntax_and_a_command_as_it_is() {
+    let summary = |kind: &str| {
+        let line = line(1, opened("req", kind, "echo :mark[now]{rank=1}"));
+        let events =
+            thread_events_for_line(&ThreadId::new("thr_1"), &card(), &line, T0, &no_redact);
+        events[0].data["summary"].clone()
+    };
+    assert_eq!(summary("question"), "echo now");
+    assert_eq!(summary("approval"), "echo :mark[now]{rank=1}");
+}
+
+#[test]
 fn general_thread_events_come_from_live_lines() {
     let events = thread_events();
     let kinds: Vec<_> = events.iter().map(|e| e.kind.as_str()).collect();

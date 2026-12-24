@@ -151,7 +151,15 @@ extension LiveGoatCoreClient: GoatSecondarySettingsClientProtocol {
     public func rescanGlobalSkills(
         environmentID: String, threadID: String? = nil, cwd: String? = nil, includeBuiltIn: Bool? = nil
     ) async throws -> GlobalSkillsInventorySnapshot {
+        try await rescanGlobalSkills(environmentID: environmentID, threadID: threadID, cwd: cwd, includeBuiltIn: includeBuiltIn, machine: nil)
+    }
+
+    /// `machine` is the computer of a thread behind this one.
+    func rescanGlobalSkills(
+        environmentID: String, threadID: String?, cwd: String? = nil, includeBuiltIn: Bool?, machine: [String: Any]?
+    ) async throws -> GlobalSkillsInventorySnapshot {
         var payload: [String: Any] = [:]
+        if let machine { payload["machine"] = machine }
         if let tid = threadID?.trimmingCharacters(in: .whitespacesAndNewlines), !tid.isEmpty { payload["threadId"] = Self.unwrapWireThreadID(tid) }
         if let cwd = cwd?.trimmingCharacters(in: .whitespacesAndNewlines), !cwd.isEmpty { payload["cwd"] = cwd }
         if let includeBuiltIn { payload["includeBuiltIn"] = includeBuiltIn }

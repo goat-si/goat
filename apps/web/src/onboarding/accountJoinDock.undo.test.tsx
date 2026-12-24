@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { accountHost, FINGERPRINT, hostClient, liveAccount, mount, NOW_MS, resetRecoveryStores, signedInAccount, tick, type AccountHost } from "../test/accountRecoveryKit.tsx";
 import { AccountJoinDock } from "./AccountJoinDock.tsx";
+import { approvalSlotRef } from "./approvalSlot.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const REQUEST = {
@@ -52,6 +53,19 @@ describe("undoing a denial", () => {
     expect(ui.find("[data-join-undo]")).not.toBeNull();
     await tick(200);
     expect(ui.find("[data-account-join-dock]")).toBeNull();
+  });
+
+  it("does not stay forever when a dialog takes the dock over while it is held", async () => {
+    await deny({ denied: () => [200, { denied: [DENIED] }] });
+    act(() => void ui.find("[data-join-undo-action]")?.focus());
+    const place = document.body.appendChild(document.createElement("div"));
+    let leave: (() => void) | undefined;
+    act(() => { leave = approvalSlotRef(place); });
+    expect(place.querySelector("[data-join-undo]")).not.toBeNull();
+    await tick(10_100);
+    expect(place.querySelector("[data-join-undo]")).toBeNull();
+    act(() => leave?.());
+    place.remove();
   });
 
   it("lifts the block, and the same computer's next request can be answered", async () => {

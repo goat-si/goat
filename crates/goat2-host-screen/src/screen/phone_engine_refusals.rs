@@ -645,14 +645,20 @@ pub(super) fn pause_refusal(
             "emergency_stop",
         ),
         Some(goat2_phone::PauseSource::SidecarTransition) => (
-            "Phone is paused by a sidecar transition lock (e.g. emulator teardown/reconnect); nothing was sent.",
-            "Resume the device in the Devices panel or reopen the emulator session, then call phone.observe() and phone.claimControl().",
+            "Phone is paused because the emulator, the simulator or its connection was interrupted; nothing was sent.",
+            "Call device.open for this device: a working emulator or simulator is resumed. If it stays paused, ask the person to click Resume in the Devices panel. Then call phone.observe() and phone.claimControl().",
             "sidecar_transition",
         ),
-        None => {
-            let (_, msg, step) = static_refusal_info(raw_code);
-            (msg, step, raw_code)
-        }
+        Some(goat2_phone::PauseSource::Unknown) => (
+            "Phone is paused, and GOAT does not know by whom; nothing was sent.",
+            "Treat it as a person's pause: ask the person to click Resume in the Devices panel, then call phone.observe() and phone.claimControl().",
+            "unknown",
+        ),
+        None => (
+            "The phone refused input as paused, but GOAT knows of no pause; nothing was sent.",
+            "Call phone.observe() and try once more. If it is refused again, call device.open for this device.",
+            raw_code,
+        ),
     };
     PhoneError::new("control_paused", message, Effect::NotSent)
         .with_next_step(next_step)

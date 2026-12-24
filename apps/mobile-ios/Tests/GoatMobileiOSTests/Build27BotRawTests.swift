@@ -24,8 +24,8 @@ final class Build27BotRawTests: XCTestCase {
 
     private func project(_ lines: [[String: Any]], earlier: [[String: Any]] = []) -> GoatBotChatSnapshot {
         GoatBotPageProjection.project(
-            pageJSON: LiveGoatCoreClientProjections.encodeJSON(["lines": lines]), activeMarkdownOverride: nil,
-            botID: "studio::goat", chatID: "chat", canOperate: true, earlierLines: earlier
+            pageJSON: LiveGoatCoreClientProjections.encodeJSON(["lines": earlier + lines]), activeMarkdownOverride: nil,
+            botID: "studio::goat", chatID: "chat", canOperate: true
         )
     }
 
@@ -134,7 +134,7 @@ final class Build27BotRawTests: XCTestCase {
     func testAResultStaysFoldedWhenThePageMovesPastItsReport() async throws {
         let reported = report("w", "Shipped."), line = notified("Deploy finished: Shipped.")
         XCTAssertEqual(project([line], earlier: [reported]).rows.first?.workResult?.threadID, "w")
-        XCTAssertEqual(project([line], earlier: [notified("x"), report("later", "Shipped.")]).rows.map(\.kind), [.bot], "a later report")
+        XCTAssertEqual(project([line], earlier: [report("later", "Shipped.")]).rows.map(\.kind), [.bot], "a later report")
 
         let folded = project([reported, line]).rows, raw = project([line]).rows
         XCTAssertEqual(raw.map(\.kind), [.bot])

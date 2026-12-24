@@ -93,7 +93,7 @@ describe("remote new-thread GOAT 1 parity", () => {
     // Must render GOAT 1's styled DraftHeroHeadline instead of raw "Run on mac-studio" + native <select>.
     expect(container.querySelector('select[aria-label="Project"]')).toBeNull();
     expect(container.textContent).not.toContain("Run on mac-studio");
-    expect(container.querySelector("h1")?.textContent).toContain("What should we work on?");
+    expect(container.querySelector("h1")?.textContent).toContain("What do you need done?");
     const trigger = container.querySelector<HTMLElement>("[data-draft-project-trigger]");
     expect(trigger).not.toBeNull();
     expect(trigger?.textContent).toContain("No project");
@@ -135,7 +135,7 @@ describe("remote new-thread GOAT 1 parity", () => {
     });
     expect(readNewThreadDraft().machine).toEqual({ nodeId: "mac-studio", name: "mac-studio" });
     expect(newThreadProject().id).toBe(GOAT2_SCRATCH_PROJECT_ID);
-    expect(container.querySelector("h1")?.textContent).toContain("What should we work on?");
+    expect(container.querySelector("h1")?.textContent).toContain("What do you need done?");
   });
 
   it("renders v1 BranchToolbarEnvModeSelector (not native Workspace select) for remote git projects and hides it for non-git projects", async () => {
@@ -173,7 +173,7 @@ describe("remote new-thread GOAT 1 parity", () => {
 
     expect(newThreadProject()).toMatchObject({ id: GOAT2_SCRATCH_PROJECT_ID, environmentId: "mac-studio" });
     await act(async () => root.render(<NewThreadHero />));
-    expect(container.querySelector("h1")?.textContent).toContain("What should we work on?");
+    expect(container.querySelector("h1")?.textContent).toContain("What do you need done?");
     expect(container.querySelector("[data-draft-project-trigger]")?.textContent).toContain("No project");
   });
 });

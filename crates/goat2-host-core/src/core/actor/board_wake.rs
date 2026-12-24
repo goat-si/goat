@@ -303,6 +303,7 @@ impl Actor {
             return Ok(InputAck {
                 input_id: q.input_id,
                 run_id: None,
+                repeated: false,
             });
         }
         let blocked_by_followup = pending.iter().any(thread_rules::is_followup_barrier);
@@ -370,16 +371,11 @@ impl Actor {
         let (thread, request) = (self.id.clone(), request.to_owned());
         let found = tokio::task::spawn_blocking(move || -> crate::store::StoreResult<_> {
             let lines = store.read_after(&thread, 0)?;
-            Ok(lines.into_iter().find_map(|line| match line.event {
-                LogEvent::InputAccepted(i) if i.client_request_id == request => Some(i.input_id),
-                _ => None,
-            }))
+            let input = thread_rules::accepted_input(lines, |i| i.client_request_id == request);
+            Ok(input.map(|i| InputAck::prior(i.input_id)))
         });
         match found.await {
-            Ok(Ok(id)) => Ok(id.map(|input_id| InputAck {
-                input_id,
-                run_id: None,
-            })),
+            Ok(Ok(ack)) => Ok(ack),
             _ => Err(Refusal::new(Reason::Internal, "failed to read wakes")),
         }
     }

@@ -51,7 +51,7 @@ function ProjectList({ client, items, activeThreadId, projects = [] }: {
             onOpenThread={noop} onPin={noop} onUnpin={noop} onReorderPinned={async () => true}
             onRename={noop} onSettle={noop} onUnsettle={noop} onSnooze={noop} onUnsnooze={noop}
             onSetAutoSettle={noop} onArchive={noop} onRegenerateTitle={noop} onDelete={noop}
-            onError={noop} onMarkRead={async () => true}
+            onError={noop} onMarkThreadsRead={async () => new Set<string>()}
           />
         </V1I18n>
       </HostProvider>

@@ -29,6 +29,8 @@ export function threadAppLinkUrl(base: ThreadLinkBase, threadId: string, machine
 export interface ThreadStartPath {
   readonly threadId: string;
   readonly machineId: string | null;
+  /** `?panel=1`: the thread opens with its right panel, holding the tab the opening page saved for it. */
+  readonly panel?: true;
   /** The address to leave in place of the link: the root with the page's other query parameters and hash. */
   readonly rest: string;
 }
@@ -47,8 +49,10 @@ export function parseThreadStartPath(loc: Pick<Location, "pathname" | "search" |
   const machines = params.getAll("machine");
   if (machines.length > 1) return null;
   params.delete("machine");
+  const panel = params.get("panel") === "1";
+  params.delete("panel");
   const query = params.toString();
-  return { threadId, machineId: machines[0] || null, rest: "/" + (query ? "?" + query : "") + loc.hash };
+  return { threadId, machineId: machines[0] || null, ...(panel ? { panel: true } : {}), rest: "/" + (query ? "?" + query : "") + loc.hash };
 }
 
 const CHANNEL_THREAD_HREF = /^goat2(?:-[a-z0-9]+)?:\/\/threads\/(?:([^/?#\s]+)\/)?([^/?#\s]+)\/?(?:\?machine=([^&#\s]+))?$/i;

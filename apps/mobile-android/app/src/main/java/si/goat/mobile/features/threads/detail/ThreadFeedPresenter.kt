@@ -314,11 +314,10 @@ object ThreadFeedPresenter {
             return
         }
         val expanded = id in disclosure.groups
-        val summary = if (live) {
+        val finished = if (live) null else summarizeThreadWork(visible)
+        val summary = finished?.summary ?: run {
             val last = active ?: visible.last()
             last.liveLabel ?: if (last.kind == ThreadFeedItemKind.REASONING) "Thinking" else last.label
-        } else {
-            summarizeThreadWork(visible).summary
         }
         val thought = visible.lastOrNull { it.kind == ThreadFeedItemKind.REASONING && it.isStreaming }
             ?.detail?.lineSequence()?.firstOrNull()?.trim()?.replace(THOUGHT_PREVIEW_TRIM_REGEX, "")
@@ -330,7 +329,7 @@ object ThreadFeedPresenter {
             "work-toggle:$id", id, visible, summary, expanded, live,
             visible.lastOrNull { it.kind.isToolLike }?.outcome == ThreadFeedActivityOutcome.FAILURE,
             thought, lineCounts,
-            threadWorkGlyph(visible),
+            threadWorkGlyph(visible), finished?.parts.orEmpty(),
         ))
         if (expanded) {
             visible.forEach { activity ->

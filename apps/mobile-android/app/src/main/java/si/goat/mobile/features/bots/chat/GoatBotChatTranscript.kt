@@ -28,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -37,6 +38,8 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.dismissKeyboardOnChatTouch
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.threads.detail.JumpToBottomPill
+import si.goat.mobile.features.threads.detail.ThreadFeedEndFollow
 import si.goat.mobile.features.threads.detail.dismissKeyboardOnTouch
 import si.goat.mobile.features.threads.find.ConversationFindMatch
 
@@ -162,6 +165,8 @@ internal fun GoatBotTranscript(
             listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= GOAT_BOT_END_SLOP_PX
         }
     }
+    val awayFromEndPx = with(LocalDensity.current) { ThreadFeedEndFollow.DEFAULT_THRESHOLD_DP.roundToPx() }
+    val isAwayFromEnd by remember(listState, awayFromEndPx) { derivedStateOf { ThreadFeedEndFollow.shouldShowJumpToBottom(listState, awayFromEndPx) } }
     LaunchedEffect(atEnd) {
         newBelow = reduceGoatBotNewBelow(newBelow, GoatBotNewBelowAction.Scroll(atEnd))
     }
@@ -401,6 +406,12 @@ internal fun GoatBotTranscript(
             )
         }
 
+        if (newBelow.pillCount == 0 && isAwayFromEnd) {
+            JumpToBottomPill(
+                onClick = { scope.launch { listState.animateScrollToItem(0) } },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(horizontal = 16.dp, vertical = 10.dp),
+            )
+        }
         if (newBelow.pillCount > 0) {
             GoatBotNewBelowPill(
                 count = newBelow.pillCount,

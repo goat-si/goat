@@ -12,12 +12,13 @@ import { hostHttpBase } from "../../host/hostHttpBase.ts";
 import { isHostedWeb } from "../../hosted/hostedHttp.ts";
 import { isHostedBrowserOrigin } from "../../hosted/hostedRuntime.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
+import { CARD_SURFACE, STRIP_SURFACE } from "../../cardSurface.ts";
 
 export const FONT = "var(--font-sans, system-ui, -apple-system, sans-serif)";
 export const INK = "var(--goat2-ink, #0D0D0D)";
 export const MUTED = "var(--goat2-muted, #5D5D5D)";
 export const FAINT = "var(--goat2-faint, #8F8F8F)";
-export const NEEDS_YOU = "var(--goat2-accent-blue, #0169CC)";
+export const NEEDS_YOU = "var(--signal-needs)";
 export const MONO = "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)";
 
 export const mText = (size: number, line: number, color: string, weight?: number): CSSProperties => ({
@@ -79,9 +80,7 @@ export function MetricCard({
   return (
     <div
       style={{
-        backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-        borderRadius: 12,
-        boxShadow: "var(--goat2-border, #EFEFEF) 0px 0px 0px 1px inset",
+        ...CARD_SURFACE,
         boxSizing: "border-box",
         display: "flex",
         flex: "1 1 0%",
@@ -336,15 +335,8 @@ function DirectModeRow({ client, lan, mode }: { readonly client: LanClient; read
             aria-label={title}
             data-machine-control="direct-mode"
             data-direct-mode={shown}
-            style={{
-              backgroundColor: "var(--goat2-surface-muted)",
-              borderRadius: 8,
-              boxShadow: "var(--goat2-border) 0px 0px 0px 1px inset",
-              boxSizing: "border-box",
-              display: "flex",
-              gap: 2,
-              padding: 2,
-            }}
+            className="goat2-segmented"
+            data-fill=""
           >
             {DIRECT_MODES.map((option) => {
               const selected = option === shown;
@@ -364,23 +356,7 @@ function DirectModeRow({ client, lan, mode }: { readonly client: LanClient; read
                   data-direct-mode-option={option}
                   onClick={() => void choose(option)}
                   onKeyDown={(event) => onKeyDown(event, option)}
-                  style={{
-                    all: "unset",
-                    ...mText(12, 16, selected ? INK : MUTED, selected ? 600 : 500),
-                    backgroundColor: selected ? "var(--goat2-surface)" : undefined,
-                    borderRadius: 6,
-                    boxShadow: selected ? "var(--goat2-border) 0px 0px 0px 1px inset" : undefined,
-                    cursor: optionLocked ? "default" : "pointer",
-                    flex: "1 1 0%",
-                    minWidth: 0,
-                    opacity: optionLocked && !selected ? 0.6 : 1,
-                    overflow: "hidden",
-                    paddingBlock: 6,
-                    paddingInline: 8,
-                    textAlign: "center",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}
+                  className="goat2-segment"
                 >
                   {webT(DIRECT_MODE_LABEL[option])}
                 </button>
@@ -443,13 +419,12 @@ export function OnThisMachineSection() {
 function MachineSection({ id, title, children }: { readonly id?: string; readonly title: string; readonly children: ReactNode }) {
   return (
     <section id={id} aria-label={title} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      <div style={{ alignItems: "center", display: "flex", height: 24 }}>
-        <div style={mText(13, 18, INK, 600)}>{title}</div>
+      <div style={{ alignItems: "center", display: "flex" }}>
+        <div style={{ ...mText(12, 16, MUTED, 500), paddingInline: 4 }}>{title}</div>
       </div>
       <div
         style={{
-          borderRadius: 12,
-          boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+          ...CARD_SURFACE,
           display: "flex",
           flexDirection: "column",
           overflow: "clip",
@@ -541,13 +516,12 @@ export function MachineSchedulingSection({
   const title = webT("settings.machines.scheduling.title");
   return (
     <section aria-label={title} data-machine-scheduling={known ? state : "reading"} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      <div style={{ alignItems: "center", display: "flex", height: 24 }}>
-        <div style={mText(13, 18, INK, 600)}>{title}</div>
+      <div style={{ alignItems: "center", display: "flex" }}>
+        <div style={{ ...mText(12, 16, MUTED, 500), paddingInline: 4 }}>{title}</div>
       </div>
       <div
         style={{
-          borderRadius: 12,
-          boxShadow: "var(--goat2-border) 0px 0px 0px 1px inset",
+          ...CARD_SURFACE,
           display: "flex",
           flexDirection: "column",
           overflow: "clip",
@@ -689,8 +663,7 @@ export function MachineDetailsDisclosure({
       aria-label={webT("settings.machines.details")}
       data-machine-details=""
       style={{
-        borderRadius: 12,
-        boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+        ...(open ? CARD_SURFACE : STRIP_SURFACE),
         display: "flex",
         flexDirection: "column",
         overflow: "clip",

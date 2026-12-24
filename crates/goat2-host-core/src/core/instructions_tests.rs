@@ -4,6 +4,10 @@ use super::catalog_index::groups::MCP_CATALOG_GROUPS;
 use super::framing::*;
 use super::*;
 use crate::skills::builtin::code_mode_skill_pointer;
+use crate::skills::builtin::{
+    PHONE_USE_SKILL_CORE, SCREEN_CODE_PHONE_RULE, SCREEN_CODE_SKILL_CORE, browser_skill_core,
+    computer_use_skill_core_for_current_os,
+};
 use goat2_contracts::{
     Actor, CreationSource, InputSource, ProviderOptionSelection, ProviderOptionSelectionValue,
     QueuedInput, ThreadId,

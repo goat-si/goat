@@ -395,6 +395,7 @@ function Exit-IfCancelled {
 $installDir = ''
 try {
   $installDir = Get-InstallDir
+  $registeredAtStart = Get-RegisteredDir
   Write-Log "waiting up to $TimeoutSeconds s for GOAT to exit (install folder: $installDir)"
   $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
 
@@ -448,6 +449,12 @@ try {
     exit 3
   }
 
+  # A person uninstalled GOAT while this helper waited for it to quit: installing now would bring it back.
+  if ((Get-RegisteredDir) -eq '' -and ($registeredAtStart -ne '' -or -not (Test-Path -LiteralPath $CurrentExe -PathType Leaf))) {
+    Write-Log 'GOAT was uninstalled while the update waited; nothing installed'
+    Release-Lock
+    exit 0
+  }
   $registered = Get-RegisteredDir
   $runningDir = [IO.Path]::GetDirectoryName($CurrentExe)
   $registeredOk = ($registered -eq '') -or [string]::Equals($registered.TrimEnd('\'), $runningDir.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)
@@ -607,7 +614,8 @@ try {
     Write-Log "the installer failed with exit code $code; the previous version stays installed"
     Write-Result -HelperExitCode 5 -Reason 'installer' -Dir $installDir -InstallerExitCode $code
     Release-Lock
-    Start-Previous
+    # 11: another setup or uninstall of this channel runs or just finished. Starting GOAT would hold the files it works on.
+    if ($code -ne 11) { Start-Previous }
     exit 5
   }
   $installedExe = [IO.Path]::Combine((Get-InstallDir), $ExeName)

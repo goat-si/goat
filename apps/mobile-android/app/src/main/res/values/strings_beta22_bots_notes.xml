@@ -58,7 +58,6 @@
     <string name="b22_bot_stop_silent">%1$s isn’t responding. The bot may still be working.</string>
     <string name="b22_bot_stop_again">Stop again</string>
     <string name="b22_bot_queued_waiting">Messages waiting for this turn: %1$d</string>
-    <string name="b22_bot_unsent_waiting">Unsent messages: %1$d. They go out when the computer is back.</string>
     <string name="b22_bot_no_other_work">No other work.</string>
     <string name="b22_bot_suggest_hide">Hide suggestion: %1$s</string>
 </resources>

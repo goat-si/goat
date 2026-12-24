@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
 import { HOME, OTHER, remoteTask, thread } from "./__tests__/launchFoldFixtures.ts";
-import { resolveThreadPriorityRank } from "./threadListPriority.ts";
+import { markPriorityRead, resolveThreadPriorityRank, withFoldedUnseen } from "./threadListPriority.ts";
 
 const unread = {
   notificationCompletedAt: "2026-10-27T11:00:00.000Z",
@@ -33,5 +34,37 @@ describe("resolveThreadPriorityRank", () => {
       });
     expect(rank(lane("running"))).toBe(1);
     expect(rank(lane("completed"), unread)).toBe(2);
+  });
+});
+
+describe("markPriorityRead", () => {
+  const key = (id: string) => scopedThreadKey(scopeThreadRef(HOME, thread(id).id));
+
+  it("marks every thread in one call and brings back the rows of the failed ones at once", async () => {
+    const [row, first, second, other] = [thread("row"), thread("first"), thread("second"), thread("other")];
+    const plan = withFoldedUnseen({ markRead: [other], releaseKeys: [key("other")] }, {
+      rows: [row, other],
+      unseenUnder: (rowKey) => (rowKey === key("row") ? [first, second] : []),
+      canOperate: () => true,
+      liftedOnly: () => true,
+    });
+    expect(plan.releaseKeys).toEqual([key("other"), key("row")]);
+    const release = vi.fn();
+    const restore = vi.fn();
+    const markRead = vi.fn(async () => [first, second, other]);
+    await markPriorityRead({ plan, release, restore, markRead });
+    expect(release.mock.calls).toEqual([[[key("other"), key("row")]]]);
+    expect(markRead.mock.calls).toEqual([[[other, first, second]]]);
+    // Two failed children of one row bring that row back once.
+    expect(restore.mock.calls).toEqual([[[key("row"), key("other")]]]);
+  });
+
+  it("restores nothing when every read was taken, and asks for none when there is nothing to read", async () => {
+    const restore = vi.fn();
+    const markRead = vi.fn(async () => []);
+    await markPriorityRead({ plan: { markRead: [thread("a")], releaseKeys: [] }, release: vi.fn(), restore, markRead });
+    await markPriorityRead({ plan: { markRead: [], releaseKeys: [key("a")] }, release: vi.fn(), restore, markRead });
+    expect(markRead).toHaveBeenCalledTimes(1);
+    expect(restore).not.toHaveBeenCalled();
   });
 });

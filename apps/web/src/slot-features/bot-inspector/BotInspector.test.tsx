@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Bot inspector redesign: centered 54px hero face + name (no subtitle or top-right Edit button), centered 3-way
+// Bot inspector redesign: centered 56px hero face + name (no subtitle or top-right Edit button), centered 3-way
 // segmented pill ([ Activity | Library | ⚙ ]) with roving-tabindex arrow/Home/End navigation, grouped rounded cards in
 // Activity with zero footnote prose underneath Computers and a quiet bottom collapsible Suggested section (collapsed by
 // default), lazy Library tab (D6), and inline Settings tab (Identity + Configuration cards).
@@ -24,11 +24,13 @@ const q = (root: ParentNode, sel: string) => root.querySelector<HTMLElement>(sel
 const qa = (root: ParentNode, sel: string) => [...root.querySelectorAll<HTMLElement>(sel)];
 
 describe("inspector hero header and 3-way segmented tabs", () => {
-  it("renders a centered hero with 54px face and name, omitting the role subtitle and top-right Edit button", async () => {
+  it("renders a centered hero with 56px face and name, omitting the role subtitle and top-right Edit button", async () => {
     const { container } = await mountBotHome();
     const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
     const hero = q(panel, "[data-inspector-hero]")!;
     expect(hero).not.toBeNull();
+    // From 56 px a face looks at the pointer.
+    expect(q(hero, "[data-face]")?.dataset.faceTier).toBe("hero");
     expect(q(hero, "h2")?.textContent).toBe("Reviewer");
     expect(q(hero, "[data-inspector-role]")).toBeNull();
     expect(q(hero, "[data-inspector-edit]")).toBeNull();
@@ -340,12 +342,13 @@ describe("Activity counts filter the lists (#7221)", () => {
     expect(bucket("running").getAttribute("aria-pressed")).toBe("false");
     expect(tasks()).toEqual(all);
 
-    // The one running task ends while its filter is on: the list must not stay empty behind a disabled count.
+    // The one running task ends while its filter is on: the list must not stay empty behind a count that is gone.
     await click(bucket("running"), "Running");
+    bucket("running").focus();
     const fake = host as unknown as { world: { threads: Record<string, unknown> }; touch(t: unknown, patch: unknown): void };
     await act(async () => { fake.touch(fake.world.threads["t-fix-empty"], { status: "idle", latestRunOutcome: "completed" }); });
-    await waitFor(() => bucket("running").disabled, "the empty Running count");
-    expect(bucket("running").getAttribute("aria-pressed")).toBe("false");
+    await waitFor(() => bucket("running") === null, "the empty Running count to leave");
+    await waitFor(() => (document.activeElement as HTMLElement | null)?.dataset.inspectorSection === "tasks", "the focus on the task list");
     expect(tasks().length).toBeGreaterThan(1);
   });
 
@@ -353,7 +356,7 @@ describe("Activity counts filter the lists (#7221)", () => {
     const { container, host } = await mountBotHome();
     const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
     const bucket = () => panel.querySelector<HTMLButtonElement>('button[data-bot-activity-bucket="running"]')!;
-    await waitFor(() => bucket() && !bucket().disabled, "the Running count");
+    await waitFor(bucket, "the Running count");
     await click(bucket(), "Running");
     await click(q(panel, '[data-inspector-tab="library"]'), "Library");
     const fake = host as unknown as { world: { threads: Record<string, unknown> }; touch(t: unknown, patch: unknown): void };
@@ -361,7 +364,7 @@ describe("Activity counts filter the lists (#7221)", () => {
     await flush(100);
     expect(q(panel, '[data-inspector-tab="library"]')!.getAttribute("aria-selected")).toBe("true");
     await click(q(panel, '[data-inspector-tab="activity"]'), "Activity");
-    expect(bucket().disabled).toBe(true);
-    expect(bucket().getAttribute("aria-pressed")).toBe("false");
+    expect(bucket()).toBeNull();
+    expect(qa(panel, "[data-task]").length).toBeGreaterThan(1);
   });
 });

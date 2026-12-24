@@ -318,15 +318,17 @@ final class BotFaceOnScreenTests: XCTestCase {
 
     /// A working face that just turned in full would turn again on every return with a new engine.
     func testAFaceThatComesBackDoesNotTurnInFullAgain() throws {
-        func turns(_ view: BotFaceMotionUIView, seconds: Double) -> Bool {
-            var widest: CGFloat = 0, narrowest = CGFloat.infinity
+        /// The eyes are away only while the back of the head shows. The outline does not tell: a hop or a headbutt changes
+        /// its width as much as a turn does.
+        func turns(_ view: BotFaceMotionUIView, seconds: Double) throws -> Bool {
+            // The picture's one shape layer besides the head and the front parts.
+            let eyes = try XCTUnwrap(view.layer.sublayers?.first?.sublayers?.lazy.compactMap { $0 as? CAShapeLayer }.first)
+            var wereAway = false
             for _ in 0..<Int(seconds * 60) {
                 view.advanceForTests(1000 / 60)
-                let width = view.outlineForTests.width
-                widest = max(widest, width)
-                narrowest = min(narrowest, width)
+                if eyes.path?.isEmpty ?? true { wereAway = true }
             }
-            return narrowest < widest * 0.75
+            return wereAway
         }
         window.rootViewController = UIViewController()
         window.makeKeyAndVisible()
@@ -337,12 +339,12 @@ final class BotFaceOnScreenTests: XCTestCase {
             )
             let first = BotFaceMotionUIView(face, id: id)
             window.addSubview(first)
-            guard turns(first, seconds: 2) else { first.removeFromSuperview(); continue }
+            guard try turns(first, seconds: 2) else { first.removeFromSuperview(); continue }
             early += 1
             first.removeFromSuperview()
             let second = BotFaceMotionUIView(face, id: id)
             window.addSubview(second)
-            if turns(second, seconds: 2) { again += 1 }
+            if try turns(second, seconds: 2) { again += 1 }
             second.removeFromSuperview()
         }
         XCTAssertGreaterThan(early, 5)

@@ -195,7 +195,7 @@ struct GoatBotComposerBar: View {
                 ) {
                     attachSlot
                     field
-                    modelPillButton(iconOnly: !isExpanded)
+                    modelPillButton
                     HStack(spacing: 0) {
                         dictationControl
                         trailingAction
@@ -438,38 +438,16 @@ struct GoatBotComposerBar: View {
         }
     }
 
-    /// RN GoatBotModelPill (`iconOnly` in 1-row compact capsule, provider glyph + model label in 2-row expanded):
-    /// matches `ThreadComposerBarView.modelPickerTrigger(iconOnly:)`. Opens the Model/Effort Picker sheet.
-    private func modelPillButton(iconOnly: Bool) -> some View {
+    /// Opens the model and effort picker. The same button as in a thread's composer.
+    private var modelPillButton: some View {
         let enabled = viewModel.canOpenModelPicker
-        let modelText = viewModel.activeModelLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let label = modelText.flatMap { $0.isEmpty ? nil : BotL10n.chooseModelCurrent($0, copyLocale) } ?? BotL10n.chooseModel(copyLocale)
+        let phrase = viewModel.activeModelPhrase
+        let words = viewModel.activeModelLabel == nil ? nil : phrase?.spokenWords
+        let label = words.map { BotL10n.chooseModelCurrent($0, copyLocale) } ?? BotL10n.chooseModel(copyLocale)
         return Button {
             viewModel.presentModelPicker()
         } label: {
-            HStack(spacing: 4) {
-                GoatProviderGlyph(
-                    provider: viewModel.activeProviderID,
-                    size: 16,
-                    renderingMode: .monochrome,
-                    decorative: true
-                )
-                .foregroundStyle(palette.icon.color)
-                if !iconOnly, let modelText, !modelText.isEmpty {
-                    Text(modelText)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(palette.iconMuted.color)
-                    .accessibilityHidden(true)
-            }
-            .padding(.horizontal, iconOnly ? 6 : 8)
-            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-            .contentShape(Rectangle())
+            ComposerRailPhraseView(phrase: phrase)
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
