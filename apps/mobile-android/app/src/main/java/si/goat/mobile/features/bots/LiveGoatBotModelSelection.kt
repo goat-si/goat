@@ -270,8 +270,10 @@ internal object LiveGoatBotModelSelection {
     /**
      * The one account that has [modelId], when the chosen account belongs to another provider: a switch from Claude to a Codex
      * model can still carry the old account. Another account of the same provider is never taken; it has its own sign-in and limits.
+     * Only for a switch: with a model of [current] the person kept the model, and "default" names a different model per provider.
      */
-    private fun otherProviderOf(instanceId: String, modelId: String, available: List<ComposerModelOption>): ComposerModelOption? {
+    private fun otherProviderOf(instanceId: String, modelId: String, available: List<ComposerModelOption>, current: Set<String>): ComposerModelOption? {
+        if (modelId in current || modelId.equals("default", ignoreCase = true)) return null
         val driver = available.firstOrNull { it.providerInstanceId == instanceId }?.providerDriver ?: return null
         return available.filter { it.id == modelId }.singleOrNull()?.takeIf { it.providerDriver != null && it.providerDriver != driver }
     }
@@ -303,7 +305,11 @@ internal object LiveGoatBotModelSelection {
         }
         val requestedInst = selection.providerInstanceId?.takeIf { it.isNotBlank() }
         val resolvedOption = if (requestedInst != null) {
-            selection.optionIn(available) ?: otherProviderOf(requestedInst, modelId, available)
+            val current = setOfNotNull(
+                (profile?.parsedModel ?: parseBotModelSelectionJson(profile?.modelJson))?.modelId,
+                rawTid?.let { runtime.frames.threadModels.current(HostScopedThreadId.format(route.effectiveEnvId, it)).modelId },
+            )
+            selection.optionIn(available) ?: otherProviderOf(requestedInst, modelId, available, current)
         } else {
             ComposerModelOption.resolve(available, modelId)
         }

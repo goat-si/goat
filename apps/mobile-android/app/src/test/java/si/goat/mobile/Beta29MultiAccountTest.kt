@@ -40,6 +40,7 @@ import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.bots.BotTargetRoute
 import si.goat.mobile.features.bots.LiveGoatBotModelSelection
+import si.goat.mobile.features.bots.parseLiveBotProfile
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
@@ -264,6 +265,31 @@ class Beta29MultiAccountTest {
         assertTrue("nothing goes out for the sibling", bridge.sentRpcs.none { it.method == "change_thread" })
         runCatching { change("codex-2") }
         assertEquals("codex-2", JSONObject(bridge.sentRpcs.single { it.method == "change_thread" }.paramsJson).getJSONObject("modelSelection").getString("instanceId"))
+    }
+
+    @Test
+    fun aStaleAccountIsCorrectedOnlyWhenTheModelWasSwitched() = runTest {
+        suspend fun sentAccount(running: String, chosen: String): String? {
+            val bridge = FakeNativeClientBridge()
+            val live = LiveGoatCoreClient(penChannel = PenChannel.RELEASE, bridge = bridge, ioDispatcher = UnconfinedTestDispatcher(testScheduler), alertContext = context)
+            bridge.emitInboundFrame("env-1", "sock-1", """{"type":"phone_hello","environmentId":"env-1","label":"Mac","hello":{"capabilities":[]}}""")
+            val list = frame(provider("claudeAgent", "claudeAgent", "Claude", models = listOf("opus")), provider("pi", "pi", "Pi", models = listOf("shared", "default")))
+            bridge.emitInboundFrame("env-1", "sock-1", list.toString())
+            runCurrent()
+            // buildResult needs a bot session; what matters here is the frame that was sent before it.
+            runCatching { LiveGoatBotModelSelection.performSelectModel(
+                selection = ComposerSelection(modelId = chosen, modelLabel = chosen, effort = "High", providerInstanceId = "claudeAgent"),
+                route = BotTargetRoute("env-1", targetNodeId = null, isRemoteHub = false, expectedPoolOwner = null, hostStatus = null),
+                profile = checkNotNull(parseLiveBotProfile(JSONObject().put("botId", "goat").put("role", "main").put("name", "GOAT").put("sessionThreadId", "thr-main").put("defaultModelSelection", JSONObject().put("instanceId", "claudeAgent").put("model", running)))),
+                botKey = "goat", rawTid = "thr-1", isPrimarySessionThread = false, available = live.runtime.frames.usageAndCatalog.availableModels("env-1"),
+                runtime = live.runtime, generationCounter = AtomicLong(), freshCid = { "c" }, onCacheRemoteProfile = {}, onSetOverride = {},
+                onClearOverrideIfGeneration = {}, onSetDeferred = {}, pendingOverride = null, relayedModeRefusal = { "" }, buildResult = { error("not needed") },
+            ) }
+            return bridge.sentRpcs.firstOrNull { it.method == "change_thread" }?.let { JSONObject(it.paramsJson).getJSONObject("modelSelection").getString("instanceId") }
+        }
+        assertEquals("a switch to a model only Pi has", "pi", sentAccount("opus", "shared"))
+        assertNull("only the effort changed", sentAccount("shared", "shared"))
+        assertNull("every provider has its own default", sentAccount("opus", "default"))
     }
 
     @Test

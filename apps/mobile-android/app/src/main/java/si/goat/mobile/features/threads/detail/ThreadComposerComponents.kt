@@ -701,7 +701,8 @@ internal fun ComposerModelChip(
                 modifier = Modifier.weight(1f, fill = false).widthIn(max = 168.dp),
             )
             accountName?.let {
-                ProviderAccountPill(it, content = colors.foregroundMuted, container = colors.groupedCard, modifier = Modifier.weight(1f, fill = false))
+                // Measured before the model name, which then gets all the room a short account name leaves.
+                ProviderAccountPill(it, content = colors.foregroundMuted, container = colors.groupedCard, modifier = Modifier.widthIn(max = 80.dp))
             }
             if (indicators.persistent) {
                 Icon(

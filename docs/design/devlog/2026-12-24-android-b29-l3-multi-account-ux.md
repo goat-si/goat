@@ -31,7 +31,7 @@ The origin thread decided on 2026-12-24 to leave the host policy alone. Everythi
 - **A sibling's name is never borrowed.** `ComposerModelOption.resolve` can answer with the same model of another account. `accountIn` then shows no
   account name or dot.
 - **A bot keeps its account.** Changing only the effort could save a bot to `codex-2` when `codex` no longer listed its model. A chosen account is now
-  replaced only when the one account with the model belongs to another provider, which is a stale id after a switch.
+  replaced only when the person switched to a model that one account of another provider has, which is a stale id after a switch.
 - **Adding.** The id stays with the dialog, so a retry after a lost answer writes the same account. An id that somebody else took is left alone. Then the
   app waits up to 15 seconds for the account to be listed and starts its sign-in.
 - **Cancelling the sign-in keeps the new account.** The desktop app deletes it. On the phone it stays in the list with its own Remove.
@@ -55,8 +55,8 @@ String resources belong to AND-B29-L2, so these show in English until they are a
 - `Use account %1$s` (screen reader label, `ModelPickerAccounts.kt`)
 
 ## Checks
-- `:app:testPreviewDebugUnitTest` on JDK 17: tests 5077 skipped 20 failures 0 errors 0.
-- `Beta29MultiAccountTest` (16) and `Beta29ProviderAccountManagementTest` (14). Before the review fixes, with six behaviours broken on purpose (driver first, borrowed account,
+- `:app:testPreviewDebugUnitTest` on JDK 17: tests 5078 skipped 20 failures 0 errors 0.
+- `Beta29MultiAccountTest` (17) and `Beta29ProviderAccountManagementTest` (14). Before the review fixes, with six behaviours broken on purpose (driver first, borrowed account,
   tab key, on/off state, first account, capability) 9 of the 26 tests at that point failed.
 - Headless renders of the picker, composers and Settings in Light and Dark were looked at. They showed a white ring on the selected chip, now fixed.
 - `node scripts/check-native-mobile-ratchets.ts --android` and `node scripts/check-discipline.ts` on the commit: 0 findings.
@@ -68,3 +68,9 @@ Plan audit (two rounds): four High findings on stale colours, a borrowed account
 
 Code review round 1 (Opus 5.6, high): no P0, one P1, three P2, four P3. All are fixed with tests except one half of a P3: a picked colour is
 cleared when an account is added or removed on this phone, not when an id is missing from a list, because one short list would then lose the colour.
+
+Code review round 2: approved, no P0 or P1. Its P2 (the exception above also applied when only the effort changed) and its P3 (a short account name took
+room from the model name) are fixed, the P2 with a test. No third round was run on those two fixes.
+
+`fix1_3_4_composeUiRendersMarkdownSingleRowHeaderCustomFacesAndRealModelPicker` failed once here and once for the reviewer while the machine was
+under load. It waits at most 10 seconds for a picture to decode. It passed in every rerun and in all three full runs.
