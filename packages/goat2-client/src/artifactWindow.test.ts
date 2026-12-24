@@ -35,6 +35,7 @@ function harness(status: Record<string, unknown> = { artifacts: true, remoteArti
       lists.push(frame);
       return new Promise((resolve) => answers.push(resolve));
     },
+    { setTimeout: () => null, clearTimeout: () => {} },
   );
   let publishes = 0;
   controller.watch(() => { publishes += 1; });
@@ -214,7 +215,7 @@ describe("artifact windows", () => {
     const h = harness();
     h.controller.useWindow(null, T1, () => {});
     await h.fail(0, "No answer");
-    expect(h.view()).toEqual({ status: "unavailable", artifacts: [], hasMore: false, reading: false, message: "No answer" });
+    expect(h.view()).toEqual({ status: "unavailable", artifacts: [], hasMore: false, reading: false, message: "No answer", reason: "timeout" });
     h.controller.loadMore(null, T1);
     expect(h.view()).toMatchObject({ status: "loading", reading: true, message: null });
     await h.fail(1, "Still none");

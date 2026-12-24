@@ -3,6 +3,7 @@
 // belong to it come from its ArtifactPageSource. ArtifactsFeedController (artifactsFeed.ts) owns the subscription the
 // live changes arrive on and says when to start over. A window no view holds is forgotten.
 import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
+import type { ArtifactQueryRequest } from "./artifactLibrary.ts";
 import { sameRecord } from "./artifactRecordHolds.ts";
 import type { CommandResult } from "./wire.ts";
 
@@ -15,6 +16,9 @@ export interface ArtifactListRequest {
   readonly machine?: MachineRef;
 }
 
+/** The commands a page can come from. */
+export type ArtifactPageRequest = ArtifactListRequest | ArtifactQueryRequest;
+
 export interface ArtifactPage {
   readonly artifacts: readonly ArtifactRecord[];
   /** Asks for the page after this one; null on the last page. */
@@ -26,7 +30,7 @@ export interface ArtifactPageSource {
   /** Names the filter and the order: views of one machine whose sources have the same key share one window. */
   readonly key: string;
   /** The page after this cursor; null for the first page. */
-  request(machine: MachineRef | null, cursor: string | null): ArtifactListRequest;
+  request(machine: MachineRef | null, cursor: string | null): ArtifactPageRequest;
   page(result: CommandResult): ArtifactPage;
   matches(artifact: ArtifactRecord): boolean;
   /** The order the pages come in. */
@@ -43,6 +47,8 @@ export interface ArtifactWindowView {
   readonly reading: boolean;
   /** Why the window is unavailable or, while it is ready, why the last page could not be read. */
   readonly message: string | null;
+  /** The reason code the last page failed with. */
+  readonly reason?: string | undefined;
 }
 
 export const EMPTY_ARTIFACT_WINDOW: ArtifactWindowView = { status: "loading", artifacts: [], hasMore: false, reading: false, message: null };
@@ -72,7 +78,7 @@ export function threadArtifactSource(threadId: string): ArtifactPageSource {
   };
 }
 
-type Read = (request: ArtifactListRequest) => Promise<CommandResult>;
+type Read = (request: ArtifactPageRequest) => Promise<CommandResult>;
 
 /** What the feed last said about an artifact while a page was on its way. */
 interface Heard {
@@ -121,7 +127,7 @@ class ArtifactWindow {
   unavailable(message: string | null): void {
     this.live = false;
     this.read = null;
-    this.show({ ...this.view, status: "unavailable", reading: false, message });
+    this.show({ ...this.view, status: "unavailable", reading: false, message, reason: undefined });
   }
 
   /** Reads the next page, or again the one that failed; nothing while a page is on its way or after the last one. */
@@ -162,7 +168,7 @@ class ArtifactWindow {
     if (this.read !== heard) return;
     this.read = null;
     if (!result.ok) {
-      this.show({ ...this.view, status: first ? "unavailable" : this.view.status, reading: false, message: result.error?.message || "The artifacts could not be read." });
+      this.show({ ...this.view, status: first ? "unavailable" : this.view.status, reading: false, message: result.error?.message || "The artifacts could not be read.", reason: result.error?.reason });
       return;
     }
     const page = this.source.page(result);
@@ -173,7 +179,7 @@ class ArtifactWindow {
     // A page that names itself as the next one would be read forever.
     this.cursor = !first && page.nextCursor === this.cursor ? null : page.nextCursor;
     this.merge(page, heard);
-    this.showRows({ status: "ready", reading: false, message: null });
+    this.showRows({ status: "ready", reading: false, message: null, reason: undefined });
   }
 
   /** Adds a page to the rows. The feed is newer than the page unless the page's record says otherwise. */
@@ -185,7 +191,8 @@ class ArtifactWindow {
       if (said?.deleted) continue;
       const live = this.rows.get(id) ?? said?.artifact;
       const record = live && live.updatedAtMs >= artifact.updatedAtMs ? live : artifact;
-      if (this.source.matches(record)) this.rows.set(id, record);
+      // The host chose the page's records; only what the feed said later is checked here.
+      if (record === artifact || this.source.matches(record)) this.rows.set(id, record);
       else this.rows.delete(id);
     }
     // Made or changed while the page was read, and not in it: only what the loaded range now covers.

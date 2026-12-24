@@ -24,6 +24,7 @@ function harness(pages: Array<{ artifacts: ArtifactRecord[]; nextCursor?: string
     (p) => p + "-" + ++n,
     { watch: (cb) => { statusCb = cb; return () => { statusCb = null; }; } },
     (frame) => { if (frame.type === "artifact_list") lists.push(frame); return new Promise((resolve) => pending.push(resolve)); },
+    { setTimeout: () => null, clearTimeout: () => {} },
   );
   let feed: ArtifactsFeed | null = null;
   controller.watch((f) => { feed = f; });
