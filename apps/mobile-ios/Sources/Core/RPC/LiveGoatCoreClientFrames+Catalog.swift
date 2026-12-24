@@ -22,7 +22,12 @@ final class LiveHostCatalogStore: @unchecked Sendable {
     private var remoteGateFlagsByEnv: [String: MobileWireRemoteCommandGateFlags] = [:]
     private var authoritativeGateStatusEnvs: Set<String> = []
     private var remoteSubCapsByEnv: [String: MobileWireRemoteSubscriptionCapabilities] = [:]
+    private var providerAccountsByEnv: [String: [ProviderCatalogAccount]] = [:]
+    private var accountSettingsByEnv: [String: ProviderAccountSettings] = [:]
+    let accents: ProviderAccentStore
     let providerSlashStore = LiveProviderSlashCommandsStore()
+
+    init(accents: ProviderAccentStore = .shared) { self.accents = accents }
 
     private static let remoteGateWireKeys: [String] = [
         "remotePanels", "remoteSettings", "remoteStorage", "remoteProviderSetup", "remoteProviderFlows",
@@ -49,6 +54,8 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             remoteGateFlagsByEnv.removeValue(forKey: environmentID)
             authoritativeGateStatusEnvs.remove(environmentID)
             remoteSubCapsByEnv.removeValue(forKey: environmentID)
+            providerAccountsByEnv.removeValue(forKey: environmentID)
+            accountSettingsByEnv.removeValue(forKey: environmentID)
             composerConfigBaselineByScopedThread = composerConfigBaselineByScopedThread.filter { !$0.key.hasPrefix(scopedPrefix) }
             let remaining = Set(fleetPeersByTransport.values.flatMap(\.keys))
             for node in openedFleetProjectsOrder where !remaining.contains(node) { openedFleetProjectsByNodeID.removeValue(forKey: node) }
@@ -277,6 +284,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             let instanceID = Self.nonEmpty(provider["instanceId"]) ?? Self.nonEmpty(provider["driver"]) ?? ""
             let driver = Self.nonEmpty(provider["driver"]) ?? instanceID
             let label = Self.nonEmpty(provider["displayName"]) ?? driver.capitalized
+            let accountLabel = ProviderAccountIdentity.accountLabel(entry: provider)
             let showsToggle = (provider["showInteractionModeToggle"] as? Bool) ?? false
             let rawModels = ((provider["probe"] as? [String: Any])?["models"] as? [[String: Any]]) ?? (provider["models"] as? [[String: Any]]) ?? []
             let supportedModes = Self.parseRuntimeModes(provider["capabilityManifest"] as? [String: Any])
@@ -300,7 +308,8 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                     supportedRuntimeModes: supportedModes, showsInteractionModeToggle: showsToggle, isDefault: isDefault,
                     subtitle: availability.note(provider: label, locale: GoatL10n.activeLocale) ?? Self.nonEmpty(rawModel["subProvider"]) ?? Self.nonEmpty(rawModel["subtitle"]) ?? Self.nonEmpty(rawModel["subProviderLabel"]),
                     isLegacy: (rawModel["isLegacy"] as? Bool) ?? false, isHidden: (rawModel["isHidden"] as? Bool) ?? false,
-                    canHide: (rawModel["canHide"] as? Bool) ?? true, isUnavailable: availability != .ready || (rawModel["isUnavailable"] as? Bool) ?? false
+                    canHide: (rawModel["canHide"] as? Bool) ?? true, isUnavailable: availability != .ready || (rawModel["isUnavailable"] as? Bool) ?? false,
+                    providerDriver: driver.isEmpty ? nil : driver, providerAccountLabel: accountLabel
                 )
                 models.append(option)
                 let mTraits = ComposerModelTraits(effortLevels: supportsReasoning ? ReasoningEffortLevel.allCases : [], defaultEffort: supportsReasoning ? .high : nil, isDefault: isDefault)
@@ -308,9 +317,11 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                 if traits[slug] == nil { traits[slug] = mTraits }
             }
         }
-        let nextModels = NewTaskEnvironmentModels(models: models, traits: traits)
         let slashChanged = providerSlashStore.updateProviders(from: root, environmentID: environmentID)
+        let accounts = ProviderCatalogAccount.list(from: listed)
         return lock.withLock {
+            providerAccountsByEnv[targetEnv] = accounts
+            let nextModels = NewTaskEnvironmentModels(models: presentedModels(models, environmentID: targetEnv), traits: traits)
             let changed = modelsByEnv[targetEnv] != nextModels
                 || providerInstanceByEnvAndModel[targetEnv] != instanceMap
                 || providerInstancesByEnvAndModel[targetEnv] != instancesByModel
@@ -319,6 +330,48 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             providerInstancesByEnvAndModel[targetEnv] = instancesByModel
             return changed || slashChanged
         }
+    }
+
+    /// Adds colour, place and pause to the models. Call with `lock` held.
+    private func presentedModels(_ models: [ComposerModelOption], environmentID: String) -> [ComposerModelOption] {
+        let accounts = providerAccountsByEnv[environmentID] ?? []
+        // A machine paired with the phone keeps one set of colours, also when a hub names it by its node id.
+        let owner = localNodeIDsByTransport.first { $0.value.contains(environmentID) }?.key ?? environmentID
+        return ProviderCatalogPresentation.apply(
+            to: models, accounts: accounts, settings: accountSettingsByEnv[environmentID] ?? ProviderAccountSettings(),
+            accents: accents.accents(environmentID: owner, accounts: accounts.map {
+                .init(instanceID: $0.instanceID, driver: $0.driver, hostAccent: $0.hostAccent)
+            })
+        )
+    }
+
+    /// Shows a changed colour, order or pause without a new providers frame.
+    @discardableResult
+    func refreshProviderPresentation() -> Bool {
+        lock.withLock {
+            var changed = false
+            for (environmentID, current) in modelsByEnv {
+                let next = NewTaskEnvironmentModels(models: presentedModels(current.models, environmentID: environmentID), traits: current.traits)
+                guard next != current else { continue }
+                modelsByEnv[environmentID] = next
+                changed = true
+            }
+            return changed
+        }
+    }
+
+    /// Reads the account order and pauses of a settings frame, for the machine it names.
+    @discardableResult
+    func updateAccountSettings(from root: [String: Any], environmentID: String) -> Bool {
+        guard let settings = root["settings"] as? [String: Any] else { return false }
+        let targetEnv = Self.nonEmpty((root["machine"] as? [String: Any])?["nodeId"]) ?? environmentID
+        let next = ProviderAccountSettings(settings: settings)
+        let isNew = lock.withLock {
+            let isNew = (accountSettingsByEnv[targetEnv] ?? ProviderAccountSettings()) != next
+            accountSettingsByEnv[targetEnv] = next
+            return isNew
+        }
+        return isNew && refreshProviderPresentation()
     }
 
     @discardableResult
