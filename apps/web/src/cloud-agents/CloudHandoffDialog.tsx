@@ -51,8 +51,8 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
   const [reads, setReads] = useState(0);
   // null: the files that are safe to send, as the dialog proposes them.
   const [chosen, setChosen] = useState<ReadonlySet<string> | null>(null);
-  /** Files Git does not take. They are not proposed again. */
-  const [refused, setRefused] = useState<ReadonlySet<string>>(NO_PATHS);
+  /** Files a person left out, and files Git does not take. A new look does not propose them again. */
+  const [leftOut, setLeftOut] = useState<ReadonlySet<string>>(NO_PATHS);
   /** The commit is made and only its push is missing. The list is locked then. null: the list as it is shown. */
   const [resume, setResume] = useState<HandoffResume | null>(null);
   const [secrets, setSecrets] = useState(false);
@@ -85,7 +85,7 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
   const root = read?.root ?? checkout.cwd;
   const preview = read?.preview ?? null;
   const unread = !folder.done || read ? null : folder.error instanceof Error ? folder.error.message : t("cloudAgents.handoff.gitFailed");
-  const selected = chosen ?? (preview ? new Set([...safeSelection(preview)].filter((path) => !refused.has(path))) : NO_PATHS);
+  const selected = chosen ?? (preview ? new Set([...safeSelection(preview)].filter((path) => !leftOut.has(path))) : NO_PATHS);
   // Whether the shown account reaches the repository, before anything can be pushed for it.
   const access = useCloudRead(target ? request : null, "access:" + targetKey + ":" + asks, async () =>
     target ? askGate(client, target, checkout.remoteUrl ? { remoteUrl: checkout.remoteUrl } : {}, false) : null);
@@ -155,7 +155,8 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
         if (!next && !untouched) {
           // What was chosen and confirmed was for another folder than this one, or nobody knows what else is in it by now.
           if (resume || !now || here === branch) setBranch(newBranch());
-          setRefused(new Set([...refused, ...missed]));
+          const unticked = preview.files.filter((file) => !file.unlisted).map((file) => file.path);
+          setLeftOut(new Set([...[...leftOut, ...unticked].filter((path) => !selected.has(path)), ...missed]));
           setChosen(null);
           setSecrets(false);
           setCommits(false);

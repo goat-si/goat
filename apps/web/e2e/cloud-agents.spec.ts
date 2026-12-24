@@ -265,6 +265,63 @@ test("a file unticked after a step that never began is not pushed", async ({ bro
   await done();
 });
 
+test("an unticked file stays unticked when the list is read again, until a person ticks it", async ({ browser }) => {
+  const { page, done } = await open(browser, "light");
+  const notes = { path: "customer-notes.txt", insertions: 4, deletions: 0 };
+  await patch(page, { files: [{ path: "a.ts", insertions: 1, deletions: 0 }, notes] });
+  const dialog = await openHandoff(page, "Tidy up");
+  const push = dialog.locator("[data-cloud-handoff-push]");
+  const box = (file: string) => dialog.locator('[data-cloud-handoff-file="' + file + '"]').getByRole("checkbox");
+  const confirm = dialog.locator('[data-cloud-handoff-confirm="commits"]').getByRole("checkbox");
+  const sent = async () => (await seen(page)).filter((frame) => frame.action === "commit_push").map((frame) => frame.filePaths);
+  await box("customer-notes.txt").click();
+  await patch(page, { refusals: { after_branch: refusal("The pre-commit hook refused this commit.") } });
+  await push.click();
+  await expect(dialog.locator("[data-cloud-handoff-trouble]")).toContainText("pre-commit hook");
+  await expect(confirm).toBeVisible();
+  await expect(box("a.ts")).toBeChecked();
+  await expect(box("customer-notes.txt")).not.toBeChecked();
+  await expect(dialog.locator("[data-cloud-handoff-count]")).toHaveText("1 of 2 files");
+
+  // The folder changes before the next try. A new file is proposed as usual, and the unticked one is still left out.
+  await patch(page, { files: [{ path: "a.ts", insertions: 1, deletions: 0 }, { path: "b.ts", insertions: 2, deletions: 0 }, notes], unpushed: 1 });
+  await confirm.click();
+  await push.click();
+  await expect(dialog.locator("[data-cloud-handoff-trouble]")).toContainText("The folder changed since you looked");
+  await expect(box("b.ts")).toBeChecked();
+  await expect(box("customer-notes.txt")).not.toBeChecked();
+  expect(await sent()).toEqual([["a.ts"]]);
+
+  // Ticked on purpose, it is chosen like any other file, also after one more refused commit.
+  await box("customer-notes.txt").click();
+  await box("b.ts").click();
+  await confirm.click();
+  await patch(page, { refusals: { after_branch: refusal("The pre-commit hook refused this commit.") } });
+  await push.click();
+  await expect(dialog.locator("[data-cloud-handoff-trouble]")).toContainText("pre-commit hook");
+  await expect(box("customer-notes.txt")).toBeChecked();
+  await expect(box("b.ts")).not.toBeChecked();
+  await confirm.click();
+  await push.click();
+  await expect(page.locator('[data-cloud-handoff="done"]')).toBeVisible();
+  expect((await sent()).at(-1)).toEqual(["a.ts", "customer-notes.txt"]);
+  await done();
+});
+
+test("a file left out before a refused commit is not pushed by the next try", async ({ browser }) => {
+  const { page, done } = await open(browser, "light");
+  await patch(page, { files: [{ path: "a.ts", insertions: 1, deletions: 0 }, { path: "customer-notes.txt", insertions: 4, deletions: 0 }] });
+  const dialog = await openHandoff(page, "Tidy up");
+  await dialog.locator('[data-cloud-handoff-file="customer-notes.txt"]').getByRole("checkbox").click();
+  await patch(page, { refusals: { after_branch: refusal("The pre-commit hook refused this commit.") } });
+  await dialog.locator("[data-cloud-handoff-push]").click();
+  await dialog.locator('[data-cloud-handoff-confirm="commits"]').getByRole("checkbox").click();
+  await dialog.locator("[data-cloud-handoff-push]").click();
+  await expect(page.locator('[data-cloud-handoff="done"]')).toBeVisible();
+  expect((await seen(page)).filter((frame) => frame.action === "commit_push").map((frame) => frame.filePaths)).toEqual([["a.ts"], ["a.ts"]]);
+  await done();
+});
+
 test("switching back and trying again never run together", async ({ browser }) => {
   const { page, done } = await open(browser, "light");
   await patch(page, { files: [{ path: "a.ts", insertions: 1, deletions: 0 }] });

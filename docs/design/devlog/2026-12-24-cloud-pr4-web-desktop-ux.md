@@ -181,6 +181,9 @@ Round 3 (independent, ordered by the origin thread, on 91e99fe1d4): no P0, three
   not exist yet, made in the same host step under the repository lock. No commit can land on an existing branch, whatever moves the folder. git_run_action has no expectedBranch.
 - Cost of this: each new look after a failure uses a new branch name, so a refused commit leaves an empty local goat-handoff branch behind.
 
+Round 4 (same origin, on 5f036e53a5): the three fixes were confirmed, with one P1 left. Looking again after a refused commit ticked every file that is not a secret, also one the person
+had unticked, and the next try pushed it. The dialog now remembers what was left out until a person ticks it. Two browser tests failed before the fix.
+
 What stays open: git_status has no commit id. Before the first push, an amend that adds a file nobody saw to commits that were already waiting, and were confirmed by their number, keeps
 that number and is not noticed. An id in git_status, or an expected head in git_run_action, would close this and the next one.
 
@@ -189,11 +192,11 @@ What also stays open: between the last look and the commit there are millisecond
 ## Verification Proofs
 On the final code merged with goat2 at e63a9752aa, 2026-12-24, Linux:
 - Web unit project: 10588 passed on 2e01793cc3, 3 skipped, 0 failed. 87 of them are in src/cloud-agents, some against real Git.
-- Playwright cloud-agents: 15 passed. Light and dark are both covered, with the contrast check on every screen that is captured.
+- Playwright cloud-agents: 17 passed. Light and dark are both covered, with the contrast check on every screen that is captured.
 - Web typecheck, check:ratchets, check:i18n (9 languages, 0 problems), check:frontend, check-web-flat, check:entry-bundle: pass. No ceiling was raised.
 - NOT RUN: Rust tests (no Rust file changed), the packaged desktop app, a screen reader, live IME input, a real cloud provider.
 
 ## Open Gaps
-- The fixes for the third review round wait for their review.
+- The fix for the fourth review round waits for its review.
 - No real provider has been used, because no driver works yet. Every proof here uses the demo host.
 - The planning step of the loop asks for an architect consultation as well. It was skipped, because an independent plan audit covers the same plan.
