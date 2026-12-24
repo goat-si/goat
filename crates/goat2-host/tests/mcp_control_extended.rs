@@ -1648,7 +1648,7 @@ async fn skill_list_and_set_enabled_persist_and_are_idempotent() {
     assert_eq!(demo["enabled"], true);
 
     let built_in_skills = initial["value"]["builtInSkills"].as_array().unwrap();
-    assert_eq!(built_in_skills.len(), 9);
+    assert_eq!(built_in_skills.len(), 10);
     for expected in [
         "computer-use",
         "browser",
@@ -1659,6 +1659,7 @@ async fn skill_list_and_set_enabled_persist_and_are_idempotent() {
         "phone-use",
         "artifacts",
         "genui",
+        "cloud-agents",
     ] {
         let entry = built_in_skills
             .iter()
@@ -1818,11 +1819,17 @@ async fn skill_list_and_set_enabled_persist_and_are_idempotent() {
     assert_eq!(browser_restored["enabled"], true);
 
     // 4. Every registered built-in skill toggles the same way, including the GOAT 2 additions
-    // (code-mode, phone-use, artifacts, genui), with and without an explicit scope, and skill.list
+    // (code-mode, phone-use, artifacts, genui, cloud-agents), with and without an explicit scope, and skill.list
     // lists them.
-    for (i, name) in ["code-mode", "phone-use", "artifacts", "genui"]
-        .into_iter()
-        .enumerate()
+    for (i, name) in [
+        "code-mode",
+        "phone-use",
+        "artifacts",
+        "genui",
+        "cloud-agents",
+    ]
+    .into_iter()
+    .enumerate()
     {
         let off = goat_call(
             &env.mcp_url,

@@ -9,6 +9,7 @@ fn every_registered_built_in_skill_validates_in_built_in_scope() {
         "browser",
         "goat-docs",
         "genui",
+        "cloud-agents",
     ] {
         assert_eq!(
             validate_skill_set_enabled(name, Some("built_in")),

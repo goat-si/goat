@@ -197,7 +197,7 @@ fn terminal(method: &str, id: &str) -> Value {
 /// terminal is gone.
 #[tokio::test]
 async fn devin_runs_shell_commands_in_client_terminals() {
-    let shell = "printf out; printf ' err' >&2; printf '[%s][%s]' \"$GOAT_ACP_MCP_AUTHORIZATION\" \"$TERM_TEST_VAR\"; exit 3";
+    let shell = "printf out; printf ' err' >&2; printf '[%s][%s]' \"$GOAT_ACP_MCP_AUTHORIZATION\" \"$TERM_TEST_VAR\"; printf '<%s>' \"$XDG_DATA_HOME\"; exit 3";
     let steps = [
         request(
             "terminal/create",
@@ -213,7 +213,10 @@ async fn devin_runs_shell_commands_in_client_terminals() {
     let mut agent = start(
         "devin",
         &steps,
-        &[("GOAT_ACP_MCP_AUTHORIZATION", "Bearer secret-token")],
+        &[
+            ("GOAT_ACP_MCP_AUTHORIZATION", "Bearer secret-token"),
+            ("XDG_DATA_HOME", "/accounts/devin-b/data"),
+        ],
         RuntimeMode::FullAccess,
     )
     .await;
@@ -227,6 +230,10 @@ async fn devin_runs_shell_commands_in_client_terminals() {
     assert!(
         output.contains("[][set]"),
         "GOAT's MCP credential reached the command: {text}"
+    );
+    assert!(
+        output.contains('<') && !output.contains("devin-b"),
+        "the folder of the account's sign-in reached the command: {text}"
     );
     assert_eq!(got[2].1["truncated"], false);
     assert_eq!(

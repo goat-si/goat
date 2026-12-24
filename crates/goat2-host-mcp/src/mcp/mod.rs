@@ -337,6 +337,8 @@ fn idempotency_mismatch() -> SurfaceResult {
 fn outcome_unknown(path: &str) -> SurfaceResult {
     let message = if path == "pull_request.create" {
         "Creation may have succeeded. Check pull_request.list with scope search, relation all and the base owner/name in repositories. Inspect the forge if unconfirmed. Do not resend with a new clientRequestId."
+    } else if path.starts_with("cloud.") {
+        "The step may have happened, and a started session costs money. Look with cloud.status before anything else, and do not send it again with a new clientRequestId before that."
     } else {
         "The original call did not complete"
     };

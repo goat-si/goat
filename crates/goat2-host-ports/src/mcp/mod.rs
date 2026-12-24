@@ -10,6 +10,7 @@ pub mod agent_attachments;
 pub mod artifact_transfer;
 pub mod artifacts;
 pub mod cell_recover;
+pub mod cloud;
 pub mod code_mode;
 pub mod code_run;
 pub mod completion_rules;
