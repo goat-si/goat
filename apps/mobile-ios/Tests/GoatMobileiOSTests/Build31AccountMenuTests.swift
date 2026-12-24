@@ -74,7 +74,7 @@ final class Build31AccountMenuTests: XCTestCase {
         XCTAssertNotNil(alone.account(for: alone.activeTab)?.accentColor, "its tab still has the dot")
     }
 
-    func testTheTabSaysTheProviderAndTheMenuTheAccount() throws {
+    @MainActor func testTheTabSaysTheProviderAndTheMenuTheAccount() throws {
         var picker = picker()
         picker.switchAccount(to: try XCTUnwrap(picker.account(for: .provider("antigravity_work"))))
         let account = try XCTUnwrap(picker.headerAccount)
@@ -87,7 +87,7 @@ final class Build31AccountMenuTests: XCTestCase {
         ])
     }
 
-    func testAccountsThatReadTheSameAreToldApart() throws {
+    @MainActor func testAccountsThatReadTheSameAreToldApart() throws {
         let same = [model("gpt-6", "Codex", "codex", driver: "codex"), model("gpt-6", "Codex", "codex-2", driver: "codex", accent: "#DB2777")]
         let picker = ComposerPickerState(models: same, config: ComposerConfiguration(modelID: "gpt-6", modelLabel: "gpt-6", providerInstanceID: "codex"), stage: .models)
         let account = try XCTUnwrap(picker.headerAccount)
