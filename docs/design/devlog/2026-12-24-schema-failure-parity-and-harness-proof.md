@@ -162,6 +162,20 @@ Round 1 was closed. The new judge refused two honest shapes, both fixed.
   contrived, mostly a check that never runs, such as `true || check; other`. No production code acts on a `Direct` verdict today: only a mask
   refuses evidence, and the verdict is stored in the host's private ledger. Anything that wants to rely on it has to close these shapes first.
 
+### Code review: final check FAIL (0 P0, 1 P1), on `d30e576656`
+
+A new reviewer read only the edits after `3bde8c2e95`.
+
+- **P1, fixed.** The change for `grep x list | check` also refused `yes | cargo test`, whose status is the check's own. It is `Direct` again.
+- **Fixed with it, older.** `find . -name '*.sh' | xargs shellcheck` and `git ls-files | xargs rustfmt --check` were refused. A `find` or `git` that lists files
+  for `xargs` is now a doubt.
+- **P3, fixed.** `cargo build; rc=$?; cargo test || exit 0; exit $rc` is refused again.
+- **P3, kept.** `rc=$?; grep -q panicked log && exit 1; exit $rc` is a doubt, although that exit hides nothing. It is not refused.
+- **P2 and P3, this entry.** The list of tested crates left out `goat2-host-core`, one test program was counted twice, and the discipline check was
+  given for the wrong revision. Corrected below.
+- The three changed parser tests failed before the fix. 900,000 generated commands were read by the parser of
+  `3bde8c2e95` and by this one. Nothing became newly refused and nothing became newly `Direct`.
+
 ### Merge of `goat2` (`2dabcb1fe3`)
 
 One conflict, in `core/settle.rs`. `goat2` had moved the child summary into `goat2-host-ports` (`lost_child_result`), so D9 now adds only the

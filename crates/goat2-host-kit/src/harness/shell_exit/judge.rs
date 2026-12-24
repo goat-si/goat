@@ -267,8 +267,11 @@ impl Walk<'_> {
         // Each part of a pipeline runs in a shell of its own.
         *shell = before;
         // Text fed into the check needs no status of its own.
-        let mut hidden = part.check && !part.aftercare;
-        let mut filtered = part.check && !self.feeds_text(first_at);
+        let fed = self.starts_with(first_at, &["echo", "printf", "cat", "yes", "true"]);
+        let first_hides = part.check && !part.aftercare && !fed;
+        let mut hidden = false;
+        let mut filtered = part.check && !fed;
+        let mut last_at = first_at;
         let mut kept = part.issue;
         let mut issue = part.issue;
         let mut check = part.check;
@@ -276,6 +279,7 @@ impl Walk<'_> {
         while self.op(end) == Some(Op::Pipe) {
             self.at += 1;
             self.skip_breaks(end);
+            last_at = self.at;
             part = self.element(end, &mut before.clone())?;
             harmless &= part.harmless();
             issue = worst(issue, part.issue);
@@ -289,6 +293,9 @@ impl Walk<'_> {
                 filtered |= part.check;
             }
         }
+        // `find . | xargs check`: the first command only lists what to check.
+        let lists = self.starts_with(first_at, &["find", "git"]);
+        hidden |= first_hides && !(lists && self.starts_with(last_at, &["xargs"]));
         if hidden && !shell.pipefail {
             issue = worst(issue, Some(ExitProof::Masked(ExitMask::Pipe)));
         } else if filtered && !shell.pipefail {
@@ -302,10 +309,10 @@ impl Walk<'_> {
         Ok(whole)
     }
 
-    fn feeds_text(&self, at: usize) -> bool {
+    fn starts_with(&self, at: usize, names: &[&str]) -> bool {
         matches!(&self.nodes[at], Node::Command(words) if program(words)
             .first()
-            .is_some_and(|w| matches!(w.as_str(), "echo" | "printf" | "cat" | "yes" | "true")))
+            .is_some_and(|word| names.contains(&word.as_str())))
     }
 
     fn element(&mut self, end: usize, shell: &mut Shell) -> Result<Part, Unread> {
@@ -503,7 +510,7 @@ fn conclude(items: &[Item]) -> Result<Part, Unread> {
             Some((decisive, true)) if decisive == at => part.kept_issue,
             _ => part.issue,
         };
-        if kept.is_some() && at > decisive && at < last && part.may_leave {
+        if kept.is_some() && at > decisive && at < last && part.may_leave && part.harmless() {
             issues.push(Some(ExitProof::Unproven(ExitDoubt::Dropped)));
             continue;
         }
