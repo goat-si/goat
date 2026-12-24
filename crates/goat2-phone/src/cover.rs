@@ -556,7 +556,7 @@ pub(crate) fn unfocused_field(
 /// Where a field is after it was tapped.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RefoundField {
-    /// Every key is listed and lies below the field.
+    /// The field moved, and every key is listed and lies below it.
     Clear { ref_id: String },
     /// Nothing speaks against the field, but the keyboard may still open or move it. A second look
     /// with the same bounds settles that.
@@ -570,11 +570,40 @@ pub enum RefoundField {
 }
 
 /// The on-screen keyboard of one frame.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct KeyboardView {
+    /// The driver reported an open keyboard, or listed a key.
     pub visible: bool,
-    /// `elements` lists every key.
-    pub complete: bool,
+    /// The driver said that it listed every key.
+    complete: bool,
+    /// The highest place known to belong to the keyboard. It may begin above that.
+    top: Option<f64>,
+    screen_height: Option<f64>,
+}
+
+impl KeyboardView {
+    pub(crate) fn read(detail: &Value, elements: &[CoverElement]) -> Self {
+        let summary = ["keyboardSummary", "keyboard_summary"]
+            .iter()
+            .find_map(|key| detail.get(*key));
+        let of_summary = |key: &str| summary.and_then(|summary| summary.get(key));
+        let reported = of_summary("visible").and_then(Value::as_bool) == Some(true);
+        let keys = elements
+            .iter()
+            .filter(|e| norm(&e.role) == "keyboardkey" && positive(&e.bounds))
+            .map(|e| e.bounds.y);
+        let frame = of_summary("bounds")
+            .and_then(|bounds| bounds.get("y"))
+            .and_then(Value::as_f64)
+            .filter(|_| reported);
+        let top = keys.chain(frame).reduce(f64::min);
+        Self {
+            visible: reported || top.is_some(),
+            complete: of_summary("omittedKeyCount").and_then(Value::as_u64) == Some(0),
+            top,
+            screen_height: detail.get("viewportHeight").and_then(Value::as_f64),
+        }
+    }
 }
 
 /// Lowest place, as a part of the screen height, that no iOS keyboard reaches.
@@ -596,27 +625,19 @@ pub(crate) fn refind_field(
         return RefoundField::Missing;
     }
     let y = center(&found.bounds).1;
-    let keys_top = elements
-        .iter()
-        .filter(|e| norm(&e.role) == "keyboardkey" && positive(&e.bounds))
-        .map(|e| e.bounds.y)
-        .reduce(f64::min);
-    if keys_top.is_some_and(|top| y >= top) {
+    if keyboard.top.is_some_and(|top| y >= top) {
         return RefoundField::UnderKeyboard;
     }
     let ref_id = found.ref_id.clone();
-    if keyboard.visible && keyboard.complete && keys_top.is_some() {
+    let moved = (found.bounds.y - field.bounds.y).abs() > EPS;
+    if keyboard.complete && keyboard.top.is_some() && moved {
         return RefoundField::Clear { ref_id };
     }
-    // Keys are missing from the list, so they say little about a low field that never moved.
-    let screen_bottom = elements
-        .iter()
-        .filter(|e| positive(&e.bounds))
-        .map(|e| e.bounds.y + e.bounds.height)
-        .fold(0.0, f64::max);
-    let moved = (found.bounds.y - field.bounds.y).abs() > EPS;
-    if (keyboard.visible || keys_top.is_some()) && !moved && y > screen_bottom * ABOVE_ANY_KEYBOARD
-    {
+    // Keys may be missing from the list, so they say little about a low field that never moved.
+    let low = keyboard
+        .screen_height
+        .is_none_or(|height| y > height * ABOVE_ANY_KEYBOARD);
+    if keyboard.visible && !keyboard.complete && !moved && low {
         return RefoundField::UnderKeyboard;
     }
     RefoundField::LookAgain {

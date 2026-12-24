@@ -37,12 +37,14 @@ Rule for every step: an unattested, locked, secure, curtained or denied frame is
 3. **Taint.** Only an accepted observation clears a taint, and `observe` recovers by step 1. `releaseHid` works meanwhile and keeps the taint. The next step names the way out for virtual and physical phones.
 4. **Home.** Skips only the comparison with the last seen app, single or in a batch. The live app is still screened and the press is bound to it. When the sidecar answers `foreground_changed` and says that nothing was sent, one more live check and press follow. A second change is refused.
 5. **Type.** `not_editable` before anything is sent, on iOS: roles that never take text, buttons outside Safari, and the bubble pair of F1 while the keyboard is closed. A text field over the target's centre, or anything unclear, leaves it to the driver.
-6. **Korean text on a Simulator.** With the keyboard closed: have the driver tap the field by its ref, observe, find the one field with the same role and name in the same app, and fill it at its new place. The place counts when every key is listed below it, or when a second look finds it unmoved and no keyboard can be there. After four looks without that, stop with `field_not_ready` and report the tap as sent. The agent never sees these observations, so a ref without a snapshot no longer resolves against them, and the reply names the new ref as `typedInto`. When the driver refuses the tap unsent, or an input came after the observation, the old way decides.
+6. **Korean text on a Simulator.** With the keyboard closed: have the driver tap the field by its ref, observe, find the one field with the same role and name in the same app, and fill it at its new place. The place counts when the field moved and every key is listed below it, or when a second look finds it in the same place and no keyboard can be there. After four looks without that, stop with `field_not_ready` and report the tap as sent. The agent never sees these observations, so a ref without a snapshot no longer resolves against them, and the reply names the new ref as `typedInto`. When the driver refuses the tap unsent, or an input came after the observation, the old way decides.
 7. **Pictures.** `device.screenshot` names a unique `imageRef`. A code cell attaches the pictures of its calls (6 at most) and names those left out, or lost by a resume. A batch step whose picture is not carried says `imageOmitted` and names no ref: such a ref matched nothing, while `screen.emitImage(obs)` outside a batch always worked.
 8. **Open in dialog.** Not fixable here (S1, S2): the driver has to read the process that draws the dialog. It is documented in the phone-use skill, and step 2 names it `system_layer_unread`.
 
 ## Code review
 Round 1 (independent, Opus 5.6, high, by reading): no P0, 3 P1, 7 P2, 4 P3. The three P1 were in step 6: a tap at a stored point without the driver's check of the ref, a top-level `snapshotId` that changed what plain refs mean, and text that could go to another app that came to the front. All P1 and P2 are fixed as described in step 6. Open P3: `waitFor` and `waitGone` do not name the surface cause yet, an input that iOS lists only as a button stays `not_editable` outside Safari, and a malformed app list is named `security_finding_reported`.
+
+Round 2 (same kind, commit `668253e2d2`): PASS, 0 P0, 0 P1, 1 P2, 4 P3. The P2 (screen height taken from off-screen rows) and two P3 (a keyboard still sliding in, listed keys without a summary) are fixed after that review. These changes only make the check of the field's place stricter. Open P3: the tap can be sent with too little time left for the text, which then ends as an unknown outcome, and a look refused by policy is stored without the mark that the agent never saw it.
 
 ## Not proven here
 - Step 1 is a read-only improvement. QA saw up to 7 refusals in a row, so one more read may be refused the same way. Only a Simulator run can show how often it recovers.
@@ -50,4 +52,12 @@ Round 1 (independent, Opus 5.6, high, by reading): no P0, 3 P1, 7 P2, 4 P3. The 
 - The driver should also recompute the place it holds after the keyboard moved the field, and name its reason `springboard_overlay_probe_incomplete`. That is a change in the sidecar.
 
 ## Verification
-VERIFICATION_PLACEHOLDER
+Linux x86_64, rustc 1.95. `scripts/disk-preflight.sh` refused only for missing kache and OpenSSL (more than 200 GB free), so only the changed crates were built.
+
+- Red first: the new tests on the code of `cb92b7624e` failed 10 of 11 in `goat2-phone` (`build31_tests`), 6 of 7 in `goat2-host-screen` (`build31_tests`) and 2 of 2 in `goat2-host-mcp` (`code_mode`). The two that passed guard what already held: clipboard text stays withheld, and Safari's address button takes text. The tests added after review round 1 were not run on the old code.
+- `cargo test -p goat2-phone --lib`: 350 passed. `cargo test -p goat2-host-screen --lib phone`: 210 passed. `goat2-host-mcp`: 387, 36 catalog, `goat2-host-mcp-dispatch`: 724 and 1 ignored, `goat2-host-skills`: 109, all passed.
+- All of `goat2-host-screen --lib` (before the last change to the field check): 1139 passed, 1 failed. `direct_cdp::ops_wait::function::tests::a_function_wait_is_read_only_bounded_and_masked` needs a real browser and fails the same way on `cb92b7624e` on this machine.
+- `cargo clippy --all-targets -- -D warnings` on the five changed crates, `cargo fmt --check`, `scripts/check-ratchets.ts` (no limit changed) and `pnpm check:parity`: clean.
+
+NOT RUN: anything on an iOS Simulator, a physical phone or Android. The report's own steps still have to be repeated there: a system alert, `openurl` and the keyboard before `observe`, Korean text with the keyboard closed, and Home from another app.
+NOT RUN: the whole workspace, macOS and Windows builds, CI.

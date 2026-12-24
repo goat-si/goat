@@ -1,7 +1,7 @@
 //! What the host knows about a `phone.type` target before anything is sent.
 
 use super::*;
-use crate::cover::{FieldIdentity, KeyboardView, RefoundField};
+use crate::cover::{FieldIdentity, RefoundField};
 
 const SAFARI: &str = "com.apple.mobilesafari";
 
@@ -54,12 +54,12 @@ impl Goat2PhoneAdapter {
             .foreground_bundle
             .as_deref()
             .is_some_and(|app| app.eq_ignore_ascii_case(SAFARI));
-        if crate::cover::takes_no_text(elements, ref_id, in_safari, observed.keyboard_visible) {
+        if crate::cover::takes_no_text(elements, ref_id, in_safari, observed.keyboard.visible) {
             return FillPlan::NotEditable;
         }
         if simulator
             && !text.is_ascii()
-            && !observed.keyboard_visible
+            && !observed.keyboard.visible
             // After an input the driver knows best whether the ref still stands.
             && !observed.mutated_since_observe
             && let Some(field) = crate::cover::unfocused_field(
@@ -94,14 +94,10 @@ impl Goat2PhoneAdapter {
         if !same_app {
             return RefoundField::OtherApp;
         }
-        let keyboard = KeyboardView {
-            visible: seen.keyboard_visible,
-            complete: seen.keyboard_keys_complete,
-        };
         seen.cover_elements
             .as_deref()
             .map_or(RefoundField::Missing, |elements| {
-                crate::cover::refind_field(elements, keyboard, field)
+                crate::cover::refind_field(elements, seen.keyboard, field)
             })
     }
 }

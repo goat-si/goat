@@ -529,10 +529,7 @@ fn a_recorded_bubble_takes_no_text_and_the_recorded_composer_does() {
     }
     assert!(!takes_no_text(&elements, "@e27", false, false));
     let field = unfocused_field(&elements, "@e27", Some("app")).unwrap();
-    let closed = KeyboardView {
-        visible: false,
-        complete: false,
-    };
+    let closed = KeyboardView::default();
     // Without a word about focus, the one field with this role and name is the field.
     assert!(matches!(
         refind_field(&elements, closed, &field),
@@ -542,17 +539,21 @@ fn a_recorded_bubble_takes_no_text_and_the_recorded_composer_does() {
 
 #[test]
 fn a_tapped_field_is_taken_only_where_no_key_can_be() {
-    let page = el("@e0", "other", 0.0, 0.0, 400.0, 874.0);
     let at = |y: f64| el("@e3", "text_view", 26.0, y, 350.0, 56.0);
     let key = |y: f64| el("@e9", "keyboard_key", 8.0, y, 30.0, 42.0);
-    let field = unfocused_field(&[page.clone(), at(790.0)], "@e3", None).unwrap();
-    let look = |elements: &[CoverElement], visible: bool, complete: bool| {
-        refind_field(elements, KeyboardView { visible, complete }, &field)
+    // The page also lists a row far below the screen.
+    let page = el("@e0", "static_text", 0.0, 1560.0, 400.0, 40.0);
+    let field = unfocused_field(&[page.clone(), at(690.0)], "@e3", None).unwrap();
+    let look = |elements: &[CoverElement], summary: Value| {
+        let detail = json!({ "viewportHeight": 874.0, "keyboardSummary": summary });
+        refind_field(elements, KeyboardView::read(&detail, elements), &field)
     };
-    let (moved, stayed) = (at(432.0), at(790.0));
+    let every_key = || json!({ "visible": true, "omittedKeyCount": 0 });
+    let some_keys = || json!({ "visible": true, "omittedKeyCount": 26 });
+    let (moved, stayed) = (at(432.0), at(690.0));
     let ref_id = "@e3".to_owned();
     assert_eq!(
-        look(&[page.clone(), moved.clone(), key(560.0)], true, true),
+        look(&[page.clone(), moved.clone(), key(560.0)], every_key()),
         RefoundField::Clear { ref_id }
     );
     // A list without every key does not show where the keyboard begins.
@@ -560,7 +561,7 @@ fn a_tapped_field_is_taken_only_where_no_key_can_be() {
         vec![page.clone(), moved.clone(), key(800.0)],
         vec![page.clone(), moved.clone()],
     ] {
-        let place = look(&elements, true, false);
+        let place = look(&elements, some_keys());
         assert!(matches!(place, RefoundField::LookAgain { .. }), "{place:?}");
     }
     for elements in [
@@ -568,26 +569,37 @@ fn a_tapped_field_is_taken_only_where_no_key_can_be() {
         vec![page.clone(), stayed.clone(), key(860.0)],
         vec![page.clone(), stayed.clone()],
     ] {
-        assert_eq!(look(&elements, true, false), RefoundField::UnderKeyboard);
+        assert_eq!(look(&elements, some_keys()), RefoundField::UnderKeyboard);
     }
+    // The keyboard may still be on its way, or the driver may know where it is.
+    let sliding = look(&[page.clone(), stayed.clone(), key(850.0)], every_key());
+    assert!(
+        matches!(sliding, RefoundField::LookAgain { .. }),
+        "{sliding:?}"
+    );
+    let framed = json!({ "visible": true, "omittedKeyCount": 30, "bounds": { "y": 440.0 } });
+    assert_eq!(
+        look(std::slice::from_ref(&moved), framed),
+        RefoundField::UnderKeyboard
+    );
     // Another field has the focus, two fields fit, or none does.
     let mut other = el("@e4", "text_field", 0.0, 0.0, 100.0, 40.0);
     other.focused = true;
     assert_eq!(
-        look(&[moved.clone(), other], true, true),
+        look(&[moved.clone(), other], every_key()),
         RefoundField::Missing
     );
     assert_eq!(
-        look(&[moved.clone(), at(100.0)], true, true),
+        look(&[moved.clone(), at(100.0)], every_key()),
         RefoundField::Missing
     );
     assert_eq!(
-        look(std::slice::from_ref(&page), true, true),
+        look(std::slice::from_ref(&page), every_key()),
         RefoundField::Missing
     );
     let mut secure = moved.clone();
     secure.is_secure = true;
-    assert_eq!(look(&[secure], true, true), RefoundField::Missing);
+    assert_eq!(look(&[secure], every_key()), RefoundField::Missing);
     // A field that shares its role and name with another cannot be found again.
     assert_eq!(unfocused_field(&[stayed, moved], "@e3", None), None);
 }
