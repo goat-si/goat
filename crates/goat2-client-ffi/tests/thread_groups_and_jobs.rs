@@ -4,7 +4,7 @@ use goat2_client_ffi::{
     ExternalJobsHandle, FfiGroupCounts, FfiGroupFilter, FfiGroupPageFilter, FfiGroupSummaryPart,
     FfiJobStatus, FfiJobThreadPlace, FfiSheetThread, FfiSheetThreadKey, GroupSheetHandle,
     JobSheetHandle, ThreadGroupsHandle, group_page_json, group_summary_parts,
-    initial_cards_page_json,
+    initial_cards_page_json, mark_group_read_params_json,
 };
 use serde_json::{Value, json};
 
@@ -82,8 +82,11 @@ fn groups() {
             );
         } else {
             let read = &step["markRead"];
-            let key = text(&read["groupKey"]).expect("key");
-            let params = held.mark_read_params_json(None, key, text(&read["machineName"]));
+            let shown = held.thread_groups(None).into_iter();
+            let params = shown
+                .filter(|group| json!(group.group_key) == read["groupKey"])
+                .map(|group| mark_group_read_params_json(group, text(&read["machineName"])))
+                .next();
             assert_eq!(params.map_or(Value::Null, |p| parsed(&p)), step["params"]);
         }
         if let Some(totals) = step.get("totals") {

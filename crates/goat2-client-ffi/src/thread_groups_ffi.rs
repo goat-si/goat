@@ -103,8 +103,24 @@ pub struct FfiThreadGroup {
     pub owner_thread_id: String,
     pub owner_node_id: Option<String>,
     pub counts: FfiGroupCounts,
+    /// Where these counts end. Keep both with the counts on screen, for `mark_group_read_params_json`.
+    pub epoch: String,
+    pub latest_seq: u64,
     /// The machine is offline and these are its last known counts.
     pub is_stale: bool,
+}
+
+/// Parameters of `mark_group_read` for a group as it was on screen at the tap. Counts that arrived but were not drawn yet can
+/// hold news the person did not see. After `invalid_request` wait for a new tap.
+#[uniffi::export]
+pub fn mark_group_read_params_json(shown: FfiThreadGroup, machine_name: Option<String>) -> String {
+    let seen = core::SeenGroup {
+        node_id: shown.node_id,
+        group_key: shown.group_key,
+        until_seq: shown.latest_seq,
+        epoch: shown.epoch,
+    };
+    core::mark_group_read_request(&seen, machine_name.as_deref()).to_string()
 }
 
 /// The group counts of one paired host and the machines linked to it.
@@ -149,6 +165,7 @@ impl ThreadGroupsHandle {
         held.rows(node)
             .filter(|row| row.kind == core::RollupKind::Thread)
             .filter_map(|row| {
+                let seen = held.seen(node, &row.group_key)?;
                 Some(FfiThreadGroup {
                     node_id: node_id.clone(),
                     group_key: row.group_key.clone(),
@@ -160,6 +177,8 @@ impl ThreadGroupsHandle {
                         needs_you: row.needs_you,
                         unread: row.unread,
                     },
+                    epoch: seen.epoch,
+                    latest_seq: seen.until_seq,
                     is_stale: held.is_stale(node),
                 })
             })
@@ -366,13 +385,18 @@ mod tests {
                 FfiGroupSummaryPart::Unread { count: 42 },
             ]
         );
-        let params = groups.mark_read_params_json(None, "g".into(), None);
-        let params: serde_json::Value =
-            serde_json::from_str(&params.expect("params")).expect("json");
+        // News that arrives after the row was drawn is not part of what the person read.
+        let newer = format!(
+            r#"{{"type":"group_rollups","subId":"c","epoch":"e","seq":2,"rows":[{}],"totals":{{}},"groupCount":2}}"#,
+            row("g", "thread").replace(r#""latestSeq":7"#, r#""latestSeq":900"#)
+        );
+        assert!(groups.apply_frame_json(newer));
+        assert_eq!(groups.thread_groups(None)[0].latest_seq, 900);
+        let params = mark_group_read_params_json(rows[0].clone(), None);
+        let params: serde_json::Value = serde_json::from_str(&params).expect("json");
         assert_eq!(
             params,
             serde_json::json!({"groupKey": "g", "untilSeq": 7, "epoch": "e"})
         );
-        assert_eq!(groups.mark_read_params_json(None, "x".into(), None), None);
     }
 }

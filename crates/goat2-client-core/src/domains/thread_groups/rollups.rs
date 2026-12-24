@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 
 use super::wire::{GroupRollupsFrame, RollupRow};
 
-/// What the person saw of a group when they asked to mark it read.
+/// A group as it is on screen. Whoever draws its counts keeps this with them, and a tap marks read up to here, so news that
+/// arrived after the counts were drawn stays unread.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SeenGroup {
     /// None for the paired host itself.
@@ -101,7 +102,7 @@ impl GroupRollups {
         self.machine(node_id).is_some_and(|m| m.stale)
     }
 
-    /// Notes the row on screen. Take this at the tap, so news that arrives later stays unread.
+    /// The place of a row, to keep with its counts when they are drawn.
     pub fn seen(&self, node_id: Option<&str>, group_key: &str) -> Option<SeenGroup> {
         let machine = self.machine(node_id)?;
         let row = machine.rows.get(group_key)?;
