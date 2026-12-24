@@ -104,18 +104,25 @@ Windows cannot delete the running executable: that version is reported as left, 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| goat/08f909c5 | uninstall lane | this entry | `011aa3b947` plus the review fixes on top (2026-12-24) |
+| goat/08f909c5 | uninstall lane | this entry | `011aa3b947`, review fixes `ad645d3e99` and `750069769b`, `goat2` merged in at `75f4fe82cd` (2026-12-24) |
 
 ## Verification Proofs
-On Linux x86_64, on the review fixes:
-- `cargo test -p goat2-host-service -p goat2-host-cli`: 836 and 161 passed, 0 failed, 1 ignored.
+On Linux x86_64, at `75f4fe82cd` (`goat2` `0c1534da02` merged in):
+- `cargo test -p goat2-host-service -p goat2-host-cli`: 844 and 163 passed, 0 failed, 1 ignored.
+- `cargo test -p goat2-host-screen --lib chrome_bridge`: 23 passed.
 - `cargo test -p goat2-host --test uninstall_keepalive` (real binaries, the installer's real loop): 6 passed.
+- 50 runs of the real-binary "never comes back" test and the keepalive tests on `750069769b`, with four busy loops on four
+  cores: 50 passed.
 - Red first: without the keepalive step and the wait for a starting host, both "never comes back" tests fail.
 - `cargo clippy -p goat2-host-service -p goat2-host-cli -p goat2-host-screen --all-targets -- -D warnings`: exit 0.
-- `cargo fmt --all -- --check`, layers, discipline, surface parity, client parity pairs, ratchets: exit 0.
+- `cargo fmt --all -- --check`, layers, discipline, surface parity, client parity pairs: exit 0.
+- Ratchets: exit 0 on `750069769b`. At `75f4fe82cd` only `host-core-src-lines` fails (88049 / 88000). It comes with `goat2`
+  `0c1534da02`: this branch changes nothing in `crates/goat2-host-core`.
 - `cargo check --target x86_64-pc-windows-msvc` for the three crates: exit 0, with C dependencies replaced by an empty
   compiler. It proves that the Rust code type-checks and nothing about linking or behavior.
 - Plan audit: 8 P1, all answered above. Code review of `011aa3b947`: 5 P1. Code review of `ad645d3e99`: 4 P1. All answered above.
+- Code review of `750069769b`: PASS, 0 P0 and 0 P1. The merge of `goat2` after it had three conflicts between adjacent
+  additions; both sides were kept.
 
 ## Open Gaps
 - NOT RUN: any run on Windows or macOS, and any build for macOS.
@@ -125,3 +132,7 @@ On Linux x86_64, on the review fixes:
   the baseline as well on the machine used here.
 - A host that runs in a systemd unit whose manager does not answer is not reported as such (`systemd_unit_of`).
 - Windows cannot delete the running executable: its version folder is reported and stays.
+- With a user manager older than systemd 240, uninstall keeps the launchers, the versions and an installed Pen service,
+  because their users cannot be read. The host itself is retired.
+- On Windows, a second `--purge-data` run after the data folder is gone creates the folder again, with a lock file, and exits 1.
+- `goat2 host restart` does not know about a retire step. One that a person runs at the same moment can start a host again.
