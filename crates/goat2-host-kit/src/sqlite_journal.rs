@@ -135,18 +135,17 @@ pub mod testing {
     pub fn opens_in_rollback(dir: &Path, file: &str, open: impl FnOnce(&Path)) {
         share(dir);
         open(dir);
-        assert_eq!(on_disk(&dir.join(file)), ("delete".to_owned(), false));
+        let found = on_disk(&dir.join(file));
+        assert_eq!(found, Ok(("delete".to_owned(), false)));
     }
 
     /// The `journal_mode` a new connection finds in the file, and whether a log is beside it.
-    pub fn on_disk(db: &Path) -> (String, bool) {
-        let conn = rusqlite::Connection::open(db).expect("open");
-        let mode = conn
-            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
-            .expect("journal_mode");
+    pub fn on_disk(db: &Path) -> rusqlite::Result<(String, bool)> {
+        let conn = rusqlite::Connection::open(db)?;
+        let mode = conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
         let mut wal = db.as_os_str().to_owned();
         wal.push("-wal");
-        (mode, Path::new(&wal).exists())
+        Ok((mode, Path::new(&wal).exists()))
     }
 }
 

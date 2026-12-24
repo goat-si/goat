@@ -193,6 +193,6 @@ fn a_shared_folder_gets_a_rollback_journal() {
     goat2_host_kit::sqlite_journal::testing::share(dir.path());
     let ledger = BurnLedger::open(dir.path()).unwrap();
     let found = goat2_host_kit::sqlite_journal::testing::on_disk(&BurnLedger::path(dir.path()));
-    assert_eq!(found, ("delete".to_owned(), false));
+    assert_eq!(found, Ok(("delete".to_owned(), false)));
     drop(ledger);
 }

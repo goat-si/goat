@@ -51,7 +51,7 @@ fn a_shared_store_uses_a_rollback_journal_and_full_syncs() {
         .unwrap();
     assert_eq!(auto_vacuum, 2);
     drop(conn);
-    assert_eq!(testing::on_disk(&path), ("delete".to_owned(), false));
+    assert_eq!(testing::on_disk(&path), Ok(("delete".to_owned(), false)));
 }
 
 #[test]
@@ -70,7 +70,7 @@ fn an_old_log_is_copied_into_the_file_before_anything_else() {
     assert_eq!(Journal::prepare(&conn, "test").unwrap(), Journal::Rollback);
     let kept: i64 = conn.query_row("SELECT x FROM t", [], |r| r.get(0)).unwrap();
     assert_eq!(kept, 7);
-    assert_eq!(testing::on_disk(&copy), ("delete".to_owned(), false));
+    assert_eq!(testing::on_disk(&copy), Ok(("delete".to_owned(), false)));
 }
 
 #[test]
@@ -125,7 +125,7 @@ fn many_connections_open_one_file_at_once() {
     for opener in openers {
         opener.join().unwrap().unwrap();
     }
-    assert_eq!(testing::on_disk(&path), ("delete".to_owned(), false));
+    assert_eq!(testing::on_disk(&path), Ok(("delete".to_owned(), false)));
 }
 
 #[test]

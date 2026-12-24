@@ -154,4 +154,9 @@ the code, hold, and are fixed.
 | P1-3 | The client cache kept its log on disk in a shared folder, which brought the file back into WAL for readers | The log is kept on disk only where WAL is used. The test's old file now has the old settings |
 | P2 | A refused draft made the answer wait through the shared limiter | Drafts are left out of it, as typing is |
 
+Round 2 (same reviewer, commit `454c6ac7dd`): go, no P0, no P1. All four are closed. Two P2 stay open for a follow-up.
+
+- A late Stop still holds newer input in the queue while a workspace is restored or a collect window is open, as on an idle thread.
+- When an agent's Stop reached a start first, a person's Stop of the same run can lose its queue hold in a very narrow order of events.
+
 To keep `goat2-host-core/src` from growing, the capability refusals in `ui_control.rs` became one table. The messages are the same.

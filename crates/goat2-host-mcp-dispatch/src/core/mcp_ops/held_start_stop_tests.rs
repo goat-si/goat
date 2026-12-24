@@ -422,6 +422,7 @@ async fn a_late_stop_leaves_input_that_waits_to_start_alone() {
     let until = async |done: &dyn Fn() -> bool| {
         let polled = async {
             while !done() {
+                // discipline-allow: test-fixed-sleep a step of a bounded poll on the fake engine's own state
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
         };

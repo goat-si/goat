@@ -761,6 +761,7 @@ async fn a_running_gate_test_blocks_a_second_one_but_not_a_stop() {
         if started.exists() {
             break;
         }
+        // discipline-allow: test-fixed-sleep a step of a bounded poll until the script says it started
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert!(started.exists(), "the script started");

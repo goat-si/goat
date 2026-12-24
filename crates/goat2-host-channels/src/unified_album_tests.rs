@@ -118,6 +118,7 @@ async fn an_album_is_one_turn_and_a_later_message_waits_behind_it() {
                 .is_duplicate_event("tg", Some(id), None, now_ms())
                 .unwrap()
             {
+                // discipline-allow: test-fixed-sleep a step of a bounded poll until the update is recorded
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         };
