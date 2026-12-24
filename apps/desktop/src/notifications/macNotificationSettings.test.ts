@@ -64,18 +64,41 @@ it("never asks for a permission", () => {
   assert.match(code, /getNotificationSettingsWithCompletionHandler/u);
 });
 
-it("the real add-on loads outside an app bundle without raising", { skip: process.platform === "darwin" ? false : "macOS only" }, () => {
+const macOnly = { skip: process.platform === "darwin" ? false : "macOS only" };
+/** Compiles an add-on as scripts/build-dev-app.sh does and runs a script with its path in a node of its own. */
+const runAddon = (file: string, script: string, env: Record<string, string> = {}): unknown => {
   const dir = mkdtempSync(join(tmpdir(), "goat2-notification-status-"));
   try {
     const addon = join(dir, "status.node");
     execFileSync("xcrun", [
       "clang", "-bundle", "-fobjc-arc", "-fvisibility=hidden", "-O2", "-Wall", "-Werror", "-mmacosx-version-min=13.0",
-      "-framework", "Foundation", "-framework", "UserNotifications", "-framework", "Intents", "-undefined", "dynamic_lookup", source, "-o", addon,
+      "-framework", "Foundation", "-framework", "UserNotifications", "-framework", "Intents", "-undefined", "dynamic_lookup", file, "-o", addon,
     ]);
-    const script = "const m={exports:{}};process.dlopen(m,process.argv[1]);m.exports.read().then((v)=>console.log(JSON.stringify(v)))";
-    const out = execFileSync(process.execPath, ["-e", script, addon], { encoding: "utf8", env: cleanHostTestEnv(), timeout: 30_000 });
-    assert.deepEqual(JSON.parse(out), { bundled: false, read: false });
+    return JSON.parse(execFileSync(process.execPath, ["-e", script, addon], { encoding: "utf8", env: cleanHostTestEnv(env), timeout: 30_000 }));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+};
+const READ = "const m={exports:{}};process.dlopen(m,path);const asked=m.exports.read();";
+
+it("the real add-on loads outside an app bundle without raising", macOnly, () => {
+  assert.deepEqual(runAddon(source, `const path=process.argv[1];${READ}asked.then((v)=>console.log(JSON.stringify(v)))`), { bundled: false, read: false });
+});
+
+const late = join(source, "../tests/LateReply.m");
+
+it("hands over an answer that comes later from another thread", macOnly, () => {
+  assert.deepEqual(runAddon(late, `const path=process.argv[1];${READ}asked.then((v)=>console.log(JSON.stringify(v)))`), {
+    bundled: true, read: true, authorization: 0, alert: 0, alertStyle: 0,
+  });
+});
+
+it("survives an answer that comes after the asking thread has ended, as when the app quits", macOnly, () => {
+  const worker = `const {parentPort,workerData:path}=require("node:worker_threads");${READ}parentPort.postMessage("asked");`;
+  // Loaded here too: a worker that ends unloads its add-ons, which a quitting app does not do.
+  const script = `const {Worker}=require("node:worker_threads");process.dlopen({exports:{}},process.argv[1]);
+    const w=new Worker(${JSON.stringify(worker)},{eval:true,workerData:process.argv[1]});
+    w.once("message",async()=>{await w.terminate();setTimeout(()=>console.log(JSON.stringify("alive")),900)});`;
+  // Freed memory is overwritten, so a use after free ends the process instead of passing by luck.
+  assert.equal(runAddon(late, script, { MallocScribble: "1" }), "alive");
 });

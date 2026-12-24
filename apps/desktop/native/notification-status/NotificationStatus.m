@@ -28,7 +28,7 @@ extern int napi_create_threadsafe_function(napi_env, napi_value, napi_value, nap
                                            void *, napi_threadsafe_function_call_js, napi_threadsafe_function *);
 extern int napi_call_threadsafe_function(napi_threadsafe_function, void *, int);
 extern int napi_release_threadsafe_function(napi_threadsafe_function, int);
-enum { NapiOk = 0, NapiAutoLength = -1, NapiBlocking = 1, NapiRelease = 0 };
+enum { NapiOk = 0, NapiClosing = 16, NapiAutoLength = -1, NapiBlocking = 1, NapiRelease = 0 };
 
 typedef struct {
   bool bundled;
@@ -96,7 +96,10 @@ static void deliver(napi_threadsafe_function done, Reading reading) {
   Reading *copy = malloc(sizeof(Reading));
   if (copy != NULL) {
     *copy = reading;
-    if (napi_call_threadsafe_function(done, copy, NapiBlocking) != NapiOk) free(copy);
+    int status = napi_call_threadsafe_function(done, copy, NapiBlocking);
+    if (status != NapiOk) free(copy);
+    // The app is quitting: the call gave up this thread's hold, and done may already be freed.
+    if (status == NapiClosing) return;
   }
   napi_release_threadsafe_function(done, NapiRelease);
 }

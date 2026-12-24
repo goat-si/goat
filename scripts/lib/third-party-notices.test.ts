@@ -83,6 +83,31 @@ describe("Cargo notices", () => {
     await assert.rejects(() => collectCargoNotices({ configFile, repoRoot: dir, roots: ["gone"], run: metadata([], []) }), /gone/u);
   });
 
+  it("keeps the licenses of code a crate carries in its folders, also when the crate ships none of its own", async () => {
+    await file("cargo/wrapper/engine/LICENSE", "Engine license");
+    await file("cargo/wrapper/src/tables/LICENSE-UNICODE", "Unicode license");
+    await file("cargo/wrapper/licenses/zlib.txt", "Zlib license");
+    await file("cargo/wrapper/THIRDPARTYNOTICES", "Vendor notices");
+    for (const path of ["tests/LICENSE", "benches/data/LICENSE", "node_modules/x/LICENSE", "src/license.rs", "src/notice.h"]) await file("cargo/wrapper/" + path, "NOT SHIPPED");
+    const collect = async () =>
+      (await collectCargoNotices({
+        configFile, repoRoot: dir, roots: ["app"],
+        run: metadata([pkg("app", { source: null }), pkg("wrapper", { license: "MIT" })], [{ id: "app", deps: [dep("wrapper")] }, { id: "wrapper", deps: [] }]),
+      }))[0]?.noticeText ?? "";
+    const text = await collect();
+    for (const part of ["Engine license", "Unicode license", "Zlib license", "Vendor notices"]) assert.ok(text.includes(part), part);
+    assert.match(text, /Permission is hereby granted/u, "the crate's own declared license is still there");
+    assert.doesNotMatch(text, /NOT SHIPPED/u);
+    await file("cargo/wrapper/LICENSE", "Wrapper license");
+    const own = await collect();
+    assert.ok(own.startsWith("Wrapper license") && own.includes("Engine license"));
+    assert.doesNotMatch(own, /Permission is hereby granted/u);
+  });
+
+  it("fails when no shipped crate is found", async () => {
+    await assert.rejects(() => collectCargoNotices({ configFile, repoRoot: dir, roots: ["gone"], run: metadata([], []) }), /gone/u);
+  });
+
   it("picks one side of OR and every side of AND", () => {
     const known = new Set(["MIT", "Apache-2.0", "BSD-3-Clause"]);
     assert.deepEqual(chooseSpdxLicenses("Zlib OR Apache-2.0 OR MIT", known), ["MIT"]);

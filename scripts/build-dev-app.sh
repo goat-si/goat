@@ -1178,13 +1178,14 @@ install -m 755 "$HC_STAGE/herdr-core" "$RES/bin/hc"
 mkdir -p "$RES/herdr-core"
 cp "$HC_STAGE/LICENSE" "$HC_STAGE/THIRD-PARTY-NOTICES" "$RES/herdr-core/"
 # Every third-party license in one file. The release makes it once for all its packages and names it in
-# GOAT2_THIRD_PARTY_NOTICES_FILE; any other build makes its own.
+# GOAT2_THIRD_PARTY_NOTICES_FILE; another Nightly or Stable build makes its own (it has Go for goat2-pen already). A Dev app
+# is not given to anyone, so it goes without rather than need Go.
 NOTICES_FILE="${GOAT2_THIRD_PARTY_NOTICES_FILE:-}"
-if [[ -z "$NOTICES_FILE" ]]; then
+if [[ -z "$NOTICES_FILE" && "$CHANNEL" != dev ]]; then
   NOTICES_FILE="$OUT/THIRD-PARTY-NOTICES.txt"
   node scripts/release/third-party-notices.ts --out "$NOTICES_FILE"
 fi
-install -m 644 "$NOTICES_FILE" "$RES/THIRD-PARTY-NOTICES.txt"
+[[ -z "$NOTICES_FILE" ]] || install -m 644 "$NOTICES_FILE" "$RES/THIRD-PARTY-NOTICES.txt"
 mkdir -p "$APP/Contents/Helpers"
 ditto "$CU_HELPER" "$APP/Contents/Helpers/$CU_HELPER_NAME"
 ditto "$SPEECH_ENGINE_DEPLOY" "$RES/bin/speech-engine"

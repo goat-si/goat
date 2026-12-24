@@ -20,7 +20,14 @@ export type NoticeCommand = (
 export const SHIPPED_CARGO_PACKAGES = ["goat2-host", "goat2-acp-mcp-bridge", "goat2-screen-cell", "goat2-sandbox", "goat2-pen-cli"] as const;
 /** A release ships goat2-pen for each of these, and a module can be linked on one of them only. */
 const GO_SYSTEMS = ["darwin", "linux", "windows"] as const;
-const LICENSE_FILE = /^(?:licen[cs]e|copying|copyright|notice|unlicense)(?:[._-].*)?$/iu;
+const LICENSE_FILE = /^(?:licen[cs]es?|copying|copyright|notices?|unlicense|third[._ -]?party[._ -]?(?:notices?|licen[cs]es?))(?:[._-].*)?$/iu;
+const LICENSE_FOLDER = /^licen[cs]es$/iu;
+/** At the top of a package these accompany its license and do not replace it. */
+const NOTICE_FILE = /^(?:notices?|third)/iu;
+/** Files of these types are code that happens to be called license or notice. */
+const CODE_FILE = /\.(?:c|cc|cpp|css|go|h|hpp|html?|js|json|lock|m|mjs|py|rs|sh|swift|toml|ts|ya?ml|zig)$/iu;
+/** Folders of a source package that no binary is built from. */
+const UNSHIPPED_FOLDER = /^(?:\..*|node_modules|target|tests?|testdata|benches|benchmarks?|examples?|fuzz)$/iu;
 const MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 
 const runCommand: NoticeCommand = (command, args, options) =>
@@ -32,11 +39,28 @@ const runCommand: NoticeCommand = (command, args, options) =>
     });
   });
 
-/** Every license and notice file at the top of a source folder, one after another; empty when it has none. */
-async function folderNotices(folder: string): Promise<string> {
-  const names = (await readdir(folder, { withFileTypes: true })).filter((item) => item.isFile() && LICENSE_FILE.test(item.name)).map((item) => item.name);
-  const texts = await Promise.all(names.sort().map(async (name) => (await readFile(join(folder, name), "utf8")).trim()));
-  return [...new Set(texts.filter((text) => text !== ""))].join("\n\n---\n\n");
+const joinTexts = (texts: readonly string[]): string => [...new Set(texts.filter((text) => text !== ""))].join("\n\n---\n\n");
+
+/**
+ * The license and notice texts of a source package: its own, at the top, and those of code it carries in its folders (a C
+ * library behind a Rust wrapper, Unicode tables), which the package's own license does not speak for.
+ */
+async function sourceNotices(root: string): Promise<{ readonly own: string; readonly carried: readonly string[] }> {
+  const read = async (path: string) => (await readFile(path, "utf8")).trim();
+  const own: string[] = [];
+  const carried: string[] = [];
+  const walk = async (folder: string, into: string[], all: boolean): Promise<void> => {
+    const items = (await readdir(folder, { withFileTypes: true })).sort((a, b) => (a.name < b.name ? -1 : 1));
+    for (const item of items) {
+      if (!item.isFile() || CODE_FILE.test(item.name) || !(all || LICENSE_FILE.test(item.name))) continue;
+      (NOTICE_FILE.test(item.name) ? carried : into).push(await read(join(folder, item.name)));
+    }
+    for (const item of items) {
+      if (item.isDirectory() && !UNSHIPPED_FOLDER.test(item.name)) await walk(join(folder, item.name), carried, LICENSE_FOLDER.test(item.name));
+    }
+  };
+  await walk(root, own, false);
+  return { own: joinTexts(own), carried };
 }
 
 /**
@@ -105,11 +129,9 @@ interface CargoMetadata {
   };
 }
 
-async function cratesNotice(crate: CargoPackage, configDirectory: string, known: ReadonlySet<string>): Promise<string> {
-  const folder = dirname(crate.manifest_path);
-  const shipped = await folderNotices(folder);
-  if (shipped !== "") return shipped;
-  if (crate.license_file !== null) return (await readFile(resolve(folder, crate.license_file), "utf8")).trim();
+/** The declared license of a crate that has no license file at its top. */
+async function declaredNotice(crate: CargoPackage, configDirectory: string, known: ReadonlySet<string>): Promise<string> {
+  if (crate.license_file !== null) return (await readFile(resolve(dirname(crate.manifest_path), crate.license_file), "utf8")).trim();
   const licenses = chooseSpdxLicenses(crate.license ?? "", known);
   if (licenses === null || licenses.length === 0) {
     throw new Error(`${crate.name}@${crate.version} ships no license text, and ${crate.license ?? "its missing license"} has none in third-party-licenses/spdx.`);
@@ -117,6 +139,11 @@ async function cratesNotice(crate: CargoPackage, configDirectory: string, known:
   const authors = crate.authors.map((author) => author.replace(/\s*<[^>]*>/gu, "").trim()).filter((author) => author !== "");
   const holders = authors.length > 0 ? authors.join(", ") : `the ${crate.name} authors`;
   return generatedNoticeText(licenses.map((licenseId) => ({ licenseId, copyrights: [`Copyright (c) ${holders}`] })), configDirectory);
+}
+
+async function crateNotice(crate: CargoPackage, configDirectory: string, known: ReadonlySet<string>): Promise<string> {
+  const { own, carried } = await sourceNotices(dirname(crate.manifest_path));
+  return joinTexts([own === "" ? await declaredNotice(crate, configDirectory, known) : own, ...carried]);
 }
 
 /** The registry crates the shipped binaries link on any platform (normal dependencies, reached through workspace crates too). */
@@ -152,7 +179,7 @@ export async function collectCargoNotices(input: {
       kind: "package" as const,
       license: crate.license ?? "see text",
       name: crate.name,
-      noticeText: await cratesNotice(crate, configDirectory, known),
+      noticeText: await crateNotice(crate, configDirectory, known),
       sourceUrl: crate.repository,
       version: crate.version,
     })),
@@ -186,8 +213,9 @@ export async function collectGoNotices(input: { readonly repoRoot: string; reado
   }
   return Promise.all(
     [...modules.values()].sort((a, b) => (a.Path < b.Path ? -1 : 1)).map(async (linked) => {
-      const noticeText = linked.Dir === undefined ? "" : await folderNotices(linked.Dir);
-      if (noticeText === "") throw new Error(`The Go module ${linked.Path} has no license text.`);
+      const { own, carried } = linked.Dir === undefined ? { own: "", carried: [] } : await sourceNotices(linked.Dir);
+      if (own === "") throw new Error(`The Go module ${linked.Path} has no license text.`);
+      const noticeText = joinTexts([own, ...carried]);
       return {
         bundles: ["host"], kind: "package" as const, license: "see text", name: linked.Path, noticeText,
         sourceUrl: `https://${linked.Path}`, version: linked.Version ?? null,

@@ -480,11 +480,9 @@ jobs:
             exit 1
           fi
 
-      # The build legs of this run. With SignPath on, goat2-windows-release.yml builds and signs the Windows legs in a run
-      # of its own (job windows_signpath): SignPath signs only for a run whose every job ran on a GitHub-hosted runner,
-      # and this one has self-hosted jobs. desktop_other and host_xbuild read these lists as matrix.include.
-      # Assembling reads it after every build is done, so a typing mistake stops the run here instead.
+      # Only a stable feed uses it. Assembling reads it after every build is done, so a typing mistake stops the run here instead.
       - name: Check the desktop rollout length
+        if: steps.resolve.outputs.channel == 'stable'
         shell: bash
         env:
           GOAT2_DESKTOP_ROLLOUT_HOURS: ${{ vars.GOAT2_DESKTOP_ROLLOUT_HOURS }}
@@ -496,6 +494,9 @@ jobs:
             exit 1
           fi
 
+      # The build legs of this run. With SignPath on, goat2-windows-release.yml builds and signs the Windows legs in a run
+      # of its own (job windows_signpath): SignPath signs only for a run whose every job ran on a GitHub-hosted runner,
+      # and this one has self-hosted jobs. desktop_other and host_xbuild read these lists as matrix.include.
       - name: Choose this run's build legs
         id: legs
         shell: bash
