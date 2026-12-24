@@ -106,6 +106,9 @@ File and diff windows and Inbox cards follow the worker panel column for the lin
   lose an unsaved edit.
 - (plan audit) A thread link in a popout brings that thread's popout forward if it has one, and closes none.
 - (plan audit) A secret request's "take over" opens the system browser where no panel can show the page.
+- (code review) One picked edit's diff opens as that turn's diff in another window, which does not know the picked edit.
+- (code review) A late file search does not replace a worker, a thread beside the chat or the overview the person went to.
+- (code review) A `?panel=1` address of a thread this app does not hold shows not-found, as the plain address does.
 - (lane) In the main window on Desktop, a file outside the workspace, an artifact or an agent clicked in a worker's panel or
   beside a Bot Chat leaves Bot Chat for that thread, because no other window can show it. In the bot's own chat, a link
   replaces the thread beside it, as its file links already did.
@@ -139,8 +142,13 @@ No change to `crates/`. No CSS change in `bot-home/`.
   file and an artifact to the main window, a thread link, and the popout staying open.
 - `apps/web/src/rightPanel/openPanelTab.test.ts`: panel or fallback for each opener, the late search, the hand-over text.
 - `apps/desktop/src/window/threadPopoutWindow.test.ts`: lines, and a window per line, turn and base.
-- `pnpm check:ratchets`: one failure, `host-core-src-lines` 88049 / 88000. It fails the same on the baseline, as this
-  branch changes nothing under `crates/`.
+- Independent plan audit (Opus 5.6, high): changes needed, four P1, all addressed above. Independent code review (Opus 5.6,
+  high) at `d2e9b9bdea`: pass, no P0 or P1. Its two P2 and five P3 are fixed in the commits after it.
+- Web unit suite at `d2e9b9bdea`: 10,941 passed, 3 skipped. The suites touched by the review fixes passed again after them.
+- Web browser tests for the touched areas: 379 of 380 passed. `BranchSwitcher.browser.test.tsx` lost its test frame once in
+  that run and passed twice alone.
+- Desktop suite: 4 failed. Three fail the same with the baseline's sources (`ScreenTabChromium`, `updaterSecurity`,
+  `chromiumSandbox`). The fourth, the boot chunk budget, passes now: 199,997 of 200,000 bytes, 200,030 at the baseline.
 
 NOT RUN: a packaged and signed app, a real host, Windows and Linux windows, a bot on another machine in Electron. Generated
 media cards and subagent rows in Bot Chat are covered by the shared opener's tests, with no click test of their own.
