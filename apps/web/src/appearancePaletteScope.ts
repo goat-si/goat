@@ -109,6 +109,37 @@ function stepAbove(floor: string | undefined, candidates: ReadonlyArray<string |
   return (lighter ?? distinct[0] ?? steps[0])?.value;
 }
 
+/**
+ * The fill of a danger button, the label on it (WCAG AA) and its hover. A theme may name any red, so the label is white,
+ * the neutral ink or black, whichever reads first, and hover moves the fill away from the label.
+ */
+function dangerFill(danger: string | undefined, canvas: string | undefined): { fill: string; hover: string; label: string } | null {
+  const parsed = danger ? parseColorToRgba(danger) : null;
+  if (!parsed) return null;
+  const floor = opaqueRgb(canvas) ?? [255, 255, 255];
+  // A translucent red is flattened over the canvas: the label is chosen for what the person sees.
+  const channel = (value: number, i: 0 | 1 | 2) => Math.round(value * 255 * parsed.a + floor[i] * (1 - parsed.a));
+  const fill: Rgb = [channel(parsed.r, 0), channel(parsed.g, 1), channel(parsed.b, 2)];
+  const labels: ReadonlyArray<readonly [string, Rgb]> = [["#ffffff", [255, 255, 255]], ["#15171b", [21, 23, 27]], ["#000000", [0, 0, 0]]];
+  const label = labels.find(([, rgb]) => srgbContrast(rgb, fill) >= 4.5)?.[0] ?? "#000000";
+  const away = label === "#ffffff" ? 0 : 255;
+  const css = (rgb: Rgb) => "rgb(" + rgb.join(" ") + ")";
+  const lift = (i: 0 | 1 | 2) => Math.round(fill[i] * 0.9 + away * 0.1);
+  return { fill: css(fill), hover: css([lift(0), lift(1), lift(2)]), label };
+}
+
+/**
+ * The chosen row on a raised surface: the grey of the other chosen rows in light, unless the theme's grey does not show on
+ * its own cards, and a tint of the ink in dark (app.css --raised-row-selected).
+ */
+function raisedSelected(selected: string | undefined, text: string | undefined, dark: boolean, surfaces: ReadonlyArray<string | undefined>): string | undefined {
+  const row = opaqueRgb(selected);
+  const raised = surfaces.map(opaqueRgb);
+  if (!dark && row && raised.every((surface) => surface !== null && srgbContrast(row, surface) >= 1.2)) return selected;
+  const ink = opaqueRgb(text);
+  return ink ? "rgb(" + ink.map(Math.round).join(" ") + " / 0.12)" : undefined;
+}
+
 /** The DESIGN.md surface, ink and border tokens for a palette's resolved colors. */
 export function semanticShellTokens(
   colors: Readonly<Record<string, string>>,
@@ -142,6 +173,8 @@ export function semanticShellTokens(
   const signalSurfaces = [canvas, page, sidebar, card, overlay, selected];
   const signal = (value: string | undefined) => readableSignal(value, text, signalSurfaces);
   const accent = signal(colors["accent"]);
+  const signalDanger = colors["errorForeground"] ?? colors["error"];
+  const danger = dangerFill(signalDanger, canvas);
   return [
     ["--surface-shell", page],
     ["--surface-sidebar", sidebar],
@@ -153,6 +186,7 @@ export function semanticShellTokens(
     ["--surface-row-hover", rowHover],
     ["--surface-row-active", rowActive],
     ["--surface-row-selected", selected],
+    ["--raised-row-selected", raisedSelected(selected, text, dark, [card, raised, overlay])],
     ["--surface-popover", overlay],
     ["--surface-page", page],
     ["--surface-card", card],
@@ -170,7 +204,10 @@ export function semanticShellTokens(
     ["--signal-needs", signal(colors["warningForeground"] ?? colors["warning"])],
     ["--signal-unread", accent],
     ["--fg-link", accent],
-    ["--signal-danger", colors["errorForeground"] ?? colors["error"]],
+    ["--signal-danger", signalDanger],
+    ["--danger-fill", danger?.fill],
+    ["--danger-fill-hover", danger?.hover],
+    ["--fg-on-danger", danger?.label],
     ["--signal-warning", colors["warningForeground"] ?? colors["warning"]],
     ["--goat-composer-fill", raised],
     ["--app-chrome-background", page],

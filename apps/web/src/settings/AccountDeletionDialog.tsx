@@ -114,7 +114,7 @@ const FOOTER_ROW: CSSProperties = {
   flexWrap: "wrap",
 };
 const DANGER_SUBMIT_BUTTON: CSSProperties = {
-  backgroundColor: "var(--goat2-danger-strong, var(--signal-danger, var(--goat2-danger)))",
+  backgroundColor: "var(--danger-fill)",
   border: "1px solid transparent",
   borderRadius: 6,
   cursor: "pointer",
@@ -122,7 +122,7 @@ const DANGER_SUBMIT_BUTTON: CSSProperties = {
   display: "inline-flex",
   alignItems: "center",
   gap: 6,
-  ...text(12, "white", 600),
+  ...text(12, "var(--fg-on-danger)", 600),
 };
 
 export interface AccountDeletionDialogProps {

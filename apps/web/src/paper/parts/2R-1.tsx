@@ -1,6 +1,7 @@
 // @paper-parts board 2R-1
 /* eslint-disable -- generated board slice, joined back into one parts text */
 import type { ReactNode } from "react";
+import { railCountLabel, railCountStyle, wideRailCountStyle } from "../../shell/railFooter.ts";
 import type { El } from "../parts.tsx";
 
 // @paper-parts-body
@@ -180,12 +181,11 @@ export function RailMainBot({ face, badge, button }: { face: ReactNode; badge: R
 
 // @paper-parts-segment 11
 /** 2R-1 0.0.1.0.0.1 */
-export function RailBadge({ count }: { count: ReactNode }) {
+export function RailBadge({ count }: { count: number }) {
+  // The same count as on the update button in the footer (shell/railFooter.ts).
   return (
-    <div style={{ backgroundColor: 'var(--signal-needs)', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', height: '13px', minWidth: '13px', paddingInline: '3px', position: 'absolute', right: '-4px', textAlign: 'center', top: '-3px' }}>
-      <div style={{ boxSizing: 'border-box', color: 'var(--surface-well)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '8.5px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '13px', textAlign: 'center' }}>
-        {count}
-      </div>
+    <div data-rail-count="" style={{ alignItems: 'center', backgroundColor: 'var(--signal-needs)', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', color: 'var(--surface-well)', display: 'flex', fontVariantNumeric: 'tabular-nums', fontWeight: 500, justifyContent: 'center', lineHeight: 1, paddingInline: '2px', pointerEvents: 'none', position: 'absolute', whiteSpace: 'nowrap', ...(count > 9 ? wideRailCountStyle : railCountStyle) }}>
+      {railCountLabel(count)}
     </div>
   );
 }
@@ -407,7 +407,7 @@ export function PinnedTile({ face, dot, name, root }: { face: ReactNode; dot: Re
         </div>
         {dot}
       </div>
-      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11px', lineHeight: '14px', whiteSpace: 'pre' }}>
+      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '14px', whiteSpace: 'pre' }}>
         {name}
       </div>
     </div>

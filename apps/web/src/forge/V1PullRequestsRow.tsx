@@ -197,10 +197,10 @@ export function V1PullRequestsRow({
       data-pulls-row={entry.key}
       data-pulls-row-density={density}
       className={cn(
-        "group/pr-row relative flex items-stretch rounded-lg border transition-[background-color,border-color] duration-[90ms] ease-out hover:duration-0",
+        "group/pr-row relative flex items-stretch rounded-lg border border-transparent transition-[background-color] duration-[90ms] ease-out hover:duration-0",
         selected
-          ? "border-[var(--border-bevel-inner,var(--border))] bg-[var(--surface-row-selected,var(--accent))]"
-          : "border-transparent hover:bg-[var(--surface-row-hover,color-mix(in_srgb,var(--accent)_60%,transparent))]",
+          ? "bg-[var(--surface-row-selected,var(--accent))]"
+          : "hover:bg-[var(--surface-row-hover,color-mix(in_srgb,var(--accent)_60%,transparent))]",
       )}
     >
       <button

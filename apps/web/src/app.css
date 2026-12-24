@@ -31,18 +31,24 @@
   /* A secondary button is a quiet fill without a border. The tint reads on a page, a card and an open menu alike.
      Dark danger is opaque instead, so red text stays at AA on the overlay. High contrast draws the border. */
   --control-border: transparent;
-  /* The chosen row on a card, the composer or another raised surface (DESIGN.md section 2.3). --surface-row-selected is made
-     for a floor: in dark it is the card's own colour. This is ink over whatever lies below, so it differs from every
-     palette, imported theme and brightness step. Options that rest on a fill use the two weaker steps. */
+  /* The chosen row on a card, the composer or another raised surface (DESIGN.md section 2.3). In light it is the grey of every
+     other chosen row. In dark --surface-row-selected is the card's own colour, so there it is ink over whatever lies below and
+     differs from every palette and brightness step (a palette checks its own, appearancePaletteScope.ts raisedSelected).
+     Options that rest on a fill use the two weaker steps. */
   --raised-row-rest: color-mix(in srgb, var(--fg-primary) 4%, transparent);
   --raised-row-hover: color-mix(in srgb, var(--fg-primary) 7%, transparent);
-  --raised-row-selected: color-mix(in srgb, var(--fg-primary) 12%, transparent);
+  --raised-row-selected: var(--surface-row-selected);
   /* Cards have no edge. High contrast draws one. */
   --card-outline: none;
   --control-fill: color-mix(in srgb, var(--fg-primary) 7%, transparent);
   --control-fill-hover: color-mix(in srgb, var(--fg-primary) 12%, transparent);
   --control-fill-danger: color-mix(in srgb, var(--signal-danger) 9%, transparent);
   --control-fill-danger-hover: color-mix(in srgb, var(--signal-danger) 14%, transparent);
+  /* A filled danger button (Delete, Stop all). The label is the ink that reads on this red, and hover moves the red away
+     from the label. A palette computes all three (appearancePaletteScope.ts dangerFill). */
+  --danger-fill: var(--signal-danger);
+  --danger-fill-hover: color-mix(in srgb, var(--danger-fill) 90%, #000000);
+  --fg-on-danger: #FFFFFF;
   --hairline-width: 1px;
   /* Window chrome scale: one bar height, button and icon size per tier (DESIGN.md section 8.2). */
   --chrome-topbar-h: 40px;
@@ -235,6 +241,9 @@ html.dark {
   --surface-user-bubble: #24262C;
   --control-fill-danger: color-mix(in srgb, var(--signal-danger) 14%, var(--surface-shell));
   --control-fill-danger-hover: color-mix(in srgb, var(--signal-danger) 20%, var(--surface-shell));
+  --danger-fill-hover: color-mix(in srgb, var(--danger-fill) 90%, #FFFFFF);
+  --raised-row-selected: color-mix(in srgb, var(--fg-primary) 12%, transparent);
+  --fg-on-danger: #15171B;
   --surface-row-hover: #1C1E23;
   --surface-row-active: #2C3038;
   --surface-row-selected: #23262D;
@@ -837,10 +846,11 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   flex-direction: column;
   flex: 0 1 auto;
   gap: 4px;
-  margin-top: -4px;
+  /* Room for a wide count above the first icon (shell/railFooter.ts). */
+  margin-top: -7px;
   min-height: 0;
   overflow-y: auto;
-  padding-top: 4px;
+  padding-top: 7px;
   scrollbar-width: none;
   width: 100%;
 }

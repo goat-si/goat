@@ -13,7 +13,7 @@ import { CircleArrowUpIcon } from "../components/solar";
 import { Button } from "../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../components/ui/tooltip";
 import { cn } from "../lib/utils";
-import { railCountStyle, railFooterButton, railFooterIconSize, wideRailCountStyle } from "../shell/railFooter.ts";
+import { railCountLabel, railCountStyle, railFooterButton, railFooterIconSize, wideRailCountStyle } from "../shell/railFooter.ts";
 import { AutoUpdateDesktopSync } from "./AutoUpdateDesktopSync.tsx";
 import type { UpdateEverythingDialogProps } from "./UpdateEverythingDialog.tsx";
 import { countFleetUpdateMachines, type FleetUpdateTab } from "./updateEverything.logic.ts";
@@ -236,7 +236,7 @@ function ProviderUpdatesTriggerInner({
                   color: "var(--goat2-primary-ink)",
                 }}
               >
-                {totalCount > 99 ? "99+" : totalCount}
+                {railCountLabel(totalCount)}
               </span>
             ) : null}
           </TooltipTrigger>

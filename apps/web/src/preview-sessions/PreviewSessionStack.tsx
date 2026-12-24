@@ -315,7 +315,7 @@ const FROSTED_BASE =
   "pointer-events-auto absolute flex items-center justify-center rounded-full border border-border bg-popover text-popover-foreground shadow-sm transition-colors duration-[90ms] ease-out hover:duration-0 outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
 const FROSTED_HOVER = "hover:bg-accent hover:text-foreground";
 const FROSTED_CIRCLE = `${FROSTED_BASE} ${FROSTED_HOVER} size-6`;
-const FROSTED_STOP_CIRCLE = `${FROSTED_BASE} size-6 hover:border-destructive hover:bg-destructive hover:text-primary-foreground`;
+const FROSTED_STOP_CIRCLE = `${FROSTED_BASE} size-6 hover:border-destructive hover:bg-(--danger-fill) hover:text-(--fg-on-danger)`;
 const FROSTED_PILL = `${FROSTED_BASE} ${FROSTED_HOVER} h-6 gap-1 px-2 text-[length:max(12px,0.75rem)] leading-none`;
 
 export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onStop, onTakeOver, onResume, threadId }: CardsProps) {
