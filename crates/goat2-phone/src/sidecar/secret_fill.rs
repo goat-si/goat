@@ -422,7 +422,7 @@ impl SidecarTransport {
             .call_raw_bound("probe_foreground", json!({ "deviceId": device_id }), None)
             .await?;
         if !resp.ok {
-            return Err(super::uds::map_uds_error(resp.error));
+            return Err(super::uds::map_read_uds_error(resp.error));
         }
         let val = resp.result.unwrap_or(Value::Null);
         let probe: crate::protocol::ForegroundProbe =
