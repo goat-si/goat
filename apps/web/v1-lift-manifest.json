@@ -1172,6 +1172,7 @@
   "src/components/device/DevicePhysicalBehavior.test.tsx",
   "src/components/device/useDocumentVisible.ts",
   "src/components/device/useElementVisible.ts",
+  "src/components/diffs/DiffPanelToolbar.tsx",
   "src/components/files/BinaryFilePreview.tsx",
   "src/components/files/InlineAudioPreview.tsx",
   "src/components/files/NewFolderField.tsx",
