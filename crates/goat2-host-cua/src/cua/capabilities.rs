@@ -80,7 +80,7 @@ pub struct DriverCapabilities {
     pub two_lane_daemon: bool,
     /// Pictures arrive through the shared 8 MiB frame file (live_frames/shm_ring.rs).
     pub shm_frame_ring_8mib: bool,
-    /// get_window_state can answer with a tree difference to an earlier snapshot.
+    /// get_window_state takes `diff_from_snapshot_id` and answers with a tree difference (driver/tree_diff.rs).
     pub ax_dsl_diff: bool,
     /// Exact optional calibration flag name advertised in `scroll`'s `inputSchema.properties`,
     /// ensuring the host never injects an unadvertised key into `deny_unknown_fields` schemas.
@@ -138,9 +138,7 @@ impl DriverCapabilities {
         let scroll_calibration = scroll_calibration_param.is_some();
         let ax_dsl_diff = advertised_tools
             .get("get_window_state")
-            .is_some_and(|props| {
-                props.contains("ax_dsl_diff") && props.contains("since_snapshot_id")
-            });
+            .is_some_and(|props| props.contains("diff_from_snapshot_id"));
         Self {
             rich_paste,
             notifications_read,
