@@ -4,7 +4,9 @@
 //! (tungstenite, through axum) logs every received message whole at trace level. Its debug and
 //! trace lines are dropped here whatever GOAT2_LOG asks for; its warnings and errors stay.
 
-use tracing_subscriber::{Layer, filter::EnvFilter, fmt::MakeWriter, layer::SubscriberExt};
+use tracing_subscriber::filter::{EnvFilter, FilterExt, filter_fn};
+use tracing_subscriber::layer::{Context, Filter, SubscriberExt};
+use tracing_subscriber::{Layer, fmt::MakeWriter};
 
 const TRANSPORT_TARGETS: [&str; 3] = ["tungstenite", "tokio_tungstenite", "axum::extract::ws"];
 
@@ -40,16 +42,38 @@ const RAFT_CALL_WARNINGS: [(&str, &str); 3] = [
 ///
 /// This looks at each event. A metadata filter like [allowed] cannot tell these warnings from the
 /// others of the same module.
+#[derive(Clone, Copy)]
 struct RaftCallWarnings {
     show: bool,
 }
 
 impl<S: tracing::Subscriber> Layer<S> for RaftCallWarnings {
-    fn event_enabled(
-        &self,
-        event: &tracing::Event<'_>,
-        _: tracing_subscriber::layer::Context<'_, S>,
-    ) -> bool {
+    fn event_enabled(&self, event: &tracing::Event<'_>, _: Context<'_, S>) -> bool {
+        self.passes(event)
+    }
+}
+
+/// The same for one output only ([subscriber_with_export]).
+impl<S> Filter<S> for RaftCallWarnings {
+    fn enabled(&self, _: &tracing::Metadata<'_>, _: &Context<'_, S>) -> bool {
+        true
+    }
+
+    fn event_enabled(&self, event: &tracing::Event<'_>, _: &Context<'_, S>) -> bool {
+        self.passes(event)
+    }
+}
+
+impl RaftCallWarnings {
+    fn new(filter: &EnvFilter) -> Self {
+        Self {
+            show: filter
+                .max_level_hint()
+                .is_none_or(|level| level >= tracing::Level::DEBUG),
+        }
+    }
+
+    fn passes(&self, event: &tracing::Event<'_>) -> bool {
         struct Finds<'a>(&'a str, bool);
         impl tracing::field::Visit for Finds<'_> {
             fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
@@ -96,24 +120,40 @@ pub fn subscriber_with_host_log<W>(
 where
     W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
 {
-    let raft_calls = RaftCallWarnings {
-        show: filter
-            .max_level_hint()
-            .is_none_or(|level| level >= tracing::Level::DEBUG),
-    };
+    let raft_calls = RaftCallWarnings::new(&filter);
     let fmt_layer = tracing_subscriber::fmt::layer()
         .with_writer(writer)
         .with_ansi(ansi)
-        .with_filter(tracing_subscriber::filter::filter_fn(allowed));
-    let host_layer = host_log.map(|log| {
-        log.tracing_layer()
-            .with_filter(tracing_subscriber::filter::filter_fn(allowed))
-    });
+        .with_filter(filter_fn(allowed));
+    let host_layer = host_log.map(|log| log.tracing_layer().with_filter(filter_fn(allowed)));
     tracing_subscriber::registry()
         .with(filter)
         .with(raft_calls)
         .with(fmt_layer)
         .with(host_layer)
+}
+
+/// [subscriber_with_host_log] with the OTLP export. GOAT2_LOG filters each log output here and not the whole
+/// subscriber: its default (warn) would turn off every span the export sends.
+pub fn subscriber_with_export<W>(
+    filter: EnvFilter,
+    writer: W,
+    ansi: bool,
+    host_log: Option<crate::diagnostics::HostLogWriter>,
+    export: crate::diagnostics::otlp::OtlpLayer,
+) -> impl tracing::Subscriber + Send + Sync
+where
+    W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
+{
+    let raft_calls = RaftCallWarnings::new(&filter);
+    let shown = filter.and(filter_fn(allowed)).and(raft_calls);
+    let fmt_layer = tracing_subscriber::fmt::layer()
+        .with_writer(writer)
+        .with_ansi(ansi);
+    let logs = fmt_layer.and_then(host_log.map(|log| log.tracing_layer()));
+    tracing_subscriber::registry()
+        .with(logs.with_filter(shown))
+        .with(export.filtered())
 }
 
 #[cfg(test)]
