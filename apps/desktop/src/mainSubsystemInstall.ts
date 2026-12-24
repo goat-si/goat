@@ -13,6 +13,7 @@ import {
   ipcMain,
   MessageChannelMain,
   nativeImage,
+  net,
   powerMonitor,
   session,
   shell,
@@ -82,6 +83,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     createHostRunningWorkAdapter,
     createPreviewManager,
     createScreenRelay,
+    createUpdateFetch,
     DesktopShellEnvironment,
     isRetryableDevelopmentRendererLoadFailure,
     MacPasskeyExecutor,
@@ -304,6 +306,14 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     arch: process.arch,
     runningUnderARM64Translation: app.runningUnderARM64Translation,
     env: process.env,
+    // hostEnv, unlike process.env, also has the proxy variables of the person's login shell.
+    fetch: createUpdateFetch({
+      request: (options) => net.request(options),
+      fromPartition: (partition, options) => session.fromPartition(partition, options),
+      env: () => hostEnv,
+      ready: () => shellEnvironment.firstAnswer(),
+      log,
+    }),
     runningWork: runningWorkAdapterRef,
     // An automatic update quits only after this computer has been idle a while (updatePresence.ts).
     presence: { awaySeconds: () => powerMonitor.getSystemIdleTime() },
