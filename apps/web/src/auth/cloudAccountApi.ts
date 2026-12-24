@@ -13,7 +13,7 @@ import {
 
 export type FetchLike = typeof fetch;
 
-function authHeaders(token: string, jsonBody = false): Record<string, string> {
+export function authHeaders(token: string, jsonBody = false): Record<string, string> {
   const headers: Record<string, string> = {};
   if (token.length > 0) headers.Authorization = `Bearer ${token}`;
   if (jsonBody) headers["Content-Type"] = "application/json";
@@ -30,7 +30,7 @@ export class AccountHttpError extends Error {
   }
 }
 
-async function readErrorDetails(res: Response, fallback: string): Promise<{ message: string; code: string | null }> {
+export async function readErrorDetails(res: Response, fallback: string): Promise<{ message: string; code: string | null }> {
   try {
     const body = asRecord(await res.json());
     const code = asString(body?.error) ?? null;
@@ -77,27 +77,9 @@ function resolveLoopbackCallbackOrigin(baseUrl: string): string | null {
   return null;
 }
 
-export async function startCloudAccountLogin(
-  config: FleetHostHttpConfig,
-  provider: CloudAuthProvider,
-  loginUrl?: string,
-  fetchImpl: FetchLike = globalThis.fetch,
-): Promise<CloudLoginStartPayload> {
-  const localCallbackOrigin = resolveLoopbackCallbackOrigin(config.baseUrl);
-  const res = await fetchImpl(`${config.baseUrl}/api/account/login`, {
-    method: "POST",
-    cache: "no-store",
-    headers: authHeaders(config.token, true),
-    body: JSON.stringify({
-      provider,
-      ...(loginUrl ? { loginUrl } : {}),
-      ...(localCallbackOrigin ? { localCallbackOrigin } : {}),
-    }),
-  });
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, `sign-in start failed (${res.status})`));
-  }
-  const rec = asRecord(await res.json());
+/** The host's answer to a sign-in start; throws when it names no code or page. */
+export function parseLoginStart(raw: unknown, provider: CloudAuthProvider): CloudLoginStartPayload {
+  const rec = asRecord(raw);
   const deviceCode = asString(rec?.deviceCode);
   const userCode = asString(rec?.userCode);
   const verificationUri = asString(rec?.verificationUri) ?? asString(rec?.verificationUrl);
@@ -123,6 +105,29 @@ export async function startCloudAccountLogin(
     expiresAtMs,
     intervalSec,
   };
+}
+
+export async function startCloudAccountLogin(
+  config: FleetHostHttpConfig,
+  provider: CloudAuthProvider,
+  loginUrl?: string,
+  fetchImpl: FetchLike = globalThis.fetch,
+): Promise<CloudLoginStartPayload> {
+  const localCallbackOrigin = resolveLoopbackCallbackOrigin(config.baseUrl);
+  const res = await fetchImpl(`${config.baseUrl}/api/account/login`, {
+    method: "POST",
+    cache: "no-store",
+    headers: authHeaders(config.token, true),
+    body: JSON.stringify({
+      provider,
+      ...(loginUrl ? { loginUrl } : {}),
+      ...(localCallbackOrigin ? { localCallbackOrigin } : {}),
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(await readErrorMessage(res, `sign-in start failed (${res.status})`));
+  }
+  return parseLoginStart(await res.json(), provider);
 }
 
 export async function redeemCloudLoginHandoff(
