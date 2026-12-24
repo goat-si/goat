@@ -77,20 +77,24 @@ async function readFirstPage(client: JobsHost, jobId: string): Promise<void> {
   const detail = answer.value;
   const before = threadsOf(client, jobId);
   const fresh = new Set([...detail.active, ...detail.threads].map(keyOf));
-  // Pages a person already opened stay open.
-  const paged = before.completed.length > detail.threads.length;
+  // Pages a person already opened stay open, unless so many threads finished since that the new page no longer meets them.
+  const paged = before.completed.length > detail.threads.length && before.completed.some((card) => fresh.has(keyOf(card)));
   const completed = paged ? [...detail.threads, ...before.completed.filter((card) => !fresh.has(keyOf(card)))] : detail.threads;
   const kept = await keepCards(client, cardKeysOf({ detail, completed }));
   put(client, jobId, { detail, completed, next: paged ? before.next : detail.next, error: kept ? null : noAnswer(), again: !kept, missing: false });
 }
 
-/** Reads the job again. What is shown stays until the answer is here, and a change during a read starts one more. */
+/** Reads the job again. What is shown stays until the answer is here, and a change during a read starts one more while a view shows
+ * the job; without one it waits for the next view. */
 export async function loadJob(client: JobsHost, jobId: string): Promise<void> {
   const due = dueOf(client);
   due.add(jobId);
   if (threadsOf(client, jobId).loading) return;
   put(client, jobId, { loading: true, error: null });
-  while (due.delete(jobId)) await readFirstPage(client, jobId);
+  while (due.delete(jobId)) {
+    await readFirstPage(client, jobId);
+    if (!watchedOf(client).has(jobId)) break;
+  }
   put(client, jobId, { loading: false });
 }
 
@@ -107,14 +111,17 @@ export async function loadMoreThreads(client: JobsHost, jobId: string): Promise<
     put(client, jobId, { completed: [...completed, ...answer.value.threads.filter((card) => !known.has(keyOf(card)))], next: answer.value.next, error: kept ? null : noAnswer(), again: !kept });
   } else put(client, jobId, { error: answer.message });
   put(client, jobId, { loading: false });
-  if (dueOf(client).has(jobId)) await loadJob(client, jobId);
+  if (dueOf(client).has(jobId) && watchedOf(client).has(jobId)) await loadJob(client, jobId);
 }
 
 /** The client read all its cards again and dropped those that the host does not send by itself. */
 function restoreCards(client: JobsHost) {
   for (const jobId of watchedOf(client).keys()) {
     const at = threadsOf(client, jobId);
-    if (at.detail) void keepCards(client, cardKeysOf(at)).then((kept) => { if (!kept) put(client, jobId, { error: noAnswer(), again: true }); });
+    if (at.detail) void keepCards(client, cardKeysOf(at)).then((kept) => {
+      if (!kept) put(client, jobId, { error: noAnswer(), again: true });
+      else if (threadsOf(client, jobId).again) put(client, jobId, { error: null, again: false });
+    });
   }
 }
 

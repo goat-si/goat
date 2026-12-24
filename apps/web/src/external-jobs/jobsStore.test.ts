@@ -22,7 +22,7 @@ function host() {
   const lookupProjectCards = vi.fn(async (_keys: readonly string[]) => true);
   const cards$ = { settled: true, tell: () => {} };
   /** The threads the host has as active, and a gate that holds its next answers. */
-  const world = { active: 1, gate: Promise.resolve() as Promise<void> };
+  const world = { active: 1, from: 0, gate: Promise.resolve() as Promise<void> };
   const client = {
     joinFeed: (make: (send: (f: ClientFrame) => void, next: (p: string) => string) => NonNullable<typeof feed>) => { feed = make((f) => sent.push(f), (p) => p + sent.length); feed.onOpen(); return feed; },
     watchHostStatus: (cb: NonNullable<typeof status>) => { status = cb; cb(null); return () => {}; },
@@ -33,7 +33,7 @@ function host() {
       commands.push(frame);
       const active = world.active;
       await world.gate;
-      const page = frame.completedCursor ? { completedThreads: cards(25, 25), completedNextCursor: undefined } : { completedThreads: cards(0, 25), completedNextCursor: "c1" };
+      const page = frame.completedCursor ? { completedThreads: cards(25, 25), completedNextCursor: undefined } : { completedThreads: cards(world.from, 25), completedNextCursor: "c1" };
       return { ok: true, value: { externalJobDetail: { job: wire("j1"), activeThreads: frame.completedCursor ? [] : cards(100, active), pullRequests: [], artifacts: [], ...page } } };
     },
   };
@@ -144,8 +144,43 @@ test("the cards are asked for once the client's own card read has ended, and a l
   expect(h.lookupProjectCards.mock.calls[0]?.[0]).toHaveLength(26);
   expect(view.shown()).toMatchObject({ again: true, next: "c1" });
   expect(view.shown().error).not.toBeNull();
+  // The next card read of the client brings them, and the message goes.
+  await view.act(() => { h.settle(false); h.settle(true); });
+  expect(view.shown()).toMatchObject({ again: false, error: null });
+  h.lookupProjectCards.mockResolvedValueOnce(false);
+  await view.act(() => { h.settle(false); h.settle(true); });
   await view.act(() => loadMoreThreads(h.client, "j1"));
   expect(h.commands.at(-1)).toEqual({ type: "external_job_detail", jobId: "j1" });
   expect(view.shown()).toMatchObject({ again: false, error: null });
   await view.end();
+});
+
+test("when more threads finished than one page holds, the pages opened before start over", async () => {
+  const h = host();
+  const view = await mount(h, "j1");
+  await view.act(() => { h.status({ externalJobs: true }); h.jobs([wire("j1")]); });
+  await view.act(() => loadMoreThreads(h.client, "j1"));
+  expect(view.shown()).toMatchObject({ next: null });
+  h.world.from = 200;
+  await view.act(() => h.jobs([wire("j1")], ["j1"]));
+  expect(view.shown().completed).toHaveLength(25);
+  expect(view.shown().next).toBe("c1");
+  await view.end();
+});
+
+test("a job that keeps changing is not read on after its view closed", async () => {
+  const h = host();
+  const view = await mount(h, "j1");
+  await view.act(() => { h.status({ externalJobs: true }); h.jobs([wire("j1")]); });
+  let open = () => {};
+  h.world.gate = new Promise((done) => { open = done; });
+  await view.act(() => h.jobs([wire("j1")], ["j1"]));
+  await view.act(() => h.jobs([wire("j1")], ["j1"]));
+  await view.end();
+  open();
+  await new Promise((done) => setTimeout(done, 20));
+  expect(h.commands).toHaveLength(2);
+  const again = await mount(h, "j1");
+  expect(h.commands).toHaveLength(3);
+  await again.end();
 });

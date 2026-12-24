@@ -58,7 +58,12 @@ export function ExternalJobRow(props: Props) {
       quiet && !active ? "text-muted-foreground group-focus-within/sidebar-row:text-foreground group-hover/sidebar-row:text-foreground" : "text-foreground")}>{job.title}</span>
   );
   const badge = <span data-job-badge="" className="shrink-0 text-muted-foreground text-xs">{t("externalJobs.badge")}</span>;
-  const status = <TopSectionRowStatus thread={props.thread} card={props.card} threadKey={props.rowKey} childAttention={props.childAttention} />;
+  // The question mark in ink, as in a thread's row.
+  const status = (
+    <span className="inline-flex shrink-0 empty:hidden [&>[data-top-status=input]]:text-foreground">
+      <TopSectionRowStatus thread={props.thread} card={props.card} threadKey={props.rowKey} childAttention={props.childAttention} />
+    </span>
+  );
   return (
     <li data-thread-item={props.rowKey} data-external-job={job.id} className={cn("list-none", !slim && "py-0.5")}>
       <div

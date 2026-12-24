@@ -32,7 +32,7 @@ export function useSidebarLaunchGroups({ client, pager, launchPages, fold, launc
     const jobId = jobIdOfKey(key);
     if (jobId !== null) {
       const at = jobThreads.get(jobId);
-      return at && at.next !== null ? Math.max(1, (at.detail?.job.counts.done ?? 0) - at.completed.length) : 0;
+      return at && at.next !== null ? Math.max(1, (at.detail ? at.detail.job.counts.done + at.detail.job.counts.failed : 0) - at.completed.length) : 0;
     }
     const card = cardByKey.get(key);
     return (card && launchPages.find((page) => page.parentThreadId === card.id && page.nodeId === card.machine?.nodeId)?.remaining) ?? 0;
