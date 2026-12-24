@@ -52,7 +52,7 @@ public final class WorkspaceKeyboardState {
 
     /// `endFrame` is where a show says the keyboard ends up, and `screen` the bounds of that screen. Once the keyboard has
     /// been used, UIKit posts a show on every turn of the phone even while the keyboard is down, with no hide after it, so a
-    /// show counts only when its frame is on the screen. Without a frame a show counts.
+    /// show counts only when its frame is on the screen. A show that does not say its frame or screen counts.
     public func handle(_ event: Event, endFrame: CGRect? = nil, screen: CGRect? = nil) {
         let next: Bool
         switch event {

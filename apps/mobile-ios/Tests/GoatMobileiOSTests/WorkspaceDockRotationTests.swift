@@ -23,11 +23,24 @@ final class WorkspaceDockRotationTests: XCTestCase {
     private static let landscape = CGSize(width: 874, height: 402)
 
     private var window: UIWindow?
+    private var lastKeyboardNotification = ContinuousClock.now
+
+    override func setUp() async throws {
+        for name in [
+            UIResponder.keyboardWillShowNotification, UIResponder.keyboardDidShowNotification,
+            UIResponder.keyboardWillHideNotification, UIResponder.keyboardDidHideNotification,
+        ] {
+            NotificationCenter.default.addObserver(self, selector: #selector(keyboardMoved), name: name, object: nil)
+        }
+    }
+
+    @objc private func keyboardMoved() { lastKeyboardNotification = .now }
 
     override func tearDown() async throws {
-        if let scene = window?.windowScene, scene.effectiveGeometry.interfaceOrientation != .portrait {
+        if let scene = window?.windowScene, scene.effectiveGeometry.interfaceOrientation.isLandscape {
             await turn(to: .portrait)
         }
+        NotificationCenter.default.removeObserver(self)
         window?.rootViewController = nil
         window?.isHidden = true
         window = nil
@@ -119,28 +132,27 @@ final class WorkspaceDockRotationTests: XCTestCase {
         await expectTabs("done typing")
     }
 
-    /// The iPad's bottom bar has Settings as a fifth tab and stays whether or not the window has room for columns.
-    func testTheIPadBarStaysThroughRealTurnsAndNarrowWindows() async throws {
+    /// The iPad's bottom bar has Settings as a fifth tab and stays whether or not the window has room for columns. iPadOS does
+    /// not turn when the app asks, so the window takes the sizes of a turn and of Slide Over.
+    func testTheIPadBarStaysWhenTheWindowTurnsAndNarrows() async throws {
         guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("iPad only") }
         let workspace = await openShell(in: try hostScene())
+        workspace.navigator.registry.register(.settings) { _ in Text("Settings page") }
         let titles = Self.tabTitles + ["Settings"]
         await typeOnAPushedPage(workspace)
         workspace.navigator.popToWorkspace()
+        let full = try XCTUnwrap(window).frame
         for tab in WorkspaceTab.allCases {
             workspace.navigator.selectTab(tab)
-            await expectTabs("\(tab), portrait", titles)
-            await turn(to: .landscapeRight)
-            await expectTabs("\(tab), landscape", titles)
-            let window = try XCTUnwrap(window)
-            let full = window.frame
-            window.traitOverrides.horizontalSizeClass = .compact
-            window.frame.size.width = 375
+            await expectTabs("\(tab), first", titles)
+            resize(to: CGSize(width: full.height, height: full.width))
+            await expectTabs("\(tab), turned", titles)
+            window?.traitOverrides.horizontalSizeClass = .compact
+            resize(to: CGSize(width: 375, height: full.height))
             await expectTabs("\(tab), narrow window", titles)
-            window.traitOverrides.remove(UITraitHorizontalSizeClass.self)
-            window.frame = full
-            await expectTabs("\(tab), wide again", titles)
-            await turn(to: .portrait)
-            await expectTabs("\(tab), back in portrait", titles)
+            window?.traitOverrides.remove(UITraitHorizontalSizeClass.self)
+            resize(to: full.size)
+            await expectTabs("\(tab), turned back", titles)
         }
     }
 
@@ -189,12 +201,18 @@ final class WorkspaceDockRotationTests: XCTestCase {
 
     private func turn(to orientation: UIInterfaceOrientationMask) async {
         guard let scene = window?.windowScene else { return XCTFail("No scene to turn") }
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientation)) { XCTFail("The scene did not turn: \($0)") }
         let wantsLandscape = orientation != .portrait
-        let turned = await wait { scene.effectiveGeometry.interfaceOrientation.isLandscape == wantsLandscape }
+        // UIKit refuses to turn while a page slides, so ask until it does.
+        var turned = false
+        for _ in 0..<20 where !turned {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientation))
+            turned = await wait(seconds: 0.5) { scene.effectiveGeometry.interfaceOrientation.isLandscape == wantsLandscape }
+        }
         XCTAssertTrue(turned, "the scene turned")
-        // UIKit posts its keyboard notifications during the animation and just after it.
-        try? await Task.sleep(for: .seconds(1.2))
+        // UIKit posts its keyboard notifications during the animation and just after it, if it posts any.
+        let turnedAt = ContinuousClock.now
+        let isQuiet = await wait(seconds: 15) { max(turnedAt, self.lastKeyboardNotification).duration(to: .now) > .seconds(1) }
+        XCTAssertTrue(isQuiet, "the keyboard notifications ended")
     }
 
     private func resize(to size: CGSize) {
@@ -223,8 +241,7 @@ final class WorkspaceDockRotationTests: XCTestCase {
 
     /// All tabs are there, inside the window, big enough to touch and side by side in one row.
     private func expectTabs(_ moment: String, _ titles: [String] = tabTitles, file: StaticString = #filePath, line: UInt = #line) async {
-        // A dock that leaves does so after the last notification, so the tabs must still be there a moment later.
-        try? await Task.sleep(for: .seconds(0.4))
+        await letTheDockChange()
         let bounds = window?.bounds ?? .zero
         let isLaidOut = await wait {
             let frames = self.tabs(titles).map(\.accessibilityFrame)
@@ -241,6 +258,14 @@ final class WorkspaceDockRotationTests: XCTestCase {
     private func expectNoTabs(_ moment: String, file: StaticString = #filePath, line: UInt = #line) async {
         let areGone = await wait { self.tabs(Self.tabTitles).isEmpty }
         XCTAssertTrue(areGone, "\(moment): \(tabs(Self.tabTitles).map(\.accessibilityFrame))", file: file, line: line)
+        await letTheDockChange()
+        XCTAssertTrue(tabs(Self.tabTitles).isEmpty, "\(moment): the tabs stay away", file: file, line: line)
+    }
+
+    /// Time for a dock that must not come or go to do so anyway.
+    private func letTheDockChange() async {
+        // discipline-allow: test-fixed-sleep leaves room for a change that must not come
+        try? await Task.sleep(for: .seconds(0.4))
     }
 
     private func expectEveryTabAnswers(_ workspace: WorkspaceViewModel, file: StaticString = #filePath, line: UInt = #line) async {
@@ -256,6 +281,7 @@ final class WorkspaceDockRotationTests: XCTestCase {
     private func wait(seconds: Double = 6, until isDone: () -> Bool) async -> Bool {
         let deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
         while !isDone(), ContinuousClock.now < deadline {
+            // discipline-allow: test-fixed-sleep polls the condition with a deadline
             try? await Task.sleep(for: .milliseconds(50))
             window?.layoutIfNeeded()
         }
