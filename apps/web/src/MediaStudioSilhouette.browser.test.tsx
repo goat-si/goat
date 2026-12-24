@@ -271,10 +271,20 @@ describe("Media Studio controls with the shared look", () => {
       const segments = () => [...group.querySelectorAll<HTMLElement>("[data-media-mode]")];
       const iconsShown = () => segments().map((segment) => getComputedStyle(segment.querySelector("svg")!).display !== "none");
       await expect.poll(iconsShown).toEqual([false, false, false]);
-      // Without the icons every label sits inside its own segment.
-      for (const segment of segments()) expect(segment.scrollWidth, segment.dataset.mediaMode).toBeLessThanOrEqual(segment.clientWidth);
+      // Without the icons the three labels fit in the group.
+      const picker = group.querySelector<HTMLElement>("[data-media-mode-picker]")!;
+      expect(picker.scrollWidth).toBeLessThanOrEqual(picker.clientWidth + 1);
       group.style.width = "360px";
       await expect.poll(iconsShown).toEqual([true, true, true]);
+
+      // The chosen label is heavier. At the narrowest width that fits with Bild chosen, choosing Bearbeiten is too wide.
+      for (let width = 359; picker.scrollWidth <= picker.clientWidth && width > 190; width -= 1) group.style.width = width + "px";
+      group.style.width = Number.parseInt(group.style.width, 10) + 1 + "px";
+      expect(picker.scrollWidth).toBeLessThanOrEqual(picker.clientWidth);
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      expect(iconsShown()).toEqual([true, true, true]);
+      await act(async () => root.render(<ModePicker mode="edit" onChange={() => undefined} />));
+      await expect.poll(iconsShown).toEqual([false, false, false]);
     } finally {
       await act(async () => root.unmount());
       group.remove();
