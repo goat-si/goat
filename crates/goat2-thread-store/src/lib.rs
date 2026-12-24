@@ -60,8 +60,8 @@ pub use purge_rules::{Asked, ConnectorPurge};
 pub use store::{
     Appended, CardFilter, CardStatusCounts, CardUpdate, CardsRead, ColdPolicy, ColdReport,
     ConnectorPurgeReport, Faults, FirstCards, FlushWaker, GroupCards, IndexOutcome, LOCK_WAIT,
-    Page, PassClaim, Problem, Repaired, Rollups, Settled, SizedPage, Snapshot, StartupReport,
-    StartupTimings, Store, StoreOptions, ThreadRead, ThreadUpdate, VolumeProblem,
+    Page, PassClaim, Problem, Repaired, Resolved, Rollups, Settled, SizedPage, Snapshot,
+    StartupReport, StartupTimings, Store, StoreOptions, ThreadRead, ThreadUpdate, VolumeProblem,
     data_dir_volume_problem,
 };
 

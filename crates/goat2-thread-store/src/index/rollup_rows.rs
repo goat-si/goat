@@ -35,7 +35,7 @@ pub(super) fn write(tx: &Transaction<'_>, writes: &RollupWrites) -> Result<()> {
          ON CONFLICT(id) DO UPDATE SET epoch = excluded.epoch, read_seq = excluded.read_seq,
            news_seq = excluded.news_seq, through_seq = excluded.through_seq",
     )?;
-    for (id, epoch, state) in &writes.marks {
+    for (id, (epoch, state)) in &writes.marks {
         mark.execute(params![
             &**id,
             epoch.as_str(),
@@ -76,7 +76,7 @@ pub(super) fn write(tx: &Transaction<'_>, writes: &RollupWrites) -> Result<()> {
 type MarkRow = (Key, Epoch, ReadState);
 
 impl Index {
-    /// Rows for the next transaction of card rows. A later row of the same key wins.
+    /// Rows for the next transaction of card rows. A later row replaces the one that waits for the same key.
     pub fn stage(&mut self, writes: RollupWrites) {
         self.staged.marks.extend(writes.marks);
         self.staged.groups.extend(writes.groups);

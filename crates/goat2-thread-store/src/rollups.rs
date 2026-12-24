@@ -99,8 +99,8 @@ struct Group {
 /// Rows to write beside the card rows that changed them.
 #[derive(Debug, Default, Clone)]
 pub struct RollupWrites {
-    pub marks: Vec<(Key, Epoch, ReadState)>,
-    pub groups: Vec<(Key, Option<GroupRollupSummary>)>,
+    pub marks: HashMap<Key, (Epoch, ReadState)>,
+    pub groups: HashMap<Key, Option<GroupRollupSummary>>,
 }
 
 impl RollupWrites {
@@ -141,6 +141,15 @@ pub struct GroupPageIds {
     pub total: u32,
 }
 
+/// A thread [RollupIndex::mark_group] changed, as it was before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadBefore {
+    id: Key,
+    read: u64,
+    /// An earlier mark of it was still waiting for ui-state.json.
+    unsynced: bool,
+}
+
 /// Why [RollupIndex::mark_group] changed nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupReadRefusal {
@@ -155,7 +164,9 @@ pub struct RollupIndex {
     groups: HashMap<Key, Group>,
     /// Last change -> group.
     changed: BTreeMap<u64, Key>,
-    /// Groups that are under no thread.
+    /// [RollupIndex::changed] without the groups that are empty now.
+    newest: BTreeMap<u64, Key>,
+    /// Groups that are under no thread, without the empty ones.
     top_groups: BTreeSet<Key>,
     urgent: BTreeSet<Key>,
     /// Top-level threads, newest update first.
@@ -181,6 +192,7 @@ impl Default for RollupIndex {
             entries: HashMap::new(),
             groups: HashMap::new(),
             changed: BTreeMap::new(),
+            newest: BTreeMap::new(),
             top_groups: BTreeSet::new(),
             urgent: BTreeSet::new(),
             recent: BTreeSet::new(),
@@ -220,12 +232,21 @@ impl RollupIndex {
     /// A card was put in the card set.
     pub fn put(&mut self, card: &ThreadCard) {
         let id: Key = card.id.as_str().into();
-        let held = self
-            .entries
-            .get(&id)
-            .filter(|e| e.epoch == card.epoch)
-            .map(|e| (e.marks, e.stamp, e.group.clone()));
-        let (mut marks, mut stamp, group) = held.unwrap_or_else(|| {
+        let old = self.entries.remove(&id);
+        let held = old.as_ref().map(|e| {
+            let mut marks = e.marks;
+            if e.epoch != card.epoch {
+                // The log was rewritten in place, with its sequences: what was read stays read, and what is left is
+                // looked through again. A new thread under a deleted id has no entry here.
+                marks = ReadState {
+                    read: marks.read,
+                    ..ReadState::default()
+                };
+                self.dirty_marks.insert(id.clone());
+            }
+            (marks, e.group.clone())
+        });
+        let (mut marks, group) = held.unwrap_or_else(|| {
             let mut marks = self
                 .seeds
                 .remove(&id)
@@ -243,20 +264,27 @@ impl RollupIndex {
             if stored > file {
                 self.unsynced.insert(id.clone());
             }
-            (marks, 0, Arc::new(GroupRef::of(card)))
+            (marks, Arc::new(GroupRef::of(card)))
         });
         marks.read = marks.read.min(card.applied_seq);
+        if marks.news > card.applied_seq {
+            // the log lost its end: what is left is looked through again
+            marks.news = 0;
+            marks.through = 0;
+        }
+        marks.through = marks.through.min(card.applied_seq);
         if card.applied_seq <= 1 {
             // thread.created alone is no news
             marks.through = marks.through.max(card.applied_seq);
         }
         let now = GroupRef::of(card);
         let group = if *group == now { group } else { Arc::new(now) };
-        let old = self.entries.remove(&id);
-        if old.as_ref().is_some_and(|o| o.group.key != group.key) {
-            // joined later than what the person may have seen of the new group
-            stamp = self.seq + 1;
-        }
+        // A thread that was not counted in this group a moment ago (new, moved, unarchived, restored) joins it later than
+        // any row a person has seen.
+        let stamp = old
+            .as_ref()
+            .filter(|o| o.share.live && o.group.key == group.key && o.epoch == card.epoch)
+            .map_or(self.seq + 1, |o| o.stamp);
         let entry = Entry {
             group,
             share: Share::of(card),
@@ -356,7 +384,7 @@ impl RollupIndex {
         &mut self,
         key: &str,
         until: u64,
-    ) -> Result<Vec<(Key, u64)>, GroupReadRefusal> {
+    ) -> Result<Vec<ReadBefore>, GroupReadRefusal> {
         if until > self.seq {
             return Err(GroupReadRefusal::AheadOfIndex);
         }
@@ -384,18 +412,24 @@ impl RollupIndex {
                     e.applied
                 };
             });
-            self.unsynced.insert(id.clone());
-            before.push((id, old));
+            let unsynced = !self.unsynced.insert(id.clone());
+            before.push(ReadBefore {
+                id,
+                read: old,
+                unsynced,
+            });
         }
         self.announce();
         Ok(before)
     }
 
     /// Take a [RollupIndex::mark_group] back whose rows could not be written.
-    pub fn restore_reads(&mut self, before: Vec<(Key, u64)>) {
-        for (id, read) in before {
+    pub fn restore_reads(&mut self, before: Vec<ReadBefore>) {
+        for ReadBefore { id, read, unsynced } in before {
             self.change(&id, |e| e.marks.read = read);
-            self.unsynced.remove(&id);
+            if !unsynced {
+                self.unsynced.remove(&id);
+            }
         }
         self.announce();
     }
@@ -497,6 +531,7 @@ impl RollupIndex {
             group.open.remove(&(e.stamp, id.clone()));
             if group.counts.total == 0 {
                 self.group_count = self.group_count.wrapping_sub(1);
+                self.top_groups.remove(&e.group.key);
             }
         }
         sub(&mut self.totals, counts);
@@ -516,8 +551,12 @@ impl RollupIndex {
         };
         self.seq += 1;
         self.changed.remove(&group.seq);
+        self.newest.remove(&group.seq);
         group.seq = self.seq;
         self.changed.insert(self.seq, key.clone());
+        if group.counts.total > 0 {
+            self.newest.insert(self.seq, key.clone());
+        }
         self.dirty_groups.insert(key);
     }
 
@@ -578,6 +617,11 @@ impl RollupIndex {
             .collect()
     }
 
+    /// Whether this mark still waits for ui-state.json: not once its thread was deleted or read further.
+    pub fn is_unsynced(&self, id: &str, read: u64) -> bool {
+        self.unsynced.contains(id) && self.entries.get(id).is_some_and(|e| e.marks.read == read)
+    }
+
     fn row(&self, key: &str) -> Option<GroupRollupSummary> {
         let group = self.groups.get(key)?;
         let of = &group.of;
@@ -636,7 +680,7 @@ impl RollupIndex {
         for key in owned
             .iter()
             .chain(&self.top_groups)
-            .chain(self.changed.values().rev())
+            .chain(self.newest.values().rev())
         {
             if rows.len() >= max {
                 break;
@@ -687,7 +731,7 @@ impl RollupIndex {
 
     /// Where a reader starts to get the `max` groups that changed last.
     pub fn seq_of_newest(&self, max: usize) -> u64 {
-        self.changed
+        self.newest
             .keys()
             .rev()
             .nth(max)
@@ -820,7 +864,7 @@ impl RollupIndex {
             .into_iter()
             .filter_map(|id| {
                 let e = self.entries.get(&id)?;
-                Some((id, e.epoch.clone(), e.marks))
+                Some((id, (e.epoch.clone(), e.marks)))
             })
             .collect();
         let groups = std::mem::take(&mut self.dirty_groups)

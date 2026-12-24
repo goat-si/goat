@@ -350,6 +350,8 @@ pub struct WsConn<S = tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> 
     /// The stream ends when nothing at all arrives before this (PEER_SILENCE_TIMEOUT after the last message). Kept
     /// across calls, so a [CardConn::next] that a batch window cancels does not restart the wait.
     silent_at: tokio::time::Instant,
+    /// The subscription asked for the peer's group rows.
+    group_rollups: bool,
 }
 
 /// A peer stream (cards or mux) that receives nothing at all for this long is dead and ends (PERF-P1-08): the serving
@@ -431,6 +433,7 @@ where
         writer,
         unknown: std::collections::HashSet::new(),
         silent_at: tokio::time::Instant::now() + PEER_SILENCE_TIMEOUT,
+        group_rollups,
     })
 }
 
@@ -470,6 +473,10 @@ impl<S> CardConn for WsConn<S>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
+    fn reports_rollups(&self) -> bool {
+        self.group_rollups
+    }
+
     /// Cancel safe: it only awaits the stream's next message, and the pong is queued without waiting. Each frame is
     /// read as JSON first: a type this build cannot decode (from a newer peer) is skipped and logged once per type,
     /// so the next additive frame does not tear the link down (contract HostFrame::MeshHello doc); a second

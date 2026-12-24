@@ -370,3 +370,100 @@ fn changed_rows_are_read_in_bounded_steps_without_a_gap() {
     assert_eq!(keys.len(), 25);
     assert_eq!(at, index.seq());
 }
+
+fn archived(mut card: ThreadCard) -> ThreadCard {
+    card.archived_at = Some(card.updated_at.clone());
+    card
+}
+
+#[test]
+fn a_thread_that_came_back_after_the_row_was_shown_stays_unread() {
+    for how in ["unarchived", "restored"] {
+        let mut index = RollupIndex::default();
+        for id in ["seen", "back"] {
+            index.put(&under(card(id, 5, 0), "root"));
+            index.note_scan(id, 5, 5);
+        }
+        if how == "unarchived" {
+            index.put(&archived(under(card("back", 6, 1), "root")));
+        } else {
+            index.remove("back");
+        }
+        // the row the person sees does not count the thread
+        let row = index.group_row("thread:root").unwrap();
+        assert_eq!((row.total, row.unread), (1, 1), "{how}");
+        index.put(&under(card("back", 7, 2), "root"));
+        index.note_scan("back", 5, 7);
+        let marked = index.mark_group("thread:root", row.latest_seq).unwrap();
+        assert_eq!(marked.len(), 1, "{how}");
+        assert_eq!(index.unread("back"), Some(true), "{how}");
+    }
+}
+
+#[test]
+fn a_read_taken_back_leaves_an_earlier_one_in_the_queue() {
+    let mut index = RollupIndex::default();
+    index.put(&under(card("a", 5, 0), "root"));
+    index.note_scan("a", 5, 5);
+    let seen = index.group_row("thread:root").unwrap().latest_seq;
+    index.mark_group("thread:root", seen).unwrap();
+    assert!(index.is_unsynced("a", 5));
+    index.put(&under(card("a", 7, 1), "root"));
+    index.note_scan("a", 7, 7);
+    let seen = index.group_row("thread:root").unwrap().latest_seq;
+    let before = index.mark_group("thread:root", seen).unwrap();
+    index.restore_reads(before);
+    assert_eq!(index.unread("a"), Some(true));
+    assert_eq!(index.unsynced(10), vec![("a".into(), 5)]);
+    index.remove("a");
+    index.put(&under(card("a", 5, 2), "root"));
+    assert!(!index.is_unsynced("a", 5), "another thread with this id");
+}
+
+#[test]
+fn a_log_rewritten_in_place_keeps_what_was_read_and_is_looked_through_again() {
+    let mut index = RollupIndex::default();
+    let mut c = under(card("a", 9, 0), "root");
+    index.put(&c);
+    index.note_scan("a", 9, 9);
+    index.note_read("a", 6, true);
+    c.epoch = Epoch::new("rewritten");
+    index.put(&c);
+    assert_eq!(
+        index.read_state("a"),
+        Some(ReadState {
+            read: 6,
+            news: 0,
+            through: 0
+        })
+    );
+    assert_eq!(index.pending(10).len(), 1);
+    let writes = index.take_writes();
+    assert_eq!(writes.marks.get("a").unwrap().0, Epoch::new("rewritten"));
+}
+
+#[test]
+fn news_beyond_the_end_of_the_log_is_not_believed() {
+    let mut index = RollupIndex::default();
+    index.put(&under(card("a", 9, 0), "root"));
+    index.note_scan("a", 9, 9);
+    index.put(&under(card("a", 6, 1), "root"));
+    assert_eq!(index.unread("a"), Some(false));
+    assert_eq!(index.pending(10), vec![("a".into(), 6)]);
+}
+
+#[test]
+fn emptied_groups_take_no_place_in_a_first_answer() {
+    let mut index = RollupIndex::default();
+    index.put(&under(card("kept", 1, 0), "old-owner"));
+    for i in 0..50 {
+        let c = under(card(&format!("c{i}"), 1, 0), &format!("o{i}"));
+        index.put(&c);
+        index.put(&archived(c));
+    }
+    let rows = index.first_rows(&Epoch::new("e"), [], 10);
+    assert_eq!(rows.rows.len(), 1);
+    assert_eq!(rows.group_count, 1);
+    assert_eq!(index.newest.len(), 1);
+    assert_eq!(index.seq_of_newest(10), 0);
+}

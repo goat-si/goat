@@ -50,7 +50,7 @@ pub use card_counts::CardStatusCounts;
 pub use cold::{ColdPolicy, ColdReport};
 pub use connector_purge::ConnectorPurgeReport;
 pub use file_identity::*;
-pub use rollups::{FirstCards, GroupCards, PassClaim, Rollups};
+pub use rollups::{FirstCards, GroupCards, PassClaim, Resolved, Rollups};
 use types::injected;
 pub use types::*;
 

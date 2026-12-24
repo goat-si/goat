@@ -28,6 +28,15 @@ pub struct FirstCards {
     pub left: usize,
 }
 
+/// What one step of the history scan settled ([Rollups::resolve_unread]).
+#[derive(Debug, Clone, Default)]
+pub struct Resolved {
+    /// Threads looked through; 0 means none are left.
+    pub settled: usize,
+    /// Those that turned out to be unread: clients were shown them as read.
+    pub unread: Vec<ThreadId>,
+}
+
 /// A page of one group ([Rollups::group_page]).
 #[derive(Debug, Clone)]
 pub struct GroupCards {
@@ -350,22 +359,38 @@ impl Rollups<'_> {
             .collect()
     }
 
+    /// Whether a mark of [Rollups::unsynced_reads] still waits: asked right before it is carried over, since its thread
+    /// may be gone and another one may have its id.
+    pub fn is_unsynced_read(&self, id: &ThreadId, seq: u64) -> bool {
+        lock(&self.0.shared)
+            .cards
+            .rollups
+            .is_unsynced(id.as_str(), seq)
+    }
+
+    /// Whether histories are left to look through.
+    pub fn has_pending(&self) -> bool {
+        !lock(&self.0.shared).cards.rollups.pending(1).is_empty()
+    }
+
     /// Look for the newest news line of up to `max` threads whose history nobody looked at, and keep the answers.
-    /// Blocking file reads. Answers how many threads it settled; 0 means none are left.
-    pub fn resolve_unread(&self, max: usize) -> usize {
+    /// Blocking file reads.
+    pub fn resolve_unread(&self, max: usize) -> Resolved {
         let pending = lock(&self.0.shared).cards.rollups.pending(max);
         let settled = pending.len();
+        let mut unread = Vec::new();
         for (id, head) in pending {
             let news = self.0.newest_news(&ThreadId::new(&*id), head);
             // an unreadable history counts as looked at, as the served `unread` always took it
-            lock(&self.0.shared)
-                .cards
-                .rollups
-                .note_scan(&id, news, head);
+            let mut shared = lock(&self.0.shared);
+            shared.cards.rollups.note_scan(&id, news, head);
+            if shared.cards.rollups.unread(&id) == Some(true) {
+                unread.push(ThreadId::new(&*id));
+            }
         }
         if settled > 0 {
             self.0.persist_rollups();
         }
-        settled
+        Resolved { settled, unread }
     }
 }

@@ -3,7 +3,7 @@
 //! The owner counts all of its threads, so these rows stay exact where this hub's projection leaves cards out. Epoch
 //! and sequences are the owner's: a group read names them and is answered by the owner.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use goat2_contracts::{Epoch, GroupKind, GroupRollupCounts, GroupRollupSummary, ThreadId};
 
@@ -123,6 +123,22 @@ impl MachineRollups {
         }
     }
 
+    /// The rows under `owners` that hold threads.
+    pub fn under(&self, owners: &[ThreadId]) -> Vec<GroupRollupSummary> {
+        let owners: HashSet<&ThreadId> = owners.iter().collect();
+        self.rows
+            .values()
+            .map(|(row, _)| row)
+            .filter(|row| row.total > 0)
+            .filter(|row| {
+                row.owner_thread_id
+                    .as_ref()
+                    .is_some_and(|owner| owners.contains(owner))
+            })
+            .cloned()
+            .collect()
+    }
+
     /// The first rows of a reader: the groups under `owners`, then those under no thread, then the last changed.
     pub fn first(&self, owners: &[ThreadId], max: usize, stale: bool) -> MachineRows {
         let owners: HashSet<&ThreadId> = owners.iter().collect();
@@ -161,31 +177,35 @@ impl MachineRollups {
     }
 }
 
-/// Threads clients paged in that the projection may not hold: the newest [MAX_WATCHED].
+/// Threads clients paged in that the projection may not hold: the [MAX_WATCHED] paged in last.
 #[derive(Debug, Default)]
 pub struct Watched {
-    ids: HashSet<ThreadId>,
-    order: VecDeque<ThreadId>,
+    /// When each was paged in last.
+    ids: HashMap<ThreadId, u64>,
+    order: BTreeMap<u64, ThreadId>,
+    next: u64,
 }
 
 impl Watched {
     pub fn add(&mut self, id: ThreadId) {
-        if self.ids.insert(id.clone()) {
-            self.order.push_back(id);
-            if self.order.len() > MAX_WATCHED
-                && let Some(oldest) = self.order.pop_front()
-            {
-                self.ids.remove(&oldest);
-            }
+        self.next += 1;
+        if let Some(before) = self.ids.insert(id.clone(), self.next) {
+            self.order.remove(&before);
+        }
+        self.order.insert(self.next, id);
+        if self.order.len() > MAX_WATCHED
+            && let Some((_, oldest)) = self.order.pop_first()
+        {
+            self.ids.remove(&oldest);
         }
     }
 
     pub fn contains(&self, id: &ThreadId) -> bool {
-        self.ids.contains(id)
+        self.ids.contains_key(id)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &ThreadId> {
-        self.ids.iter()
+        self.ids.keys()
     }
 }
 

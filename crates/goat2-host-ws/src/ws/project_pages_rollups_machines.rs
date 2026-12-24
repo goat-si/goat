@@ -19,6 +19,10 @@ struct View {
     /// Rows counted from the held cards, for a machine that reports none: as last sent.
     counted: HashMap<String, GroupRollupSummary>,
     counted_due: bool,
+    /// How many of its threads those counts missed, as last sent.
+    omitted: u64,
+    /// Threads that were sent for the first time since the last rows: the rows under them may not have been.
+    owners_due: Vec<ThreadId>,
 }
 
 pub(super) struct Machines {
@@ -247,9 +251,12 @@ impl Machines {
                             let ms = activity_ms(&card.updated_at);
                             let new = ms > view.newest && card_is_top_level(card);
                             view.newest = view.newest.max(ms);
-                            if new || card_is_urgent(card) || shown.is_shown(Some(&node), &card.id)
-                            {
-                                shown.show(Some(&node), &card.id);
+                            let was_shown = shown.is_shown(Some(&node), &card.id);
+                            if new || card_is_urgent(card) || was_shown {
+                                if !was_shown {
+                                    shown.show(Some(&node), &card.id);
+                                    view.owners_due.push(card.id.clone());
+                                }
                                 client.remote_change(tx, sub_id, &machine, change);
                             }
                         }
@@ -293,7 +300,12 @@ impl Machines {
                     }
                 }
             }
-            RemoteEvent::Reachable { .. } => taken.rows = true,
+            RemoteEvent::Reachable { node_id, .. } => {
+                if let Some(view) = self.views.get_mut(&node_id) {
+                    view.counted_due = true;
+                }
+                taken.rows = true;
+            }
             RemoteEvent::Left {
                 machine,
                 generation,
@@ -360,6 +372,8 @@ impl View {
             stale: false,
             counted: HashMap::new(),
             counted_due: false,
+            omitted: 0,
+            owners_due: Vec::new(),
         }
     }
 
@@ -399,15 +413,34 @@ impl View {
     }
 
     fn send_rows(&mut self, hub: &RemoteCards, node: &str, tx: &Tx, sub_id: &str) -> bool {
-        let Some(rows) = hub.rollups(node, self.rows_at, GROUP_ROLLUP_ROWS_MAX) else {
-            if std::mem::take(&mut self.counted_due) {
-                self.send_counted(hub, node, tx, sub_id, false);
+        let Some(mut rows) = hub.rollups(node, self.rows_at, GROUP_ROLLUP_ROWS_MAX) else {
+            self.owners_due.clear();
+            // it reported rows before and runs an older build now: its held cards are counted from here on
+            let reset = std::mem::take(&mut self.rows_at) > 0;
+            if std::mem::take(&mut self.counted_due) || reset {
+                self.send_counted(hub, node, tx, sub_id, reset);
             }
             return false;
         };
         // the machine began to report its own rows: what this host counted goes
         let reset = rows.reset || !std::mem::take(&mut self.counted).is_empty();
-        let full = rows.rows.len() >= GROUP_ROLLUP_ROWS_MAX;
+        let mut full = rows.rows.len() >= GROUP_ROLLUP_ROWS_MAX;
+        let room = GROUP_ROLLUP_ROWS_MAX.saturating_sub(rows.rows.len());
+        if room > 0 && !self.owners_due.is_empty() {
+            let mut owned = hub.owner_rollups(node, &self.owners_due);
+            // more rows than fit: all of these owners again with the next frame
+            full |= owned.len() > room;
+            if owned.len() <= room {
+                self.owners_due.clear();
+            } else if rows.rows.is_empty() {
+                owned.truncate(room);
+                self.owners_due.clear();
+                full = false;
+            } else {
+                owned.clear();
+            }
+            add_rows(&mut rows.rows, owned);
+        }
         if rows.rows.is_empty() && !reset && rows.stale == self.stale && rows.at == self.rows_at {
             return false;
         }
@@ -459,13 +492,15 @@ impl View {
                         ..row.clone()
                     }),
             );
-            if rows.is_empty() {
+            if rows.is_empty() && self.stale == !answer.reachable && self.omitted == answer.omitted
+            {
                 return;
             }
         }
         rows.sort_unstable_by(|a, b| a.group_key.cmp(&b.group_key));
         self.counted = now;
         self.stale = !answer.reachable;
+        self.omitted = answer.omitted;
         let mut reset = reset;
         let omitted_count = u32::try_from(answer.omitted).unwrap_or(u32::MAX);
         // held cards are at most a few thousand, so these are few frames

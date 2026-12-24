@@ -70,6 +70,15 @@ fn tidy(mut rows: Vec<GroupRollupSummary>, machine: Option<&str>) -> Vec<GroupRo
     rows
 }
 
+/// Adds the rows that are not there yet.
+fn add_rows(rows: &mut Vec<GroupRollupSummary>, more: Vec<GroupRollupSummary>) {
+    let held: HashSet<String> = rows.iter().map(|row| row.group_key.clone()).collect();
+    rows.extend(
+        more.into_iter()
+            .filter(|row| !held.contains(&row.group_key)),
+    );
+}
+
 fn rows_frame(host: &dyn WsHost, sub_id: &str, rows: RollupRows, reset: bool) -> HostFrame {
     let node = host.this_machine().map(|m| m.node_id);
     HostFrame::GroupRollups {
@@ -110,19 +119,31 @@ fn resolve_unread(host: &Arc<dyn WsHost>) {
     };
     let host = host.clone();
     tokio::spawn(async move {
-        let _claim = claim;
         loop {
             let store = host.store();
-            let settled = tokio::task::spawn_blocking(move || {
+            let step = tokio::task::spawn_blocking(move || {
                 store
                     .rollups()
-                    .map_or(0, |rollups| rollups.resolve_unread(STEP))
+                    .map(|rollups| rollups.resolve_unread(STEP))
+                    .unwrap_or_default()
             })
             .await;
-            if !matches!(settled, Ok(n) if n > 0) {
+            let Ok(step) = step else {
+                return;
+            };
+            if step.settled == 0 {
                 break;
             }
+            // clients were sent these as read, and the failed ones not at all
+            if !step.unread.is_empty() {
+                host.refresh_snapshot_cards(step.unread);
+            }
             tokio::time::sleep(STEP_PAUSE).await;
+        }
+        drop(claim);
+        // a history that came up after the last step found this pass still claimed
+        if with_rollups(&*host, |rollups| rollups.has_pending()) == Some(true) {
+            resolve_unread(&host);
         }
     });
 }
@@ -142,13 +163,17 @@ pub(super) fn sync_reads(host: &Arc<dyn WsHost>) {
     };
     let host = host.clone();
     tokio::spawn(async move {
-        let _claim = claim;
         loop {
             let batch = with_rollups(&*host, |rollups| rollups.unsynced_reads(STEP));
             let Some(batch) = batch.filter(|batch| !batch.is_empty()) else {
                 break;
             };
             for (thread_id, seq) in batch {
+                if with_rollups(&*host, |rollups| rollups.is_unsynced_read(&thread_id, seq))
+                    != Some(true)
+                {
+                    continue;
+                }
                 let id = format!("group-read:{}:{seq}", thread_id.as_str());
                 let marked = host
                     .command(ClientFrame::MarkRead {
@@ -167,6 +192,9 @@ pub(super) fn sync_reads(host: &Arc<dyn WsHost>) {
             }
             tokio::time::sleep(STEP_PAUSE).await;
         }
+        drop(claim);
+        // a group read that ended after the last batch found this pass still claimed
+        sync_reads(&host);
     });
 }
 
@@ -422,8 +450,13 @@ impl Feed {
             CardUpdate::Refreshed(card) => {
                 if self.seen.has(&card.id, card.card_seq) {
                     let served = self.host.serve_card((*card).clone());
-                    if self.shown.is_shown(None, &card.id) || card_is_urgent(&served) {
-                        self.shown.reveal(&card.id);
+                    let shown = self.shown.is_shown(None, &card.id);
+                    if shown || card_is_urgent(&served) {
+                        if !shown {
+                            self.shown.reveal(&card.id);
+                            self.owners_due.push(card.id.clone());
+                            self.rows_soon();
+                        }
                         self.client
                             .card_frame(&self.tx, &self.sub_id, served, &card);
                     }
@@ -472,22 +505,19 @@ impl Feed {
     /// The rows that changed since the last frame, one bounded frame per machine.
     fn rows(&mut self) {
         self.rows_due = None;
-        let owners = std::mem::take(&mut self.owners_due);
+        let mut owners = std::mem::take(&mut self.owners_due);
         let read = with_rollups(&*self.host, |rollups| {
             let mut rows = rollups.rows_since(self.rows_at, GROUP_ROLLUP_ROWS_MAX);
+            // an owner has one row at most; those that do not fit wait for the next frame
+            let room = GROUP_ROLLUP_ROWS_MAX.saturating_sub(rows.rows.len());
+            self.owners_due = owners.split_off(owners.len().min(room));
             let owned = rollups.owner_rows(&owners);
-            for row in owned.rows {
-                if rows.rows.len() < GROUP_ROLLUP_ROWS_MAX
-                    && !rows.rows.iter().any(|r| r.group_key == row.group_key)
-                {
-                    rows.rows.push(row);
-                }
-            }
+            add_rows(&mut rows.rows, owned.rows);
             (rows, owned.seq)
         });
-        let mut more = false;
+        let mut more = !self.owners_due.is_empty();
         if let Some((rows, head)) = read {
-            more = rows.seq < head;
+            more |= rows.seq < head;
             self.rows_at = rows.seq;
             if !rows.rows.is_empty() {
                 send(&self.tx, rows_frame(&*self.host, &self.sub_id, rows, false));

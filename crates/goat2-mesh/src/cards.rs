@@ -455,7 +455,13 @@ impl MachineCards {
 
     /// Changes of watched threads that are left out, since the last call.
     pub fn take_watched(&mut self) -> Vec<CardChange> {
-        std::mem::take(&mut self.watched_out)
+        let mut out = std::mem::take(&mut self.watched_out);
+        // A thread that is held again was told of with the held cards, in a newer version.
+        out.retain(|change| match change {
+            CardChange::Changed(card) => !self.held.contains_key(&card.id),
+            CardChange::Removed { thread_id, .. } => !self.held.contains_key(thread_id),
+        });
+        out
     }
 
     /// Whether the machine has this thread and this projection leaves it out.

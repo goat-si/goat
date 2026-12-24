@@ -186,7 +186,16 @@ fn an_index_from_an_older_build_is_filled_without_a_rebuild() {
         goat2_thread_store::IndexOutcome::Loaded
     ));
     assert_eq!(store.rollups().rows(10).unread_pending, 20);
-    while store.rollups().resolve_unread(7) > 0 {}
+    let mut found = Vec::new();
+    loop {
+        let step = store.rollups().resolve_unread(7);
+        found.extend(step.unread);
+        if step.settled == 0 {
+            break;
+        }
+    }
+    assert_eq!(found.len(), 20, "clients were shown these as read");
+    assert!(!store.rollups().has_pending());
     // both marks are above the thread's own head: they belong to other threads
     assert!(head(&store, "c0") < 99);
     let rows = store.rollups().rows(10);
@@ -300,7 +309,7 @@ fn a_group_read_is_one_transaction_that_survives_a_crash_and_spares_later_news()
     testing::crash(store);
 
     let (store, _) = open(dir.path());
-    while store.rollups().resolve_unread(100) > 0 {}
+    while store.rollups().resolve_unread(100).settled > 0 {}
     let rows = store.rollups().rows(10);
     let row = rows
         .rows

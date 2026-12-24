@@ -37,6 +37,10 @@ impl CardConn for PenCardConn {
         self.inner.next().await
     }
 
+    fn reports_rollups(&self) -> bool {
+        self.inner.reports_rollups()
+    }
+
     /// Only a session whose path line said relay; an unknown path is never taken for one.
     fn relayed(&self) -> bool {
         self.path

@@ -348,23 +348,28 @@ pub(in crate::ws) async fn mark_group_read(
         };
         return ask_owner_to_mark(host, &machine, frame).await;
     }
-    let store = host.store();
-    let marked = tokio::task::spawn_blocking(move || {
-        store
-            .rollups()
-            .map(|rollups| rollups.mark_group_read(&group_key, until_seq, &epoch))
+    // In a task of its own: a peer's stream that ends meanwhile must not leave a committed read untold.
+    let owner = host.clone();
+    let marked = tokio::spawn(async move {
+        let store = owner.store();
+        let marked = tokio::task::spawn_blocking(move || {
+            store
+                .rollups()
+                .map(|rollups| rollups.mark_group_read(&group_key, until_seq, &epoch))
+        })
+        .await;
+        sync_reads(&owner);
+        marked
     })
     .await
+    .flatten()
     .map_err(|err| command_error(Reason::Internal, err.to_string()))?
     .ok_or_else(|| command_error(Reason::NotAvailable, "this host keeps no group rows"))?;
     match marked {
-        Ok(read) => {
-            sync_reads(host);
-            Ok(CommandValue {
-                group_read: Some(Box::new(read)),
-                ..Default::default()
-            })
-        }
+        Ok(read) => Ok(CommandValue {
+            group_read: Some(Box::new(read)),
+            ..Default::default()
+        }),
         Err(StoreError::InvalidEvent(message)) => {
             Err(command_error(Reason::InvalidRequest, message))
         }
@@ -501,6 +506,10 @@ pub(in crate::ws) async fn peer_rows(host: Arc<dyn WsHost>, tx: Tx, sub_id: Stri
             let out = if reset { tx.unbounded() } else { tx.clone() };
             send(&out, rows_frame(&*host, &sub_id, rows, reset));
             reset = false;
+        }
+        // This frame may be the one that was dropped, and nothing else may ever change.
+        if tx.behind() {
+            continue;
         }
         if at < head {
             tokio::task::yield_now().await;

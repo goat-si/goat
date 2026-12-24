@@ -28,7 +28,8 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{
-    Epoch, MachineRef, RemoteCardCursor, RemoteCardsTruncated, ResetReason, ThreadCard, ThreadId,
+    Epoch, GroupRollupSummary, MachineRef, RemoteCardCursor, RemoteCardsTruncated, ResetReason,
+    ThreadCard, ThreadId,
 };
 use tokio::sync::{broadcast, watch};
 
@@ -319,6 +320,15 @@ impl RemoteCards {
         let machines = self.lock();
         let entry = machines.get(node_id)?;
         Some(entry.rollups.as_ref()?.first(owners, max, !entry.reachable))
+    }
+
+    /// The rows a machine reported for the groups under `owners`.
+    pub fn owner_rollups(&self, node_id: &str, owners: &[ThreadId]) -> Vec<GroupRollupSummary> {
+        self.lock()
+            .get(node_id)
+            .and_then(|entry| entry.rollups.as_ref())
+            .map(|rollups| rollups.under(owners))
+            .unwrap_or_default()
     }
 
     /// A linked machine by its id.
@@ -841,6 +851,18 @@ impl Feed {
             .is_some_and(|e| e.owner == self.owner)
         {
             let _ = self.hub.bots.send(self.machine.clone());
+        }
+    }
+
+    /// The machine runs a build that reports no rows: the ones it sent before would stay as they are for good.
+    pub(crate) fn forget_rollups(&self) {
+        let mut machines = self.hub.lock();
+        if let Some(e) = machines
+            .get_mut(&self.machine.node_id)
+            .filter(|e| e.owner == self.owner)
+            && e.rollups.take().is_some()
+        {
+            self.hub.rollup_seq.send_modify(|n| *n = n.wrapping_add(1));
         }
     }
 

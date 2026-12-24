@@ -151,6 +151,12 @@ pub trait CardConn: Send {
     /// The next card frame; None when the stream ended. Must be cancel safe (a batch window may drop it).
     fn next(&mut self) -> impl Future<Output = Option<SourceFrame>> + Send;
 
+    /// Whether the machine reports its group rows on this connection. True when not known (the default): the rows it
+    /// sent before are then kept.
+    fn reports_rollups(&self) -> bool {
+        true
+    }
+
     /// True when this connection's session runs through a relay. False when it is direct or not known (the default),
     /// and such a connection never tries to move.
     fn relayed(&self) -> bool {
@@ -402,6 +408,9 @@ pub async fn run_link_with_retry<S: CardSource>(
                 last.connected_ms = Some(now_ms());
             }
             s.connected = true;
+        }
+        if !conn.reports_rollups() {
+            feed.forget_rollups();
         }
         feed.set_reachable(true);
         source.link_status_changed(MachineLinkStatus {
