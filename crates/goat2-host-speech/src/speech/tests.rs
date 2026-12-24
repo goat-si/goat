@@ -3755,3 +3755,79 @@ async fn catalog_http_filters_opt_in_models_preserves_auth_before_query_and_bloc
 
     server.abort();
 }
+
+#[tokio::test]
+async fn speech_http_transcribe_takes_m4a_and_ogg_opus_and_refuses_the_rest() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let service = SpeechService::with_components(
+        tmp.path().to_path_buf(),
+        "tok-http".to_owned(),
+        MockSpeechBackend::gpu_crashing(),
+        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
+    );
+    let (port, server) = spawn_speech_server(service.clone()).await;
+    let client = reqwest::Client::new();
+    let post = async |content_type: &str, body: &'static [u8]| {
+        let response = client
+            .post(format!(
+                "http://127.0.0.1:{port}{SPEECH_TRANSCRIBE_PATH}?locale=ko&sampleRateHz=48000"
+            ))
+            .bearer_auth("tok-http")
+            .header("Content-Type", content_type)
+            .body(body)
+            .send()
+            .await
+            .expect("transcribe");
+        let status = response.status().as_u16();
+        (
+            status,
+            response.json::<serde_json::Value>().await.expect("json"),
+        )
+    };
+    let m4a = include_bytes!("relay/fixtures/tone-1s.m4a");
+    let opus = include_bytes!("relay/fixtures/tone-1s.opus.ogg");
+    for (content_type, body) in [
+        ("audio/mp4", &m4a[..]),
+        ("audio/x-m4a", &m4a[..]),
+        ("audio/ogg; codecs=opus", &opus[..]),
+        ("audio/opus", &opus[..]),
+    ] {
+        let (status, json) = post(content_type, body).await;
+        assert_eq!(status, 200, "{content_type}: {json}");
+        // The engine hears 16 kHz mono, whatever the file or the query says.
+        let bytes = json["totalBytes"].as_u64().unwrap();
+        assert!(
+            (31_000..=35_000).contains(&bytes),
+            "{content_type}: {bytes}"
+        );
+        assert_eq!(json["text"], format!("final:{bytes}b:16000:ko:cpu"));
+    }
+    for (content_type, body, status, code) in [
+        ("audio/mp4", &opus[..], 400, "invalid_audio"),
+        ("audio/ogg", &m4a[..], 400, "invalid_audio"),
+        ("audio/mp4", &m4a[..200], 400, "invalid_audio"),
+        (
+            "audio/mp4",
+            &include_bytes!("relay/fixtures/silence-302s.m4a")[..],
+            413,
+            "audio_too_long",
+        ),
+        (
+            "audio/opus",
+            &include_bytes!("relay/fixtures/silence-302s.opus.ogg")[..],
+            413,
+            "audio_too_long",
+        ),
+        ("audio/webm", &opus[..], 400, "unsupported_content_type"),
+    ] {
+        let (got, json) = post(content_type, body).await;
+        assert_eq!((got, json["code"].as_str()), (status, Some(code)));
+    }
+    assert_eq!(service.active_session_count(), 0);
+    // Every permit is back.
+    let permits: Vec<_> = (0..SPEECH_HTTP_TRANSCRIBE_MAX_CONCURRENT)
+        .map_while(|_| service.try_acquire_http_transcribe_permit())
+        .collect();
+    assert_eq!(permits.len(), SPEECH_HTTP_TRANSCRIBE_MAX_CONCURRENT);
+    server.abort();
+}

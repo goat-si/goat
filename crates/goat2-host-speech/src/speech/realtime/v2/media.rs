@@ -20,7 +20,10 @@ use super::super::{
     gemini, grok_realtime,
     ws::{self, LocalEvent},
 };
-use super::{MEDIA_QUEUE, Rx, startup::text};
+use super::{
+    MEDIA_QUEUE, Rx,
+    startup::{answer, text},
+};
 use crate::speech::live_action::LiveResult;
 use crate::speech::{SpeechService, SpeechSessionConfig};
 
@@ -69,8 +72,7 @@ impl Media {
                 self.bridge = started.bridge.map(Arc::new);
                 self.codex = started.events;
                 Ok(LiveV2Media::CodexWebrtc {
-                    answer: goat2_contracts::LiveV2Sdp::new(started.sdp_answer)
-                        .ok_or(Code::ProviderError)?,
+                    answer: answer(started.sdp_answer)?,
                 })
             }
             LiveV2Offer::OpenaiWebrtc { offer } => {
@@ -93,8 +95,7 @@ impl Media {
                     .await
                     .map_err(|_| Code::ProviderError)?;
                 Ok(LiveV2Media::OpenaiWebrtc {
-                    answer: goat2_contracts::LiveV2Sdp::new(sdp_answer)
-                        .ok_or(Code::ProviderError)?,
+                    answer: answer(sdp_answer)?,
                 })
             }
             LiveV2Offer::GeminiPcm { .. } => {

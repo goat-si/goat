@@ -14,6 +14,9 @@ use goat2_contracts::{
 };
 use serde_json::json;
 
+/// The host refuses a session description without a SHA-256 DTLS fingerprint.
+const SDP: &str = "v=0\r\na=fingerprint:sha-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF\r\n";
+
 const OWNER: (&str, &str) = (
     "aaaaaaaaaaaaaaaaaaaaaaaaaa",
     "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY",
@@ -601,7 +604,7 @@ impl ByokRealtimeBroker for PhoneLiveBroker {
         _request: ByokSessionRequest,
     ) -> Result<LiveVoiceByokHandshake, ByokRealtimeError> {
         Ok(LiveVoiceByokHandshake::WebrtcSdp {
-            sdp_answer: "v=0\r\na=phone-answer\r\n".into(),
+            sdp_answer: format!("{SDP}a=phone-answer\r\n"),
         })
     }
 }
@@ -613,7 +616,7 @@ impl PhoneSpeechServer {
             .header("x-test-phone", who)
             .json(&json!({
                 "targetRef": "thread:thr-mobile-live",
-                "media": {"kind":"openai_webrtc", "offer":"v=0\r\na=phone-offer\r\n"}
+                "media": {"kind":"openai_webrtc", "offer":SDP}
             }))
             .send()
             .await
@@ -1299,6 +1302,7 @@ mod live_port {
                 summary: None,
                 links: vec![],
                 request_id: None,
+                approval: None,
                 actions: vec![],
                 notice_id: None,
                 result_code: None,
@@ -1309,7 +1313,7 @@ mod live_port {
             _: &LiveScope,
             _: &LiveV2Id,
             _: &LiveV2Id,
-            _: bool,
+            _: LiveDecision,
         ) -> LiveResult<LiveV2Work> {
             Err(LiveV2Code::NotAllowed)
         }
@@ -1340,7 +1344,7 @@ mod live_port {
             .header("x-test-phone", "verified")
             .json(&json!({
                 "targetRef": "thread:thr-mobile-live",
-                "media": {"kind":"openai_webrtc","offer":"v=0"}
+                "media": {"kind":"openai_webrtc","offer":SDP}
             }))
             .send()
             .await

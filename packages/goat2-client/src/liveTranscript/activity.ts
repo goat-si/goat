@@ -40,6 +40,8 @@ export function workToLiveActivity(
     ...(preview && { preview: { targetRef: preview.targetRef, alt: preview.label } }),
     ...(detail && { detail, rows: detail.split("\n").map((label) => ({ label })) }),
     ...(work.requestId && { requestId: work.requestId }),
+    // The text is shown and approved whole: never shortened like the detail above.
+    ...(work.approval && state === "needs_approval" && { approval: { ...work.approval, risk: "external" as const } }),
     ...(work.noticeId && { noticeId: work.noticeId }),
     ...(work.resultCode && { resultCode: work.resultCode }),
     ...(["done", "failed", "declined", "cancelled"].includes(state) && { endedAtMs: atMs }),

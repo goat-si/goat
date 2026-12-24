@@ -16,6 +16,38 @@
       ]
     },
     {
+      "name": "Symphonia",
+      "bundles": ["desktop"],
+      "license": "MPL-2.0",
+      "version": "0.6.1",
+      "sourceUrl": "https://github.com/pdeljanov/Symphonia",
+      "generatedNotices": [
+        {
+          "licenseId": "MPL-2.0",
+          "preamble": [
+            "goat2-host links the unmodified symphonia crates (core, common, metadata, isomp4, aac) to decode dictation uploads. Their source is published on crates.io."
+          ]
+        }
+      ]
+    },
+    {
+      "name": "opus-pure",
+      "bundles": ["desktop"],
+      "license": "BSD-3-Clause",
+      "version": "0.2.7",
+      "sourceUrl": "https://github.com/stephenberry/opus-pure",
+      "generatedNotices": [
+        {
+          "licenseId": "BSD-3-Clause",
+          "copyrights": [
+            "Copyright 2026 Stephen Berry",
+            "Copyright 2026 restsend.com",
+            "Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon"
+          ]
+        }
+      ]
+    },
+    {
       "bundles": ["desktop", "web"],
       "license": "MIT",
       "name": "GitHub gemoji alias data",

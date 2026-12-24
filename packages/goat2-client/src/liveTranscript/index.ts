@@ -11,4 +11,3 @@ export {
 export { createLiveTimeline, reduceLiveTimeline, nextFlushAtMs } from "./reduce.ts";
 export { adaptLegacyLiveEvent, type LegacyLiveEvent } from "./legacy.ts";
 export { legacyActivity, workToLiveActivity } from "./activity.ts";
-export { liveTranscriptFixtures } from "./fixtures.ts";

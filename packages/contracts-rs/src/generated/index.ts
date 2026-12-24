@@ -715,6 +715,7 @@ export type * from "./LayoutChatWidth.ts";
 export type * from "./LiveAccessMode.ts";
 export type * from "./LiveV2Action.ts";
 export type * from "./LiveV2Activity.ts";
+export type * from "./LiveV2Approval.ts";
 export type * from "./LiveV2CancelJob.ts";
 export type * from "./LiveV2Capabilities.ts";
 export type * from "./LiveV2Caption.ts";
