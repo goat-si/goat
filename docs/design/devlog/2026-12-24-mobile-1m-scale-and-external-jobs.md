@@ -74,18 +74,18 @@ All by this lane, open to the audit, except where the brief is named.
    field names. No `wire.rs` is written before its contract is published, and no field name is guessed.
 2. **The first request asks for 35 cards (brief).** The number is one Rust constant. It is a request to the host. The client never
    drops a card that needs the person because the host sent more than 35.
-3. **The disk cache keeps 200 cards (brief), and a cut cache has no cursor.** The transaction that evicts cards also removes every card
-   cursor and sets a saved mark that the cache is cut. No cursor can be saved while the mark is set. The next start asks for a
-   first page instead of changes. The limit is for `shell_cards` in `conversations.sqlite` only. The table of the same
-   name in `shell-store.sqlite` holds bots and stays as it is.
-4. **Order of eviction.** Needs the person, pinned, running, parents of kept children, unread, then the most recently updated. This is not
-   purely the 200 most recent of the brief, because an old thread that waits for an answer matters more than a new finished
-   one. After a complete answer, threads of that machine it did not contain lose their active flags before anything is evicted.
-5. **Group headers get their own table**, keyed by owning machine and thread, with a mark whether the counts came from the host. A
-   local count never replaces a host count. Machine and project counts must not fall with eviction either. Removing a
-   machine removes its headers.
-6. **One selection for the first screen.** Rust picks the cards and headers for the snapshot files of both apps. The 256 KiB limit of the
-   files is checked against 200 cards.
+3. **The saved list is cut to 200 cards at launch, together with its cursors.** `NativeClientHandle::new` cuts it before an app can read a
+   cursor. The same transaction removes every card cursor, so the next request asks for the list and not for changes. The
+   answer fills the table before a new cursor is saved. The first version of this decision cut the list while the app ran, and needed
+   a saved mark to keep cursors away. The apps read their lists from these rows while they run, so that would also have
+   shortened a long list on screen. Between launches the table can be longer than 200. The table of the same name in
+   `shell-store.sqlite` holds bots and stays as it is.
+4. **Order.** The newest rows of the list stay first, then the newest threads folded under them, then archived ones. A plain "200 most
+   recent" failed a test: 500 busy child threads pushed out every coordinator. Active flags do not count, so a thread whose end the
+   phone missed cannot hold a place for good.
+5. **Group headers need no table of their own.** The card of a coordinator already has the counts of its children, and it is a row of the
+   list. The first screen saves the rollup line of the shown groups with the cards.
+6. **The first screen shows up to 200 cards.** Both snapshot files get the same limit, and enough bytes for 200 cards with Korean text.
 7. **Pages opened in the sheet stay in memory.** Their answers are told apart by `subId` before anything is saved. Each sheet has its own
    cursor. Closing the sheet releases the threads, and later changes of quiet released threads are ignored.
 8. **One read plan for both apps.** The apps note machine, thread and the sequence on screen at the tap. Rust turns that into group
@@ -99,14 +99,35 @@ All by this lane, open to the audit, except where the brief is named.
 
 | Step | Work | Needs a contract |
 |---|---|---|
-| 1 | Both apps send `launchChildren` only to a host known to support it, and upgrade after hello | No |
-| 2 | `thread_groups`: summary line, sheet state with filters and pages of 25 | No |
-| 3 | Read plan with the sequence noted at the tap, used by both apps on today's `mark_read` | No |
-| 4 | Cache: card sequence saved, 200 card limit without cursor, stale flags, headers, first screen, migration | No |
-| 5 | Sheet pages: answers by `subId`, own cursor, a page reader on iOS that ends with its `card_page` | No |
-| 6 | iOS and Android: summary row and thread sheet, running on `launch_pages` | No |
-| 7 | `thread_groups/wire.rs`: first request with 35 cards, rollups, group page, group read | Lane 2A |
-| 8 | `external_jobs`: model, order, sheet state, `wire.rs`, FFI, then the job row and sheet in both apps | Lane 3A |
+| 1 | Rust: `thread_groups` and `external_jobs` with their wire files, the 200 card cut, FFI | Done |
+| 2 | Both apps: the first request from Rust, only fields the host announced, upgrade after hello | Open |
+| 3 | Both apps: group and single reads with the sequence noted at the tap | Open |
+| 4 | Both apps: summary row and thread sheet, with its own pages by `subId` | Open |
+| 5 | Both apps: job row and job sheet | Open |
+| 6 | Both apps: 200 cards on the first screen, with a timed test | Open |
+
+## What both apps do the same way
+
+**First request.** `projectPage` comes from `initial_cards_page_json` with the announced capabilities, or none before hello. When hello
+brings more than the open subscription asked for, the app subscribes again. With `zero_idle_bootstrap/1` it always asks without a
+cursor, and after `cards_caught_up` it drops held cards the answer did not contain, except the thread on screen.
+
+**Summary row.** One line under the coordinator, where the fold line is today. It reads `1,475 threads · 13 running · 42 unread`, with counts of
+zero left out. A tap opens the sheet. Nothing opens in place any more. Without `group_rollups` the counts come from what the app
+counts today.
+
+**Thread sheet.** Title of the coordinator, the summary line, then `Running`, `Unread` and `All` as one segmented control. It opens on
+Running when something runs or needs the person, else on Unread when there is any, else on All. The size of the sheet does not change with
+the filter. Rows are the rows of the thread list. The next 25 load near the end. The footer shows loading, a failure with Retry, or
+nothing. Unread loads further pages until it has as many as the summary counts. Mark all as read is in the header, only with unread threads.
+
+**Job row.** In Priority, among the coordinators: title, client label, and the summary line that ends with `Job`.
+
+**Job sheet.** Title with the client label, the status in words, then chips for pull requests and artifacts, `Needs you` cards with
+their actions, running threads, and completed threads 25 at a time. A section without content is not drawn. The answer to a card
+goes to the thread with `resolve_request`, through the code that answers it today.
+
+**Closing** a sheet closes its Rust state and drops its cards.
 
 Each step starts with a test that fails. New files stay between 150 and 350 lines, 600 at most. `crates/goat2-host-core/src` is not
 touched. The sheets follow `DESIGN.md` section 1.3: neutral ink, one raised surface, nothing shown for default states, and
@@ -116,11 +137,18 @@ a sheet size that does not change with the filter or the number of threads.
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `goat/9f2efdd0` | Mobile lane 2B+3C | This entry | Not pushed (2026-12-24) |
+| `goat/9f2efdd0` | Mobile lane 2B+3C | This entry and step 1 | `991e7822b8`, not pushed (2026-12-25) |
 
 ## Verification Proofs
 
-NOT RUN: Rust tests, Clippy, `swift test`, Android unit tests, ratchets, screenshots. No product code has changed yet.
+Observed at `991e7822b8` on 2026-12-25:
+
+- `cargo test -p goat2-client-cache -p goat2-client-ffi`: no failures.
+- Each new test failed before its code. The restart test failed with 201 cards and a saved cursor, which is the P0 of the audit.
+- `cargo test -p goat2-client-core --lib` for `thread_groups` (17) and `external_jobs` (8): passed. Clippy with `-D warnings` passed for the client
+  core before `external_jobs` was added.
+
+NOT RUN yet: Clippy for the later code, `swift test`, Android unit tests, ratchets, screenshots.
 
 ## Open Gaps
 
