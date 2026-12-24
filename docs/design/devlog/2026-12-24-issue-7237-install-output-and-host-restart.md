@@ -91,5 +91,15 @@ fixes.
 Round 2 (same reviewer): 0 P0, 1 P1, 4 P2. The three P1s are resolved. The new P1 was a program path that no longer exists
 after an in-place update. The reviewer asked for one added sentence in D9 and no third round. D9 and D10a carry it and the P2s.
 
+## Known limits
+- The desktop app counts the stop of a host it started as a crash of that host. It starts the next one after about 1 s, but
+  pauses after 5 restarts in 10 minutes. Then this command starts a background host after 90 s, and the app attaches to it.
+- A host this command starts itself gets this command's environment, not the old host's.
+- An installer tail can still hold a private value that no rule, variable name or known shape identifies.
+
+## Final review
+Round 1 (Opus 5.6, high, 2026-12-24) of `1ac11444ea`: 0 P0, 1 P1, 4 P2, 6 P3. The P1: `goat2` read a Windows task as another
+program's, so every restart of a Windows service host was refused. Fixed in `14b11432ec` with all P2s.
+
 ## Verification
-In progress.
+RESULTS

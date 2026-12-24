@@ -295,6 +295,7 @@ fn an_installed_service_is_started_through_its_manager() {
     let (data, marker) = (idle.path().to_owned(), idle.path().join("restarted"));
     let manager = std::thread::spawn(move || {
         while !marker.exists() {
+            // discipline-allow: test-fixed-sleep waits for the fake program's proof that it was called
             std::thread::sleep(Duration::from_millis(20));
         }
         crate::host_process::write_host_json(&data.join("host.json"), &next).unwrap();

@@ -43,8 +43,12 @@ pub(super) fn render(report: &Value) -> String {
     } else {
         ""
     };
+    let service = match report["serviceError"].as_str() {
+        Some(error) => format!(" Its installed service did not start it ({error})."),
+        None => String::new(),
+    };
     format!(
-        "Host restarted by {starter}: pid {} ({}) is now pid {} ({}).{interrupted}{recovering}",
+        "Host restarted by {starter}: pid {} ({}) is now pid {} ({}).{interrupted}{recovering}{service}",
         report["previous"]["pid"],
         text(&report["previous"]["version"]),
         report["pid"],
@@ -60,11 +64,12 @@ mod tests {
     fn the_report_names_both_hosts_who_started_it_and_what_stopped() {
         let report = serde_json::json!({
             "previous": { "pid": 10, "version": "1.0.0" }, "pid": 20, "version": "1.1.0",
-            "startedBy": "app", "interruptedThreads": 2, "startup": "recovering",
+            "startedBy": "goat2", "interruptedThreads": 2, "startup": "recovering",
+            "serviceError": "unit is masked",
         });
         assert_eq!(
             render(&report),
-            "Host restarted by the GOAT app: pid 10 (1.0.0) is now pid 20 (1.1.0). 2 working threads were interrupted. It still recovers its threads and runs work once that ends."
+            "Host restarted by this command: pid 10 (1.0.0) is now pid 20 (1.1.0). 2 working threads were interrupted. It still recovers its threads and runs work once that ends. Its installed service did not start it (unit is masked)."
         );
     }
 }

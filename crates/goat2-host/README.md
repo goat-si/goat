@@ -98,7 +98,8 @@ Design sources: PRD Part 1 (`prd-src/part1/{runtime,storage,model,mcp}.md`),
 - `goat2 host restart [--force]` (#7237) stops the data dir's host and waits until another start of it answers. Without
   `--force` the host decides idle under its admission fence (`POST /lifecycle/stop-if-idle` with `x-goat-explicit-stop: 1`) and
   a busy one keeps running. The app or the service manager that runs the host starts the next one, otherwise this command
-  does (`goat2_host_service::host_restart`). It never signals a process.
+  does (`goat2_host_service::host_restart`). It never signals a process. On Windows, keep the console open until it answers: when
+  this command is the one that starts the next host, Ctrl+C or closing the console in between leaves none running.
 
 ## Launch contract (lane G)
 

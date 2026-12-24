@@ -85,21 +85,28 @@ pub fn restart(request: &Request<'_>) -> Result<Value, Refusal> {
         outlive_the_terminal();
     }
     let stopping = stop(&old, dir, request.force)?;
-    let (next, started) = match &starter {
+    let started = match &starter {
         Starter::App | Starter::Manager => match wait_for_next(dir, &old, &exit) {
-            Some(next) => (next, None),
+            Some(next) => Started {
+                next,
+                pid: None,
+                service_error: None,
+            },
             None if !exit.happened(&old) => {
                 return refuse("host_still_closing", still_closing(&old));
             }
             // Its app or service did not start one in time, so this process does.
-            None => start_next(dir, &old, status["installed"] == true, program.as_deref())?,
+            None => {
+                let installed = status["installed"] == true;
+                start_next(dir, &old, installed, program.as_deref())?
+            }
         },
         Starter::Caller { installed, program } => {
             wait_for_exit(dir, &old, &exit)?;
             start_next(dir, &old, *installed, Some(program))?
         }
     };
-    let next = settled(dir, &old, next)?;
+    let next = settled(dir, &old, started.next)?;
     if next.startup == "failed" {
         return refuse(
             "host_startup_failed",
@@ -119,7 +126,7 @@ pub fn restart(request: &Request<'_>) -> Result<Value, Refusal> {
         "version": new.version,
         "owner": new.owner,
         "startup": next.startup,
-        "startedBy": if started == Some(new.pid) {
+        "startedBy": if started.pid == Some(new.pid) {
             "goat2"
         } else if new.owner == HostOwner::App {
             "app"
@@ -128,6 +135,7 @@ pub fn restart(request: &Request<'_>) -> Result<Value, Refusal> {
         },
         "interruptedThreads": stopping.interrupted,
         "idleCheck": stopping.idle_check,
+        "serviceError": started.service_error,
     }))
 }
 
@@ -587,25 +595,49 @@ fn wait_for_exit(dir: &Path, old: &HostJson, exit: &Exit) -> Result<(), Refusal>
     }
 }
 
-/// Starts the next host from here, and the pid of the process this started when it is that host.
+/// The next host as this process started it.
+struct Started {
+    next: Next,
+    /// The process this started when it is that host itself; None through the service.
+    pid: Option<u32>,
+    /// Why the installed service did not start it.
+    service_error: Option<String>,
+}
+
 fn start_next(
     dir: &Path,
     old: &HostJson,
     installed: bool,
     program: Option<&Path>,
-) -> Result<(Next, Option<u32>), Refusal> {
+) -> Result<Started, Refusal> {
+    let mut service_error = None;
     let mut why = "goat2-host was not found".to_owned();
     if let Some(program) = program {
         if installed {
             match start_service(dir, old, program, COME_BACK) {
-                Ok(next) => return Ok((next, None)),
-                Err(error) => tracing::warn!(%error, "the service did not start the host"),
+                Ok(next) => {
+                    return Ok(Started {
+                        next,
+                        pid: None,
+                        service_error,
+                    });
+                }
+                Err(error) => service_error = Some(error),
             }
         }
         match start_directly(dir, old, program) {
-            Ok((next, pid)) => return Ok((next, Some(pid))),
+            Ok((next, pid)) => {
+                return Ok(Started {
+                    next,
+                    pid: Some(pid),
+                    service_error,
+                });
+            }
             Err(error) => why = error,
         }
+    }
+    if let Some(error) = service_error {
+        why = format!("its service failed ({error}), and started directly {why}");
     }
     refuse(
         "host_not_back",
