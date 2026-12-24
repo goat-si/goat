@@ -266,7 +266,7 @@ class PairRecord(PairingCase):
                 self.assertTrue((await self.manager.pair_wifi(UDID))["paired"])
                 self.assertEqual(plistlib.loads(self.phone.record.read_bytes())["private_key"], NEW)
                 self.assertEqual(self.phone.pairings, 1)
-                self.assertFalse(self.pending.exists())
+                self.assertEqual([f.name for f in self.phone.record.parent.iterdir()], [self.phone.record.name])
                 self.assertEqual(self.phone.record.stat().st_mode & 0o777, 0o600)
 
     async def test_a_pairing_that_breaks_off_before_the_new_key_keeps_the_record(self):
@@ -386,6 +386,32 @@ class Tailnet(PairingCase):
             with self.subTest(port), self.assertRaises(ValueError):
                 await self.manager.follow_wifi_headers(
                     UDID, {"x-goat-wifi-host": TAILNET, "x-goat-tailnet-port": port})
+
+
+class ProtectedApps(unittest.IsolatedAsyncioTestCase):
+    async def test_every_app_on_the_screen_counts(self):
+        manager = mod.DeviceBridgeManager(transport_adapter=types.SimpleNamespace())
+        lists = {"added": ["com.example.diary"], "excluded": ["com.kakaobank.channel"]}
+
+        async def check(*bundles, protected=lists, block=False, **kwargs):
+            screen = mod.classify_foreground_snapshot(False, [{"bundleId": b} for b in bundles])
+            manager.transport_adapter.foreground_state = lambda _udid: screen
+            try:
+                await manager._enforce_sidecar_foreground_guard(
+                    UDID, block_sensitive_apps=block, protected_apps=protected, **kwargs)
+            except mod.BridgeError as exc:
+                return exc.code
+            return None
+
+        self.assertEqual(await check("com.example.diary", "com.apple.InputUI"), "blocked_bundle")
+        self.assertEqual(
+            await check("com.example.diary", "com.kakaobank.channel", block=True), "blocked_bundle")
+        self.assertEqual(await check(), "foreground_unknown")
+        self.assertEqual(await check(block=True, protected=None), "foreground_unknown")
+        self.assertIsNone(await check("com.apple.springboard"))
+        self.assertIsNone(await check("com.apple.mobilesafari", "com.apple.InputUI"))
+        self.assertIsNone(await check(protected=None))
+        self.assertIsNone(await check(protected=None, operator_input=True))
 
 
 if __name__ == "__main__":

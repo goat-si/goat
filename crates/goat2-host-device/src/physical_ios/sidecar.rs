@@ -164,12 +164,15 @@ impl BoundedWifiHosts {
     pub(crate) fn endpoint(&self, udid: &str) -> Option<WifiEndpoint> {
         self.entries.get(udid).cloned()
     }
-    pub(crate) fn forget_tailnet(&mut self, udid: &str) {
+    /// Forgets a tailnet address. False when there was none.
+    pub(crate) fn forget_tailnet(&mut self, udid: &str) -> bool {
         let tailnet = |known: &WifiEndpoint| validate_lan_wifi_host(&known.host).is_err();
-        if self.entries.get(udid).is_some_and(tailnet) {
+        let known = self.entries.get(udid).is_some_and(tailnet);
+        if known {
             self.entries.remove(udid);
             self.order.retain(|existing| existing != udid);
         }
+        known
     }
     pub(crate) fn insert(&mut self, udid: String, host: String) {
         self.insert_endpoint(
@@ -1012,11 +1015,11 @@ impl SidecarBackend {
             .and_then(|rest| rest.split_once('/'))
             && action != "pair-wifi"
         {
-            endpoint = match self.usable_wifi_endpoint(udid).await {
-                // Letting go must work without the phone. Without its address the bridge also
-                // closes the tunnel to it.
-                Err(_) if ENDS_CONTROL.contains(&action) => None,
-                usable => usable?,
+            endpoint = if ENDS_CONTROL.contains(&action) {
+                // Letting go opens nothing, so it neither waits for the tailnet nor needs its word.
+                self.wifi_hosts().endpoint(udid)
+            } else {
+                self.usable_wifi_endpoint(udid).await?
             };
         }
         let (port, token) = self.ensure_running().await?;
@@ -1289,8 +1292,9 @@ impl PhysicalIosBackend for SidecarBackend {
         }
         Ok(result)
     }
-    fn forget_tailnet_host(&self, udid: &str) {
+    fn forget_tailnet_host(&self, udid: &str) -> bool {
         self.wifi_hosts().forget_tailnet(udid);
+        true
     }
     async fn list_apps(&self, udid: &str) -> SidecarResult<Vec<InstalledAppInfo>> {
         Ok(self.get_device_json::<AppsWire>(udid, "apps").await?.apps)

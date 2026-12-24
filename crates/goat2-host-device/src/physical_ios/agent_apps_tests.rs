@@ -18,6 +18,7 @@ fn in_front(bundle: &str) -> ForegroundState {
         locked: false,
         incoming_call_detected: false,
         top_banner_detected: false,
+        observed_bundle_ids: vec![],
     }
 }
 
@@ -113,5 +114,44 @@ async fn an_excluded_default_app_opens_while_the_others_stay_closed() {
         );
     }
     backend.set_foreground(in_front("com.kakaobank.channel"));
+    service.screenshot_png(UDID).await.unwrap();
+}
+
+#[tokio::test]
+async fn every_app_on_the_screen_counts_and_an_unnamed_screen_is_closed() {
+    let backend = FakePhysicalIosBackend::new();
+    let service = PhysicalIosService::new(backend.clone());
+    service.set_control_mode(UDID, true).await.unwrap();
+    let on_screen = |front: Option<&str>, all: &[&str]| ForegroundState {
+        bundle_id: front.map(str::to_owned),
+        observed_bundle_ids: all.iter().map(|b| (*b).to_owned()).collect(),
+        ..in_front("x")
+    };
+    let unnamed = on_screen(None, &[]);
+    backend.set_foreground(unnamed.clone());
+    service.screenshot_png(UDID).await.unwrap();
+    service.send_input(UDID, "agent", TAP).await.unwrap();
+
+    service.set_block_sensitive_apps(true);
+    service.set_protected_apps(apps(&["com.example.diary"], &["com.kakaobank.channel"]));
+    let blocked = PhysicalIosError::BlockedBundle;
+    let two = ["com.example.diary", "com.apple.InputUI"];
+    let hidden = ["com.kakaobank.channel", "com.example.diary"];
+    for (screen, refused) in [
+        // Red before: two apps read as none, and an allowed bank hid the diary beside it.
+        (on_screen(None, &two), blocked.clone()),
+        (on_screen(Some(hidden[0]), &hidden), blocked),
+        (unnamed, PhysicalIosError::ForegroundUnknown),
+    ] {
+        backend.set_foreground(screen);
+        let options = ObserveOptions::default();
+        let seen = service.observe_for_agent(UDID, options).await;
+        assert_eq!(seen.unwrap_err(), refused);
+        assert_eq!(service.screenshot_png(UDID).await.unwrap_err(), refused);
+        let sent = service.send_input(UDID, "agent", TAP).await;
+        assert_eq!(sent.unwrap_err(), refused);
+        service.operator_screenshot(UDID).await.unwrap();
+    }
+    backend.set_foreground(on_screen(None, &["com.apple.springboard"]));
     service.screenshot_png(UDID).await.unwrap();
 }

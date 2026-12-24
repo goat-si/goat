@@ -447,6 +447,9 @@ pub struct ForegroundState {
     pub locked: bool,
     pub incoming_call_detected: bool,
     pub top_banner_detected: bool,
+    /// Every app the backend saw on the screen, when it lists them.
+    #[serde(default)]
+    pub observed_bundle_ids: Vec<String>,
 }
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -555,8 +558,10 @@ pub trait PhysicalIosBackend: Send + Sync {
         }
         self.pair_wifi(udid, host.map(VerifiedWifiHost::host)).await
     }
-    /// Stops using the tailnet address of a device.
-    fn forget_tailnet_host(&self, _udid: &str) {}
+    /// Stops using the tailnet address of a device. False when the backend can not promise that.
+    fn forget_tailnet_host(&self, _udid: &str) -> bool {
+        true
+    }
     async fn list_apps(&self, udid: &str) -> Result<Vec<InstalledAppInfo>, PhysicalIosError>;
     async fn springboard_icons(&self, udid: &str)
     -> Result<SpringBoardIconState, PhysicalIosError>;
@@ -739,6 +744,8 @@ pub struct PhysicalIosService {
     usb_control_default: StdMutex<Option<UsbControlDefault>>,
     wifi_hosts: StdMutex<BoundedWifiHosts>,
     tailnet: TailnetGate,
+    /// Grows each time a person turns a tailnet address off.
+    tailnet_turned_off: AtomicU64,
     control_epochs: StdMutex<HashMap<String, u64>>,
     locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
     screenshot_locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -779,6 +786,7 @@ impl PhysicalIosService {
             usb_control_default: StdMutex::new(None),
             wifi_hosts: StdMutex::new(BoundedWifiHosts::default()),
             tailnet: TailnetGate::default(),
+            tailnet_turned_off: AtomicU64::new(0),
             control_epochs: StdMutex::new(HashMap::new()),
             locks: StdMutex::new(HashMap::new()),
             screenshot_locks: StdMutex::new(HashMap::new()),
@@ -1269,6 +1277,7 @@ impl PhysicalIosService {
         let _activity = self.activity_gate.read().await;
         let id = validate_udid(id)?;
         self.ensure(&id, false)?;
+        let turned_off = self.tailnet_turned_off.load(Ordering::Acquire);
         let verified = request.verify(&self.tailnet).await?;
         let result = self
             .backend
@@ -1282,17 +1291,38 @@ impl PhysicalIosService {
             self.wifi_hosts
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .insert(id, addr.to_owned());
+                .insert(id.clone(), addr.to_owned());
+        }
+        if verified.is_some_and(|host| host.is_tailnet())
+            && self.tailnet_turned_off.load(Ordering::Acquire) != turned_off
+        {
+            // The person turned it off while this pairing was running.
+            self.forget_tailnet_host(&id).await?;
+            return Err(PhysicalIosError::RemoteVpnBlocked);
         }
         Ok(result)
     }
     /// Stops using the tailnet address of a device. An address on the local network stays.
-    pub fn forget_tailnet_host(&self, id: &str) {
-        self.wifi_hosts
+    pub async fn forget_tailnet_host(&self, id: &str) -> Result<(), PhysicalIosError> {
+        self.tailnet_turned_off.fetch_add(1, Ordering::AcqRel);
+        let used = self
+            .wifi_hosts
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .forget_tailnet(id);
-        self.backend.forget_tailnet_host(id);
+        let forgotten = self.backend.forget_tailnet_host(id);
+        if !used {
+            return Ok(());
+        }
+        // Also ends a stream or tunnel that is open to that address.
+        self.backend.close_tunnel(id).await?;
+        if forgotten {
+            return Ok(());
+        }
+        Err(PhysicalIosError::UpstreamError(
+            "The iPhone helper can not forget an address. Remove the iPhone from the tailnet to end access."
+                .into(),
+        ))
     }
     #[cfg(test)]
     pub(crate) fn with_tailnet(mut self, tailnet: TailnetGate) -> Self {
@@ -1552,10 +1582,10 @@ impl PhysicalIosService {
         }
         // Sensitive-app blocking is opt-in (default false for hands-free execution); when enabled,
         // enforce blocked-bundle refusal on reported foreground bundles and app launches by agents.
-        if let Some(bundle) = fg.as_ref().and_then(|f| f.bundle_id.as_deref())
-            && blocked(bundle)
+        if source == InputSource::Agent
+            && let Some(fg) = fg.as_ref()
         {
-            return Err(PhysicalIosError::BlockedBundle);
+            self.agent_may_meet(fg)?;
         }
         let mut banner_dismissed = false;
         if request.banner_guard
@@ -1632,10 +1662,16 @@ impl PhysicalIosService {
                     .await?;
             }
             let options = request.observe_options.unwrap_or_default();
-            Some(match source {
-                InputSource::Agent => self.observe_for_agent_inner(&id, options).await?,
-                InputSource::Operator => self.observe_inner(&id, options).await?,
-            })
+            match source {
+                InputSource::Agent => match self.observe_for_agent_inner(&id, options).await {
+                    // The action was sent. Only what it brought up is withheld.
+                    Err(PhysicalIosError::BlockedBundle | PhysicalIosError::ForegroundUnknown) => {
+                        None
+                    }
+                    seen => Some(seen?),
+                },
+                InputSource::Operator => Some(self.observe_inner(&id, options).await?),
+            }
         } else {
             None
         };
@@ -1806,11 +1842,11 @@ impl PhysicalIosService {
                     return Err(PhysicalIosError::IncomingCallActive);
                 }
                 if source == InputSource::Agent
-                    && let Some(bundle) = fg.as_ref().and_then(|f| f.bundle_id.as_deref())
-                    && self.blocks_for_agents(bundle)
+                    && let Some(fg) = fg.as_ref()
+                    && let Err(refused) = self.agent_may_meet(fg)
                 {
                     self.clear_active_live_touches_for_device(&id);
-                    return Err(PhysicalIosError::BlockedBundle);
+                    return Err(refused);
                 }
                 // Cancel-safe: record the active contact BEFORE awaiting send_live_touch so a
                 // mid-await cancellation on revocation/disconnect still sees and cancels it.

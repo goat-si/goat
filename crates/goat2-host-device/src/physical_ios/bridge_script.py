@@ -234,9 +234,18 @@ def _observed_pairing_service(base):
                     self.save_pair_record()
 
         def save_pair_record(self):
-            super().save_pair_record()
-            with contextlib.suppress(OSError):
-                os.chmod(self.pair_record_path, 0o600)
+            # Whole or not at all: the phone may accept this key already.
+            target = self.pair_record_path
+            partial = target.with_name(f"goat-partial-{target.name}")
+            partial.unlink(missing_ok=True)
+            os.close(os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            self.goat_record_path = partial
+            try:
+                super().save_pair_record()
+                os.replace(partial, target)
+            finally:
+                self.goat_record_path = target
+                partial.unlink(missing_ok=True)
 
     return ObservedPairingService
 
@@ -1665,6 +1674,7 @@ def classify_foreground_snapshot(
     incoming_call = False
     top_banner = False
     observed_bundles = []
+    seen_bundles = []
     blocked_bundle = None
     ax_lockscreen_detected = False
 
@@ -1676,6 +1686,8 @@ def classify_foreground_snapshot(
             bid_low = bid_str.lower()
             if bid_low == "com.apple.incallservice":
                 incoming_call = True
+            if bid_str and bid_str not in seen_bundles:
+                seen_bundles.append(bid_str)
             if is_bundle_blocked(bid_str):
                 blocked_bundle = bid_str
             if bid_low != "com.apple.springboard" and bid_str not in observed_bundles:
@@ -1733,6 +1745,8 @@ def classify_foreground_snapshot(
 
     return {
         "bundleId": foreground_bundle,
+        # Every app on the screen, the home screen too: only a caller knows the person's own list.
+        "observedBundleIds": seen_bundles,
         "locked": locked,
         "incomingCallDetected": incoming_call,
         "topBannerDetected": top_banner,
@@ -3891,9 +3905,12 @@ class DeviceBridgeManager:
             if block_sensitive_apps is None
             else bool(block_sensitive_apps)
         )
-        bundle = fg.get("bundleId")
-        if bundle and is_blocked_for_agents(bundle, effective_block, protected_apps):
+        on_screen = [b for b in (fg.get("bundleId"), *(fg.get("observedBundleIds") or ())) if b]
+        if any(is_blocked_for_agents(b, effective_block, protected_apps) for b in on_screen):
             raise BridgeError(403, "blocked_bundle", "App is blocked")
+        added = protected_apps.get("added") if isinstance(protected_apps, dict) else None
+        if not on_screen and not operator_input and (effective_block or added):
+            raise BridgeError(409, "foreground_unknown", "The app on the screen is unknown")
 
     async def send_input(
         self, udid, command, orientation="rot0", control_epoch=None, block_sensitive_apps=None,

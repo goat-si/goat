@@ -4,6 +4,7 @@ use super::*;
 
 fn el(ref_id: &str, role: &str, x: f64, y: f64, width: f64, height: f64) -> CoverElement {
     CoverElement {
+        picker_host: is_picker_host(&norm(role)),
         ref_id: ref_id.to_owned(),
         role: role.to_owned(),
         label: String::new(),
@@ -760,5 +761,22 @@ fn a_picker_host_without_bounds_does_not_make_the_screen_unreadable() {
         let mut detail = screen(host.clone());
         detail[key] = json!(true);
         assert!(parse_cover_elements(&detail).is_none(), "{key}");
+    }
+}
+
+#[test]
+fn a_control_of_the_app_behind_a_picker_is_never_tapped_through_it() {
+    let mut elements = picker("PHPickerViewController");
+    elements[1].role = "button".into();
+    match recheck_ref_tap_cover(&elements, "@e2") {
+        CoverRecheck::Clear { y, .. } => assert!(y < 150.0, "tapped inside the picker at {y}"),
+        other => panic!("{other:?}"),
+    }
+    // A host that does not say it is not secure covers like anything else.
+    let mut unsaid = picker("MTKView");
+    unsaid[3].picker_host = false;
+    match recheck_ref_tap_cover(&unsaid, "@e2") {
+        CoverRecheck::Clear { y, .. } => assert!(y < 150.0, "{y}"),
+        other => panic!("{other:?}"),
     }
 }

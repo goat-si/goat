@@ -78,6 +78,21 @@ fn checked_protected_apps(
     ))
 }
 
+#[cfg(feature = "native-rust-ios")]
+fn protected_apps_config(choice: &PhoneGuardChoice) -> goat2_phone::ProtectedAppsConfig {
+    goat2_phone::ProtectedAppsConfig {
+        added: choice.protected_apps.added.clone(),
+        excluded: choice.protected_apps.excluded.clone(),
+        ..Default::default()
+    }
+}
+
+/// Whether a configure request can be kept as it was sent.
+pub(super) fn check_guard_input(input: &DeviceConfigureInput) -> Result<(), DeviceError> {
+    let apps = input.protected_apps.as_ref();
+    apps.map_or(Ok(()), |apps| checked_protected_apps(apps).map(drop))
+}
+
 /// The saved choices.
 pub(super) fn choice_of(cfg: &PersistedDeviceConfig) -> PhoneGuardChoice {
     PhoneGuardChoice {
@@ -117,6 +132,28 @@ impl PhoneGuardState {
             .clone()
     }
 
+    /// Whether there is any app that agents have to stay out of.
+    pub(super) fn has_app_rules(&self) -> bool {
+        let choice = self.load();
+        choice.block_sensitive_apps || !choice.protected_apps.added.is_empty()
+    }
+
+    /// Whether agents have to stay out of this app.
+    #[cfg(feature = "native-rust-ios")]
+    pub(super) fn denies(&self, app: &str) -> bool {
+        let choice = self.load();
+        let toggles = goat2_phone::PhoneGuardToggles::new(choice.block_sensitive_apps, false);
+        toggles.set_protected_apps(protected_apps_config(&choice));
+        goat2_phone::DenylistPolicyGuard::default_sensitive()
+            .gated_by(Arc::new(toggles))
+            .is_denied(app)
+    }
+
+    #[cfg(not(feature = "native-rust-ios"))]
+    pub(super) fn denies(&self, app: &str) -> bool {
+        self.load().block_sensitive_apps && crate::physical_ios::is_bundle_blocked(app, &[])
+    }
+
     fn change(&self, edit: impl FnOnce(&mut PhoneGuardChoice)) {
         let sinks = self.sinks.lock().unwrap_or_else(|p| p.into_inner());
         let choice = {
@@ -148,6 +185,11 @@ impl DeviceService {
             .unwrap_or_else(|p| p.into_inner())
             .physical_ios
             .clone()
+    }
+
+    /// Whether a configure request can be kept, before any part of it is saved.
+    pub fn check_configure(&self, input: &DeviceConfigureInput) -> Result<(), DeviceError> {
+        check_guard_input(input)
     }
 
     pub fn block_sensitive_apps(&self) -> bool {
@@ -194,11 +236,7 @@ impl DeviceService {
         self.attach_phone_guard_sink(Arc::new(move |choice| {
             toggles.set_block_sensitive_apps(choice.block_sensitive_apps);
             toggles.set_secure_screen_curtain(choice.phone_secure_screen_curtain);
-            toggles.set_protected_apps(goat2_phone::ProtectedAppsConfig {
-                added: choice.protected_apps.added.clone(),
-                excluded: choice.protected_apps.excluded.clone(),
-                ..Default::default()
-            });
+            toggles.set_protected_apps(protected_apps_config(choice));
         }));
     }
 }
@@ -314,6 +352,48 @@ mod tests {
         .await
         .unwrap();
         assert!(!guard.is_denied("com.example.diary"));
+    }
+
+    /// Red before: the picture tool of an agent did not ask what an Android phone showed.
+    #[cfg(feature = "native-rust-ios")]
+    #[tokio::test]
+    async fn an_agent_gets_no_picture_of_an_android_phone_that_does_not_name_its_app() {
+        use super::super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+        let phone = FakeHubDevice::android("goat-dev", "goat-dev");
+        let fake = FakeDeviceHost::with_android(vec![phone]);
+        let tmp = tempfile::tempdir().unwrap();
+        let svc =
+            DeviceService::with_host(tmp.path().to_path_buf(), "ui-tok".to_owned(), fake.clone());
+        enable_device_support(&svc, true).await;
+        svc.open(DeviceOpenInput {
+            thread_id: "t-guard".to_owned(),
+            host_id: None,
+            device_id: "goat-dev".to_owned(),
+            platform: DevicePlatform::Android,
+            boot: Some(true),
+        })
+        .await
+        .unwrap();
+        let shot = svc.screenshot_for_agent(None, "goat-dev").await;
+        assert!(shot.is_ok(), "no rules, no check");
+        svc.configure(DeviceConfigureInput {
+            protected_apps: Some(apps(&["com.example.diary"], &[])),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        // The fake phone is not on adb, so nothing says what it shows.
+        let refused = svc.screenshot_for_agent(None, "goat-dev").await;
+        let refused = refused.unwrap_err();
+        assert!(
+            format!("{refused:?}").contains("foreground_unknown"),
+            "{refused:?}"
+        );
+        svc.screenshot(None, "goat-dev").await.unwrap();
+        assert!(svc.phone_guards.denies("com.example.diary"));
+        assert!(!svc.phone_guards.denies("com.kakaobank.channel"));
+        svc.set_block_sensitive_apps(true);
+        assert!(svc.phone_guards.denies("com.kakaobank.channel"));
     }
 
     #[cfg(feature = "native-rust-ios")]

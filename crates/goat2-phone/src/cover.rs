@@ -25,6 +25,8 @@ pub(crate) struct CoverElement {
     /// One of two text views in the same place, where one's value is the other's label. iOS lists a
     /// read-only text (a chat bubble) that way; an editor's label is its name, never its text.
     pub mirrored_text: bool,
+    /// A view a photo picker draws in that says it is not secure.
+    pub picker_host: bool,
 }
 
 impl CoverElement {
@@ -124,6 +126,8 @@ pub(crate) fn parse_cover_elements(detail: &Value) -> Option<Vec<CoverElement>> 
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
                 mirrored_text: false,
+                picker_host: el.get("isSecure") == Some(&Value::Bool(false))
+                    && is_picker_host(&norm(el.get("role")?.as_str()?)),
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -200,8 +204,12 @@ fn is_boundless_picker_host(detail: &Value, el: &Value) -> bool {
 /// A cell that a picker draws. A cell at the edge juts out of the picker, and the part outside lies
 /// under other controls, so the picker must not count as covering it. A larger target, such as the
 /// dismiss area behind the picker, is really covered.
-fn is_drawn_by_picker(t: &BoundingBox, host: &CoverElement) -> bool {
-    is_picker_host(&norm(&host.role))
+fn is_drawn_by_picker(target: &CoverElement, host: &CoverElement) -> bool {
+    let t = &target.bounds;
+    let role = norm(&target.role);
+    // Any other control under the picker belongs to the app behind it.
+    (role.contains("cell") || matches!(role.as_str(), "image" | "photo"))
+        && host.picker_host
         && !host.is_secure
         && box_area(t) < box_area(&host.bounds)
         && overlap_area(t, &host.bounds) >= box_area(t) * 0.5
@@ -245,8 +253,9 @@ fn is_passive_label_or_icon(role: &str) -> bool {
 /// True when `o` is a non-enclosing partial occluder of `t` (for example a side drawer or sheet
 /// covering part of a dismiss scrim while leaving an exposed strip). Enclosing ancestors and small
 /// contained children (button labels/icons, nested switches inside a row) return `false`.
-fn is_partial_occluder(t: &BoundingBox, o: &CoverElement) -> bool {
-    if !positive(&o.bounds) || encloses(&o.bounds, t) || is_drawn_by_picker(t, o) {
+fn is_partial_occluder(target: &CoverElement, o: &CoverElement) -> bool {
+    let t = &target.bounds;
+    if !positive(&o.bounds) || encloses(&o.bounds, t) || is_drawn_by_picker(target, o) {
         return false;
     }
     if !encloses(t, &o.bounds) {
@@ -322,7 +331,7 @@ pub(crate) fn recheck_ref_tap_cover(elements: &[CoverElement], target_ref: &str)
         if !center_ignored_containers.contains(&o.role) {
             center_ignored_containers.push(o.role.clone());
         }
-        if is_partial_occluder(t, o) {
+        if is_partial_occluder(target, o) {
             center_partial_occluders.push(o);
         }
     }
@@ -400,7 +409,7 @@ pub(crate) fn recheck_ref_tap_cover(elements: &[CoverElement], target_ref: &str)
     let partial_occluders: Vec<&CoverElement> = elements
         .iter()
         .enumerate()
-        .filter(|(j, o)| *j != ti && !is_secure_element(o) && is_partial_occluder(t, o))
+        .filter(|(j, o)| *j != ti && !is_secure_element(o) && is_partial_occluder(target, o))
         .map(|(_, o)| o)
         .collect();
     let secure_elements: Vec<&CoverElement> = elements

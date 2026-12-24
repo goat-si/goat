@@ -69,7 +69,8 @@ fn start_inside_band(
     if !on_screen(x0, y0) || !on_screen(x1, y1) {
         return None;
     }
-    let (from, to, side) = if (x1 - x0).abs() > (y1 - y0).abs() {
+    let sideways = (x1 - x0).abs() > (y1 - y0).abs();
+    let (from, to, side) = if sideways {
         (x0, x1, width)
     } else {
         (y0, y1, height)
@@ -101,6 +102,7 @@ fn start_inside_band(
         || takes_drags_at(elements, x0, y0)
         || takes_drags_at(elements, x, y)
         || !same_surface(elements, (x0, y0), (x, y))
+        || (sideways && !pages_sideways(elements, (x0, y0), (x, y)))
     {
         return None;
     }
@@ -181,6 +183,33 @@ fn same_surface(elements: &[CoverElement], from: (f64, f64), to: (f64, f64)) -> 
     });
     let inner = |(x, y)| innermost(elements, x, y).map(|e| &e.ref_id);
     rows || (inner(from).is_some() && inner(from) == inner(to))
+}
+
+/// Both points lie in an area that shows it scrolls sideways, because something in it runs past its
+/// side, and on no row of a list. On a row, a start moved off the edge turns "back" into an action
+/// of that row, such as archive.
+fn pages_sideways(elements: &[CoverElement], from: (f64, f64), to: (f64, f64)) -> bool {
+    let is_list = |e: &CoverElement| {
+        let role = e.plain_role();
+        ["table", "list", "recycler", "row"]
+            .iter()
+            .any(|part| role.contains(part))
+    };
+    if at(elements, from.0, from.1).any(is_list) || at(elements, to.0, to.1).any(is_list) {
+        return false;
+    }
+    at(elements, from.0, from.1)
+        .filter(|area| scrolls(&area.plain_role()) && area.contains(to.0, to.1))
+        .any(|area| {
+            let (a, right) = (&area.bounds, area.bounds.x + area.bounds.width);
+            elements.iter().any(|e| {
+                let b = &e.bounds;
+                let level = b.y >= a.y - ROW_SLACK && b.y + b.height <= a.y + a.height + ROW_SLACK;
+                let inside = b.x < right && b.x + b.width > a.x;
+                let past = b.x + b.width > right + ROW_SLACK || b.x < a.x - ROW_SLACK;
+                level && inside && past && b.y <= from.1 && b.y + b.height >= from.1
+            })
+        })
 }
 
 /// What lies under the start: its ref, role and kind, never its text.

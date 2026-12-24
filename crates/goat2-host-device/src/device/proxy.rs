@@ -511,6 +511,9 @@ async fn post_configure(
         protected_apps: body.protected_apps,
         project_agent_access: body.project_agent_access,
     };
+    if let Err(err) = state.service.check_configure(&input) {
+        return device_error_response(&state.http_guard, &headers, err);
+    }
     if let Some(allowed) = body.remote_agent_physical_devices
         && let Err(err) = state
             .service

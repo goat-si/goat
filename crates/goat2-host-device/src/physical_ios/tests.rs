@@ -159,6 +159,7 @@ impl Default for FakeState {
                 locked: false,
                 incoming_call_detected: false,
                 top_banner_detected: false,
+                observed_bundle_ids: vec![],
             },
             calls: Vec::new(),
             keep_awake_calls: Vec::new(),
@@ -829,6 +830,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         locked: true,
         incoming_call_detected: false,
         top_banner_detected: false,
+        observed_bundle_ids: vec![],
     });
     assert_eq!(
         service
@@ -845,6 +847,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         locked: false,
         incoming_call_detected: false,
         top_banner_detected: false,
+        observed_bundle_ids: vec![],
     });
     assert!(
         service
@@ -860,6 +863,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         locked: false,
         incoming_call_detected: true,
         top_banner_detected: false,
+        observed_bundle_ids: vec![],
     });
     assert_eq!(
         service
@@ -891,6 +895,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         locked: false,
         incoming_call_detected: false,
         top_banner_detected: false,
+        observed_bundle_ids: vec![],
     });
     assert!(
         service
@@ -930,6 +935,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         locked: false,
         incoming_call_detected: false,
         top_banner_detected: false,
+        observed_bundle_ids: vec![],
     });
     for blocked in [
         "com.apple.Passbook",
@@ -994,6 +1000,7 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
         locked: false,
         incoming_call_detected: false,
         top_banner_detected: true,
+        observed_bundle_ids: vec![],
     });
     let act_res = service
         .execute_action(
@@ -3564,6 +3571,7 @@ async fn live_touch_checks_foreground_fresh_on_begin_and_never_polls_on_move_or_
         locked: true,
         incoming_call_detected: false,
         top_banner_detected: false,
+        observed_bundle_ids: vec![],
     });
     let locked_err = service
         .send_live_touch_at_epoch(
@@ -3854,6 +3862,7 @@ async fn live_touch_rejects_immediately_on_lock_call_or_blocked_bundle_after_ges
         locked: true,
         incoming_call_detected: false,
         top_banner_detected: false,
+        observed_bundle_ids: vec![],
     });
     let err_locked = service
         .send_live_touch_at_epoch(
@@ -3880,6 +3889,7 @@ async fn live_touch_rejects_immediately_on_lock_call_or_blocked_bundle_after_ges
         locked: false,
         incoming_call_detected: true,
         top_banner_detected: false,
+        observed_bundle_ids: vec![],
     });
     let err_call = service
         .send_live_touch_at_epoch(
@@ -3906,6 +3916,7 @@ async fn live_touch_rejects_immediately_on_lock_call_or_blocked_bundle_after_ges
         locked: false,
         incoming_call_detected: false,
         top_banner_detected: false,
+        observed_bundle_ids: vec![],
     });
     let err_blocked = service
         .send_live_touch_at_epoch(
@@ -4324,6 +4335,7 @@ async fn operator_input_passes_lock_incoming_call_and_sensitive_apps_while_agent
                 locked: true,
                 incoming_call_detected: false,
                 top_banner_detected: false,
+                observed_bundle_ids: vec![],
             },
             PhysicalIosError::DeviceLocked,
         ),
@@ -4334,6 +4346,7 @@ async fn operator_input_passes_lock_incoming_call_and_sensitive_apps_while_agent
                 locked: false,
                 incoming_call_detected: true,
                 top_banner_detected: false,
+                observed_bundle_ids: vec![],
             },
             PhysicalIosError::IncomingCallActive,
         ),
@@ -4344,6 +4357,7 @@ async fn operator_input_passes_lock_incoming_call_and_sensitive_apps_while_agent
                 locked: false,
                 incoming_call_detected: false,
                 top_banner_detected: false,
+                observed_bundle_ids: vec![],
             },
             PhysicalIosError::BlockedBundle,
         ),
@@ -4388,6 +4402,7 @@ async fn operator_input_passes_lock_incoming_call_and_sensitive_apps_while_agent
         locked: false,
         incoming_call_detected: false,
         top_banner_detected: false,
+        observed_bundle_ids: vec![],
     });
     assert_eq!(
         service

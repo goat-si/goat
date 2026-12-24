@@ -994,6 +994,10 @@ impl PhysicalIosBackend for NativeRustIosBackend {
     ) -> Result<PairWifiResult, PhysicalIosError> {
         self.native_pair_wifi(udid, host).await
     }
+    fn forget_tailnet_host(&self, _udid: &str) -> bool {
+        // The helper keeps the address it verified, and has no command to drop it.
+        false
+    }
 
     async fn list_apps(&self, udid: &str) -> Result<Vec<InstalledAppInfo>, PhysicalIosError> {
         self.native_list_apps(udid).await

@@ -126,6 +126,7 @@ impl Default for FakeState {
                 locked: false,
                 incoming_call_detected: false,
                 top_banner_detected: false,
+                observed_bundle_ids: vec![],
             },
             calls: Vec::new(),
             keep_awake_calls: Vec::new(),

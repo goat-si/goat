@@ -14,6 +14,8 @@ const PHONE: &str = "100.70.1.2";
 struct Tailnet {
     peers: Arc<StdMutex<Vec<Ipv4Addr>>>,
     asked: Arc<AtomicUsize>,
+    /// The tailnet does not answer.
+    silent: Arc<AtomicBool>,
 }
 
 impl Tailnet {
@@ -30,7 +32,8 @@ impl Tailnet {
         let this = self.clone();
         TailnetGate::reading(move || {
             this.asked.fetch_add(1, Ordering::SeqCst);
-            this.peers.lock().unwrap().clone()
+            let peers = this.peers.lock().unwrap().clone();
+            (!this.silent.load(Ordering::SeqCst)).then_some(peers)
         })
     }
 }
@@ -73,6 +76,12 @@ async fn an_address_of_the_range_counts_only_with_the_word_of_the_tailnet() {
     assert!(!gate.admits(ip, Duration::from_secs(30)).await);
     assert_eq!(tailnet.asked.load(Ordering::SeqCst), asked);
     assert!(gate.admits(ip, Duration::ZERO).await);
+    // No answer admits nothing and is not remembered.
+    let gate = tailnet.gate();
+    tailnet.silent.store(true, Ordering::SeqCst);
+    assert!(!gate.admits(ip, Duration::from_secs(30)).await);
+    tailnet.silent.store(false, Ordering::SeqCst);
+    assert!(gate.admits(ip, Duration::from_secs(30)).await);
     // The local network needs no tailnet, and the tailnet's IPv6 block is not local.
     assert!(!VerifiedWifiHost::lan("fd00::1").unwrap().is_tailnet());
     assert!(VerifiedWifiHost::lan("fd7a:115c:a1e0::1").is_err());
@@ -168,12 +177,17 @@ async fn a_verified_tailnet_address_travels_with_its_port_and_ends_with_the_peer
     assert_eq!(refused.code(), "wifi_unavailable");
     assert!(away.stream_ws_endpoint(UDID).await.is_err());
     assert_eq!(requests(dir.path()).len(), sent);
+    let asked = tailnet.asked.load(Ordering::SeqCst);
     away.close_tunnel(UDID).await.unwrap();
-    let last = requests(dir.path()).pop().unwrap();
-    assert_eq!(json!([last[0], last[1]]), json!(["close-tunnel", null]));
+    assert_eq!(requests(dir.path()).pop().unwrap()[0], "close-tunnel");
+    assert_eq!(
+        tailnet.asked.load(Ordering::SeqCst),
+        asked,
+        "letting go does not wait for the tailnet"
+    );
 
     // The person turned it off.
-    away.forget_tailnet_host(UDID);
+    assert!(away.forget_tailnet_host(UDID));
     away.list_apps(UDID).await.unwrap();
     assert_eq!(requests(dir.path()).pop().unwrap()[1], Value::Null);
     away.stop_sidecar().await.unwrap();
@@ -252,8 +266,8 @@ fn turning_the_tailnet_off_keeps_a_local_address() {
     let host = PHONE.to_owned();
     let tailnet_port = Some(49210);
     hosts.insert_endpoint("B".into(), WifiEndpoint { host, tailnet_port });
-    hosts.forget_tailnet("A");
-    hosts.forget_tailnet("B");
+    assert!(!hosts.forget_tailnet("A"));
+    assert!(hosts.forget_tailnet("B") && !hosts.forget_tailnet("B"));
     assert_eq!(hosts.get("A").as_deref(), Some("192.168.1.5"));
     assert_eq!((hosts.get("B"), hosts.len()), (None, 1));
 }

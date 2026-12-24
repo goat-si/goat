@@ -46,11 +46,28 @@ impl PhysicalIosService {
         if !self.has_agent_app_rules() {
             return Ok(());
         }
-        let front = self.backend.foreground_state(id).await?;
-        match front.bundle_id.as_deref() {
-            Some(bundle) if self.blocks_for_agents(bundle) => Err(PhysicalIosError::BlockedBundle),
-            _ => Ok(()),
+        self.agent_may_meet(&self.backend.foreground_state(id).await?)
+    }
+
+    /// Refuses a screen with a protected app anywhere on it, and one where no app could be named
+    /// while there are apps to stay out of. The home screen has a name too.
+    pub(super) fn agent_may_meet(&self, front: &ForegroundState) -> Result<(), PhysicalIosError> {
+        if !self.has_agent_app_rules() {
+            return Ok(());
         }
+        let mut on_screen = front
+            .bundle_id
+            .iter()
+            .chain(&front.observed_bundle_ids)
+            .filter(|bundle| !bundle.trim().is_empty())
+            .peekable();
+        if on_screen.peek().is_none() {
+            return Err(PhysicalIosError::ForegroundUnknown);
+        }
+        if on_screen.any(|bundle| self.blocks_for_agents(bundle)) {
+            return Err(PhysicalIosError::BlockedBundle);
+        }
+        Ok(())
     }
 
     /// [Self::observe] for an agent.

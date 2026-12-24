@@ -854,13 +854,18 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
                 }
             };
             if input.enabled == Some(false) {
-                if service.device_policy(&id).paused {
-                    Err(PhysicalIosError::DevicePaused)
-                } else {
-                    if source == super::InputSource::Operator {
-                        service.forget_tailnet_host(&id);
+                // A person can always take the address back, on a paused phone too.
+                let forgotten = match source {
+                    super::InputSource::Operator => service.forget_tailnet_host(&id).await,
+                    super::InputSource::Agent => Ok(()),
+                };
+                match forgotten {
+                    Ok(()) if service.device_policy(&id).paused => {
+                        Err(PhysicalIosError::DevicePaused)
                     }
-                    Ok(json!({"udid": id, "paired": false, "address": null, "enabled": false}))
+                    done => done.map(|()| {
+                        json!({"udid": id, "paired": false, "address": null, "enabled": false})
+                    }),
                 }
             } else if source != super::InputSource::Operator
                 && (input.allow_tailnet

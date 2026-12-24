@@ -79,8 +79,24 @@ What was built differs from the plan in these points:
 - Section 2: the tailnet's IPv6 block (`fd7a:115c:a1e0::/48`) lies inside the private range that LAN hosts may use. It was accepted as a LAN address before and is now refused.
 - Section 2: a RemotePairing record is written with mode 0600.
 - Section 5: `protectedApps` is reachable through the device configure request (HTTP and socket). There is no page for it in the app yet.
-- Section 5: an app in front that iOS does not name is not refused, as for input before this change.
 
 ## Check
 Regression tests that failed on the base code before the fix: curtain isolation and picker handling (`goat2-phone`), and the pairing tests in `test_bridge_script_pairing.py` run against the base script (13 failed assertions in 5 selected tests, among them the lost connection that replaced a valid key).
 The pairing check also ran on the real pinned library class with a scripted phone: only codes 2 and 4 in the second reply count as a rejection.
+
+## Code review
+Round 1, independent (Opus 5.6, high), on `3666c6bf49`: GO-WITH-FIXES, 0 P0, 2 P1, 4 P2, 6 P3.
+
+Fixed:
+- **P1, protected app beside another app.** With two apps on an iPhone screen the bridge reported none, and an app the person added was then shown to agents. The bridge now reports every app it saw. Agents are refused when any of them is protected, and with `foreground_unknown` when none could be named while there are apps to stay out of. The home screen has a name.
+- **P1, Android screenshots.** The agent screenshot tool did not check which app an Android phone or emulator on adb showed. It now checks every visible window before and after the picture. The person's own route is not checked.
+- **P2, native helper.** It has no command to forget an address. Turning a tailnet address off there closes the tunnel and answers with an error that says so.
+- **P2, picker.** Only picker cells and images are tapped through a picker, and only when the picker says it is not secure.
+- **P2, sideways swipes.** The start moves only in an area that shows it scrolls sideways, and never on a list row.
+- **P3.** Requests that end control do not wait for the tailnet. A tailnet that did not answer is asked again. A tailnet address can be turned off while the phone is paused or a pairing runs. An action that was sent is reported as sent when the screen after it is withheld. A refused configure request saves nothing. A new pairing key is written whole or not at all.
+
+Left open:
+- Renewing trust and allowing a tailnet address are HTTP options without a control in the app. On the Python bridge, an iPhone that dropped its trust in a way that ends TLS early needs `renewTrust: true`. Before this change the app paired again by itself there.
+- The native helper keeps a verified tailnet address, so the check of the tailnet every 30 s covers the Python bridge only.
+- Hosts older than this change read `notification_listener_unbound` as a refusal that may have acted.
+- iOS simulators do not name the app in front, so the agent screenshot tool does not check them.

@@ -77,8 +77,9 @@ fn top_and_side_bands_count_on_the_axis_that_is_travelled() {
     let seen = seen(json!(elements));
     for (from, to, start) in [
         ((200.0, 50.0), (200.0, 800.0), (200.0, 200.0)),
-        ((390.0, 500.0), (90.0, 500.0), (320.0, 500.0)),
-        ((10.0, 500.0), (310.0, 500.0), (80.0, 500.0)),
+        // Nothing shows that this screen scrolls sideways: a swipe back must not act on a row.
+        ((390.0, 500.0), (90.0, 500.0), (390.0, 500.0)),
+        ((10.0, 500.0), (310.0, 500.0), (10.0, 500.0)),
         // Across the band, along the side or out of the screen: no system gesture starts there.
         ((10.0, 700.0), (10.0, 300.0), (10.0, 700.0)),
         ((200.0, 850.0), (200.0, 990.0), (200.0, 850.0)),
@@ -167,4 +168,29 @@ fn a_start_on_the_keyboard_or_a_control_is_named() {
     assert_eq!(kind(700.0), "keyboard");
     assert_eq!(kind(520.0), "control");
     assert_eq!(kind(450.0), "content");
+}
+
+#[test]
+fn a_sideways_start_moves_only_in_an_area_that_scrolls_sideways() {
+    let strip = |role: &str| {
+        let mut all = vec![
+            el("@e0", "other", 0.0, 0.0, 400.0, 1000.0),
+            el("@s", role, 0.0, 400.0, 400.0, 200.0),
+        ];
+        all.extend((0..3).map(|i| {
+            let x = f64::from(i) * 180.0;
+            el(&format!("@c{i}"), "cell", x, 400.0, 170.0, 200.0)
+        }));
+        seen(json!(all))
+    };
+    let flicks = [
+        ((390.0, 500.0), (90.0, 500.0), 320.0),
+        ((10.0, 500.0), (310.0, 500.0), 80.0),
+    ];
+    for (from, to, x) in flicks {
+        let moved = plan(&flick(from, to), Some(&strip("collection_view")));
+        assert_eq!(start_of(&moved), (x, 500.0));
+        let kept = plan(&flick(from, to), Some(&strip("table")));
+        assert_eq!(start_of(&kept), from, "a list row has actions of its own");
+    }
 }

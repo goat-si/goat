@@ -14,7 +14,8 @@ use super::{PhysicalIosError, validate_lan_wifi_host};
 /// How old the tailnet's word may be when an address that was verified before is used again.
 pub(crate) const TAILNET_RECHECK_AFTER: Duration = Duration::from_secs(30);
 
-type ReadPeers = dyn Fn() -> Vec<Ipv4Addr> + Send + Sync;
+/// None when the tailnet did not answer.
+type ReadPeers = dyn Fn() -> Option<Vec<Ipv4Addr>> + Send + Sync;
 
 /// What the tailnet said, and when.
 struct Seen {
@@ -32,16 +33,20 @@ pub struct TailnetGate {
 impl Default for TailnetGate {
     fn default() -> Self {
         Self::reading(|| {
-            goat2_fleet::naming::read_tailscale()
-                .peers
-                .into_iter()
+            let status = goat2_fleet::naming::read_tailscale();
+            if status.status_reason == goat2_fleet::naming::TailscaleStatusReason::Timeout {
+                return None;
+            }
+            let peers = status.peers.into_iter();
+            let addresses = peers
                 .filter(|peer| peer.online && is_ios(&peer.os))
                 .flat_map(|peer| peer.ips)
                 .filter_map(|ip| match ip {
                     std::net::IpAddr::V4(ip) => Some(ip),
                     std::net::IpAddr::V6(_) => None,
                 })
-                .collect()
+                .collect();
+            Some(addresses)
         })
     }
 }
@@ -53,7 +58,9 @@ fn is_ios(os: &str) -> bool {
 }
 
 impl TailnetGate {
-    pub(crate) fn reading(read: impl Fn() -> Vec<Ipv4Addr> + Send + Sync + 'static) -> Self {
+    pub(crate) fn reading(
+        read: impl Fn() -> Option<Vec<Ipv4Addr>> + Send + Sync + 'static,
+    ) -> Self {
         Self {
             read: Arc::new(read),
             seen: Arc::default(),
@@ -69,9 +76,11 @@ impl TailnetGate {
             return last.peers.contains(&host);
         }
         let read = Arc::clone(&self.read);
-        let peers = tokio::task::spawn_blocking(move || read())
-            .await
-            .unwrap_or_default();
+        let answer = tokio::task::spawn_blocking(move || read()).await;
+        let Some(peers) = answer.ok().flatten() else {
+            // No answer admits nothing, and the next request asks again.
+            return false;
+        };
         let admitted = peers.contains(&host);
         *seen = Some(Seen {
             at: Instant::now(),
