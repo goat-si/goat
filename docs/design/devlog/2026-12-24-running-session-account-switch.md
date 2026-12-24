@@ -59,7 +59,7 @@ edits, thread runs). Status: built, reviewed and tested. The plan was audited (7
 - Selection: `goat2-host-engines/src/providers/account_moves.rs` (which threads, which account, tried accounts) and `account_edit.rs`.
 - Orchestration: `goat2-host-control-runtime/src/control/account_moves.rs`, started from `goat2-host/src/server.rs`.
 - `goat2-host-core`: `actor/account_move.rs`, `switch.rs`, `finish.rs`, `completion_gate.rs` and the settings
-  command. Paid for by shorter `NewInput` literals and by moving pure rules to `goat2-host-ports`: 4 lines fewer than before the change.
+  command. Paid for by shorter `NewInput` literals and by moving pure rules to `goat2-host-ports`: 4 lines fewer than `goat2` after the merge.
 - Web: `accountView.ts`, `providerOrder.ts`, `RateLimitRecoveryBar.tsx`, the question for `ask` in the confirm dialog, nine locales.
 - CLI and MCP: `provider use` and `provider.use` say how many threads are affected. `--move-threads` is the CLI's answer to `ask`.
 - Mobile: `phone_policy.rs` keeps `patch_provider_accounts` on the computer, so a phone has no default-account control and no
@@ -100,8 +100,9 @@ the two review rounds, and most of those were not run against the old code.
   and 14 failed. 13 of the failures are the sandbox suites, which refuse the world-writable cargo folder in `PATH` on this
   machine. Their three binaries pass with `PATH=/usr/bin:/bin` (6, 5 and 6 tests). The last one,
   `auto_hub_idle_passes_send_no_heartbeats`, failed beside a clippy run and passes 5 of 5 alone.
-- On `63e92450e0`, after a refactor of one call: `cargo clippy --workspace --all-targets -- -D warnings` exit 0,
-  `--test account_moves` 27 passed, `--test core_behaviour` 390 passed, `check:ratchets` exit 0.
+- On the head, after two small refactors in `goat2-host-core`: `cargo clippy --workspace --all-targets -- -D warnings` exit 0,
+  `--test account_moves` 27 passed, `--test core_behaviour` 390 passed, the library tests of `goat2-host-core` and
+  `goat2-host-mcp-dispatch` 1,452 passed, `check:ratchets` exit 0.
 - Web on the merge: typecheck exit 0, 1,726 unit tests of the touched areas passed, `e2e/multi-account.spec.ts` 14 passed. The
   whole unit suite ran before the merge: 10 failures, of which 7 also fail on the base and 3 were timeouts that pass alone.
 - `check:parity`, `check:i18n`, `check:frontend`, `check-layers.py` and `check-discipline.ts`: exit 0 on the merge.

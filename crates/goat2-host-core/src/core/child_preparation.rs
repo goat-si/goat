@@ -42,27 +42,15 @@ pub(crate) fn send(notice: ParentNotice, host: &Host) {
         .card(&notice.child)
         .map(|c| c.title)
         .unwrap_or_default();
+    let text = format!(
+        "[child thread {} \"{title}\" workspace preparation failed]\n{}",
+        notice.child, notice.summary
+    );
     let input = NewInput {
-        context_records: Vec::new(),
-        caller_run: None,
         from: InputSource::Child {
             thread_id: notice.child.clone(),
         },
-        created_by: None,
-        sender_thread_id: None,
-        creation_source: None,
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        text: format!(
-            "[child thread {} \"{title}\" workspace preparation failed]\n{}",
-            notice.child, notice.summary
-        ),
-        attachments: Vec::new(),
-        mode: None,
-        client_request_id: wake_key(&notice.child, &notice.run_id),
-        model_override: None,
+        ..NewInput::system(text, wake_key(&notice.child, &notice.run_id))
     };
     let (reply, _) = oneshot::channel();
     host.send(&notice.parent, Msg::Wake(input, reply));
