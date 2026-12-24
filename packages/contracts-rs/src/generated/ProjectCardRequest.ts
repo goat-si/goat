@@ -20,7 +20,13 @@ launchChildren?: boolean,
  * Also fold and page quiet launched threads across local and linked remote machines
  * ([CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]). Omitted when false.
  */
-crossMachineLaunchChildren?: boolean, } | { "kind": "next", projectId: string | null, nodeId?: string,
+crossMachineLaunchChildren?: boolean,
+/**
+ * Also hold back finished subagents and quiet launched threads whose descendants are all
+ * quiet ([DESCENDANT_PAGES_CAPABILITY]). Implies `crossMachineLaunchChildren`. Running and
+ * waiting threads, unread failures and everything above them are always sent. Omitted when false.
+ */
+foldDescendants?: boolean, } | { "kind": "next", projectId: string | null, nodeId?: string,
 /**
  * Opaque page cursor. Pass null to start a different sort order.
  */
@@ -36,7 +42,18 @@ scopes?: Array<ProjectCardScope>, } | { "kind": "children", parentThreadId: stri
 /**
  * Opaque page cursor from the launcher's last `card_page`.
  */
-before: string | null, } | { "kind": "list",
+before: string | null,
+/**
+ * Read the finished subagents of `parentThreadId` instead, up to [DESCENDANT_PAGE_STEP]
+ * ([DESCENDANT_PAGES_CAPABILITY]). Omitted when false.
+ */
+subagents?: boolean,
+/**
+ * Read only the unread threads held anywhere under this launcher, up to
+ * [DESCENDANT_PAGE_STEP] ([DESCENDANT_PAGES_CAPABILITY]). Repeat until the page's
+ * `unreadCount` is zero. `before` is ignored. Omitted when false.
+ */
+unreadOnly?: boolean, } | { "kind": "list",
 /**
  * Restrict to one remote machine (requires `includeRemote: true`). Omit for all machines.
  */

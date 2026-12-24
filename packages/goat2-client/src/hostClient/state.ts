@@ -42,6 +42,7 @@ export abstract class HostClientState {
     setTimeout: (run, ms) => this.platform.timers.setTimeout(run, ms),
     clearTimeout: (handle) => this.platform.timers.clearTimeout(handle),
   };
+  protected readonly cardsWaitForStatus: boolean;
   protected intentionallyClosed = false;
   protected snapshot!: HostSnapshot;
   protected lastNotifiedSnapshot!: HostSnapshot;
@@ -280,6 +281,7 @@ export abstract class HostClientState {
   // Implemented by the layers above; the field initializers above call them lazily.
   protected abstract send(frame: ClientFrame): void;
   protected abstract resumeRemoteThreadView(threadId: string): void;
+  protected abstract loadWatchedDescendants(): void;
   abstract command<T extends CommandBody>(body: T, clientRequestId?: string, options?: CommandOptions): Promise<CommandResult>;
   abstract openMachine(machine: MachineRef, clientRequestId?: string): Promise<CommandResult>;
   abstract setMachineInterest(machine: MachineRef, level: MachineInterest, clientRequestId?: string): Promise<CommandResult>;
@@ -288,6 +290,7 @@ export abstract class HostClientState {
   constructor(transport: HostClientTransport, opts: HostClientOptions) {
     this.transport = transport;
     this.platform = opts.platform;
+    this.cardsWaitForStatus = opts.cardsWaitForStatus === true;
     this.cache = opts.cache;
     this.machineInterest = new MachineInterestCoordinator(
       {

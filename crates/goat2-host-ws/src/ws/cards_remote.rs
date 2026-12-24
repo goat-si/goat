@@ -186,7 +186,7 @@ impl RemoteSide {
             } else {
                 self.left_early.push((machine, epoch));
             }
-            send_child_keys_raw(&self.host, &self.hub, tx, sub_id, extra_children);
+            send_child_keys_raw(&self.host, Some(&self.hub), tx, sub_id, extra_children);
         }
         if let Some(waiting) = self.waiting.as_mut() {
             waiting.clear();
@@ -206,6 +206,11 @@ impl RemoteSide {
                 if self.may_reset {
                     m.reset = Some(ResetReason::TooFarBehind);
                 }
+            }
+            // The reset goes out before the machine is projected again: a page read answered in between
+            // then reaches the client after it, and is not dropped with the machine's old cards.
+            if let Some(reason) = m.reset.filter(|_| self.may_reset) {
+                send_machine_reset(tx, sub_id, &m.machine, reason, m.cursor.epoch.clone());
             }
             let mut extra_children = Vec::new();
             if let Some(pages) = pages.as_mut()
@@ -228,13 +233,15 @@ impl RemoteSide {
                     pages.remote(&m.cursor.node_id, &mut m.changes);
                 }
             }
+            if let Some(pages) = pages.as_ref() {
+                extra_children.extend(pages.keep_folded(&m.cursor.node_id, &mut m.changes));
+            }
             match m.reset {
-                Some(reason) if self.may_reset => {
-                    send_machine_reset(tx, sub_id, &m.machine, reason, m.cursor.epoch.clone());
+                Some(_) if self.may_reset => {
                     for change in &m.changes {
                         send_remote_change(tx, sub_id, &m.machine, change);
                     }
-                    send_child_keys_raw(&self.host, &self.hub, tx, sub_id, extra_children);
+                    send_child_keys_raw(&self.host, Some(&self.hub), tx, sub_id, extra_children);
                 }
                 // before a cursorless subscription's first caught_up no reset may go out: a machine it already
                 // holds and cannot be served starts over right after that caught_up
@@ -285,7 +292,7 @@ impl RemoteSide {
                             },
                         );
                     }
-                    send_child_keys_raw(&self.host, &self.hub, tx, sub_id, extra_children);
+                    send_child_keys_raw(&self.host, Some(&self.hub), tx, sub_id, extra_children);
                 }
             }
             if let Some(waiting) = self.waiting.as_mut()
@@ -415,19 +422,19 @@ impl RemoteSide {
                     let mut released: Vec<project_pages::ChildKey> = Vec::new();
                     for change in changes.iter() {
                         if change_seq(change) > m.delivered {
-                            let visible = match change {
-                                CardChange::Changed(card) => client
-                                    .pages
-                                    .as_ref()
-                                    .is_none_or(|pages| pages.hidden.remote_refresh(&node, card)),
-                                CardChange::Removed { thread_id, .. } => {
-                                    if let Some(pages) = &client.pages {
-                                        pages.hidden.remote_reveal(&node, thread_id);
-                                    }
-                                    true
+                            let named = match (change, &client.pages) {
+                                (_, None) => Some(Vec::new()),
+                                (CardChange::Changed(card), Some(pages)) => {
+                                    pages.hidden.remote_changed(&node, card)
+                                }
+                                (CardChange::Removed { thread_id, .. }, Some(pages)) => {
+                                    released.extend(pages.hidden.removed(Some(&node), thread_id));
+                                    Some(Vec::new())
                                 }
                             };
-                            if visible {
+                            if let Some(named) = named {
+                                let hub = Some(&self.hub);
+                                send_child_keys(&self.host, hub, tx, sub_id, client, named);
                                 client.remote_change(tx, sub_id, &machine, change);
                             }
                             // A launcher archived, settled or removed: its hidden launched threads go out.
@@ -638,7 +645,7 @@ impl RemoteSide {
                 }
             }
             if !extra_children.is_empty() {
-                send_child_keys_raw(&self.host, &self.hub, tx, sub_id, extra_children);
+                send_child_keys_raw(&self.host, Some(&self.hub), tx, sub_id, extra_children);
             }
         }
         // machines that left before the first caught_up and have rejoined under a new generation since: the old
@@ -876,9 +883,9 @@ pub(super) fn send_child_keys(
 }
 
 /// Sends released or promoted hidden children directly on `tx` during an answer burst.
-fn send_child_keys_raw(
+pub(super) fn send_child_keys_raw(
     host: &Arc<dyn WsHost>,
-    hub: &Arc<RemoteCards>,
+    hub: Option<&Arc<RemoteCards>>,
     tx: &Tx,
     sub_id: &str,
     keys: Vec<project_pages::ChildKey>,
@@ -914,8 +921,13 @@ fn send_child_keys_raw(
             );
         }
     }
+    let hub = match hub {
+        _ if remote_by_node.is_empty() => None,
+        Some(hub) => Some(hub.clone()),
+        None => host.remote_cards(),
+    };
     for (node, ids) in remote_by_node {
-        if let Some(answer) = hub.answer_one(&node) {
+        if let Some(answer) = hub.as_ref().and_then(|hub| hub.answer_one(&node)) {
             for change in &answer.changes {
                 if matches!(change, CardChange::Changed(card) if ids.contains(&card.id)) {
                     send_remote_change(tx, sub_id, &answer.machine, change);

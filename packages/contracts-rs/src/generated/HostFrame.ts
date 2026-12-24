@@ -416,6 +416,11 @@ launchPages?: boolean,
  */
 crossMachineLaunchPages?: boolean,
 /**
+ * This host holds back finished subagents and quiet launch groups (capability
+ * [crate::DESCENDANT_PAGES_CAPABILITY]: `projectPage.initial.foldDescendants`). Omitted when false.
+ */
+descendantPages?: boolean,
+/**
  * This host serves cursor-paged all-threads / per-machine listing across the fleet
  * (capability [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`). Omitted when false.
  */
@@ -789,6 +794,12 @@ externalMcpInjectionEnabled?: boolean,
  * (all) the file's own, and the host refuses every settings change. Absent from older hosts.
  */
 settingsReadIssue?: HostSettingsReadIssue, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, machine?: MachineRef, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "card_page", subId: string, pages: Array<ProjectCardPage>,
+/**
+ * Merge `pages` into the ones held, each by its scope, and keep the others. A page with
+ * nothing remaining ends its scope. Sent at any time after a `foldDescendants`
+ * subscription's first answer ([crate::DESCENDANT_PAGES_CAPABILITY]). Omitted when false.
+ */
+update?: boolean,
 /**
  * When present, replace metadata only for this remote machine.
  */

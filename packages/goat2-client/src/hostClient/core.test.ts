@@ -6,12 +6,13 @@ import { CARD_PUBLISH_HIDDEN_MS, CARD_PUBLISH_MS, TOOL_OUTPUT_BATCH_MS, type Cac
 import { compareSeen, itemSeenKey, sendSeenKey } from "@goat2/contracts-rs";
 import { memoryStorage } from "../outbox.ts";
 import type { HostAccessRefusal } from "../connectionLifecycle.ts";
+import { CARDS_STATUS_WAIT_MS } from "./connection.ts";
 import { HostClientCore } from "./core.ts";
 import type { HostClientPlatform, HostClientTransport } from "./platform.ts";
 
 type Pending = { readonly run: () => void; readonly ms: number; cleared: boolean };
 
-function setup(options: { readonly hidden?: boolean; readonly raf?: boolean; readonly cache?: CacheStorage } = {}) {
+function setup(options: { readonly waitForStatus?: boolean; readonly hidden?: boolean; readonly raf?: boolean; readonly cache?: CacheStorage } = {}) {
   const sent: ClientFrame[] = [];
   let deliver: (frame: HostFrame) => void = () => {};
   let deliverRefusal: (reason: HostAccessRefusal) => void = () => {};
@@ -58,7 +59,8 @@ function setup(options: { readonly hidden?: boolean; readonly raf?: boolean; rea
     warn: vi.fn(),
     error: vi.fn(),
   } satisfies HostClientPlatform;
-  const client = new HostClientCore(transport, { outbox: memoryStorage(), cache: options.cache ?? null, demo: null, platform });
+  const client = new HostClientCore(transport, { outbox: memoryStorage(), cache: options.cache ?? null, demo: null, platform, ...(options.waitForStatus ? { cardsWaitForStatus: true } : {}) });
+  const endCardsWait = () => { for (const timer of timers) if (timer.ms === CARDS_STATUS_WAIT_MS && !timer.cleared) timer.run(); };
   const flushRaf = () => {
     const pending = rafQueue.splice(0, rafQueue.length);
     for (const item of pending) if (!item.cancelled) item.run();
@@ -69,6 +71,7 @@ function setup(options: { readonly hidden?: boolean; readonly raf?: boolean; rea
     sent,
     timers,
     flushRaf,
+    endCardsWait,
     transition,
     deliver: (frame: unknown) => deliver(frame as HostFrame),
     deliverRefusal: (reason: HostAccessRefusal) => deliverRefusal(reason),
@@ -179,6 +182,105 @@ describe("desktop push and launch paging", () => {
     expect(sent.filter((f) => f.type === "subscribe_cards").at(-1)).toMatchObject({
       projectPage: { kind: "initial", launchChildren: true, crossMachineLaunchChildren: true },
     });
+  });
+});
+
+describe("held descendants (launch_pages/3)", () => {
+  const cards = (sent: readonly ClientFrame[]) => sent.filter((f) => f.type === "subscribe_cards");
+  const ALL = { launchPages: true, crossMachineLaunchPages: true, descendantPages: true };
+  const cursor = { epoch: "e", cardSeq: 1 };
+  const launches = { projectId: null, parentThreadId: "root", totalCount: 40, remaining: 30, before: "l-10", unreadCount: 2 };
+  const subagents = { projectId: null, parentThreadId: "root", totalCount: 3, remaining: 3, before: "s-0", subagents: true };
+  const started = (pages: readonly object[] = [launches, subagents], status: object = ALL) => {
+    const kit = setup({ waitForStatus: true });
+    kit.deliver({ type: "host_status", subId: kit.sent.find((f) => f.type === "subscribe_host_status")!.subId, ...status });
+    kit.deliver({ type: "card_changed", subId: "cards-1", card: card("root") });
+    kit.deliver({ type: "card_page", subId: "cards-1", pages });
+    kit.deliver({ type: "cards_caught_up", subId: "cards-1", cursor });
+    return kit;
+  };
+
+  it("asks once per connection: the first subscription waits for host_status, or goes out without paging", () => {
+    const waiting = setup({ waitForStatus: true });
+    expect(cards(waiting.sent)).toHaveLength(0);
+    const { sent } = started();
+    expect(cards(sent)).toEqual([expect.objectContaining({
+      subId: "cards-1", after: null, projectPage: { kind: "initial", launchChildren: true, crossMachineLaunchChildren: true, foldDescendants: true },
+    })]);
+    waiting.endCardsWait();
+    expect(cards(waiting.sent)).toEqual([expect.objectContaining({ subId: "cards-1", projectPage: { kind: "initial" } })]);
+    // A host that refuses host_status answers at once.
+    const refused = setup({ waitForStatus: true });
+    refused.deliver({ type: "error", subId: refused.sent.find((f) => f.type === "subscribe_host_status")!.subId, code: "bad_frame", message: "unknown" });
+    expect(cards(refused.sent)).toHaveLength(1);
+  });
+
+  it("never sends foldDescendants to a host that does not offer it, and steps down when refused", () => {
+    expect(JSON.stringify(cards(started([], { launchPages: true, crossMachineLaunchPages: true }).sent))).not.toContain("foldDescendants");
+    const { sent, deliver } = started([]);
+    deliver({ type: "error", subId: "cards-1", code: "bad_frame", message: "unknown field foldDescendants" });
+    expect(cards(sent).at(-1)!.projectPage).toEqual({ kind: "initial", launchChildren: true, crossMachineLaunchChildren: true });
+  });
+
+  it("loads every subagent of a watched thread, and the first launched threads when it has none", async () => {
+    const { client, sent, deliver } = started([{ ...launches, remaining: 40 }, subagents]);
+    expect(cards(sent)).toHaveLength(1);
+    client.watchThread("root");
+    const reads = cards(sent).slice(1);
+    expect(reads.map((f) => f.projectPage)).toEqual([
+      { kind: "children", parentThreadId: "root", before: "s-0", subagents: true },
+      { kind: "children", parentThreadId: "root", before: "l-10" },
+    ]);
+    deliver({ type: "card_changed", subId: reads[0]!.subId, card: card("sub-1") });
+    deliver({ type: "card_page", subId: reads[0]!.subId, pages: [{ ...subagents, remaining: 2, before: "s-1" }] });
+    await vi.waitFor(() => expect(cards(sent).at(-1)!.projectPage).toEqual({ kind: "children", parentThreadId: "root", before: "s-1", subagents: true }));
+    deliver({ type: "card_changed", subId: cards(sent).at(-1)!.subId, card: card("sub-2") });
+    deliver({ type: "card_page", subId: cards(sent).at(-1)!.subId, pages: [{ ...subagents, remaining: 0, before: null }] });
+    await vi.waitFor(() => expect(client.projectPages.subagentPage("root")).toBeUndefined());
+    expect(Object.keys(client.getSnapshot().state.cards).sort()).toEqual(["root", "sub-1", "sub-2"]);
+  });
+
+  it("merges page updates, keeps them apart by kind and drops a page with nothing left", () => {
+    const { client, deliver } = started();
+    const pager = client.projectPages;
+    const projects = pager.getSnapshot();
+    deliver({ type: "card_page", subId: "cards-1", update: true, pages: [{ ...launches, remaining: 29, unreadCount: 1 }] });
+    expect(pager.launchPage("root")).toMatchObject({ remaining: 29, unreadCount: 1 });
+    expect(pager.subagentPage("root")?.remaining).toBe(3);
+    deliver({ type: "card_page", subId: "cards-1", update: true, pages: [{ ...launches, remaining: 0, before: null, unreadCount: undefined }] });
+    expect(pager.getLaunchSnapshot()).toEqual([]);
+    expect(pager.getSnapshot()).toBe(projects);
+  });
+
+  it("keeps an answer whose cards the host counts as sent, even when another machine starts over meanwhile", async () => {
+    const { client, sent, deliver } = started();
+    const read = client.projectPages.nextChildren("root");
+    const subId = cards(sent).at(-1)!.subId;
+    deliver({ type: "card_changed", subId, card: card("kept") });
+    deliver({ type: "card_changed", subId, card: { ...card("old"), machine: { nodeId: "peer", name: "peer" } } });
+    deliver({ type: "cards_reset", subId: "cards-1", machine: { nodeId: "peer", name: "peer" }, reason: "epoch_changed", epoch: "p2" });
+    expect(sent).not.toContainEqual({ type: "unsubscribe", subId });
+    deliver({ type: "card_page", subId, pages: [{ ...launches, remaining: 5, before: "l-35" }] });
+    await read;
+    expect(Object.keys(client.getSnapshot().state.cards).sort()).toEqual(["kept", "root"]);
+    expect(client.projectPages.launchPage("root")).toMatchObject({ remaining: 5, before: "l-35", loading: false });
+  });
+
+  it("starts the subscription over when a read is never answered", async () => {
+    const { client, sent, timers } = started();
+    const read = client.projectPages.nextChildren("root");
+    timers.findLast((timer) => timer.ms === client.commandTimeoutMs && !timer.cleared)!.run();
+    expect(await read).toBe(false);
+    expect(cards(sent).at(-1)).toMatchObject({ after: null, projectPage: { kind: "initial", foldDescendants: true } });
+  });
+
+  it("loads the unread threads held under a launcher until none is left", async () => {
+    const { client, sent, deliver } = started();
+    const loaded = client.projectPages.loadUnread("root");
+    expect(cards(sent).at(-1)!.projectPage).toEqual({ kind: "children", parentThreadId: "root", before: null, unreadOnly: true });
+    deliver({ type: "card_changed", subId: cards(sent).at(-1)!.subId, card: { ...card("u1"), unread: true } });
+    deliver({ type: "card_page", subId: cards(sent).at(-1)!.subId, pages: [{ ...launches, remaining: 29, unreadCount: undefined }] });
+    expect((await loaded)?.map((c) => c.id)).toEqual(["u1"]);
   });
 });
 

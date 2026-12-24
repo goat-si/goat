@@ -2,7 +2,8 @@
 // SidebarLaunchGroup, Priority holds, Snoozed & Threads shelves, and createSidebarListMotion. Cards become v1 shells in cardShell.ts.
 import { cardProjectLabel } from "@goat2/contracts-rs";
 import { projectOf, pruneProjectCache } from "./sidebarProjectCache.ts";
-import { useProjectLaunchFold } from "./useProjectLaunchFold.ts";
+import { useLaunchRows } from "./useProjectLaunchFold.ts";
+import { heldUnreadOf, heldUnreadUnder, readHeldUnread } from "./heldLaunches.ts";
 import { useListProps, type ShownProps } from "./useSidebarListProps.ts";
 import { useSidebarRowActions } from "./useSidebarRowActions.ts";
 export { VISIBLE_CARDS_INTERVAL_MS } from "./useSidebarListProps.ts";
@@ -196,6 +197,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const pager = hostClient?.projectPages;
   const pages = useSidebarPages(pager);
   const launchPages = useSidebarLaunchPages(pager);
+  const heldUnread = heldUnreadOf(launchPages);
   const budgets = useProjectBudgets();
   const artifactFeed = useSidebarArtifactFeed(hostClient, cards); // GOAT Artifacts P1-D: the "Artifacts (N)" rows
   const threadGroups = useKeptThreadGroups(hostClient); // P15-6 (#5498): projects view sections, "Move to section"
@@ -270,6 +272,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       projectScopeKey,
       sidebarThreadSortOrder,
       releaseVersion,
+      heldUnread,
       holds,
       releasedKeys,
       releasingKeys,
@@ -284,7 +287,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     now, nowMs, visible, attentionByOwnerKey, sectionByKey,
     priorityRows, sortedPins, snoozedRows, activeRows, threads, urgentKeys,
   } = partition;
-  const { fold, launchSummaryByParentKey } = useProjectLaunchFold(partition, effectiveGroupMode === "project" && !isSearching && !archivedOnly, cardByKey, keyOf);
+  const { fold, launchSummaryByParentKey, remaining, loadMore } = useLaunchRows(partition, effectiveGroupMode === "project" && !isSearching && !archivedOnly, cardByKey, keyOf, pager, launchPages);
   const childAttentionOf = (key: string) => attentionByOwnerKey.get(key) ?? liftedChildAttention(fold.liftByKey.get(key));
   const activeRootKey = launchRootKey(fold, activeKey);
 
@@ -368,15 +371,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // every row drops its sort transform.
   const [pinContextDrag, setPinContextDrag] = useState(false);
   const settledOrder = props.foldOpen ? shelf.listed : shelf.rendered;
-  const launchPage = (key: string) => {
-    const card = cardByKey.get(key);
-    return card ? launchPages.find((page) => page.parentThreadId === card.id && page.nodeId === card.machine?.nodeId) : undefined;
-  };
-  const remaining = (key: string) => launchPage(key)?.remaining ?? 0;
-  const groups = useLaunchGroupShowMore(fold, activeKey, launchSummaryByParentKey, (key) => {
-    const card = cardByKey.get(key);
-    if (card && remaining(key) > 0) void pager?.nextChildren(card.id, card.machine?.nodeId);
-  });
+  const groups = useLaunchGroupShowMore(fold, activeKey, launchSummaryByParentKey, loadMore);
   const shownChildrenOf = groups.shownChildren;
   // PERF-P0-05: the launched threads folded out of sight keep the cards the list has through their routine frames.
   usePublishFoldedOutOfSight({ roots: fold.roots, childrenByParentKey: fold.childrenByParentKey, isExpanded: groups.isExpanded, shownChildrenOf, keyOf, machineOf: (key) => cardByKey.get(key)?.machine, searching: isSearching });
@@ -392,7 +387,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         snoozedOpen: props.snoozedOpen,
         settledRows: shelf.rendered, settledControls: shelf.controls, settledOrder,
         settledCount: shelf.count, foldOpen: props.foldOpen, keyOf, openKey: openKeyOf,
-        launch: { layout: rowLayout, childrenByParentKey: fold.childrenByParentKey, shownChildren: shownChildrenOf, sectionOf: foldedSectionOf, remaining },
+        launch: { layout: rowLayout, childrenByParentKey: fold.childrenByParentKey, shownChildren: shownChildrenOf, sectionOf: foldedSectionOf, remaining, isExpanded: groups.isExpanded },
         isUnread: (key) => cardByKey.get(key)?.unread === true,
       })
     : null;
@@ -681,7 +676,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const clearPlan = () => withFolded(clearOf(priorityRows, useUiStateStore.getState().threadLastVisitedAtById));
   // withFoldedUnseen visits every row's folded unread work and releases a row held only by it, so: Mark all read does
   // something when a row is a target or has folded unread work; Clear read when a row is released or held only by it.
-  const hasFoldedUnseen = (row: EnvironmentThreadShell) => foldedUnseenUnder(fold, keyOf(row)).length > 0;
+  const heldUnder = (row: EnvironmentThreadShell) => heldUnreadUnder(fold, heldUnread, keyOf(row), keyOf);
+  const hasFoldedUnseen = (row: EnvironmentThreadShell) => foldedUnseenUnder(fold, keyOf(row)).length > 0 || heldUnder(row).length > 0;
   // Per row, cached by shell (and, for Clear read, the child-attention flag v1's plan reads): an unchanged row is not asked
   // again on the next update (mesh-30).
   const markable = (row: EnvironmentThreadShell) => {
@@ -701,23 +697,29 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   };
   const canMarkAllRead = priorityRows.some((row) => markable(row) || hasFoldedUnseen(row));
   const canClearRead = priorityRows.some((row) => clearable(row) || (hasFoldedUnseen(row) && ownRank(row) === null));
-  const runRead = (plan: ThreadPriorityReadPlan<EnvironmentThreadShell>) => {
+  const runRead = (base: ThreadPriorityReadPlan<EnvironmentThreadShell>) => {
     const counts = releasingKeys.current;
+    const heldRows = priorityRows.flatMap((row) => { const keys = heldUnder(row); return keys.length > 0 ? [{ row, keys }] : []; });
+    const plan = { ...base, releaseKeys: [...new Set([...base.releaseKeys, ...heldRows.flatMap(({ row }) => (ownRank(row) === null ? [keyOf(row)] : []))])] };
     for (const key of plan.releaseKeys) counts.set(key, (counts.get(key) ?? 0) + 1);
-    void markPriorityRead({
+    const restore = (key: string) => {
+      props.takePendingCards();
+      releasedKeys.current.delete(key);
+      setReleaseVersion((v) => v + 1);
+    };
+    const readHeld = heldRows.map(async ({ row, keys }) => {
+      if (!(await readHeldUnread(keys.flatMap((key) => cardByKeyRef.current.get(key) ?? []), pager, props.onMarkRead))) restore(keyOf(row));
+    });
+    void Promise.all([...readHeld, markPriorityRead({
       plan,
       release: (keys) => {
         props.takePendingCards();
         for (const key of keys) releasedKeys.current.add(key);
         setReleaseVersion((v) => v + 1);
       },
-      restore: (key) => {
-        props.takePendingCards();
-        releasedKeys.current.delete(key);
-        setReleaseVersion((v) => v + 1);
-      },
+      restore,
       visit: async (thread) => ((await props.onMarkRead(threadKey(thread.id as string, cardByKeyRef.current.get(keyOf(thread))?.machine))) ? "visited" : "failed"),
-    }).finally(() => {
+    })]).finally(() => {
       props.takePendingCards();
       for (const key of plan.releaseKeys) {
         const n = (counts.get(key) ?? 1) - 1;

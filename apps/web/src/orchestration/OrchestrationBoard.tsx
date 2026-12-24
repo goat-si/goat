@@ -3,7 +3,7 @@
 // each member's status, tokens, the reason it needs you and its open pull requests, with Open and Force stop (this
 // machine: thread.force_stop's hard teardown) or Stop (another machine: the ordinary stop, relayed to it).
 import { SummaryPreview } from "../CardPreview.tsx";
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { ThreadCard, ThreadGroup } from "@goat2/contracts-rs";
 import { Dialog, DialogDescription, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../components/ui/dialog.tsx";
 import { CircleStopIcon, ExternalLinkIcon, GitPullRequestArrowIcon, LaptopIcon, ServerIcon, TriangleAlertIcon } from "../components/solar/index.tsx";
@@ -31,6 +31,12 @@ export function OpenOrchestrationBoard({ groupId, client, onOpenThread, onError 
         .machines.filter((m) => !m.local)
         .map((m) => ({ nodeId: m.machineId, name: m.name, online: true }))
     : [];
+  // Tokens, cost and pull requests add up every member, finished ones the host held back included.
+  const missing = group && client.projectPages?.partial
+    ? boardView(group, snapshot.state.cards).machines.flatMap((m) => m.members).filter((member) => !member.card).map((member) => member.key).join("\n")
+    : "";
+  // ratchet-allow react-effect-hooks -- an open board reads its members' missing cards from the host
+  useEffect(() => { if (missing) void client.lookupProjectCards?.(missing.split("\n")); }, [client, missing]);
   const handleContinueOnMachine = async (targetNodeId: string) => {
     const answer = await client.changeOrchestration({
       op: "update_group",

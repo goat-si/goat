@@ -35,6 +35,7 @@ pub(super) async fn cards(
         local_sent: None,
         known: options.known,
         whole_next: true,
+        pages_due: None,
     };
     let mut seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut()).await;
     // The writer calls cards_caught_up once these frames are on the socket (P5-S backfill). A peer stream's writer
@@ -53,12 +54,13 @@ pub(super) async fn cards(
         let mut remote_lag = false;
         if !lagged {
             let next_timer = remote.as_ref().and_then(RemoteSide::next_timer);
-            let held_until = client.held.deadline;
+            let held_until = client.next_flush();
             let local = match remote.as_mut() {
                 None => tokio::select! {
                     local = rx.recv() => Some(local),
                     () = sleep_or_never(held_until) => {
                         flush_push(&tx, &sub_id, &mut client, None);
+                        client.flush_pages(&tx, &sub_id);
                         None
                     }
                 },
@@ -81,6 +83,7 @@ pub(super) async fn cards(
                     }
                     () = sleep_or_never(held_until) => {
                         flush_push(&tx, &sub_id, &mut client, Some(r));
+                        client.flush_pages(&tx, &sub_id);
                         None
                     }
                 },
@@ -88,11 +91,20 @@ pub(super) async fn cards(
             match local {
                 None => {}
                 Some(Ok(CardUpdate::Changed(card))) if seen.fresh(&card.id, card.card_seq) => {
-                    if let Some(pages) = &client.pages {
-                        pages.hidden.reveal(&card.id);
-                    }
+                    let served = host.serve_card((*card).clone());
+                    let named = client.local_changed(&served);
                     client.local_live(card.card_seq);
-                    client.card_frame(&tx, &sub_id, host.serve_card((*card).clone()), &card);
+                    if let Some(named) = named {
+                        cards_remote::send_child_keys(
+                            &host,
+                            None,
+                            &tx,
+                            &sub_id,
+                            &mut client,
+                            named,
+                        );
+                        client.card_frame(&tx, &sub_id, served, &card);
+                    }
                     if project_pages::unfolds_launched(&card) {
                         release_launched(&host, &tx, &sub_id, &mut client, card.id.as_str());
                     }
@@ -102,11 +114,15 @@ pub(super) async fn cards(
                 // ahead of it.
                 Some(Ok(CardUpdate::Refreshed(card))) if seen.has(&card.id, card.card_seq) => {
                     let served = host.serve_card((*card).clone());
-                    if client
-                        .pages
-                        .as_ref()
-                        .is_none_or(|pages| pages.hidden.refresh(&served))
-                    {
+                    if let Some(named) = client.local_refreshed(&served) {
+                        cards_remote::send_child_keys(
+                            &host,
+                            None,
+                            &tx,
+                            &sub_id,
+                            &mut client,
+                            named,
+                        );
                         client.card_frame(&tx, &sub_id, served, &card);
                     }
                 }
@@ -115,7 +131,15 @@ pub(super) async fn cards(
                     card_seq,
                 })) if seen.fresh(&thread_id, card_seq) => {
                     if let Some(pages) = &client.pages {
-                        pages.hidden.reveal(&thread_id);
+                        let released = pages.hidden.removed(None, &thread_id);
+                        cards_remote::send_child_keys(
+                            &host,
+                            None,
+                            &tx,
+                            &sub_id,
+                            &mut client,
+                            released,
+                        );
                     }
                     release_launched(&host, &tx, &sub_id, &mut client, thread_id.as_str());
                     client.local_live(card_seq);
@@ -218,6 +242,10 @@ pub(super) async fn cards(
                 r.rx = r.hub.subscribe();
             }
             seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut()).await;
+            if let Some(pages) = &client.pages {
+                cards_remote::send_child_keys_raw(&host, None, &full, &sub_id, pages.resend());
+                pages.hidden.send_page_updates(&full, &sub_id);
+            }
             tx.burst_done();
         } else if remote_lag && let Some(r) = remote.as_mut() {
             // the remote answer starts from the delivered marks, which count what is held: send it first

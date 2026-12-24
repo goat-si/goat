@@ -110,9 +110,10 @@ pub(super) async fn cards_answer(
                 if unknown {
                     deferred.push(card.id.clone());
                 }
-                if let Some(pages) = &client.pages {
-                    pages.hidden.reveal(&card.id);
-                }
+                let Some(named) = client.local_changed(&card) else {
+                    continue;
+                };
+                cards_remote::send_child_keys_raw(host, None, tx, sub_id, named);
                 card
             };
             if known_local.get(&card.id) == Some(&card.card_seq) && !refreshed.contains(&card.id) {
@@ -185,11 +186,8 @@ pub(super) async fn cards_answer(
             if unknown {
                 deferred.push(card.id.clone());
             }
-            if client
-                .pages
-                .as_ref()
-                .is_none_or(|pages| pages.hidden.refresh(&card))
-            {
+            if let Some(named) = client.local_refreshed(&card) {
+                cards_remote::send_child_keys_raw(host, None, tx, sub_id, named);
                 send(
                     tx,
                     HostFrame::CardChanged {
@@ -229,9 +227,10 @@ pub(super) async fn cards_answer(
                 if unknown {
                     deferred.push(card.id.clone());
                 }
-                if let Some(pages) = &client.pages {
-                    pages.hidden.reveal(&card.id);
-                }
+                let Some(named) = client.local_changed(&card) else {
+                    continue;
+                };
+                cards_remote::send_child_keys_raw(host, None, tx, sub_id, named);
                 if known_local.get(&card.id) == Some(&card.card_seq)
                     && !refreshed.contains(&card.id)
                 {

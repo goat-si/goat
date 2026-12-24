@@ -9,6 +9,9 @@ export interface BoardClient {
   /** The client's state (its cards), read while a board is open. */
   readonly subscribe: (cb: () => void) => () => void;
   readonly getSnapshot: () => { readonly state: { readonly cards: Readonly<Record<string, ThreadCard>> } };
+  /** Loads members' cards the host held back (projectPages.ts); a host without pages sent them all. */
+  readonly lookupProjectCards?: (keys: readonly string[]) => Promise<boolean>;
+  readonly projectPages?: { readonly partial: boolean };
   readonly changeOrchestration: (request: OrchestrationRequest) => Promise<{ readonly ok: boolean; readonly error?: { readonly message?: string }; readonly value?: { readonly forceStop?: { readonly status: string } } }>;
   readonly command: (body: Extract<ClientFrame, { type: "stop_thread" }> extends infer F ? Omit<F, "reqId" | "clientRequestId"> : never) => Promise<{ readonly ok: boolean; readonly error?: { readonly message?: string } }>;
 }
