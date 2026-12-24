@@ -198,3 +198,5 @@ Merged the updated PR3 branch, which contains `goat2` ad85f5ca06, into 225661425
   no longer a capsule (DESIGN.md 2.3).
 - `check-discipline` reported 11 fixed waits in this PR's tests. The screenshot waits now wait for pictures and animations.
   The two quiet windows that prove no further request follows, and the 0 ms flushes, carry a reason.
+- Bundle after the merge (gzip, limits unchanged): `goat.media-studio` 22,461 of 23,000 B, the web entry 1,379,592 of
+  1,428,000 B, the first frame of threads with a terminal drawer 2,934,814 of 2,960,000 B. The 72 B above was before it.
