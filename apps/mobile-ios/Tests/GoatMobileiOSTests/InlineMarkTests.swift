@@ -52,11 +52,73 @@ final class InlineMarkTests: XCTestCase {
         }
         for block in all.blocks { XCTAssertEqual(InlineMarkScanner.strip(block.input), block.strip, block.name) }
         for tail in all.holdback {
-            XCTAssertEqual(String(tail.input.dropLast(InlineMarkScanner.partialOpenerLength(tail.input))), tail.shown, tail.input)
+            XCTAssertEqual(InlineMarkScanner.live(tail.input), tail.shown, tail.input)
+        }
+    }
+
+    // MARK: - The vectors of the host
+
+    /// crates/goat2-host-kit/tests/fixtures/inline_marks_vectors.json, byte for byte.
+    private struct HostVectors: Decodable {
+        struct Mark: Decodable, Equatable { let start, end, rank: Int; let tone: String }
+        struct Case: Decodable { let name, input, text: String; let streaming: Bool?; let marks: [Mark] }
+        struct Style: Decodable { let rank: Int; let tone, shape: String; let painted, bold: Bool; let lineWidth: Int; let background, foreground, line: String? }
+        struct Palette: Decodable { let name: String; let dark: Bool; let styles: [Style] }
+        let cases: [Case], palette: [Palette]
+    }
+
+    private static let hostFixtures = fixtures.deletingLastPathComponent().appendingPathComponent("hostInlineMarkVectors.json")
+
+    func testEveryCaseOfTheHostReadsTheSame() throws {
+        let vectors = try JSONDecoder().decode(HostVectors.self, from: Data(contentsOf: Self.hostFixtures))
+        XCTAssertGreaterThanOrEqual(vectors.cases.count, 80)
+        for vector in vectors.cases {
+            let input = vector.streaming == true ? InlineMarkScanner.live(vector.input) : vector.input
+            XCTAssertEqual(InlineMarkScanner.strip(input), vector.text, vector.name)
+            let bytes = Array(input.utf8)
+            var length = 0
+            var marks: [HostVectors.Mark] = []
+            for piece in InlineMarkScanner.sourcePieces(input) ?? [] {
+                let end = length + String(decoding: bytes[piece.range], as: UTF8.self).utf16.count
+                if let mark = piece.mark {
+                    let start = marks.last.map { $0.end == length && $0.rank == mark.rank && $0.tone == mark.tone.name } == true ? marks.removeLast().start : length
+                    marks.append(.init(start: start, end: end, rank: mark.rank, tone: mark.tone.name))
+                }
+                length = end
+            }
+            XCTAssertEqual(marks, vector.marks, vector.name)
+        }
+    }
+
+    /// The colors and lines of the host's table. Where a line could not be seen on this app's surfaces it differs on purpose, and a
+    /// see-through fill is mixed with the surface.
+    func testEveryPaletteOfTheHostLooksTheSame() throws {
+        let data = try Data(contentsOf: Self.hostFixtures)
+        let raw = try XCTUnwrap((JSONSerialization.jsonObject(with: data) as? [String: Any])?["palette"] as? [[String: Any]])
+        for (vector, source) in zip(try JSONDecoder().decode(HostVectors.self, from: data).palette, raw) {
+            let base = vector.dark ? GoatColorPalette.dark : .light
+            let theme: [String: Any] = ["marks": source["marks"] ?? NSNull(), "variants": [vector.dark ? "dark" : "light": ["marks": source["variantMarks"] ?? NSNull()]]]
+            let palette = base.drawingMarks(GoatMarkTheme.decode(theme: theme, isDark: vector.dark, over: base.screen) ?? .plain)
+            for style in vector.styles {
+                let what = "\(vector.name) \(style.rank) \(style.tone)"
+                let look = palette.look(of: InlineMark(rank: style.rank, tone: try XCTUnwrap(.init(name: style.tone))))
+                XCTAssertEqual(look != nil, style.painted, what)
+                guard let look else { continue }
+                XCTAssertEqual(look.shape.rawValue, style.shape, what)
+                XCTAssertEqual(look.isBold, style.bold, what)
+                if style.shape == "underline" { XCTAssertEqual(look.lineWidth, style.lineWidth, what) }
+                if let foreground = style.foreground {
+                    XCTAssertEqual(look.color.hexString.lowercased(), style.background, what)
+                    XCTAssertEqual(look.ink?.hexString.lowercased(), foreground, what)
+                }
+            }
         }
     }
 
     func testAndroidReadsTheSameVectors() throws {
+        let host = Self.hostFixtures.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("mobile-android/app/src/test/resources/hostInlineMarkVectors.json")
+        XCTAssertEqual(try Data(contentsOf: Self.hostFixtures), try Data(contentsOf: host))
         let android = Self.fixtures.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("mobile-android/app/src/test/resources/inlineMarkVectors.json")
         XCTAssertEqual(try Data(contentsOf: Self.fixtures), try Data(contentsOf: android))
@@ -67,7 +129,7 @@ final class InlineMarkTests: XCTestCase {
         let reply = "결과 :mark[배포 **완료** [로그](https://goat.si)]{rank=1 tone=good} 뒤 :mark[주의]{tone=warn}."
         for end in reply.indices {
             let start = String(reply[..<end])
-            let text = shown(RustRichMarkdownBridge.parseInlineSpansCached(String(start.dropLast(InlineMarkScanner.partialOpenerLength(start)))))
+            let text = shown(RustRichMarkdownBridge.parseInlineSpansCached(InlineMarkScanner.live(start)))
             for syntax in [":mark", ":m", "{", "}", "rank", "tone"] { XCTAssertFalse(text.contains(syntax), "\(start) shows \(text)") }
         }
     }
@@ -94,6 +156,7 @@ final class InlineMarkTests: XCTestCase {
             let text = String(repeating: unit, count: 40_000)
             let start = ContinuousClock.now
             _ = InlineMarkScanner.strip(text)
+            _ = InlineMarkScanner.live(text)
             _ = InlineMarkScanner.guardingEscapes(text)
             _ = InlineMarkSpans.applied(to: [.text(text)])
             XCTAssertLessThan(ContinuousClock.now - start, .seconds(8), unit)
@@ -223,6 +286,12 @@ final class InlineMarkTests: XCTestCase {
 
     func testALiveReplyHoldsAPartialOpenerAndGivesItBack() {
         let live = ThreadMarkdownLiveProse()
+        func prose(_ source: String, live: ThreadMarkdownLiveProse) -> NSAttributedString {
+            let entries = MarkdownBlockParser.parseCached(source).holdingBackMarks().map(ThreadMarkdownProseEntry.block)
+            return ThreadMarkdownProseGroupBuilder.buildProseResult(
+                entries: entries, rustDoc: nil, palette: Self.drawing, isMutedProse: false, insideBorderedSurface: false, live: live
+            ).attributedString
+        }
         XCTAssertEqual(prose("first\n\nsee :mar", live: live).string, "first\nsee ")
         XCTAssertEqual(prose("first\n\nsee :market", live: live).string, "first\nsee :market")
         XCTAssertEqual(prose("first\n\nsee :mark[x]{ra", live: live).string, "first\nsee x")
@@ -246,6 +315,7 @@ final class InlineMarkTests: XCTestCase {
         XCTAssertEqual(ThreadRemoteReportsParser.previewText(for: source), "careful now")
         XCTAssertEqual(ThreadReadAloud.spokenText(source), "careful now")
         XCTAssertEqual(subagentCardDetail(source), "careful now")
+        XCTAssertEqual(InlineMarkScanner.strip("ship it]{rank=1 tone=good} now :mark[and", isExcerpt: true), "ship it now and")
         XCTAssertEqual(goatBotPlainLine(source), "careful now")
         XCTAssertEqual(BotStatusLine.sanitizedRosterExcerpt(source), "careful now")
         XCTAssertEqual(ConversationFindEngine.plainFindText(source), "careful now")
@@ -258,6 +328,18 @@ final class InlineMarkTests: XCTestCase {
         XCTAssertEqual(InlineMark(tone: .warn).spokenLabel, "Warnung")
         XCTAssertEqual(InlineMark(rank: 1).spokenLabel, "Wichtig")
         XCTAssertNil(InlineMark().spokenLabel)
+    }
+
+    /// Only the end of the reply is held back. A colon before a table or a code block is there to stay.
+    func testOnlyTheLastBlockOfALiveReplyIsHeldBack() {
+        func texts(_ source: String) -> [String] {
+            MarkdownBlockParser.parseCached(source).holdingBackMarks().compactMap { if case .paragraph(_, let text) = $0 { text } else { nil } }
+        }
+        XCTAssertEqual(texts("Results:\n\n| a |\n| --- |\n| b |"), ["Results:"])
+        XCTAssertEqual(texts("One:\n\nTwo:"), ["One:", "Two"])
+        XCTAssertEqual([MarkdownBlock.table(id: 0, headers: ["a"], rows: [["b", ":mark[c]{ra", ""]])].holdingBackMarks(),
+                       [.table(id: 0, headers: ["a"], rows: [["b", ":mark[c]{rank=2 tone=neutral}", ""]])])
+        XCTAssertEqual([MarkdownBlock.codeBlock(id: 0, language: nil, code: "key:")].holdingBackMarks(), [.codeBlock(id: 0, language: nil, code: "key:")])
     }
 
     func testCodeKeepsAnEscapedOpenerAsTyped() {

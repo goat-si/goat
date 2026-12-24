@@ -42,7 +42,7 @@ data class GoatMarkTheme(
         }
         val line = listOf(wanted, stock).map { it.compositeOver(colors.screen) }
             .firstOrNull { color -> surfaces.all { goatContrast(color, it) >= MIN_LINE_CONTRAST } } ?: colors.foreground
-        return Look(Shape.UNDERLINE, line, ink = null, lineWidthDp = if (mark.rank == 3) 1 else 2, isBold = mark.rank < 3)
+        return Look(Shape.UNDERLINE, line, ink = null, lineWidthDp = 4 - mark.rank, isBold = mark.rank < 3)
     }
 
     companion object {

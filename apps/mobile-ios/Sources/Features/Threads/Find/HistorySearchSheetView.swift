@@ -213,7 +213,7 @@ public struct HistorySearchSheetView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .lineLimit(1)
-                Text(InlineMarkScanner.strip(hit.snippet))
+                Text(InlineMarkScanner.strip(hit.snippet, isExcerpt: true))
                     .font(.system(size: 14))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(3)

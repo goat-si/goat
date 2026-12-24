@@ -290,8 +290,8 @@
     {
       "name": "attributes cut off",
       "input": ":mark[x]{rank=1 to",
-      "strip": "x",
-      "shown": "x",
+      "strip": "x to",
+      "shown": "x to",
       "marks": [
         {
           "text": "x",
@@ -303,8 +303,8 @@
     {
       "name": "brace cut off",
       "input": ":mark[x]{",
-      "strip": "x",
-      "shown": "x",
+      "strip": "x{",
+      "shown": "x{",
       "marks": [
         {
           "text": "x",
@@ -316,8 +316,8 @@
     {
       "name": "closer without opener",
       "input": "a b]{rank=1 tone=good} c",
-      "strip": "a b c",
-      "shown": "a b c",
+      "strip": "a b]{rank=1 tone=good} c",
+      "shown": "a b]{rank=1 tone=good} c",
       "marks": []
     },
     {
@@ -626,7 +626,7 @@
     {
       "name": "mark over two paragraphs",
       "input": ":mark[a\n\nb]{rank=1}",
-      "strip": "a\n\nb"
+      "strip": "a\n\nb]{rank=1}"
     },
     {
       "name": "stray backtick",

@@ -1,6 +1,7 @@
 package si.goat.mobile.features.richcontent.marks
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -38,6 +39,7 @@ import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownRunKind
 import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownText
 import si.goat.mobile.features.richcontent.markdown.inlineMarkdown
 import si.goat.mobile.features.richcontent.markdown.parseRichBlocks
+import si.goat.mobile.features.settings.pages.safeThemeColor
 import si.goat.mobile.features.threads.detail.ThreadMessageActionsResolver
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import si.goat.mobile.features.threads.detail.ThreadSpokenText
@@ -92,14 +94,68 @@ class InlineMarkTest {
             assertEquals(block.getString("name"), block.getString("strip"), InlineMarkScanner.strip(block.getString("input")))
         }
         for (tail in vectors.getJSONArray("holdback").objects()) {
-            assertEquals(tail.getString("input"), tail.getString("shown"), InlineMarkScanner.heldBack(tail.getString("input")))
+            assertEquals(tail.getString("input"), tail.getString("shown"), InlineMarkScanner.live(tail.getString("input")))
         }
     }
+
+    // region crates/goat2-host-kit/tests/fixtures/inline_marks_vectors.json, byte for byte
+
+    private val hostVectors = JSONObject(checkNotNull(javaClass.getResourceAsStream("/hostInlineMarkVectors.json")).use { it.readBytes() }.decodeToString())
+
+    @Test fun everyCaseOfTheHostReadsTheSame() {
+        val cases = hostVectors.getJSONArray("cases").objects()
+        assertTrue(cases.size >= 80)
+        for (vector in cases) {
+            val name = vector.getString("name")
+            val input = vector.getString("input").let { if (vector.optBoolean("streaming")) InlineMarkScanner.live(it) else it }
+            assertEquals(name, vector.getString("text"), InlineMarkScanner.strip(input))
+            var length = 0
+            val marks = ArrayList<List<Any>>()
+            for (piece in InlineMarkScanner.sourcePieces(input).orEmpty()) {
+                val end = length + piece.end - piece.start
+                piece.mark?.let { mark ->
+                    val last = marks.lastOrNull()?.takeIf { it[1] == length && it[2] == mark.rank && it[3] == mark.tone.wireName }
+                    if (last != null) marks.removeAt(marks.lastIndex)
+                    marks += listOf(last?.get(0) ?: length, end, mark.rank, mark.tone.wireName)
+                }
+                length = end
+            }
+            assertEquals(name, vector.getJSONArray("marks").objects().map { listOf(it.getInt("start"), it.getInt("end"), it.getInt("rank"), it.getString("tone")) }, marks)
+        }
+    }
+
+    /**
+     * The colors and lines of the host's table. Where a line could not be seen on this app's surfaces it differs on purpose, and a
+     * see-through fill is mixed with the surface.
+     */
+    @Test fun everyPaletteOfTheHostLooksTheSame() {
+        fun hex(color: Color?) = color?.let { "#%06x".format(it.toArgb() and 0xFFFFFF) }
+        for (vector in hostVectors.getJSONArray("palette").objects()) {
+            val dark = vector.getBoolean("dark")
+            val variant = JSONObject().put(if (dark) "dark" else "light", JSONObject().put("marks", vector.opt("variantMarks")))
+            val theme = GoatMarkTheme.decode(JSONObject().put("marks", vector.opt("marks")).put("variants", variant), dark, ::safeThemeColor)
+            for (style in vector.getJSONArray("styles").objects()) {
+                val what = vector.getString("name") + " " + style
+                val mark = InlineMark(style.getInt("rank"), checkNotNull(InlineMark.Tone.fromName(style.getString("tone"))))
+                val look = theme.look(mark, if (dark) GoatTokens.DarkColors else GoatTokens.LightColors)
+                assertEquals(what, style.getBoolean("painted"), look != null)
+                if (look == null) continue
+                assertEquals(what, style.getString("shape"), look.shape.name.lowercase())
+                assertEquals(what, style.getBoolean("bold"), look.isBold)
+                if (look.shape == GoatMarkTheme.Shape.UNDERLINE) assertEquals(what, style.getInt("lineWidth"), look.lineWidthDp)
+                if (style.isNull("foreground")) continue
+                assertEquals(what, style.getString("background"), hex(look.color))
+                assertEquals(what, style.getString("foreground"), hex(look.ink))
+            }
+        }
+    }
+
+    // endregion
 
     @Test fun noStartOfAReplyShowsSyntax() {
         val reply = "결과 :mark[배포 **완료** [로그](https://goat.si)]{rank=1 tone=good} 뒤 :mark[주의]{tone=warn}."
         for (end in reply.indices) {
-            val text = inlineMarkdown(InlineMarkScanner.heldBack(reply.take(end)), colors).text
+            val text = inlineMarkdown(InlineMarkScanner.live(reply.take(end)), colors).text
             for (syntax in listOf(":mark", ":m", "{", "}", "rank", "tone")) assertFalse("${reply.take(end)} shows $text", syntax in text)
         }
     }
@@ -120,6 +176,7 @@ class InlineMarkTest {
             val text = unit.repeat(40_000)
             val start = System.nanoTime()
             InlineMarkScanner.strip(text)
+            InlineMarkScanner.live(text)
             InlineMarkScanner.pieces(InlineMarkScanner.guardingEscapes(text))
             assertTrue(unit, System.nanoTime() - start < 8_000_000_000)
         }
@@ -247,6 +304,7 @@ class InlineMarkTest {
         assertEquals("careful now", ThreadRemoteReportsParser.previewText(source))
         assertEquals("careful now", ThreadSpokenText.of(source, "code"))
         assertEquals("careful now", ThreadMessageActionsResolver.plainTextForCopy(source))
+        assertEquals("ship it now and", InlineMarkScanner.strip("ship it]{rank=1 tone=good} now :mark[and", excerpt = true))
         assertEquals("careful now", botPlainLine(source))
         assertEquals("careful now", plainFindText(source))
         assertEquals("careful now", childThreadPreview(source))

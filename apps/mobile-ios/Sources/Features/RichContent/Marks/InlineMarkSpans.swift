@@ -173,3 +173,32 @@ extension RustRichMarkdownTextDTO {
         return nil
     }
 }
+
+extension [MarkdownBlock] {
+    /// The blocks of a reply that is still being written, without the start of a mark at its end (InlineMarkScanner.live). Only
+    /// the last block of the reply can hold one: a colon before a table is there to stay.
+    func holdingBackMarks() -> [MarkdownBlock] {
+        func live(_ text: String) -> String { InlineMarkScanner.live(text) }
+        guard let last else { return self }
+        let shown: MarkdownBlock
+        switch last {
+        case .heading(let id, let level, let text): shown = .heading(id: id, level: level, text: live(text))
+        case .paragraph(let id, let text): shown = .paragraph(id: id, text: live(text))
+        case .blockquote(let id, let text): shown = .blockquote(id: id, text: live(text))
+        case .bulletList(let id, let items): shown = .bulletList(id: id, items: items.dropLast() + items.suffix(1).map(live))
+        case .orderedList(let id, let start, let items):
+            shown = .orderedList(id: id, startIndex: start, items: items.dropLast() + items.suffix(1).map(live))
+        case .nestedBulletList(let id, let items):
+            shown = .nestedBulletList(id: id, items: items.dropLast() + items.suffix(1).map { .init(indentLevel: $0.indentLevel, text: live($0.text)) })
+        case .nestedOrderedList(let id, let items):
+            shown = .nestedOrderedList(id: id, items: items.dropLast() + items.suffix(1).map { .init(indentLevel: $0.indentLevel, number: $0.number, text: live($0.text)) })
+        case .table(let id, let headers, let rows):
+            guard let row = rows.last, let cell = row.lastIndex(where: { !$0.isEmpty }) else { return self }
+            var cells = row
+            cells[cell] = live(cells[cell])
+            shown = .table(id: id, headers: headers, rows: rows.dropLast() + [cells])
+        case .codeBlock, .details, .mathBlock, .horizontalRule: return self
+        }
+        return dropLast() + [shown]
+    }
+}

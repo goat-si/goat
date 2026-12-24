@@ -92,8 +92,6 @@ extension ThreadMarkdownProseGroupBuilder {
                 menusByKey: &menusByKey,
                 menuOnlyLinks: &menuOnlyLinks
             )
-            // Before the length is kept: the last block is built again with the next piece, so nothing is lost.
-            if live != nil, isLastEntry { output.dropPartialMarkOpener() }
             if live != nil { stops.append(.init(length: output.length, menusByKey: menusByKey, menuOnlyLinks: menuOnlyLinks)) }
         }
 

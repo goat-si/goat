@@ -72,7 +72,7 @@ fun RichMarkdownDocument(
     }
     val document = if (streaming) {
         var flushed by remember(streamingParser) { mutableStateOf<Pair<String, ParsedRichDocument>?>(null) }
-        val written = InlineMarkScanner.heldBack(markdown)
+        val written = InlineMarkScanner.live(markdown)
         val immediateDoc = remember(written, streamingParser) {
             streamingParser.updateThrottled(written)
         }

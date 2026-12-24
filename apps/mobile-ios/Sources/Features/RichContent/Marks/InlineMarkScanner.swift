@@ -38,29 +38,94 @@ public struct InlineMark: Hashable, Sendable {
     }
 }
 
-/// Finds marks in one pass over UTF-8 bytes (Android InlineMarkScanner.kt, same vectors). Callers blank out what a mark
-/// must not reach into, such as code, and cut the original text at the ranges they get back.
-enum InlineMarkScanner {
+/// Reads marks as the host does (crates/goat2-contracts/src/inline_marks/parse.rs, Android InlineMarkScanner.kt, same vectors), in
+/// one pass over UTF-8 bytes. A source has its blocks and code read first. Parsed text has no code left in it: callers
+/// blank out what a mark must not reach into, and cut the original text at the ranges they get back.
+struct InlineMarkScanner {
     /// A part of the text that stays, with the mark on it.
     struct Piece: Equatable {
         let range: Range<Int>
         let mark: InlineMark?
     }
 
-    private static let opener = Array(":mark[".utf8)
+    static let opener = Array(":mark[".utf8)
     /// Stands for the backslash of an escaped opener, which the parser would take away. As long as it, so offsets stay.
-    private static let escape: UInt8 = 0x01
+    static let escape: UInt8 = 0x01
+    /// Code spans with longer backtick runs are read as text.
+    private static let maximumBackticks = 32
+
+    let bytes: [UInt8]
+    var isSource = false
+    /// The source is still being written.
+    var isLive = false
+    /// The text was cut out of a message, so a closer may have lost its opener.
+    var isExcerpt = false
+
+    private var cuts: [Range<Int>] = []
+    /// For the cut that opens a closed mark its mark, and the cuts that close one.
+    private var opened: [Int: InlineMark] = [:]
+    private var closers = Set<Int>()
+    /// Where the unfinished end of a live source starts, and what stands there until the rest arrives.
+    private(set) var unfinished: (start: Int, shown: String)?
+    /// The backslashes of escaped openers outside code.
+    private(set) var escapes: [Int] = []
+
+    init(_ bytes: [UInt8], isSource: Bool = false, isLive: Bool = false, isExcerpt: Bool = false) {
+        self.bytes = bytes
+        self.isSource = isSource
+        self.isLive = isLive
+        self.isExcerpt = isExcerpt
+    }
+
+    // MARK: - Texts
 
     /// False for nearly every text, which then is not scanned at all.
     static func mayContain(_ text: String) -> Bool {
         var previous: UInt8 = 0
         for byte in text.utf8 {
             if byte == 0x5B, previous == 0x6B { return true } // "k["
-            if byte == 0x7B, previous == 0x5D { return true } // "]{"
             if byte == escape { return true }
             previous = byte
         }
         return false
+    }
+
+    /// The Markdown without mark syntax, for Copy, Share and one-line previews. Code keeps what it shows. An excerpt of a
+    /// message may start inside a mark.
+    static func strip(_ source: String, isExcerpt: Bool = false) -> String {
+        guard mayContain(source) || (isExcerpt && source.contains("]")) else { return source }
+        var scan = InlineMarkScanner(Array(source.utf8), isSource: true, isExcerpt: isExcerpt)
+        scan.readBlocks()
+        guard let pieces = scan.pieces else { return source }
+        return String(decoding: pieces.flatMap { scan.bytes[$0.range] }, as: UTF8.self)
+    }
+
+    /// A source that is still being written, without the start of a mark or of its attributes at the end.
+    static func live(_ source: String) -> String {
+        guard let last = source.utf8.last, mayContain(source) || opener.contains(last) else { return source }
+        var scan = InlineMarkScanner(Array(source.utf8), isSource: true, isLive: true)
+        scan.readBlocks()
+        guard let end = scan.unfinished else { return source }
+        return String(decoding: scan.bytes[..<end.start], as: UTF8.self) + end.shown
+    }
+
+    /// The marks of parsed text. Nil when it holds no mark syntax.
+    static func pieces(_ parsed: [UInt8]) -> [Piece]? {
+        var scan = InlineMarkScanner(parsed)
+        var start = 0
+        for index in parsed.indices where parsed[index] == 0x0A && scan.isBlankLine(after: index) {
+            scan.readBlock(start..<index)
+            start = index
+        }
+        scan.readBlock(start..<parsed.count)
+        return scan.pieces
+    }
+
+    /// The marks of a source, for the vectors.
+    static func sourcePieces(_ source: String) -> [Piece]? {
+        var scan = InlineMarkScanner(Array(source.utf8), isSource: true)
+        scan.readBlocks()
+        return scan.pieces
     }
 
     /// "\:mark[" outside code is text.
@@ -69,14 +134,10 @@ enum InlineMarkScanner {
     /// The source as the parser gets it, with the backslash of every escaped opener kept for the scan of the parsed text.
     static func guardingEscapes(_ source: String) -> String {
         guard hasEscapedOpener(source) else { return source }
-        var bytes = Array(source.utf8)
-        let masked = InlineMarkCode.masked(bytes)
-        var index = 0
-        while index < bytes.count {
-            guard masked[index] == 0x5C else { index += 1; continue }
-            if isOpener(masked, at: index + 1) { bytes[index] = escape }
-            index += 2
-        }
+        var scan = InlineMarkScanner(Array(source.utf8), isSource: true)
+        scan.readBlocks()
+        var bytes = scan.bytes
+        for index in scan.escapes { bytes[index] = escape }
         return String(decoding: bytes, as: UTF8.self)
     }
 
@@ -85,68 +146,10 @@ enum InlineMarkScanner {
         text.utf8.contains(escape) ? text.replacingOccurrences(of: "\u{1}:mark", with: "\\:mark") : text
     }
 
-    /// Nil when the text holds no mark syntax. An opener without its bracket and a closer without its opener are cut as well.
-    static func pieces(_ bytes: [UInt8], escapes: Bool = false) -> [Piece]? {
-        var cuts: [Range<Int>] = []
-        /// For the cut that opens a closed mark its mark, and the cuts that close one.
-        var opened: [Int: InlineMark] = [:]
-        var closers = Set<Int>()
-        /// Open brackets. A mark has the index of its cut, a plain bracket nil.
-        var open: [Int?] = []
-        var openMarks = 0
-        var index = 0
+    // MARK: - One block
 
-        while index < bytes.count {
-            switch bytes[index] {
-            case 0x5C where escapes: // backslash
-                index += 2
-                continue
-            case escape:
-                cuts.append(index..<index + 1)
-                index += 1
-                if isOpener(bytes, at: index) {
-                    open.append(nil)
-                    index += opener.count
-                }
-                continue
-            case 0x3A where isOpener(bytes, at: index):
-                open.append(cuts.count)
-                openMarks += 1
-                cuts.append(index..<index + opener.count)
-                index += opener.count
-                continue
-            case 0x5B:
-                open.append(nil)
-            case 0x5D:
-                let attributes = attributes(bytes, after: index + 1, inMark: openMarks > 0)
-                let closesMark = openMarks > 0 && (open.last.flatMap { $0 } != nil || attributes?.isMark == true)
-                if closesMark {
-                    while let last = open.popLast() {
-                        guard let cut = last else { continue }
-                        openMarks -= 1
-                        opened[cut] = attributes?.mark ?? InlineMark()
-                        closers.insert(cuts.count)
-                        break
-                    }
-                    let end = attributes?.end ?? index + 1
-                    cuts.append(index..<end)
-                    index = end
-                    continue
-                }
-                if open.popLast() == nil, let attributes, attributes.isMark {
-                    cuts.append(index..<attributes.end)
-                    index = attributes.end
-                    continue
-                }
-            case 0x0A where isBlankLine(bytes, after: index):
-                open.removeAll()
-                openMarks = 0
-            default: break
-            }
-            index += 1
-        }
+    var pieces: [Piece]? {
         guard !cuts.isEmpty else { return nil }
-
         var pieces: [Piece] = []
         // Of nested marks the outer one counts.
         var active: [InlineMark] = []
@@ -160,108 +163,133 @@ enum InlineMarkScanner {
         return pieces
     }
 
-    /// The Markdown without mark syntax, for Copy, Share and one-line previews. Code keeps what it shows.
-    static func strip(_ source: String) -> String {
-        guard mayContain(source) else { return source }
-        let bytes = Array(source.utf8)
-        guard let pieces = pieces(InlineMarkCode.masked(bytes), escapes: true) else { return source }
-        var kept: [UInt8] = []
-        kept.reserveCapacity(bytes.count)
-        for piece in pieces { kept.append(contentsOf: bytes[piece.range]) }
-        return String(decoding: kept, as: UTF8.self)
-    }
-
-    /// How many bytes at the end of a text being written may still become an opener: ":" to ":mark".
-    static func partialOpenerLength(_ text: String) -> Int {
-        let tail = Array(text.utf8.suffix(opener.count))
-        for length in (1..<opener.count).reversed() where tail.count >= length && tail.suffix(length).elementsEqual(opener.prefix(length)) {
-            return tail.count > length && tail[tail.count - length - 1] == 0x3A ? 0 : length
+    /// Reads the marks of one paragraph, list item, heading or table row. A mark cannot leave it.
+    mutating func readBlock(_ block: Range<Int>, isTableRow: Bool = false) {
+        let end = block.upperBound
+        let isLast = isLive && end == bytes.count
+        /// The cut of every open mark, and how many brackets are open in its label.
+        var open: [(cut: Int, brackets: Int)] = []
+        var lastRuns: [Int]?
+        // Backticks came that later text may close, so what follows may turn out to be code.
+        var maybeCode = false
+        var index = block.lowerBound
+        while index < end {
+            switch bytes[index] {
+            case 0x5C where isSource && index + 1 < end && Self.isPunctuation(bytes[index + 1]):
+                if isOpener(at: index + 1, before: end) { escapes.append(index) }
+                index += 2
+            case Self.escape:
+                cuts.append(index..<index + 1)
+                index += index + 1 < end && bytes[index + 1] == 0x3A ? 2 : 1
+            case 0x60 where isSource:
+                let length = runLength(at: index, before: end)
+                let runs = lastRuns ?? lastBacktickRuns(from: index, to: end)
+                lastRuns = runs
+                if length < runs.count, runs[length] > index {
+                    index = endOfRun(of: length, from: index + length, to: end)
+                } else {
+                    if isLast { maybeCode = true }
+                    index += length
+                }
+            case 0x3A where index == 0 || bytes[index - 1] != 0x3A:
+                let isOpener = isOpener(at: index, before: end)
+                if (isOpener && maybeCode) || (isLast && end - index < Self.opener.count && Self.opener.starts(with: bytes[index..<end])) {
+                    hold(index, "")
+                    index = end
+                } else if isOpener {
+                    open.append((cuts.count, 0))
+                    cuts.append(index..<index + Self.opener.count)
+                    index += Self.opener.count
+                } else {
+                    index += 1
+                }
+            case 0x5B:
+                if !open.isEmpty { open[open.count - 1].brackets += 1 }
+                index += 1
+            case 0x5D where maybeCode && !open.isEmpty:
+                hold(index, "")
+                index = end
+            case 0x5D where !open.isEmpty || isExcerpt:
+                index = closeBracket(at: index, before: end, isLast: isLast, open: &open)
+            case 0x7C where isTableRow:
+                open.removeAll()
+                index += 1
+            default:
+                index += 1
+            }
         }
-        return 0
     }
 
-    private static func isOpener(_ bytes: [UInt8], at index: Int) -> Bool {
-        index + opener.count <= bytes.count && bytes[index..<index + opener.count].elementsEqual(opener)
-            && !(index > 0 && bytes[index - 1] == 0x3A)
+    /// The "]" at an index inside a mark: where to go on.
+    private mutating func closeBracket(at index: Int, before end: Int, isLast: Bool, open: inout [(cut: Int, brackets: Int)]) -> Int {
+        let attributes = InlineMarkAttributes(bytes, at: index + 1, before: end, isLive: isLast)
+        guard let mark = open.last else {
+            if attributes.isRecognized { cuts.append(index..<attributes.end) }
+            return attributes.isRecognized ? attributes.end : index + 1
+        }
+        // "]{rank=1}" ends the mark even when the label left a bracket open.
+        if mark.brackets > 0, !attributes.isRecognized {
+            if attributes.isCutOff { hold(index, ""); return end }
+            open[open.count - 1].brackets -= 1
+            return index + 1
+        }
+        open.removeLast()
+        opened[mark.cut] = attributes.mark
+        closers.insert(cuts.count)
+        cuts.append(index..<attributes.end)
+        if attributes.isCutOff { unfinished = (index, "]{rank=\(attributes.mark.rank) tone=\(attributes.mark.tone.name)}") }
+        return attributes.end
     }
 
-    private static func isSpace(_ byte: UInt8) -> Bool { byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D }
-    private static func isGap(_ byte: UInt8) -> Bool { isSpace(byte) || byte == 0x2C }
-    private static func isSeparator(_ byte: UInt8) -> Bool { byte == 0x3D || byte == 0x3A }
+    /// Holds back the rest of a live source: what it means depends on what comes next.
+    private mutating func hold(_ index: Int, _ shown: String) {
+        unfinished = (index, shown)
+        cuts.append(index..<bytes.count)
+    }
 
-    private static func isBlankLine(_ bytes: [UInt8], after index: Int) -> Bool {
+    func isOpener(at index: Int, before end: Int) -> Bool {
+        index + Self.opener.count <= end && bytes[index..<index + Self.opener.count].elementsEqual(Self.opener)
+    }
+
+    private func isBlankLine(after index: Int) -> Bool {
         var next = index + 1
         while next < bytes.count, bytes[next] == 0x20 || bytes[next] == 0x09 || bytes[next] == 0x0D { next += 1 }
         return next < bytes.count && bytes[next] == 0x0A
     }
 
-    private struct Attributes {
-        let end: Int
-        let mark: InlineMark
-        /// It names a rank or a tone, so it can only belong to a mark.
-        let isMark: Bool
+    private static func isPunctuation(_ byte: UInt8) -> Bool {
+        (0x21...0x2F).contains(byte) || (0x3A...0x40).contains(byte) || (0x5B...0x60).contains(byte) || (0x7B...0x7E).contains(byte)
     }
 
-    /// The `{...}` that starts at `start`. Nil when there is none or its content is prose. One that nobody closed gives up only
-    /// the attributes it starts with: the words after them are the reply.
-    private static func attributes(_ bytes: [UInt8], after start: Int, inMark: Bool) -> Attributes? {
-        let isApart = start + 1 < bytes.count && bytes[start] == 0x20
-        let start = isApart ? start + 1 : start
-        guard start < bytes.count, bytes[start] == 0x7B else { return nil }
-        var end = start + 1
-        while end < bytes.count, ![0x7B, 0x7D, 0x5B, 0x5D, 0].contains(bytes[end]), !(bytes[end] == 0x0A && isBlankLine(bytes, after: end)) { end += 1 }
-        let isClosed = end < bytes.count && bytes[end] == 0x7D
+    // MARK: - Backticks
 
-        var mark = InlineMark()
-        var isMark = false, hasPair = false, isEmpty = true
-        /// Behind the last attribute of the unbroken row at the start.
-        var leadingEnd = start + 1
-        var isLeading = true
-        var index = start + 1
+    func runLength(at index: Int, before end: Int) -> Int {
+        var length = 1
+        while index + length < end, bytes[index + length] == bytes[index] { length += 1 }
+        return length
+    }
+
+    /// Where the last run of each number of backticks starts, so a run nothing closes costs no search.
+    private func lastBacktickRuns(from start: Int, to end: Int) -> [Int] {
+        var last = [Int](repeating: -1, count: Self.maximumBackticks + 1)
+        var index = start
         while index < end {
-            if isGap(bytes[index]) { index += 1; continue }
-            isEmpty = false
-            let nameStart = index
-            while index < end, !isGap(bytes[index]), !isSeparator(bytes[index]) { index += 1 }
-            let nameEnd = index
-            let name = String(decoding: bytes[nameStart..<nameEnd], as: UTF8.self).lowercased()
-            // "rank = 1" is as good as "rank=1".
-            var separator = nameEnd
-            while separator < end, isSpace(bytes[separator]) { separator += 1 }
-            let isPair = !name.isEmpty && separator < end && isSeparator(bytes[separator])
-            var valueStart = isPair ? separator + 1 : nameEnd
-            while isPair, valueStart < end, isSpace(bytes[valueStart]) { valueStart += 1 }
-            var valueEnd = valueStart
-            while isPair, valueEnd < end, !isGap(bytes[valueEnd]) { valueEnd += 1 }
-            // In braces nobody closed "note: call me" is prose. Only a rank or a tone may have the space there.
-            let isTight = separator == nameEnd && valueStart == separator + 1 && valueStart < valueEnd
-            guard isPair, isClosed || isTight || name == "rank" || name == "tone" else {
-                // "ran" at the very end of the text is an attribute that is still being written.
-                if isLeading, !name.isEmpty, separator == bytes.count, "rank".hasPrefix(name) || "tone".hasPrefix(name) { leadingEnd = separator }
-                isLeading = false
-                if index == nameStart { index += 1 }
-                continue
-            }
-            index = valueEnd
-            hasPair = true
-            if isLeading { leadingEnd = index }
-            guard isLeading || isClosed else { continue }
-            let value = String(decoding: bytes[valueStart..<valueEnd], as: UTF8.self).trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-            switch name {
-            case "rank":
-                isMark = true
-                if let rank = Int(value), (1...3).contains(rank) { mark.rank = rank }
-            case "tone":
-                isMark = true
-                if let tone = InlineMark.Tone(name: value) { mark.tone = tone }
-            default: break
-            }
+            guard bytes[index] == 0x60 else { index += 1; continue }
+            let length = runLength(at: index, before: end)
+            if length < last.count { last[length] = index }
+            index += length
         }
-        // Behind a space only braces that name a rank or tone belong to the mark, or the start of such braces.
-        let isBeginning = inMark && !isClosed && end == bytes.count && !hasPair && (isEmpty || leadingEnd > start + 1)
-        guard !isApart || isMark || isBeginning else { return nil }
-        if isClosed { return isEmpty || hasPair ? Attributes(end: end + 1, mark: mark, isMark: isMark) : nil }
-        guard inMark || isMark, leadingEnd > start + 1 || (isEmpty && end == bytes.count) else { return nil }
-        return Attributes(end: isEmpty ? end : leadingEnd, mark: mark, isMark: isMark)
+        return last
+    }
+
+    private func endOfRun(of length: Int, from start: Int, to end: Int) -> Int {
+        var index = start
+        while index < end {
+            guard bytes[index] == 0x60 else { index += 1; continue }
+            let run = runLength(at: index, before: end)
+            index += run
+            if run == length { return index }
+        }
+        return end
     }
 }

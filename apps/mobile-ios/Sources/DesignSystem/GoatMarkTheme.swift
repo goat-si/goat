@@ -67,7 +67,7 @@ struct GoatMarkLook: Hashable, Sendable {
     let color: GoatHexColor
     /// The color of the words on a fill. Nil leaves them as they are.
     let ink: GoatHexColor?
-    /// 1 or 2 for a line, 0 for a fill.
+    /// 1 to 3 for a line, 0 for a fill.
     let lineWidth: Int
     let isBold: Bool
 }
@@ -119,6 +119,6 @@ extension GoatColorPalette {
         let line = [wanted, stock].first { color in
             surfaces.allSatisfy { color.contrastRatio(against: $0) >= Self.minimumLineContrast }
         }
-        return GoatMarkLook(shape: .underline, color: line ?? foreground, ink: nil, lineWidth: mark.rank == 3 ? 1 : 2, isBold: mark.rank < 3)
+        return GoatMarkLook(shape: .underline, color: line ?? foreground, ink: nil, lineWidth: 4 - mark.rank, isBold: mark.rank < 3)
     }
 }

@@ -429,7 +429,7 @@ private fun HistoryHitRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = InlineMarkScanner.strip(hit.snippet),
+                text = InlineMarkScanner.strip(hit.snippet, excerpt = true),
                 style = HistoryHitSnippetStyle,
                 color = colors.foreground,
                 maxLines = 3,

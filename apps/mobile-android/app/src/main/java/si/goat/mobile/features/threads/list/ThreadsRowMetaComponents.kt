@@ -134,7 +134,7 @@ internal fun RowScope.ThreadRowDetail(entry: ThreadListV2Entry.ThreadRow, colors
             modifier = Modifier.weight(1f),
         )
         entry.searchExcerpt != null -> Text(
-            text = InlineMarkScanner.strip(entry.searchExcerpt),
+            text = InlineMarkScanner.strip(entry.searchExcerpt, excerpt = true),
             style = MaterialTheme.typography.bodySmall,
             color = colors.foregroundMuted,
             maxLines = 1,

@@ -59,6 +59,10 @@ extension InlineMark {
         guard let look = palette.look(of: self) else { return }
         let color = ThreadMarkdownPlatformColor(look.color.color)
         guard let ink = look.ink else {
+            #if canImport(UIKit)
+            // No underline of the system is as strong as the one of rank 1.
+            if drawsShapes, look.lineWidth > 2 { return text.addAttribute(.goatMark, value: look.attribute, range: range) }
+            #endif
             let line: NSUnderlineStyle = look.lineWidth > 1 ? .thick : .single
             text.addAttributes([.underlineStyle: line.rawValue, .underlineColor: color], range: range)
             return
@@ -73,15 +77,6 @@ extension InlineMark {
             #endif
             text.addAttribute(.backgroundColor, value: color, range: part)
         }
-    }
-}
-
-extension NSMutableAttributedString {
-    /// Takes the start of a mark that is still being written off the end. Inside code it is text.
-    func dropPartialMarkOpener() {
-        let length = InlineMarkScanner.partialOpenerLength(string)
-        guard length > 0, length <= self.length, attribute(.backgroundColor, at: self.length - 1, effectiveRange: nil) == nil else { return }
-        deleteCharacters(in: NSRange(location: self.length - length, length: length))
     }
 }
 
@@ -130,7 +125,8 @@ extension GoatSelectableProseUITextView {
         case .plate: UIBezierPath(roundedRect: letters.insetBy(dx: -0.5, dy: 0), cornerRadius: 4)
         // A rounder corner would cut into the foot of a "p".
         case .pill: UIBezierPath(roundedRect: letters.insetBy(dx: -0.5, dy: 0), cornerRadius: 6)
-        case .highlighter, .underline, .none: UIBezierPath(roundedRect: letters, cornerRadius: 2)
+        case .underline: UIBezierPath(rect: CGRect(x: letters.minX, y: letters.maxY - 2.5, width: letters.width, height: 3))
+        case .highlighter, .none: UIBezierPath(roundedRect: letters, cornerRadius: 2)
         }
     }
 }

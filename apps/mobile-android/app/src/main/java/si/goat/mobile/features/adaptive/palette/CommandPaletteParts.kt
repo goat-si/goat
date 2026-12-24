@@ -177,7 +177,7 @@ internal fun PaletteRow(result: CommandPaletteResult, selected: Boolean, snippet
             )
             val hint = result.matchHint
             val second = when {
-                snippet != null -> AnnotatedString(InlineMarkScanner.strip(snippet))
+                snippet != null -> AnnotatedString(InlineMarkScanner.strip(snippet, excerpt = true))
                 hint != null -> buildAnnotatedString {
                     append(hintLabel(hint.label) + ": ")
                     append(highlighted(hint.text, hint.ranges))

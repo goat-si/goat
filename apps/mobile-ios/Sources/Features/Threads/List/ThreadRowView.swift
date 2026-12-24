@@ -184,7 +184,7 @@ struct ThreadRowView: View, Equatable {
     /// The thread's latest words, or nil when there are none. A worker told to stay silent answers with a marker such as
     /// NO_REPLY, which is not one.
     nonisolated static func previewLine(_ thread: ThreadSummary) -> String? {
-        let text = InlineMarkScanner.strip(thread.previewText)
+        let text = InlineMarkScanner.strip(thread.previewText, isExcerpt: true)
         return text.isEmpty || MobileWireFeedBridge.isNoReplySuppressed(text) ? nil : text
     }
 

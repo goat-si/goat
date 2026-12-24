@@ -88,7 +88,9 @@ public struct StreamingMessageTailView: View {
                 ? streamingTail.isInsideOpenFence
                 : ThreadRichFenceRoute.endsInsideOpenFence(sanitized)
             if !sanitized.isEmpty {
-                ThreadMarkdownRendererView(blocks: blocks, trailingFenceOpen: isStreaming && open)
+                // A blank line ends the last block, and with it every mark in it.
+                let shown = isStreaming && !sanitized.hasSuffix("\n\n") ? blocks.holdingBackMarks() : blocks
+                ThreadMarkdownRendererView(blocks: shown, trailingFenceOpen: isStreaming && open)
                     .environment(\.threadMarkdownIsTransient, isStreaming)
             }
         }
@@ -552,7 +554,7 @@ public struct ThreadMessageCardView: View, Equatable {
                     isStreaming: message.isStreaming
                 )
             } else if message.isStreaming, message.role == .assistant {
-                ThreadMarkdownRendererView(blocks: MarkdownBlockParser.parseCached(String(displayBody.dropLast(InlineMarkScanner.partialOpenerLength(displayBody)))),
+                ThreadMarkdownRendererView(blocks: MarkdownBlockParser.parseCached(InlineMarkScanner.live(displayBody)),
                                            trailingFenceOpen: ThreadRichFenceRoute.endsInsideOpenFence(displayBody))
             } else if !displayBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ThreadMarkdownRendererView(
