@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
+import * as NodeFS from "node:fs";
+import * as NodeURL from "node:url";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 
@@ -7,7 +9,7 @@ import {
   renderCodexDirectivesForCopy,
   renderCodexInlineDirectivesAsMarkdown,
 } from "./codexMarkdownDirectives.ts";
-import { holdBackIncompleteMark, readMarkAttributes } from "./inlineMarks.ts";
+import { holdBackIncompleteMark } from "./inlineMarks.ts";
 
 interface TestNode {
   readonly type: string;
@@ -87,8 +89,10 @@ describe("inline marks", () => {
     ["Read :mark[the key point", "Read the key point"],
     ["- :mark[one\n- two", "- one\n- two"],
     ["A :mark[key]{rank=1", "A key"],
-    ["A :mark[key]{rank=1 tone=", "A key"],
-    ["A :mark[key] {rank", "A key"],
+    ["A :mark[key]{rank=1 tone=", "A key tone="],
+    ["A :mark[key] {rank", "A key {rank"],
+    ["A :mark[key]{rank=1 and more", "A key and more"],
+    ["A :mark[key]{the words a person wrote}", "A key{the words a person wrote}"],
     ["A :mark[key] {see", "A key {see"],
     ["A :mark[one :mark[two", "A one two"],
     ["A :mark[**b", "A **b"],
@@ -97,11 +101,34 @@ describe("inline marks", () => {
     ["`:mark[key`", "`:mark[key`"],
   ])("shows no leftover syntax of an unfinished mark: %j", (markdown, expected) => {
     expect(renderCodexDirectivesForCopy(markdown)).toBe(expected);
-    if (!/[`\\]/.test(markdown)) expect(text(parse(markdown))).not.toMatch(/:mark|rank=/);
+    if (!/[`\\]/.test(markdown)) expect(text(parse(markdown))).toBe(text(parse(expected)));
   });
 
   it("reads attributes only from their own names", () => {
-    expect(readMarkAttributes("{xrank=1 rank=2x}")).toEqual({ rank: 2, tone: "neutral", set: false });
+    expect(marks(parse(":mark[a]{xrank=1 rank=2x}"))[0]?.data?.hProperties).toEqual({ dataMarkRank: "2", dataMarkTone: "neutral" });
+  });
+
+  it("keeps what a mark covers in one piece, across links, code and emphasis", () => {
+    const whole = (markdown: string) => marks(parse(markdown)).map((mark) => [text(mark), mark.children?.map((child) => child.type)]);
+    expect(whole(":mark[see `a]b` and [c](d)]{rank=1}")).toEqual([["see a]b and c", ["text", "inlineCode", "text", "link"]]]);
+    expect(whole("**bold :mark[in]{rank=1}** out")).toEqual([["in", ["text"]]]);
+    expect(whole("**x :mark[a** b]{rank=1} c").map(([part]) => part).join("|")).toBe("a| b");
+    expect(whole("> :mark[one\n> two]{rank=1\n> tone=good} three")).toEqual([["one\ntwo", ["text"]]]);
+  });
+
+  it("leaves the source offsets of everything else alone", () => {
+    const markdown = "A :mark[key]{rank=1} and **b**";
+    const strong = parse(markdown).children?.[0]?.children?.at(-1) as unknown as { position: { start: { offset: number } } };
+    expect(strong.position.start.offset).toBe(markdown.indexOf("**"));
+  });
+
+  // The host's file is the original. This checkout may be from before the host reads marks.
+  it("tests against the host's vectors", () => {
+    const at = (path: string) => NodeURL.fileURLToPath(new URL(path, import.meta.url));
+    const host = at("../../../crates/goat2-host-kit/tests/fixtures/inline_marks_vectors.json");
+    const copy = JSON.parse(NodeFS.readFileSync(at("../../goat2-client/src/shared/inline_marks_vectors.json"), "utf8")) as { cases: unknown[] };
+    expect(copy.cases).toHaveLength(80);
+    if (NodeFS.existsSync(host)) expect(copy).toEqual(JSON.parse(NodeFS.readFileSync(host, "utf8")));
   });
 });
 
@@ -119,9 +146,12 @@ describe("holdBackIncompleteMark", () => {
 
   it("shows the label as it arrives and only grows", () => {
     expect(holdBackIncompleteMark("A :mark[forty tw")).toBe("A forty tw");
-    expect(holdBackIncompleteMark("A :mark[forty two]")).toBe("A forty two");
-    expect(holdBackIncompleteMark("A :mark[forty two]{ra")).toBe("A forty two");
-    expect(holdBackIncompleteMark("A :mark[forty two] {ra")).toBe("A forty two");
+    expect(holdBackIncompleteMark("A :mark[forty two]")).toBe("A :mark[forty two]");
+    expect(holdBackIncompleteMark("A :mark[forty two]{ra")).toBe("A :mark[forty two]");
+    expect(holdBackIncompleteMark("A :mark[forty two] {ra")).toBe("A :mark[forty two]");
+    expect(holdBackIncompleteMark("A :mark[forty two]{rank=1 to")).toBe("A :mark[forty two]{rank=1 tone=neutral}");
+    // It may still turn out to be code.
+    expect(holdBackIncompleteMark("Read `:mark[a")).toBe("Read `");
     expect(holdBackIncompleteMark("As follows:")).toBe("As follows");
     expect(holdBackIncompleteMark("A :mark[forty two] and")).toBe("A :mark[forty two] and");
   });
@@ -129,7 +159,6 @@ describe("holdBackIncompleteMark", () => {
   it.each([
     "Ready at 10:30",
     "As follows: a",
-    "Read `:mark[a",
     "```md\n:mark[a",
     "~~~\n\n:mark[a",
     "\\:mark[a",

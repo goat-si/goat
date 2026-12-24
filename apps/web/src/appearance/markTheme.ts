@@ -69,10 +69,11 @@ export function markStyleOf(theme: ImportedThemePalette | null, appearance: Them
   return theme ? readMarkStyle(theme.variantMarks?.[appearance], readMarkStyle(theme.marks)) : null;
 }
 
-/** Black or white text on a fill that covers most of the page, whichever reads better. A lighter tint keeps the text color. */
+/** Black or white text on an opaque fill, whichever reads better. What is behind a see-through one decides, so its text keeps
+ * its color, as on the phones. */
 function inkOn(fill: string): string | null {
   const color = parseColorToRgba(fill);
-  if (!color || color.a < 0.6) return null;
+  if (!color || color.a < 1) return null;
   const dark = 17 / 255;
   const contrast = (ink: number) => computeCompositedContrast(color, { r: ink, g: ink, b: ink, a: 1 });
   return contrast(dark) >= contrast(1) ? "#111111" : "#ffffff";

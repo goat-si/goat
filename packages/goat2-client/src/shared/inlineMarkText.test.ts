@@ -1,29 +1,48 @@
 import { describe, expect, it } from "vitest";
 import { goatBotPreviewText } from "./goatBotPreviewText.ts";
-import { stripInlineMarks } from "./inlineMarkText.ts";
+import vectors from "./inline_marks_vectors.json" with { type: "json" };
+import { holdBackIncompleteMark, scanInlineMarks, stripInlineMarks } from "./inlineMarkText.ts";
 
-describe("stripInlineMarks", () => {
-  it.each([
-    ["A :mark[key]{rank=1 tone=good} point", "A key point"],
-    [":mark[a [b] :mark[c]{rank=1}]: d", "a [b] c: d"],
-    ["Cut :mark[in the mid", "Cut in the mid"],
-    ["Cut :mark[in]{ran", "Cut in"],
-    ["`:mark[a]` :mark[b]", "`:mark[a]` b"],
-    ["\\:mark[a]", "\\:mark[a]"],
-    ["A stray \` tick, then :mark[key]{rank=1}", "A stray \` tick, then key"],
-    ["~~~\n:mark[a]\n~~~\n:mark[b]", "~~~\n:mark[a]\n~~~\nb"],
-    ["\`\`\`md\n:mark[a]\n\n:mark[b]\n\`\`\`\n\n:mark[c]", "\`\`\`md\n:mark[a]\n\n:mark[b]\n\`\`\`\n\nc"],
-    ["Text\n\n    :mark[code]\n\n:mark[text]", "Text\n\n    :mark[code]\n\ntext"],
-    ["- One\n\n    :mark[in the list]{rank=2}", "- One\n\n    in the list"],
-    ["- One\n\n  \`\`\`\n  :mark[code]\n  \`\`\`\n- :mark[two]", "- One\n\n  \`\`\`\n  :mark[code]\n  \`\`\`\n- two"],
-    ["\`\`\`a\`\`\` span\n:mark[b]", "\`\`\`a\`\`\` span\nb"],
-    ["Over :mark[two\nlines]{rank=1}", "Over two\nlines"],
-    ["Plain [text](url) at 10:30", "Plain [text](url) at 10:30"],
-  ])("%j", (text, expected) => {
-    expect(stripInlineMarks(text)).toBe(expected);
+interface MarkCase {
+  readonly name: string;
+  readonly input: string;
+  readonly text: string;
+  readonly streaming?: boolean;
+  readonly marks: ReadonlyArray<{ readonly start: number; readonly end: number; readonly rank: number; readonly tone: string }>;
+}
+const cases: readonly MarkCase[] = vectors.cases;
+const spans = (text: string, streaming = false) =>
+  (scanInlineMarks(text, streaming)?.marks ?? []).map(({ start, end, rank, tone }) => ({ start, end, rank, tone }));
+
+describe("the shared vectors", () => {
+  it.each(cases)("$name ($input)", ({ input, text, marks, streaming = false }) => {
+    expect(stripInlineMarks(input, streaming)).toBe(text);
+    expect(spans(input, streaming)).toEqual(marks);
   });
 
-  it("keeps marks out of card previews", () => {
-    expect(goatBotPreviewText("**Done.** :mark[Tests pass]{rank=1 tone=good}, see [log](x)")).toBe("Done. Tests pass, see log");
+  it.each(cases.filter((entry) => entry.streaming))("shows $name as a finished message", ({ input, text, marks }) => {
+    const shown = holdBackIncompleteMark(input);
+    expect(stripInlineMarks(shown)).toBe(text);
+    expect(spans(shown)).toEqual(marks);
   });
+});
+
+it("never shows mark syntax or takes words away while a message is written", () => {
+  const message = cases.filter((entry) => !entry.streaming && entry.marks.length > 0).map((entry) => entry.input).join("\n\n");
+  for (let end = 0; end <= message.length; end += 1) {
+    const text = message.slice(0, end);
+    expect(stripInlineMarks(holdBackIncompleteMark(text)), JSON.stringify(text.slice(-60))).toBe(stripInlineMarks(text, true));
+  }
+});
+
+it("keeps marks out of card previews", () => {
+  expect(goatBotPreviewText("**Done.** :mark[Tests pass]{rank=1 tone=good}, see [log](x)")).toBe("Done. Tests pass, see log");
+});
+
+it("returns text without a mark as it is, and stays fast on hostile text", () => {
+  const plain = "Plain [text](url) at 10:30";
+  expect(stripInlineMarks(plain)).toBe(plain);
+  const started = Date.now();
+  for (const piece of [":mark[", "`", "[", ":mark[a]{", "- ", "> ", ":mark[a](", "``:mark[`"]) stripInlineMarks(piece.repeat(20_000), true);
+  expect(Date.now() - started).toBeLessThan(2_000);
 });

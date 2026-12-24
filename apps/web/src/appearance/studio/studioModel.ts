@@ -210,8 +210,8 @@ export async function saveStudioTheme(draft: ImportedThemePalette, image: Pendin
       }
       if (!placed) return { ok: false, reason: null };
     }
-    // The theme no longer names a removed image. A file left behind on the host changes nothing on screen.
-    if (image === null) await deleteThemeBackground(draft.id).catch(() => {});
+    // Only this removes an image: a save without one keeps it.
+    if (image === null) await deleteThemeBackground(draft.id);
     setDeviceThemeExtras(draft.id, null);
     if (moved) await deleteDeviceBackground(draft.id).catch(() => {});
     setActiveThemePalette(draft.id);

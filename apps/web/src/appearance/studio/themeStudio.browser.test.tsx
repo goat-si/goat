@@ -221,6 +221,16 @@ it("leaves the saved theme as it was when the new image does not arrive", async 
   await vi.waitFor(() => expect(fake.getAppearance().customThemes?.map((theme) => theme.id)).toEqual([saved.id]));
 });
 
+it("says so when the host did not remove the image", async () => {
+  await connect(true);
+  const url = "/api/appearance/themes/custom-goat-copy/background?v=1";
+  const saved = { ...draft(), backgroundImage: { fileName: "a.png", mimeType: "image/png", url } };
+  expect(await saveStudioTheme(saved, undefined)).toMatchObject({ ok: true });
+  vi.spyOn(window, "fetch").mockImplementation(async () => new Response(JSON.stringify({ error: { code: "io", message: "The disk is read-only" } }), { status: 500 }));
+  cleanup.push(() => vi.restoreAllMocks());
+  expect(await saveStudioTheme(saved, null)).toEqual({ ok: false, reason: "The disk is read-only" });
+});
+
 it("ends its own question for an agent's theme, and keeps the draft", async () => {
   const fake = await connect(true);
   const host = openStudio();
