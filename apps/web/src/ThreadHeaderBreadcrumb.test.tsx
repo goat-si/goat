@@ -27,7 +27,7 @@ afterEach(() => {
 });
 
 describe("ThreadHeaderBreadcrumb", () => {
-  it("renders an aria-hidden folder svg inside [data-thread-header-project] before the project name", () => {
+  it("shows the project as text alone, without the folder icon DESIGN.md §4.1 forbids", () => {
     const host = render(
       createElement(ThreadHeaderBreadcrumb, {
         project: "goat2",
@@ -36,20 +36,13 @@ describe("ThreadHeaderBreadcrumb", () => {
     );
 
     const projectEl = host.querySelector<HTMLElement>("[data-thread-header-project]");
-    expect(projectEl).not.toBeNull();
-    const folderSvg = projectEl?.querySelector("svg");
-    expect(folderSvg).not.toBeNull();
-    expect(folderSvg?.getAttribute("aria-hidden")).toBe("true");
-    expect(folderSvg?.getAttribute("data-icon")).toBe("FolderIcon");
-    expect(folderSvg?.getAttribute("class")).toContain("size-3.5");
-    expect(folderSvg?.getAttribute("class")).toContain("shrink-0");
-    expect(projectEl?.firstElementChild).toBe(folderSvg);
     expect(projectEl?.textContent).toContain("goat2");
+    expect(projectEl?.querySelector("svg")).toBeNull();
     expect(host.textContent).toContain("/");
     expect(host.querySelector("[data-thread-header-title]")?.textContent).toBe("Thread title");
   });
 
-  it("omits the project crumb and folder svg when project is empty", () => {
+  it("omits the project crumb when project is empty", () => {
     const host = render(
       createElement(ThreadHeaderBreadcrumb, {
         project: "",
@@ -58,7 +51,7 @@ describe("ThreadHeaderBreadcrumb", () => {
     );
 
     expect(host.querySelector("[data-thread-header-project]")).toBeNull();
-    expect(host.querySelector('svg[data-icon="FolderIcon"]')).toBeNull();
+    expect(host.querySelector("svg")).toBeNull();
     expect(host.querySelector("[data-thread-header-title]")?.textContent).toBe("Standalone thread");
   });
 });

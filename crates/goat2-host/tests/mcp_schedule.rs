@@ -21,6 +21,9 @@ use goat2_host::store::LaneAStore;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
+#[path = "mcp_schedule/cross_project.rs"]
+mod cross_project;
+
 struct TestEnv {
     host: Host,
     fake: FakeEngine,

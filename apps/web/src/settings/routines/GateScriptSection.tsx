@@ -2,7 +2,7 @@ import { useId, useRef, useState, type CSSProperties, type FormEvent } from "rea
 import { HintTooltip } from "../../HintTooltip.tsx";
 import { HostErrorText } from "../../i18n/HostErrorText";
 import { useWebT } from "../../i18n/index.ts";
-import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
+import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 import {
   disabledStyle,
@@ -11,7 +11,6 @@ import {
   PRIMARY_BUTTON,
   SECONDARY_BUTTON,
   StatusPill,
-  SUBTLE_BOX_STYLE,
 } from "../projects/styles.tsx";
 import type { RoutineEntry, RoutinesMutationResult } from "./types.ts";
 
@@ -171,6 +170,15 @@ function DisclosureHeader({ configured, command, timeoutMs, expanded, disabled, 
   );
 }
 
+/** A part of the routine's own card, under a hairline: never a box inside that card (DESIGN.md PHIL-01). */
+const GATE_SECTION_STYLE: CSSProperties = {
+  borderTop: `1px solid ${LINE}`,
+  display: "flex",
+  flexDirection: "column",
+  gap: 10,
+  paddingTop: 12,
+};
+
 export interface RoutineGateScriptSectionProps {
   readonly mode: "routine";
   readonly routineId: string;
@@ -305,7 +313,7 @@ function RoutineGateScriptSection({ routineId, gateScript, gateTimeoutMs, onSave
     <section
       aria-label={t("settings.routines.gate.title")}
       data-gate-script-section={routineId}
-      style={{ ...SUBTLE_BOX_STYLE, gap: 10, backgroundColor: "var(--surface-code-well)" }}
+      style={GATE_SECTION_STYLE}
     >
       <DisclosureHeader
         configured={configured}
@@ -375,7 +383,7 @@ function DraftGateScriptSection({ gateScript, gateTimeoutSeconds, onChangeScript
     <section
       aria-label={t("settings.routines.gate.title")}
       data-gate-script-section="draft"
-      style={{ ...SUBTLE_BOX_STYLE, gap: 10, backgroundColor: "var(--surface-code-well)" }}
+      style={GATE_SECTION_STYLE}
     >
       <DisclosureHeader
         configured={gateScript.trim().length > 0}

@@ -453,6 +453,12 @@ export const EXTRA_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
       keywords: ["theme", "palette", "colors", "accent", "색상 테마", "팔레트", "색상"],
     },
     {
+      targetId: "theme-studio",
+      titleKey: "settings.appearance.studio.title",
+      descriptionKey: "settings.appearance.studio.description",
+      keywords: ["css", "json", "custom theme", "background image", "highlight", "sidebar rows", "inspector", "테마 스튜디오", "배경 이미지", "테마 편집", "사이드바 배치"],
+    },
+    {
       targetId: "theme-search",
       titleKey: "settings.appearance.openVsx.title",
       descriptionKey: "settings.appearance.openVsx.description",

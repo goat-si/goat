@@ -93,7 +93,7 @@ function renderSidebar(cards: Record<string, Goat2SidebarCard>, activeThreadId: 
       cards: next, activeThreadId, foldOpen: true, onFoldOpenChange: noop, snoozedOpen: false, onSnoozedOpenChange: noop,
       onOpenThread: noop, onPin: noop, onUnpin: noop, onReorderPinned: async () => true, onRename: noop, onSettle: noop,
       onUnsettle: noop, onSnooze: noop, onUnsnooze: noop, onSetAutoSettle: noop, onArchive: noop, onRegenerateTitle: noop,
-      onDelete: noop, onError: noop, onMarkRead: async () => true, providers: null,
+      onDelete: noop, onError: noop, onMarkThreadsRead: async () => new Set<string>(), providers: null,
     } as ThreadSidebarListProps;
     act(() => {
       root.render(createElement(V1I18n, null, createElement(HostProvider as import("react").ComponentType<Omit<import("react").ComponentProps<typeof HostProvider>, "children"> & { children?: import("react").ReactNode }>, { value: { client, now: () => new Date(), desktop: false, build: null } }, createElement(ThreadSidebarList, props))));

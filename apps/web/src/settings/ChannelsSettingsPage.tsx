@@ -528,7 +528,6 @@ export function ChannelsSettingsMain({
     <div
       data-settings-page="channels"
       style={{
-        backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))",
         display: "flex",
         flex: "1 1 0%",
         justifyContent: "center",

@@ -615,7 +615,7 @@ function LocalGitActionsControl({
                 isRunning={isBusy}
                 className={isPanel ? THREAD_DETAILS_PANEL_ICON_CLASS : undefined}
               />
-              <span className={cn("ml-1 truncate", isPanel && THREAD_DETAILS_PANEL_LABEL_CLASS)}>
+              <span className={cn("truncate", isPanel ? THREAD_DETAILS_PANEL_LABEL_CLASS : "ml-1")}>
                 {quickAction.label}
               </span>
             </PopoverTrigger>
@@ -643,7 +643,7 @@ function LocalGitActionsControl({
                 isRunning={isBusy}
                 className={isPanel ? THREAD_DETAILS_PANEL_ICON_CLASS : undefined}
               />
-              <span className={cn("ml-1 truncate", isPanel && THREAD_DETAILS_PANEL_LABEL_CLASS)}>
+              <span className={cn("truncate", isPanel ? THREAD_DETAILS_PANEL_LABEL_CLASS : "ml-1")}>
                 {quickAction.label}
               </span>
             </TooltipTrigger>

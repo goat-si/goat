@@ -69,6 +69,7 @@ import si.goat.mobile.core.rpc.RPC_OUTCOME_UNKNOWN
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.threads.ReportAiOutputDialog
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.ThreadFeedItem
@@ -195,7 +196,7 @@ object ThreadMessageActionsResolver {
 
     /** Strips common Markdown formatting for plain-text Copy while preserving readable prose. */
     fun plainTextForCopy(markdown: String): String {
-        var text = markdown
+        var text = InlineMarkScanner.strip(markdown)
         text = mdLinkRegex.replace(text) { it.groupValues[1] }
         text = mdBoldRegex.replace(text) { it.groupValues[1].ifEmpty { it.groupValues[2] } }
         text = mdItalicRegex.replace(text) { it.groupValues[1].ifEmpty { it.groupValues[2] } }
@@ -423,17 +424,18 @@ internal fun ThreadMessageActionSheetHost(
             links = remember(target.rawMarkdown) { ThreadMessageLinks.of(target.rawMarkdown) },
             onCopyLink = { onCopy(target.key, it) },
             onSelect = { kind ->
+                val message = InlineMarkScanner.strip(target.rawMarkdown)
                 when (kind) {
                     ThreadMessageActionKind.COPY ->
-                        onCopy(target.key, ThreadMessageActionsResolver.plainTextForCopy(target.rawMarkdown))
+                        onCopy(target.key, ThreadMessageActionsResolver.plainTextForCopy(message))
                     ThreadMessageActionKind.COPY_MARKDOWN ->
-                        onCopy(target.key, target.rawMarkdown)
+                        onCopy(target.key, message)
                     ThreadMessageActionKind.SELECT_TEXT ->
-                        selectText = target.rawMarkdown
+                        selectText = message
                     ThreadMessageActionKind.SHARE ->
-                        shareThreadMessage(context, target.rawMarkdown)
+                        shareThreadMessage(context, message)
                     ThreadMessageActionKind.QUOTE_REPLY ->
-                        actions.onQuoteReply?.invoke(target.rawMarkdown)
+                        actions.onQuoteReply?.invoke(message)
                     ThreadMessageActionKind.READ_ALOUD ->
                         reader.read(screen, target.key, target.rawMarkdown, context.resources.configuration.locales[0], codeSummary)
                     ThreadMessageActionKind.STOP_READING -> reader.stop()

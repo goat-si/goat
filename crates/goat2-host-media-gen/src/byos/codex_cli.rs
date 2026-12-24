@@ -16,7 +16,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use goat2_contracts::{
-    MediaCliAuthState, MediaKind, MediaModelCapability, MediaOperation, MediaRouteKind,
+    MediaCliAuthState, MediaKind, MediaModelCapability, MediaOperation, MediaOutputSize,
+    MediaRouteKind,
 };
 use serde_json::Value;
 
@@ -37,11 +38,44 @@ pub const CODEX_CLI_MAX_REFS: u8 = 4;
 
 const CODEX_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const CODEX_EXEC_TIMEOUT: Duration = Duration::from_secs(180);
-const CODEX_ASPECT_RATIOS: &[&str] = &["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"];
+
+/// Target sizes Codex is asked for, one row per aspect ratio: (ratio, width, height).
+/// Sides are multiples of 16, so 4:3 / 3:4 and 16:9 / 9:16 are close to the ratio, not exact.
+/// The capability rows and the prompt both read this table. The result may miss the target
+/// (`output_sizes_approximate`), and the stored width and height always come from the file.
+const CODEX_OUTPUT_SIZES: &[(&str, u32, u32)] = &[
+    ("1:1", 1024, 1024),
+    ("3:2", 1536, 1024),
+    ("2:3", 1024, 1536),
+    ("4:3", 1360, 1024),
+    ("3:4", 1024, 1360),
+    ("16:9", 1824, 1024),
+    ("9:16", 1024, 1824),
+];
+
+/// Target (width, height) in pixels for a Codex aspect ratio, or `None` for an unknown ratio.
+pub(crate) fn codex_target_size(ratio: &str) -> Option<(u32, u32)> {
+    CODEX_OUTPUT_SIZES
+        .iter()
+        .find(|(r, _, _)| *r == ratio)
+        .map(|(_, w, h)| (*w, *h))
+}
 
 /// Static capability record for the `codex` CLI BYOS image model.
 pub fn capability(configured: bool) -> MediaModelCapability {
     MediaModelCapability {
+        output_formats: Vec::new(),
+        qualities: Vec::new(),
+        output_sizes: CODEX_OUTPUT_SIZES
+            .iter()
+            .map(|(ratio, width, height)| MediaOutputSize {
+                aspect_ratio: (*ratio).to_owned(),
+                resolution: None,
+                width: *width,
+                height: *height,
+            })
+            .collect(),
+        output_sizes_approximate: true,
         provider: CODEX_CLI_PROVIDER.to_owned(),
         model_id: CODEX_CLI_MODEL_ID.to_owned(),
         display_name: CODEX_CLI_DISPLAY_NAME.to_owned(),
@@ -61,9 +95,9 @@ pub fn capability(configured: bool) -> MediaModelCapability {
         supports_audio: false,
         supports_video_edit: false,
         supports_video_extend: false,
-        aspect_ratios: CODEX_ASPECT_RATIOS
+        aspect_ratios: CODEX_OUTPUT_SIZES
             .iter()
-            .map(|s| (*s).to_owned())
+            .map(|(ratio, _, _)| (*ratio).to_owned())
             .collect(),
         resolutions: Vec::new(),
         durations_seconds: Vec::new(),
@@ -240,7 +274,7 @@ fn build_codex_prompt(req: &ValidatedImageRequest, staged_refs: &[PathBuf]) -> S
         );
     }
     if let Some(ar) = &req.aspect_ratio {
-        lines.push(format!("Requested aspect ratio: {ar}."));
+        lines.push(codex_size_instruction(ar));
     }
     if !staged_refs.is_empty() {
         lines.push("Pass these staged local images in referenced_image_paths:".to_owned());
@@ -250,6 +284,31 @@ fn build_codex_prompt(req: &ValidatedImageRequest, staged_refs: &[PathBuf]) -> S
     }
     lines.push(format!("Image prompt:\n{}", req.prompt));
     lines.join("\n")
+}
+
+/// Size instruction for one chosen ratio: orientation first, then the ratio name as given, then
+/// the target width and height, then the orientations the image must not have.
+fn codex_size_instruction(ratio: &str) -> String {
+    let Some((width, height)) = codex_target_size(ratio) else {
+        // Validation only admits ratios from the table, so this is a defensive fallback.
+        return format!("Make the image with aspect ratio {ratio}.");
+    };
+    let (orientation, ruled_out) = if width == height {
+        ("square", "Do not produce a portrait or landscape image.")
+    } else if height > width {
+        (
+            "tall portrait",
+            "It must be taller than it is wide. Do not produce a landscape or square image.",
+        )
+    } else {
+        (
+            "wide landscape",
+            "It must be wider than it is tall. Do not produce a portrait or square image.",
+        )
+    };
+    format!(
+        "Output size: make a {orientation} image with aspect ratio {ratio}, target {width}x{height} pixels (width x height). {ruled_out}"
+    )
 }
 
 /// Extract `thread_id` from `codex exec --json` JSONL stream (`{"type":"thread.started","thread_id":"..."}`).
@@ -303,3 +362,7 @@ fn classify_codex_error(stdout: &str, stderr: &str) -> MediaGenError {
     }
     MediaGenError::Provider(format!("Codex CLI image generation failed: {snippet}"))
 }
+
+#[cfg(test)]
+#[path = "codex_cli_tests.rs"]
+mod tests;

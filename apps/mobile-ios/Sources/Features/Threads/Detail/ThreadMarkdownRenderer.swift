@@ -725,7 +725,7 @@ private struct ThreadMarkdownTableView: View {
             || rows.count > MarkdownBlockParser.maxTableRows
             || totalCells > MarkdownBlockParser.maxTableTotalCells
         {
-            Text((["| " + headers.joined(separator: " | ") + " |"] + rows.map { "| " + $0.joined(separator: " | ") + " |" }).joined(separator: "\n"))
+            Text(InlineMarkScanner.strip((["| " + headers.joined(separator: " | ") + " |"] + rows.map { "| " + $0.joined(separator: " | ") + " |" }).joined(separator: "\n")))
                 .goatScaledFont(size: ThreadRNFeedStyle.codeDesignSize, design: .monospaced)
                 .foregroundStyle(palette.foreground.color)
                 .textSelection(.enabled)

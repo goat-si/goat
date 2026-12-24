@@ -43,7 +43,7 @@
     <string name="b23_mem_filter_reverts">Откаты</string>
     <string name="b23_mem_kind_revert">Откат</string>
     <string name="b23_mem_kind_edit">Правка</string>
-    <string name="b23_mem_retention_never">Никогда</string>
+    <string name="b23_mem_retention_never">Никогда не удалять</string>
     <string name="b23_mem_retention_30">30 дней</string>
     <string name="b23_mem_retention_90">90 дней</string>
     <string name="b23_mem_group_core">Основное</string>
@@ -238,7 +238,6 @@
     <string name="b23_conn_oauth_state">Параметр state OAuth</string>
     <string name="b23_conn_auth_code">Код авторизации</string>
     <string name="b23_conn_complete_sign_in">Завершить вход</string>
-    <string name="b23_conn_cta_source_control">Открыть управление версиями</string>
     <string name="b23_conn_cta_channels">Открыть каналы</string>
     <string name="b23_conn_built_in">Встроено</string>
     <string name="b23_conn_not_connected">Не подключено</string>

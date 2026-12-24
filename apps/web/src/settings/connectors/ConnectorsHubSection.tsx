@@ -569,7 +569,7 @@ export function ConnectorsHubSection({
         </div>
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3 py-2.5 sm:px-4">
-        <div className="flex items-center gap-1.5" role="tablist" aria-label={t("settings.connectors.hubTitle")}>
+        <div className="goat2-segmented" role="tablist" aria-label={t("settings.connectors.hubTitle")}>
           {(["all", "mcp", "channels"] as const).map((tab) => {
             const active = filter === tab;
             return (
@@ -580,11 +580,7 @@ export function ConnectorsHubSection({
                 aria-selected={active}
                 data-connectors-filter={tab}
                 onClick={() => setFilter(tab)}
-                className={
-                  active
-                    ? "h-7 shrink-0 whitespace-nowrap rounded-md bg-foreground px-2.5 text-xs font-medium text-background"
-                    : "h-7 shrink-0 whitespace-nowrap rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
-                }
+                className="goat2-segment whitespace-nowrap"
               >
                 {t(`settings.connectors.filter.${tab}`)}
               </button>
@@ -679,7 +675,6 @@ export function ConnectorsHubSection({
           </div>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {channels.map((ch) => {
-              const isGithub = ch.platform === "github";
               const openTarget = () => {
                 if (onOpenChannel) {
                   onOpenChannel(ch.platform);
@@ -725,19 +720,11 @@ export function ConnectorsHubSection({
                       variant="outline"
                       className="h-7 max-w-[176px] shrink-0 overflow-hidden px-2.5 text-xs whitespace-nowrap"
                       data-connector-channel-open={ch.platform}
-                      aria-label={
-                        isGithub
-                          ? t("settings.connectors.openSourceControlSettings", {
-                              name: ch.displayName,
-                            })
-                          : t("settings.connectors.openChannelSettings", { name: ch.displayName })
-                      }
+                      aria-label={t("settings.connectors.openChannelSettings", { name: ch.displayName })}
                       onClick={openTarget}
                     >
                       <span className="truncate">
-                        {isGithub
-                          ? t("settings.connectors.openSourceControl")
-                          : t("settings.connectors.openChannels")}
+                        {t("settings.connectors.openChannels")}
                       </span>
                     </Button>
                   </div>

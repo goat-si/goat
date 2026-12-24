@@ -63,7 +63,7 @@ export function slackStatus(state: SlackHubState, copy: BotSidebarCopy): { reado
   }
 }
 
-/** One line of a hub card: an icon, a label and a status chip with a dot; a button when it opens something. */
+/** One line of a hub card: an icon, a label and its status with a dot; a button when it opens something. */
 export interface HubLine {
   readonly id: string;
   readonly icon: ReactNode;
@@ -90,14 +90,13 @@ export function HubCard({ label, lines, dataAttr }: { readonly label: string; re
               <span className="bh-hub-icon" data-chrome-icon={line.iconKind}>{line.icon}</span>
               <span data-connect-hub-label="" style={{ flexShrink: 0, fontWeight: 500, whiteSpace: "nowrap" }}>{line.label}</span>
               <span
-                className="bh-chip"
-                data-tone="compact"
+                className="bh-fact"
                 data-chrome-chip="hub-status"
                 data-connect-hub-status=""
                 style={{ flexShrink: 1, marginLeft: "auto", minWidth: 0 }}
               >
                 <span className="bh-state-dot" data-state={line.status.dot} aria-hidden="true" />
-                <span className="bh-chip-text">{line.status.text}</span>
+                <span className="bh-fact-text">{line.status.text}</span>
               </span>
             </>
           );

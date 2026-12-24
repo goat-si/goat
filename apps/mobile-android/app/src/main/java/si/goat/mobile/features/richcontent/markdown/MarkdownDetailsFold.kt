@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 
 /**
  * Collapsible `<details>` fold matching RN `MarkdownDetailsFold`
@@ -66,7 +67,7 @@ internal fun MarkdownDetailsFoldView(
     content: @Composable () -> Unit,
 ) {
     val colors = GoatTheme.colors
-    val resolvedSummary = summary.ifBlank { stringResource(R.string.rich_details_default_summary) }
+    val resolvedSummary = InlineMarkScanner.strip(summary).ifBlank { stringResource(R.string.rich_details_default_summary) }
     val stateLabel = stringResource(
         if (expanded) R.string.rich_details_expanded else R.string.rich_details_collapsed,
     )

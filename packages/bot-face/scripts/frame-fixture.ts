@@ -102,6 +102,9 @@ function goatCases(): Case[] {
         ["setSize", 16], ["setState", "failed"], ["advance", 100], ["run", FRAME, 1, 1], ["rest"],
       ],
     },
+    { ...goat, name: "goat with a seed that hashes to a multiple of the generator's modulus", seed: "9ooytm", state: "working", calls: [run(40, 1)] },
+    { ...goat, name: "goat calls with a nod after a hop", seed: "thr-0", state: "working", calls: [["advance", 32000], run(1.5), ["setState", "waiting"], run(1.5)] },
+    { ...goat, name: "goat does not nod again after a nod that calls", seed: "thr-33", state: "working", calls: [run(43.9, 1), ["setState", "waiting"], run(3)] },
     { ...goat, name: "goat with a seed outside ASCII", seed: "고트 봇 🐐", calls: [run(8)] },
     { ...goat, name: "goat looks and lets go", seed: "look", state: "connecting", calls: [["lookAt", 0.7, -0.4, 3000], run(4.5), ["lookAt", -0.5, 1, 800], ["advance", 2500], run(1)] },
     {

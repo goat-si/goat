@@ -61,10 +61,7 @@ function Input({
       className={
         cn(
           !unstyled &&
-            "relative inline-flex w-full rounded-lg border border-input bg-[var(--surface-code-well)] not-dark:bg-clip-padding text-base text-foreground ring-[color-mix(in_srgb,var(--signal-needs)_24%,transparent)] transition-[border-color,background-color] before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-lg)-1px)] has-focus-visible:has-aria-invalid:border-destructive/64 has-focus-visible:has-aria-invalid:ring-destructive/16 has-aria-invalid:border-destructive/36 has-focus-visible:border-[var(--signal-needs)] has-focus-visible:bg-[var(--surface-well)] has-autofill:bg-foreground/4 has-disabled:opacity-64 has-focus-visible:ring-[2px] has-focus-visible:ring-inset sm:text-[max(12px,0.875rem)] dark:has-autofill:bg-foreground/8 dark:has-aria-invalid:ring-destructive/24",
-          !unstyled &&
-            size === "compact" &&
-            "rounded-md before:rounded-[calc(var(--radius-md)-1px)]",
+            "relative inline-flex w-full rounded-lg border border-input bg-[var(--surface-code-well)] not-dark:bg-clip-padding text-base text-foreground ring-[color-mix(in_srgb,var(--goat2-focus-ring)_24%,transparent)] transition-[border-color,background-color] before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-lg)-1px)] has-focus-visible:has-aria-invalid:border-destructive/64 has-focus-visible:has-aria-invalid:ring-destructive/16 has-aria-invalid:border-destructive/36 has-focus-visible:border-[var(--goat2-focus-ring)] has-focus-visible:bg-[var(--surface-well)] has-autofill:bg-foreground/4 has-disabled:opacity-64 has-focus-visible:ring-[2px] has-focus-visible:ring-inset sm:text-[max(12px,0.875rem)] dark:has-autofill:bg-foreground/8 dark:has-aria-invalid:ring-destructive/24",
           font === "mono" && "font-mono tabular-nums",
           className,
         ) || undefined

@@ -267,7 +267,8 @@ struct ThreadMessageFooterView: View {
 
 /// Shared pasteboard helper for thread message footers and bubble `.contextMenu` actions.
 enum ThreadMessageClipboard {
-    static func copy(_ value: String) {
+    static func copy(_ source: String) {
+        let value = InlineMarkScanner.strip(source)
         #if canImport(UIKit)
         UIPasteboard.general.string = value
         #elseif canImport(AppKit)

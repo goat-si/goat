@@ -512,6 +512,8 @@ impl BgProcessManager {
             ))
         });
         drop(monitor_tx);
+        // Only the tasks hold the log from here, so it is closed when they end.
+        drop(spool);
 
         let sup_sink = Arc::clone(&sink);
         let sup_entry = Arc::clone(&entry);
@@ -852,6 +854,10 @@ fn tail_utf8_bytes(s: &str, max_bytes: usize) -> String {
     }
     s[start..].to_owned()
 }
+
+#[cfg(test)]
+#[path = "bg_process_log_tests.rs"]
+mod log_tests;
 
 // Every test drives a Unix shell (sh -c, signals, process groups): on Windows the module would only leave its imports
 // and helpers unused, which Windows cross-lint (-D warnings) refuses.

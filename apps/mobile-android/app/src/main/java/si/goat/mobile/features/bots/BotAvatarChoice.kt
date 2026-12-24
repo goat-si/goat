@@ -20,6 +20,9 @@ fun botAvatarChoice(bot: BotRosterEntry): BotAvatarChoice {
     return BotAvatarChoice.Picture(name.substring(0, Character.charCount(name.codePointAt(0))).uppercase())
 }
 
+/** The color a computer stores for a bot nobody picked one for (botMethods.ts DEFAULT_FACE_COLOR). */
+internal const val BOT_NEUTRAL_COLOR = "#64748B"
+
 /** The color saved for a member bot, by name (Web and the computer) or as hex (this phone). */
 fun botAvatarColor(bot: BotRosterEntry): Int? {
     if (bot.isMain) return null

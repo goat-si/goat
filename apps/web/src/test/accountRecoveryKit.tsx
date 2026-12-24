@@ -10,6 +10,7 @@ import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
 import { FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
+import type { HostStatus } from "../host/hostStatus.ts";
 import { memoryStorage } from "../host/outbox.ts";
 
 export const NOW_MS = Date.parse("2026-12-24T03:00:00Z");
@@ -91,18 +92,55 @@ export function machine(nodeId: string, name: string, remote = true): FleetMachi
   };
 }
 
-export function hostClient(fleet: FleetSnapshot | null = null) {
+/** host_status of a host whose Hub is up on nodeId, or on its way (null), or not answering. */
+export function hubStatus(nodeId: string | null, phase: "ready" | "preparing" | "unavailable" = nodeId === null ? "preparing" : "ready"): HostStatus {
+  const owner = { v: 1, clusterId: "c1", generation: "3", rosterRevision: "1", nodeId: nodeId ?? "moving", phase, roster: { "old/goat": "goat" } };
+  return { poolOwner: owner } as unknown as HostStatus;
+}
+
+export function hostClient(fleet: FleetSnapshot | null = null, status: HostStatus | null = null) {
   const fake = new FakeHost(demoWorld(), { now: () => "2026-12-24T03:00:00Z" });
   const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
   vi.spyOn(client, "watchMachineInviteCapability").mockImplementation((cb) => {
     cb(true);
     return () => {};
   });
+  const fleetWatchers = new Set<(feed: { snapshot: FleetSnapshot | null; unavailable: null }) => void>();
   vi.spyOn(client, "watchFleet").mockImplementation((cb) => {
+    fleetWatchers.add(cb);
     cb({ snapshot: fleet, unavailable: null });
-    return () => {};
+    return () => {
+      fleetWatchers.delete(cb);
+    };
   });
-  return { fake, client };
+  // What a test says about the Hub lies over the in-page host's own status.
+  const statusWatchers = new Set<() => void>();
+  const watchHostStatus = client.watchHostStatus.bind(client);
+  vi.spyOn(client, "watchHostStatus").mockImplementation((cb) => {
+    let own: HostStatus | null = null;
+    const push = () => cb(status === null ? own : ({ ...own, ...status } as HostStatus), "status");
+    const stop = watchHostStatus((next, event) => {
+      own = next;
+      if (status === null) cb(next, event);
+      else push();
+    });
+    statusWatchers.add(push);
+    if (status !== null) push();
+    return () => {
+      statusWatchers.delete(push);
+      stop();
+    };
+  });
+  /** The host reports a new state of the fleet and of itself. */
+  const report = async (nextFleet: FleetSnapshot | null, nextStatus: HostStatus | null = status) => {
+    fleet = nextFleet;
+    status = nextStatus;
+    await act(async () => {
+      for (const cb of [...fleetWatchers]) cb({ snapshot: nextFleet, unavailable: null });
+      for (const push of [...statusWatchers]) push();
+    });
+  };
+  return { fake, client, report };
 }
 
 export function mount(ui: ReactNode, client: HostClient | null = null, fake: FakeHost | null = null) {

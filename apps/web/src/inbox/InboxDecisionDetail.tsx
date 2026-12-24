@@ -8,7 +8,8 @@ import {
   type DecisionItem,
 } from "../lib/decisionInboxAtoms";
 import { Button } from "../components/ui/button";
-import { CheckIcon, ChevronRightIcon } from "../components/solar";
+import { CheckIcon, ChevronRightIcon, CircleAlertIcon, SearchIcon } from "../components/solar";
+import { EmptyState } from "../components/ui/empty";
 import {
   deriveThreadCached,
   useOptionalHostClient,
@@ -244,16 +245,7 @@ function SelectedItemDetail({
     return (
       <div data-inbox-detail={item.id} className="goat2-inbox-detail">
         <div className="goat2-inbox-empty-well">
-          <div
-            role="status"
-            data-inbox-offline=""
-            className="flex max-w-md flex-col items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-code-well)] px-5 py-4 text-center"
-          >
-            <p className="m-0 text-[max(12px,0.875rem)] font-medium text-foreground">{t("context.offline")}</p>
-            <p className="m-0 text-[max(12px,0.75rem)] leading-relaxed text-muted-foreground">
-              {t("inbox.error.notConnected")}
-            </p>
-          </div>
+          <EmptyState role="status" data-inbox-offline="" icon={<CircleAlertIcon aria-hidden />} title={t("context.offline")} description={t("inbox.error.notConnected")} />
         </div>
       </div>
     );
@@ -304,7 +296,7 @@ function SelectedItemDetail({
           {item.routing.escalation ? (
             <div
               data-inbox-escalation=""
-              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-code-well)] px-3.5 py-2.5 text-[max(12px,0.75rem)] text-foreground/85"
+              className="rounded-(--radius-control) bg-(--surface-card) px-3.5 py-2.5 text-[max(12px,0.75rem)] text-foreground/85"
             >
               {t("inbox.escalatedBy", {
                 by: item.routing.escalation.by,
@@ -316,7 +308,7 @@ function SelectedItemDetail({
           {item.routing.routedTo === "parent" ? (
             <div
               data-inbox-parent-handling=""
-              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-code-well)] px-3.5 py-2.5 text-[max(12px,0.75rem)] text-muted-foreground"
+              className="rounded-(--radius-control) bg-(--surface-card) px-3.5 py-2.5 text-[max(12px,0.75rem)] text-muted-foreground"
             >
               {t("inbox.parentHandling", {
                 parent: parentTitle || t("inbox.parentFallback"),
@@ -338,7 +330,7 @@ function SelectedItemDetail({
             <div
               role="status"
               data-inbox-owner-only=""
-              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-code-well)] px-3.5 py-2.5 text-[max(12px,0.75rem)] text-foreground/85"
+              className="rounded-(--radius-control) bg-(--surface-card) px-3.5 py-2.5 text-[max(12px,0.75rem)] text-foreground/85"
             >
               {t("inbox.answerOnMachine", { machine: ownerOnlyMachine })}
             </div>
@@ -550,16 +542,7 @@ export function InboxDetail({
       return (
         <main aria-label={t("inbox.detailAria")} className="goat2-inbox-detail">
           <div className="goat2-inbox-empty-well">
-            <div
-              role="status"
-              data-inbox-offline=""
-              className="flex max-w-md flex-col items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-code-well)] px-5 py-4 text-center"
-            >
-              <p className="m-0 text-[max(12px,0.875rem)] font-medium text-foreground">{t("context.offline")}</p>
-              <p className="m-0 text-[max(12px,0.75rem)] leading-relaxed text-muted-foreground">
-                {t("inbox.error.notConnected")}
-              </p>
-            </div>
+            <EmptyState role="status" data-inbox-offline="" icon={<CircleAlertIcon aria-hidden />} title={t("context.offline")} description={t("inbox.error.notConnected")} />
           </div>
         </main>
       );
@@ -569,19 +552,19 @@ export function InboxDetail({
       return (
         <main aria-label={t("inbox.detailAria")} className="goat2-inbox-detail">
           <div className="goat2-inbox-empty-well">
-            <div
+            <EmptyState
               role="status"
               data-inbox-filtered-empty=""
-              className="flex max-w-sm flex-col items-center gap-2 text-center"
+              icon={<SearchIcon aria-hidden />}
+              title={t("inbox.filteredEmptyTitle")}
+              description={t("inbox.filteredEmptyDescription")}
             >
-              <p className="m-0 text-[max(12px,0.875rem)] font-medium text-foreground">{t("inbox.filteredEmptyTitle")}</p>
-              <p className="m-0 text-[max(12px,0.75rem)] text-muted-foreground">{t("inbox.filteredEmptyDescription")}</p>
               {onClearFilters ? (
-                <Button size="sm" variant="outline" onClick={onClearFilters} className="mt-2">
+                <Button size="sm" variant="outline" onClick={onClearFilters}>
                   {t("inbox.clearFilters")}
                 </Button>
               ) : null}
-            </div>
+            </EmptyState>
           </div>
         </main>
       );
@@ -600,19 +583,7 @@ export function InboxDetail({
     return (
       <main aria-label={t("inbox.detailAria")} className="goat2-inbox-detail">
         <div className="goat2-inbox-empty-well">
-          <div
-            role="status"
-            data-inbox-empty=""
-            className="flex max-w-md flex-col items-center gap-2.5 text-center"
-          >
-            <span className="inline-flex size-9 items-center justify-center rounded-full border border-border bg-muted/30 text-muted-foreground">
-              <CheckIcon className="size-4" aria-hidden />
-            </span>
-            <h1 className="m-0 text-[max(12px,0.875rem)] font-semibold text-foreground">{t("inbox.emptyTitle")}</h1>
-            <p className="m-0 text-[max(12px,0.75rem)] leading-relaxed text-muted-foreground">
-              {t("inbox.emptyDescription")}
-            </p>
-          </div>
+          <EmptyState role="status" data-inbox-empty="" icon={<CheckIcon aria-hidden />} titleAs="h1" title={t("inbox.emptyTitle")} />
         </div>
       </main>
     );

@@ -244,7 +244,7 @@ export function AccountSection({ e, onAddAccount, autoSignIn = 0, autoSignInMeth
   }
   return (
     <>
-      <Section title={tr("providers.auth.account")} last={hideCancel}>
+      <Section title={tr("providers.auth.account")}>
         {body}
         <AntigravityLoginNote e={e} />
         <ErrorLine error={act.error} />

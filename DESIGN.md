@@ -28,7 +28,7 @@ Seven questions to ask of any screen, from §1.3.
 6. Are the groups visible from spacing alone? (`PHIL-06`)
 7. Was it designed for this device, with the key number above the list? (`PHIL-07`)
 
-Always true on every surface: blue marks what needs the person, keyboard focus and links. Security, approval, sign-in and
+Always true on every surface: amber marks what needs the person, blue marks unread work, keyboard focus and links. Security, approval, sign-in and
 failure states are always shown. The site may use scenes driven by scrolling. The apps may not.
 
 ---
@@ -50,8 +50,8 @@ Never alter the control arrangement, keyboard shortcuts, or host behavior of exi
 ### 1.2 Seven Core Principles
 
 1. **Pure Monochrome Ink Primaries (`FE-COLOR-RESTRAINT-01`, `INV-01`):** Every primary interactive control (send button, primary CTA, active row, active tab/segment, toolbar icon, inline visualize control) uses pure theme-neutral ink (`--fg-primary` / `--fg-on-primary` or neutral tonal steps). Chromatic hue is permitted **only** for:
-   - Live signals: Needs-you / Unread (`--signal-needs`, `§2.2`) and Needs sign-in / Needs repair / Destructive (`--signal-danger`, `§2.2`). Failed and done thread states remain neutral ink/grey, never red/green.
-   - Keyboard focus rings and prose hyperlinks (`--signal-needs`).
+   - Live signals: Needs-you (`--signal-needs`, amber on desktop, web, iOS and Android), Unread (`--signal-unread`, `§2.2`) and Needs sign-in / Needs repair / Destructive (`--signal-danger`, `§2.2`). Failed and done thread states remain neutral ink/grey, never red/green.
+   - Keyboard focus rings (`--goat2-focus-ring`) and prose hyperlinks (`--fg-link`).
    - Bot face avatars (`@goat2/bot-face`), real provider marks (`@goat2/provider-icons`), syntax/diff/chart data series (`--chart-1..6`), and explicit semantic telemetry/status badges (`--signal-success` / `--signal-warning` in Fleet machine health and explicit warning/success badges, plus `--signal-warning` on the context usage ring and its meter close to compaction, owner 2026-12-24; never thread completion/failure dots).
    - The Settings frame and bar for another machine (`--settings-scope-remote-rim`, `--settings-scope-remote-surface`, mixed from `--signal-warning`, §6.2; owner 2026-12-22). Controls inside the frame stay neutral.
 2. **Pervasive Crisp SVG Iconography (`ICON-SYSTEM-01`, `ICON-PROVIDER-01`, `INV-09`):**
@@ -153,9 +153,9 @@ Surface role?
 │    │                    1px top (--well-rim-top) & left (--well-rim) rim (illuminates on resize hover), 0px right/bottom inset, overflow: clip
 │    └─ Internal prose / tool logs / settings body ──► L1-Flat: Open transparent canvas (no card boxing)
 ├─ 4. Direct Manipulation & Active Objects
-│    ├─ Composer ──► L2-Card: Single-layer 14px tactile card (--surface-bevel-inner / surfaceRaised, §2.1)
+│    ├─ Composer ──► L2-Card: Single-layer 20px tactile card (--surface-bevel-inner / surfaceRaised, §2.1)
 │    │               Uniform 1px border + interior 1px top catchlight + subtle --composer-float
-│    ├─ User Message Bubble ──► L2-Bubble: Neutral matte fill (--surface-user-bubble, 14px radius, 1px hairline border)
+│    ├─ User Message Bubble ──► L2-Bubble: Neutral matte fill (--surface-user-bubble, 18px radius)
 │    ├─ Primary Sidebar CTA (`+ New chat`, `<- Back`) & Active Selected Row ──► L2-Keycap (8px radius)
 │    └─ Resting rows / auxiliary buttons / inner composer chips / topbar icons ──► Flat Borderless
 └─ 5. Ephemeral Floating Layer (Menu, Popover, Tooltip, Dialog, Bottom Sheet)
@@ -171,7 +171,9 @@ Surface role?
 | `--surface-shell` (`chrome`) | L0 Outer shell (Topbar, 44px Rail, mobile floor) | `#F1F2F4` | `#0B0B0D` |
 | `--surface-sidebar` (`sidebar`) | L0.5 Secondary docked left-rounded `14px` sidebar | `#F6F6F8` | `#101013` |
 | `--surface-well` (`canvas`) | L1 Flush-docked left-rounded `14px` primary workspace canvas | `#FBFCFD` | `#16171A` |
-| `--surface-code-well` (`codeBackground`) | L1 Code, Diff, Inline Visualize & grouped Settings well | `#F5F6F8` | `#101114` |
+| `--surface-code-well` (`codeBackground`) | L1 Code, Diff & Inline Visualize well | `#F5F6F8` | `#101114` |
+| `--surface-page` (`chrome`) | L1 Floor of a page made of cards: Settings, Usage, Inbox detail, Fleet, Bot inspector. Threads and chats keep `--surface-well` | `#F1F2F4` | `#0B0B0D` |
+| `--surface-card` | L2 Card on `--surface-page`. Lighter than its floor in both themes, no border, no shadow, `--radius-card` | `#FDFDFE` | `#24262C` |
 | `--surface-bevel-outer` (`surface`) | L2 Recessed card / segmented control track | `#EFF1F5` | `#24262C` |
 | `--surface-bevel-inner` (`surfaceRaised`) | L2 Single-layer Composer & elevated tactile surfaces | `#FDFDFE` | `#2B2E35` |
 | `--surface-user-bubble` (`surface`) | L2 User utterance bubble | `#EFF1F5` | `#24262C` |
@@ -210,7 +212,8 @@ All six built-in palettes share the neutral chrome/sidebar/overlay/ink tokens in
 | `--fg-on-primary` | `#FFFFFF` | `#15171B` | `17.94:1` (on `#15171B`) | `16.03:1` (on `#F1F2F5`) | AAA |
 | `--fg-secondary` / `--fg-muted` | `#363E49` | `#BCC2CF` | `10.53:1` / `8.48:1` (`rowSelected`) | `10.03:1` / `6.47:1` | AAA / AA+ |
 | `--fg-faint` (`--ink-faint`) | `#555E6B` | `#9BA3B3` | `6.39:1` / `5.15:1` (`rowSelected`) | `7.07:1` / **`4.56:1`** | AA (min `4.56:1`) |
-| `--signal-needs` (Stock `accent`) | `#115EA6` | `#83C1FF` | `6.44:1` / `5.19:1` | `9.42:1` / `6.08:1` | AA |
+| `--signal-needs` (`warningForeground`) | `#9A4708` | `#FCD34D` | `6.24:1` / `5.02:1` | `12.43:1` / `8.02:1` | AA |
+| `--signal-unread`, `--fg-link`, `--goat2-focus-ring` (Stock `accent`) | `#115EA6` | `#83C1FF` | `6.44:1` / `5.19:1` | `9.42:1` / `6.08:1` | AA |
 | `--signal-danger` | `#B51D2B` | `#FF7B86` | `6.44:1` / `5.19:1` | `7.19:1` / `4.64:1` | AA |
 | `--signal-success` *(telemetry/badge only)* | `#0F6D43` | `#6EE7B7` | `6.22:1` / `5.01:1` | `11.76:1` / `7.59:1` | AA / AAA |
 | `--signal-warning` *(telemetry/badge only)* | `#9A4708` | `#FCD34D` | `6.24:1` / `5.02:1` | `12.43:1` / `8.02:1` | AA / AAA |
@@ -218,6 +221,26 @@ All six built-in palettes share the neutral chrome/sidebar/overlay/ink tokens in
 - **Zero Extra Opacity on Dark Faint / Danger:** Dark `--fg-faint` (`#9BA3B3`, `4.56:1` on `#363940` overlay) and `--signal-danger` (`#FF7B86`, `4.64:1` on `#363940`) sit right above the `4.5:1` AA floor; never apply additional `opacity` reduction to them on overlays. Light `--fg-faint` locks `#555E6B` (superseding the earlier `#5B6472` draft for a `5.15:1` margin on `rowSelected`).
 - **Selected-Row Promotion Rule:** Inside `--surface-row-selected`, promote timestamps and secondary metadata one step from `--fg-faint` to `--fg-muted` so contrast stays comfortably above `5:1` in both themes.
 - **Retired State Hues:** Never use green or red for thread completion/failure status dots (`--color-done` / `--color-decide` are retired). `--signal-success` and `--signal-warning` are permitted only for Fleet machine health telemetry and explicit semantic status badges (`INV-01`, `INV-08`), and `--signal-warning` for the context usage ring and meter close to compaction. `--signal-warning` also mixes the frame and bar of the Settings remote-machine state (§6.2).
+
+---
+
+### 2.3 Corner Radius Scale (owner 2026-12-24)
+
+One scale for every surface. New code uses the token, never a literal between two steps. The person's corner setting in Appearance keeps scaling these tokens.
+
+| Token | Value | Use |
+|---|---|---|
+| `--radius-mark` | `6px` | Badges, key hints, inline code, the thumb of a segmented control (`7px` optical) |
+| `--radius-control` | `10px` | Buttons, inputs, selects, segmented tracks, one-line rows, menu rows |
+| `--radius-row` | `12px` | Two-line list rows |
+| `--radius-menu` | `14px` | Menus and popovers (`4px` padding, so rows are `10px`), the docked well |
+| `--radius-card` | `16px` | Cards, dialogs, the floating details card |
+| `--radius-bubble` | `18px` | The person's message, bot bubbles (`6px` where two bubbles touch) |
+| `--radius-composer` | `20px` | Composer and whatever is attached to it |
+
+- **No new capsules.** Full rounding is for the send button, switches, avatars, status dots and bot faces. Labelled buttons, chips, tabs and filters use `--radius-control`. A state or a plain fact (Connected, Daily at 08:30, This computer) is quiet text without a fill or border, with a dot when the state has a colour, and a failure also colours its words.
+- **One segmented control.** Every choice of one among a few uses the shared segmented component: track `--segment-track` (`#E0E4EB` / `#1C1E23`) without a border, thumb `--segment-thumb` (`#FDFDFE` / `#363940`) without a shadow.
+- **One selected row.** Threads, bots, settings, inbox and every other list mark the chosen row with `--surface-row-selected` alone: no border, no shadow, no white keycap. A row on a card, the composer or another raised surface uses `--raised-row-selected`, a tint of the ink, because in dark the floor token is the card's own colour. The chosen row is always the most visible one.
 
 ---
 
@@ -272,7 +295,7 @@ Never stack two `inset` box shadows (which clips the top rim). Place a uniform 4
 }
 
 .goat2-composer-card {
-  border-radius: 14px;
+  border-radius: var(--radius-composer); /* 20px */
   background-color: var(--surface-bevel-inner);
   border: 1px solid var(--border-bevel-inner);
   box-shadow:
@@ -288,8 +311,8 @@ Resting rows reserve `border: 1px solid transparent` so transitioning to the sel
 | Verdict | Surface | Rule |
 |---|---|---|
 | **YES 1** | Flush-Docked Left-Rounded `14px` Nested Sheets (Rail -> Sidebar -> Well) | `0px` outer margin (`§3.1`), 3-step tonal stepping (`§2.1`), double bottom-left `14px` curve with matched wedge, `1px` top (`--well-rim-top`) & left (`--well-rim`) rim, concentric `8px` `Terminals` tray (`14 - 6`), zero bottom merge-fade, zero shadows/filters |
-| **YES 2** | Single-Layer Tactile Composer Card (`14px`) | Uniform `1px` rim + interior top catchlight + `--composer-float`, `20px` bottom offset (no double border) |
-| **YES 3** | User Message Bubble (`14px`) | `--surface-user-bubble` + uniform `1px` hairline rim |
+| **YES 2** | Single-Layer Tactile Composer Card (`20px`) | Uniform `1px` rim + interior top catchlight + `--composer-float`, `20px` bottom offset (no double border) |
+| **YES 3** | User Message Bubble (`18px`) | `--surface-user-bubble`, no rim |
 | **YES 4** | Unified Pane Resize Handles (4 types) | `8–10px` hit zone. Split dividers and pane rails answer at `0ms`; the sidebar seam keeps its `55ms` intent delay + `90ms` ease (§8.2) |
 | **YES 5** | Primary Sidebar CTAs (`+ New chat`, `<- Back`) & Active Selected Row | `8px` tactile keycap (`KEYCAP-DEPTH-01`) |
 | **NO 1** | Agent Prose Responses | Open flat canvas; zero card boxes, backgrounds, or shadows |
@@ -339,7 +362,7 @@ The `44px` rail renders pure monochrome `1.75px` SVGs (plus the main bot `@goat2
   3. **Bottom `Threads N ^` Collapsible Shelf Button** — clickable shelf footer at `z-index: 30` (collapsed by default, persisted per user), showing settled/idle threads.
   4. **`Cloud`** — after the thread sections and only while cloud sessions exist: what needs a person, what works, then the rest. Two-line rows, provider filter only with two or more providers. Opening a row never wakes a session.
   - **No fake `Recent` section.**
-- **Strict 2-Line Row Truncation (`ROW-TRUNCATE-01`):** Every thread row renders exactly two single-line truncated rows (`min-w-0 truncate`): Line 1 (`13px`, leading `@goat2/provider-icons` SVG, title, status/age/hover actions, blue needs-you dot) + Line 2 (`12px`, project folder, origin/PR badge, remote machine indicator). Never wrap titles to 2 lines and never add a 3rd preview line.
+- **Strict 2-Line Row Truncation (`ROW-TRUNCATE-01`):** Every thread row renders exactly two single-line truncated rows (`min-w-0 truncate`): Line 1 (`13px`, leading `@goat2/provider-icons` SVG, title, status/age/hover actions, amber needs-you dot or blue unread dot) + Line 2 (`12px`, project folder, origin/PR badge, remote machine indicator). Never wrap titles to 2 lines and never add a 3rd preview line.
 
 ### 4.4 Bot Right Inspector (`292px`)
 
@@ -347,7 +370,7 @@ The `44px` rail renders pure monochrome `1.75px` SVGs (plus the main bot `@goat2
 - **Tabs:** Centered neutral segmented pill (`Home` / `Library`, `FE-COLOR-RESTRAINT-01`).
 - **Empty-Section Collapse:** Omit empty `Tasks` / `Routines` blocks completely; when zero exist, render a single compact `+ New routine` action link.
 - **Onboarding Banner:** At most one compact dismissible single-line inline banner (disappears immediately when dismissed).
-- **Computers & Library:** Render `Computers` inside one `--surface-code-well` container (`10px` radius, `1px` internal row dividers) showing at most 3 rows + `Show more` / `Manage machines`. `Library` uses an inline search bar + neutral `All · Media · Files` filter pills + date-grouped list (`Today`, `This week`, `Older`).
+- **Computers & Library:** Render `Computers` inside one `--surface-card` container (`--radius-card`, `1px` internal row dividers) showing at most 3 rows + `Show more` / `Manage machines`. `Library` uses an inline search bar + neutral `All · Media · Files` filter pills + date-grouped list (`Today`, `This week`, `Older`).
 
 ---
 
@@ -357,7 +380,7 @@ The `44px` rail renders pure monochrome `1.75px` SVGs (plus the main bot `@goat2
 
 Threads and Bots share **one** unified composer component (`ComposerSurface` / `V1ThreadComposer`). Bots hide only the thread-specific permission slot.
 
-- **Card Geometry:** Single-layer `14px` (`var(--well-radius)`) card (`--surface-bevel-inner` / `surfaceRaised`, `§2.1`), uniform `1px` border (`--border-bevel-inner`), interior `1px` top catchlight, subtle `--composer-float`, floating `20px` above the bottom edge at `z-index: 30`. Attached banners share `var(--well-radius)` (zero `16px`/`14px` shoulder mismatch) and context strips render as a borderless `10px` recessed tray. Never wrap in a second outer frame.
+- **Card Geometry:** Single-layer `20px` (`var(--radius-composer)`) card (`--surface-bevel-inner` / `surfaceRaised`, `§2.1`), uniform `1px` border (`--border-bevel-inner`), interior `1px` top catchlight, subtle `--composer-float`, floating `20px` above the bottom edge at `z-index: 30`. Attached banners share `var(--radius-composer)` (zero shoulder mismatch) and context strips render as a borderless `10px` recessed tray. Never wrap in a second outer frame.
 - **Two-Row Layout:** Row 1 = editor (resting height 1 line, grows with content); Row 2 = frozen control bar.
 - **Frozen Control Order (composer controls v23, Wave 5E `#6332`, `PHIL-02`/`PHIL-06`):**
   - **Left:** `[+]` -> `[permission icon]` *(thread-only, icon alone, no `Full access` text)*
@@ -366,12 +389,12 @@ Threads and Bots share **one** unified composer component (`ComposerSurface` / `
 - **Compact Footer Spacing:** Outer padding `ps-1.25 pe-1.5 pb-1.25` (`5/6/5px`), left group `gap-0`, right group `ms-0 gap-0.5`, inner controls `gap-0.75 px-1 h-[26px]` (icon buttons `24px`, borderless at rest, flat `:hover` tint).
 - **2-Line Description Menus, Pickers & Effort Controls (Wave 3D `#6276`, Wave 5E `#6332`):**
   - 2-line option rows (runtime mode menu, composer pickers, model/option menus) align onto a fixed **`16px` left icon gutter**, vertically aligned **`13px` semibold Title** (`--fg-primary`) + **`12px` muted Description** (`--fg-muted`, `leading-[1.4]`). A flat menu row marks its choice with a right-aligned checkmark (`✓`). A row that already shows a selected fill (the model picker list, pickers, lists) carries no checkmark (`PHIL-01`).
-  - Menus and popovers follow concentric **`12px` outer / `4px` padding / `8px` row** geometry (`INV-05`) and **`:focus-visible`-only** focus rings (never sticking focus rings onto mouse clicks).
+  - Menus and popovers follow concentric **`14px` outer / `4px` padding / `10px` row** geometry (`INV-05`) and **`:focus-visible`-only** focus rings (never sticking focus rings onto mouse clicks).
   - Reasoning effort uses one full-bodied concentric slider (`EffortSliders.tsx`, `PHIL-03`). It is horizontal in the compact effort popover and a vertical fader on the picker tray, with Claude `Ultracode` as its top stop and the circular Persistent (`∞`) switch beside it (`PHIL-05`). Wave 5E retired `EffortSegmentedControl`.
 
 ### 5.2 New Chat Empty State & `NEW-CHAT-MODEL-01`
 
-- **Compact `NewThreadToolbar`:** Displays the **GOAT logo SVG** centered directly above `What should we build in [project v] ?`, optional `or start without a project`, the unified composer card, and the compact sub-tray (`This machine v · Local v · branch v`). Preserve existing project/branch/machine behavior 100%.
+- **Compact `NewThreadToolbar`:** Displays the **GOAT bot face** (`@goat2/bot-face`, `72px`) centered above `What do you need done in [project v]?` (`22px / 30px`, `600`), optional `or start without a project`, the unified composer card, and the compact sub-tray (`This machine v · Local v · branch v`). The tray stays one attached strip, never a row of chips. The floating details card stays. Preserve existing project/branch/machine behavior 100%.
 - **Last-Used Model Persistence (`NEW-CHAT-MODEL-01`):** Every send or model/effort change persists `lastUsedModelSelection` (`providerInstanceId`, `modelId`, `effort`). Opening `+ New chat` immediately selects the last-used model and effort. If that model is unavailable or disabled, fall back automatically to the default model of the first healthy connected provider. Never present a blank/unselected model picker.
 
 ---
@@ -431,7 +454,7 @@ Memory runs inside the unified `Memory & Storage` Settings surface (avoiding dup
 | Root Interface Base (`DEFAULT_INTERFACE_FONT_SIZE` target) | `14px` | `1.5` | `400` | Compact instrument scale (`origin/goat2` ships `16px` until Phase 02) |
 | Chrome, Menus & `40px` Topbar Breadcrumb | `13px` | `18px` | `400` / `500` (`600` KO) | Project muted `400`, title ink `500`, unified across all menus & context fallbacks |
 | Pinned Launch Fold Header (`N threads · M running`) | **`12px` (floor)** | `16px` | `500` | Strict 1-line `min-w-0 truncate`, `shrink-0` dots |
-| Sidebar Thread Row (Title / Meta) | `13px` / `12px` | `18px` / `16px` | `500` (`600` active/unread) / `400` | Strict 2-line truncation (`ROW-TRUNCATE-01`) |
+| Sidebar Thread Row (Title / Meta) | `13px` / `12px` | `18px` / `16px` | `600` (`400` muted while running) / `400` `--fg-faint` | Strict 2-line truncation (`ROW-TRUNCATE-01`). Unread shows the `--signal-unread` dot |
 | Chat Prose (Agent & User) | `15px` | `1.65` (KO) / `1.6` (EN) | `400` | `--chat-content-max-width`: `52rem` (`728px` at `14px` root; `832px` at shipped `16px` root; `wide: 72rem` = `1008px`/`1152px`, `full: 100%`), `text-wrap: pretty` |
 | Inline Code (`:not(pre) > code`) | `12.5px` | `1.45` | `400` | `--surface-code-well` + `1px` inset border, `6px` radius |
 | Work Logs & Tool Call Rows | `12px` | `1.55` | `400` (tool `500`) | Open flat canvas, `tabular-nums` |
@@ -481,7 +504,7 @@ Full motion choreography lives in [docs/MOTION.md](docs/MOTION.md). Binding rule
   - Assistant prose preserves single line breaks and keeps single tildes literal (`singleTilde: false`; `~~double~~` still strikes).
   - Tables: `12.5–13px`, `1px solid var(--border-subtle)`, `3.5%` neutral header tint with `600` weight.
   - Blockquotes & Alerts: full `1px solid var(--border-subtle)` border + subtle `4–6%` flat surface + leading icon/label — **zero `border-s-2` side stripes** (`FE-SIDE-ACCENT-01`).
-  - Links: `--signal-needs` with persistent subtle underline (`42%` opacity -> `100%` on `:hover`).
+  - Links: `--fg-link` with persistent subtle underline (`42%` opacity -> `100%` on `:hover`).
   - **Unified Inline Thread Reference Chips (`INLINE-THREAD-REF-01`, Desktop + Mobile Parity):** Thread and conversation references across the composer input, sent user messages, and assistant chat markdown render with ONE unified neutral carbon/OLED inline pill (`<ContextChip kind="thread">`, `h-[1.4em]`, `rounded-[6px]`, `px-[0.42em]`, `gap-[0.3em]`, `max-w-[min(24rem,100%)]`, `--surface-code-well` fill, `1px` `--border-bevel-inner`, pure monochrome ink + `MessagesSquareIcon` in `--fg-muted`, `0ms` hover enter / `90ms` leave) — never borderless chromatic blue/teal links and never tall iconless line-breaking boxes. Mobile (`composerChipPresentation.ts`, `enrichedLinkPresentation.ts`, `useEnrichedLinkVariants.ts`) matches Desktop with the same neutral monochrome pill and `messages-square` icon.
 - **Unified Code Well & WCAG AA Syntax / Diffs:**
   - All code blocks, shell blocks, and diffs share `--surface-code-well` (`§2.1`: `#F5F6F8` Light / `#101114` Dark, `1px` `--border-subtle`, `10px` radius). The shipped dark syntax theme (`goat-dark`, `apps/web/src/lib/readableSyntaxTheme.ts`) lifts every color to `>= 4.5:1` against luminance 0.037, above every dark code surface; the table lists the reference hues.

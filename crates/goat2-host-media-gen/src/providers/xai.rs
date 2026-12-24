@@ -70,6 +70,9 @@ pub async fn run_image(
     if let Some(res) = &req.resolution {
         body["resolution"] = json!(res);
     }
+    if let Some(quality) = &req.quality {
+        body["quality"] = json!(quality);
+    }
 
     let resp = client
         .post(&endpoint)

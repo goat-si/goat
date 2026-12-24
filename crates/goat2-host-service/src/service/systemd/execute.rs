@@ -136,7 +136,8 @@ pub(super) fn execute(
             }
             let original = snapshot_unit(&ctx.unit_path, dir)?;
             ctx.verify_loaded()?;
-            ctx.prerequisites()?;
+            // Lingering is only needed to run a service, never to remove one.
+            ctx.run("systemctl", &["--user", "show-environment"])?;
             ctx.mutate("stop")?;
             ctx.mutate("disable")?;
             ctx.unchanged(&original.body)?;

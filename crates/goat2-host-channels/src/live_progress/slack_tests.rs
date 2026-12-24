@@ -18,7 +18,7 @@ use crate::slack::tools::SlackToolIo;
 use crate::slack_agent::live::{SlackLive, SlackLiveState, SlackMessage};
 use crate::slack_transport::{SlackTransport, TransportSlot};
 use crate::unified_manager::now_ms;
-use crate::unified_runtime::{UnifiedChannelInboundSink, UnifiedInboundMessage};
+use crate::unified_runtime::{OnAccepted, UnifiedChannelInboundSink, UnifiedInboundMessage};
 
 const CONNECTION: &str = "slack-acme";
 const TEAM: &str = "T000000001";
@@ -176,7 +176,11 @@ struct Host {
 
 #[async_trait]
 impl UnifiedChannelInboundSink for Host {
-    async fn deliver_inbound(&self, _: UnifiedInboundMessage) -> Result<ThreadId, String> {
+    async fn deliver_inbound(
+        &self,
+        _: UnifiedInboundMessage,
+        _: OnAccepted<'_>,
+    ) -> Result<ThreadId, String> {
         Err("not asked here".into())
     }
     async fn is_thread_running(&self, thread: &ThreadId) -> bool {

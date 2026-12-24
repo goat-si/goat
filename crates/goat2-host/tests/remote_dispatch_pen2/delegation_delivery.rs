@@ -187,6 +187,7 @@ async fn local_launch_restart_case(strip_completion_seq: bool) {
                     workspace_strategy: None,
                     message: Some("Long work".into()),
                     notify_on_completion: Some(true),
+                    linked: None,
                     report_delivery: None,
                     client_request_id: Some("launch-before-restart".into()),
                     bot_work_kind: None,

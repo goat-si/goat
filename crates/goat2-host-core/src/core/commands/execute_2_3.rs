@@ -893,14 +893,8 @@ pub(super) async fn execute_3(
             expected_queue_revision,
             ..
         } => {
-            if crate::bot::registry::bot_of_thread(host, &thread_id)
-                .is_some_and(|b| b.archived_at.is_some())
-            {
-                return Err(command_error(
-                    Reason::NotAllowed,
-                    "this bot is archived; restore it before resuming its queue",
-                )
-                .into());
+            if let Some(why) = queue_closed(host, &thread_id) {
+                return Err(command_error(Reason::NotAllowed, why).into());
             }
             ask(host, &thread_id, |reply| Msg::HoldQueue {
                 held: false,

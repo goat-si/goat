@@ -142,7 +142,7 @@
     <string name="b22_memory_source_indexing">색인 중</string>
     <string name="b22_memory_source_error">오류</string>
     <string name="b22_memory_source_missing">없음</string>
-    <string name="b22_memory_never">보관 안 함</string>
+    <string name="b22_memory_never">없음</string>
     <string name="b22_memory_history_entries">이전 기록</string>
     <string name="b22_memory_reverted">되돌림</string>
     <string name="b22_memory_diff_show">변경 내용 보기</string>

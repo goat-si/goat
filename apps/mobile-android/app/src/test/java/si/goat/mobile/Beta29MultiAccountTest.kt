@@ -53,7 +53,6 @@ import si.goat.mobile.features.threads.maskProviderEmail
 import si.goat.mobile.features.threads.normalizeProviderAccent
 import si.goat.mobile.features.threads.providerInstanceDisplayName
 import si.goat.mobile.features.threads.detail.ComposerCompactModelTrigger
-import si.goat.mobile.features.threads.detail.ComposerModelChip
 import si.goat.mobile.features.threads.detail.ModelPickerProviderTab
 import si.goat.mobile.features.threads.detail.ModelPickerStage
 import si.goat.mobile.features.threads.detail.ModelPickerState
@@ -209,24 +208,25 @@ class Beta29MultiAccountTest {
     // ---- Layer 3: picker state ----
 
     @Test
-    fun accountsWithOneNameKeepTheirOwnTabAndModels() {
+    fun accountsWithOneNameShareATabAndKeepTheirOwnModels() {
         val models = catalog(provider("codex", "codex", "Team"), provider("codex-2", "codex", "Team", models = listOf("gpt-6.3-astra", "gpt-6-luna")))
         val tabs = ModelPickerState.dockTabs(models).filterIsInstance<ModelPickerProviderTab.Provider>()
-        assertEquals(listOf("codex", "codex-2"), tabs.map { it.key })
-        assertEquals(listOf("Team", "Team"), tabs.map { it.name })
+        assertEquals(listOf(ModelPickerProviderTab.Provider("codex", "Codex")), tabs)
         val state = ModelPickerState.open(select(models.of("codex-2"))).openModelList()
-        assertEquals("codex-2", (state.activeTab(models) as ModelPickerProviderTab.Provider).key)
+        assertEquals("codex-2", state.activeAccount(models, "codex")?.providerInstanceId)
         assertEquals(2, state.visibleModels(models).size)
-        assertEquals(listOf("codex"), state.selectTab(tabs.first()).visibleModels(models).map { it.providerInstanceId })
+        assertEquals(listOf("codex"), state.selectAccount(models.of("codex")).visibleModels(models).map { it.providerInstanceId })
         assertEquals(2, ModelPickerState.groups(models, "").size)
     }
 
     @Test
-    fun aRenamedAccountKeepsTheChosenTab() {
+    fun aRenamedAccountStaysChosen() {
         val before = catalog(*twoCodex)
-        val state = ModelPickerState.open(select(before.of("codex"))).openModelList().selectTab(ModelPickerProviderTab.Provider("work", "work"))
+        val state = ModelPickerState.open(select(before.of("codex"))).openModelList().selectAccount(before.of("work"))
         val after = catalog(twoCodex[0], provider("work", "codex", "Office"), twoCodex[2])
-        assertEquals(ModelPickerProviderTab.Provider("work", "Office"), state.activeTab(after))
+        assertEquals(ModelPickerProviderTab.Provider("codex", "Codex"), state.activeTab(after))
+        assertEquals("Office", state.activeAccount(after, "codex")?.provider)
+        assertEquals("Search Office models", state.searchPlaceholder(after))
     }
 
     @Test
@@ -236,7 +236,7 @@ class Beta29MultiAccountTest {
         val lent = checkNotNull(ComposerModelOption.resolve(models, selection.modelId, selection.providerInstanceId))
         assertEquals("codex-2", lent.providerInstanceId)
         assertNull(lent.accountIn(selection))
-        assertEquals("codex", (ModelPickerState.open(selection).openModelList().activeTab(models) as ModelPickerProviderTab.Provider).key)
+        assertEquals("codex", ModelPickerState.open(selection).openModelList().activeAccount(models, "codex")?.providerInstanceId)
         assertNotNull(lent.accountIn(select(lent)))
         assertEquals("the chosen account's own name", "Codex", models.accountOf(selection)?.provider)
         val gone = models.filterNot { it.providerInstanceId == "codex" }.map { it.copy(isUnavailable = true) }
@@ -307,7 +307,7 @@ class Beta29MultiAccountTest {
                             leading = { Box(Modifier.size(48.dp)) }, field = {}, action = { Box(Modifier.size(48.dp)) }, expanded = expanded,
                             rail = {
                                 val chip = Modifier.weight(1f, fill = false)
-                                if (expanded) ComposerModelChip(select(long).copy(effort = "Extra High"), long, {}, chip) else ComposerCompactModelTrigger(select(long), long, true, {}, chip)
+                                ComposerCompactModelTrigger(select(long), long, true, {}, chip)
                                 Box(Modifier.size(48.dp).onGloballyPositioned { microphone = it.size.width })
                             },
                         )
@@ -325,7 +325,7 @@ class Beta29MultiAccountTest {
         val screen = Beta25TestScreen {
             GoatNativeTheme {
                 PickerModelStage(
-                    models = models, picker = state, onSelectTab = { state = state.selectTab(it) }, onQueryChange = { state = state.updateQuery(it) },
+                    models = models, picker = state, onSelectTab = { state = state.selectTab(it) }, onSelectAccount = { state = state.selectAccount(it) }, onQueryChange = { state = state.updateQuery(it) },
                     onBack = {}, onChoose = { state = state.chooseModel(it) }, onEffort = {}, onMode = {}, onRuntimeMode = {}, onTogglePersistent = {},
                     onToggleShowLegacy = {}, onToggleManageHidden = {}, onToggleHidden = {}, onToggleFavorite = {},
                 )
@@ -335,17 +335,18 @@ class Beta29MultiAccountTest {
     }
 
     @Test
-    fun theAccountBarNamesTheAccountAndSwitchesToItsSibling() {
+    fun theAccountMenuNamesTheAccountAndSwitchesToItsSibling() {
         val models = catalog(*twoCodex)
         stageTwo(models, ModelPickerState.open(select(models.of("work"))).openModelList()) { state ->
-            assertTrue(texts().toString(), has("w•••@goat.si · ChatGPT Pro"))
-            click("Use account Codex")
-            assertEquals("codex", (state().activeTab(models) as ModelPickerProviderTab.Provider).key)
-            assertTrue(texts().toString(), has("j•••@goat.si"))
+            click("work · w•••@goat.si")
+            assertTrue("the menu also says the plan", has("w•••@goat.si · ChatGPT Pro"))
+            click("j•••@goat.si")
+            assertEquals("codex", state().activeAccount(models, "codex")?.providerInstanceId)
+            assertTrue(texts().toString(), has("Codex · j•••@goat.si"))
             assertFalse("a raw address is never drawn", texts().any { "jun@goat.si" in it || "work@goat.si" in it })
         }
         stageTwo(models, ModelPickerState.open(select(models.of("claudeAgent"))).openModelList()) {
-            assertFalse("one account needs no bar", texts().any { "•••" in it })
+            assertFalse("one account needs no menu", texts().any { "•••" in it })
         }
     }
 
@@ -356,7 +357,7 @@ class Beta29MultiAccountTest {
         stageTwo(models, open.updateQuery("gpt")) {
             assertTrue(has("GPT-6.3-ASTRA, Codex"))
             assertTrue(has("GPT-6.3-ASTRA, work"))
-            assertEquals("tab and row pill", 2, texts().count { it == "work" })
+            assertEquals("the row pill, the tab says Codex", 1, texts().count { it == "work" })
         }
         stageTwo(models, open.updateQuery("opus")) {
             assertEquals("a single account has a tab and no pill", 1, texts().count { it == "Claude" })
@@ -375,8 +376,7 @@ class Beta29MultiAccountTest {
         for ((option, expected) in listOf(work to 1, claude to 0)) {
             val name = option.provider
             assertEquals(expected, shown(option) { PickerEffortStage(option, ModelPickerState.open(it), {}, {}, {}, {}, {}) }.count { it == name })
-            assertEquals(expected, shown(option) { ComposerModelChip(it, option, {}) }.count { it == name })
-            assertEquals(expected, shown(option) { ComposerCompactModelTrigger(it, option, true, {}) }.count { it == name })
+            assertEquals("the composer shows its logo, and TalkBack reads the name", 0, shown(option) { ComposerCompactModelTrigger(it, option, true, {}) }.count { it == name })
         }
         val screen = Beta25TestScreen { GoatNativeTheme { ComposerCompactModelTrigger(select(work), work, true, {}) } }
         try { assertTrue(screen.has("Model GPT-6.3-ASTRA, work. Change model and effort")) } finally { screen.close() }

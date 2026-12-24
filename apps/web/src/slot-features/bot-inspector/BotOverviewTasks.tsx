@@ -80,8 +80,8 @@ function TaskStatusGlyph({ bucket, still }: { readonly bucket: BotTaskBucket; re
         style={{ alignItems: "center", display: "inline-flex", flexShrink: 0, height: 14, justifyContent: "center", width: 14 }}
       >
         <svg width="14" height="14" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: 0 }}>
-          <circle cx="8" cy="8" r="6" fill="none" stroke="var(--goat2-accent-blue, #0169CC)" strokeWidth="1.75" style={{ opacity: 0.3 }} />
-          <circle cx="8" cy="8" r="3.5" fill="var(--goat2-accent-blue, #0169CC)" />
+          <circle cx="8" cy="8" r="6" fill="none" stroke="var(--signal-needs)" strokeWidth="1.75" style={{ opacity: 0.3 }} />
+          <circle cx="8" cy="8" r="3.5" fill="var(--signal-needs)" />
         </svg>
       </span>
     );
@@ -317,7 +317,7 @@ export function BotOverviewTasks({
             const label = [still ?? rowLabel(card, bucket), deliverablesText(card)].filter(Boolean).join(" · ");
             const metaColor =
               bucket === "needs_you"
-                ? "var(--goat2-accent-blue, #0169CC)"
+                ? "var(--signal-needs)"
                 : bucket === "failed"
                   ? "var(--goat2-danger, #D83A3A)"
                   : "var(--goat2-muted, #5D5D5D)";
@@ -378,14 +378,12 @@ export function BotOverviewTasks({
                       {peerName ? (
                         <HintTooltip label={peerName}>
                         <span
-                            className="bh-chip"
-                            data-tone="compact"
-                            data-chrome-chip="machine"
+                            className="bh-fact"
                             data-task-peer=""
                             style={{ maxWidth: 124 }}
                           >
                             <ComputerChromeIcon size={12} />
-                            <span className="bh-chip-text">{peerName}</span>
+                            <span className="bh-fact-text">{peerName}</span>
                           </span>
                       </HintTooltip>
                       ) : null}

@@ -47,6 +47,16 @@ impl FaceLayer {
         self.points.extend([x as f32, y as f32]);
     }
 
+    /// Whether the way from the last point to this one goes back along the way to the last point.
+    pub(crate) fn turns_back(&self, x: f64, y: f64) -> bool {
+        let Some([before_x, before_y, last_x, last_y]) = self.points.last_chunk().copied() else {
+            return false;
+        };
+        let [before_x, before_y] = [before_x, before_y].map(f64::from);
+        let [last_x, last_y] = [last_x, last_y].map(f64::from);
+        (last_x - before_x) * (x - last_x) + (last_y - before_y) * (y - last_y) < 0.0
+    }
+
     /// The points added since the last contour ended.
     fn open_contour(&mut self) -> &mut [[f32; 2]] {
         let start = self.ends.last().map_or(0, |&end| usize::from(end));
@@ -59,6 +69,12 @@ impl FaceLayer {
 
     /// Ends the contour and makes it run clockwise on screen.
     pub(crate) fn close(&mut self) {
+        self.close_above(0.0);
+    }
+
+    /// Ends the contour like [Self::close], or forgets it when its area is below the least one.
+    pub(crate) fn close_above(&mut self, least: f64) {
+        let start = self.ends.last().map_or(0, |&end| usize::from(end));
         let contour = self.open_contour();
         let mut area = 0.0;
         let mut last = contour.last().copied().unwrap_or_default().map(f64::from);
@@ -67,16 +83,14 @@ impl FaceLayer {
             area += last[0] * point[1] - point[0] * last[1];
             last = point;
         }
+        if area.abs() < 2.0 * least {
+            self.points.truncate(start * 2);
+            return;
+        }
         if area < 0.0 {
             contour.reverse();
         }
         self.ends.push((self.points.len() / 2) as u16);
-    }
-
-    /// Forgets the points added since the last contour ended.
-    pub(crate) fn drop_contour(&mut self) {
-        let start = self.ends.last().map_or(0, |&end| usize::from(end));
-        self.points.truncate(start * 2);
     }
 
     /// Copies the last contours of another layer.
@@ -213,7 +227,7 @@ mod tests {
         assert_eq!(layer.ends, [3, 6]);
 
         layer.add(9.0, 9.0);
-        layer.drop_contour();
+        layer.close_above(0.1);
         assert_eq!(layer.points.len(), 12);
 
         let mut near = FaceLayer::new(FaceLayerRole::Near);

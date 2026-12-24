@@ -163,7 +163,7 @@ export function ActiveRunQuitDialog({
         alignItems: "center",
         justifyContent: "center",
         padding: 20,
-        backgroundColor: "var(--goat2-backdrop)",
+        backgroundColor: "var(--goat2-backdrop-scrim)",
         zIndex: 50,
       }}
     >

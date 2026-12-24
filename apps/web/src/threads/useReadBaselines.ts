@@ -68,20 +68,29 @@ export function isThreadManuallyUnread(threadId: string): boolean {
 
 /** Marks a thread unread on this client and persists across reloads until opened or marked read. */
 export function markThreadUnread(threadId: string): void {
-  const current = ensureManualUnreadSnapshot();
-  if (current.has(threadId)) return;
-  const next = new Set(current);
-  next.add(threadId);
-  commitManualUnread(next);
+  markThreadsUnread([threadId]);
 }
 
-/** Clears a manual unread mark (called when opening the thread or running Mark all read). */
-export function clearThreadManualUnread(threadId: string): void {
+/** Marks threads unread on this client with one write. */
+export function markThreadsUnread(threadIds: Iterable<string>): void {
   const current = ensureManualUnreadSnapshot();
-  if (!current.has(threadId)) return;
   const next = new Set(current);
-  next.delete(threadId);
-  commitManualUnread(next);
+  for (const id of threadIds) next.add(id);
+  if (next.size !== current.size) commitManualUnread(next);
+}
+
+/** Clears a manual unread mark (called when opening the thread). */
+export function clearThreadManualUnread(threadId: string): void {
+  clearThreadsManualUnread([threadId]);
+}
+
+/** Clears the manual unread marks of threads with one write (Mark all read). */
+export function clearThreadsManualUnread(threadIds: Iterable<string>): void {
+  const current = ensureManualUnreadSnapshot();
+  if (current.size === 0) return;
+  const next = new Set(current);
+  for (const id of threadIds) next.delete(id);
+  if (next.size !== current.size) commitManualUnread(next);
 }
 
 /** Drops manual unread marks for threads the host no longer sends after a full card sync. */

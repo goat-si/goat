@@ -4,6 +4,7 @@ use goat2_contracts::{
     LogEvent, RequestId, RequestKind, RequestOutcome, SecretDelivery, ThreadCard, ThreadId,
     ThreadKind,
 };
+use goat2_host_ports::thread_rules::accepted_input;
 use serde_json::json;
 
 use crate::api::{Caller, ErrorCode, SurfaceError, SurfaceResult};
@@ -172,14 +173,9 @@ impl Host {
         thread: &ThreadId,
         key: &str,
     ) -> Result<Option<goat2_contracts::InputId>, Box<SurfaceResult>> {
-        Ok(self
-            .whole_log(thread)
-            .await?
-            .into_iter()
-            .find_map(|l| match l.event {
-                LogEvent::InputAccepted(i) if i.client_request_id == key => Some(i.input_id),
-                _ => None,
-            }))
+        let lines = self.whole_log(thread).await?;
+        let input = accepted_input(lines, |i| i.client_request_id == key);
+        Ok(input.map(|i| i.input_id))
     }
 
     pub fn is_caller_run_active(&self, caller: &Caller) -> bool {

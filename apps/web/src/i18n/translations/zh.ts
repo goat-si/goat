@@ -34,6 +34,7 @@ import ns_context from "./zh/context.json";
 import ns_contextUsage from "./zh/contextUsage.json";
 import ns_cua from "./zh/cua.json";
 import ns_desktop from "./zh/desktop.json";
+import ns_desktop_sandbox from "./zh/desktop.sandbox.json";
 import ns_details from "./zh/details.json";
 import ns_devImport from "./zh/devImport.json";
 import ns_deviceAuth from "./zh/deviceAuth.json";
@@ -55,6 +56,7 @@ import ns_hosted from "./zh/hosted.json";
 import ns_inbox from "./zh/inbox.json";
 import ns_lineage from "./zh/lineage.json";
 import ns_liveVoiceOrb from "./zh/liveVoiceOrb.json";
+import ns_marks from "./zh/marks.json";
 import ns_mcpApp from "./zh/mcpApp.json";
 import ns_mediaGen from "./zh/mediaGen.json";
 import ns_modelChip from "./zh/modelChip.json";
@@ -149,6 +151,8 @@ import ns_status from "./zh/status.json";
 import ns_terminal from "./zh/terminal.json";
 import ns_terminalPaste from "./zh/terminalPaste.json";
 import ns_terminals from "./zh/terminals.json";
+import ns_themeGuard from "./zh/themeGuard.json";
+import ns_themeStudio from "./zh/themeStudio.json";
 import ns_thread from "./zh/thread.json";
 import ns_threadDelete from "./zh/threadDelete.json";
 import ns_threadPr from "./zh/threadPr.json";
@@ -200,6 +204,7 @@ const catalog = {
   ...ns_contextUsage,
   ...ns_cua,
   ...ns_desktop,
+  ...ns_desktop_sandbox,
   ...ns_details,
   ...ns_devImport,
   ...ns_deviceAuth,
@@ -221,6 +226,7 @@ const catalog = {
   ...ns_inbox,
   ...ns_lineage,
   ...ns_liveVoiceOrb,
+  ...ns_marks,
   ...ns_mcpApp,
   ...ns_mediaGen,
   ...ns_modelChip,
@@ -315,6 +321,8 @@ const catalog = {
   ...ns_terminal,
   ...ns_terminalPaste,
   ...ns_terminals,
+  ...ns_themeGuard,
+  ...ns_themeStudio,
   ...ns_thread,
   ...ns_threadDelete,
   ...ns_threadPr,

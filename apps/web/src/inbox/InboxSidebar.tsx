@@ -22,6 +22,7 @@ import {
 import { inboxSourceAtom } from "./source";
 import "./inbox.css";
 import "../motion/microMotion.css";
+import { EmptyList } from "../components/ui/empty";
 
 export interface InboxSidebarProps {
   readonly selectedKey: string | null;
@@ -282,7 +283,7 @@ export function InboxSidebar({
           role="group"
           aria-label={t("inbox.filter.aria")}
           data-inbox-filters=""
-          className="goat2-inbox-filters"
+          className="goat2-inbox-filters goat2-segmented"
         >
           {/* Keep the last filter from wrapping onto a row by itself. */}
           {filterPairs.map((pair) => (
@@ -294,7 +295,7 @@ export function InboxSidebar({
                   data-inbox-filter={option.id}
                   aria-pressed={filter === option.id}
                   onClick={() => onFilterChange(option.id)}
-                  className="goat2-inbox-filter-btn"
+                  className="goat2-inbox-filter-btn goat2-segment"
                 >
                   {option.label}
                 </button>
@@ -344,7 +345,7 @@ export function InboxSidebar({
             </button>
           </div>
         ) : !snapshot.isLoading ? (
-          <p className="m-0 px-2 py-4 text-xs font-medium text-foreground">{t("inbox.emptyTitle")}</p>
+          <EmptyList>{t("inbox.emptyDescription")}</EmptyList>
         ) : null}
       </div>
     </aside>

@@ -671,25 +671,13 @@ pub(super) async fn deliver_local_wake(
             host.store().last_seq(thread_id),
         );
     }
-    // A completed run end is admitted under the launcher's wake admission lock and checked there,
-    // right before it is enqueued: once `thread.unwatch` answered, none reaches the launcher.
-    let admission = (status == OriginReportStatus::Completed).then(|| {
-        host.inner
-            .mesh
-            .remote_dispatch()
-            .wake_admission(launcher_thread_id)
-    });
-    let admitted = match &admission {
-        Some(lock) => Some(lock.lock().await),
-        None => None,
-    };
-    if admitted.is_some()
-        && host
-            .inner
-            .mesh
-            .remote_dispatch()
-            .local_launch_unwatched(thread_id)
-    {
+    // Every wake is admitted under the launcher's wake admission lock and checked there, right
+    // before it is enqueued: once `thread.unwatch` answered, no completed run end reaches the
+    // launcher, and once a detach did, nothing does.
+    let dispatch = host.inner.mesh.remote_dispatch();
+    let admission = dispatch.wake_admission(launcher_thread_id);
+    let admitted = admission.lock().await;
+    if dispatch.local_wake_dropped(thread_id, status == OriginReportStatus::Completed) {
         return true;
     }
     host.inner
@@ -699,7 +687,8 @@ pub(super) async fn deliver_local_wake(
         .await;
     // Only the decision and the send to the launcher's mailbox hold the admission lock: the
     // actor's answer is awaited after it, so an unwatch never waits on a busy launcher actor.
-    let sent = crate::core::commands::ask_send(host, launcher_thread_id, |tx| Msg::Wake(wake, tx));
+    let sent =
+        crate::core::commands::ask_send(host, launcher_thread_id, |tx| Msg::Wake(wake, tx), |_| {});
     drop(admitted);
     let answer = match sent {
         Ok(reply) => reply.await,

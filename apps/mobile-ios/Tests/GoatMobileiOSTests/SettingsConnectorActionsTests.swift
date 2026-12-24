@@ -5,13 +5,15 @@ import Testing
 @MainActor
 @Suite("Settings connector actions")
 struct SettingsConnectorActionsTests {
-    @Test func builtInDestinationsAreGatedIndependently() {
+    @Test func channelsOpenOnlyWhereTheirPageExists() {
         var opened: [SettingsRouteRequest] = []
+        let closed = SettingsBotConnectorsModel(load: { .noComputer }, canOpen: { _ in false }, onOpen: { opened.append($0) })
+        #expect(!closed.canOpenChannels)
+        closed.openChannels()
+        #expect(opened.isEmpty)
         let model = SettingsBotConnectorsModel(load: { .noComputer }, canOpen: { $0 == .settingsChannels }, onOpen: { opened.append($0) })
-        #expect(model.canOpenBuiltIn(platform: "slack"))
-        #expect(!model.canOpenBuiltIn(platform: "github"))
-        model.openBuiltIn(platform: "github")
-        model.openBuiltIn(platform: "slack")
+        #expect(model.canOpenChannels)
+        model.openChannels()
         #expect(opened == [SettingsRouteRequest(.settingsChannels)])
     }
 

@@ -1,0 +1,13 @@
+{
+  "desktop.sandbox.blocked": "GOAT가 샌드박스 도우미 실행을 막는 드라이브에 있어요. GOAT 폴더를 홈 폴더 같은 다른 드라이브로 옮긴 다음 거기서 여세요.",
+  "desktop.sandbox.description": "GOAT가 Chromium 샌드박스 없이 실행 중이에요. 악성 웹 페이지가 내 파일과 다른 앱에 접근할 수 있어요.",
+  "desktop.sandbox.lostInUpdate": "지난 업데이트가 설정해 둔 샌드박스 도우미를 교체했어요. 터미널에서 이 명령을 실행하세요. 그런 다음 GOAT를 종료하고 다시 여세요.",
+  "desktop.sandbox.missing": "GOAT 폴더에 샌드박스 도우미가 없어요. GOAT를 다시 다운로드하면 복구돼요.",
+  "desktop.sandbox.notSetUp": "샌드박스를 켜려면 터미널에서 이 명령을 실행하세요. 그런 다음 GOAT를 종료하고 다시 여세요.",
+  "desktop.sandbox.openPages": "웹 페이지 열기",
+  "desktop.sandbox.pageRefused": "브라우저 샌드박스가 꺼져 있어 열지 않았어요. 새로고침하면 다시 물어봐요. 설정 › 보안 및 시스템에서 샌드박스를 켤 수도 있어요",
+  "desktop.sandbox.question": "샌드박스 보호 없이 웹 페이지를 열까요?",
+  "desktop.sandbox.questionDetail": "GOAT가 Chromium 샌드박스 없이 실행 중이에요. 악성 웹 페이지가 내 파일과 다른 앱에 접근할 수 있어요. 켜는 방법은 설정 › 보안 및 시스템에 있어요. 이 질문은 한 번만 해요.",
+  "desktop.sandbox.ready": "샌드박스 도우미가 설정됐어요. GOAT를 종료하고 다시 열면 샌드박스가 켜져요.",
+  "desktop.sandbox.title": "브라우저 샌드박스가 꺼져 있어요"
+}
