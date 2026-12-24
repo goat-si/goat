@@ -290,7 +290,7 @@ struct GoatBotChatTabs: View {
         ForEach(Array(viewModel.chats.enumerated()), id: \.element.id) { index, chat in
             let selected = chat.id == viewModel.chatID
             Button {
-                viewModel.selectChat(chat.id)
+                viewModel.pickChat(chat.id)
             } label: {
                 Text(chat.title)
                     .font(.subheadline.weight(selected ? .semibold : .regular))

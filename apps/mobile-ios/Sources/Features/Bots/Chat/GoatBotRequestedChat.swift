@@ -13,12 +13,14 @@ extension GoatBotFullViewModel {
     /// message is edited, since a change of chat would drop them.
     func requestedChat(in store: BotChatTabSelectionStore) -> BotChatTabSelectionStore.Request? {
         guard let bot, loadPhase != .idle, attachmentsBeingFitted == 0, queuedEdit == nil else { return nil }
-        return store.request(forBot: bot.id, on: bot.machineID)
+        return store.request(forBot: bot.id, on: bot.machineID, screen: self)
     }
 
-    /// Shows the chat a link, a card or a list asked for. What the person typed in the chat before comes back with that chat.
+    /// Shows the chat a link, a card or a list asked for, again when the start of the screen went back to the first chat. What the person
+    /// typed in the chat before comes back with that chat.
     func openRequestedChat(from store: BotChatTabSelectionStore = .shared, notices: ThreadLinkedPromptNotices = .shared) async {
         guard let bot, let request = requestedChat(in: store) else { return }
+        if request.isShown, isShowing(request) { return }
         func listed() -> GoatBotChat? {
             chats.first { HostScopedThreadID.rawThreadID(from: $0.id) == request.conversation.threadID }
         }
@@ -36,13 +38,48 @@ extension GoatBotFullViewModel {
             }
         }
         guard let current = requestedChat(in: store), current.id == request.id else { return }
-        store.finish(request.id)
-        if let chat = listed(), chat.id != chatID {
-            holdDraft(in: store)
-            selectChat(chat.id)
+        if let chat = listed() {
+            store.markShown(request.id, on: self)
+            if chat.id != chatID {
+                holdDraft(in: store)
+                selectChat(chat.id)
+            }
+        } else {
+            store.finish(request.id)
         }
-        restoreHeldDraft(from: store)
+        bringBackText(from: store)
         if let prompt = current.prompt { show(prompt, in: notices) }
+        noteText(in: store)
+    }
+
+    /// A chat the person picks. A link's request does not take them back from it.
+    func pickChat(_ id: String, store: BotChatTabSelectionStore = .shared) {
+        releaseRequestedChat(in: store)
+        selectChat(id)
+    }
+
+    func releaseRequestedChat(in store: BotChatTabSelectionStore = .shared) {
+        if let request = requestedChat(in: store) { store.finish(request.id) }
+    }
+
+    /// After the open chat changed: its text from before, whether a link left it or the start of the screen emptied the box.
+    func bringBackText(from store: BotChatTabSelectionStore = .shared) {
+        restoreHeldDraft(from: store)
+        guard composerText.isEmpty, let request = requestedChat(in: store), request.isShown, isShowing(request) else { return }
+        composerText = request.typed
+    }
+
+    /// The message a link wrote went with a change of chat, so nothing is left to say about it.
+    func dropLinkNoticeWithoutText(in notices: ThreadLinkedPromptNotices = .shared) {
+        if composerText.isEmpty, let key = chatDraftKey, case .added? = notices.byDraftKey[key] { notices.clear(key) }
+    }
+
+    func noteText(in store: BotChatTabSelectionStore = .shared) {
+        if let request = requestedChat(in: store), request.isShown, isShowing(request) { store.note(typed: composerText, for: request.id) }
+    }
+
+    private func isShowing(_ request: BotChatTabSelectionStore.Request) -> Bool {
+        chatID.map(HostScopedThreadID.rawThreadID(from:)) == request.conversation.threadID
     }
 
     /// Puts back what was typed in this chat before a link left it.
@@ -110,6 +147,7 @@ struct GoatBotLinkedPromptNotice: View {
 struct GoatBotRequestedChatModifier: ViewModifier {
     private struct Step: Equatable {
         let request: Int?
+        let chat: String?
         let chats: [String]
         let isSettled: Bool
     }
@@ -117,6 +155,7 @@ struct GoatBotRequestedChatModifier: ViewModifier {
     private struct Shown: Equatable {
         let isOnScreen: Bool
         let chat: String?
+        let text: String
     }
 
     let viewModel: GoatBotFullViewModel
@@ -128,14 +167,21 @@ struct GoatBotRequestedChatModifier: ViewModifier {
                 guard step.request != nil else { return }
                 await viewModel.openRequestedChat()
             }
-            .onChange(of: Shown(isOnScreen: isOnScreen, chat: viewModel.chatID), initial: true) { _, shown in
-                if shown.isOnScreen { viewModel.restoreHeldDraft() }
+            .onChange(of: Shown(isOnScreen: isOnScreen, chat: viewModel.chatID, text: viewModel.composerText), initial: true) { old, new in
+                guard new.isOnScreen else { return }
+                if old == new || old.chat != new.chat || !old.isOnScreen {
+                    viewModel.bringBackText()
+                    viewModel.dropLinkNoticeWithoutText()
+                } else {
+                    viewModel.noteText()
+                }
             }
     }
 
     private var step: Step {
         Step(
             request: isOnScreen ? viewModel.requestedChat(in: .shared)?.id : nil,
+            chat: viewModel.chatID,
             chats: viewModel.chats.map(\.id), isSettled: viewModel.isChatSettled
         )
     }

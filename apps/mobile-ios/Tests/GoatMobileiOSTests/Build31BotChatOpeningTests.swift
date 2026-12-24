@@ -194,6 +194,7 @@ final class Build31BotChatOpeningTests: XCTestCase {
     }
 
     private func waitUntil(_ condition: () -> Bool) async {
+        // discipline-allow: test-fixed-sleep polls the condition with a deadline; it never reads a result after a fixed wait
         for _ in 0..<500 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(condition())
     }
@@ -208,8 +209,8 @@ final class Build31BotChatOpeningTests: XCTestCase {
         await model.openRequestedChat(from: store)
         XCTAssertEqual(model.chatID, "chat-release")
         XCTAssertEqual(model.composerText, "")
-        XCTAssertNil(store.pending)
-        model.selectChat("chat-main")
+        model.pickChat("chat-main", store: store)
+        XCTAssertNil(store.pending, "the person's own choice ends the request")
         model.restoreHeldDraft(from: store)
         XCTAssertEqual(model.composerText, "half a message")
         XCTAssertEqual(model.attachments, [photo])
@@ -243,6 +244,12 @@ final class Build31BotChatOpeningTests: XCTestCase {
             XCTAssertEqual(model.composerText, expected)
             XCTAssertEqual(notices.byDraftKey[try XCTUnwrap(model.chatDraftKey)], notice)
         }
+        notices.show(.added(hiddenCharacters: 0), for: try XCTUnwrap(model.chatDraftKey))
+        model.dropLinkNoticeWithoutText(in: notices)
+        XCTAssertEqual(notices.byDraftKey.count, 1)
+        model.composerText = ""
+        model.dropLinkNoticeWithoutText(in: notices)
+        XCTAssertEqual(notices.byDraftKey, [:])
         model.cancelAllTasks()
     }
 
@@ -274,6 +281,66 @@ final class Build31BotChatOpeningTests: XCTestCase {
         model.cancelAllTasks()
     }
 
+    /// Another computer answers first, so the screen has no bot for a moment and then opens its first chat again.
+    func testATabStaysChosenWhenItsComputerAnswersLater() async {
+        let studio = GoatBotFullBot(
+            id: "bot-main", name: "GOAT", machineName: "Studio", machineID: Base.studio, isConnected: true,
+            chats: [GoatBotChat(id: Base.session, title: "GOAT"), GoatBotChat(id: Base.tab, title: "Tab")], isMain: true
+        )
+        for asked in [Base.tab, Base.session] {
+            let service = ScriptedGoatBotService(bots: [GoatBotFullFixtures.bots[1]])
+            let store = BotChatTabSelectionStore(), notices = ThreadLinkedPromptNotices(), model = GoatBotFullViewModel(service: service)
+            model.requestedMachineID = Base.studio
+            model.seed(from: Base.snapshot())
+            await service.hold("listBots")
+            let start = Task { await model.start() }
+            await service.arrived("listBots")
+            store.request(BotConversation(botID: "bot-main", machineID: Base.studio, threadID: asked))
+            store.attach(prompt: .success(LinkedPrompt(text: "Hello", hiddenCharacters: 0)), for: ref(asked, on: Base.studio))
+            await model.openRequestedChat(from: store, notices: notices)
+            XCTAssertEqual(model.chatID, asked)
+            await service.release("listBots")
+            await start.value
+            XCTAssertNil(model.bot, "the list has only the other computer")
+            await service.setBots([studio])
+            await model.retryRosterResolutionFromSyncEvent()
+            XCTAssertEqual(model.chatID, Base.session)
+            XCTAssertEqual(model.composerText, "")
+            // What the screen's modifier does when the chat changes.
+            model.bringBackText(from: store)
+            await model.openRequestedChat(from: store, notices: notices)
+            XCTAssertEqual(model.chatID, asked)
+            XCTAssertEqual(model.composerText, "Hello")
+            model.cancelAllTasks()
+        }
+    }
+
+    /// Leaving while the tab loads starts the screen again on the way back, on the first chat.
+    func testATabStaysChosenAfterLeavingWhileItLoads() async {
+        let service = ScriptedGoatBotService()
+        let store = BotChatTabSelectionStore(), model = await openBot(service)
+        await service.hold("loadChat:chat-release")
+        store.request(BotConversation(botID: fixtureBot, machineID: fixtureMachine, threadID: "chat-release"))
+        await model.openRequestedChat(from: store)
+        XCTAssertEqual(model.chatID, "chat-release")
+        model.cancelAllTasks()
+        await service.release("loadChat:chat-release")
+        await model.start()
+        XCTAssertEqual(model.chatID, "chat-main", "the start goes back to the first chat")
+        await model.openRequestedChat(from: store)
+        XCTAssertEqual(model.chatID, "chat-release")
+        await waitUntil { model.isChatSettled }
+        // Another screen of the same bot does not take over what this one shows.
+        let other = await openBot(service)
+        await other.openRequestedChat(from: store)
+        XCTAssertEqual(other.chatID, "chat-main")
+        model.pickChat("chat-main", store: store)
+        await model.openRequestedChat(from: store)
+        XCTAssertEqual(model.chatID, "chat-main", "a request never undoes the person's choice")
+        model.cancelAllTasks()
+        other.cancelAllTasks()
+    }
+
     #if os(macOS)
     /// The same through the screen's own modifier.
     func testTheScreenFollowsARequest() async {
@@ -287,9 +354,12 @@ final class Build31BotChatOpeningTests: XCTestCase {
         model.composerText = "typed"
         BotChatTabSelectionStore.shared.request(BotConversation(botID: fixtureBot, machineID: fixtureMachine, threadID: "chat-release"))
         await waitUntil { model.chatID == "chat-release" }
-        XCTAssertNil(BotChatTabSelectionStore.shared.pending)
+        // The start of a screen goes to the first chat like this, and the request brings the tab back.
         model.selectChat("chat-main")
+        await waitUntil { model.chatID == "chat-release" }
+        model.pickChat("chat-main")
         await waitUntil { model.composerText == "typed" }
+        XCTAssertEqual(model.chatID, "chat-main")
         model.cancelAllTasks()
     }
     #endif
@@ -330,10 +400,10 @@ final class Build31BotChatOpeningTests: XCTestCase {
         let workspace = Base.workspace(nil)
         let link = GoatDeepLink.detail(Base.page(Base.session))
         XCTAssertTrue(workspace.awaitsBots(of: link))
-        let wait = Task { await workspace.waitForBots(of: link, atMost: .seconds(20)) }
-        try? await Task.sleep(for: .milliseconds(120))
-        Base.show(Base.snapshot(), in: workspace)
-        _ = await wait.value
+        // Runs once the wait gives up the main actor for the first time.
+        Task { Base.show(Base.snapshot(), in: workspace) }
+        let mayOpen = await workspace.waitForBots(of: link, atMost: .seconds(20))
+        XCTAssertTrue(mayOpen)
         workspace.navigator.openFromOutside(link)
         XCTAssertEqual(workspace.navigator.path, [Base.goatChat])
     }
@@ -342,10 +412,8 @@ final class Build31BotChatOpeningTests: XCTestCase {
         let workspace = Base.workspace(nil)
         let link = GoatDeepLink.detail(Base.page(Base.session))
         let start = ContinuousClock.now
-        let wait = Task { await workspace.waitForBots(of: link, atMost: .seconds(60)) }
-        try? await Task.sleep(for: .milliseconds(120))
-        workspace.navigator.selectTab(.threads)
-        let mayOpen = await wait.value
+        Task { workspace.navigator.selectTab(.threads) }
+        let mayOpen = await workspace.waitForBots(of: link, atMost: .seconds(60))
         XCTAssertFalse(mayOpen, "the link must not take the person away")
         XCTAssertLessThan(ContinuousClock.now - start, .seconds(30))
         let opensAnyway = await workspace.waitForBots(of: link, atMost: .milliseconds(100))

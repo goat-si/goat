@@ -12,6 +12,11 @@ final class BotChatTabSelectionStore {
         let at: Date
         /// The prompt of a link, or why it was refused.
         var prompt: Result<LinkedPrompt, PromptLinkError>?
+        /// A screen shows it. That screen keeps the request until the person picks another chat, because its start can still move it: the
+        /// bot's list can come later, or without a computer that is not connected yet.
+        var isShown = false
+        /// What is in the message box of the shown chat, for when the start of the screen empties it.
+        var typed = ""
     }
 
     /// What was typed in a chat before a link moved the screen to another chat of the same bot.
@@ -25,6 +30,7 @@ final class BotChatTabSelectionStore {
     static let lifetime: TimeInterval = 30
 
     private(set) var pending: Request?
+    @ObservationIgnored private weak var screen: AnyObject?
     @ObservationIgnored private var sequence = 0
     @ObservationIgnored private var held: [String: HeldDraft] = [:]
 
@@ -41,14 +47,23 @@ final class BotChatTabSelectionStore {
         return true
     }
 
-    func request(forBot botID: String, on machineID: String?, now: Date = Date()) -> Request? {
-        guard let pending, now.timeIntervalSince(pending.at) < Self.lifetime,
+    func request(forBot botID: String, on machineID: String?, screen: AnyObject? = nil, now: Date = Date()) -> Request? {
+        guard let pending, pending.isShown ? self.screen === screen && screen != nil : now.timeIntervalSince(pending.at) < Self.lifetime,
               HostScopedThreadID.rawThreadID(from: pending.conversation.botID) == HostScopedThreadID.rawThreadID(from: botID),
               pending.conversation.machineID == machineID ?? "" else { return nil }
         return pending
     }
 
     func finish(_ id: Int) { if pending?.id == id { pending = nil } }
+
+    func markShown(_ id: Int, on screen: AnyObject) {
+        guard pending?.id == id else { return }
+        self.screen = screen
+        pending?.isShown = true
+        pending?.prompt = nil
+    }
+
+    func note(typed text: String, for id: Int) { if pending?.id == id, pending?.typed != text { pending?.typed = text } }
 
     func hold(_ draft: HeldDraft, for chat: String) { held[chat] = draft }
     func takeDraft(for chat: String) -> HeldDraft? { held.removeValue(forKey: chat) }
