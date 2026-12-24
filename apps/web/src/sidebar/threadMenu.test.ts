@@ -61,7 +61,7 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
   it("offers to delete the finished threads below in More, only on a thread that has some", () => {
     expect(byId(threadMenuItems(card(), NOW).items, "delete-finished")).toBeUndefined();
     const { items } = threadMenuItems(card(), NOW, { threadsBelow: true });
-    const more = items.find((item) => item.id === "more");
+    const more = byId(items, "more");
     expect(more?.children?.at(-1)).toMatchObject({ id: "delete-finished", label: "Delete finished threads below…", destructive: true });
     expect(items.length).toBe(threadMenuItems(card(), NOW).items.length);
     const deleteFinished = vi.fn();

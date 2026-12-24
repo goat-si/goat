@@ -60,7 +60,7 @@ pub(crate) async fn command(host: &Host, frame: ClientFrame) -> CommandReply {
             "that machine is not connected right now",
         ));
     };
-    let group = Group::of(host, &thread_id)?;
+    let group = Group::of(host, &thread_id).map_err(|e| *e)?;
     let result = match threads {
         None => group.preview(cursor.as_ref(), PAGE).await?,
         Some(targets) => {
@@ -86,11 +86,14 @@ struct Group<'a> {
 }
 
 impl<'a> Group<'a> {
-    fn of(host: &'a Host, root: &ThreadId) -> Result<Self, goat2_contracts::CommandError> {
+    fn of(host: &'a Host, root: &ThreadId) -> Result<Self, Box<goat2_contracts::CommandError>> {
         let started = Instant::now();
         let cards = host.store().cards();
         if !cards.iter().any(|card| &card.id == root) {
-            return Err(command_error(Reason::ThreadNotFound, "thread not found"));
+            return Err(Box::new(command_error(
+                Reason::ThreadNotFound,
+                "thread not found",
+            )));
         }
         let folders: Vec<(ThreadId, String)> = cards
             .iter()
@@ -427,7 +430,7 @@ async fn mcp_answer(
         serde_json::from_value(args).map_err(|e| invalid(&e.to_string()))?;
     args.check().map_err(invalid)?;
     authorize(host, caller).map_err(error)?;
-    let group = Group::of(host, &caller.thread_id).map_err(command)?;
+    let group = Group::of(host, &caller.thread_id).map_err(|e| command(*e))?;
     let Some(targets) = args.threads.as_deref() else {
         let page = group.preview(args.cursor.as_ref(), AGENT_PAGE).await;
         return page.map_err(command);
@@ -497,7 +500,7 @@ async fn mcp_answer(
     .await
     .map_err(Box::new)?;
     // The person may have taken a while: look again, with the request's whole time.
-    let group = Group::of(host, &caller.thread_id).map_err(command)?;
+    let group = Group::of(host, &caller.thread_id).map_err(|e| command(*e))?;
     Ok(group.delete(targets, false, Some(caller)).await)
 }
 

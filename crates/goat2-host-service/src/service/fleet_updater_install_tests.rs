@@ -970,7 +970,9 @@ async fn a_slow_update_is_left_running_and_blocks_a_second_one() {
     );
     // Its command ends a moment after its last write.
     while !live.close_installs() {
+        // discipline-allow: test-wall-clock bounds the poll at the deadline above, no timing is asserted
         assert!(std::time::Instant::now() < deadline, "still installing");
+        // discipline-allow: test-fixed-sleep bounded poll of in-process state, no child output read
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let wait = Duration::from_secs(10);
