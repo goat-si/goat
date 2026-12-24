@@ -90,36 +90,40 @@ export function MemorySettingsHeader({
         }}
       >
         <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
-          <h1 style={{ ...text(20, INK, 600), textWrap: "balance", margin: 0 }}>
-            {webT("settings.memory.title")}
-          </h1>
+          <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px 12px" }}>
+            <h1 style={{ ...text(20, INK, 600), textWrap: "balance", margin: 0 }}>
+              {webT("settings.memory.title")}
+            </h1>
+            {status ? (
+              <div role="group" aria-label={webT("settings.memory.tabsAria")} data-memory-tabs="" style={{ display: "flex", alignItems: "center", gap: 2 }}>
+                {MEMORY_VIEWS.map(({ id, labelKey, Icon }) => {
+                  const open = activeTab === id;
+                  return (
+                    <Button
+                      key={id}
+                      id={MEMORY_VIEW_BUTTON_ID + id}
+                      variant="ghost"
+                      size="compact"
+                      className="sm:text-[max(12px,0.75rem)]"
+                      aria-current={open ? "page" : undefined}
+                      data-pressed={open ? "" : undefined}
+                      data-memory-tab={id}
+                      onClick={() => onSelectTab(id)}
+                    >
+                      <Icon size={14} />
+                      <span>{webT(labelKey)}</span>
+                    </Button>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
           <p style={{ ...text(13, MUTED), maxWidth: "65ch", margin: 0 }}>
             {webT("settings.memory.subtitle")}
           </p>
         </div>
         {status ? (
-          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", flexShrink: 0 }}>
-            <div role="group" aria-label={webT("settings.memory.tabsAria")} data-memory-tabs="" style={{ display: "flex", alignItems: "center", gap: 2 }}>
-              {MEMORY_VIEWS.map(({ id, labelKey, Icon }) => {
-                const open = activeTab === id;
-                return (
-                  <Button
-                    key={id}
-                    id={MEMORY_VIEW_BUTTON_ID + id}
-                    variant="ghost"
-                    size="compact"
-                    className="sm:text-[max(12px,0.75rem)]"
-                    aria-current={open ? "page" : undefined}
-                    data-pressed={open ? "" : undefined}
-                    data-memory-tab={id}
-                    onClick={() => onSelectTab(id)}
-                  >
-                    <Icon size={14} />
-                    <span>{webT(labelKey)}</span>
-                  </Button>
-                );
-              })}
-            </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", flexShrink: 0, maxWidth: "100%" }}>
             {hasMemoryRootPath ? (
               <button
                 type="button"

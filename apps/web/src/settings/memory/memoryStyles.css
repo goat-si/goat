@@ -71,7 +71,7 @@
   opacity: 1;
 }
 
-/* Neutral entity-kind filter chips inside MemoryFileTree */
+/* The dreaming spinner in the Memory status row */
 @keyframes memory-dream-spin {
   to {
     transform: rotate(360deg);

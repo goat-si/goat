@@ -1,5 +1,5 @@
 // GOAT 2 seam (#6D): Settings › Developer — Live Client & Host Diagnostics.
-// Uses verbatim-lifted GOAT 1 diagnostic primitives (StatsGrid, formatDuration) from
+// Uses GOAT 1's diagnostic primitives (StatsGrid without its divider lines, formatDuration) from
 // apps/web/src/components/settings/{DiagnosticsStatsGrid,diagnosticsDuration} (@916b5ccc1b2)
 // inside GOAT 1's SettingsPageContainer / SettingsSection / SettingsGroup visual system,
 // backed by live GOAT 2 client, store, build, and provider health data.
