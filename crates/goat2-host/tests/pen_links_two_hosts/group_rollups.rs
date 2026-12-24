@@ -2,6 +2,7 @@
 //! answered by the machine that owns the threads.
 
 use super::*;
+use goat2_host::pen_links::IdentityAlerts;
 use std::collections::HashSet;
 
 /// More than the hub keeps of one machine (`REMOTE_CARDS_CAP`).
@@ -53,6 +54,40 @@ fn from_remote(frame: &Value) -> bool {
     frame["type"] == "group_rollups" && frame["nodeId"] == REMOTE_DEVICE_ID
 }
 
+/// The owner opens nothing here: it only has to know who calls.
+struct NoWayBack;
+
+impl PeerTransport for NoWayBack {
+    fn open(&self, _target: ServiceTarget) -> TransportFuture {
+        Box::pin(async { Err(LinkError::Unreachable) })
+    }
+}
+
+/// What two linked machines have and the shared fixture leaves out: a dialer on this host, and the owner's binding of
+/// this host's device. The owner's thread stream refuses a caller it has not bound.
+fn link_thread_streams(fx: &TwoHostFixture) {
+    fx.local.set_peer_dialer(Arc::new(PenPeerDialer::new(
+        fx.local.pen_links_slot().clone(),
+    )));
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings
+        .check_and_bind(LOCAL_DEVICE_ID, LOCAL_PEN_NODE, "2026-12-24T00:00:00Z")
+        .unwrap();
+    let links = PenLinks::with_transport(
+        Arc::new(NoWayBack),
+        REMOTE_PEN_NODE.to_owned(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    links.sync(&[
+        member(LOCAL_PEN_NODE, "Local Mac", true),
+        member(REMOTE_PEN_NODE, "Remote Box", true),
+    ]);
+    *fx._remote.pen_links_slot().lock().unwrap() = Some(links);
+}
+
 fn owner_row(frame: &Value) -> Option<&Value> {
     frame["rows"]
         .as_array()?
@@ -63,6 +98,7 @@ fn owner_row(frame: &Value) -> Option<&Value> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_linked_machine_reports_exact_counts_and_answers_its_pages_and_group_reads() {
     let fx = setup_two_hosts_with(PenLinksConfig::default()).await;
+    link_thread_streams(&fx);
     let store = fx._remote.store();
     tokio::task::spawn_blocking({
         let store = store.clone();
@@ -143,24 +179,34 @@ async fn a_linked_machine_reports_exact_counts_and_answers_its_pages_and_group_r
         "untilSeq":row["latestSeq"],"epoch":counted["epoch"],
         "machine":{"nodeId":REMOTE_DEVICE_ID,"name":"Remote Box"}});
     send_json(&mut ws, mark.clone()).await;
-    let answer = recv_until(&mut ws, |f| f["type"] == "command_result").await;
+    // The answer, the owner's new row, and the news that a card the hub does not hold, paged in above, was read. They
+    // come in any order, so one wait takes all three.
+    let (mut answer, mut row_changed, mut card_read) = (Value::Null, false, false);
+    recv_until(&mut ws, |f| {
+        if f["type"] == "command_result" {
+            answer = f.clone();
+        }
+        if from_remote(f) && owner_row(f).is_some_and(|row| row["unread"] == 1) {
+            row_changed = true;
+        }
+        // a read card leaves `unread` out
+        if f["type"] == "card_changed"
+            && f["card"]["id"] == "k0001"
+            && f["card"]["unread"].is_null()
+        {
+            card_read = true;
+        }
+        !answer.is_null() && row_changed && card_read
+    })
+    .await;
     assert_eq!(answer["ok"], true, "{answer}");
     assert_eq!(answer["value"]["groupRead"]["marked"], CHILDREN - 1);
     assert_eq!(answer["value"]["groupRead"]["unread"], 1);
-    recv_until(&mut ws, |f| {
-        from_remote(f) && owner_row(f).is_some_and(|row| row["unread"] == 1)
-    })
-    .await;
     let rollups = store.rollups().unwrap();
     assert_eq!(
         rollups.unread_of(&["k0000".into(), "k0001".into()]),
         [true, false]
     );
-    // a card the hub does not hold, paged in above, is told that it was read
-    recv_until(&mut ws, |f| {
-        f["type"] == "card_changed" && f["card"]["id"] == "k0001" && f["card"]["unread"] == false
-    })
-    .await;
 
     // offline: refused, and nothing is retried
     fx.remote_online.store(false, Ordering::SeqCst);
