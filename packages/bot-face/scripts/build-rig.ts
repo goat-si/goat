@@ -26,7 +26,6 @@ import { flatten, type Point, resample, strokeOutline } from "./svg-path.ts";
 export const RIG_PATH = fileURLToPath(new URL("../rig/face-rig.json", import.meta.url));
 
 const EYE_POINTS = 44;
-const PART_POINTS = 40;
 const OUTLINE_POINTS = 180;
 /** The mouth's stroke in GoatBotFace.tsx and BotFaceV1.tsx. */
 const MOUTH_STROKE = 1.05;
@@ -109,23 +108,68 @@ const HEAD_PARTS = flatten(GOAT_HEAD).map((sub) => sub.points);
 if (HEAD_PARTS.length !== 5) throw new Error("GOAT_HEAD must be the face, two ears and two horns");
 
 type Ball = readonly [number, number, number];
+/** From the head to the tip. They lie just inside the outline and keep a part round where it turns its edge to the viewer. */
+const EAR_BALLS: readonly Ball[] = [[8.39, 7.89, 0.81], [7.43, 8.26, 1.04], [6.22, 9.19, 1.41], [4.93, 9.94, 1.37], [4.24, 10.5, 1.24], [3.94, 10.83, 1.12], [4, 11.18, 1.08], [3.64, 11.49, 0.97]];
+const HORN_BALLS: readonly Ball[] = [[9.35, 7.95, 1.12], [9.5, 7.1, 1.05], [9.3, 5.6, 0.6], [9.05, 4.1, 0.16]];
+
+const heading = (from: Point, to: Point) => Math.atan2(to[1] - from[1], to[0] - from[0]);
+
 /**
- * From the head to the tip. The first one lies in the head and gives the part a round end there. The others touch the
- * sides of the flat outline, so a part that is seen from its edge is as round as its balls and not as sharp as a sheet.
+ * The points of a part that the line around it can touch, a new one after every 8 degrees of turn or 0.4 units of way.
+ * Equal steps along the outline leave the tight curves with corners of 20 to 30 degrees.
  */
-const EAR_BALLS: readonly Ball[] = [[7.1, 8.8, 1.45], [6.1, 9.06, 1.34], [5.2, 9.59, 1.29], [4.3, 10.63, 1.35], [3.61, 11.44, 0.93]];
-const HORN_BALLS: readonly Ball[] = [[9.4, 7.9, 1.1], [9.5, 7.1, 1.05], [9.3, 5.6, 0.6], [9.05, 4.1, 0.16]];
+function roundPoints(outline: readonly Point[], innerEnd: number): Point[] {
+  const line: Point[] = [];
+  const sorted = [...resample(outline, 400, true)].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  for (const points of [sorted, sorted.toReversed()]) {
+    const half: Point[] = [];
+    for (const point of points) {
+      const turnsIn = () => Math.sin(heading(item(half, half.length - 1), point) - heading(item(half, half.length - 2), item(half, half.length - 1))) <= 0;
+      while (half.length > 1 && turnsIn()) half.pop();
+      half.push(point);
+    }
+    line.push(...half.slice(0, -1));
+  }
+  let turn = Infinity;
+  let way = 0;
+  const kept = line.filter((point, i) => {
+    const before = item(line, (i + line.length - 1) % line.length);
+    const change = heading(point, item(line, (i + 1) % line.length)) - heading(before, point);
+    turn += Math.abs(Math.atan2(Math.sin(change), Math.cos(change)));
+    way += Math.hypot(point[0] - before[0], point[1] - before[1]);
+    if (turn < (8 * Math.PI) / 180 && way < 0.4) return false;
+    turn = 0;
+    way = 0;
+    return true;
+  });
+  // The engines average each point of the line with two neighbours on both sides, 3.75 degrees apart. That draws a curve in
+  // by 0.0043 of its radius, so its points go out by as much. A tip has no radius and stays.
+  const drawn = kept.map((point, i): Point => {
+    const before = item(kept, (i + kept.length - 1) % kept.length);
+    const after = item(kept, (i + 1) % kept.length);
+    const [back, on] = [Math.hypot(point[0] - before[0], point[1] - before[1]), Math.hypot(after[0] - point[0], after[1] - point[1])];
+    if (Math.max(back, on) > 1) return point;
+    const change = heading(point, after) - heading(before, point);
+    const out = Math.min(0.0043 * ((back + on) / 2 / Math.abs(Math.atan2(Math.sin(change), Math.cos(change)))), 0.04);
+    const along = heading(before, after);
+    return [point[0] + out * Math.sin(along), point[1] - out * Math.cos(along)];
+  });
+  // What lies well inside the head, and the pointed inner end of an ear, is hidden at rest and sharp in a turn.
+  return drawn.filter(([x, y]) => Math.hypot((x - 12) / 6.5, (y - 13) / 7.1) > 0.9 && x < innerEnd);
+}
 
-/** Points of a part well inside the head are hidden at rest and would only give a part that turns sharp corners. */
-const nearEdge = ([x, y]: Point) => Math.hypot((x - 12) / 6.5, (y - 13) / 7.1) > 0.9;
-
-function part(side: -1 | 1, ear: boolean, outline: readonly Point[], balls: readonly Ball[], z: number) {
+/** Both sides use the left outline, so the head is the same in a mirror. */
+function part(side: -1 | 1, ear: boolean, z: number) {
   const mirror = (x: number) => round(side < 0 ? x : 24 - x);
+  const balls = ear ? EAR_BALLS : HORN_BALLS;
+  // Beside a ball the drawn points of an ear add nothing in front, and seen from its edge they stick out as a spike.
+  const beside = ([x, y]: Point) => balls.some((ball) => Math.hypot(x - ball[0], y - ball[1]) < ball[2] + 0.035);
+  const points = ear ? roundPoints(item(HEAD_PARTS, 1), 7.8).filter((point) => !beside(point)) : roundPoints(item(HEAD_PARTS, 3), 12);
   return {
     side,
     ear,
     pivot: ear ? ([mirror(6.9), 8.9] as const) : ([12, 13] as const),
-    points: flat(resample(outline, PART_POINTS, true).filter(nearEdge)),
+    points: points.flatMap(([x, y]) => [mirror(x), round(y)]),
     z,
     balls: balls.map(([x, y, r]) => [mirror(x), y, z, r] as const),
   };
@@ -140,12 +184,11 @@ const goat: RigGoat = {
   centre: [12, 13],
   radii: [6.5, 7.1],
   bodyPoints: 96,
-  ballPoints: 64,
   parts: [
-    part(-1, true, item(HEAD_PARTS, 1), EAR_BALLS, -0.1),
-    part(1, true, item(HEAD_PARTS, 2), EAR_BALLS, -0.1),
-    part(-1, false, item(HEAD_PARTS, 3), HORN_BALLS, 0.04),
-    part(1, false, item(HEAD_PARTS, 4), HORN_BALLS, 0.04),
+    part(-1, true, -0.1),
+    part(1, true, -0.1),
+    part(-1, false, 0.04),
+    part(1, false, 0.04),
   ],
   earReach: 1.6,
   backDepth: -0.02,

@@ -22,6 +22,9 @@ pub(crate) fn directions(count: usize) -> Vec<[f64; 2]> {
 /// Two points this close to equally far in a direction count as equal and the first one wins, so rounding decides nothing.
 const TIE: f64 = 1e-9;
 
+/// How many neighbours on each side a point of the line around a part is averaged with.
+const SOFT: usize = 2;
+
 /// A point of a part's flat outline, or a ball that gives the part thickness.
 struct Ball {
     at: [f64; 2],
@@ -42,9 +45,10 @@ pub(crate) struct GoatHead {
     goat: &'static Goat,
     solids: Vec<Solid>,
     around: Vec<[f64; 2]>,
-    body_around: Vec<[f64; 2]>,
     /// Drawn x, y and radius of a part's points and balls.
     drawn: Vec<[f64; 3]>,
+    /// The furthest point of a part in each direction.
+    edge: Vec<[f64; 2]>,
 }
 
 /// How the head is turned for the picture being made.
@@ -81,9 +85,9 @@ impl GoatHead {
         Self {
             goat,
             solids: solids.collect(),
-            around: directions(goat.ball_points),
-            body_around: directions(goat.body_points),
+            around: directions(goat.body_points),
             drawn: Vec::new(),
+            edge: Vec::new(),
         }
     }
 
@@ -107,8 +111,8 @@ impl GoatHead {
 
         let mut nearest = 0.0_f64;
         for solid in &self.solids {
-            nearest =
-                nearest.max(turned.draw_part(out, solid, &self.around, &mut self.drawn, pose));
+            let lines = (&mut self.drawn, &mut self.edge);
+            nearest = nearest.max(turned.draw_part(out, solid, &self.around, lines, pose));
         }
         out.near.opacity = clamp(
             (nearest - goat.near_depth) * goat.near_gain,
@@ -116,7 +120,7 @@ impl GoatHead {
             goat.near_max,
         );
 
-        for [across, down] in &self.body_around {
+        for [across, down] in &self.around {
             out.body.add(cx + rx * across, cy + turned.radius_y * down);
         }
         out.body.close();
@@ -135,13 +139,14 @@ impl Turned {
     /// Draws one line around a part's flat outline and its balls, and returns its depth, or 0 when it is not near.
     ///
     /// The line is the furthest edge in each direction, so it never has a dent: an ear that bends folds its flat outline,
-    /// and an ear that turns shows balls on both sides of it.
+    /// and an ear that turns shows balls on both sides of it. Averaging neighbours spreads a small corner over the edges
+    /// beside it and keeps a sharp tip.
     fn draw_part(
         &self,
         out: &mut FaceFrame,
         solid: &Solid,
         around: &[[f64; 2]],
-        drawn: &mut Vec<[f64; 3]>,
+        (drawn, edge): (&mut Vec<[f64; 3]>, &mut Vec<[f64; 2]>),
         pose: &FacePose,
     ) -> f64 {
         let part = solid.part;
@@ -166,6 +171,7 @@ impl Turned {
         } else {
             &mut out.front
         };
+        edge.clear();
         for &[dx, dy] in around {
             let mut reach = f64::NEG_INFINITY;
             let mut best = [0.0; 3];
@@ -176,7 +182,16 @@ impl Turned {
                     best = *ball;
                 }
             }
-            layer.add(best[0] + best[2] * dx, best[1] + best[2] * dy);
+            edge.push([best[0] + best[2] * dx, best[1] + best[2] * dy]);
+        }
+        let width = 2 * SOFT + 1;
+        for i in 0..edge.len() {
+            let mut sum = [0.0; 2];
+            for near in 0..width {
+                let [x, y] = edge[(i + near + edge.len() - SOFT) % edge.len()];
+                sum = [sum[0] + x, sum[1] + y];
+            }
+            layer.add(sum[0] / width as f64, sum[1] / width as f64);
         }
         layer.close();
         if depth <= self.goat.near_depth {

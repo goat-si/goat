@@ -19,6 +19,9 @@ interface Part {
 /** Two points this close to equally far in a direction count as equal and the first one wins, so rounding decides nothing. */
 const TIE = 1e-9;
 
+/** How many neighbours on each side a point of the line around a part is averaged with. */
+const SOFT = 2;
+
 /** Cosine and sine of count equal angles from 0. */
 export function directions(count: number): Float64Array {
   const out = new Float64Array(count * 2);
@@ -35,9 +38,10 @@ export class GoatHead {
   private readonly eyes: Eyes;
   private readonly parts: readonly Part[];
   private readonly around: Float64Array;
-  private readonly bodyAround: Float64Array;
   /** Where the points of a part are drawn. */
   private readonly drawn: Float64Array;
+  /** The furthest point of a part in each direction. */
+  private readonly edge: Float64Array;
 
   private cosYaw = 1;
   private sinYaw = 0;
@@ -55,8 +59,8 @@ export class GoatHead {
     const { goat } = rig;
     this.goat = goat;
     this.eyes = new Eyes(rig, goat);
-    this.around = directions(goat.ballPoints);
-    this.bodyAround = directions(goat.bodyPoints);
+    this.around = directions(goat.bodyPoints);
+    this.edge = new Float64Array(goat.bodyPoints * 2);
     const { centre, radii } = goat;
     const across = (x: number) => (x - centre[0]) / radii[0];
     const up = (y: number) => (centre[1] - y) / radii[1];
@@ -75,8 +79,8 @@ export class GoatHead {
   }
 
   picture(): Picture {
-    const { parts, ballPoints, bodyPoints } = this.goat;
-    return new Picture(parts.length * ballPoints, parts.length, bodyPoints, 200);
+    const { parts, bodyPoints } = this.goat;
+    return new Picture(parts.length * bodyPoints, parts.length, bodyPoints, 200);
   }
 
   draw(out: Picture, art: RigArt, pose: FacePose): void {
@@ -98,9 +102,9 @@ export class GoatHead {
     for (const part of this.parts) this.part(out, part, pose);
     out.near.opacity = clamp((this.nearest - goat.nearDepth) * goat.nearGain, 0, goat.nearMax);
 
-    const { bodyAround } = this;
-    for (let i = 0; i < bodyAround.length; i += 2) {
-      out.body.add(cx + rx * (bodyAround[i] ?? NaN), cy + this.radiusY * (bodyAround[i + 1] ?? NaN));
+    const { around } = this;
+    for (let i = 0; i < around.length; i += 2) {
+      out.body.add(cx + rx * (around[i] ?? NaN), cy + this.radiusY * (around[i + 1] ?? NaN));
     }
     out.body.close();
     this.eyes.atX = cx;
@@ -112,10 +116,10 @@ export class GoatHead {
   /**
    * Draws one line around a part's flat outline and its balls, and notes its depth. The line is the furthest edge in
    * each direction, so it never has a dent: an ear that bends folds its flat outline, and an ear that turns shows balls
-   * on both sides of it.
+   * on both sides of it. Averaging neighbours spreads a small corner over the edges beside it and keeps a sharp tip.
    */
   private part(out: Picture, part: Part, pose: FacePose): void {
-    const { goat, drawn, around } = this;
+    const { goat, drawn, around, edge } = this;
     const { points, radii, rig } = part;
     this.bend = rig.ear ? (rig.side < 0 ? pose.flapLeft : pose.flapRight) * RAD * rig.side : 0;
     let depth = 0;
@@ -139,7 +143,18 @@ export class GoatHead {
         }
       }
       const radius = radii[best] ?? NaN;
-      layer.add((drawn[best * 2] ?? NaN) + radius * dx, (drawn[best * 2 + 1] ?? NaN) + radius * dy);
+      edge[d] = (drawn[best * 2] ?? NaN) + radius * dx;
+      edge[d + 1] = (drawn[best * 2 + 1] ?? NaN) + radius * dy;
+    }
+    for (let d = 0; d < edge.length; d += 2) {
+      let x = 0;
+      let y = 0;
+      for (let near = -SOFT; near <= SOFT; near++) {
+        const i = (d + near * 2 + edge.length) % edge.length;
+        x += edge[i] ?? NaN;
+        y += edge[i + 1] ?? NaN;
+      }
+      layer.add(x / (2 * SOFT + 1), y / (2 * SOFT + 1));
     }
     layer.close();
     if (depth <= goat.nearDepth) return;

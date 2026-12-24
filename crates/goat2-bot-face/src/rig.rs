@@ -186,7 +186,6 @@ pub(crate) struct Goat {
     pub(crate) face: Face,
     pub(crate) radii: [f64; 2],
     pub(crate) body_points: usize,
-    pub(crate) ball_points: usize,
     pub(crate) ear_reach: f64,
     pub(crate) back_depth: f64,
     pub(crate) near_depth: f64,

@@ -19,3 +19,29 @@ Both engines replay the same new `face-frames.json`. The rest pictures stay with
 ## Still open
 
 - The clover's mouth is still cut at one corner while it reads or works and looks to the side. Its face sits low, right above the notches. Moving its eyes up, as was done for the star, would cure it, but that changes its still picture on web, iOS and Android, so it is a decision for the owner.
+
+## Second round: corners in GOAT's ears
+
+The single outline of the first round (`7d8c9ba1cd`) had corners. Three causes, all in the data and the line built from it:
+
+- The drawn ear and horn had 40 points at equal steps, so a tight curve turned by 20 to 30 degrees at one point. The old
+  engine had the same points, and its second outline of balls hid part of it.
+- The line took the furthest point in 64 directions. Where the furthest point changed from the drawn outline to a ball,
+  a straight piece met an arc.
+- The balls of the first round were too large for a bent ear and stuck out of it.
+
+Now the points follow the curve (one after every 8 degrees or 0.4 units), the balls were fitted against the old outline at
+rest and against corners in every move, and each point of the line is averaged with two neighbours on both sides. An
+average of a line without dents has no dents, and a horn tip stays sharp because its neighbours are the same point.
+
+Turn within 0.1 units, away from horn tips and joints: at least 28 degrees in every state and move before, now at most 13
+at rest and 18 in a move. The silhouette at rest differs from the engine before both rounds (`66c4f93c04`) by 0.16 to 0.28
+percent. The remaining part is the underside of the ear, which used to curve inwards where it meets the head. One line
+without dents runs straight there. The horn no longer flares where it meets the ear. That came from a ball, and the 2D art
+has no flare.
+
+`distanceInside` in the tests no longer allocates or takes a root for every edge, and the rim test asks for each point
+once. The same cases take 0.4 to 0.8 s instead of 2.5 to 4.3 s.
+
+The card for a locked device is no longer called modal, because it covers nothing. The code join overlay is a named modal
+dialog that takes the focus, keeps it through its steps and gives it back.

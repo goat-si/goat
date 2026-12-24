@@ -103,7 +103,6 @@ impl Tables {
                 let own = [
                     ("face", face(goat)),
                     ("body_points", goat["bodyPoints"].to_string()),
-                    ("ball_points", goat["ballPoints"].to_string()),
                 ];
                 object("Goat", &without(&without(goat, &FACE), &["parts"]), &own)
             }),

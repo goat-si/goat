@@ -42,7 +42,7 @@ export interface RigPart {
   readonly ear: boolean;
   /** Where an ear bends. */
   readonly pivot: readonly [number, number];
-  /** Flat outline at depth z. */
+  /** Points of the flat outline at depth z. */
   readonly points: RigPoints;
   /** Depth as a share of the head radius, towards the viewer. */
   readonly z: number;
@@ -75,10 +75,8 @@ export interface RigFace {
 export interface RigGoat extends RigFace {
   readonly centre: readonly [number, number];
   readonly radii: readonly [number, number];
-  /** Points of the head ellipse, at equal angles from angle 0, clockwise on screen. */
+  /** Points of the head ellipse and of the line around a horn or an ear, at equal angles from angle 0, clockwise on screen. */
   readonly bodyPoints: number;
-  /** Points of the line around a horn or an ear, each the furthest one in its direction. */
-  readonly ballPoints: number;
   readonly parts: readonly RigPart[];
   /** An ear bends fully this far from its pivot. */
   readonly earReach: number;

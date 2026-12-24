@@ -5,7 +5,7 @@
 // only machine in its fleet and a GOAT machine answers on the tailnet, or another computer is on it (its GOAT answers once
 // its person opens Add a machine, docs/design/pen-lan-off.md rule 4); "Use this Mac on its own" puts it away for good
 // on this computer. Nothing shows on a host without host_status.codeJoin and tailnetPeers.
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { TailnetPeer } from "@goat2/contracts-rs";
 import { useAddMachine } from "../fleet/useAddMachine.tsx";
 import { dispatchToMachine } from "../fleet/dispatchToMachine.ts";
@@ -20,6 +20,7 @@ import { deferredSurface } from "../deferredSurface.ts";
 import { DeferredLoadFailedToast } from "../DeferredLoadFailed.tsx";
 import type { DiscoveredPeer, UnreachablePeer } from "./OnboardingJoinPeer.tsx";
 import { cardSurfaceStyle, eyebrowStyle, headingStyle, headerStackStyle, primaryButtonStyle, secondaryButtonStyle, subtitleStyle } from "./onboardingStyles.ts";
+import { attachModalFocusTrap } from "../ui-state/modalFocusTrap.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 
 const DeferredOnboardingJoinPeer = deferredSurface(
@@ -87,6 +88,14 @@ type Phase =
   | { readonly kind: "waiting"; readonly joinId: string; readonly code: string; readonly peerName: string; readonly peerNodeId: string }
   | { readonly kind: "joined"; readonly peerName: string; readonly peerNodeId: string };
 
+/** The overlay itself takes the focus: it comes up unasked, and a key meant for the page must not press one of its buttons. */
+function holdFocus(overlay: HTMLDivElement | null) {
+  if (overlay === null) return undefined;
+  const release = attachModalFocusTrap(overlay);
+  overlay.focus();
+  return release;
+}
+
 function CodeJoinGateImpl() {
   const webT = useWebT();
   const client = useOptionalHostClient();
@@ -148,6 +157,16 @@ function CodeJoinGateImpl() {
     const timer = setTimeout(() => setRound((n) => n + 1), 30_000);
     return () => clearTimeout(timer);
   }, [eligible, peers]);
+  // Runs again with each step, because the button that had the focus is gone or disabled then.
+  const keepFocus = useCallback(
+    (card: HTMLDivElement | null) => {
+      const overlay = card?.parentElement;
+      const active = document.activeElement;
+      if (overlay && (active === null || active === document.body || overlay.contains(active))) overlay.focus();
+    },
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- The step is what makes it run again.
+    [phase.kind, connecting],
+  );
   // The Add a machine dialog this gate opened outlives it: once its machine joins, this Mac is no longer alone and the
   // gate goes away, but the dialog still says the machine joined.
   if (!eligible || client === null || peers === null) return <>{null}{addMachine.dialog}</>;
@@ -222,10 +241,19 @@ function CodeJoinGateImpl() {
     setPhase({ kind: "list" });
   };
 
+  const title =
+    phase.kind === "list" ? webT("onboarding.j2.title")
+    : phase.kind === "joined" ? webT("fleet.add.joined", { name: phase.peerName })
+    : webT("onboarding.j3.title");
+
   // Same two slots on every render (overlay, dialog), so the dialog keeps its state when the overlay goes away.
   return (
     <>
     <div
+      ref={holdFocus}
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
       data-code-join-overlay=""
       tabIndex={-1}
       onKeyDown={(event) => {
@@ -246,9 +274,10 @@ function CodeJoinGateImpl() {
         padding: 24,
         boxSizing: "border-box",
         backgroundColor: "var(--goat2-backdrop-scrim)",
+        outline: "none",
       }}
     >
-      <div style={{ margin: "auto", width: "100%", maxWidth: 480 }}>
+      <div ref={keepFocus} style={{ margin: "auto", width: "100%", maxWidth: 480 }}>
       {phase.kind === "list" ? (
         <DeferredOnboardingJoinPeer
           peers={discovered}

@@ -2,7 +2,7 @@
 // read from the document. Popovers, menus and panels beside the page cover nothing and do not count.
 
 const DIALOG =
-  '[aria-modal="true"], dialog[open], [data-code-join-overlay], [data-slot="dialog-popup"], [data-slot="alert-dialog-popup"], [data-slot="command-dialog-popup"], [data-slot="sheet-popup"]';
+  '[aria-modal="true"], dialog[open], [data-slot="dialog-popup"], [data-slot="alert-dialog-popup"], [data-slot="command-dialog-popup"], [data-slot="sheet-popup"]';
 /** On its way out, or only prepared. */
 const CLOSED = "[data-closed], [hidden], [inert]";
 
