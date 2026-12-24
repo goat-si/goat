@@ -237,6 +237,7 @@ async fn provider_error_and_close_are_both_forwarded() {
 
 #[tokio::test]
 async fn full_queue_still_preserves_close() {
+    // The pump outlives the close, so the consumer still learns when the child is gone.
     let (result, mut server) = start(vec![flat("a"); 64]).await;
     let mut handshake = result.unwrap();
     send(
@@ -319,4 +320,76 @@ async fn append_speech_has_its_own_rpc_and_caches_only_method_not_found() {
     }
     drop(server);
     assert!(!bridge.append_speech("again").await.unwrap());
+}
+
+fn provider_error(message: &str) -> Value {
+    json!({"method":"thread/realtime/error","params":{"threadId":"t","message":message}})
+}
+
+const SIDEBAND_404: &str = "unexpected status 404 Not Found: realtime websocket handshake failed";
+
+#[tokio::test]
+async fn sideband_failure_before_the_answer_is_an_event_and_the_call_starts() {
+    let (result, _server) = start(vec![provider_error(SIDEBAND_404)]).await;
+    let mut handshake = result.expect("media can flow without the sideband");
+    assert_eq!(handshake.sdp_answer, "answer");
+    assert!(
+        matches!(handshake.events.recv().await, Some(RealtimeNotification::Error {message,..}) if message == SIDEBAND_404)
+    );
+}
+
+#[tokio::test]
+async fn another_error_before_the_answer_still_fails_the_start() {
+    // A plain close without a sideband failure is final too.
+    let closed =
+        json!({"method":"thread/realtime/closed","params":{"threadId":"t","reason":"error"}});
+    let (result, _server) = start(vec![closed]).await;
+    assert!(matches!(
+        result,
+        Err(CodexRealtimeError::ClosedBeforeSdp(_))
+    ));
+    let (result, _server) = start(vec![provider_error("invalid session voice")]).await;
+    assert!(
+        matches!(result, Err(CodexRealtimeError::RealtimeError(message)) if message == "invalid session voice")
+    );
+}
+
+#[tokio::test]
+async fn a_close_after_the_sideband_failure_does_not_cut_the_wait_for_the_answer() {
+    let closed =
+        json!({"method":"thread/realtime/closed","params":{"threadId":"t","reason":"error"}});
+    let (result, _server) = start(vec![provider_error(SIDEBAND_404), closed]).await;
+    assert_eq!(
+        result.expect("the answer may still come").sdp_answer,
+        "answer"
+    );
+}
+
+#[tokio::test]
+async fn the_event_stream_ends_with_the_child_and_not_with_the_realtime_close() {
+    let (result, mut server) = start(vec![]).await;
+    let mut handshake = result.unwrap();
+    send(
+        &mut server,
+        json!({"method":"thread/realtime/closed","params":{"threadId":"t","reason":"error"}}),
+    )
+    .await;
+    assert!(matches!(
+        handshake.events.recv().await,
+        Some(RealtimeNotification::Closed { .. })
+    ));
+    // Nothing after the close is a realtime event, and the child is still alive.
+    send(&mut server, flat("late")).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), handshake.events.recv())
+            .await
+            .is_err()
+    );
+    drop(server);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), handshake.events.recv())
+            .await
+            .expect("the child's end reaches the consumer"),
+        None
+    );
 }

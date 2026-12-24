@@ -10,6 +10,7 @@ pub mod cloud_agents;
 pub mod connectors;
 pub mod conversation_find;
 pub mod diff_read;
+pub mod external_jobs;
 pub mod files;
 pub mod git_write;
 pub mod live_view;
@@ -20,6 +21,7 @@ pub mod notes;
 pub mod prs;
 pub mod settings_suite;
 pub mod terminal;
+pub mod thread_groups;
 pub mod usage_queue;
 
 use crate::contracts::CoreContractError;

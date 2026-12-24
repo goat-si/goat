@@ -7,6 +7,8 @@ pub(super) struct ObserveVia<'a> {
     pub(super) engine: &'a CuaAppEngine,
     pub(super) driver: &'a CuaDriver,
     pub(super) session: String,
+    /// Off for the picture at a run's end: a dead session is left for the next call to repair.
+    pub(super) revives: bool,
     pub(super) timed_out: std::sync::atomic::AtomicBool,
     pub(super) settled: std::sync::atomic::AtomicU64,
     pub(super) session_revived: std::sync::atomic::AtomicBool,
@@ -19,6 +21,7 @@ impl<'a> ObserveVia<'a> {
             engine,
             driver,
             session,
+            revives: true,
             timed_out: std::sync::atomic::AtomicBool::new(false),
             settled: std::sync::atomic::AtomicU64::new(0),
             session_revived: std::sync::atomic::AtomicBool::new(false),
@@ -96,10 +99,11 @@ impl ObserveDriver for ObserveVia<'_> {
         }
         if !is_driver_connection_lost(&reply.envelope) && is_session_dead_envelope(&reply.envelope)
         {
-            if self
-                .engine
-                .revive_session_on_driver(self.driver, &self.session, deadline)
-                .await
+            if self.revives
+                && self
+                    .engine
+                    .revive_session_on_driver(self.driver, &self.session, deadline)
+                    .await
             {
                 self.session_revived
                     .store(true, std::sync::atomic::Ordering::Release);
@@ -132,10 +136,11 @@ impl ObserveDriver for ObserveVia<'_> {
         }
         if !is_driver_connection_lost(&reply.envelope) && is_session_dead_envelope(&reply.envelope)
         {
-            if self
-                .engine
-                .revive_session_on_driver(self.driver, &self.session, deadline)
-                .await
+            if self.revives
+                && self
+                    .engine
+                    .revive_session_on_driver(self.driver, &self.session, deadline)
+                    .await
             {
                 self.session_revived
                     .store(true, std::sync::atomic::Ordering::Release);

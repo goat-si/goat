@@ -254,7 +254,8 @@ mod tests {
         assert_eq!(listed.parent_path, root);
         #[cfg(unix)]
         assert_eq!(names(&listed), [".hidden", "a2", "a10", "B1", "link"]);
-        assert_eq!(listed.entries[1].full_path, format!("{root}/a2"));
+        let a2 = Path::new(&root).join("a2");
+        assert_eq!(Path::new(&listed.entries[1].full_path), a2);
         assert!(!listed.truncated);
     }
 

@@ -21,6 +21,8 @@ import { useRemoteThreadCommands, useRemoteThreadCommandsFlag } from "../host/re
 import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
 import { useDesktopAgentCursor } from "../host/useDesktopAgentCursor.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
+import { insertDroppedThreadContext } from "../composer/insertDroppedThreadContext.ts";
+import { useComposerPromptSuggestion } from "../composer/useComposerPromptSuggestion.ts";
 import { signalFace } from "../face/faceStage.ts";
 import { type BotRowData } from "../host/store.ts";
 import { useBotPendingTimeline } from "./useBotPendingTimeline.ts";
@@ -263,6 +265,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     draft,
     setDraft,
     suspended: editing !== null,
+    pendingList: true,
     botName: bot.name,
     ...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {}),
   });
@@ -756,25 +759,14 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     locale,
   });
   const canDropThreadContext = editing === null && dock.active !== "question" && !dock.inputDisabled;
-  const handleDropThreadContext = (refs: ReadonlyArray<V1DroppedThreadContextRef>) => {
-    const cards = client.getSnapshot().state.cards;
-    const chips = refs
-      .filter((ref) => {
-        const id = ref.threadId.trim();
-        const host = ref.environmentId?.trim();
-        const isRemote = Boolean(host && host !== "goat2-local");
-        return id.length > 0 && (isRemote || id !== bot.threadId);
-      })
-      .map((ref) => {
-        const host = ref.environmentId?.trim();
-        const remoteHost = host && host !== "goat2-local" ? host : undefined;
-        const targetCard = remoteHost ? cards[threadKey(ref.threadId, { nodeId: remoteHost })] : cards[ref.threadId];
-        const title = ref.title?.trim() || targetCard?.title || ref.threadId;
-        const machine = remoteHost ? (targetCard?.machine ?? { nodeId: remoteHost, name: remoteHost }) : undefined;
-        return createV1ThreadChipInsertion(ref.threadId, title, machine);
-      });
-    if (chips.length > 0) inputRef.current?.insertChips(chips);
-  };
+  const handleDropThreadContext = (refs: ReadonlyArray<V1DroppedThreadContextRef>) => insertDroppedThreadContext(client, bot.threadId ? { id: bot.threadId, machine: bot.card?.machine } : null, inputRef, refs);
+  // The host's next prompt (#7088) under the thread composer's rules; it follows this bot's run, so never while the draft goes to another bot.
+  const promptSuggestion = useComposerPromptSuggestion({
+    suggestion: bot.card ? view?.promptSuggestion : null,
+    idle: !running && !fenced && editing === null && shownTarget === null && dock.active === null && !dock.inputDisabled,
+    needsYou: (bot.card?.openAsks ?? 0) > 0,
+    planMode: bot.card?.engine.interactionMode === "plan",
+  });
   const [stoppingHeldTurn, setStoppingHeldTurn] = useState(false);
   const heldNativeTurnId =
     bot.card && !bot.card.machine && bot.card.startHold?.reason === "unowned_turn"
@@ -860,6 +852,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
             {error ?? <>{webTForLocale("thread.editingQueued", undefined, locale)} · <span {...(btn(webTForLocale("botChat.cancelEditing", undefined, locale), () => { setEditing(null); setEditingDraft(""); }) as object)} style={{ textDecoration: "underline" }}>{webTForLocale("welcome.bot.cancel", undefined, locale)}</span></>}
           </div>
         )}
+        {dock.arrival}
         {editing === null ? <BotReplyChip polish={polish} /> : null}
         <V1ThreadComposer
           variant="bot"
@@ -962,6 +955,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
               ref={inputRef}
               value={activeDraft}
               placeholder={dock.placeholder ?? webTForLocale("agents.detail.messageAria", { name: bot.name }, locale)}
+              suggestion={promptSuggestion}
               ariaLabel={webTForLocale("agents.detail.messageAria", { name: bot.name }, locale)}
               disabled={dock.inputDisabled}
               isRunning={running && editing === null && dock.active !== "question"}

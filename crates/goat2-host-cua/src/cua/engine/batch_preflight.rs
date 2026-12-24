@@ -24,6 +24,7 @@ impl CuaAppEngine {
             return None;
         };
         let inner = &mut *inner_guard;
+        self.retire_moved_windows(inner);
         #[cfg(target_os = "linux")]
         if let Some(error) = self.linux_display_refusal() {
             return Some(

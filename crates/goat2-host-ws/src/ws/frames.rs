@@ -57,8 +57,7 @@ pub(super) fn enqueue(tx: &Tx, mut out: Outgoing) {
     tx.queued.fetch_add(len, Ordering::SeqCst);
     tx.enqueued.fetch_add(len as u64, Ordering::SeqCst);
     if tx.inner.send(out).is_err() {
-        tx.queued.fetch_sub(len, Ordering::SeqCst);
-        tx.sent.fetch_add(len as u64, Ordering::SeqCst);
+        tx.release(len);
     }
 }
 

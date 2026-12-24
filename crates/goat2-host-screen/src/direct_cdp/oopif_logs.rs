@@ -4,6 +4,7 @@
 use super::super::browser::{Browser, State};
 use super::super::{
     ops,
+    ops_logs::{self, Covered},
     tab::{FrameScope, TabHandle},
 };
 use super::{
@@ -12,7 +13,7 @@ use super::{
 };
 use futures_util::future::join_all;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -21,10 +22,11 @@ use tokio::time::Instant;
 const CHILD_SWEEP_BUDGET: Duration = Duration::from_secs(2);
 
 /// Reads the sensitive values of every admitted child frame into the tab's seen secrets and answers
-/// the frames that were read. Log lines of any other child frame cannot be masked.
-pub(crate) async fn sweep_secrets(handle: &TabHandle) -> HashSet<String> {
+/// the frames that were read, with how far their history covers earlier lines. Log lines of any other
+/// child frame cannot be masked.
+pub(crate) async fn sweep_secrets(handle: &TabHandle) -> HashMap<String, Option<Covered>> {
     let Some(map) = FrameMap::read(handle).await else {
-        return HashSet::new();
+        return HashMap::new();
     };
     let blocked_hosts = (handle.browser.policy)().blocked_hosts;
     let swept = join_all(
@@ -37,14 +39,15 @@ pub(crate) async fn sweep_secrets(handle: &TabHandle) -> HashSet<String> {
                 let values = tokio::time::timeout(TREE_BUDGET, frame_secrets(&on))
                     .await
                     .ok()??;
-                Some((frame, values))
+                let history = tokio::time::timeout(TREE_BUDGET, ops_logs::read_history(&on));
+                Some((frame, values, history.await.ok().flatten()))
             }),
     )
     .await;
-    let mut frames = HashSet::new();
-    for (frame, values) in swept.into_iter().flatten() {
+    let mut frames = HashMap::new();
+    for (frame, values, covered) in swept.into_iter().flatten() {
         handle.with_tab(|t| ops::remember_secrets(t, &values.secret_values()));
-        frames.insert(frame);
+        frames.insert(frame, covered);
     }
     frames
 }
@@ -135,6 +138,11 @@ struct ContextFrame {
 pub(crate) struct ChildContexts(HashMap<String, BTreeMap<i64, ContextFrame>>);
 
 impl ChildContexts {
+    /// Whether the session reports its script contexts, which it does once its console is on.
+    pub(crate) fn knows(&self, session: &str) -> bool {
+        self.0.contains_key(session)
+    }
+
     fn track(&mut self, session: &str, method: &str, params: &Value) {
         let text = |pointer: &str| params.pointer(pointer).and_then(Value::as_str);
         match method {

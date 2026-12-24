@@ -73,12 +73,72 @@ pub(crate) fn inside_generated_id(text: &[u8], start: usize, end: usize) -> bool
     false
 }
 
+/// Which edges of a scanned buffer are the real start and end of the text. A stream is scanned in
+/// buffers, and what looks like a whole token at a buffer's edge may go on beyond it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TextEdges {
+    pub(crate) start: bool,
+    pub(crate) end: bool,
+}
+
+impl TextEdges {
+    pub(crate) const WHOLE: Self = Self {
+        start: true,
+        end: true,
+    };
+}
+
+/// The longest digest [inside_hex_digest] knows (SHA-512 in hex).
+const MAX_DIGEST_LEN: usize = 128;
+
+/// A hash digest in hex (SHA-1, -256, -384 or -512) can hold a digit run that passes the card check
+/// by chance (about one SHA-256 in 600). The whole run of letters and digits around the candidate
+/// must be one: exactly that long, hex in one letter case, with an a, b, c or e in it. Card systems
+/// pad card numbers and Track 2 data with F and use D as a separator, so a run with no other letter
+/// is still taken for a card. An edge that is not the text's own never bounds the run, and a run right
+/// after a replacement marker (`marker`, or the default one from an earlier pass) is never exempt: part
+/// of it may be gone.
+fn inside_hex_digest(
+    text: &[u8],
+    start: usize,
+    end: usize,
+    edges: TextEdges,
+    marker: &[u8],
+) -> bool {
+    let mut from = start;
+    while from > 0 && end - from <= MAX_DIGEST_LEN && text[from - 1].is_ascii_alphanumeric() {
+        from -= 1;
+    }
+    let mut to = end;
+    while to < text.len() && to - from <= MAX_DIGEST_LEN && text[to].is_ascii_alphanumeric() {
+        to += 1;
+    }
+    if (from == 0 && !edges.start)
+        || (to == text.len() && !edges.end)
+        || (from > 0 && text[from - 1] == b']')
+        || (!marker.is_empty() && text[..from].ends_with(marker))
+    {
+        return false;
+    }
+    let run = &text[from..to];
+    let hex_in = |first: u8, telling: &[u8]| {
+        run.iter()
+            .all(|b| b.is_ascii_digit() || (first..=first + 5).contains(b))
+            && run.iter().any(|b| telling.contains(b))
+    };
+    matches!(run.len(), 40 | 64 | 96 | MAX_DIGEST_LEN)
+        && (hex_in(b'a', b"abce") || hex_in(b'A', b"ABCE"))
+}
+
 /// Scans a single Luhn card rule over `slice`, offsetting emitted spans by `base_offset`.
+/// `edges`: which ends of `slice` are the text's own. `marker`: what replaces a secret in it.
 pub(crate) fn collect_card_spans_in_slice(
     slice: &[u8],
     base_offset: usize,
     compiled: &CompiledRule,
     priority: u32,
+    edges: TextEdges,
+    marker: &[u8],
     out: &mut Vec<RedactSpan>,
 ) {
     let TextRule::Luhn {
@@ -120,6 +180,7 @@ pub(crate) fn collect_card_spans_in_slice(
             && (*min_digits..=*max_digits).contains(&digits.len())
             && compiled.issuer.as_ref().is_none_or(|p| p.is_match(&digits))
             && luhn(&digits)
+            && !inside_hex_digest(slice, start, end, edges, marker)
         {
             out.push(RedactSpan {
                 start: base_offset + start,

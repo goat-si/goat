@@ -137,6 +137,41 @@ pub fn proxy_uds_denied_network_syscalls(arch: SeccompArch) -> &'static [u32] {
     }
 }
 
+/// Server calls, denied where a program may only connect. Its network namespace has no Unix socket to pass a
+/// descriptor through, so the sendmsg calls stay.
+pub fn inbound_syscalls(arch: SeccompArch) -> &'static [u32] {
+    match arch {
+        SeccompArch::X86_64 => &[
+            49,  // bind
+            50,  // listen
+            43,  // accept
+            288, // accept4
+        ],
+        SeccompArch::Aarch64 => &[
+            200, // bind
+            201, // listen
+            202, // accept
+            242, // accept4
+        ],
+    }
+}
+
+/// System V shared memory. Without an IPC namespace it reaches every process of the same user.
+pub fn system_v_memory_syscalls(arch: SeccompArch) -> &'static [u32] {
+    match arch {
+        SeccompArch::X86_64 => &[
+            29, // shmget
+            30, // shmat
+            31, // shmctl
+        ],
+        SeccompArch::Aarch64 => &[
+            194, // shmget
+            195, // shmctl
+            196, // shmat
+        ],
+    }
+}
+
 pub const fn clone_syscall(arch: SeccompArch) -> u32 {
     match arch {
         SeccompArch::X86_64 => 56,

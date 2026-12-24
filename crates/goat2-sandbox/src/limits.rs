@@ -55,14 +55,27 @@ fn set_rlimit_capped(
 /// raising an inherited hard limit.
 #[cfg(unix)]
 pub fn apply_rlimits(limits: &ResourceLimits) -> Result<(), SandboxError> {
+    apply_rlimits_but_open_files(limits)?;
+    apply_open_files_limit(limits)
+}
+
+/// The limit on open files alone. The launcher sets it last, so its own checks never run out of descriptors.
+#[cfg(unix)]
+pub fn apply_open_files_limit(limits: &ResourceLimits) -> Result<(), SandboxError> {
+    if let Some(nofile) = limits.max_open_files {
+        set_rlimit_capped("rlimit_nofile", libc::RLIMIT_NOFILE, nofile)?;
+    }
+    Ok(())
+}
+
+/// Every limit except the one on open files.
+#[cfg(unix)]
+pub fn apply_rlimits_but_open_files(limits: &ResourceLimits) -> Result<(), SandboxError> {
     if limits.disable_core_dumps {
         set_rlimit_capped("rlimit_core", libc::RLIMIT_CORE, 0)?;
     }
     if let Some(cpu) = limits.max_cpu_seconds {
         set_rlimit_capped("rlimit_cpu", libc::RLIMIT_CPU, cpu)?;
-    }
-    if let Some(nofile) = limits.max_open_files {
-        set_rlimit_capped("rlimit_nofile", libc::RLIMIT_NOFILE, nofile)?;
     }
     if let Some(nproc) = limits.max_processes {
         set_rlimit_capped("rlimit_nproc", libc::RLIMIT_NPROC, nproc)?;
@@ -78,8 +91,14 @@ pub fn apply_rlimits(limits: &ResourceLimits) -> Result<(), SandboxError> {
 }
 
 /// Close every open file descriptor `>= 3` except `keep_fd` (if specified).
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 pub fn close_extra_fds(keep_fd: Option<i32>) -> Result<(), SandboxError> {
+    close_fds_except(keep_fd.as_slice())
+}
+
+/// Close every open file descriptor `>= 3` except those in `keep`.
+#[cfg(target_os = "macos")]
+pub(crate) fn close_fds_except(keep: &[i32]) -> Result<(), SandboxError> {
     let pid = unsafe { libc::getpid() };
     let needed =
         unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
@@ -118,7 +137,7 @@ pub fn close_extra_fds(keep_fd: Option<i32>) -> Result<(), SandboxError> {
 
     for entry in fds {
         let fd = entry.proc_fd;
-        if fd < 3 || Some(fd) == keep_fd {
+        if fd < 3 || keep.contains(&fd) {
             continue;
         }
         if unsafe { libc::close(fd) } != 0 {
@@ -134,9 +153,9 @@ pub fn close_extra_fds(keep_fd: Option<i32>) -> Result<(), SandboxError> {
     Ok(())
 }
 
-/// Close every open file descriptor `>= 3` except `keep_fd` (if specified).
+/// Close every open file descriptor `>= 3` except those in `keep`.
 #[cfg(target_os = "linux")]
-pub fn close_extra_fds(keep_fd: Option<i32>) -> Result<(), SandboxError> {
+pub(crate) fn close_fds_except(keep: &[i32]) -> Result<(), SandboxError> {
     fn close_range_span(first: u32, last: u32) -> io::Result<()> {
         if first > last {
             return Ok(());
@@ -147,27 +166,26 @@ pub fn close_extra_fds(keep_fd: Option<i32>) -> Result<(), SandboxError> {
         Ok(())
     }
 
-    let result = match keep_fd {
-        Some(k) if k >= 3 => {
-            let k_u32 = k as u32;
-            let r1 = if k_u32 > 3 {
-                close_range_span(3, k_u32 - 1)
-            } else {
-                Ok(())
-            };
-            let r2 = if k_u32 < u32::MAX {
-                close_range_span(k_u32 + 1, u32::MAX)
-            } else {
-                Ok(())
-            };
-            r1.and(r2)
+    let mut kept: Vec<u32> = keep
+        .iter()
+        .filter_map(|fd| u32::try_from(*fd).ok())
+        .filter(|fd| *fd >= 3)
+        .collect();
+    kept.sort_unstable();
+    // The gaps between the kept ones. A descriptor is an i32, so adding one never overflows.
+    let mut next = 3;
+    let mut result = Ok(());
+    for fd in kept {
+        if fd > next {
+            result = result.and_then(|()| close_range_span(next, fd - 1));
         }
-        _ => close_range_span(3, u32::MAX),
-    };
+        next = fd + 1;
+    }
+    let result = result.and_then(|()| close_range_span(next, u32::MAX));
 
     match result {
         Ok(()) => Ok(()),
-        Err(err) if err.raw_os_error() == Some(libc::ENOSYS) => close_extra_fds_procfs(keep_fd),
+        Err(err) if err.raw_os_error() == Some(libc::ENOSYS) => close_fds_procfs(keep),
         Err(source) => Err(SandboxError::Io {
             stage: "close_extra_fds",
             source,
@@ -176,7 +194,7 @@ pub fn close_extra_fds(keep_fd: Option<i32>) -> Result<(), SandboxError> {
 }
 
 #[cfg(target_os = "linux")]
-fn close_extra_fds_procfs(keep_fd: Option<i32>) -> Result<(), SandboxError> {
+fn close_fds_procfs(keep: &[i32]) -> Result<(), SandboxError> {
     let entries = std::fs::read_dir("/proc/self/fd").map_err(|source| SandboxError::Io {
         stage: "close_extra_fds_procfs",
         source,
@@ -190,7 +208,7 @@ fn close_extra_fds_procfs(keep_fd: Option<i32>) -> Result<(), SandboxError> {
         if let Some(name) = entry.file_name().to_str()
             && let Ok(fd) = name.parse::<i32>()
             && fd >= 3
-            && Some(fd) != keep_fd
+            && !keep.contains(&fd)
         {
             to_close.push(fd);
         }
@@ -211,7 +229,7 @@ fn close_extra_fds_procfs(keep_fd: Option<i32>) -> Result<(), SandboxError> {
 }
 
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
-pub fn close_extra_fds(keep_fd: Option<i32>) -> Result<(), SandboxError> {
+pub(crate) fn close_fds_except(keep: &[i32]) -> Result<(), SandboxError> {
     let mut current = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -222,7 +240,7 @@ pub fn close_extra_fds(keep_fd: Option<i32>) -> Result<(), SandboxError> {
         4096
     };
     for fd in 3..max_fd {
-        if Some(fd) == keep_fd {
+        if keep.contains(&fd) {
             continue;
         }
         let _ = unsafe { libc::close(fd) };

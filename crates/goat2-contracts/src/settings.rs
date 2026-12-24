@@ -451,6 +451,16 @@ pub struct HostSettings {
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
     pub automatic_server_updates: bool,
+    /// The daily time at which automatic updates stop waiting for running threads and stop them
+    /// (#7237). None, the default, always waits. A person's setting.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::update_window::deserialize_file"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::AutomaticUpdateWindow")]
+    pub automatic_update_window: Option<crate::AutomaticUpdateWindow>,
     /// Whether computer use is enabled on this host (default true; persisted in settings.json).
     /// When false, computer use requests fail closed without launching or touching desktop apps.
     /// Optional in TypeScript (`computerUseEnabled?: boolean`) so additive consumers stay
@@ -837,6 +847,7 @@ impl Default for HostSettings {
             pen_impl: crate::PenImplChoice::Rust,
             automatic_runtime_updates: true,
             automatic_server_updates: true,
+            automatic_update_window: None,
             computer_use_enabled: true,
             enable_computer_screen_capture: true,
             cua_strict_input_guards: false,
@@ -961,6 +972,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         automatic_runtime_updates: bool,
         #[serde(default = "default_true")]
         automatic_server_updates: bool,
+        #[serde(default, deserialize_with = "crate::update_window::deserialize_file")]
+        automatic_update_window: Option<crate::AutomaticUpdateWindow>,
         #[serde(default = "default_true")]
         computer_use_enabled: bool,
         #[serde(default = "default_true")]
@@ -1095,6 +1108,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         pen_impl: f.pen_impl,
         automatic_runtime_updates: f.automatic_runtime_updates,
         automatic_server_updates: f.automatic_server_updates,
+        automatic_update_window: f.automatic_update_window,
         computer_use_enabled: f.computer_use_enabled,
         enable_computer_screen_capture: f.enable_computer_screen_capture,
         cua_strict_input_guards: f.cua_strict_input_guards,

@@ -22,6 +22,8 @@
   "settings.computerUse.allowedApps.revokeError": "No se pudo revocar el acceso de la aplicación.",
   "settings.computerUse.allowedApps.revoking": "Revocando…",
   "settings.computerUse.allowedApps.title": "Aplicaciones permitidas",
+  "settings.computerUse.autoStage.description": "Cuando un agente trae una app al frente, GOAT pasa a ocupar el 38 % de la pantalla y la app usa el resto. Las dos ventanas vuelven a su sitio cuando el agente termina. Desactivado por defecto. Requiere una pantalla de al menos 1280 puntos de ancho.",
+  "settings.computerUse.autoStage.title": "GOAT junto a la app",
   "settings.computerUse.browser.access": "Permitir que los agentes usen el navegador",
   "settings.computerUse.browser.accessOff": "Los agentes no pueden usar el navegador: sus pestañas abiertas se cierran y se rechaza cada solicitud de navegador de un agente.",
   "settings.computerUse.browser.accessOn": "Los agentes pueden abrir y controlar sus propias pestañas. Tus pestañas nunca se ven afectadas.",

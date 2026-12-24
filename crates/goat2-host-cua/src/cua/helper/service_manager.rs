@@ -52,6 +52,11 @@ pub(super) struct ProvisionalClaimGuard {
     pub(super) session_id: Option<String>,
 }
 
+/// A claim on a running helper service without a session ([HelperServiceManager::hold_active_service]).
+pub struct ServiceHold {
+    _claim: ProvisionalClaimGuard,
+}
+
 impl ProvisionalClaimGuard {
     pub(super) fn new(entry: std::sync::Arc<SharedServiceEntry>, session_id: String) -> Self {
         Self {
@@ -527,6 +532,32 @@ impl HelperServiceManager {
             return Err(not_sent("the caller withdrew it"));
         }
         client.request_checked(method, params, timeout).await
+    }
+
+    /// Keeps the running helper service of `bundle_id` alive until the answer is dropped, also when every
+    /// session closes meanwhile. Never starts one. `shutdown_all` still ends it.
+    pub async fn hold_active_service(
+        &self,
+        bundle_id: &str,
+        wait: Duration,
+    ) -> Option<ServiceHold> {
+        let entry = self.state.lock().await.by_bundle.get(bundle_id).cloned()?;
+        {
+            let mut guard = tokio::time::timeout(wait, entry.client.lock()).await.ok()?;
+            if !guard.as_mut()?.is_alive() {
+                return None;
+            }
+            // Counted under the client lock, like every other claim.
+            entry
+                .claims
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        Some(ServiceHold {
+            _claim: ProvisionalClaimGuard {
+                entry: Some(entry),
+                session_id: None,
+            },
+        })
     }
 
     /// Best-effort abort + unlink of any active `SCRecordingOutput` recordings across every live

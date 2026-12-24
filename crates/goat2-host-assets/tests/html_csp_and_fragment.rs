@@ -277,6 +277,14 @@ fn local_image_inlining_preserves_magic_byte_and_internal_dir_and_nofollow_guard
     assert!(from_file.contains(r#"<div id="goat-viz-root">"#));
 
     let env_as_html = dir.path().join("leaked.html");
+    // A second name for a file somewhere else is refused: its real location cannot be checked.
+    let linked = dir.path().join("linked.html");
+    std::fs::hard_link(&frag_file, &linked).expect("hard link");
+    assert!(
+        render(Source::Path(linked.to_string_lossy().into_owned()), None).is_err(),
+        "a hard link must be refused"
+    );
+
     std::fs::write(&env_as_html, "OPENAI_API_KEY=sk-secret\n").expect("write env");
     assert!(
         render(

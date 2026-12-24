@@ -223,6 +223,8 @@ struct UplinkState {
     drop: Option<Cancel>,
     redials: u64,
     cur: Option<Arc<Mux>>,
+    /// When the last attempt authenticated; None while none has.
+    up_at: Option<Instant>,
 }
 
 impl std::fmt::Debug for Uplink {
@@ -371,12 +373,16 @@ impl Uplink {
         let mut backoff = self.opts.min_backoff;
         let mut replaced_step = Duration::ZERO;
         loop {
-            let start = self.env.clock.now();
             let err = self.run_once(cancel).await;
             if cancel.is_cancelled() {
                 return UplinkError::Cancelled;
             }
-            let lasted = self.env.clock.now().saturating_duration_since(start);
+            // From authentication on, unlike pen/internal/relay/uplink.go, which counts from the dial: a relay that
+            // never answers holds an attempt for AUTH_TIMEOUT, and that is not an uplink that lasted.
+            let up_at = self.lock().up_at.take();
+            let lasted = up_at.map_or(Duration::ZERO, |at| {
+                self.env.clock.now().saturating_duration_since(at)
+            });
             if err == UplinkError::Replaced {
                 if self.opts.replaced_backoff.is_zero() {
                     return err;
@@ -524,7 +530,11 @@ impl Uplink {
             auth_wait: Mutex::new(HashMap::new()),
             env: self.env.clone(),
         });
-        self.lock().cur = Some(mux.clone());
+        {
+            let mut st = self.lock();
+            st.cur = Some(mux.clone());
+            st.up_at = Some(self.env.clock.now());
+        }
         // Go's deferred cleanup (uplink.go:268,285-289,309-322): it runs on every way out, a dropped future included.
         let mut live = Live {
             up: self,

@@ -18,6 +18,7 @@ extension LiveGoatCoreClientFrames {
         }
         guard let frameType = root["type"] as? String else { return }
         onInboundActivity?(environmentID)
+        if groupsAndJobs.takeSheetFrame(frameType, root: root, environmentID: environmentID) { return }
         if let stale = fleetPages.checkStaleCardsSubID(frameType: frameType, root: root, environmentID: environmentID), stale.shouldIgnore {
             if let subToUnsub = stale.subIDToUnsubscribe { onFleetPageOneShotCompleted?(environmentID, socketID, subToUnsub) }
             return
@@ -87,17 +88,24 @@ extension LiveGoatCoreClientFrames {
                 onPushCapabilityAdvertised?(environmentID, socketID)
             }
             if pool { onHostStatusPoolOwnerUpdated?(environmentID, catalog.poolOwner(for: environmentID)) }
-            if caps || pool || tabs || pages { workspaceChanged = true }
+            let jobs = groupsAndJobs.updateJobSupport(root, environmentID: environmentID, socketID: socketID)
+            if caps || pool || tabs || pages || jobs { workspaceChanged = true }
+        case "group_rollups":
+            if fleetPages.mayCountGroups(for: environmentID), groupsAndJobs.applyRollups(root, rawJSON: rawJSON, environmentID: environmentID, catalog: catalog) { groupCountsChanged(); workspaceChanged = true }
+        case "external_jobs":
+            if groupsAndJobs.applyJobs(rawJSON: rawJSON, environmentID: environmentID) { workspaceChanged = true }
         case "cards_reset":
             handleCardsResetFrame(root, environmentID: environmentID); workspaceChanged = true
         case "card_changed":
             if let card = root["card"] as? [String: Any] {
+                groupsAndJobs.noteAnswered(scopedCardIDs([card], environmentID: environmentID), environmentID: environmentID)
                 let outcome = upsertCardsWithChangeStatus([card], environmentID: environmentID, machineNameLookup: machineNameLookup)
                 changedThreadsToNotify = outcome.changedThreads
                 if outcome.didMutateWorkspace { workspaceChanged = true }
             }
         case "cards_changed":
             if let cards = root["cards"] as? [[String: Any]], !cards.isEmpty {
+                groupsAndJobs.noteAnswered(scopedCardIDs(cards, environmentID: environmentID), environmentID: environmentID)
                 let outcome = upsertCardsWithChangeStatus(cards, environmentID: environmentID, machineNameLookup: machineNameLookup)
                 changedThreadsToNotify = outcome.changedThreads
                 if outcome.didMutateWorkspace { workspaceChanged = true }
@@ -114,6 +122,7 @@ extension LiveGoatCoreClientFrames {
             if outcome.changed { workspaceChanged = true }
         case "cards_caught_up":
             if threadList.finishCatchUp(environmentID: environmentID) { workspaceChanged = true }
+            if dropUnansweredCards(root, environmentID: environmentID) { workspaceChanged = true }
             if handleCardsCaughtUpFrame(root, environmentID: environmentID) {
                 workspaceChanged = true; workspaceUrgent = true; cardsCaughtUpEnv = environmentID
             }
@@ -198,7 +207,7 @@ extension LiveGoatCoreClientFrames {
             else { pushSealSupportedEnvs.remove(environmentID) }
             pushCoalesceSupportedByEnv[environmentID] = supportsPush
         }
-        fleetPages.updateCapabilitiesFromPhoneHello(capabilities, environmentID: environmentID)
+        fleetPages.updateCapabilitiesFromPhoneHello(capabilities, environmentID: environmentID, socketID: socketID)
         _ = catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
         if let pushObj = root["push"] as? [String: Any],
            let baseURL = (pushObj["baseUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue,
@@ -206,6 +215,10 @@ extension LiveGoatCoreClientFrames {
             let entitlement = (pushObj["entitlement"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             onPushTargetUpdated?(environmentID, HostPushTarget(baseURL: baseURL, accountID: accountID, entitlement: entitlement))
         }
+        // What a host counted before means nothing once it says that it does not count.
+        if fleetPages.mayCountGroups(for: environmentID) { groupsAndJobs.refreshGroups(catalog: catalog) }
+        else { groupsAndJobs.resetRollups(environmentID: environmentID, nodeID: nil, catalog: catalog) }
+        groupCountsChanged()
         onPhoneHello?(environmentID, socketID)
         if supportsPush { onPushCapabilityAdvertised?(environmentID, socketID) }
         memory.handle("phone_hello", root: root, environmentID: environmentID, socketID: socketID)
@@ -253,6 +266,8 @@ extension LiveGoatCoreClientFrames {
             let updatedCursor = cardCursorStore.removeRemote(environmentID: environmentID, remoteNodeID: rawRemoteNode, remainingRawCards: remainingRawCards)
             rpcSession.updateSubscriptionCursor(environmentID: environmentID, topic: "subscribe_cards", cursor: updatedCursor)
         }
+        groupsAndJobs.resetRollups(environmentID: environmentID, nodeID: rawRemoteNode.nonEmptyFrameValue, catalog: catalog)
+        groupCountsChanged()
         let survivorKeys = Set(surviving.map(\.scopedID))
         for key in removedKeys where !survivorKeys.contains(key) { threadList.removeLifecycle(forScopedID: key) }
         for item in surviving { threadList.recordLifecycle(item.record, forScopedID: item.scopedID) }
@@ -293,7 +308,7 @@ extension LiveGoatCoreClientFrames {
             let rawCards: [String]? = baselineOverflowedEnvs.contains(environmentID) ? nil : Array((baselineRawCardJSONByEnv[environmentID] ?? [:]).values)
             return (cardCount, rawCards, !inserted)
         }
-        if fleetPages.hasPartialCoverage(for: environmentID) {
+        if fleetPages.hasPartialCoverage(for: environmentID) || fleetPages.supportsZeroIdle(for: environmentID) {
             cardCursorStore.clear(environmentID: environmentID)
             rpcSession.updateSubscriptionCursor(environmentID: environmentID, topic: "subscribe_cards", cursor: nil)
         } else if let cursorObj = root["cursor"] as? [String: Any],

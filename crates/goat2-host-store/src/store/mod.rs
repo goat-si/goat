@@ -202,6 +202,13 @@ pub trait ThreadStore: Send + Sync + 'static {
     fn fold_checked(&self, id: &ThreadId) -> StoreResult<Option<Fold>> {
         Ok(self.fold(id))
     }
+    /// Whether the thread's queue waits for a person's answer to an ambiguous delivery
+    /// ([goat2_host_kit::stranded_queue::resend_blocked_in]). A running thread asks after every
+    /// streamed event, so [LaneAStore] answers without copying the fold.
+    fn resend_blocked(&self, id: &ThreadId) -> bool {
+        self.fold(id)
+            .is_some_and(|fold| goat2_host_kit::stranded_queue::resend_blocked_in(&fold))
+    }
     /// Every card, ordered by `cardSeq`.
     fn cards(&self) -> Vec<ThreadCard>;
     fn card_count(&self) -> usize {

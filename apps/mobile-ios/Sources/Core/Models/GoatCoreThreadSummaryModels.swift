@@ -97,6 +97,10 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public let organizedParent: ThreadOrganizedParentOverride
     /// Host-projected child counts from `ThreadCard.children` (`running`, `total`, `needsYou`, `failed`, `done`).
     public let childCounts: ThreadChildCounts
+    /// The external job this thread works for.
+    public let externalJob: ExternalJobRef?
+    /// Where the card of this row ended (`appliedSeq`), so a read ends there too. Zero when the card named none.
+    public let cardSequence: UInt64
 
     public var runState: ThreadRunState { status.runState }
 
@@ -332,7 +336,8 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         isArchived: Bool? = nil,
         projectTitle: String?? = nil,
         projectWorkspaceRoot: String?? = nil,
-        providerID: String?? = nil
+        providerID: String?? = nil,
+        childCounts: ThreadChildCounts? = nil
     ) -> ThreadSummary {
         var copy = ThreadSummary(
             id: id,
@@ -365,7 +370,9 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
             parentThreadID: parentThreadID,
             launchOrigin: launchOrigin,
             organizedParent: organizedParent,
-            childCounts: childCounts
+            childCounts: childCounts ?? self.childCounts,
+            externalJob: externalJob,
+            cardSequence: cardSequence
         )
         (copy.lastActivityAt, copy.createdAt) = (lastActivityAt, createdAt)
         return copy
@@ -402,7 +409,9 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         parentThreadID: String? = nil,
         launchOrigin: ThreadLaunchOrigin? = nil,
         organizedParent: ThreadOrganizedParentOverride = .unspecified,
-        childCounts: ThreadChildCounts = .zero
+        childCounts: ThreadChildCounts = .zero,
+        externalJob: ExternalJobRef? = nil,
+        cardSequence: UInt64 = 0
     ) {
         self.id = id
         self.title = title
@@ -434,5 +443,7 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         self.launchOrigin = launchOrigin
         self.organizedParent = organizedParent
         self.childCounts = childCounts
+        self.externalJob = externalJob
+        self.cardSequence = cardSequence
     }
 }

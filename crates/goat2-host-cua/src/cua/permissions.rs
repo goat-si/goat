@@ -16,25 +16,31 @@ use serde_json::Value;
 pub(crate) mod linux_display;
 #[cfg(target_os = "linux")]
 pub(crate) use linux_display::LinuxDisplay;
+mod linux_gnome;
 mod linux_preflight;
 mod macos_diagnostics;
 mod signature;
 mod status;
 mod windows_preflight;
 
+pub use self::linux_gnome::{gnome_winrects_extension_installed, parse_gnome_shell_major};
 pub use self::linux_preflight::*;
 pub use self::macos_diagnostics::*;
 pub use self::signature::*;
 pub use self::status::*;
 pub use self::windows_preflight::*;
 
+#[cfg(target_os = "linux")]
+pub(crate) use self::linux_gnome::probe_gnome_shell_major_for_env;
+#[cfg(any(target_os = "linux", test))]
+pub(crate) use self::linux_gnome::{GNOME_WITHOUT_WINRECTS, gnome_winrects_present};
 pub(crate) use self::linux_preflight::linux_preflight_task_failed;
 #[cfg(all(unix, test))]
 pub(crate) use self::linux_preflight::probe_linux_preflight_from_env;
 #[cfg(target_os = "linux")]
 pub(crate) use self::linux_preflight::{
     is_linux_blocking_code, linux_gate_join_error, merge_linux_gate_preflight,
-    probe_gnome_shell_major_for_env, probe_linux_session_gate,
+    probe_linux_session_gate,
 };
 
 #[cfg(test)]

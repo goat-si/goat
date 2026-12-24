@@ -1,3 +1,4 @@
+import { autoStagedWindows } from "./autoStagedWindows.ts";
 import { screen, type BrowserWindow } from "electron";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import {
@@ -224,7 +225,7 @@ export function attachMainWindowBounds(
   const persistBounds = () => {
     if (persistTimer !== null) clearTimeout(persistTimer);
     persistTimer = null;
-    if (win.isDestroyed() || win.isFullScreen() || win.isMinimized() || shouldPersist?.() === false) return;
+    if (win.isDestroyed() || win.isFullScreen() || win.isMinimized() || shouldPersist?.() === false || autoStagedWindows.has(win)) return;
     const maximized = win.isMaximized();
     const bounds = maximized
       ? normalBoundsOnWindowDisplay(win.getNormalBounds(), win.getBounds(), displayBounds())

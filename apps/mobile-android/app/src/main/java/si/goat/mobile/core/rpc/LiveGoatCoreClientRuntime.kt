@@ -117,7 +117,7 @@ internal class LiveGoatCoreClientRuntime(
     internal val presenceSequence = AtomicLong()
     internal val activeThreadIdsByEnv = ConcurrentHashMap<String, String>()
     /** The screens that show each thread now. See [LiveGoatCoreClientRuntimeRouting.leaveThread]. */
-    internal val threadScreens = ConcurrentHashMap<String, Set<Any>>()
+    internal val threadScreens = ThreadsOnScreen()
     /** Threads whose inherited history is too large for one frame of their computer. */
     internal val withoutInherited = ConcurrentHashMap.newKeySet<String>()
     /** Sockets that were asked for an answer and still have time to give it. */
@@ -174,6 +174,7 @@ internal class LiveGoatCoreClientRuntime(
     )
 
     @Volatile internal var onPushSealKey: ((String, String, String) -> Unit)? = null
+    internal val firstCards = LiveCardsFirstRequest(this)
 
     /** Restarts the card lists once "Clear caches" removed the saved ones. */
     internal val cardRestart = LiveGoatCoreClientCardRestart(
@@ -186,6 +187,7 @@ internal class LiveGoatCoreClientRuntime(
 
     init {
         outboxSync.onDeliveryRound = LiveOutboxRetryTimer(this)::arm
+        frames.firstCards = firstCards; frames.sendFrame = ::sendFireAndForgetFrame
         frames.onCardsCursorUpdated = { envId, cursorJson ->
             rpcCoordinator.updateSubscriptionCursor(envId, "ws:cards:$envId", cursorJson)
             persistCardsCursor(envId, cursorJson)
@@ -200,7 +202,7 @@ internal class LiveGoatCoreClientRuntime(
                 linkCheck.onInboundText(rawJson)
                 if (!cardRestart.accepts(envId, rawJson)) return@setInboundFrameListener
                 val frameType = frames.handleInboundFrame(envId, socketId, rawJson)
-                if (frameType == "push_seal_key") onPushSealKey?.invoke(envId, socketId, rawJson)
+                if (frameType == "push_seal_key") onPushSealKey?.invoke(envId, socketId, rawJson) else if (frameType == "phone_hello") firstCards.afterHello(envId)
                 if (frameType != null) remoteThreads.onFrame(envId, frameType, rawJson)
                 if (frameType == null || frameType == "phone_alert" || frameType == "notification_dismissed") {
                     onAlertFrame?.invoke(envId, rawJson)
@@ -287,7 +289,6 @@ internal class LiveGoatCoreClientRuntime(
     fun probeConnectedSockets() = LiveGoatCoreClientRuntimeRouting.probeConnectedSockets(this, DEFAULT_ZOMBIE_PROBE_TIMEOUT_MS)
     fun loadNextCardPage(environmentId: String? = null, projectKey: String? = null): Boolean =
         LiveGoatCoreClientRuntimeRouting.loadNextCardPage(this, environmentId, projectKey)
-    fun loadLaunchChildrenPage(parentKey: String): Boolean = LiveGoatCoreClientRuntimeRouting.loadLaunchChildrenPage(this, parentKey)
     fun touchThreadFlow(scopedId: String) = LiveGoatCoreClientRuntimeRouting.touchThreadFlow(this, scopedId)
     fun evictIdleThreadFlowsIfNeeded(maxEntries: Int = MAX_CACHED_THREAD_FLOWS) =
         LiveGoatCoreClientRuntimeRouting.evictIdleThreadFlowsIfNeeded(this, maxEntries)
@@ -551,16 +552,15 @@ internal class LiveGoatCoreClientRuntime(
         rpcCoordinator.subscriptionIdForScope(environmentId, scopeId)?.let { unsubscribeOnHost(environmentId, it) }
         // Again after the old subscription ended: a frame of it that was already on its way may have saved one.
         if (wholeList) frames.cardsStore.forgetCursor(environmentId)
-        val savedCursor = if (wholeList) null else frames.cardsCursorFor(environmentId)
+        val savedCursor = if (wholeList) null else firstCards.cursor(environmentId)
         val includeRemote = LiveGoatCoreClientRuntimeSocketLifecycle.shouldIncludeRemoteForSocket(this, environmentId)
         return subscribeOnHost(scopeId, environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS,
-            LiveGoatCoreClientRuntimeRouting.buildSubscribeCardsParams(savedCursor, includeRemote), savedCursor)
+            firstCards.params(environmentId, savedCursor, includeRemote), savedCursor)
     }
 
     private fun persistCardsCursor(environmentId: String, cursorJson: String?) {
         if (environmentId.isBlank()) return
-        val hasIncompletePages = frames.cardPagesFor(environmentId).any { it.remaining > 0 }
-        val effectiveCursor = if (cursorJson.isNullOrBlank() || hasIncompletePages) null else cursorJson
+        val effectiveCursor = cursorJson?.takeIf { it.isNotBlank() && frames.cardPagesFor(environmentId).none { page -> page.remaining > 0 } }
         runCatching {
             if (effectiveCursor == null) uniBridge?.clearCardSyncCursor(environmentId)
             else uniBridge?.setCardSyncCursor(environmentId, effectiveCursor)
