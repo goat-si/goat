@@ -143,6 +143,13 @@ fn input_from_a_fenced_program_does_not_arrive() {
             let app = App::start(&folder);
             let script = app.send(what);
             if is_fenced {
+                // A sender that could not start would send nothing either, and the test would pass for no reason.
+                let started = fixture.run(&policy, &app.send("server"));
+                assert_eq!(
+                    String::from_utf8_lossy(&started.stdout),
+                    "window server: no\n",
+                    "NOT RUN: the sender does not start behind the fence"
+                );
                 let ran = fixture.run(&policy, &script);
                 let said = String::from_utf8_lossy(&ran.stdout);
                 assert!(!app.sees(seen, value, NO_INPUT), "{what} arrived: {said}");
