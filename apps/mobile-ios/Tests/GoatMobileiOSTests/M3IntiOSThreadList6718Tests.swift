@@ -238,7 +238,7 @@ final class M3IntiOSThreadList6718Tests: XCTestCase {
 
         // The batch is refused: single marks now, and no further batch there.
         let batches = entryCounts().count
-        bridge.rpcStructuredResponder = { method, _ in
+        bridge.rpcStructuredResponder = { method, _ -> (ok: Bool, resultJSON: String?, errorCode: String?, error: String?) in
             method == "mark_read_many" ? (false, nil, "remote_outdated", "Update GOAT 2") : (true, "{}", nil, nil)
         }
         for _ in 0 ..< 2 {
