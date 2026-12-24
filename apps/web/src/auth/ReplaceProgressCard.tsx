@@ -9,6 +9,7 @@ import { CheckIcon } from "../solarEntry.ts";
 import {
   armDeviceReplacement,
   cancelDeviceReplacement,
+  checkReplacedComputer,
   dismissDeviceReplacement,
   isReplaceRunning,
   replaceResultKey,
@@ -35,7 +36,7 @@ export interface ReplaceProgressCardProps {
 export function ReplaceProgressCard({ fleet, onRetire, hideArmed = false }: ReplaceProgressCardProps) {
   const tr = useWebT();
   const selectId = useId();
-  const { status, busy, dismissedKey, actionError } = useDeviceReplacement();
+  const { status, busy, checking, dismissedKey, actionError } = useDeviceReplacement();
   const [picked, setPicked] = useState("");
   const phase = status?.phase ?? null;
   if (status === null || phase === null) return null;
@@ -54,7 +55,7 @@ export function ReplaceProgressCard({ fleet, onRetire, hideArmed = false }: Repl
   const title: WebTranslationKey =
     phase === "completed"
       ? "authGate.recovery.repDone"
-      : phase === "failed"
+      : phase === "failed" && !checking
         ? "authGate.recovery.repFailed"
         : phase === "cancelled"
           ? "authGate.recovery.repCancelled"
@@ -66,9 +67,7 @@ export function ReplaceProgressCard({ fleet, onRetire, hideArmed = false }: Repl
   const hubLeft = status.currentHubNodeId !== null && status.currentHubNodeId !== status.targetNodeId;
   const mustName = phase === "completed" && !hubLeft && old === null && status.error === null && others.length > 0 && onRetire !== undefined;
   // A warning asks the person to put something right on that computer; the host looks again only when asked again.
-  const canCheckAgain = phase === "completed" && !hubLeft && status.error !== null && old !== null && oldMachine !== undefined;
-  // Only looks: it must not move the Hub once more.
-  const check = (nodeId: string) => void armDeviceReplacement({ preferMakeHub: false, replacingNodeId: nodeId, expectedPreviousHubNodeId: nodeId });
+  const canCheckAgain = ((phase === "completed" && status.error !== null) || (phase === "failed" && checking)) && !hubLeft && old !== null && oldMachine !== undefined;
   const chosen = picked || (others.length === 1 ? (others[0]?.status.machine.nodeId ?? "") : "");
 
   return (
@@ -88,7 +87,7 @@ export function ReplaceProgressCard({ fleet, onRetire, hideArmed = false }: Repl
     >
       <div role="status" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
         <span style={{ ...DIALOG_TEXT, fontWeight: 600 }}>{tr(title)}</span>
-        {running ? <span style={DIALOG_NOTE}>{tr(phase === "armed" ? "authGate.recovery.repArmed" : "authGate.recovery.repActive")}</span> : null}
+        {running ? <span style={DIALOG_NOTE}>{tr(checking ? "authGate.recovery.repChecking" : phase === "armed" ? "authGate.recovery.repArmed" : "authGate.recovery.repActive")}</span> : null}
         {canRetire ? <span style={DIALOG_NOTE}>{tr("authGate.recovery.repRetireHint", { machine: oldName })}</span> : null}
         {phase === "completed" && !canRetire && status.error === null ? <span style={DIALOG_NOTE}>{tr("authGate.recovery.repDoneHint")}</span> : null}
         {status.error !== null ? (
@@ -97,7 +96,7 @@ export function ReplaceProgressCard({ fleet, onRetire, hideArmed = false }: Repl
         {canRetire ? <span style={DIALOG_NOTE}>{tr("authGate.recovery.repRoutines")}</span> : null}
       </div>
 
-      {running ? (
+      {running && !checking ? (
         <ol style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 }}>
           {STEPS.map(([step, key], index) => {
             const done = index < stepIndex;
@@ -152,7 +151,7 @@ export function ReplaceProgressCard({ fleet, onRetire, hideArmed = false }: Repl
       ) : null}
 
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-        {running ? (
+        {running && !checking ? (
           <button type="button" className="goat2-modal-btn" data-replace-cancel="" disabled={busy !== null} onClick={() => void cancelDeviceReplacement()}>
             {tr("authGate.recovery.repCancel")}
           </button>
@@ -163,17 +162,17 @@ export function ReplaceProgressCard({ fleet, onRetire, hideArmed = false }: Repl
             className="goat2-modal-btn"
             data-replace-name-old=""
             disabled={busy !== null || chosen === ""}
-            onClick={() => check(chosen)}
+            onClick={() => void checkReplacedComputer(chosen)}
           >
             {tr("authGate.recovery.repWhichAction")}
           </button>
         ) : null}
         {canCheckAgain && old !== null ? (
-          <button type="button" className="goat2-modal-btn" data-replace-check="" disabled={busy !== null} onClick={() => check(old)}>
+          <button type="button" className="goat2-modal-btn" data-replace-check="" disabled={busy !== null} onClick={() => void checkReplacedComputer(old)}>
             {tr("authGate.recovery.repWhichAction")}
           </button>
         ) : null}
-        {phase === "failed" ? (
+        {phase === "failed" && !checking ? (
           <button
             type="button"
             className="goat2-modal-btn"

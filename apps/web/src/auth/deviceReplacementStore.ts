@@ -19,6 +19,8 @@ export interface DeviceReplacementSnapshot {
   readonly supported: boolean | null;
   readonly status: ReplaceStatus | null;
   readonly busy: "arm" | "cancel" | null;
+  /** The last request from here only asked whether the replaced computer may go; the host's status does not say so. */
+  readonly checking: boolean;
   /** The last arm or cancel did not reach the host or was refused; its reason. */
   readonly actionError: string | null;
   readonly dismissedKey: string | null;
@@ -30,7 +32,7 @@ const RETIRE_CHECK_POLL_MS = 10_000;
 const RETRY_MS = 3000;
 const MAX_FAILED_READS = 5;
 
-const EMPTY: DeviceReplacementSnapshot = { supported: null, status: null, busy: null, actionError: null, dismissedKey: null };
+const EMPTY: DeviceReplacementSnapshot = { supported: null, status: null, busy: null, checking: false, actionError: null, dismissedKey: null };
 
 let state: DeviceReplacementSnapshot = EMPTY;
 const listeners = new Set<() => void>();
@@ -141,7 +143,7 @@ export async function refreshDeviceReplacement(): Promise<ReplaceStatus | null> 
   return null;
 }
 
-function act(kind: "arm" | "cancel", send: () => Promise<ReplaceStatus>): Promise<boolean> {
+function act(kind: "arm" | "cancel", send: () => Promise<ReplaceStatus>, checking = false): Promise<boolean> {
   currentHost();
   const host = hostKey;
   // An answer of the host that was asked says nothing about another one connected since.
@@ -157,7 +159,7 @@ function act(kind: "arm" | "cancel", send: () => Promise<ReplaceStatus>): Promis
       const status = await send();
       if (!sameHost()) return false;
       failedReads = 0;
-      emit({ ...state, supported: true, status });
+      emit({ ...state, supported: true, status, checking });
       return true;
     } catch (err) {
       if (!sameHost()) return false;
@@ -184,15 +186,30 @@ export function armDeviceReplacement(input: ArmReplaceInput): Promise<boolean> {
   emit({ ...state, dismissedKey: null });
   return act("arm", async () => {
     const { config, fetchImpl } = currentHost();
-    if (!config) throw new Error("Not connected to the host.");
+    if (!config) throw new Error("No answer from the host yet.");
     return armReplaceDevice(config, input, fetchImpl);
-  });
+  }, !input.preferMakeHub);
+}
+
+/**
+ * Asks the host whether the computer this one replaced may go. It never moves the Hub. The host looks at the chat channels
+ * only while the Hub is here, so where the Hub is gets read afresh first.
+ */
+export async function checkReplacedComputer(nodeId: string): Promise<void> {
+  if (state.busy !== null) return;
+  emit({ ...state, busy: "arm", actionError: null });
+  const latest = await refreshDeviceReplacement();
+  if (latest !== null && latest.currentHubNodeId !== null && latest.currentHubNodeId === latest.targetNodeId) {
+    await armDeviceReplacement({ preferMakeHub: false, replacingNodeId: nodeId, expectedPreviousHubNodeId: nodeId });
+    return;
+  }
+  emit({ ...state, busy: null, actionError: latest === null ? "No answer from the host yet." : null });
 }
 
 export function cancelDeviceReplacement(): Promise<boolean> {
   return act("cancel", async () => {
     const { config, fetchImpl } = currentHost();
-    if (!config) throw new Error("Not connected to the host.");
+    if (!config) throw new Error("No answer from the host yet.");
     return cancelReplaceDevice(config, fetchImpl);
   });
 }

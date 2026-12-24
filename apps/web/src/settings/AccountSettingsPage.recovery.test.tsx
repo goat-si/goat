@@ -152,6 +152,30 @@ describe("taking another computer's place", () => {
     expect(ui.find("[data-decommission-dialog]")).toBeNull();
   });
 
+  it("says it is checking, and asks for a check again when that ran out", async () => {
+    const { host } = await show(fleetOf("new", LOCAL, OLD), {
+      "replace-device/status": () => [200, status("completed", { error: "Chat channels still connect through the replaced computer." })],
+      "replace-device/arm": () => [200, status("enrolling_hub", { active: true })],
+    });
+    await ui.click("[data-replace-check]");
+    expect(ui.text()).toContain("Checking whether the old computer can be disconnected.");
+    expect(ui.find("[data-replace-step]")).toBeNull();
+    expect(ui.find("[data-replace-cancel]"), "a cancel would drop the finished result").toBeNull();
+    host.routes["replace-device/status"] = () => [200, status("failed", { error: "The request ran out." })];
+    await tick(2000);
+    expect(ui.find("[data-replace-retry]"), "that one moves the Hub").toBeNull();
+    expect(ui.find("[data-replace-check]")).not.toBeNull();
+  });
+
+  it("asks nothing when the Hub moved on since the card was drawn", async () => {
+    const warned = { error: "Chat channels still connect through the replaced computer." };
+    const { host } = await show(fleetOf("new", LOCAL, OLD, THIRD), { "replace-device/status": () => [200, status("completed", warned)] });
+    host.routes["replace-device/status"] = () => [200, status("completed", { ...warned, currentHubNodeId: "third" })];
+    await ui.click("[data-replace-check]");
+    expect(host.to("replace-device/arm")).toHaveLength(0);
+    expect(ui.find("[data-replace-check]")).toBeNull();
+  });
+
   it("offers no check once the Hub went back to the old computer", async () => {
     await show(fleetOf("old", LOCAL, OLD), {
       "replace-device/status": () => [200, status("completed", { currentHubNodeId: "old", error: "Chat channels still connect through the replaced computer." })],

@@ -24,6 +24,7 @@ const ERROR_KEY: Readonly<Record<FleetResetError, WebTranslationKey>> = {
   start: "authGate.recovery.errStart",
   unsupported: "authGate.recovery.errUnsupported",
   blocked: "authGate.recovery.errBlocked",
+  blockedUnsure: "authGate.recovery.errBlockedUnsure",
   usedUp: "authGate.recovery.errUsedUp",
   bind: "authGate.recovery.errBind",
   applied: "authGate.recovery.errApplied",

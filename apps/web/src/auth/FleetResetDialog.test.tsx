@@ -179,6 +179,15 @@ describe("FleetResetDialog", () => {
     expect(ui.text()).not.toContain("Nothing changed");
   });
 
+  it("does not say so either when a pending bind is then blocked, and keeps the confirmation", async () => {
+    const answers: Answer[] = [[409, { error: "fleet_reset_bind_pending" }], [409, { error: "fleet_reset_blocked" }]];
+    await submitted({ "fleet/reset": () => answers.shift() ?? WAITING });
+    await tick(1000);
+    expect(errorShown()).toBe("blockedUnsure");
+    expect(ui.text()).not.toContain("Nothing changed");
+    expect(ui.find("[data-fleet-reset-submit]")).not.toBeNull();
+  });
+
   it("shows no empty form when the host cannot start another one", async () => {
     const host = await submitted({ "fleet/reset": () => [410, { error: "code_expired" }] });
     host.routes.login = () => [501, { error: "fleet_reset_unsupported" }];

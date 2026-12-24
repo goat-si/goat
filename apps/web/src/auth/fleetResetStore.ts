@@ -15,6 +15,8 @@ export type FleetResetError =
   | "start"
   | "unsupported"
   | "blocked"
+  /** Blocked after an earlier attempt that may have reset the account. */
+  | "blockedUnsure"
   | "usedUp"
   | "bind"
   /** Done, but this computer is not registered yet; only an ordinary sign-in does that. */
@@ -109,8 +111,10 @@ export function finishFleetResetFromTap(): void {
 /** The error to show, given what an earlier attempt may have done. */
 function told(error: FleetResetError): FleetResetError {
   if (error === "lost" || error === "bind") mayBeDone = error;
-  const saysNothingChanged = error === "start" || error === "expired" || error === "blocked";
-  return saysNothingChanged && mayBeDone !== null ? mayBeDone : error;
+  if (mayBeDone === null) return error;
+  // The confirmation is still good after "blocked", so that one keeps its own message and button.
+  if (error === "blocked") return "blockedUnsure";
+  return error === "start" || error === "expired" ? mayBeDone : error;
 }
 
 export function setFleetResetPhrase(phrase: string): void {
@@ -260,6 +264,7 @@ export async function submitFleetReset(): Promise<void> {
       let error: FleetResetError | null = waiting ? (sentAt >= current.start.expiresAtMs ? "expired" : null) : errorOf(err);
       if (error === "bind" && !boundAgain) {
         boundAgain = true;
+        mayBeDone = "bind";
         error = null;
       }
       if (waiting) refusals = 0;

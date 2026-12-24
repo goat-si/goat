@@ -45,6 +45,9 @@ Round 2 (independent, on `662086db9b`): 0 P0, 2 P1, 4 P2. A reset that was appli
 circle; it now ends in an ordinary sign-in. The new check could move the Hub back without asking; it now only looks. Both have
 a test, and the P2 are fixed too.
 
+Confirmation (independent, on `5bb214a65a`): 0 P0, 0 P1, 5 P2, verdict GO. The P2 were messages and states around the check and
+a blocked reset. They are fixed in the window after that review, with tests.
+
 ## Active Branches/SHAs
 
 | Branch | Scope | Tip |
@@ -62,5 +65,7 @@ NOT RUN: against a real host with both sibling changes, the deployed login servi
 
 ## Open Gaps
 
+- The replace status does not say whether a request only checks. After a reload the window shows a running check as a move,
+  and a check that ran out offers the ordinary retry. A `preferMakeHub` field in the status would close this.
 - The deny card's Undo covers account requests. The six-digit code join has no denial to take back.
 - Reasons the host writes in a replacement's status are English prose and are shown as sent.
