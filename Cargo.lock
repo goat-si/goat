@@ -2805,6 +2805,7 @@ dependencies = [
  "goat2-host-screen",
  "goat2-host-search",
  "goat2-host-secrets",
+ "goat2-host-store",
  "goat2-host-testkit",
  "goat2-mesh",
  "goat2-sandbox",
