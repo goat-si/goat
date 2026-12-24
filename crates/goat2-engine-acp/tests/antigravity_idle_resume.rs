@@ -479,3 +479,268 @@ async fn slash_command_defers_clarification_and_empty_turn_stays_declined() {
     );
     assert!(prompts[1].iter().any(|t| t == "real prompt"));
 }
+
+/// Every request the agent received that opens a session or sends a prompt, in order.
+fn setup_and_prompts(log: &Path) -> Vec<Value> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| {
+            matches!(
+                entry["method"].as_str(),
+                Some("session/new" | "session/load" | "session/resume" | "session/prompt")
+            )
+        })
+        .collect()
+}
+
+fn methods(entries: &[Value]) -> Vec<&str> {
+    entries
+        .iter()
+        .filter_map(|entry| entry["method"].as_str())
+        .collect()
+}
+
+fn goat_ready_dir(entry: &Value) -> PathBuf {
+    entry["params"]["mcpServers"][0]["env"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|var| var["name"] == "GOAT_ACP_MCP_READY_DIR")
+        .and_then(|var| var["value"].as_str())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| panic!("the goat server names its ready folder: {entry}"))
+}
+
+fn missing_tools_warnings(events: &[EngineEvent]) -> usize {
+    notices(events)
+        .iter()
+        .filter(|n| n.contains("without GOAT's tools"))
+        .count()
+}
+
+fn plain_turn(dir: &Path, name: &str) -> PathBuf {
+    write_script(
+        dir,
+        name,
+        &[
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}}}),
+            json!({"respond": {"stopReason": "end_turn"}}),
+        ],
+    )
+}
+
+/// Runs one turn, then stops the session as GOAT's planned idle recycle does.
+async fn idle_recycled(factory: &AcpEngineFactory, dir: &Path, cwd: &Path) -> EngineRef {
+    let script = plain_turn(dir, "before-recycle.jsonl");
+    let first = target(
+        &dir.join("before-recycle.log"),
+        &[("GOAT_ACP_SCRIPT", script.to_str().unwrap())],
+    );
+    let mut handle = factory
+        .start(spec(cwd, &first, None))
+        .await
+        .expect("first start");
+    let (outcome, _) = run_turn(&mut handle, "hello").await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let engine_ref = handle.engine_ref.clone();
+    handle.session.shutdown_for_idle_reclaim().await;
+    engine_ref
+}
+
+/// `agy` answers `session/resume` with success after its MCP preload timed out, and the turn that follows
+/// runs without `mcp_goat_*` ("unknown tool"). GOAT opens the session again before the first prompt.
+#[tokio::test]
+async fn idle_recycle_resume_loads_goat_tools_before_the_first_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("w");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let factory = factory();
+    let engine_ref = idle_recycled(&factory, dir.path(), &cwd).await;
+
+    let log = dir.path().join("resumed.log");
+    let script = write_script(
+        dir.path(),
+        "resumed.jsonl",
+        &[
+            json!({"update": {"sessionUpdate": "notice", "title": "[Notice] All your subagents and background tasks have been stopped due to server restart.", "severity": "warning"}}),
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}}}),
+            json!({"respond": {"stopReason": "end_turn"}}),
+        ],
+    );
+    let resumed = target(
+        &log,
+        &[
+            ("GOAT_ACP_SCRIPT", script.to_str().unwrap()),
+            ("GOAT_ACP_MCP_PRELOAD_MISSES", "1"),
+        ],
+    );
+    let mut handle = factory
+        .start(spec(&cwd, &resumed, Some(engine_ref.clone())))
+        .await
+        .expect("resume");
+    assert_eq!(handle.engine_ref, engine_ref);
+    let (outcome, events) = run_turn(&mut handle, "continue please").await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    handle.session.shutdown().await;
+
+    let entries = setup_and_prompts(&log);
+    assert_eq!(
+        methods(&entries),
+        ["session/resume", "session/resume", "session/prompt"],
+        "the missed preload is repeated before the first prompt"
+    );
+    // A server whose env changed is registered under another name, so its tools stay unknown.
+    assert_eq!(
+        entries[0]["params"], entries[1]["params"],
+        "both attempts must be identical"
+    );
+    assert!(
+        !goat_ready_dir(&entries[0]).exists(),
+        "the ready folder goes with the handshake"
+    );
+    let clarifications = prompt_texts_from_log(&log)[0]
+        .iter()
+        .filter(|text| text.contains("did not restart"))
+        .count();
+    assert_eq!(clarifications, 1, "one clarification for one idle recycle");
+    assert_eq!(notices(&events), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_resume_that_loaded_goat_tools_is_not_repeated() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("w");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let factory = factory();
+    let engine_ref = idle_recycled(&factory, dir.path(), &cwd).await;
+
+    let log = dir.path().join("resumed.log");
+    let script = plain_turn(dir.path(), "resumed.jsonl");
+    let resumed = target(&log, &[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]);
+    let mut handle = factory
+        .start(spec(&cwd, &resumed, Some(engine_ref)))
+        .await
+        .expect("resume");
+    let (outcome, events) = run_turn(&mut handle, "continue").await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    handle.session.shutdown().await;
+    assert_eq!(
+        methods(&setup_and_prompts(&log)),
+        ["session/resume", "session/prompt"]
+    );
+    assert_eq!(missing_tools_warnings(&events), 0);
+}
+
+/// Tools that never load (an administrator can turn MCP servers off in `agy`) must not block the thread.
+/// The attempts are bounded, and the person sees one warning.
+#[tokio::test]
+async fn goat_tools_that_never_load_start_the_turn_with_one_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("w");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let factory = factory();
+    let engine_ref = idle_recycled(&factory, dir.path(), &cwd).await;
+
+    let log = dir.path().join("resumed.log");
+    let script = plain_turn(dir.path(), "resumed.jsonl");
+    let resumed = target(
+        &log,
+        &[
+            ("GOAT_ACP_SCRIPT", script.to_str().unwrap()),
+            ("GOAT_ACP_MCP_PRELOAD_MISSES", "99"),
+        ],
+    );
+    let mut handle = factory
+        .start(spec(&cwd, &resumed, Some(engine_ref)))
+        .await
+        .expect("resume");
+    let (first, first_events) = run_turn(&mut handle, "continue").await;
+    let (second, second_events) = run_turn(&mut handle, "and again").await;
+    assert_eq!((first, second), (TurnOutcome::Done, TurnOutcome::Done));
+    handle.session.shutdown().await;
+    assert_eq!(
+        methods(&setup_and_prompts(&log)),
+        [
+            "session/resume",
+            "session/resume",
+            "session/resume",
+            "session/prompt",
+            "session/prompt"
+        ]
+    );
+    assert_eq!(missing_tools_warnings(&first_events), 1);
+    assert_eq!(missing_tools_warnings(&second_events), 0);
+}
+
+/// The session is already open when an attempt is repeated: a failed repeat keeps it, and never
+/// retires it for a new one.
+#[tokio::test]
+async fn a_failed_repeat_keeps_the_resumed_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("w");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let factory = factory();
+    let engine_ref = idle_recycled(&factory, dir.path(), &cwd).await;
+
+    let log = dir.path().join("resumed.log");
+    let script = plain_turn(dir.path(), "resumed.jsonl");
+    let resumed = target(
+        &log,
+        &[
+            ("GOAT_ACP_SCRIPT", script.to_str().unwrap()),
+            ("GOAT_ACP_MCP_PRELOAD_MISSES", "99"),
+            ("GOAT_ACP_FAIL_SETUP_FROM", "2"),
+        ],
+    );
+    let mut handle = factory
+        .start(spec(&cwd, &resumed, Some(engine_ref.clone())))
+        .await
+        .expect("resume");
+    assert_eq!(handle.engine_ref, engine_ref);
+    let (outcome, events) = run_turn(&mut handle, "continue").await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    handle.session.shutdown().await;
+    assert_eq!(
+        methods(&setup_and_prompts(&log)),
+        ["session/resume", "session/resume", "session/prompt"]
+    );
+    assert_eq!(missing_tools_warnings(&events), 1);
+}
+
+/// `session/new` has the same preload limit. The repeat resumes the session that was just made.
+#[tokio::test]
+async fn a_new_session_loads_goat_tools_before_the_first_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("w");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let log = dir.path().join("new.log");
+    let script = plain_turn(dir.path(), "new.jsonl");
+    let fresh = target(
+        &log,
+        &[
+            ("GOAT_ACP_SCRIPT", script.to_str().unwrap()),
+            ("GOAT_ACP_MCP_PRELOAD_MISSES", "1"),
+        ],
+    );
+    let mut handle = factory()
+        .start(spec(&cwd, &fresh, None))
+        .await
+        .expect("start");
+    let session_id = handle.engine_ref.id.clone();
+    let (outcome, events) = run_turn(&mut handle, "hello").await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    handle.session.shutdown().await;
+    let entries = setup_and_prompts(&log);
+    assert_eq!(
+        methods(&entries),
+        ["session/new", "session/resume", "session/prompt"]
+    );
+    assert_eq!(entries[1]["params"]["sessionId"], session_id.as_str());
+    assert_eq!(
+        entries[0]["params"]["mcpServers"],
+        entries[1]["params"]["mcpServers"]
+    );
+    assert_eq!(missing_tools_warnings(&events), 0);
+}

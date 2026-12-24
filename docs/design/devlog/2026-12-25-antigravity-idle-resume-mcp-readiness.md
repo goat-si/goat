@@ -1,0 +1,92 @@
+# Antigravity: GOAT tools missing on the first turn after an idle recycle
+
+## Goal
+After GOAT stops an idle `agy acp` process and resumes it, `mcp_goat_goat_call`, `mcp_goat_goat_describe` and the other GOAT
+tools must be registered before the first prompt is sent. The false "server restart" notice must be handled once and
+must never be repeated by GOAT.
+
+Class C3 (ACP engine, stdio bridge, MCP host listing). Base `origin/goat2` `2aff86aff37`. Follows
+[2026-12-13-antigravity-idle-reclaim-false-restart-notice.md](./2026-12-13-antigravity-idle-reclaim-false-restart-notice.md).
+
+## Evidence (real `agy` 1.6.3 on macOS, a fake stdio `goat` server with adjustable delays)
+
+| Case | Result |
+|---|---|
+| Resume, `tools/list` immediate | Tool call works |
+| Resume, `tools/list` slower than about 5 s | `session/resume` still answers success. `agy` logs `Failed to preload the session's MCP servers: context deadline exceeded` and terminates the bridge |
+| Prompt sent right after that | `agy` starts the server again without waiting. Even with tools listed 80 ms after the prompt, the call fails with `unknown tool: "mcp_goat_goat_call"` |
+| Second `session/resume` with the same `mcpServers`, same process, then the prompt | Tools load, the call works. Also works after a fast MCP failure, and after `session/new` before any prompt |
+| Second `session/resume` with one changed env value | The server is registered under another name (`mcp_goat_8ff32b75_goat_call`), so the call fails with the same error |
+| Repeat `session/resume` when the tools are already loaded | Answers in 6 ms, nothing is started again and nothing is listed again |
+| Shutdown order after the limit | `agy` closes the bridge's stdin, sends SIGTERM 200 ms later, then answers `session/resume` |
+| `goat` lists at once, a second MCP server is slower than the limit | Only the second server is stopped. The `goat` call works in the first turn |
+
+`mcpServers` was never omitted: `factory_handshake.rs` sends it on new, load and resume. The token is new for each process
+and valid before the process starts.
+
+### Root cause
+1. `agy` limits MCP preload to about 5 s and reports success when the limit passes. GOAT treated that success as "tools
+   ready" and sent the prompt. The toolset is fixed for the whole turn.
+2. GOAT's own `tools/list` spends part of that time on work it does not need. `Switches::resolve` probes the signed-in
+   `codex`, `agy` and `grok` CLIs (up to 2.4 s, cached 15 s) even for the default Core listing, which never lists
+   `media.*` tools. The cache is shared per data folder, so a recycled thread pays for the probe unless another caller
+   refreshed it in the last 15 s. The probe alone cannot reach 5 s. It is a contributor on a loaded machine.
+
+Limit of the evidence: 632 preloads in this Mac's GOAT logs took at most 0.98 s, so the timeout has not happened here
+outside the probe. The reported machines were not inspected. `Failed to preload` in their `antigravity-acp/log` confirms it.
+
+### The notice
+The notice is written by the `agy` binary into the model's context on resume. It is not on the ACP wire: the probe recorded
+every `session/update` and none carried it. `session/load` and `session/close` before exit do not prevent it. A second resume
+does not add a second notice. With GOAT's existing one-shot clarification, 3 of 3 ordinary prompts were answered without
+repeating the notice. So GOAT keeps the clarification and the wire filter, and this change must keep both at exactly once.
+
+## Plan
+1. **Host listing** (`goat2-host-mcp`): `tools/list` resolves the media gate only for the Full listing. Core output is unchanged.
+2. **Bridge** (`goat2-acp-mcp-bridge`): when `GOAT_ACP_MCP_READY_DIR` is set, the bridge keeps one empty file of its own
+   there (process id plus a random part) for as long as the agent has GOAT's tools. It creates the file after a
+   `tools/list` result was written and flushed, and removes it when its stdin closes. One lock covers "closed" and
+   "create", so a result written after stdin closed never creates the file. A missing folder is ignored and never made.
+   Only a `tools/list` answer has a `result.tools` array, so no request ids are tracked.
+3. **Engine gate** (`goat2-engine-acp`, new `engine/mcp_ready.rs`): an opt-in flavor hook, on for Antigravity only, and only
+   when the built-in server is sent as stdio. The handshake makes a private folder (`private_fs::create_private_dir_all`:
+   0700 on Unix, owner-only descriptor on Windows) and adds its path to that server's env once, before the first setup
+   call, so every attempt in the process sends identical `mcpServers`. After setup it waits up to 500 ms for a file. If
+   there is none it repeats `session/resume` for the same session, at most twice, within 20 s in total.
+   - A repeat needs `sessionCapabilities.resume`. Without it the gate never falls back to `session/load`.
+   - A refused repeat (send gate) fails the start as today. Any other error keeps the first setup and goes to step 4, so
+     a repeat can never retire a session or start a sign-in. A dead process fails at the next write, as today.
+   - `resume_id` keeps its first value, so the preamble and the idle marker are decided as before. The marker is taken after
+     the gate.
+   - No repeat starts once `shared.stopping` is set.
+   - A drop guard removes the folder, also when the handshake is cancelled.
+   - Probes, text generation and sign-in runs are excluded. The wait is a factory setting, not an `AcpTimeouts` field.
+4. **When the tools still do not load**: start anyway. The warning is kept in the session state and emitted once as a
+   `SystemNotice` when the first turn exists. Refusing would block every Antigravity thread where an administrator disabled
+   MCP servers.
+5. **Notice**: no behavior change. Update the provenance comment, and test that a repeated resume sends the clarification once.
+
+Every surface reached: new, resume and stale-resume fallback in the handshake; send gate (a refused repeat stays refused);
+idle marker (taken once, after the gate); native fork (separate path, unchanged); other ACP agents (hook off).
+
+Alternative rejected: signalling from the host when it answers `tools/list`. It reports before the bridge delivers, so a list
+that arrives after `agy` gave up would count as ready. It also adds host-core lines.
+
+## Tests (red first)
+- Host: a Core `tools/list` never asks for the media service; the Full listing still does.
+- Bridge: the real binary creates its file only after a `tools/list` result, not after `initialize` or an error. It removes
+  the file when stdin closes, and a result that arrives after stdin closed leaves no file.
+- Mock agent (fixture change): the Antigravity mock models a finished preload by creating a file in the ready folder before it
+  answers setup. `GOAT_ACP_MCP_PRELOAD_MISSES=<n>` skips it for the first n setup calls. Existing assertions stay unchanged.
+- Engine: idle recycle, resume with a missed preload, a second resume with
+  identical `mcpServers` before the first prompt, clarification exactly once, false wire notice filtered.
+- Engine: healthy resume sends one `session/resume` (guard, passes today); a repeat that fails keeps the session; tools that never load give two repeats, one warning and a running turn.
+
+## Audits
+- Plan round 1 (independent Opus 5.6 high): FAIL, two P1. A file created after `agy` gave up counted as ready (fixed: the file
+  lives only while stdin is open, backed by the shutdown-order probe). Existing tests would fail (fixed: mock fixture).
+  The P2 findings on failed repeats, time and Stop, the lost warning, stdio only, cleanup and test timing are in the plan above.
+  Clearing the file before each repeat was not adopted: a repeat with loaded tools lists nothing, so it would never return.
+
+## Verification
+Pending.
