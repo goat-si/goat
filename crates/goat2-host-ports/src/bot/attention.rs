@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use goat2_contracts::{LogEvent, LogLine, ThreadCard, ThreadId, TurnItemBody};
+use goat2_contracts::{LogEvent, LogLine, ThreadCard, ThreadId};
 use serde_json::{Map, Value};
 
 use crate::store::ThreadStore;
@@ -81,7 +81,7 @@ pub fn state_file_path(data_dir: &Path) -> PathBuf {
 }
 
 /// A line the person did not write: what makes a thread unread.
-pub use goat2_host_store::store::is_news;
+pub use goat2_host_store::is_news;
 
 /// The higher of the mark here and the store's: a group read moves the store's first.
 fn read_mark(store: &dyn ThreadStore, thread: &ThreadId) -> u64 {
