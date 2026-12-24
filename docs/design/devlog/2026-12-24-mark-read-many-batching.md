@@ -6,7 +6,8 @@ Mark all read on N threads costs one command per machine instead of N. The ownin
 writes `ui-state.json` once and publishes one card update. A thread that is gone fails alone. Older hosts and older
 machines keep working through single `mark_read`.
 
-Class: contracts, mesh/Pen, host core (full review). Base: goat2 at 0c1534da02.
+Class: contracts, mesh/Pen, host core (full review). Base: goat2 at 0c1534da02, with goat2 b0c18a7b07 merged in
+(78ad58dc20).
 
 ## Baseline & Audit Evidence
 
@@ -54,16 +55,17 @@ Inferred from reading code at 0c1534da02 unless marked observed.
 8. **Wire frames.** On a coalescing connection the batch goes out as `cards_changed`, so 500 cards are two frames (the
    256-card contract limit stays). Other connections, including machine links, keep getting `card_changed` per card.
 9. **Clients.** packages/goat2-client/src/readMarks.ts splits at 500, reads the per-thread result and falls back to single
-   marks. `markPriorityRead` gets `visitMany`, so Mark all as read asks for every row at once, and a failed thread
-   restores its row, or the parent row of a folded child. remoteReadSync counts commands on the way instead of threads
-   and keeps one batch per machine, so later reads collect. ThreadMode.tsx only gets wiring (markManyRead.ts) because
-   another lane edits its setUi loop. Android (ThreadReadMarks.kt) and iOS (LiveGoatCoreClient+ReadMarks.swift) batch per
-   host connection and machine with the same fallback and per-thread rollback.
+   marks. Web marks for this host go through apps/web/src/threads/markThreadsRead.ts, which #7271 made the one sender. It
+   calls sendReadMarks, so the visitMany path and markManyRead.ts this branch had before the merge are gone. All single
+   marks of a fallback are sent at once, because a mark held back would be lost when the page closes. remoteReadSync
+   counts commands on the way instead of threads and keeps one batch per machine, so later reads collect. Android
+   (ThreadReadMarks.kt) and iOS (LiveGoatCoreClient+ReadMarks.swift) batch per host connection and machine with the same
+   fallback and per-thread rollback.
 10. **No mark_launcher_read.** Clients already expand folded children into entries, so a second scope would add a
     contract without a caller.
 11. **host-core lines.** The base is already over its limit (88,042 of 88,000). Single `mark_read` becomes a batch of one,
     the state logic goes to goat2-host-ports, and ui_control.rs computes its machine label once instead of 15 times with
-    the same messages. The branch ends at 87,999.
+    the same messages. The branch was at 87,999 before the merge and is at 87,137 after it (goat2 moved code out too).
 12. **Dismissals.** Each marked thread sends one notification dismissal. The channel grew from 256 to 1000 entries, two
     full batches, so a slow connection does not lose any. The badge is counted once per batch.
 
@@ -87,14 +89,30 @@ delayed write, so a crash within that time still loses marks already answered, a
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| goat/10ac668a | Perf lane 3 | all of the above | in test (2026-12-24) |
+| goat/10ac668a | Perf lane 3 | all of the above | 78ad58dc20 in Rust test and code review (2026-12-24) |
 
 ## Verification Proofs
 
+| Part | Commit | Result |
+|---|---|---|
+| Client and web typecheck | 78ad58dc20 | pass |
+| Web unit tests, src/threads, src/sidebar and src/host | 78ad58dc20 | 222 files, 1451 passed, 1 skipped |
+| readMarks.test.ts | 78ad58dc20 | 6 passed |
+| check:ratchets, check:parity, check-discipline | 78ad58dc20 | pass |
+| Android previewDebug unit tests | bdfe497d64 | 5289 and 732 tests, 0 failed, 23 skipped |
+| iOS build with warnings as errors, unit tests, simulator compile (Xcode 27.0) | dca1fa02e4 | builds pass, 1 of 6710 XCTests fails |
+| Rust workspace check, contracts, host-ports, host-kit, host-peer, client-core, host-core | 7c95a356ae plus the ErrorCode import fix | pass |
+
+- The failing iOS test is HostMarksRenderTests.testThreadRowsInTheComputersArrangement. It fails the same way on
+  0c1534da02.
+- The TypeScript rows ran on the merged tree just before the commit. Only the Rust import fix in read_marks.rs came after.
 - Observed: scripts/disk-preflight.sh exits 1 on the lane machine because kache and the OpenSSL headers are missing (free
   space is fine). `pnpm install` and under a minute of `cargo check` ran past that refusal by mistake. The check was
-  stopped and its target folder deleted. Rust builds move to a build machine that passes the preflight.
-- NOT RUN: every test above.
+  stopped and its target folder deleted. Rust builds run on a build machine that passes the preflight.
+- NOT RUN: Rust tests, Clippy and rustfmt on 78ad58dc20 (in progress).
+- Android and iOS were not run again after the merge. It brought no change under apps/mobile-android, apps/mobile-ios or
+  crates/goat2-client-core.
+- NOT RUN: web browser tests (no Chromium on the lane machine), iOS on Xcode 27.2 (CI).
 
 ## Open Gaps
 
