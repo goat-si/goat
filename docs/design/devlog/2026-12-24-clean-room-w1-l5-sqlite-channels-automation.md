@@ -120,9 +120,9 @@ Round 2 (same reviewer setup): go with fixes, no P0, two P1. Both are in the bui
 
 Where the result differs from the plan above.
 
-- **Stop.** The fence on `Msg::Stop` is only the run id. A Stop for a named run does its full work when that run or no run is active, and
-  changes nothing while another one is active. That also covers a start that was stopped before the Stop message is read, so no
-  "already stopped" flag is needed. A Stop that arrives while the thread is idle still holds the queue, as it does today.
+- **Stop.** A Stop for a named run does its full work when that run is active, or when the thread is idle. It answers `stale_run` and
+  changes nothing while another run is active, while newer input waits for a slot, starts its engine or prepares its folder, and once
+  another run registered after the Stop was sent. A Stop that arrives while the thread is idle still holds the queue, as it does today.
 - **Albums.** An album is named by its first update id and the distance of the others from it. Confirming updates to Telegram stops at the
   first held one.
 - **Drafts.** Only a linked person in a private chat gets them, as with the plan's step text. The text is the first message-sized part of
@@ -141,3 +141,17 @@ Where the result differs from the plan above.
 - On a shared folder these stores still use WAL: thread index, limit auto resume, remote card cache, `goat2-memory` (three files) and the
   client cache's sibling store.
 - The native phone apps do not send `expectedRunId` yet. The host accepts their Stop as before.
+
+## Review
+
+Round 1 (independent, Opus 5.6 at high, read only, commit `0b97ae0efb`): go with fixes, no P0, three P1, one P2. All four were checked against
+the code, hold, and are fixed.
+
+| # | Finding | Change |
+|---|---|---|
+| P1-1 | The fence knew only a running run. A late Stop withdrew newer input that waited for a slot or its engine | Those phases answer `stale_run`. So does a folder in preparation, which the review did not name |
+| P1-2 | A late Stop sent before a newer start registers waited behind it with the global command lock | The registration of another run answers it at once, and its message then does nothing |
+| P1-3 | The client cache kept its log on disk in a shared folder, which brought the file back into WAL for readers | The log is kept on disk only where WAL is used. The test's old file now has the old settings |
+| P2 | A refused draft made the answer wait through the shared limiter | Drafts are left out of it, as typing is |
+
+To keep `goat2-host-core/src` from growing, the capability refusals in `ui_control.rs` became one table. The messages are the same.

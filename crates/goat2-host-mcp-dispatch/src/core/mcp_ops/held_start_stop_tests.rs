@@ -11,7 +11,7 @@ use goat2_host_ports::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE};
 
 use super::task_cancel_pending_start_tests::{
     Fixture, HANG_GUARD, REASON, assert_nothing_left, cancel_args, fixture, gate_hook,
-    run_finished, send_input, send_input_as,
+    run_finished, send_input, send_input_as, worker_of,
 };
 use crate::api::{McpHost, Reason, SurfaceResult, ThreadStopArgs};
 use crate::engine::fake::FakeCall;
@@ -335,10 +335,19 @@ async fn a_stop_without_hold_keeps_an_unaccepted_start_held() {
 
 /// Presses Stop for one run. A Stop that waits behind a held start fails here.
 async fn stop_run(fx: &Fixture, key: &str, expected: &RunId) -> crate::api::CommandReply {
+    stop_run_of(fx, &fx.child, key, expected).await
+}
+
+async fn stop_run_of(
+    fx: &Fixture,
+    thread: &ThreadId,
+    key: &str,
+    expected: &RunId,
+) -> crate::api::CommandReply {
     let frame = ClientFrame::StopThread {
         req_id: format!("req-{key}"),
         client_request_id: format!("cid-{key}"),
-        thread_id: fx.child.clone(),
+        thread_id: thread.clone(),
         machine: None,
         expected_run_id: Some(expected.clone()),
     };
@@ -401,5 +410,37 @@ async fn a_stop_naming_a_held_start_stops_it_and_holds_the_queue() {
     // Its run is over by now: the rest of the Stop still happens.
     assert_nothing_left(&fx.host, &fx.child).await;
     assert!(fx.host.is_queue_held(&fx.child));
+    fx.host.shutdown().await;
+}
+
+/// Newer input has no run yet while it waits for a slot or for its engine.
+#[tokio::test(start_paused = true)]
+async fn a_late_stop_leaves_input_that_waits_to_start_alone() {
+    let fx = fixture(|opts| opts.max_starts = 1).await;
+    let waiting = worker_of(&fx.host, &fx.dir, &fx.parent, "Waiting");
+    fx.fake.hold_starts(true);
+    let until = async |done: &dyn Fn() -> bool| {
+        let polled = async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        tokio::time::timeout(HANG_GUARD, polled).await.unwrap();
+    };
+    send_input_as(&fx.host, &fx.child, "starting", "first").await;
+    until(&|| fx.fake.starts_in_flight() == 1).await;
+    // The only start is taken: this one waits for its turn.
+    send_input_as(&fx.host, &waiting, "waiting", "second").await;
+
+    let older = RunId::new("run-before");
+    for (thread, key) in [(&fx.child, "starting"), (&waiting, "waiting")] {
+        let refused = stop_run_of(&fx, thread, key, &older).await.unwrap_err();
+        assert_eq!(refused.reason, "stale_run", "{key}");
+        assert!(!fx.host.is_queue_held(thread), "{key}");
+    }
+    fx.fake.hold_starts(false);
+    for thread in [&fx.child, &waiting] {
+        until(&|| fx.fake.active_turn(thread).is_some()).await;
+    }
     fx.host.shutdown().await;
 }

@@ -455,11 +455,16 @@ fn a_shared_folder_gets_a_rollback_journal() {
     let shared = dir.path().join(crate::connection::SHARED_IN_TESTS);
     std::fs::create_dir(&shared).expect("folder");
     let path = shared.join("cache.sqlite");
-    // An older version left the file in WAL.
-    rusqlite::Connection::open(&path)
-        .expect("open")
-        .execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE old (x INTEGER);")
-        .expect("old file");
+    let wal = shared.join("cache.sqlite-wal");
+    // An older version left the file in WAL and kept its log on disk.
+    let old = rusqlite::Connection::open(&path).expect("open");
+    crate::connection::set_persist_wal(&old).expect("persist");
+    old.execute_batch(
+        "PRAGMA journal_mode = WAL; CREATE TABLE old (x INTEGER); INSERT INTO old VALUES (7);",
+    )
+    .expect("old file");
+    drop(old);
+    assert!(wal.exists());
     let counters = Arc::new(Counters::default());
     let config = CacheConfig::default();
     for role in [Role::Writer, Role::Reader] {
@@ -476,5 +481,10 @@ fn a_shared_folder_gets_a_rollback_journal() {
         if role == Role::Writer {
             assert_eq!(pragma("synchronous"), "Integer(2)");
         }
+        let kept: i64 = (conn.conn())
+            .query_row("SELECT x FROM old", [], |row| row.get(0))
+            .expect("the old row");
+        assert_eq!(kept, 7);
+        assert!(!wal.exists());
     }
 }

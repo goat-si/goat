@@ -31,12 +31,11 @@ const COMMAND_STYLE: CSSProperties = {
 };
 
 const OUTPUT_STYLE: CSSProperties = {
-  ...MONO_TEXT,
   ...text(12, MUTED),
+  ...MONO_TEXT,
   margin: 0,
   maxHeight: 160,
   overflow: "auto",
-  overflowWrap: "anywhere",
   whiteSpace: "pre-wrap",
 };
 

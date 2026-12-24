@@ -27,8 +27,12 @@ fn one_pause_turns_off_every_routine_of_the_thread_and_no_other() {
     let (first, second) = (add(Some("a")), add(Some("a")));
     let others = [add(Some("b")), add(None)];
     let thread = ThreadId::new("a");
-    let paused = service.pause_thread_automations(&thread).unwrap();
-    assert_eq!(paused, [first.clone(), second.clone()]);
+    let mut paused = service.pause_thread_automations(&thread).unwrap();
+    let mut expected = [first.clone(), second.clone()];
+    // Both were made in the same millisecond, which leaves their order open.
+    paused.sort();
+    expected.sort();
+    assert_eq!(paused, expected);
     for id in [first, second] {
         let task = service.get_task(&id).unwrap().unwrap();
         assert!(!task.enabled);

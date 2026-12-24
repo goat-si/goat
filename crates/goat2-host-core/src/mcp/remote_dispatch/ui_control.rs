@@ -16,6 +16,7 @@ pub(crate) async fn ui_thread_control(
         "" => &machine.node_id,
         _ => &machine.name,
     };
+    let update = format!("Update GOAT 2 on {shown_name}");
     let surface_error = |result: SurfaceResult| match result {
         SurfaceResult::Error { error } => goat2_contracts::CommandError {
             code: error.code,
@@ -50,7 +51,7 @@ pub(crate) async fn ui_thread_control(
                     error.reason = "not_available".into();
                 }
                 if error.reason == "remote_outdated" {
-                    error.message = format!("Update GOAT 2 on {shown_name}");
+                    error.message = update.clone();
                 }
                 error
             })?;
@@ -60,16 +61,10 @@ pub(crate) async fn ui_thread_control(
             "The remote machine identity changed",
         ));
     }
-    if !client.supports_ui_thread_control {
-        return Err(goat2_contracts::CommandError {
-            code: ErrorCode::FailedPrecondition,
-            reason: "remote_outdated".into(),
-            message: format!("Update GOAT 2 on {shown_name}"),
-            retryable: false,
-            details: None,
-        });
-    }
-    use goat2_host_peer::thread_commands::{ThreadCommandKind, clear_thread_command_machine};
+    use goat2_host_peer::peer::{MESH_CAP_REMOTE_VAULT, MESH_CAP_UI_OFFLOAD};
+    use goat2_host_peer::thread_commands::{
+        ThreadCommandKind as Kind, clear_thread_command_machine,
+    };
     let outdated = |message: &str| goat2_contracts::CommandError {
         code: ErrorCode::FailedPrecondition,
         reason: "remote_outdated".into(),
@@ -77,94 +72,84 @@ pub(crate) async fn ui_thread_control(
         retryable: false,
         details: None,
     };
+    if !client.supports_ui_thread_control {
+        return Err(outdated(&update));
+    }
+    let to = |what: &str| format!("{update} to {what}");
+    let remote_to = |what: &str| format!("Update the remote machine to {what}");
     // An older peer would refuse the frame shape; say so instead of an opaque refusal (checked before the
     // machine is cleared, so nothing is sent).
-    match goat2_host_peer::thread_commands::thread_command_machine(&frame).map(|(_, kind)| kind) {
-        Some(ThreadCommandKind::Artifacts) if !client.supports_ui_thread_artifacts => {
-            return Err(outdated("Update the remote machine to use its artifacts"));
-        }
-        Some(ThreadCommandKind::MergeReceipts) if !client.supports_ui_merge_receipts => {
-            return Err(outdated(&format!("Update GOAT 2 on {shown_name}")));
-        }
-        Some(ThreadCommandKind::RemoveWorktree) if !client.supports_ui_remove_worktree => {
-            return Err(outdated(&format!("Update GOAT 2 on {shown_name}")));
-        }
-        // An older owner refuses the frame shape: the person approves on that machine instead.
-        Some(ThreadCommandKind::WorktreeScript) if !client.supports_ui_worktree_scripts => {
-            return Err(outdated(&format!(
-                "Update GOAT 2 on {shown_name} to approve its setup scripts and Git hooks from another machine"
-            )));
-        }
-        Some(ThreadCommandKind::Workspace) if !client.supports_ui_thread_workspace => {
-            return Err(outdated(&format!("Update GOAT 2 on {shown_name}")));
-        }
-        Some(ThreadCommandKind::MarkRead) if !client.supports_ui_mark_read => {
-            return Err(outdated(
-                "Update the remote machine to share read state with it",
-            ));
-        }
-        Some(ThreadCommandKind::Command) if !client.supports_ui_thread_commands => {
-            return Err(outdated(
-                "Update the remote machine to change its threads from here",
-            ));
-        }
-        Some(ThreadCommandKind::DeleteArchive) if !client.supports_ui_delete_archive => {
-            // GOAT 1 addresses archive and delete to the thread's own environment
-            // (useThreadActionMenu.ts:346); an older owner refuses the frame shape.
-            return Err(outdated(&format!(
-                "Update GOAT 2 on {shown_name} to delete or archive its threads from another machine"
-            )));
-        }
-        Some(ThreadCommandKind::SecretAnswer) if !client.supports_ui_secret_answers => {
-            return Err(outdated(
-                "Update the remote machine to answer its secret requests from here",
-            ));
-        }
-        Some(ThreadCommandKind::SecretEnvelope) if !client.supports_ui_secret_envelopes => {
-            return Err(outdated(
-                "Update the remote machine to send it sealed answers from here",
-            ));
-        }
-        Some(ThreadCommandKind::RemoteVault)
-            if !client.supports(goat2_host_peer::peer::MESH_CAP_REMOTE_VAULT) =>
-        {
-            return Err(outdated(&format!("Update GOAT 2 on {}", client.peer_name)));
-        }
-        Some(ThreadCommandKind::MoreCommand) if !client.supports_ui_more_thread_commands => {
-            return Err(outdated(&format!(
-                "Update GOAT 2 on {shown_name} to reorder its pinned threads or stop its held Codex turns from another machine"
-            )));
-        }
-        Some(ThreadCommandKind::SideChatFork) if !client.supports_ui_side_chat_fork => {
-            // GOAT 1 creates a side chat or fork in the thread's own environment
-            // (SideChatSurface.tsx:92-105, useForkThread.ts:80-82); an older owner refuses the frame.
-            return Err(outdated(&format!(
-                "Update GOAT 2 on {shown_name} to start side chats and forks of its threads from another machine"
-            )));
-        }
-        Some(ThreadCommandKind::Offload)
-            if !client.supports(goat2_host_peer::peer::MESH_CAP_UI_OFFLOAD) =>
-        {
-            return Err(outdated(&format!("Update GOAT 2 on {}", client.peer_name)));
-        }
-        // An older owner refuses the frame shape: say so before anything is sent.
-        Some(ThreadCommandKind::McpApp) if !client.supports_ui_mcp_apps => {
-            return Err(outdated(&format!(
-                "Update GOAT 2 on {shown_name} to use the app views of its threads from another machine"
-            )));
-        }
-        Some(ThreadCommandKind::Branch) if !client.supports_ui_branch => {
-            return Err(outdated(&format!(
-                "Update GOAT 2 on {shown_name} to edit earlier messages and switch versions of its threads from another machine"
-            )));
-        }
-        Some(_) => {}
+    let kind =
+        goat2_host_peer::thread_commands::thread_command_machine(&frame).map(|(_, kind)| kind);
+    let (supported, message) = match kind {
+        Some(Kind::Artifacts) => (
+            client.supports_ui_thread_artifacts,
+            remote_to("use its artifacts"),
+        ),
+        Some(Kind::MergeReceipts) => (client.supports_ui_merge_receipts, update.clone()),
+        Some(Kind::RemoveWorktree) => (client.supports_ui_remove_worktree, update.clone()),
+        Some(Kind::Workspace) => (client.supports_ui_thread_workspace, update.clone()),
+        // The person approves on that machine instead.
+        Some(Kind::WorktreeScript) => (
+            client.supports_ui_worktree_scripts,
+            to("approve its setup scripts and Git hooks from another machine"),
+        ),
+        Some(Kind::MarkRead) => (
+            client.supports_ui_mark_read,
+            remote_to("share read state with it"),
+        ),
+        Some(Kind::Command) => (
+            client.supports_ui_thread_commands,
+            remote_to("change its threads from here"),
+        ),
+        // GOAT 1 addresses archive and delete to the thread's own environment (useThreadActionMenu.ts:346).
+        Some(Kind::DeleteArchive) => (
+            client.supports_ui_delete_archive,
+            to("delete or archive its threads from another machine"),
+        ),
+        Some(Kind::SecretAnswer) => (
+            client.supports_ui_secret_answers,
+            remote_to("answer its secret requests from here"),
+        ),
+        Some(Kind::SecretEnvelope) => (
+            client.supports_ui_secret_envelopes,
+            remote_to("send it sealed answers from here"),
+        ),
+        Some(kind @ (Kind::RemoteVault | Kind::Offload)) => (
+            client.supports(match kind {
+                Kind::Offload => MESH_CAP_UI_OFFLOAD,
+                _ => MESH_CAP_REMOTE_VAULT,
+            }),
+            format!("Update GOAT 2 on {}", client.peer_name),
+        ),
+        Some(Kind::MoreCommand) => (
+            client.supports_ui_more_thread_commands,
+            to("reorder its pinned threads or stop its held Codex turns from another machine"),
+        ),
+        // GOAT 1 creates a side chat or fork in the thread's own environment
+        // (SideChatSurface.tsx:92-105, useForkThread.ts:80-82).
+        Some(Kind::SideChatFork) => (
+            client.supports_ui_side_chat_fork,
+            to("start side chats and forks of its threads from another machine"),
+        ),
+        Some(Kind::McpApp) => (
+            client.supports_ui_mcp_apps,
+            to("use the app views of its threads from another machine"),
+        ),
+        Some(Kind::Branch) => (
+            client.supports_ui_branch,
+            to("edit earlier messages and switch versions of its threads from another machine"),
+        ),
+        Some(_) => (true, String::new()),
         None => {
             return Err(crate::api::command_error(
                 crate::api::Reason::InvalidRequest,
                 "Unsupported remote command",
             ));
         }
+    };
+    if !supported {
+        return Err(outdated(&message));
     }
     // An owner without Plan enforcement on change would take a Plan change and keep running
     // Default with writes: refuse it here, before anything is sent.
@@ -181,8 +166,8 @@ pub(crate) async fn ui_thread_control(
         )
         && !client.supports_ui_thread_interaction
     {
-        return Err(outdated(&format!(
-            "Update GOAT 2 on {shown_name} to turn on Plan mode for its threads from another machine"
+        return Err(outdated(&to(
+            "turn on Plan mode for its threads from another machine",
         )));
     }
     // A typed decision answer (outcome answered with text, no answers or option) is new with
@@ -200,20 +185,20 @@ pub(crate) async fn ui_thread_control(
         && option_id.is_none()
         && !client.supports_remote_decisions
     {
-        return Err(outdated(&format!(
-            "Update GOAT 2 on {shown_name} to answer its decisions in your own words; pick an option instead"
+        return Err(outdated(&to(
+            "answer its decisions in your own words; pick an option instead",
         )));
     }
     // A peer without the bot model policy would ignore a one-reply override and answer on the
     // thread's own model: refuse it here, before anything is sent.
-    if matches!(
+    let has_send_model_override = matches!(
         &frame,
         goat2_contracts::ClientFrame::SendInput {
             model_override: Some(_),
             ..
         }
-    ) && !client.supports_bot_model_policy
-    {
+    );
+    if has_send_model_override && !client.supports_bot_model_policy {
         return Err(crate::api::command_error(
             crate::api::Reason::NotAvailable,
             format!(
@@ -244,13 +229,6 @@ pub(crate) async fn ui_thread_control(
             context_records: Some(records),
             ..
         } if !records.is_empty()
-    );
-    let has_send_model_override = matches!(
-        &frame,
-        goat2_contracts::ClientFrame::SendInput {
-            model_override: Some(_),
-            ..
-        }
     );
     let detaches = matches!(&frame, goat2_contracts::ClientFrame::SetThreadParent { detach, .. } if *detach == Some(true));
     let is_delete = matches!(frame, goat2_contracts::ClientFrame::DeleteThread { .. });
@@ -295,7 +273,7 @@ pub(crate) async fn ui_thread_control(
     let from_phone = from_phone
         && matches!(
             goat2_host_peer::thread_commands::thread_command_machine(&frame),
-            Some((_, ThreadCommandKind::Workspace))
+            Some((_, Kind::Workspace))
         );
     // A rewind may fork the provider session (up to 20 s) and restore files before it answers.
     if matches!(frame, goat2_contracts::ClientFrame::RewindBranch { .. }) {

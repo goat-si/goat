@@ -91,10 +91,13 @@ fn configure(conn: &Connection, role: Role, config: &CacheConfig) -> Result<(), 
     conn.busy_timeout(config.busy_timeout)?;
     // Keep -wal and -shm on disk when the last connection closes: reopening in the background (device locked,
     // data protection on) never has to create them, and close never deletes files.
-    set_persist_wal(conn)?;
+    let expected = expected_journal(conn);
+    if expected == "wal" {
+        // In a shared folder the log must go: one that is kept brings the file back into WAL.
+        set_persist_wal(conn)?;
+    }
     // Closing the last connection would otherwise take an EXCLUSIVE lock and run a checkpoint of unbounded length.
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
-    let expected = expected_journal(conn);
     if role == Role::Writer && expected == "delete" {
         // Before anything reads the file: the settings below would go through an old log first.
         conn.query_row("PRAGMA journal_mode = DELETE", [], |_| Ok(()))?;
@@ -167,7 +170,7 @@ fn expected_journal(conn: &Connection) -> &'static str {
 #[cfg(test)]
 pub(crate) const SHARED_IN_TESTS: &str = "shared-with-a-virtual-machine";
 
-fn set_persist_wal(conn: &Connection) -> Result<(), CacheError> {
+pub(crate) fn set_persist_wal(conn: &Connection) -> Result<(), CacheError> {
     let mut on: c_int = 1;
     // SAFETY: the handle belongs to `conn`, which outlives this call and is used by this thread only;
     // SQLITE_FCNTL_PERSIST_WAL takes a pointer to one int that SQLite reads and overwrites during the call.
