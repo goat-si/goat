@@ -1,5 +1,6 @@
 // Pure view-model helpers for Settings > Memory and Pen 2 sync status.
 // Keeps every user-facing label in plain language (zero internal storage/protocol jargon).
+import "../../i18n/groups/settings.ts";
 import {
   MEMORY_BOT_L1_MAX_CHARS,
   MEMORY_EPISODIC_SHARD_MAX_BYTES,
@@ -243,9 +244,9 @@ export function formatRelativeMemoryTime(
   if (!Number.isFinite(parsedMs)) return webT("settings.memory.time.unknown");
   const diffSec = Math.round((nowMs - parsedMs) / 1000);
   if (diffSec < 45) return webT("settings.memory.time.justNow");
-  if (diffSec < 3600) return webT("settings.memory.time.minutesAgo", { count: Math.max(1, Math.round(diffSec / 60)) });
-  if (diffSec < 86_400) return webT("settings.memory.time.hoursAgo", { count: Math.max(1, Math.round(diffSec / 3600)) });
-  if (diffSec < 86_400 * 30) return webT("settings.memory.time.daysAgo", { count: Math.max(1, Math.round(diffSec / 86_400)) });
+  if (diffSec < 3600) return webT("common.memoryTimeMinutesAgo", { count: Math.max(1, Math.round(diffSec / 60)) });
+  if (diffSec < 86_400) return webT("common.memoryTimeHoursAgo", { count: Math.max(1, Math.round(diffSec / 3600)) });
+  if (diffSec < 86_400 * 30) return webT("common.memoryTimeDaysAgo", { count: Math.max(1, Math.round(diffSec / 86_400)) });
   return iso.slice(0, 10);
 }
 
@@ -297,7 +298,7 @@ export function groupMemoryFiles(
   }
   if (otherFiles.length) {
     otherFiles.sort((a, b) => a.path.localeCompare(b.path));
-    groups.push({ id: "other", label: webT("settings.memory.tree.group.other"), prefix: null, files: otherFiles, isConflictGroup: false });
+    groups.push({ id: "other", label: webT("common.memoryTreeGroupOther"), prefix: null, files: otherFiles, isConflictGroup: false });
   }
   return groups;
 }

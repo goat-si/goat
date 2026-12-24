@@ -1,3 +1,4 @@
+import "../i18n/groups/settings.ts";
 import { HostMachineConnection, MachineConnectionStatus } from "./MachineConnection.tsx";
 import { useState, type CSSProperties } from "react";
 import type { MachineDecommissionRecord, MachineStatus } from "@goat2/contracts-rs";

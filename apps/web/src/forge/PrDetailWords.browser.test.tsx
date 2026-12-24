@@ -53,7 +53,7 @@ it("shows the timeline in Korean", async () => {
 
 it("shows the code tab in Korean", async () => {
   mount("code");
-  await expect.element(page.getByText(new RegExp("^" + word("settings.memory.history.filesOther", { count: 2 })))).toBeVisible();
+  await expect.element(page.getByText(new RegExp("^" + word("common.memoryHistoryFilesOther", { count: 2 })))).toBeVisible();
   for (const key of ["prDetail.expandFiles", "changes.panel.whitespaceHide", "prDetail.diffStacked", "prDetail.diffSplit", "changes.panel.testHide"]) await expect.element(page.getByLabelText(word(key), { exact: true })).toBeInTheDocument();
   for (const key of ["prDetail.diffWithheld", "prDetail.fileDiffTooLarge", "prDetail.contextUnavailable"]) await expect.element(page.getByText(new RegExp(word(key)))).toBeVisible();
   await expect.element(page.getByLabelText(word("prDetail.diffScope", { scope: word("prDetail.allCommits") }))).toBeVisible();

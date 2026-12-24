@@ -412,7 +412,7 @@ export function CodeModeInnerCallsCard({ itemId }: { readonly itemId: string | u
                     ) : null}
                     {call.errorCode?.trim() ? (
                       <div className="flex min-w-0 items-center gap-1.5">
-                        <span className="text-muted-foreground">{t("settings.developer.table.error")}</span>
+                        <span className="text-muted-foreground">{t("common.developerTableError")}</span>
                         <span className="font-mono text-destructive">{call.errorCode.trim()}</span>
                       </div>
                     ) : null}

@@ -22,6 +22,16 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     // groups/hostPressureAgents.ts
     "!./translations/en/rail.hostPressureAgents.json",
     // groups/settings.ts
+    "!./translations/en/settings.memory.json",
+    "!./translations/en/settings.general.json",
+    "!./translations/en/settings.channels.json",
+    "!./translations/en/settings.machines.json",
+    "!./translations/en/settings.account.json",
+    "!./translations/en/settings.storage.json",
+    "!./translations/en/settings.notifications.json",
+    "!./translations/en/settings.secrets.json",
+    "!./translations/en/settings.developer.json",
+    "!./translations/en/settings.about.json",
     "!./translations/en/settings.json",
     "!./translations/en/settings.appearance.json",
     "!./translations/en/settings.control.json",

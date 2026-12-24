@@ -30,7 +30,7 @@ export function ReplaceComputerWizardModal({ wizard }: { readonly wizard: Replac
   return (
     <RecoveryDialog
       name="replace-computer"
-      title={webT("settings.account.recovery.replaceAction")}
+      title={webT("common.accountRecoveryReplaceAction")}
       onClose={wizard.close}
       footer={
         <button type="button" className="goat2-modal-btn" data-replace-wizard-done="" onClick={wizard.close}>

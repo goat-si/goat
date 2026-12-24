@@ -600,7 +600,7 @@ export function toAccountSessionState(snap: CloudAccountStoreSnapshot): AccountS
           ? "Pro"
           : snap.data.earlyAccess?.tier === "free"
             ? "Free"
-            : webT("settings.account.earlyAccessWaitlistBadge");
+            : webT("common.accountEarlyAccessWaitlistBadge");
     const profile: AccountProfile = {
       accountId: snap.data.account.accountId,
       displayName: snap.data.account.displayName || snap.data.account.email,

@@ -26,6 +26,7 @@ import ns_childApprovals from "./ko/childApprovals.json";
 import ns_cloudAgents from "./ko/cloudAgents.json";
 import ns_codeCell from "./ko/codeCell.json";
 import ns_codexHooks from "./ko/codexHooks.json";
+import ns_common from "./ko/common.json";
 import ns_composer from "./ko/composer.json";
 import ns_composerTasks from "./ko/composerTasks.json";
 import ns_composerView from "./ko/composerView.json";
@@ -211,6 +212,7 @@ const catalog = {
   ...ns_cloudAgents,
   ...ns_codeCell,
   ...ns_codexHooks,
+  ...ns_common,
   ...ns_composer,
   ...ns_composerTasks,
   ...ns_composerView,

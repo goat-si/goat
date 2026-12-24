@@ -437,7 +437,7 @@ function MeshJoinState({
                 style={{ ...COMPACT_BTN, minHeight: 32, padding: "4px 10px" }}
               >
                 {copiedId ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-                <span>{copiedId ? tr("settings.account.copiedAction") : tr("settings.account.copyCodeAction")}</span>
+                <span>{copiedId ? tr("common.accountCopiedAction") : tr("common.accountCopyCodeAction")}</span>
               </button>
             </div>
             <output
@@ -643,7 +643,7 @@ function MeshJoinState({
                   style={{ ...COMPACT_BTN, minHeight: 32, padding: "4px 10px" }}
                 >
                   {copiedId ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-                  <span>{copiedId ? tr("settings.account.copiedAction") : tr("settings.account.copyIdShort")}</span>
+                  <span>{copiedId ? tr("common.accountCopiedAction") : tr("common.accountCopyIdShort")}</span>
                 </button>
               </div>
               <output

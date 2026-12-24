@@ -1,3 +1,4 @@
+import "../i18n/groups/settings.ts";
 import { useState, useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
 import type { MachineStatus } from "@goat2/contracts-rs";
@@ -110,7 +111,7 @@ export function MachineConnectionStatus({ status }: { readonly status: MachineSt
   const link = status.link;
   const phase = status.enabled === false ? null
     : link?.phase === "connecting" ? t("settings.channels.status.connecting")
-    : link?.phase === "reconnecting" ? t("settings.machines.status.reconnecting") : null;
+    : link?.phase === "reconnecting" ? t("common.machinesStatusReconnecting") : null;
   const reason = link?.reason === "unreachable" ? t("fleet.machineConnection.unreachable")
     : link?.reason === "timeout" ? t("fleet.machineConnection.timeout")
     : link?.reason === "refused" ? t("fleet.machineConnection.refused")

@@ -180,7 +180,7 @@ export function useMemoryDreamActions({
       })
       .then(async (res) => {
         if (!res.ok) {
-          onSyncActionError(res.error?.message || webT("settings.memory.scoped.hostDidNotSave"));
+          onSyncActionError(res.error?.message || webT("common.memoryScopedHostDidNotSave"));
           setEnablingPeerNodeId(null);
           return;
         }

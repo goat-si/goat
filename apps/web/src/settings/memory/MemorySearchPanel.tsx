@@ -245,13 +245,13 @@ export function MemorySearchPanel({
               whiteSpace: "nowrap",
             }}
           >
-            {loading ? webT("settings.memory.search.searching") : webT("settings.memory.search.submit")}
+            {loading ? webT("common.memorySearchSearching") : webT("settings.memory.search.submit")}
           </span>
         </button>
 
         {query.length > 0 || hasSearch ? (
           <Button disabled={loading} onClick={onClear}>
-            {webT("settings.memory.search.clear")}
+            {webT("common.memorySearchClear")}
           </Button>
         ) : null}
       </form>
@@ -300,7 +300,7 @@ export function MemorySearchPanel({
                 const lineLabel =
                   hit.endLine > hit.line
                     ? webT("settings.memory.search.lineRange", { start: hit.line, end: hit.endLine })
-                    : webT("settings.memory.search.lineSingle", { line: hit.line });
+                    : webT("common.memorySearchLineSingle", { line: hit.line });
                 const matchKind: string = hit.matchKind;
                 const badgeText = matchBadgeLabel(matchKind, webT);
                 const threadId = hit.kind === "thread" ? threadIdFromPath(hit.path) : null;

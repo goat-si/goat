@@ -234,7 +234,7 @@ export function MemorySyncPanel({
                 <thead>
                   <tr>
                     <th style={{ textAlign: "left", padding: "6px 8px 6px 0", borderBottom: `1px solid ${LINE}`, ...text(12, FAINT, 600) }}>
-                      {webT("settings.memory.sync.columnDevice")}
+                      {webT("common.memorySyncColumnDevice")}
                     </th>
                     <th style={{ textAlign: "left", padding: "6px 8px", borderBottom: `1px solid ${LINE}`, ...text(12, FAINT, 600) }}>
                       {webT("settings.memory.sync.columnStatus")}

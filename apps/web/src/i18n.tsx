@@ -8,7 +8,7 @@ import type { ReactNode } from "react";
 
 import { I18nProvider } from "./i18n/I18nProvider";
 import { DEFAULT_LOCALE } from "./i18n/locales";
-import { startI18n } from "./i18n/runtime";
+import { startI18n, whenLocaleReady } from "./i18n/runtime";
 
 export { DEFAULT_LOCALE };
 
@@ -27,6 +27,12 @@ function ensureStarted() {
     return;
   }
   startI18n();
+}
+
+/** Starts GOAT 1's texts in the language of the settings; resolves once that catalog is there (i18n/startLanguage.ts). */
+export function startV1I18n(): Promise<void> {
+  ensureStarted();
+  return whenLocaleReady();
 }
 
 export function V1I18n({ children }: { children: ReactNode }) {

@@ -398,7 +398,7 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
     title: option.label,
     description: option.isConnected
       ? (fleetMachineStatusSummary(option.environmentId, option.isPrimary) ??
-          webT("settings.machines.status.online"))
+          webT("common.machinesStatusOnline"))
       : option.status,
     disabled: !option.isConnected,
     icon: <EnvironmentMachineIcon kind={option.machine} className={ITEM_ICON_CLASS} />,

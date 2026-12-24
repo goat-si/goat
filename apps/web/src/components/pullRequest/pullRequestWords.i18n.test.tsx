@@ -149,7 +149,7 @@ describe("pull request detail in Korean", () => {
     </>);
     for (const key of ["prDetail.reanchorHint", "prDetail.reanchorDraft", "prDetail.staleComments", "prDetail.moveComment", "prDetail.orphansCurrent", "prDetail.addToReview"]) expect(view.textContent).toContain(word(key));
     expect(view.textContent).toContain(word("prDetail.conversationsOne", { count: 1 }));
-    expect(view.textContent).toContain(word("settings.memory.search.lineSingle", { line: 7 }));
+    expect(view.textContent).toContain(word("common.memorySearchLineSingle", { line: 7 }));
     expect(labels()).toContain(word("prDetail.staleDraft"));
   });
 

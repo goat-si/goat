@@ -68,7 +68,7 @@ export function PullRequestOrphanThreads({
                     <div key={thread.id}>
                       {thread.line === null ? null : (
                         <p className="px-3 text-xs text-muted-foreground">
-                          {t("settings.memory.search.lineSingle", { line: thread.line })}
+                          {t("common.memorySearchLineSingle", { line: thread.line })}
                         </p>
                       )}
                       {renderThreadCard(thread)}

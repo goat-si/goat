@@ -284,7 +284,7 @@ function NewBotForm({ onClose, onCreated, scopedMachine, draft, machine, blocked
         <div role="dialog" aria-modal="true" aria-label={t("nav.newBot")} style={{ backgroundColor: "var(--goat2-popover, #FFFFFF)", borderRadius: "var(--radius-card)", boxShadow: "var(--goat2-shadow-dialog, #00000029 0px 24px 64px, #0000000A 0px 0px 0px 1px)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, maxHeight: "calc(100vh - 32px)", maxWidth: "calc(100vw - 32px)", overflow: "hidden", width: 640 }}>
           <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between", paddingBottom: 4, paddingInline: 24, paddingTop: 20 }}>
             <div style={{ color: INK, fontFamily: FONT, fontSize: 16, fontWeight: 600, lineHeight: "20px" }}>{t("nav.newBot")}</div>
-            <div {...btn(t("settings.memory.prompt.close"), dismissDialog)} style={{ alignItems: "center", borderRadius: "calc(var(--radius-control) - 2px)", cursor: "pointer", display: "flex", height: 28, justifyContent: "center", width: 28 }}>
+            <div {...btn(t("common.memoryPromptClose"), dismissDialog)} style={{ alignItems: "center", borderRadius: "calc(var(--radius-control) - 2px)", cursor: "pointer", display: "flex", height: 28, justifyContent: "center", width: 28 }}>
               <span aria-hidden="true" style={{ color: "var(--goat2-faint, #8A8A90)", fontFamily: FONT, fontSize: 18, lineHeight: "22px" }}>×</span>
             </div>
           </div>

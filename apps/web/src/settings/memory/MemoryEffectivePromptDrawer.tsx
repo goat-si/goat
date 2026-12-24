@@ -169,7 +169,7 @@ export function MemoryEffectivePromptDrawer({
           <button
             type="button"
             className="memory-icon-btn"
-            aria-label={webT("settings.memory.prompt.close")}
+            aria-label={webT("common.memoryPromptClose")}
             data-memory-prompt-close=""
             onClick={onClose}
             style={{
@@ -360,7 +360,7 @@ export function MemoryEffectivePromptDrawer({
                               whiteSpace: "nowrap",
                             }}
                           >
-                            {webT("settings.memory.prompt.excluded")}
+                            {webT("common.memoryPromptExcluded")}
                           </span>
                         )}
                       </div>

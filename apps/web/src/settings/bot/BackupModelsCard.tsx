@@ -93,7 +93,7 @@ export function BackupModelsCard({ bot, selection, editable }: { bot: BotProfile
       footer={<>
         {problem ? <InlineError>{t(problem === "too_many" ? limitKey(APPROVED_FALLBACKS_LIMIT) : PROBLEM_KEYS[problem], { count: APPROVED_FALLBACKS_LIMIT })}</InlineError> : cmd.error ? <InlineError>{cmd.error}</InlineError> : null}
         <Button onClick={() => { setDraft(null); setAsking(null); cmd.setError(null); }} disabled={!dirty || cmd.busy}>{t("settings.bot.discard")}</Button>
-        <Button primary onClick={() => void save()} disabled={!dirty || Boolean(problem) || !editable || cmd.busy}>{cmd.busy ? t("settings.memory.editor.saving") : t("settings.memory.editor.save")}</Button>
+        <Button primary onClick={() => void save()} disabled={!dirty || Boolean(problem) || !editable || cmd.busy}>{cmd.busy ? t("settings.memory.editor.saving") : t("common.memoryEditorSave")}</Button>
       </>}>
       {list.length === 0 ? <Posture name={bot.name} /> : (
         <ol aria-label={t("settings.bot.backups.listAria")} data-backup-list="" style={{ display: "flex", flexDirection: "column", gap: 6, listStyle: "none", margin: 0, padding: 0 }}>

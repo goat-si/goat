@@ -801,7 +801,7 @@ function LocalGitActionsControl({
           <DialogPanel>
             <div className="space-y-3 rounded-xl bg-muted/40 p-3 text-sm ring-1 ring-border/60">
               <div className="grid grid-cols-[auto_1fr] items-center gap-x-2 gap-y-1">
-                <span className="text-muted-foreground">{t("settings.developer.branch")}</span>
+                <span className="text-muted-foreground">{t("common.developerBranch")}</span>
                 <span className="flex items-center justify-between gap-2">
                   <span className="font-medium font-mono text-xs">
                     {gitStatus?.refName ?? t("forge.detachedHead")}
@@ -838,7 +838,7 @@ function LocalGitActionsControl({
                         size="xs"
                         onClick={() => setIsEditingFiles((prev) => !prev)}
                       >
-                        {isEditingFiles ? t("devImport.done") : t("settings.memory.file.edit")}
+                        {isEditingFiles ? t("devImport.done") : t("common.memoryFileEdit")}
                       </Button>
                     ) : null}
                   </div>
@@ -873,7 +873,7 @@ function LocalGitActionsControl({
                                   <CommitFileOpenButton path={file.path} rootPath={gitStatus?.workingTree.rootPath ?? null} threadId={resolvedThreadId} excluded={isExcluded} />
                                   <span className="shrink-0 tabular-nums">
                                     {isExcluded ? (
-                                      <span className="text-muted-foreground">{t("settings.memory.prompt.excluded")}</span>
+                                      <span className="text-muted-foreground">{t("common.memoryPromptExcluded")}</span>
                                     ) : (
                                       <>
                                         <span className="text-diff-addition">+{file.insertions}</span>
@@ -921,7 +921,7 @@ function LocalGitActionsControl({
                   <Textarea aria-label={t("forge.pullRequestTitle")} value={prTitle} onChange={(event) => setPrTitle(event.target.value)} placeholder={gitTextGeneration ? t("forge.autoFromCommits") : t("forge.describeChanges")} rows={1} size="sm" />
                 </div>
                 <div className="space-y-1">
-                  <p className="text-sm font-medium">{t("settings.secrets.descriptionLabel")}</p>
+                  <p className="text-sm font-medium">{t("common.secretsDescriptionLabel")}</p>
                   <Textarea aria-label={t("forge.prDescription")} value={prBody} onChange={(event) => { setPrBody(event.target.value); setPrBodyEdited(true); }} placeholder={t("forge.summarizeChanges")} size="sm" />
                 </div>
                 <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
@@ -954,7 +954,7 @@ function LocalGitActionsControl({
                   disabled={noneSelected || isBusy || (!gitTextGeneration && (!commitMessage.trim() || (dialogCommitAction === "commit_push_pr" && !prTitle.trim())))}
                   onClick={() => handleDialogSubmit(false)}
                 >
-                  {t("settings.developer.commit")}
+                  {t("common.developerCommit")}
                 </Button>
               </>
             ) : activeDialog === "push" ? (

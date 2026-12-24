@@ -101,7 +101,7 @@ const STATUS_VISUALS: Record<
   { readonly dotClass: string; readonly label: import("../../i18n/index.ts").WebTranslationKey }
 > = {
   pending: { dotClass: "bg-info", label: "agents.status.queued" },
-  running: { dotClass: "bg-info", label: "settings.machines.card.running" },
+  running: { dotClass: "bg-info", label: "common.machinesCardRunning" },
   waiting: { dotClass: "bg-info", label: "chat.waiting" },
   idle: { dotClass: "bg-muted-foreground/50", label: "chat.subagentIdle" },
   completed: { dotClass: "bg-success", label: "agents.group.completed" },

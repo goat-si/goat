@@ -54,7 +54,7 @@ const GROUP_LABEL_KEYS: Readonly<Record<string, WebTranslationKey>> = {
   bots: "settings.memory.tree.group.bots",
   episodic: "settings.memory.v3.journal",
   threads: "settings.memory.tree.group.threads",
-  other: "settings.memory.tree.group.other",
+  other: "common.memoryTreeGroupOther",
 };
 
 function displayFileName(path: string, prefix: string | null): string {

@@ -492,7 +492,7 @@ export function V1ThreadComposer(props: {
         };
 
   return (
-    <V1Boundary {...workspaceAreaProps("composer", 2, t("settings.general.section.composer"))} data-goat2-composer="" data-composer-variant={variant} style={boundaryStyle}>
+    <V1Boundary {...workspaceAreaProps("composer", 2, t("common.generalSectionComposer"))} data-goat2-composer="" data-composer-variant={variant} style={boundaryStyle}>
       <div
         data-chat-composer-stack="true"
         className="group/composer-stack pointer-events-auto relative z-10 mx-auto w-full max-w-(--chat-content-max-width)"

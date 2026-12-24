@@ -40,7 +40,7 @@ describe("GeneralSettingsScreen component integration", () => {
       { kind: "at", day: "tomorrow", time: "09:00" },
     ] });
     const container = mountScreen(null);
-    expect(container.querySelector('[role="group"][aria-label="' + ko["settings.general.snooze.optionGroupAria"].replace("{index}", "1") + '"] .ml-auto .text-foreground')?.textContent).toBe(ko["settings.general.snooze.when.tomorrow"]);
+    expect(container.querySelector('[role="group"][aria-label="' + ko["settings.general.snooze.optionGroupAria"].replace("{index}", "1") + '"] .ml-auto .text-foreground')?.textContent).toBe(ko["common.generalSnoozeWhenTomorrow"]);
   });
 
   it("shows why keep awake is unavailable and enables it when supported", async () => {

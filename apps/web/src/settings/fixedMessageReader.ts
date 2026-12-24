@@ -8,8 +8,8 @@ import { localizeHostError } from "../i18n/hostErrors.ts";
 /** Matched in this order, by their English catalog text: a sentence with a placeholder follows the fixed ones it covers. */
 export const FIXED_MESSAGE_KEYS = [
   // settings/scopedHostSettings.ts, generalSnoozePrefs.ts
-  "settings.general.toast.notSaved",
-  "settings.memory.scoped.hostDidNotSave",
+  "common.generalToastNotSaved",
+  "common.memoryScopedHostDidNotSave",
   "settings.scope.noLongerAvailable",
   "settings.scope.thisMachine",
   "providerSetup.savedOnSome",

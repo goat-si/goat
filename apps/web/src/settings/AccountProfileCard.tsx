@@ -382,7 +382,7 @@ export function AccountProfileCard({
                 onClick={() => onSignOut(effectiveSession.profile.displayName)}
                 style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
               >
-                {signingOut ? webT("settings.account.signingOutAction") : webT("settings.account.signOutAction")}
+                {signingOut ? webT("settings.account.signingOutAction") : webT("common.accountSignOutAction")}
               </button>
             ) : null}
           </div>
@@ -410,7 +410,7 @@ export function AccountProfileCard({
                   style={ICON_BUTTON}
                 >
                   {copiedId ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-                  <span>{webT(copiedId ? "settings.account.copiedAction" : "settings.account.copyIdShort")}</span>
+                  <span>{webT(copiedId ? "common.accountCopiedAction" : "common.accountCopyIdShort")}</span>
                 </button>
               </div>
             </SettingRow>

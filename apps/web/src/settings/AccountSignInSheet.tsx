@@ -175,7 +175,7 @@ export function AccountSignInSheet({
               <span style={INLINE_BUTTON_CONTENT}>
                 {isCopied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
                 <span>
-                  {isCopied ? webT("settings.account.copiedAction") : webT("settings.account.copyCodeAction")}
+                  {isCopied ? webT("common.accountCopiedAction") : webT("common.accountCopyCodeAction")}
                 </span>
               </span>
             </button>
@@ -229,7 +229,7 @@ export function AccountSignInSheet({
               onClick={() => void onCancel()}
               style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
             >
-              {webT("settings.account.cancelSignInAction")}
+              {webT("common.accountCancelSignInAction")}
             </button>
           ) : null}
         </div>
@@ -260,7 +260,7 @@ export function AccountSignInSheet({
               onClick={() => void onCancel()}
               style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
             >
-              {webT("settings.account.cancelSignInAction")}
+              {webT("common.accountCancelSignInAction")}
             </button>
           ) : null}
         </div>

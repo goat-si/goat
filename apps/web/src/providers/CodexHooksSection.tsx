@@ -349,12 +349,12 @@ export function CodexHooksSection({ e }: { readonly e: ServerProviderEntry }) {
                   color: INK,
                 }}
               >
-                {isCopied ? tr("settings.machines.detailsCopied") : tr("settings.machines.detailsCopy")}
+                {isCopied ? tr("common.machinesDetailsCopied") : tr("common.machinesDetailsCopy")}
               </button>
             </div>
             {copyErrorHookId === hook.hookId ? (
               <span role="alert" style={text(12, "var(--goat2-danger, #B51D2B)")}>
-                {tr("settings.channels.oauth.copyFailed")}
+                {tr("common.channelsOauthCopyFailed")}
               </span>
             ) : null}
             <div>

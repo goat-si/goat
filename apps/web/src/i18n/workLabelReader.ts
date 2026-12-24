@@ -113,7 +113,7 @@ const ITEM_TYPES: ReadonlyMap<string, WebTranslationKey> = new Map<string, WebTr
   ["subagent", "chat.subagent"],
   ["secret request", "workLabels.item.secretRequest"],
   ["human handoff", "workLabels.item.humanHandoff"],
-  ["notification", "settings.notifications.mode.notification"],
+  ["notification", "common.notificationsModeNotification"],
 ]);
 
 const RESPONDERS: ReadonlyMap<string, WebTranslationKey> = new Map<string, WebTranslationKey>([

@@ -65,16 +65,16 @@ function isUnlockedStatus(summary: EarlyAccessSummary | null | undefined): boole
 }
 
 function tierBadgeKey(tier: EarlyAccessTier | null | undefined, unlocked: boolean): WebTranslationKey {
-  if (!unlocked) return "settings.account.earlyAccessWaitlistBadge";
+  if (!unlocked) return "common.accountEarlyAccessWaitlistBadge";
   switch (tier) {
     case "free":
-      return "settings.account.earlyAccessTierFree";
+      return "common.accountEarlyAccessTierFree";
     case "pro":
-      return "settings.account.earlyAccessTierPro";
+      return "common.accountEarlyAccessTierPro";
     case "ultra":
-      return "settings.account.earlyAccessTierUltra";
+      return "common.accountEarlyAccessTierUltra";
     default:
-      return "settings.account.earlyAccessActiveBadge";
+      return "common.accountEarlyAccessActiveBadge";
   }
 }
 
@@ -151,7 +151,7 @@ export function EarlyAccessRedeemCard({ earlyAccess, onRedeemCode }: EarlyAccess
     if (submitting || !onRedeemCode) return;
     const normalized = normalizeEarlyAccessCode(codeInput);
     if (!isValidEarlyAccessCode(normalized)) {
-      setErrorMessage(webT("settings.account.earlyAccessInvalidFormat"));
+      setErrorMessage(webT("common.accountEarlyAccessInvalidFormat"));
       setSuccessMessage(null);
       return;
     }
@@ -197,7 +197,7 @@ export function EarlyAccessRedeemCard({ earlyAccess, onRedeemCode }: EarlyAccess
         const message =
           error instanceof Error && error.message.trim().length > 0
             ? error.message
-            : webT("settings.account.earlyAccessRedeemErrorFallback");
+            : webT("common.accountEarlyAccessRedeemErrorFallback");
         setErrorMessage(message);
       }
     })().finally(() => setSubmitting(false));
@@ -340,7 +340,7 @@ export function EarlyAccessRedeemCard({ earlyAccess, onRedeemCode }: EarlyAccess
                 setCodeInput(formatEarlyAccessInputChange(event.target.value));
                 if (errorMessage) setErrorMessage(null);
               }}
-              placeholder={webT("settings.account.earlyAccessCodePlaceholder")}
+              placeholder={webT("common.accountEarlyAccessCodePlaceholder")}
               autoComplete="off"
               spellCheck={false}
               disabled={submitting}
@@ -355,7 +355,7 @@ export function EarlyAccessRedeemCard({ earlyAccess, onRedeemCode }: EarlyAccess
             >
               {webT(
                 submitting
-                  ? "settings.account.earlyAccessRedeemingAction"
+                  ? "common.accountEarlyAccessRedeemingAction"
                   : "settings.account.earlyAccessRedeemAction",
               )}
             </button>

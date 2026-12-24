@@ -309,7 +309,7 @@ export function DesktopAppRow({
               target="_blank"
               rel="noreferrer noopener"
             >
-              {t("settings.about.manualDownload", { version: manualDownload.version })}
+              {t("common.aboutManualDownload", { version: manualDownload.version })}
             </a>
           ) : null}
         </div>

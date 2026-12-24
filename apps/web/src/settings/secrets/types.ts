@@ -1,3 +1,4 @@
+import "../../i18n/groups/settings.ts";
 import { t, type WebLocale } from "../../i18n/index.ts";
 import { uiDateTimeFormat } from "../../uiDateTime.ts";
 

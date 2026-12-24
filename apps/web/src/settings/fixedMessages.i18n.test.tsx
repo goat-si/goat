@@ -77,7 +77,7 @@ describe("fixed messages of modules that keep English", () => {
     expect(localizeFixedMessage("Reconnect Mac Studio to change its settings.")).toBe(ko["providerSetup.reconnectTo"].replace("{machine}", "Mac Studio"));
     expect(localizeFixedMessage("Could not save this setting on the host.")).toBe(ko["providerSetup.saveOnHostFailed"]);
     expect(localizeFixedMessage("Could not save on Studio: The host did not save this setting.")).toBe(
-      ko["providerSetup.notSavedOn"].replace("{machine}", "Studio").replace("{reason}", ko["settings.memory.scoped.hostDidNotSave"]),
+      ko["providerSetup.notSavedOn"].replace("{machine}", "Studio").replace("{reason}", ko["common.memoryScopedHostDidNotSave"]),
     );
     expect(localizeFixedMessage("Lost the connection to the host before it answered.")).toBe(ko["hostError.disconnected"]);
     expect(localizeFixedMessage("disk quota exceeded")).toBe("disk quota exceeded");
@@ -90,7 +90,7 @@ describe("fixed messages of modules that keep English", () => {
     const scope = { scope: { kind: "all", label: "", machines: [], onlineMachines: [], localMachine: null } } as never;
     const toast = vi.fn();
     await saveScopedHostSettings(refused, scope, {}, toast);
-    expect(toast).toHaveBeenCalledWith("warning", ko["settings.general.toast.notSaved"], ko["providerSetup.connectEnvironment"]);
+    expect(toast).toHaveBeenCalledWith("warning", ko["common.generalToastNotSaved"], ko["providerSetup.connectEnvironment"]);
     expect(formatAllEnvironmentsToast(["A", "B"], [{ label: "C", message: "x" }])).toEqual({
       title: ko["providerSetup.savedOnSome"],
       description: ko["providerSetup.notSavedOn"].replace("{machine}", "C").replace("{reason}", "x") + "\n" + ko["providerSetup.savedOn"].replace("{machines}", "A, B"),

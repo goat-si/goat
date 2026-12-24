@@ -317,7 +317,7 @@ export function RestartProgressOverlay({
                 target="_blank"
                 rel="noreferrer noopener"
               >
-                {t("settings.about.manualDownload", { version })}
+                {t("common.aboutManualDownload", { version })}
               </a>
             ) : null}
           </div>
@@ -504,7 +504,7 @@ function UpdateRecoveryBannerContent({
             target="_blank"
             rel="noreferrer noopener"
           >
-            {t("settings.about.manualDownload", { version })}
+            {t("common.aboutManualDownload", { version })}
           </a>
         ) : null}
         {!isUnlinked ? (

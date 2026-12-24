@@ -24,7 +24,7 @@ export function LastApproverSignOutDialog({ isHub, isLastApprover, onReplace, on
             {webT("settings.account.recovery.guardAnyway")}
           </button>
           <button type="button" className="goat2-modal-btn" data-variant="primary" data-sign-out-replace="" onClick={onReplace}>
-            {webT("settings.account.recovery.replaceAction")}
+            {webT("common.accountRecoveryReplaceAction")}
           </button>
         </>
       }

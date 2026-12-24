@@ -733,7 +733,7 @@ export function MachineDetailsDisclosure({
                 ...mText(12, 16, INK, 500),
               }}
             >
-              {copyOf("nodeId") === "copied" ? webT("settings.machines.detailsCopied") : webT("settings.machines.detailsCopy")}
+              {copyOf("nodeId") === "copied" ? webT("common.machinesDetailsCopied") : webT("common.machinesDetailsCopy")}
             </button>
             {copyFailure("nodeId")}
           </div>
@@ -787,7 +787,7 @@ export function MachineDetailsDisclosure({
                     ...mText(12, 16, INK, 500),
                   }}
                 >
-                  {copyOf("mcpUrl") === "copied" ? webT("settings.machines.detailsCopied") : webT("settings.machines.detailsCopy")}
+                  {copyOf("mcpUrl") === "copied" ? webT("common.machinesDetailsCopied") : webT("common.machinesDetailsCopy")}
                 </button>
                 {copyFailure("mcpUrl")}
               </div>

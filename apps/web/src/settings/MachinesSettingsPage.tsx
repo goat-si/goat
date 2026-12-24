@@ -82,7 +82,7 @@ function formatOnlineCounts(machine: FleetMachine, webT: WebTranslate): string |
 }
 
 function machineStateText(machine: FleetMachine, current: boolean, live: boolean, webT: WebTranslate): string {
-  if (!live) return webT("settings.machines.status.reconnecting");
+  if (!live) return webT("common.machinesStatusReconnecting");
   // A machine switched Off here still arrives as online while Pen sees it (#4778): it reads as switched off.
   const state = fleetMachineState(machine.status);
   if (state === "online") {
@@ -90,17 +90,17 @@ function machineStateText(machine: FleetMachine, current: boolean, live: boolean
       const counts = formatOnlineCounts(machine, webT);
       if (counts !== null) return counts;
     }
-    return webT("settings.machines.status.online");
+    return webT("common.machinesStatusOnline");
   }
   if (state === "goat_off" || state === "switched_off") {
     return webT("settings.machines.status.switchedOff");
   }
   if (state === "offline") {
-    return webT("settings.machines.status.offline");
+    return webT("common.machinesStatusOffline");
   }
   if (state === "update_needed") return webT("settings.machines.status.updateAvailable");
   if (state === "blocked") return webT("settings.machines.status.needsAttention");
-  return webT("settings.machines.status.offline");
+  return webT("common.machinesStatusOffline");
 }
 
 function statusLine(machine: FleetMachine, current: boolean, live: boolean, webT: WebTranslate): string {
@@ -409,7 +409,7 @@ function Detail({
 
       <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
         <MetricCard
-          label={webT("settings.machines.card.running")}
+          label={webT("common.machinesCardRunning")}
           value={sample === null ? "—" : String(sample.admission.running)}
         />
         <MetricCard label={webT("settings.machines.card.waitingOnYou")} value={waitingOnYou} />
@@ -596,7 +596,7 @@ function MachineList(props: {
     );
   };
   const remoteSubtitle = (m: FleetMachine) => {
-    if (!props.live) return webT("settings.machines.status.reconnecting");
+    if (!props.live) return webT("common.machinesStatusReconnecting");
     if (!machineOnline(m.status)) return machineStateText(m, false, true, webT);
     const counts = formatOnlineCounts(m, webT);
     if (counts !== null) return counts;
@@ -604,11 +604,11 @@ function MachineList(props: {
     if (m.sample != null) {
       return webT("settings.machines.runningCount", { count: m.sample.admission.running });
     }
-    return webT("settings.machines.status.online");
+    return webT("common.machinesStatusOnline");
   };
 
   const localSubtitle = (m: FleetMachine) => {
-    if (!props.live) return webT("settings.machines.status.reconnecting");
+    if (!props.live) return webT("common.machinesStatusReconnecting");
     if (!machineOnline(m.status)) return machineStateText(m, true, true, webT);
     const tail =
       m.sample == null
@@ -907,7 +907,7 @@ export function MachinesSettingsMain({
         ) : picked === null ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 18, marginInline: "auto", maxWidth: 1180, width: "100%" }}>
             <div role="status" style={mText(13, 18, MUTED)}>
-              {feed.unavailable ?? (feed.live ? webT("settings.machines.readingMachine") : webT("settings.machines.notConnected"))}
+              {feed.unavailable ?? (feed.live ? webT("settings.machines.readingMachine") : webT("common.machinesNotConnected"))}
             </div>
             <OnThisMachineSection />
           </div>

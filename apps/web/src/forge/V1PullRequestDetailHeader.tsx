@@ -244,7 +244,7 @@ export function V1PullRequestDetailMeta({ summary, status }: { readonly summary:
           {files !== undefined ? (
             <span className="inline-flex min-w-16 items-baseline justify-end gap-1.5 tabular-nums">
               <FileDiffIcon aria-hidden className="size-3.5 self-center" />
-              {t(files === 1 ? "files.countOne" : "settings.memory.history.filesOther", { count: files.toLocaleString(getWebLocale()) })}
+              {t(files === 1 ? "files.countOne" : "common.memoryHistoryFilesOther", { count: files.toLocaleString(getWebLocale()) })}
             </span>
           ) : null}
           {summary.additions !== undefined && summary.deletions !== undefined ? (

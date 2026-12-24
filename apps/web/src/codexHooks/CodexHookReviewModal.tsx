@@ -458,7 +458,7 @@ export function CodexHookReviewModal(props: CodexHookReviewModalProps) {
                           disabled={busy}
                           onClick={() => copyCommand(hook.hookId, fullHandler)}
                         >
-                          {isCopied ? t("settings.machines.detailsCopied") : t("settings.machines.detailsCopy")}
+                          {isCopied ? t("common.machinesDetailsCopied") : t("common.machinesDetailsCopy")}
                         </Button>
                       </div>
                     </div>

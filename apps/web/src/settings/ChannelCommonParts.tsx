@@ -198,7 +198,7 @@ export function ChannelOAuthPendingBanner({
 
   const handleCopy = async () => {
     const ok = await copySlackText(pending.authorizeUrl);
-    setCopyFeedback(t(ok ? "settings.channels.oauth.copiedLink" : "settings.channels.oauth.copyFailed"));
+    setCopyFeedback(t(ok ? "settings.channels.oauth.copiedLink" : "common.channelsOauthCopyFailed"));
   };
 
   const handle = pending.deepLinkBotHandle || "@trygoat_ai_bot";
@@ -470,7 +470,7 @@ export function ChannelLinkedUsersCard({
             ) : null}
           </div>
           {shownCopy?.ok === false ? (
-            <div role="alert" data-channel-link-copy-failed="" style={text(12, DANGER)}>{t("settings.channels.oauth.copyFailed")}</div>
+            <div role="alert" data-channel-link-copy-failed="" style={text(12, DANGER)}>{t("common.channelsOauthCopyFailed")}</div>
           ) : null}
           {discordLinkHintKey ? (
             <div data-discord-link-hint="" style={text(12, MUTED)}>
