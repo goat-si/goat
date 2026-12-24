@@ -15,7 +15,6 @@ import kotlinx.coroutines.flow.map
 import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.theme.GoatTheme
-import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.GoatBotRosterClient
 import si.goat.mobile.features.bots.RosterSections
 import si.goat.mobile.features.threads.list.ThreadsInlineSearchRow
@@ -23,10 +22,11 @@ import si.goat.mobile.features.threads.list.ThreadsInlineSearchRow
 /** A roster this small is read faster than it is searched. */
 internal const val BOT_SEARCH_MIN_BOTS = 2
 
-/** The bots whose name or last line has [query] in it, as one list. Hidden bots are found too (BotSidebar.tsx visibleRows). */
-internal fun botSearchSections(entries: List<BotRosterEntry>, query: String): RosterSections {
+/** The bots whose name or last line has [query] in it, as one list in the tab's order. Hidden bots are found too (BotSidebar.tsx visibleRows). */
+internal fun botSearchSections(tab: RosterSections, query: String): RosterSections {
     val needle = query.trim()
-    val found = entries.filter { it.name.contains(needle, ignoreCase = true) || it.latestAnswer?.contains(needle, ignoreCase = true) == true }
+    val found = (tab.pinned + tab.unpinned + tab.hidden)
+        .filter { it.name.contains(needle, ignoreCase = true) || it.latestAnswer?.contains(needle, ignoreCase = true) == true }
     return RosterSections(
         defaultPinnedIds = emptyList(), pinned = emptyList(), unpinned = found, visibleUnpinned = found,
         hiddenCount = 0, canPinMore = false, collapsible = false,

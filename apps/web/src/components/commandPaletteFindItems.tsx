@@ -6,6 +6,8 @@ import {
   type CommandPaletteActionItem,
   type CommandPaletteSubmenuItem,
 } from "./CommandPalette.logic";
+import "../i18n/groups/palette.ts";
+import { webT } from "../i18n/index.ts";
 
 export function appendFindItems(
   actionItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem>,
@@ -18,7 +20,7 @@ export function appendFindItems(
     actionItems.push({
       kind: "action",
       value: "find-current-thread",
-      title: "Find in current thread",
+      title: webT("palette.findInThread"),
       searchTerms: ["find", "search", "messages", "plans"],
       icon: <TextSearchIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: "chat.find",

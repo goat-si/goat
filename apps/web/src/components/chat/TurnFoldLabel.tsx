@@ -1,14 +1,18 @@
 import { useGT } from "gt-react";
 import type { TurnFoldStatus } from "./MessagesTimeline.logic";
+import { localizeDurationText } from "../../durationText.ts";
+import { useWebLocale } from "../../i18n/index.ts";
 
 export function TurnFoldLabel({
   status,
-  duration,
+  duration: englishDuration,
 }: {
   status: TurnFoldStatus;
   duration: string | null;
 }) {
   const gt = useGT();
+  const locale = useWebLocale();
+  const duration = englishDuration === null ? null : localizeDurationText(englishDuration, locale);
   switch (status) {
     case "stopped":
       return duration

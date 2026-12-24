@@ -411,6 +411,8 @@ extension RustRichMarkdownBridge {
                 return .citation(href: trimmed)
             case "goat-context", "t3-context":
                 return .context(href: trimmed)
+            case GoatArtifactLink.scheme:
+                return GoatArtifactLink(href) == nil ? .blocked(isDangerous: false) : .context(href: href)
             default:
                 if case .file(let path, let line) = ThreadFeedLink.classify(trimmed) {
                     return .file(path: path, line: line)

@@ -162,7 +162,10 @@ internal object LiveThreadCardParser {
         val updatedRaw = obj.optNonNullString("lastActivityAt").ifBlank {
             obj.optNonNullString("updatedAt")
         }
-        val updatedMs = LiveGoatCoreClientProjections.parseRfc3339Ms(updatedRaw) ?: nowMs
+        val changedAtMs = LiveGoatCoreClientProjections.parseRfc3339Ms(updatedRaw)
+        val updatedMs = changedAtMs ?: nowMs
+        // Reading a time is slow, and only the Bots list needs this one.
+        val createdAtMs = if (obj.string("botId") == null) null else LiveGoatCoreClientProjections.parseRfc3339Ms(obj.string("createdAt"))
         val unreadFlag = obj.optBoolean("unread", false)
         val openAsks = obj.optInt("openAsks", 0)
         val unreadCount = maxOf(openAsks, if (unreadFlag) 1 else 0)
@@ -204,6 +207,9 @@ internal object LiveThreadCardParser {
             isOwnedByMe = obj.optNonNullString("kind").ifBlank { "user" }.lowercase() != "worker",
             lastMessagePreview = LiveGoatCoreClientProjections.plainLine(obj.optNonNullString("latestAnswerExcerpt")),
             updatedEpochMs = updatedMs,
+            // A card with a creation time and no activity was never used (roster.rs parse_thread_card_summary).
+            lastActivityAtMs = changedAtMs.takeIf { obj.string("lastActivityAt") != null || createdAtMs == null },
+            createdAtMs = createdAtMs,
             activeRunStartedAtMs = activeRunStartedAtMs,
             parentThreadId = resolvedParentId,
             parentEnvironmentId = resolvedParentEnv,

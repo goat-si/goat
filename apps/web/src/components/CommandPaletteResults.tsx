@@ -26,6 +26,8 @@ import {
 import { getVirtualizedScrollFadeClassName } from "./ui/scroll-area";
 import { ProjectPinButton } from "./ProjectPinButton";
 import { SearchMatchHintLine, ThreadSearchMatchExcerpt } from "./ThreadSearchMatch";
+import "../i18n/groups/palette.ts";
+import { useWebT, webT } from "../i18n/index.ts";
 
 interface CommandPaletteResultsProps {
   emptyStateMessage?: string;
@@ -39,6 +41,7 @@ interface CommandPaletteResultsProps {
 }
 
 function CommandPaletteEmptyState(props: { emptyStateMessage?: string; isActionsOnly: boolean }) {
+  const t = useWebT();
   // Fills the panel the results would use and centers the message, so the palette keeps its height.
   return (
     <div
@@ -47,13 +50,14 @@ function CommandPaletteEmptyState(props: { emptyStateMessage?: string; isActions
     >
       {props.emptyStateMessage ??
         (props.isActionsOnly
-          ? "No matching actions."
-          : "No matching commands, projects, or threads.")}
+          ? t("palette.noActions")
+          : t("palette.noResults"))}
     </div>
   );
 }
 
 export function CommandPaletteResults(props: CommandPaletteResultsProps) {
+  const tr = useWebT();
   if (props.groups.length === 0) {
     return <CommandPaletteEmptyState {...props} />;
   }
@@ -62,7 +66,7 @@ export function CommandPaletteResults(props: CommandPaletteResultsProps) {
     <CommandList>
       {props.searchFailed ? (
         <div role="status" className="px-4 py-3 text-sm text-muted-foreground">
-          Couldn't search thread messages.
+          {tr("search.messagesFailed")}
         </div>
       ) : null}
       {props.groups.map((group) => (
@@ -135,6 +139,7 @@ interface CommandPaletteVirtualizedResultsProps extends Omit<CommandPaletteResul
 /** Pass flat items with virtualized to Command, scroll highlights via listRef, and handle Enter for
  * unmounted rows. */
 export function CommandPaletteVirtualizedResults(props: CommandPaletteVirtualizedResultsProps) {
+  const tr = useWebT();
   const { listRef } = props;
   // The palette rebuilds its handler every render; a stable one keeps rows from re-rendering.
   const onExecuteItem = useStableCallback(props.onExecuteItem);
@@ -164,7 +169,7 @@ export function CommandPaletteVirtualizedResults(props: CommandPaletteVirtualize
     <CommandListVirtualized>
       {props.searchFailed ? (
         <div role="status" className="px-4 py-3 text-sm text-muted-foreground">
-          Couldn't search thread messages.
+          {tr("search.messagesFailed")}
         </div>
       ) : null}
       <LegendList<CommandPaletteRow>
@@ -243,7 +248,7 @@ function ThreadRowContext({
     .filter((part) => part && part !== item.matchHint?.text)
     .join(" · ");
   return context ? (
-    <span className="max-w-[45%] shrink-0 truncate text-muted-foreground/70 text-xs">
+    <span className="max-w-[45%] shrink-0 truncate text-secondary-label text-xs">
       {context}
     </span>
   ) : null;
@@ -267,7 +272,7 @@ function DisabledCommandPaletteResultRow(props: {
           ) : props.item.matchHint ? (
             <SearchMatchHintLine hint={props.item.matchHint} />
           ) : props.item.description ? (
-            <span className="min-w-0 text-muted-foreground/70 text-xs">
+            <span className="min-w-0 text-secondary-label text-xs">
               {props.item.description}
             </span>
           ) : null}
@@ -309,7 +314,7 @@ function CommandPaletteResultRow(props: {
             event.nativeEvent,
             props.item.threadRef,
             props.item.searchTitle ??
-              (typeof props.item.title === "string" ? props.item.title : "Thread"),
+              (typeof props.item.title === "string" ? props.item.title : webT("composer.thread")),
             props.onDragStart,
           );
         }
@@ -334,7 +339,7 @@ function CommandPaletteResultRow(props: {
           ) : props.item.matchHint ? (
             <SearchMatchHintLine hint={props.item.matchHint} />
           ) : props.item.description ? (
-            <span className="min-w-0 text-muted-foreground/70 text-xs">
+            <span className="min-w-0 text-secondary-label text-xs">
               {props.item.description}
             </span>
           ) : null}
@@ -355,7 +360,7 @@ function CommandPaletteResultRow(props: {
         />
       ) : null}
       {props.item.timestamp ? (
-        <span className="min-w-12 shrink-0 text-right text-xs tabular-nums text-muted-foreground/70">
+        <span className="min-w-12 shrink-0 text-right text-xs tabular-nums text-secondary-label">
           {props.item.timestamp}
         </span>
       ) : null}

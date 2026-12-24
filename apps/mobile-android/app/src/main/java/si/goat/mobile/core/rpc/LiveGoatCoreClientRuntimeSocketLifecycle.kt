@@ -7,6 +7,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.PairingState
+import si.goat.mobile.core.copyWhileShared
 import si.goat.mobile.core.ffi.PenOpenSocketRequest
 import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
 import si.goat.mobile.core.ffi.RustHubFailoverState
@@ -571,7 +572,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                     rt.ensureThreadSubscribed(parsed, loadInitialPage = true)
                 }
             }
-            for ((activeEnv, activeRawTid) in rt.activeThreadIdsByEnv.entries.toList()) {
+            for ((activeEnv, activeRawTid) in rt.activeThreadIdsByEnv.entries.copyWhileShared()) {
                 if (activeRawTid.isBlank()) continue
                 val (transportEnv, _) = LiveGoatCoreClientRuntimeRouting.resolveTransportAndMachine(rt, activeEnv)
                 if ((activeEnv == id || transportEnv == id) && rt.isConnected(activeEnv)) {

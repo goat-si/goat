@@ -7,6 +7,7 @@ import { useClient, useHostSelector, useThread, useThreadView } from "../host/Ho
 import { useHostStatusFlag } from "../host/hostStatusFlag.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { useWebT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import { shortcutLabelForCommand } from "../keybindings.ts";
 import { useResolvedKeybindings } from "../keybindingsStore.ts";
 import { poolMainReaderFor } from "./poolMainBot.ts";
@@ -18,9 +19,11 @@ type Action =
   | { readonly op: "close"; readonly threadId: string }
   | { readonly op: "reopen" };
 
-export function BotChatTabs({ bot, activeThreadId, target }: {
+export function BotChatTabs({ bot, activeThreadId, target, split }: {
   bot: BotProfile;
   activeThreadId: string;
+  /** A thread is open beside the chat: the strip is this side's header, so it stays (splitThread.css). */
+  split?: boolean | undefined;
   target?: { machine: MachineRef; expectedPoolOwner: ExpectedPoolOwner } | undefined;
 }) {
   const client = useClient();
@@ -42,7 +45,7 @@ export function BotChatTabs({ bot, activeThreadId, target }: {
       .then(() => client.command({ type: "bot_chat_tab", botId: bot.botId, action, ...target }))
       .finally(() => setBusy(false));
     if (!r.ok) {
-      setError(r.error?.message ?? webT("app.hostRefused"));
+      setError(r.error?.message ? localizeHostError(r.error.message) : webT("app.hostRefused"));
       return;
     }
     if (machine) poolMainReaderFor(client).refresh();
@@ -55,19 +58,16 @@ export function BotChatTabs({ bot, activeThreadId, target }: {
           const active = document.activeElement;
           // Never steal focus if the user moved focus outside the bot chat column (e.g. split pane, modal, another view).
           if (active && active !== document.body && !active.closest("[data-bot-chat-column]")) return;
-          const activeTabNode = document.querySelector<HTMLElement>("[data-bot-chat-column] [data-bot-chat-tab][aria-selected='true']");
-          if (activeTabNode && activeTabNode.dataset.botChatTab !== openedThreadId) return;
-          const editor =
-            document.querySelector<HTMLElement>('[data-bot-chat-column] [data-goat2-composer-editor="true"]') ??
-            document.querySelector<HTMLElement>('[data-bot-chat-column] [data-testid="composer-editor"]');
-          editor?.focus();
+          const find = (selector: string) => document.querySelector<HTMLElement>("[data-bot-chat-column] " + selector);
+          // Only once the new chat is on screen: a Hub's roster can arrive later, and words typed now would go to the old one.
+          if (find("[data-bot-chat-tabs]")?.dataset.botChatTabs === openedThreadId) find('[data-testid="composer-editor"]')?.focus();
         });
       }
     }
   };
   const rename = async (threadId: string, title: string) => {
     const r = await client.command({ type: "rename_thread", threadId, title, ...(machine ? { machine } : {}) });
-    if (!r.ok) setError(r.error?.message ?? webT("app.hostRefused"));
+    if (!r.ok) setError(r.error?.message ? localizeHostError(r.error.message) : webT("app.hostRefused"));
   };
   return (
     <>
@@ -76,6 +76,7 @@ export function BotChatTabs({ bot, activeThreadId, target }: {
         activeThreadId={activeThreadId}
         canReopen={hasClosedBotChat(bot)}
         busy={busy}
+        shownTitle={split ? undefined : bot.name}
         labels={{
           tabs: webT("app.botChatTabs.tabs"),
           newChat: webT("app.botChatTabs.newChat"),
@@ -104,7 +105,7 @@ function PendingHubChat({ id, machine }: { id: string; machine: MachineRef }) {
   return <div role="status">{view?.subscriptionError ?? webT("app.loading")}</div>;
 }
 
-export function useBotChatSelection(selected: BotRowData | null, localBots: Readonly<Record<string, BotProfile>>) {
+export function useBotChatSelection(selected: BotRowData | null, localBots: Readonly<Record<string, BotProfile>>, split?: boolean) {
   const client = useClient();
   const servesTabs = useHostStatusFlag(client, (c) => c.botChatTabs()) === true;
   const machine = selected?.card?.machine;
@@ -121,7 +122,7 @@ export function useBotChatSelection(selected: BotRowData | null, localBots: Read
     : selected && card ? { ...selected, threadId: card.id, card, tabThreadId: card.id } : selected;
   const show = profile && (!machine || target) && !profile.archivedAt && (servesTabs || (profile.chatTabs?.length ?? 0) > 0);
   const tabs = show && profile && active
-    ? <BotChatTabs key={JSON.stringify([profile.botId, selected?.poolKey])} bot={profile} target={target} activeThreadId={pending ? active : bot?.threadId ?? profile.sessionThreadId} />
+    ? <BotChatTabs key={JSON.stringify([profile.botId, selected?.poolKey])} bot={profile} split={split} target={target} activeThreadId={pending ? active : bot?.threadId ?? profile.sessionThreadId} />
     : null;
   return { bot, tabs, pending };
 }

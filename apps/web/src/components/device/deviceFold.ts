@@ -1,6 +1,8 @@
 import type { DeviceHubAccess } from "@goat2/client/runtime/device/hubAccess";
 import { withDeviceHubQuery } from "@goat2/client/runtime/device/hubAccess";
 import { isRecord } from "~/lib/records.ts";
+import "../../i18n/groups/surfaceView.ts";
+import { webT } from "../../i18n/index.ts";
 
 export type AndroidFoldPosture = "closed" | "opened";
 
@@ -21,7 +23,7 @@ export class AndroidFoldError extends Error {
 
 const parseFold = (payload: unknown): AndroidFoldState => {
   if (!isRecord(payload) || payload.ok !== true || !isRecord(payload.fold)) {
-    throw new Error("Unexpected Android fold response.");
+    throw new Error(webT("surfaceView.foldUnexpected"));
   }
   const { supported, posture, hingeAngle } = payload.fold;
   if (
@@ -34,7 +36,7 @@ const parseFold = (payload: unknown): AndroidFoldState => {
       posture !== "tent") ||
     (hingeAngle !== null && (typeof hingeAngle !== "number" || !Number.isFinite(hingeAngle)))
   ) {
-    throw new Error("Unexpected Android fold response.");
+    throw new Error(webT("surfaceView.foldUnexpected"));
   }
   return { supported, posture, hingeAngle };
 };
@@ -62,7 +64,7 @@ const foldRequest = async (
     const payload: unknown = await response.json().catch(() => null);
     const error = isRecord(payload) ? payload.error : null;
     throw new AndroidFoldError(
-      typeof error === "string" ? error : `Fold command failed (${response.status}).`,
+      typeof error === "string" ? error : webT("surfaceView.foldFailedStatus", { status: response.status }),
       response.status,
     );
   }

@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.copyWhileShared
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.liveview.LiveViewHostRpc
@@ -297,7 +298,7 @@ internal class RustProjectedThreadBoardBinding(
 
         override fun reload(boardId: String) {
             val scope = activeScopes.firstOrNull() ?: return
-            scope.launch { loadAndSubscribe(connectedViewModels.toList()) }
+            scope.launch { loadAndSubscribe(connectedViewModels.copyWhileShared()) }
         }
     }
 
@@ -444,7 +445,7 @@ internal class RustProjectedThreadBoardBinding(
             }
         }
         if (needsReload) {
-            activeScopes.firstOrNull()?.launch { loadAndSubscribe(connectedViewModels.toList()) }
+            activeScopes.firstOrNull()?.launch { loadAndSubscribe(connectedViewModels.copyWhileShared()) }
         } else if (incrementalEvent != null) {
             val ev = incrementalEvent!!
             pushIncrementalEventToViewModels(ev.event, ev.isResolved)

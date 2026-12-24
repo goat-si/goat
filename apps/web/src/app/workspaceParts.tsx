@@ -16,6 +16,7 @@ import { deriveStatusBanners, StatusBanners, useHostDiskCritical } from "../thre
 import { useWebLocale } from "../i18n/index.ts";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { BootScreen } from "../shell/BootScreen.tsx";
+import { SidebarResizeHandle, type useThreadSidebarWidth } from "../surfaces.shell.ts";
 
 /** Card-driven workspace effects subscribe to the host directly: thread read baselines (threads/readState.ts), remote threads' read marks sent to the machine that
  * owns them (threads/useRemoteReadSync.ts), and the desktop bridges (deep links, the power-save hold while a local run
@@ -40,6 +41,16 @@ export function WorkspaceCardSync({ ui, setUi, rows }: { ui: ReturnType<typeof u
   const streaming = useHostSelector((s) => hasRunningThread(s.state.cards), Object.is);
   useDesktopIdleReclaimSignals(idleReclaimViewOf(ui, streaming));
   return null;
+}
+
+/** The sidebar in its own column, with the handle at its edge that sets the width. */
+export function DockedSidebar({ size, children }: { readonly size: ReturnType<typeof useThreadSidebarWidth>; readonly children: ReactNode }) {
+  return (
+    <div data-resizable-sidebar="">
+      {children}
+      <SidebarResizeHandle width={size.width} minWidth={size.minWidth} maxWidth={size.maxWidth} onCommitWidth={size.setWidth} onReset={size.resetWidth} />
+    </div>
+  );
 }
 
 /** The cards map for a screen that lists cards (usage, settings, the split pane and its picker): it re-renders with the
@@ -80,7 +91,7 @@ function readDesktopBusyPort(): number | null {
   return endpoint?.status === "down" && endpoint.reasonKind === "port_busy" && endpoint.port !== undefined ? endpoint.port : null;
 }
 
-const DOWN_REASON_STYLE: CSSProperties = { maxWidth: 480, padding: "8px 12px", borderRadius: 8, border: "1px solid var(--goat2-border, #ECECEC)", background: "var(--goat2-surface-subtle, #FAFAFA)", color: "var(--goat2-ink, #111215)", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12, lineHeight: "17px", overflowWrap: "anywhere" };
+const DOWN_REASON_STYLE: CSSProperties = { maxWidth: 480, padding: "8px 12px", borderRadius: "calc(var(--radius-control) - 2px)", border: "1px solid var(--goat2-border, #ECECEC)", background: "var(--goat2-surface-subtle, #FAFAFA)", color: "var(--goat2-ink, #111215)", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12, lineHeight: "17px", overflowWrap: "anywhere" };
 const DOWN_HINT_STYLE: CSSProperties = { maxWidth: 440, fontSize: 12, lineHeight: "17px", color: "var(--goat2-faint, #8F8F8F)" };
 
 /** Shell-level H-41 reconnect & disk-full fallback banner for screens without ThreadColumn or BotChat. */
@@ -118,8 +129,6 @@ export function WorkspaceStatusBannerFallback() {
       <div style={{ pointerEvents: "auto" }}>
         <StatusBanners
           items={items}
-          maxWidth={720}
-          paddingInline={20}
           onReconnect={() => client.reconnectNow()}
           onOpenStorage={() => void navigate({ to: "/settings/memory-storage", hash: "storage" })}
         />

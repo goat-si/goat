@@ -161,13 +161,17 @@ fn ps_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+#[path = "install_recipes_windows_npm.rs"]
+mod npm;
+
 /// Static PowerShell 5.1+ install script for `recipe`. Never interpolates user or peer input.
-/// Parameters: `-WorkDir <private_dir> -RepairPrefix <optional_npm_prefix>`.
+/// Parameters: `-WorkDir <private_dir> -RepairPrefix <optional_npm_prefix> -AfterStop <"stopped" or empty>`
+/// (as [super::script]'s three).
 /// Exit codes: `0` success, `90` missing prerequisite (`GOAT2_MISSING\t<tool>`), `92` unsafe
 /// redirect or oversized download (`GOAT2_UNSAFE_REDIRECT`).
 pub fn ps1_script(recipe: &WindowsRecipe) -> String {
     let mut out = String::from(
-        "param([string]$WorkDir, [string]$RepairPrefix)\n\
+        "param([string]$WorkDir, [string]$RepairPrefix, [string]$AfterStop)\n\
          $ErrorActionPreference = 'Stop'\n\
          try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}\n\
          function Fail-Missing([string]$tool) { Write-Output (\"GOAT2_MISSING`t\" + $tool); exit 90 }\n",
@@ -178,8 +182,10 @@ pub fn ps1_script(recipe: &WindowsRecipe) -> String {
             extra_args,
         } => {
             let pkg = ps_quote(&format!("{package}@latest"));
-            let extra: String = extra_args
+            let extra: String = super::posix::npm_flags(package)
                 .iter()
+                .map(String::as_str)
+                .chain(extra_args.iter().copied())
                 .map(|a| format!(" {}", ps_quote(a)))
                 .collect();
             out.push_str(
@@ -187,32 +193,37 @@ pub fn ps1_script(recipe: &WindowsRecipe) -> String {
                  if (-not $npmCmd) { $npmCmd = Get-Command npm -ErrorAction SilentlyContinue }\n\
                  if (-not $npmCmd) { Fail-Missing 'npm' }\n",
             );
-            out.push_str(&format!(
-                "if ($RepairPrefix -and $RepairPrefix.Trim().Length -gt 0) {{\n  \
-                   & $npmCmd.Source install -g --prefix $RepairPrefix {pkg}{extra}\n  \
+            out.push_str(&npm::install_into(
+                recipe.binary,
+                package,
+                &format!("{pkg}{extra}"),
+            ));
+            out.push_str(
+                "if ($RepairPrefix -and $RepairPrefix.Trim().Length -gt 0) {\n  \
+                   Install-Into $RepairPrefix @('--prefix', $RepairPrefix)\n  \
                    exit $LASTEXITCODE\n\
-                 }}\n\
+                 }\n\
                  $ErrorActionPreference = 'Continue'\n\
                  $prefix = (& $npmCmd.Source prefix -g 2>$null | Select-Object -First 1)\n\
                  $ErrorActionPreference = 'Stop'\n\
                  $useDefault = $false\n\
-                 if ($prefix -and (Test-Path -LiteralPath $prefix)) {{\n  \
-                   try {{\n    \
+                 if ($prefix -and (Test-Path -LiteralPath $prefix)) {\n  \
+                   try {\n    \
                      $probe = Join-Path $prefix ('.goat2-write-probe-' + [Guid]::NewGuid().ToString('N'))\n    \
                      [IO.File]::WriteAllText($probe, '')\n    \
                      Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue\n    \
                      $useDefault = $true\n  \
-                   }} catch {{ $useDefault = $false }}\n\
-                 }}\n\
-                 if ($useDefault) {{\n  \
-                   & $npmCmd.Source install -g {pkg}{extra}\n\
-                 }} else {{\n  \
+                   } catch { $useDefault = $false }\n\
+                 }\n\
+                 if ($useDefault) {\n  \
+                   Install-Into $prefix @()\n\
+                 } else {\n  \
                    $fallback = Join-Path $env:LOCALAPPDATA 'goat2-npm'\n  \
                    New-Item -ItemType Directory -Force -Path $fallback | Out-Null\n  \
-                   & $npmCmd.Source install -g --prefix $fallback {pkg}{extra}\n\
-                 }}\n\
+                   Install-Into $fallback @('--prefix', $fallback)\n\
+                 }\n\
                  exit $LASTEXITCODE\n"
-            ));
+            );
         }
         WindowsMethod::VendorPowerShell { url, allowed_hosts } => {
             let hosts_array = allowed_hosts
@@ -314,13 +325,15 @@ pub fn windows_npm_prefix_of(found: &Path, package: &str) -> Option<PathBuf> {
     suffix.extend(&parts);
 
     // Case 1: direct file inside `<prefix>/node_modules/<pkg>/...`
+    // Both cases name the prefix npm gets. Windows canonicalizes to `\\?\C:\...`, and npm ends every install into such a
+    // prefix with "Maximum call stack size exceeded" (npm 10, 11 and 12, exit 1, #7237): only the plain form is one.
     if let Ok(real) = std::fs::canonicalize(found)
         && let Some(root) = real.ancestors().find(|a| a.ends_with(&suffix))
         && let Some(prefix) = root.ancestors().nth(parts.len() + 1)
         && prefix.is_absolute()
         && root.join("package.json").is_file()
     {
-        return Some(prefix.to_path_buf());
+        return plain_for_npm(prefix);
     }
 
     // Case 2: npm `.cmd` shim directly in `<prefix>/<bin>.cmd` pointing into `%dp0%\node_modules\<pkg>\`
@@ -340,10 +353,20 @@ pub fn windows_npm_prefix_of(found: &Path, package: &str) -> Option<PathBuf> {
         );
         let pkg_root = prefix.join(&suffix);
         if normalized.contains(&needle) && pkg_root.join("package.json").is_file() {
-            return Some(prefix.to_path_buf());
+            return plain_for_npm(prefix);
         }
     }
     None
+}
+
+/// `path` in the spelling npm can work with: without a verbatim `\\?\` in front. None when it has no other
+/// spelling (a very long path), which is then no prefix to install into.
+fn plain_for_npm(path: &Path) -> Option<PathBuf> {
+    let text = path.to_str()?;
+    if !text.starts_with(r"\\?\") {
+        return Some(path.to_path_buf());
+    }
+    goat2_engine_api::verbatim::simplify_verbatim(text).map(PathBuf::from)
 }
 
 /// Windows folders searched after an install so a running host finds newly installed CLIs without
@@ -363,7 +386,6 @@ pub fn windows_search_dirs(
         }
     };
     if let Some(profile) = user_profile {
-        push_unique(profile.join(".local").join("bin"));
         push_unique(profile.join(".grok").join("bin"));
         push_unique(profile.join(".pi").join("agent").join("bin"));
     }
@@ -378,10 +400,14 @@ pub fn windows_search_dirs(
         );
         push_unique(local.join("cursor-agent"));
         push_unique(local.join("Programs").join("muse"));
-        push_unique(local.join("goat2-npm"));
     }
-    if let Some(roaming) = app_data {
-        push_unique(roaming.join("npm"));
+    let var = |name: &str| match name {
+        "LOCALAPPDATA" => local_app_data.map(|dir| dir.as_os_str().to_owned()),
+        "APPDATA" => app_data.map(|dir| dir.as_os_str().to_owned()),
+        other => std::env::var_os(other),
+    };
+    for dir in goat2_engine_api::cli_dirs::windows_dirs(user_profile, &var) {
+        push_unique(dir);
     }
     dirs
 }
@@ -557,6 +583,17 @@ pub fn describe_failure(recipe: &super::Recipe, exit: Option<i32>, output: &str)
         };
     }
     let lower = output.to_ascii_lowercase();
+    if blocked_by_policy(&lower) {
+        return format!(
+            "This PC's policy does not let PowerShell run {name}'s installer. Install it in a terminal the way your organization allows, then check again."
+        );
+    }
+    let with_npm = super::npm_package(recipe).is_some();
+    if with_npm && (exit == Some(127) || lower.contains("env: node:")) {
+        return format!(
+            "{name} installs with npm, and npm could not start Node.js on this machine. Install Node.js 18 or newer, then Install again."
+        );
+    }
     if lower.contains("eacces") || lower.contains("permission denied") {
         return format!(
             "{name}'s installer could not write its install folder for this user. Fix that folder's permissions, then Install again."
@@ -575,10 +612,38 @@ pub fn describe_failure(recipe: &super::Recipe, exit: Option<i32>, output: &str)
     {
         return format!("{name}'s installer could not reach the network from this machine.");
     }
+    if [
+        "ebusy",
+        "etxtbsy",
+        "text file busy",
+        "enotempty",
+        "code eperm",
+    ]
+    .iter()
+    .any(|m| lower.contains(m))
+    {
+        return format!(
+            "{name}'s installer could not replace files that are in use. Stop the threads and terminals that run {name}, then Install again."
+        );
+    }
     format!(
         "{name}'s installer exited with code {}.",
         exit.unwrap_or_default()
     )
+}
+
+/// Whether PowerShell refused to run a script file (a machine or account policy; GOAT's own `-ExecutionPolicy
+/// Bypass` gives way to it). The error's id is not translated, its sentence is.
+fn blocked_by_policy(lower: &str) -> bool {
+    lower
+        .split("fullyqualifiederrorid")
+        .skip(1)
+        .filter_map(|rest| {
+            rest.trim_start_matches([' ', ':'])
+                .split_whitespace()
+                .next()
+        })
+        .any(|id| id == "unauthorizedaccess")
 }
 
 /// Build the PowerShell argv for Windows npm removal (`-Prefix <prefix>` by name; never Unix's
@@ -658,11 +723,18 @@ mod tests {
                     assert!(text.contains(&format!("'{package}@latest'")), "{driver}");
                     assert!(text.contains("Get-Command npm.cmd"), "{driver}");
                     assert!(text.contains("Fail-Missing 'npm'"), "{driver}");
+                    assert!(text.contains("'--include=optional'"), "{driver}");
+                    assert!(text.contains("Install-Into $RepairPrefix"), "{driver}");
                     // Windows PowerShell 5.1 ends a 'Stop' script on a native program's redirected stderr.
-                    let quiet = text.find("2>$null").expect("npm prefix is read quietly");
-                    let relaxed = text.find("= 'Continue'").expect("relaxed for it");
-                    let strict = text.rfind("= 'Stop'").unwrap();
-                    assert!(relaxed < quiet && quiet < strict, "{driver}");
+                    let quiet = text
+                        .find("prefix -g 2>$null")
+                        .expect("npm prefix is read quietly");
+                    let (before, after) = text.split_at(quiet);
+                    assert!(
+                        before.rfind("= 'Continue'") > before.rfind("= 'Stop'"),
+                        "{driver}"
+                    );
+                    assert!(after.contains("= 'Stop'"), "{driver}");
                     assert!(ps1_remove_script(r).is_some(), "{driver}");
                 }
                 WindowsMethod::VendorPowerShell { url, allowed_hosts } => {
@@ -696,10 +768,9 @@ mod tests {
         std::fs::write(&direct, "// js").unwrap();
 
         let canonical_prefix = std::fs::canonicalize(&prefix).unwrap();
-        assert_eq!(
-            windows_npm_prefix_of(&direct, "@openai/codex"),
-            Some(canonical_prefix)
-        );
+        let plain = goat2_engine_api::verbatim::plain_path(&canonical_prefix).into_owned();
+        assert!(!plain.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(windows_npm_prefix_of(&direct, "@openai/codex"), Some(plain));
 
         let shim = prefix.join("codex.cmd");
         std::fs::write(
@@ -716,6 +787,26 @@ mod tests {
         let foreign = prefix.join("other.cmd");
         std::fs::write(&foreign, "@ECHO off\r\nC:\\Tools\\other.exe %*\r\n").unwrap();
         assert_eq!(windows_npm_prefix_of(&foreign, "@openai/codex"), None);
+    }
+
+    /// #7237: npm cannot install into a verbatim prefix at all, whatever its version.
+    #[test]
+    fn npm_never_gets_a_verbatim_prefix() {
+        for (path, expected) in [
+            (
+                r"\\?\C:\Users\dev\AppData\Roaming\npm",
+                Some(r"C:\Users\dev\AppData\Roaming\npm"),
+            ),
+            (r"\\?\UNC\srv\share\npm", Some(r"\\srv\share\npm")),
+            (r"C:\nvm4w\nodejs", Some(r"C:\nvm4w\nodejs")),
+            (r"\\?\Volume{1}\npm", None),
+        ] {
+            assert_eq!(
+                plain_for_npm(Path::new(path)),
+                expected.map(PathBuf::from),
+                "{path}"
+            );
+        }
     }
 
     #[test]

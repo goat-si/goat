@@ -80,7 +80,7 @@ extension LiveGoatCoreClientFrames {
 
         let foldMeta = LiveThreadCardFoldMetadata.parse(from: obj, catalog: catalog)
         let excerpt = Self.cleanStr(obj["latestAnswerExcerpt"]), pinKey = Self.cleanStr(obj["pinOrderKey"])
-        let summary = ThreadSummary(
+        var summary = ThreadSummary(
             id: scopedID, title: title, projectName: joinedProject?.title ?? "", machineName: envName,
             previewText: excerpt ?? "", runState: status.runState, unreadCount: unreadCount,
             isPinned: (Self.cleanStr(obj["pinnedAt"]) != nil) || (pinKey != nil), isArchived: Self.cleanStr(obj["archivedAt"]) != nil,
@@ -98,6 +98,8 @@ extension LiveGoatCoreClientFrames {
             externalJob: Self.cleanStr(obj["externalJobId"]).map { ExternalJobRef(environmentID: environmentID, jobID: $0) },
             cardSequence: LiveGoatCoreClientProjections.uint64Value(obj["appliedSeq"]) ?? 0
         )
+        summary.lastActivityAt = Self.cleanStr(obj["lastActivityAt"]) == nil ? nil : updatedAt
+        summary.createdAt = createdAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
         let meta = LiveThreadCardMetadata(
             projectID: projectID, workspaceRoot: effectiveCwd, currentBranch: currentBranch, sideChatOfThreadID: sideChatOf,
             latestAnswerExcerpt: excerpt,

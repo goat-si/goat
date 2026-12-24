@@ -37,6 +37,7 @@ import { deferredSurface } from "../../deferredSurface.ts";
 import type { ThreadAutomationsPanelProps } from "./ThreadAutomationsPanel";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import type { MachineWithoutProject } from "../../lib/runOnArrival";
+import { useWebT } from "../../i18n/index.ts";
 
 const DeferredThreadAutomationsPanel = deferredSurface<ThreadAutomationsPanelProps>(
   () => import("./ThreadAutomationsPanel").then((m) => m.ThreadAutomationsPanel),
@@ -97,6 +98,7 @@ export interface ThreadDetailsPanelProps
 }
 
 export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
+  const t = useWebT();
   const activeThreadRef = { environmentId: props.environmentId, threadId: props.threadId };
   const project = useProject(scopeProjectRef(props.environmentId, props.projectId));
   const config = useServerConfig(props.environmentId, { trackForgeLinking: false });
@@ -176,7 +178,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
         <>
           <ThreadDetailsSection
             headingId="thread-details-workspace-heading"
-            title="Workspace"
+            title={t("details.workspace")}
             separated={false}
             showHeading={false}
           >
@@ -227,7 +229,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           {showLocalWorkspace && (offersGit || hasPullRequest) ? (
             <ThreadDetailsSection
               headingId="thread-details-version-control-heading"
-              title="Version Control"
+              title={t("details.versionControl")}
               showHeading={false}
               separated={density === "full"}
             >

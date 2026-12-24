@@ -475,6 +475,8 @@ describe("SkillsMcpSettingsScreen", () => {
 
       // 1. Honest runtime injection status & honest 0600 secret-store copy (never claims encryption or stale Slice 2 roadmap jargon)
       expect(container.querySelectorAll("[data-mcp-injection-notice]")).toHaveLength(2);
+      // The state is text with a dot (DESIGN.md §2.3), never a box, and so is the machine the connectors belong to.
+      expect(container.querySelector("[data-mcp-injection-notice] [data-slot=badge], [data-connectors-machine-scope][data-slot=badge]")).toBeNull();
       expect(container.textContent).toContain("Saved on host · Engine injection unavailable");
       expect(container.textContent).toContain(
         "the connected host does not currently enable external MCP server injection into new agent sessions",

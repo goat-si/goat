@@ -3,6 +3,7 @@
 // project opens its latest unsettled thread, or a new thread in it; a new folder becomes a project, then a new thread
 // in it. GOAT 2's host does the lookup and create in one command (open_project_folder -> projectOpened {project, created}).
 import type { Project, ThreadCard } from "@goat2/contracts-rs";
+import { webT } from "./i18n/index.ts";
 
 export interface AddProjectDeps {
   /** The desktop folder picker, absent outside GOAT 2 (Dev). Resolves null when the person cancels. */
@@ -37,18 +38,18 @@ export async function addProject(deps: AddProjectDeps): Promise<void> {
   // The host refuses projects (its projects store could not open): say why before asking for a folder (review P3-3).
   const unavailable = deps.projectsUnavailable?.() ?? null;
   if (unavailable !== null) {
-    deps.toastError("Failed to add project", `Projects are unavailable: ${unavailable}`);
+    deps.toastError(webT("settings.projects.add.errAddToastTitle"), webT("sidebar.header.projectsUnavailable", { reason: unavailable }));
     return;
   }
   if (!deps.pickFolder) {
-    deps.toastError("Failed to add project", "Choosing a folder needs the GOAT app. Typing a folder path comes with a later update.");
+    deps.toastError(webT("settings.projects.add.errAddToastTitle"), webT("appError.chooseFolderNeedsApp"));
     return;
   }
   let folder: string | null;
   try {
     folder = await deps.pickFolder();
   } catch (error) {
-    deps.toastError("Failed to add project", error instanceof Error ? error.message : "An error occurred.");
+    deps.toastError(webT("settings.projects.add.errAddToastTitle"), error instanceof Error ? error.message : webT("branchDelete.genericError"));
     return;
   }
   if (folder === null || folder.trim() === "") return;
@@ -59,7 +60,7 @@ export async function addProject(deps: AddProjectDeps): Promise<void> {
 export async function addProjectFromFolder(deps: AddProjectDeps, folder: string): Promise<boolean> {
   const opened = await deps.openProjectFolder(folder);
   if ("error" in opened) {
-    deps.toastError("Failed to add project", opened.error);
+    deps.toastError(webT("settings.projects.add.errAddToastTitle"), opened.error);
     return false;
   }
   const latest = opened.created ? null : latestOpenThreadOf(deps.cards(), opened.project.id);

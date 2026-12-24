@@ -15,4 +15,15 @@ parentThreadId?: string,
  * `REMOTE_CARDS_CAP`; non-zero signals partial fleet coverage (deeper history lives on the
  * owning machine). Omitted when zero.
  */
-omittedCount?: number, };
+omittedCount?: number,
+/**
+ * This page counts the finished subagents of `parentThreadId`, not its launched threads
+ * ([DESCENDANT_PAGES_CAPABILITY]). Omitted when false.
+ */
+subagents?: boolean,
+/**
+ * Unread threads among the held ones of this launch page, including those held under another
+ * held thread ([DESCENDANT_PAGES_CAPABILITY]). A held thread is never running, waiting on a
+ * person or an unread failure, so those counts need only the cards a client has. Omitted when zero.
+ */
+unreadCount?: number, };

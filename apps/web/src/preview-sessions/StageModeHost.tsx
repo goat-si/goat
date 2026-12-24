@@ -42,6 +42,7 @@ import { deriveComposerTasksPresentation } from "../composer/threadComposerBanne
 import { surfaceActivityActionForToken, surfaceActivityVerbKey } from "../timeline/surfaceActivityChips.ts";
 import { TimelineThreadContext } from "../timeline/threadContext.ts";
 import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
+import { shownCardTarget } from "./shownCardTarget.ts";
 import { normalizeBrowserDomain, useComputerUseSessions } from "./useComputerUseSessions.ts";
 import { browserLiveTabId } from "./browserLiveTabId.ts";
 import { extractRuntimeTabId } from "../host/agentCursor.ts";
@@ -118,6 +119,11 @@ function useStageCopy(): StageCopy {
     simulator: t("previewSessions.deviceSimulator"),
     empty: t("stageMode.empty"),
     plan: t("stageMode.plan"),
+    planStatus: {
+      pending: t("composerTasks.status.pending"),
+      running: t("composerTasks.status.in_progress"),
+      completed: t("composerTasks.status.completed"),
+    },
     actions: t("stageMode.actions"),
     noActions: t("stageMode.noActions"),
     typing: t("screenCell.live.typing"),
@@ -294,7 +300,7 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
     return {
       id: card.id,
       kind: card.kind === "desktop" || card.kind === "browser" ? card.kind : "device",
-      title: card.target,
+      title: shownCardTarget(card, t),
       status: yielded && card.status !== "stopped" ? "paused" : card.status,
       yielded,
       // A physical phone is co-driven: pausing it would also refuse the person's own touches (the physical-iOS stream

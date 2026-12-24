@@ -140,7 +140,7 @@ describe("registry titles GOAT 1's catalog lacks", () => {
 });
 
 describe("useTranslatedSearchableSetting", () => {
-  // Vitest renders the lifted catalog in English (i18n.tsx ensureStarted), so this checks the row, not a translation.
+  // Vitest renders the lifted catalog in English (i18n.tsx startWebLanguage), so this checks the row, not a translation.
   it("returns the anchor id and title of a row that Settings renders", async () => {
     function Row() {
       const { id, title } = useTranslatedSearchableSetting()("storage-worktrees");

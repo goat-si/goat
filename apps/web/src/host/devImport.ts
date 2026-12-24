@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react";
 import type { HostClient } from "./client.ts";
 import type { DevImportReport, DevImportSectionStatus, DevImportStatus } from "./wire.ts";
 import type { WebTranslationKey, WebTranslationVars } from "../i18n/index.ts";
+import { webT } from "../i18n/index.ts";
 
 interface DevImportStatusStore {
   subscribe(listener: () => void): () => void;
@@ -69,14 +70,14 @@ export async function runImportFromDev(client: HostClient): Promise<DevImportCom
   if (!res.ok) {
     return {
       ok: false,
-      message: res.error?.message ?? "Could not import settings from GOAT 2 (Dev).",
+      message: res.error?.message ?? webT("devImport.importErrorFallback"),
     };
   }
   const report = res.value?.devImport;
   if (!report) {
     return {
       ok: false,
-      message: "The host did not return an import summary.",
+      message: webT("appError.importNoSummary"),
     };
   }
   return { ok: true, report };
@@ -89,7 +90,7 @@ export async function dismissDevImportOffer(
   if (!res.ok) {
     return {
       ok: false,
-      message: res.error?.message ?? "Could not dismiss the import offer.",
+      message: res.error?.message ?? webT("devImport.dismissErrorFallback"),
     };
   }
   return { ok: true };

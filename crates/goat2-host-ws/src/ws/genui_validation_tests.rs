@@ -159,6 +159,7 @@ async fn ws_replay_and_read_page_sanitize_legacy_stored_invalid_genui() {
             },
             engine_locator: None,
             blob: None,
+            full_item: None,
         }))
     };
 

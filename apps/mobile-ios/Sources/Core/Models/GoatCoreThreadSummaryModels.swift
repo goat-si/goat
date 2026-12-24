@@ -49,6 +49,10 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public let previewText: String
     /// When the thread last changed (`FfiThreadSummary.updated_at_ms`); the row formats it. Nil when unknown.
     public let updatedAt: Date?
+    /// When the thread last had a message or a run, as its card says. Nil before the first one or when the card is too old to say.
+    public var lastActivityAt: Date?
+    /// When the thread was created. Nil when its card does not say.
+    public var createdAt: Date?
     /// RN `threadLastPromptAt`: `max(createdAt, latestUserAuthoredMessageAt ?? latestUserMessageAt)` used
     /// by `sortByRankThenPrompt` so streaming `updatedAt` churn never reorders Priority rows. Nil when unknown.
     public let lastPromptAt: Date?
@@ -335,7 +339,7 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         providerID: String?? = nil,
         childCounts: ThreadChildCounts? = nil
     ) -> ThreadSummary {
-        ThreadSummary(
+        var copy = ThreadSummary(
             id: id,
             title: title,
             projectName: projectName ?? self.projectName,
@@ -370,6 +374,8 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
             externalJob: externalJob,
             cardSequence: cardSequence
         )
+        (copy.lastActivityAt, copy.createdAt) = (lastActivityAt, createdAt)
+        return copy
     }
 
     public init(

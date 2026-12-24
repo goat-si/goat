@@ -87,7 +87,7 @@ export const ChartJsonCard = memo(function ChartJsonCard({
         ref={containerRef}
         data-chart-json="true"
         data-chart-skeleton="true"
-        className="my-2 flex w-full items-center justify-center rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle,var(--border)) bg-(--surface-code-well,var(--muted)) text-xs text-muted-foreground"
+        className="my-2 flex w-full items-center justify-center rounded-lg border-[length:var(--hairline-width,1px)] border-(--border-subtle,var(--border)) bg-(--surface-code-well,var(--muted)) text-xs text-muted-foreground"
         style={{ contain: "layout style", height: SKELETON_HEIGHT_PX }}
       >
         {title?.trim() ? t("chart.renderingNamed", { title: title.trim() }) : t("chart.renderingDefault")}
@@ -129,7 +129,7 @@ export const ChartJsonCard = memo(function ChartJsonCard({
       data-chart-json="true"
       data-chart-type={activeSpec.type}
       data-chart-orientation={activeSpec.orientation}
-      className="my-2 w-full min-w-0 rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle,var(--border)) bg-(--surface-code-well,var(--card)) p-3 text-foreground tabular-nums"
+      className="my-2 w-full min-w-0 rounded-lg border-[length:var(--hairline-width,1px)] border-(--border-subtle,var(--border)) bg-(--surface-code-well,var(--card)) p-3 text-foreground tabular-nums"
       style={{ contain: "layout style" }}
     >
       <div className="mb-1.5 flex items-start justify-between gap-2">

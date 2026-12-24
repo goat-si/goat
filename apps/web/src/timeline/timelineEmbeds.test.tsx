@@ -621,7 +621,15 @@ describe("Wave 6-W5: AssistantCitationEmbed / AssistantCitationChip / ResponseRe
     const jumpBtn = host.querySelector<HTMLButtonElement>("button:not([data-citation-copy-button])");
     act(() => jumpBtn!.click());
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(scrollIntoView).toHaveBeenLastCalledWith({ behavior: "smooth", block: "center" });
     expect(navigated).toEqual([]);
+
+    // With the app's own Reduce motion switch the page jumps there.
+    document.documentElement.setAttribute("data-reduced-motion", "true");
+    try {
+      act(() => jumpBtn!.click());
+      expect(scrollIntoView).toHaveBeenLastCalledWith({ behavior: "auto", block: "center" });
+    } finally { document.documentElement.removeAttribute("data-reduced-motion"); }
   });
 
   it("renders ResponseReplyCard with subagent titles and excerpt", () => {

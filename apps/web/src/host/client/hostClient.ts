@@ -5,7 +5,7 @@ import type { Transport } from "../transport.ts";
 import { browserHostClientPlatform } from "./platform.ts";
 
 export class HostClient extends SessionHostClient {
-  constructor(transport: Transport, opts: { outbox: OutboxStorage; cache: CacheStorage | null; demo: string | null; storageScope?: string | null }) {
+  constructor(transport: Transport, opts: { outbox: OutboxStorage; cache: CacheStorage | null; demo: string | null; storageScope?: string | null; cardsWaitForStatus?: boolean }) {
     super(transport, { ...opts, platform: browserHostClientPlatform });
   }
 }

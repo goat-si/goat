@@ -11,7 +11,7 @@ import { confirmWithDialogFallback } from "../confirmDialog.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import "../i18n/groups/orchestration.ts";
 import { useWebT } from "../i18n/index.ts";
-import { boardView, closeOrchestrationBoard, forceStopRequest, formatCost, statusKey, stoppable, useThreadGroups, type BoardClient, type BoardMember } from "../features/orchestration/index.ts";
+import { boardView, closeOrchestrationBoard, forceStopRequest, formatCost, missingMembers, statusKey, stoppable, useThreadGroups, type BoardClient, type BoardMember } from "../features/orchestration/index.ts";
 import { sectionTitle } from "./sectionMenu.ts";
 import { ContinueOnMachineDialog, type HandoffPeerMachine } from "./ContinueOnMachineDialog.tsx";
 
@@ -24,8 +24,20 @@ export interface OpenOrchestrationBoardProps {
 
 export function OpenOrchestrationBoard({ groupId, client, onOpenThread, onError }: OpenOrchestrationBoardProps) {
   const feed = useThreadGroups(client);
-  const snapshot = useSyncExternalStore(client.subscribe, client.getSnapshot, client.getSnapshot);
   const group = feed.groups.find((g) => g.groupId === groupId) ?? null;
+  // Tokens, cost and pull requests add up every member, finished ones the host held back included.
+  const subscribe = (changed: () => void) => {
+    let asked = "";
+    const restore = () => {
+      const missing = group && client.projectPages?.partial ? missingMembers(group, client.getSnapshot().state.cards) : [];
+      if (missing.join("\n") === asked) return;
+      asked = missing.join("\n");
+      if (missing.length > 0) void client.lookupProjectCards?.(missing);
+    };
+    restore();
+    return client.subscribe(() => { restore(); changed(); });
+  };
+  const snapshot = useSyncExternalStore(subscribe, client.getSnapshot, client.getSnapshot);
   const peerMachines = group
     ? boardView(group, snapshot.state.cards)
         .machines.filter((m) => !m.local)

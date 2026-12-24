@@ -1,12 +1,13 @@
 // Parity-Pair: crates/goat2-client-core/src/domains/bot_session/roster_layout.rs
-// How the desktop sidebar lays bots out: the person's pins in their order, then the rest by what each bot is doing. The
-// phones lay out differently on purpose; that layout is only in the Rust file.
+// How the desktop sidebar lays bots out: the person's pins in their order, then the main bot, then the rest newest first.
+// The phones lay out differently on purpose; that layout is only in the Rust file.
 
 /** One bot of the roster, in roster order. `key` is the id its pin is saved under. */
 export interface DesktopRosterRow {
   readonly key: string;
   readonly isMain: boolean;
-  readonly activity: "idle" | "working" | "needs_you";
+  /** When the bot last had a message or a run. Absent when unknown: such a bot comes last. */
+  readonly lastActivityAtMs?: number;
 }
 
 export interface DesktopRoster {
@@ -16,7 +17,13 @@ export interface DesktopRoster {
   readonly unpinnedKeys: readonly string[];
 }
 
-const rank = (row: DesktopRosterRow): number => (row.isMain ? 0 : row.activity === "needs_you" ? 1 : row.activity === "working" ? 2 : 3);
+/** The main bot, then newest first. Equal times go by key, so the order never depends on which bot arrived first. */
+function compareRows(a: DesktopRosterRow, b: DesktopRosterRow): number {
+  if (a.isMain !== b.isMain) return a.isMain ? -1 : 1;
+  const [aAt, bAt] = [a.lastActivityAtMs ?? -Infinity, b.lastActivityAtMs ?? -Infinity];
+  if (aAt !== bAt) return bAt > aAt ? 1 : -1;
+  return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+}
 
 /** `pinnedLimit`: how many pinned tiles fit before Show more; null shows every one. */
 export function layoutDesktopRoster(rows: readonly DesktopRosterRow[], pins: readonly string[], pinnedLimit: number | null = null): DesktopRoster {
@@ -27,6 +34,6 @@ export function layoutDesktopRoster(rows: readonly DesktopRosterRow[], pins: rea
   return {
     pinnedKeys,
     foldedPinnedCount: pinned.length - pinnedKeys.length,
-    unpinnedKeys: rows.filter((row) => !chosen.has(row.key)).sort((a, b) => rank(a) - rank(b)).map((row) => row.key),
+    unpinnedKeys: rows.filter((row) => !chosen.has(row.key)).sort(compareRows).map((row) => row.key),
   };
 }

@@ -4,9 +4,16 @@
 // and kept current from artifact_updated (metadata only). An artifacts_resync error means the feed fell behind: the
 // scope lists and subscribes again. Nothing is sent before host_status says the host has the store (artifacts/1).
 //
+// A view that shows one artifact holds that record instead of the machine's list (useRecord, artifactRecordHolds.ts):
+// the same subscription, one artifact_get and no artifact_list.
+// A view that shows one thread's artifacts holds a window on them (useWindow, artifactWindow.ts): the same subscription,
+// and one filtered artifact_list per page it asks for.
+//
 // Platform-neutral core (Part 3 slice 5A): Web and Mobile hand it a send callback, a sub-id source, a host-status source
-// and a list command; it touches no DOM, React, Electron or React Native API.
+// and a read command; it touches no DOM, React, Electron or React Native API.
 import type { ArtifactRecord, ClientFrame, HostFrame, MachineRef } from "@goat2/contracts-rs";
+import { ArtifactRecordHolds, EMPTY_ARTIFACT_RECORD, sameRecord, type ArtifactGetRequest, type ArtifactRecordView } from "./artifactRecordHolds.ts";
+import { ARTIFACT_LIST_PAGE, ArtifactWindows, EMPTY_ARTIFACT_WINDOW, artifactListPage, newestFirst, type ArtifactListRequest, type ArtifactPageSource, type ArtifactWindowView } from "./artifactWindow.ts";
 import { extractRemoteHostCapabilities, type HostStatusFrame } from "./remoteCaps.ts";
 import type { CommandResult } from "./wire.ts";
 
@@ -18,13 +25,7 @@ export interface HostStatusFeedSource {
   watch(cb: (status: HostStatusFrame | null, event: HostStatusFeedEvent) => void): () => void;
 }
 
-/** artifact_list as the controller sends it (HostClient.command adds reqId and the request key). */
-export interface ArtifactListRequest {
-  readonly type: "artifact_list";
-  readonly limit: number;
-  readonly cursor?: string;
-  readonly machine?: MachineRef;
-}
+export type { ArtifactListRequest } from "./artifactWindow.ts";
 
 export type ArtifactsScopeStatus = "loading" | "ready" | "unavailable";
 
@@ -46,11 +47,11 @@ export interface ArtifactsFeed {
   readonly available: boolean;
   /** host_status.remoteArtifacts: this host forwards artifact frames to other machines. */
   readonly remote: boolean;
+  /** The machines some view lists; one with only records (useRecord) or windows (useWindow) held is not among them. */
   readonly scopes: Readonly<Record<string, ArtifactsScopeList>>;
 }
 
 export const EMPTY_ARTIFACTS_FEED: ArtifactsFeed = { known: false, available: false, remote: false, scopes: {} };
-const PAGE = 100;
 /** A scope reads at most this many pages of 100; older artifacts stay reachable from their thread. */
 const MAX_PAGES = 20;
 
@@ -63,24 +64,17 @@ export function hasPinnedVersions(artifact: ArtifactRecord): boolean {
   return (artifact.pinnedCount ?? 0) > 0;
 }
 
-function newestFirst(a: ArtifactRecord, b: ArtifactRecord): number {
-  return b.createdAtMs - a.createdAtMs || (a.artifactId < b.artifactId ? 1 : a.artifactId > b.artifactId ? -1 : 0);
-}
-
-/** The same artifact as a view shows it (a re-list returns new objects for unchanged records). */
-function sameRecord(a: ArtifactRecord, b: ArtifactRecord | undefined): boolean {
-  return b !== undefined && (a === b || (a.artifactId === b.artifactId && a.updatedAtMs === b.updatedAtMs &&
-    a.latestVersion === b.latestVersion && a.title === b.title && a.kind === b.kind && a.status === b.status &&
-    a.starred === b.starred && a.versionCount === b.versionCount && a.pinnedCount === b.pinnedCount &&
-    (a.projectId ?? null) === (b.projectId ?? null) && (a.threadId ?? null) === (b.threadId ?? null)));
-}
-
 interface ScopeState {
   readonly key: string;
   readonly machine: MachineRef | null;
+  /** Views that list the machine; its list is read and kept only while there are some. */
   users: number;
+  /** The artifacts views hold one by one, on the same subscription. */
+  readonly records: ArtifactRecordHolds;
+  /** The filtered parts of its artifacts views read page by page, on the same subscription. */
+  readonly windows: ArtifactWindows;
   subId: string | null;
-  /** Bumped by every (re)subscription and stop, so a late list answer of an older one is dropped. */
+  /** Bumped by every (re)subscription, stop and list read, so a late list answer of an older one is dropped. */
   epoch: number;
   byId: Map<string, ArtifactRecord>;
   listing: boolean;
@@ -106,17 +100,17 @@ export class ArtifactsFeedController {
   private readonly send: (frame: ClientFrame) => void;
   private readonly nextSubId: (prefix: string) => string;
   private readonly statusFeed: HostStatusFeedSource;
-  private readonly list: (frame: ArtifactListRequest) => Promise<CommandResult>;
+  private readonly read: (frame: ArtifactListRequest | ArtifactGetRequest) => Promise<CommandResult>;
   constructor(
     send: (frame: ClientFrame) => void,
     nextSubId: (prefix: string) => string,
     statusFeed: HostStatusFeedSource,
-    list: (frame: ArtifactListRequest) => Promise<CommandResult>,
+    read: (frame: ArtifactListRequest | ArtifactGetRequest) => Promise<CommandResult>,
   ) {
     this.send = send;
     this.nextSubId = nextSubId;
     this.statusFeed = statusFeed;
-    this.list = list;
+    this.read = read;
   }
 
   get current(): ArtifactsFeed { return this.feed; }
@@ -131,30 +125,69 @@ export class ArtifactsFeedController {
     };
   }
 
-  /** Keeps one machine's artifacts live until the returned release runs. */
+  /** Keeps one machine's artifacts listed and live until the returned release runs. */
   use(machine: MachineRef | null): () => void {
-    const key = artifactsScopeKey(machine);
-    let scope = this.scopes.get(key);
-    if (!scope) {
-      scope = { key, machine: machine ?? null, users: 0, subId: null, epoch: 0, byId: new Map(), listing: false, fresh: new Set(), deleted: new Set(), tombstones: new Set(), status: "loading", message: null, revision: 0, published: null };
-      this.scopes.set(key, scope);
-    }
+    const scope = this.scopeOf(machine);
     scope.users += 1;
-    this.ensureStatus();
-    if (scope.users === 1) this.start(scope);
+    if (scope.users === 1) {
+      if (scope.subId === null) this.start(scope);
+      else this.startList(scope);
+    }
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      const current = this.scopes.get(key);
-      if (!current) return;
-      current.users -= 1;
-      if (current.users > 0) return;
-      this.stop(current);
-      this.scopes.delete(key);
+      scope.users -= 1;
+      if (scope.users > 0) return;
+      this.dropList(scope);
+      this.stopUnused(scope);
       this.publishScopes();
       this.maybeStopStatus();
     };
+  }
+
+  /** Keeps one artifact read and live, without listing its machine, until the returned release runs. changed runs
+   * whenever record() has a new view of it. */
+  useRecord(machine: MachineRef | null, artifactId: string, changed: () => void): () => void {
+    const scope = this.scopeOf(machine);
+    const unused = this.isUnused(scope);
+    const forget = scope.records.hold(artifactId, changed);
+    if (unused) this.start(scope);
+    else if (scope.subId !== null) scope.records.ensure(artifactId, scope.status === "ready" && !scope.listing ? scope.byId.get(artifactId) : undefined);
+    else if (this.feed.known) scope.records.unavailable(scope.message);
+    return this.releaseOnce(scope, forget);
+  }
+
+  /** The view of an artifact some view holds (useRecord); the same object until it changes. */
+  record(machine: MachineRef | null, artifactId: string): ArtifactRecordView {
+    return this.scopes.get(artifactsScopeKey(machine))?.records.view(artifactId) ?? EMPTY_ARTIFACT_RECORD;
+  }
+
+  /** Keeps a window on one machine's artifacts read and live until the returned release runs. It reads one page; the
+   * next ones only on loadMore. changed runs whenever window() has a new view of it. */
+  useWindow(machine: MachineRef | null, source: ArtifactPageSource, changed: () => void): () => void {
+    const scope = this.scopeOf(machine);
+    const unused = this.isUnused(scope);
+    const forget = scope.windows.hold(source, changed);
+    if (unused) this.start(scope);
+    else if (scope.subId !== null) scope.windows.get(source)?.ensure();
+    else if (this.feed.known) scope.windows.get(source)?.unavailable(scope.message);
+    return this.releaseOnce(scope, forget);
+  }
+
+  /** The view of a window some view holds (useWindow); the same object until it changes. */
+  window(machine: MachineRef | null, source: ArtifactPageSource): ArtifactWindowView {
+    return this.scopes.get(artifactsScopeKey(machine))?.windows.get(source)?.view ?? EMPTY_ARTIFACT_WINDOW;
+  }
+
+  /** Reads a held window's next page, or again the one that failed, and subscribes again where the machine refused. One
+   * page at a time: nothing while one is read, nor while there is no connection (onOpen starts over). */
+  loadMore(machine: MachineRef | null, source: ArtifactPageSource): void {
+    const scope = this.scopes.get(artifactsScopeKey(machine));
+    const window = scope?.windows.get(source);
+    if (!scope || !window || !this.open) return;
+    if (scope.subId === null) this.start(scope);
+    else window.loadMore();
   }
 
   /** Re-list an existing scope after a failed request without releasing other consumers. */
@@ -170,7 +203,7 @@ export class ArtifactsFeedController {
 
   onClosed() {
     this.open = false;
-    for (const scope of this.scopes.values()) { scope.subId = null; scope.epoch += 1; scope.listing = false; }
+    for (const scope of this.scopes.values()) { scope.subId = null; scope.epoch += 1; scope.listing = false; scope.records.dropReads(); scope.windows.stop(); }
   }
 
   /** True when the frame belonged to one of this controller's subscriptions. */
@@ -181,6 +214,9 @@ export class ArtifactsFeedController {
     for (const candidate of this.scopes.values()) if (candidate.subId === subId) { scope = candidate; break; }
     if (!scope) return false;
     if (frame.type === "artifact_updated") {
+      scope.records.onUpdated(frame.artifact, frame.deleted === true);
+      scope.windows.onUpdated(frame.artifact, frame.deleted === true);
+      if (scope.users === 0) return true;
       const id = frame.artifact.artifactId;
       if (frame.deleted) {
         scope.byId.delete(id);
@@ -199,12 +235,26 @@ export class ArtifactsFeedController {
       else {
         scope.epoch += 1;
         scope.listing = false;
-        scope.status = "unavailable";
-        scope.message = frame.message || frame.code;
-        this.changed(scope);
+        this.unavailable(scope, frame.message || frame.code);
       }
     }
     return true;
+  }
+
+  /** The machine's scope, made when no view uses it yet. The status watch opens first: it may replay a status at once,
+   * which would start a scope that is already there a second time. */
+  private scopeOf(machine: MachineRef | null): ScopeState {
+    this.ensureStatus();
+    const key = artifactsScopeKey(machine);
+    let scope = this.scopes.get(key);
+    if (!scope) {
+      scope = {
+        key, machine: machine ?? null, users: 0, records: new ArtifactRecordHolds(machine ?? null, this.read), windows: new ArtifactWindows(machine ?? null, this.read), subId: null, epoch: 0,
+        byId: new Map(), listing: false, fresh: new Set(), deleted: new Set(), tombstones: new Set(), status: "loading", message: null, revision: 0, published: null,
+      };
+      this.scopes.set(key, scope);
+    }
+    return scope;
   }
 
   private canServe(scope: ScopeState): boolean {
@@ -216,27 +266,74 @@ export class ArtifactsFeedController {
     if (scope.subId && this.open) this.send({ type: "unsubscribe", subId: scope.subId });
     scope.subId = null;
     scope.epoch += 1;
+    scope.records.dropReads();
     if (!this.canServe(scope)) {
       scope.listing = false;
-      scope.status = "unavailable";
-      scope.message = null;
-      this.changed(scope);
+      this.unavailable(scope, null);
       return;
     }
     scope.subId = this.nextSubId("artifacts");
-    if (scope.byId.size === 0) scope.status = "loading";
     const subscribe: ClientFrame = scope.machine
       ? { type: "subscribe_artifacts", subId: scope.subId, machine: scope.machine }
       : { type: "subscribe_artifacts", subId: scope.subId };
     this.send(subscribe);
+    if (scope.users > 0) this.startList(scope);
+    scope.records.readAll();
+    scope.windows.start();
+  }
+
+  /** Reads the machine's list on the open subscription. */
+  private startList(scope: ScopeState) {
+    scope.epoch += 1;
+    if (scope.byId.size === 0) scope.status = "loading";
     this.changed(scope);
     void this.readAll(scope, scope.epoch);
   }
 
-  private stop(scope: ScopeState) {
+  /** No view lists the machine any more: forget its list and any list answer on its way. */
+  private dropList(scope: ScopeState) {
+    scope.epoch += 1;
+    scope.listing = false;
+    scope.byId.clear();
+    scope.fresh.clear();
+    scope.deleted.clear();
+    scope.tombstones.clear();
+    scope.published = null;
+    // Without a subscription the message says why there is none, which held records still show.
+    if (scope.subId !== null) { scope.status = "loading"; scope.message = null; }
+  }
+
+  private isUnused(scope: ScopeState): boolean {
+    return scope.users === 0 && scope.records.size === 0 && scope.windows.size === 0;
+  }
+
+  /** The release of a record or window hold; only its first call counts. */
+  private releaseOnce(scope: ScopeState, forget: () => void): () => void {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      forget();
+      this.stopUnused(scope);
+      this.maybeStopStatus();
+    };
+  }
+
+  /** Ends the subscription of a scope no view lists or holds a record or a window of. */
+  private stopUnused(scope: ScopeState) {
+    if (!this.isUnused(scope)) return;
     if (scope.subId && this.open) this.send({ type: "unsubscribe", subId: scope.subId });
     scope.subId = null;
     scope.epoch += 1;
+    this.scopes.delete(scope.key);
+  }
+
+  private unavailable(scope: ScopeState, message: string | null) {
+    scope.status = "unavailable";
+    scope.message = message;
+    scope.records.unavailable(message);
+    scope.windows.unavailable(message);
+    if (scope.users > 0) this.changed(scope);
   }
 
   private async readAll(scope: ScopeState, epoch: number) {
@@ -244,9 +341,9 @@ export class ArtifactsFeedController {
     scope.fresh.clear();
     scope.deleted.clear();
     const listed = new Map<string, ArtifactRecord>();
-    let cursor: string | undefined;
+    let cursor: string | null = null;
     for (let page = 0; page < MAX_PAGES; page += 1) {
-      const result = await this.list({ type: "artifact_list", limit: PAGE, ...(cursor ? { cursor } : {}), ...(scope.machine ? { machine: scope.machine } : {}) });
+      const result: CommandResult = await this.read({ type: "artifact_list", limit: ARTIFACT_LIST_PAGE, ...(cursor ? { cursor } : {}), ...(scope.machine ? { machine: scope.machine } : {}) });
       if (scope.epoch !== epoch || this.scopes.get(scope.key) !== scope) return;
       if (!result.ok) {
         scope.listing = false;
@@ -255,9 +352,9 @@ export class ArtifactsFeedController {
         this.changed(scope);
         return;
       }
-      const value = result.value as { readonly artifactList?: { readonly artifacts?: readonly ArtifactRecord[]; readonly nextCursor?: string | null } } | undefined;
-      for (const artifact of value?.artifactList?.artifacts ?? []) listed.set(artifact.artifactId, artifact);
-      cursor = value?.artifactList?.nextCursor ?? undefined;
+      const { artifacts, nextCursor } = artifactListPage(result);
+      for (const artifact of artifacts) listed.set(artifact.artifactId, artifact);
+      cursor = nextCursor;
       if (!cursor) break;
     }
     // Deleted while no feed reached this client (offline, a resync): only a complete re-list shows its absence.
@@ -303,10 +400,11 @@ export class ArtifactsFeedController {
     this.publishScopes();
   }
 
-  /** Publishes the scopes; a scope whose revision did not move keeps its published list object. */
+  /** Publishes the listed scopes; a scope whose revision did not move keeps its published list object. */
   private publishScopes() {
     const scopes: Record<string, ArtifactsScopeList> = {};
     for (const scope of this.scopes.values()) {
+      if (scope.users === 0) continue;
       if (scope.published === null || scope.published.revision !== scope.revision) {
         const list = { status: scope.status, artifacts: [...scope.byId.values()].sort(newestFirst), deletedArtifactIds: [...scope.tombstones], message: scope.message, machine: scope.machine };
         const previous = scope.published?.list;

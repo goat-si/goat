@@ -282,6 +282,7 @@ async fn harness_with_store(
                     },
                     engine_locator: None,
                     blob: None,
+                    full_item: None,
                 })),
                 LogEvent::RunFinished(RunFinished {
                     run_id: RunId::new("run"),
@@ -2707,6 +2708,7 @@ async fn fork_from_earlier_turn_slices_history_without_leaking_later_turns() {
                     },
                     engine_locator: None,
                     blob: None,
+                    full_item: None,
                 })),
                 LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
                     run_id: RunId::new("run-2"),
@@ -2735,6 +2737,7 @@ async fn fork_from_earlier_turn_slices_history_without_leaking_later_turns() {
                     },
                     engine_locator: None,
                     blob: None,
+                    full_item: None,
                 })),
                 LogEvent::RunFinished(RunFinished {
                     run_id: RunId::new("run-2"),

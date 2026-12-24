@@ -39,7 +39,7 @@ const SECTION_CSS = "[data-channels-section='sidecars'] :is(button, input, selec
 const fieldStyle: CSSProperties = {
   background: "var(--surface-well)",
   border: "1px solid var(--border-strong)",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   boxSizing: "border-box",
   color: "var(--fg-primary)",
   fontFamily: "inherit",
@@ -53,7 +53,7 @@ const fieldStyle: CSSProperties = {
 const secondaryBtn: CSSProperties = {
   background: "var(--surface-well)",
   border: "1px solid var(--border-strong)",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   color: "var(--fg-primary)",
   cursor: "pointer",
   padding: "6px 12px",
@@ -63,7 +63,7 @@ const secondaryBtn: CSSProperties = {
 const primaryBtn: CSSProperties = {
   background: "var(--fg-primary)",
   border: "1px solid transparent",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   color: "var(--fg-on-primary)",
   cursor: "pointer",
   padding: "7px 14px",

@@ -74,5 +74,6 @@
   "inbox.untitledThread": "Conversa sem título",
   "inbox.unwatchedNotice": "Os detalhes completos desta conversa ainda não foram carregados na caixa de entrada. Abra a conversa para responder diretamente.",
   "inbox.updateRemote": "Atualize o GOAT 2 em {machine} para ver e responder às solicitações.",
-  "inbox.waitingHeader": "Aguardando ({count})"
+  "inbox.waitingHeader": "Aguardando ({count})",
+  "inbox.waitingLabel": "Aguardando"
 }

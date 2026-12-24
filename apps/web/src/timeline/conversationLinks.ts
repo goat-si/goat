@@ -3,8 +3,6 @@
 // V1ThreadTimeline (lines/running) and ThreadMode (agents.entries + rightPanel.openAgents) plug in cleanly.
 import { isKnownTurnItem, type LogLine, type ThreadCard, type TurnItem } from "@goat2/contracts-rs";
 
-export const CONVERSATION_UNLINKED_TOAST_TITLE = "Subagent conversation isn't linked on this thread yet.";
-
 export interface ConversationSubagentCandidate {
   readonly key: string;
   readonly origin?: string | null | undefined;

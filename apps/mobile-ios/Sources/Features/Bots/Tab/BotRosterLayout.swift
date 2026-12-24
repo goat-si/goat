@@ -1,6 +1,6 @@
 import Foundation
 
-/// The Bots tab as the shared core lays it out: main bot first, then members by name, with pinned, listed and hidden sections.
+/// The Bots tab as the shared core lays it out: the pinned bots with the main bot first, then the others newest first.
 struct BotRosterLayout {
     /// Every bot once, in roster order.
     let entries: [BotRosterEntry]
@@ -49,7 +49,10 @@ struct BotRosterLayout {
     struct Identity: Equatable {
         let id: String, machineID: String, name: String
         let isMain: Bool?
-        init(_ bot: BotRosterItem) { (id, machineID, name, isMain) = (bot.id, bot.machineID, bot.name, bot.isMain) }
+        let lastActivityAt: Date?
+        init(_ bot: BotRosterItem) {
+            (id, machineID, name, isMain, lastActivityAt) = (bot.id, bot.machineID, bot.name, bot.isMain, bot.lastActivityAt)
+        }
     }
 
     var mainBot: BotRosterItem? { entries.first { $0.kind == .main }.flatMap { botsByID[$0.id] } }
@@ -69,6 +72,7 @@ struct BotRosterLayout {
     /// The core leaves out a bot without a computer.
     private static let noComputer = "-"
     private static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1_000) }
+    static func milliseconds(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1_000).rounded()) }
 
     private static func store(_ bots: [BotRosterItem]) -> RustBotSessionStoreBridge {
         let store = RustBotSessionStoreBridge()
@@ -79,10 +83,12 @@ struct BotRosterLayout {
             (bots.first { $0.id == "bot-main" } ?? bots.first)?.id
         }
         store.hydrateHotShellBots(scopeKey: "__all__", wireBots: bots.map { bot in
-            [
+            var saved: [String: Any] = [
                 "id": bot.id, "environmentId": computer(bot), "name": bot.name,
                 "isMain": bot.isMain ?? (bot.id == guesses[computer(bot)]),
             ]
+            saved["lastActivityAtMs"] = bot.lastActivityAt.map(milliseconds)
+            return saved
         }, nowMs: now)
         return store
     }

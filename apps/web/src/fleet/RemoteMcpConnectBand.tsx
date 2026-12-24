@@ -3,7 +3,7 @@
 // zero FAINT on readable copy, zero chromatic button fills, zero gradients/shadows/accent bars).
 import { useState, type CSSProperties, type FormEvent } from "react";
 import { confirmDialog } from "../surfaces.ts";
-import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { useWebLocale, useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { formatFleetErrorMessage } from "./fleetErrorFormat.ts";
 import "../motion/microMotion.css";
 import { isHostedBrowserOrigin, useHostedWorkspaceStore } from "../hosted/hostedRuntime.ts";
@@ -67,7 +67,7 @@ const BAND_STYLE: CSSProperties = {
 
 const CALLOUT_FLAT: CSSProperties = {
   backgroundColor: "var(--surface-code-well)",
-  borderRadius: 8,
+  borderRadius: "calc(var(--radius-control) - 2px)",
   padding: "10px 12px",
   display: "flex",
   alignItems: "flex-start",
@@ -81,7 +81,7 @@ const CALLOUT_FLAT: CSSProperties = {
 const CAUTION_FLAT: CSSProperties = {
   backgroundColor: SURFACE_SUBTLE,
   border: `1px solid ${DANGER_BORDER}`,
-  borderRadius: 8,
+  borderRadius: "calc(var(--radius-control) - 2px)",
   padding: "10px 12px",
   display: "flex",
   flexDirection: "column",
@@ -95,7 +95,7 @@ const CAUTION_FLAT: CSSProperties = {
 const ALERT_FLAT: CSSProperties = {
   backgroundColor: SURFACE_SUBTLE,
   border: `1px solid ${DANGER_BORDER}`,
-  borderRadius: 8,
+  borderRadius: "calc(var(--radius-control) - 2px)",
   padding: "8px 12px",
   fontFamily: FONT,
   fontSize: 12,
@@ -118,7 +118,7 @@ const SECONDARY_BTN: CSSProperties = {
   gap: 6,
   minHeight: 32,
   padding: "5px 12px",
-  borderRadius: 8,
+  borderRadius: "calc(var(--radius-control) - 2px)",
   border: `1px solid ${INPUT_BORDER}`,
   backgroundColor: SURFACE,
   color: INK,
@@ -147,7 +147,7 @@ const INPUT_STYLE: CSSProperties = {
   height: 34,
   minHeight: 34,
   padding: "6px 10px",
-  borderRadius: 8,
+  borderRadius: "calc(var(--radius-control) - 2px)",
   border: `1px solid ${INPUT_BORDER}`,
   backgroundColor: SURFACE,
   color: INK,
@@ -160,7 +160,7 @@ const MONO_FIELD: CSSProperties = {
   flex: "1 1 220px",
   minWidth: 0,
   padding: "7px 10px",
-  borderRadius: 8,
+  borderRadius: "calc(var(--radius-control) - 2px)",
   backgroundColor: "var(--surface-code-well)",
   color: INK,
   fontFamily: MONO,
@@ -231,6 +231,7 @@ export function RemoteMcpConnectBand({
 }: RemoteMcpConnectBandProps) {
   const imeForm = useImeSafeFormProps();
   const tr = useWebT();
+  const locale = useWebLocale();
   const live = useRemoteMcpStatus();
   const hostedActive = useHostedWorkspaceStore((snapshot) => snapshot.active);
   const effectiveRemoteSession = isRemoteSession ?? (isHostedBrowserOrigin() || hostedActive);
@@ -430,8 +431,8 @@ export function RemoteMcpConnectBand({
         >
           <span className="sr-only">{tr("fleet.remoteMcp.loadingAria")}</span>
           <div data-goat-skeleton-delay="" aria-hidden="true" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <div style={{ height: 34, borderRadius: 8, backgroundColor: SURFACE_SUBTLE, border: `1px solid ${BORDER}` }} />
-            <div style={{ height: 34, borderRadius: 8, backgroundColor: SURFACE_SUBTLE, border: `1px solid ${BORDER}` }} />
+            <div style={{ height: 34, borderRadius: "calc(var(--radius-control) - 2px)", backgroundColor: SURFACE_SUBTLE, border: `1px solid ${BORDER}` }} />
+            <div style={{ height: 34, borderRadius: "calc(var(--radius-control) - 2px)", backgroundColor: SURFACE_SUBTLE, border: `1px solid ${BORDER}` }} />
           </div>
         </div>
       ) : null}
@@ -591,7 +592,7 @@ export function RemoteMcpConnectBand({
                   style={{
                     minHeight: 34,
                     padding: "6px 28px 6px 10px",
-                    borderRadius: 8,
+                    borderRadius: "calc(var(--radius-control) - 2px)",
                     border: `1px solid ${INPUT_BORDER}`,
                     backgroundColor: SURFACE,
                     color: INK,
@@ -623,7 +624,7 @@ export function RemoteMcpConnectBand({
 
             {formError ? (
               <div role="alert" data-remote-mcp-form-error="" style={ALERT_FLAT}>
-                {formError}
+                {formatFleetErrorMessage(formError, locale)}
               </div>
             ) : null}
           </form>
@@ -637,7 +638,7 @@ export function RemoteMcpConnectBand({
               data-remote-mcp-token-reveal=""
               style={{
                 backgroundColor: "var(--surface-code-well)",
-                borderRadius: 10,
+                borderRadius: "var(--radius-control)",
                 padding: 12,
                 display: "flex",
                 flexDirection: "column",

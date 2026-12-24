@@ -146,6 +146,28 @@ for slot in goat2-host goat2; do
  rm "$HOME/.local/bin/$slot"
  ln -s "$HOME/.local/share/goat2-host/versions/v2/$slot" "$HOME/.local/bin/$slot"
 done
+# The Linux desktop app links goat2 to its own CLI (apps/desktop/src/cliShim.ts). The server's launcher takes that one slot,
+# also when the app folder is gone. A folder that only looks alike, or another slot, is still foreign.
+app="$scratch/unpacked app"
+mkdir -p "$app/resources/bin"
+for file in goat2-desktop-nightly resources/bin/goat2 resources/bin/goat2-host; do printf 'x\n' > "$app/$file"; chmod +x "$app/$file"; done
+for state in live gone; do
+ rm "$HOME/.local/bin/goat2"
+ ln -s "$app/resources/bin/goat2" "$HOME/.local/bin/goat2"
+ [ "$state" = live ] || mv "$app" "$app.gone"
+ install --archive "$scratch/host.tar.gz" --version v2 --no-service
+ case $(readlink "$HOME/.local/bin/goat2") in */versions/v2/goat2) ;; *) echo "desktop goat2 link ($state) was not replaced" >&2; exit 1;; esac
+done
+mv "$app.gone" "$app"
+rm "$HOME/.local/bin/goat2-host"
+ln -s "$app/resources/bin/goat2-host" "$HOME/.local/bin/goat2-host"
+if install --archive "$scratch/host.tar.gz" --version v1 --no-service; then echo 'desktop goat2-host link accepted' >&2; exit 1; fi
+rm "$HOME/.local/bin/goat2-host" "$HOME/.local/bin/goat2" "$app/goat2-desktop-nightly"
+ln -s "$HOME/.local/share/goat2-host/versions/v2/goat2-host" "$HOME/.local/bin/goat2-host"
+ln -s "$app/resources/bin/goat2" "$HOME/.local/bin/goat2"
+if install --archive "$scratch/host.tar.gz" --version v1 --no-service; then echo 'lookalike goat2 link accepted' >&2; exit 1; fi
+[ "$(readlink "$HOME/.local/bin/goat2")" = "$app/resources/bin/goat2" ]
+rm "$HOME/.local/bin/goat2"
 install --archive "$scratch/host.tar.gz" --version v1 --no-service
 case $(readlink "$HOME/.local/bin/goat2-host") in */versions/v1/goat2-host) ;; *) echo 'owned launcher did not return to v1' >&2; exit 1;; esac
 # A GOAT 1 pen must never be called, even if it is the only pen on PATH.

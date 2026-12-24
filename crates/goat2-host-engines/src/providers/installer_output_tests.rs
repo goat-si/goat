@@ -93,7 +93,7 @@ async fn every_failed_installer_says_why_in_its_result_and_in_the_host_log() {
         warnings.lock().unwrap().clear();
         let state = install(
             driver,
-            "echo 'npm error code EBUSY'; echo 'npm error EBUSY: resource busy or locked, rename' >&2; exit 1",
+            "echo 'npm error code EINTEGRITY'; echo 'npm error integrity checksum failed' >&2; exit 1",
         )
         .await;
         assert_eq!(state.phase, ProviderInstallPhase::Failed, "{driver}");
@@ -103,17 +103,17 @@ async fn every_failed_installer_says_why_in_its_result_and_in_the_host_log() {
             "{driver}: {message}"
         );
         assert!(
-            message.contains("npm error code EBUSY"),
+            message.contains("npm error code EINTEGRITY"),
             "{driver}: {message}"
         );
         assert!(
-            message.contains("resource busy or locked"),
+            message.contains("integrity checksum failed"),
             "{driver}: {message}"
         );
         let logged = warnings.lock().unwrap().join("\n");
         assert!(logged.contains(driver), "{driver}: {logged}");
         assert!(
-            logged.contains("resource busy or locked"),
+            logged.contains("integrity checksum failed"),
             "{driver}: {logged}"
         );
     }

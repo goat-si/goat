@@ -10,6 +10,8 @@ import {
   BrowserPreviewUnavailableError,
   openUrlInPreview,
 } from "../browser/openFileInPreview";
+import "../i18n/groups/drawerView.ts";
+import { webT } from "../i18n/index.ts";
 
 interface PreviewOpenPayload {
   readonly environmentId?: EnvironmentId | string;
@@ -60,7 +62,7 @@ export const previewEnvironment: {
         return AsyncResult.failure(
           Cause.fail(
             new BrowserPreviewUnavailableError({
-              message: "In-app browser requires a thread and a valid web URL.",
+              message: webT("drawerView.browserNeedsUrl"),
             }),
           ),
         );

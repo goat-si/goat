@@ -10,6 +10,8 @@ import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import "../../i18n/groups/threadView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 /** A thread's worktree that is gone, cleaned up, or back without its setup, and the ways forward. */
 export function threadWorkspaceNeedsAttention(status: ThreadWorkspaceStatus | null | undefined) {
@@ -28,6 +30,7 @@ export function ThreadWorkspaceBanner({
   status: ThreadWorkspaceStatus;
   refresh: () => void;
 }) {
+  const t = useWebT();
   const restore = useAtomCommand(serverEnvironment.restoreThreadWorkspace, {
     reportFailure: false,
   });
@@ -70,10 +73,10 @@ export function ThreadWorkspaceBanner({
             ? failure.detail
             : failure instanceof Error
               ? failure.message
-              : "Could not restore the worktree.",
+              : t("details.restoreFailed"),
         );
       },
-      () => failed("Could not restore the worktree."),
+      () => failed(t("details.restoreFailed")),
     );
   };
   const recovery =
@@ -83,21 +86,21 @@ export function ThreadWorkspaceBanner({
   const [title, body] =
     setupOnly || recovery === null
       ? [
-          "This worktree was recreated, but its setup did not finish.",
-          "GOAT runs setup again before the next turn. You can also run it now.",
+          t("details.setupUnfinished"),
+          t("threadView.setupAgain"),
         ]
       : status.state === "cleaned"
-        ? ["This thread's worktree was cleaned up to save space.", recovery.body]
-        : ["This thread's worktree folder is missing.", recovery.body];
+        ? [t("details.cleaned"), recovery.body]
+        : [t("details.missing"), recovery.body];
   const primary = setupOnly
     ? pending === "restore"
-      ? "Running setup…"
-      : "Run setup now"
+      ? t("details.setupRunning")
+      : t("details.setupNow")
     : pending === "restore"
-      ? "Restoring…"
+      ? t("rollback.dialog.restoring")
       : status.state === "cleaned"
-        ? "Restore"
-        : "Recreate";
+        ? t("sidebar.deleted.restore")
+        : t("details.recreate");
   return (
     <div className="flex flex-wrap items-center gap-2 p-2">
       <div className="min-w-0 flex-1">
@@ -105,7 +108,7 @@ export function ThreadWorkspaceBanner({
         <div>{body}</div>
         {error && (
           <div role="alert">
-            {error} Start in a new worktree to keep working; the branch and any snapshot stay.
+            {error} {t("details.startFreshHint")}
           </div>
         )}
       </div>
@@ -121,7 +124,7 @@ export function ThreadWorkspaceBanner({
       )}
       {!setupOnly && (
         <Button size="xs" variant="ghost" disabled={pending !== null} onClick={() => run("fresh")}>
-          {pending === "fresh" ? "Starting…" : "Start in a new worktree"}
+          {pending === "fresh" ? t("botHome.peekStarting") : t("details.startFresh")}
         </Button>
       )}
     </div>

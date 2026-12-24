@@ -9,6 +9,7 @@ fn state() -> AttachedState {
         size_seq: 0,
         last_seq: 0,
         output_seq: 0,
+        handled: 0,
         leads: None,
         queued: Default::default(),
         next_queued: 0,

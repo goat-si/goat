@@ -90,11 +90,33 @@ impl Switches {
         host: &dyn crate::api::McpHost,
         caller: Option<&api::Caller>,
     ) -> Self {
+        let media = super::media_gen::MediaToolGate::resolve_for_host(host).await;
+        Self::with_media(host, caller, media).await
+    }
+
+    /// The switches a `tools/list` answer needs. Resolving the media gate can probe the signed-in media CLIs for
+    /// seconds while an agent waits for its tools, and only the Full listing shows `media.*` tools.
+    pub(crate) async fn resolve_for_listing(
+        host: &dyn crate::api::McpHost,
+        caller: Option<&api::Caller>,
+        listing: goat2_contracts::AgentToolListing,
+    ) -> Self {
+        if listing == goat2_contracts::AgentToolListing::Full {
+            return Self::resolve(host, caller).await;
+        }
+        Self::with_media(host, caller, super::media_gen::MediaToolGate::empty()).await
+    }
+
+    async fn with_media(
+        host: &dyn crate::api::McpHost,
+        caller: Option<&api::Caller>,
+        media: super::media_gen::MediaToolGate,
+    ) -> Self {
         Self {
             slack: host.slack_tool_gate(caller),
             discord: host.discord_tool_gate(),
             telegram: host.telegram_tool_gate(),
-            media: super::media_gen::MediaToolGate::resolve_for_host(host).await,
+            media,
             proposals: host.bot_proposals_enabled(),
             artifacts: host.artifacts_enabled(),
             screen_tools: host.screen_tools_enabled().await,

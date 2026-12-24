@@ -26,6 +26,7 @@ goat2-host-kit.workspace = true
 goat2-host-ports.workspace = true
 goat2-host-projects.workspace = true
 goat2-host-secrets.workspace = true
+goat2-secret-redaction.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 futures-util.workspace = true

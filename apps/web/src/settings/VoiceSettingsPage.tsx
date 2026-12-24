@@ -5,6 +5,7 @@ import "../i18n/groups/settings.ts";
 import { useCopyFeedback, writeClipboardText } from "../bot-home/useCopyFeedback.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { useWebLocale, useWebT, webT as translate, type WebLocale } from "../i18n/index.ts";
+import { HostErrorText } from "../i18n/HostErrorText.tsx";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import {
   isVoiceInputLanguage,
@@ -241,7 +242,7 @@ function formatByteSize(bytes: number, locale: WebLocale): string {
 const MODELS_TRAY_STYLE: CSSProperties = {
   display: "flex",
   flexDirection: "column",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle))",
   overflow: "hidden",
 };
@@ -484,7 +485,7 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
                 <span style={text(12, "var(--goat2-danger, var(--signal-danger))", 500)}>
                   {webT("settings.voice.statusCheckFailed")}
                 </span>
-                <span style={{ ...text(12, MUTED), overflowWrap: "anywhere" }}>{statusState.message}</span>
+                <span style={{ ...text(12, MUTED), overflowWrap: "anywhere" }}><HostErrorText message={statusState.message} /></span>
               </div>
               <button
                 type="button"
@@ -689,7 +690,7 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
                   data-voice-ptt-shortcut=""
                   style={{
                     border: "1px solid var(--goat2-border-strong, #DADADA)",
-                    borderRadius: 6,
+                    borderRadius: "var(--radius-mark)",
                     padding: "2px 7px",
                     backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                     ...text(12, MUTED, 500),

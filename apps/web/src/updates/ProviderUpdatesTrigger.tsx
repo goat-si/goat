@@ -13,7 +13,7 @@ import { CircleArrowUpIcon } from "../components/solar";
 import { Button } from "../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../components/ui/tooltip";
 import { cn } from "../lib/utils";
-import { railCountStyle, railFooterButton, railFooterIconSize, wideRailCountStyle } from "../shell/railFooter.ts";
+import { railFooterButton, railFooterIconSize } from "../shell/railFooter.ts";
 import { AutoUpdateDesktopSync } from "./AutoUpdateDesktopSync.tsx";
 import type { UpdateEverythingDialogProps } from "./UpdateEverythingDialog.tsx";
 import { countFleetUpdateMachines, type FleetUpdateTab } from "./updateEverything.logic.ts";
@@ -219,7 +219,7 @@ function ProviderUpdatesTriggerInner({
             aria-label={label}
             {...railFooterButton}
             className={cn("relative flex shrink-0 cursor-pointer items-center justify-center rounded-lg", className)}
-            style={{ color: "var(--goat2-muted)" }}
+            style={{ ...railFooterButton.style, color: "var(--goat2-muted)" }}
             onClick={() => restartReady ? void desktop.installUpdate() : handleOpenChange(true)}
             onPointerEnter={prefetchDialog}
             onFocus={prefetchDialog}
@@ -229,12 +229,8 @@ function ProviderUpdatesTriggerInner({
             {totalCount ? (
               <span
                 aria-hidden
-                className="absolute flex items-center justify-center rounded-full px-0.5 leading-none font-medium tabular-nums"
-                style={{
-                  ...(totalCount > 9 ? wideRailCountStyle : railCountStyle),
-                  backgroundColor: "var(--goat2-status-info)",
-                  color: "var(--goat2-primary-ink)",
-                }}
+                data-rail-count={totalCount > 9 ? "wide" : ""}
+                style={{ backgroundColor: "var(--goat2-status-info)", color: "var(--goat2-primary-ink)" }}
               >
                 {totalCount > 99 ? "99+" : totalCount}
               </span>

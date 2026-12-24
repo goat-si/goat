@@ -32,6 +32,6 @@ pub(crate) mod pen_service {
 
 pub(crate) mod server {
     pub(crate) use goat2_host_service::host_process::{
-        HostJson, get_health, read_host_json, status,
+        HostJson, get_health, read_host_json, record_gone, status,
     };
 }

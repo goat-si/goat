@@ -41,8 +41,8 @@ mod test_common;
 
 /// Tool output and file-change patches as the store keeps them, for callers that seal before their own locks.
 pub use blob::{
-    scrub_unified_patch_with, seal_command_text, seal_dynamic_copy, seal_file_change_patch,
-    seal_file_change_patch_text, seal_tool_output, seal_tool_outputs,
+    bound_item, scrub_unified_patch_with, seal_command_text, seal_dynamic_copy,
+    seal_file_change_patch, seal_file_change_patch_text, seal_tool_output, seal_tool_outputs,
 };
 /// Blocking store work from async code without parking a Tokio worker.
 pub use blocking::{lock_off_async_workers, off_async_workers};
@@ -58,9 +58,9 @@ pub use limit_auto_resume::{
 pub use purge_rules::{Asked, ConnectorPurge};
 pub use store::{
     Appended, CardFilter, CardStatusCounts, CardUpdate, CardsRead, ColdPolicy, ColdReport,
-    ConnectorPurgeReport, Faults, FlushWaker, IndexOutcome, LOCK_WAIT, Page, Problem, Repaired,
-    Settled, SizedPage, Snapshot, StartupReport, StartupTimings, Store, StoreOptions, ThreadRead,
-    ThreadUpdate, VolumeProblem, data_dir_volume_problem,
+    ConnectorPurgeReport, Faults, FlushWaker, IndexOutcome, LOCK_WAIT, Page, Problem,
+    RecoveredThread, Repaired, Settled, SizedPage, Snapshot, StartupReport, StartupTimings, Store,
+    StoreOptions, ThreadRead, ThreadUpdate, VolumeProblem, data_dir_volume_problem,
 };
 
 #[doc(hidden)]
