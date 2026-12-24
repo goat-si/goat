@@ -104,3 +104,9 @@ Left open:
 - iOS simulators do not name the app in front, so the agent screenshot tool does not check them.
 
 Round 2 on `94438808ec`: GO-WITH-FIXES, 0 P0, 1 P1, 1 P2, 4 P3. Both P1 of round 1 are closed. The new P1: the pinned library never names an app, so agents on the Python bridge were refused on every screen without a reason they could use. The refusal stays, because nothing else is proven to name the app. Its message and hint now say why, a test uses the shape of the library's elements, and the limit is listed above. The P2 and the P3 are fixed: tailnet pairing is refused on the native helper, turning an address off counts per device and also ends a tunnel of an abandoned pairing, the Android check also reads window owners and refuses a list without the app in focus, and an action that was sent is reported as sent whatever the next observation says.
+
+Closing confirmation on `515425949c`: GO, 0 P0, 0 P1. Four P3 stay open for a follow-up:
+- A failed wait for a settled screen after an agent's action still hides that the action was sent.
+- The `foreground_unknown` hint says not to retry, also for a phone that is only between two apps.
+- Turning a tailnet address off while an abandoned pairing still opens its tunnel leaves that tunnel until the next request or the idle cleanup.
+- The settings text for blocking sensitive apps does not say that agents lose the whole iPhone on the Python bridge.

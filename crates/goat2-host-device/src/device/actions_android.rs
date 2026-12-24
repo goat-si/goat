@@ -495,13 +495,21 @@ pub(crate) fn parse_foreground_app(raw: &str) -> Option<DeviceForegroundApp> {
         version: None,
     })
 }
-/// Every app in a list of windows, by the window's name and by its owner.
+/// Every app in a list of windows, by the window's name and by its owner:
+/// "Window #1 Window{ab12 u0 com.example/.Main}:" and "... package=com.example ...".
 fn parse_visible_apps(windows: &str) -> impl Iterator<Item = &str> {
-    static RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"Window\{[0-9a-f]+ u\d+ ([^/ }]+)/|\bpackage=([\w.]+)").unwrap()
-    });
-    RE.captures_iter(windows)
-        .filter_map(|found| Some(found.get(1).or(found.get(2))?.as_str()))
+    windows.lines().flat_map(|line| {
+        let entry = line.trim_start().strip_prefix("Window #");
+        let named = entry
+            .and_then(|entry| entry.split_once("Window{"))
+            .and_then(|(_, window)| window.split_whitespace().nth(2))
+            .and_then(|name| name.split_once('/'))
+            .map(|(app, _)| app);
+        let owners = line
+            .split_whitespace()
+            .filter_map(|word| word.strip_prefix("package="));
+        named.into_iter().chain(owners)
+    })
 }
 /// The apps on the screen of a phone: split screen shows two at once. None when the phone does not
 /// name the one in focus, or leaves it out of its visible windows.
@@ -589,6 +597,8 @@ mod tests {
         // A list without the app in focus is not the list of what is shown.
         assert!(shown_apps(&focus("com.example.other"), windows).is_none());
         assert!(shown_apps(&focus("com.example.notes"), "").is_none());
+        let only_focus = focus("com.example.notes");
+        assert!(shown_apps(&only_focus, &only_focus).is_none());
         assert!(shown_apps("mCurrentFocus=null", windows).is_none());
     }
     #[test]
