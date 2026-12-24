@@ -267,7 +267,9 @@ internal class LiveGoatCoreClientFrames(
     }
     fun recordThreadRequestTarget(requestId: String, environmentId: String, rawThreadId: String) {
         if (requestId.isBlank() || environmentId.isBlank() || rawThreadId.isBlank()) return
-        threadRequestTargets.merge(requestId, setOf(environmentId to rawThreadId)) { known, new -> known + new }
+        // A computer can also be named by its node, and is still one computer.
+        val owner = localNodeIdToEnvironmentIdSnapshot()[environmentId] ?: environmentId
+        threadRequestTargets.merge(requestId, setOf(owner to rawThreadId)) { known, new -> known + new }
     }
 
     /** Null also when the id alone does not say which request is meant. */

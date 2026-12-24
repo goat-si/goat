@@ -4,10 +4,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -37,6 +40,7 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.ThreadLogNotes
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.inbox.InboxHandoffAction
 import si.goat.mobile.features.inbox.InboxSecretKind
 import si.goat.mobile.features.inbox.InboxSecretReply
 import si.goat.mobile.features.secrets.SecretRequestFactsStore
@@ -173,6 +177,14 @@ class Beta29StabilityTest {
         assertEquals(MINI to "thr-b", sent.environmentId to JSONObject(sent.paramsJson).getString("threadId"))
     }
 
+    @Test
+    fun oneComputerWithTwoNamesIsOneComputer() = runTest {
+        val pc = twoComputers()
+        pc.reads(MINI, "thr-b", "r1")
+        pc.client.runtime.frames.recordThreadRequestTarget("r1", REMOTE, "thr-b")
+        assertEquals(MINI to "thr-b", pc.client.runtime.threadRequestTarget("r1"))
+    }
+
     // ---- P2 2: a secret that only a hub lists ----
 
     private fun secretLine(requestId: String = "sec-1") = line(5, "request.opened") {
@@ -213,9 +225,59 @@ class Beta29StabilityTest {
         // The person tries again once the computer answers.
         pc.accept("read_page")
         pc.pages["thr-r"] = page("thr-r", secretLine())
-        controller.listedSecrets.retry(shown)
+        controller.listedRequests.retry(checkNotNull(shown.inboxItem))
         pc.pump()
         assertEquals("sec-1", controller.uiState.value.secretRequest?.requestId)
+    }
+
+    @Test
+    fun theNextSecretIsStillFollowedAfterThePersonLeftAndCameBack() = runTest {
+        val pc = Beta26Computer.start(this)
+        val thread = HostScopedThreadId(REMOTE, "thr-r").compositeId
+        fun resolved(seq: Long, id: String) = line(seq, "request.resolved") { put("requestId", id) }
+        fun asked(seq: Long, id: String) = secretLine(id).put("seq", seq)
+        pc.pages["thr-r"] = page("thr-r", secretLine())
+        pc.inbox(summary("secret", "npm token"))
+        val firstVisit = CoroutineScope(UnconfinedTestDispatcher(testScheduler) + Job())
+        val first = ThreadFeedController(thread, pc.client, firstVisit)
+        pc.pump()
+        first.declineSecret("sec-1")
+        pc.pump()
+        // The hub uses the same item for the next request of the thread.
+        pc.lines("thr-r", resolved(6, "sec-1"), asked(7, "sec-2"), machine = REMOTE)
+        pc.inbox(summary("secret", "npm token").put("createdAt", "2026-12-23T09:00:00Z"))
+        pc.await("the second secret") { first.uiState.value.secretRequest?.requestId == "sec-2" }
+        firstVisit.cancel()
+        pc.pump()
+
+        val second = ThreadFeedController(thread, pc.client, backgroundScope)
+        pc.pump()
+        pc.lines("thr-r", resolved(8, "sec-2"), asked(9, "sec-3"), machine = REMOTE)
+        pc.inbox(summary("secret", "npm token").put("createdAt", "2026-12-23T10:00:00Z"))
+        pc.await("the third secret") { second.uiState.value.secretRequest?.requestId == "sec-3" }
+    }
+
+    @Test
+    fun aHandoffThatOnlyAHubListsIsAnsweredFromItsThread() = runTest {
+        val pc = Beta26Computer.start(this)
+        pc.hold("read_page")
+        pc.pages["thr-r"] = page("thr-r", line(5, "request.opened") {
+            put("requestId", "hand-1").put("kind", "handoff").put("summary", "Enter the code").put("handoff", JSONObject().put("title", "Enter the code").put("location", "Chrome"))
+        })
+        pc.inbox(summary("handoff", "Enter the code"))
+        val controller = ThreadFeedController(HostScopedThreadId(REMOTE, "thr-r").compositeId, pc.client, backgroundScope)
+        pc.pump()
+        val waiting = checkNotNull(controller.uiState.value.handoffRequest)
+        controller.reviewHandoff(waiting.requestId)
+        controller.respondHandoff(waiting.requestId, InboxHandoffAction.CANCELLED)
+        pc.pump()
+        assertTrue("The id of a card names no request", pc.sent("handoff_take_over").isEmpty() && pc.sent("resolve_request").isEmpty())
+        pc.release("read_page")
+        assertEquals("hand-1", controller.uiState.value.handoffRequest?.requestId)
+        controller.respondHandoff("hand-1", InboxHandoffAction.CANCELLED)
+        pc.pump()
+        val sent = pc.sent("resolve_request").single()
+        assertEquals(listOf("thr-r", "hand-1", "cancel", REMOTE), listOf(sent.getString("threadId"), sent.getString("requestId"), sent.getString("outcome"), sent.getJSONObject("machine").getString("nodeId")))
     }
 
     // ---- P2 3: deleting an account while no computer is there ----

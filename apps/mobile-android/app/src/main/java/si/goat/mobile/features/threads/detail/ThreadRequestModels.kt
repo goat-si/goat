@@ -62,7 +62,10 @@ data class ThreadPendingHandoffRequest(
     val allowsDecline: Boolean = false,
     val responseCapability: RequestResponseCapability = RequestResponseCapability.LIVE,
     val inboxItem: InboxQueueItem? = null,
-)
+) {
+    /** As [ThreadPendingSecretRequest.isNamed]. */
+    val isNamed: Boolean get() = inboxItem == null || !inboxItem.requestId.isNullOrBlank()
+}
 
 /** In-thread usage limit recovery model (`B18-DTL-01` / `S2-13`, RN `UsageLimitRecoveryCard.tsx`). */
 data class ThreadUsageLimitRecoveryModel(

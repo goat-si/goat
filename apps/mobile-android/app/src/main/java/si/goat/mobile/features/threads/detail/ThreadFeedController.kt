@@ -140,7 +140,7 @@ class ThreadFeedController(
 
     private val inboxQueueFlow: StateFlow<InboxQueueSnapshot> =
         (coreClient as? InboxQueueClient)?.inboxQueue ?: MutableStateFlow(InboxQueueSnapshot())
-    internal val listedSecrets = ThreadListedSecrets(threadId, coreClient as? InboxQueueClient, inboxQueueFlow, scope)
+    internal val listedRequests = ThreadListedRequests(threadId, coreClient as? InboxQueueClient, inboxQueueFlow, scope)
 
     val uiState: StateFlow<ThreadFeedUiState> = combine(
         threadFlow,
@@ -465,7 +465,7 @@ class ThreadFeedController(
 
     fun reviewHandoff(requestId: String) {
         val req = uiState.value.handoffRequest?.takeIf { it.requestId == requestId } ?: return
-        if (local.value.respondingRequestId != null) return
+        if (!req.isNamed || local.value.respondingRequestId != null) return
         respond(requestId) {
             val rpc = coreClient as? LiveViewHostRpc
             val inboxClient = coreClient as? InboxQueueClient
@@ -512,7 +512,7 @@ class ThreadFeedController(
 
     fun respondHandoff(requestId: String, action: InboxHandoffAction) {
         val req = uiState.value.handoffRequest?.takeIf { it.requestId == requestId } ?: return
-        if (local.value.respondingRequestId != null) return
+        if (!req.isNamed || local.value.respondingRequestId != null) return
         respond(requestId, onAccepted = {
             bump { s ->
                 s.copy(

@@ -324,7 +324,7 @@ object ThreadRequestWireParser {
 
     /** Converts a thread-matched [InboxQueueItem] (`HANDOFF`) into [ThreadPendingHandoffRequest]. */
     fun fromInboxHandoff(item: InboxQueueItem): ThreadPendingHandoffRequest? {
-        if (item.kind != InboxQueueKind.HANDOFF) return null
+        if (item.kind != InboxQueueKind.HANDOFF || item.isClosedSummary()) return null
         val reqId = item.requestId?.takeIf { it.isNotBlank() } ?: item.id
         val targetKind = when {
             item.desktopHandoff -> ThreadHandoffTargetKind.DESKTOP

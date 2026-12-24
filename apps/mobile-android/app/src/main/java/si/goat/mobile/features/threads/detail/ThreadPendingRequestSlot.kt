@@ -165,7 +165,8 @@ internal fun ThreadPendingRequestSlot(
                     onPrev = { controller.selectSecret(-1) },
                     onNext = { controller.selectSecret(1) },
                 )
-                if (!secret.isNamed) ThreadSecretSummaryCard(secret) { controller.listedSecrets.retry(secret) } else ThreadSecretRequestCard(
+                val summary = secret.inboxItem?.takeUnless { secret.isNamed }
+                if (summary != null) ThreadRequestSummaryCard(summary) { controller.listedRequests.retry(summary) } else ThreadSecretRequestCard(
                     request = secret,
                     canOperateThread = feed.canOperateThread,
                     responding = feed.respondingRequestId == secret.requestId,
@@ -189,7 +190,8 @@ internal fun ThreadPendingRequestSlot(
                     onPrev = { controller.selectHandoff(-1) },
                     onNext = { controller.selectHandoff(1) },
                 )
-                ThreadHumanHandoffCard(
+                val summary = handoff.inboxItem?.takeUnless { handoff.isNamed }
+                if (summary != null) ThreadRequestSummaryCard(summary) { controller.listedRequests.retry(summary) } else ThreadHumanHandoffCard(
                     request = handoff,
                     canOperateThread = feed.canOperateThread,
                     isOffline = feed.isOffline,
