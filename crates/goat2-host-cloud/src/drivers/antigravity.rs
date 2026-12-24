@@ -282,6 +282,7 @@ pub(super) async fn spawn_with(
         "environment": environment,
         "background": true,
     });
+    call.may_send()?;
     let interaction = ask(origin, call, Method::POST, "", Some(&body)).await?;
     let id = started(&interaction)?;
     let position = Position {
@@ -362,6 +363,7 @@ async fn send(
         "previous_interaction_id": position.interaction,
         "background": true,
     });
+    call.may_send()?;
     let asked = Asked::new(&call.account_id, session);
     let answer = ask(origin, call, Method::POST, "", Some(&body));
     let answer = tokio::time::timeout_at(call.deadline - ANSWER, answer).await;

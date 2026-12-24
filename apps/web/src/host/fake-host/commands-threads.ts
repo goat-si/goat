@@ -181,7 +181,7 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         // Fleet > Routing's Remote MCP Connect on another machine: the demo has none.
         return this.fail("not_available", "another machine's Remote MCP Connect is not available in the demo");
       case "cloud_agent":
-        // Cloud agents (host_status.cloudAgents, never set here): the demo has none.
+        // Cloud agents: only a scene serves them (scenes.ts serveCloudAgents, answered in dispatch.ts).
         return this.fail("not_available", "cloud agents are not available in the demo");
       case "computer_use_permissions":
         if (this.computerUsePermissionsFixture !== null) {

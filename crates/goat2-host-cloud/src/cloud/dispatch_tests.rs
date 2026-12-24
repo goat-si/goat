@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -31,6 +31,8 @@ struct Accounts {
     none: bool,
     /// Every account takes no new work.
     paused: AtomicBool,
+    /// The host's provider policy forbids every account.
+    forbidden: AtomicBool,
 }
 
 fn refusal(reason: &'static str) -> AccountRefusal {
@@ -75,6 +77,12 @@ impl CloudAccounts for Accounts {
             _ => Err(refusal("account_not_found")),
         }
     }
+    fn check_cost(&self, _: &str) -> Result<(), AccountRefusal> {
+        if self.forbidden.load(Ordering::SeqCst) {
+            return Err(refusal("provider_unavailable"));
+        }
+        Ok(())
+    }
     fn select(&self, _: &CloudAccountRule) -> Result<String, AccountRefusal> {
         if self.paused.load(Ordering::SeqCst) {
             return Err(refusal("no_open_account"));
@@ -84,7 +92,10 @@ impl CloudAccounts for Accounts {
     fn target(&self, id: &str) -> Result<ProviderTarget, String> {
         Ok(ProviderTarget {
             instance_id: ProviderInstanceId::new(id.to_owned()),
-            launch: None,
+            launch: (id == "two").then(|| goat2_engine_api::LaunchSpec {
+                env: [("CLOUD_KEY".to_owned(), "key-of-two".to_owned())].into(),
+                ..Default::default()
+            }),
             home: None,
             shared_home: None,
             server_url: None,
@@ -109,6 +120,23 @@ struct Scripted {
     calls: Mutex<Vec<(&'static str, String, CloudWakePolicy)>>,
     /// The accounts that reach acme/private.
     reach: Vec<&'static str>,
+    /// What a start and a control do around their answer.
+    acts: Mutex<Option<Act>>,
+    /// Messages that would have reached the provider.
+    sent: AtomicUsize,
+    variable: Option<&'static str>,
+    /// It keeps sessions awake and takes a cost limit.
+    full: bool,
+    /// Its machines do not sleep.
+    sleepless: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Act {
+    /// Names the session, then sends a message after the script's time.
+    NamesThenSends,
+    /// Names the session and leaves a task that sets the limit after the request ended.
+    SettlesLater,
 }
 
 impl Scripted {
@@ -123,8 +151,29 @@ impl Scripted {
         let note = (what, call.account_id.clone(), call.wake);
         self.calls.lock().unwrap().push(note);
         let takes = *self.takes.lock().unwrap();
+        let act = *self.acts.lock().unwrap();
+        if act.is_some() {
+            call.started("devin-abc123def456").await;
+        }
+        if act == Some(Act::SettlesLater) {
+            let record = call.record.clone().unwrap();
+            tokio::spawn(async move {
+                // discipline-allow: test-fixed-sleep paused test clock, no real wait
+                tokio::time::sleep(takes + Duration::from_secs(2)).await;
+                let limit = SessionUpdate {
+                    max_cost_cents: Some(500),
+                    message: Some(format!("limit set {STORED}")),
+                    ..SessionUpdate::default()
+                };
+                record.settle(limit).await;
+            });
+        }
         // discipline-allow: test-fixed-sleep paused test clock, no real wait
         tokio::time::sleep(takes).await;
+        if act == Some(Act::NamesThenSends) {
+            call.may_send()?;
+            self.sent.fetch_add(1, Ordering::SeqCst);
+        }
         self.says
             .lock()
             .unwrap()
@@ -145,6 +194,9 @@ impl CloudAgentDriver for Scripted {
             secret_setting: None,
         }
     }
+    fn credential_variable(&self) -> Option<&'static str> {
+        self.variable
+    }
     fn capabilities(&self) -> Option<CloudAgentCapabilities> {
         Some(CloudAgentCapabilities {
             operating_systems: vec!["linux".into()],
@@ -152,9 +204,9 @@ impl CloudAgentDriver for Scripted {
             models: Vec::new(),
             github_access: CloudAgentGithubAccess::ProviderApp,
             steer: true,
-            sleep: true,
-            keep_awake: false,
-            spending_limit: false,
+            sleep: !self.sleepless,
+            keep_awake: self.full,
+            spending_limit: self.full,
             resource_samples: false,
         })
     }
@@ -223,6 +275,13 @@ fn lab_with(driver: Scripted) -> Lab {
 
 fn lab() -> Lab {
     lab_with(Scripted::default())
+}
+
+fn full_lab() -> Lab {
+    lab_with(Scripted {
+        full: true,
+        ..Scripted::default()
+    })
 }
 
 impl Lab {
@@ -294,7 +353,7 @@ async fn a_start_is_listed_with_its_account_repository_and_page() {
         ..SessionUpdate::default()
     }));
     let started = lab.session(spawn()).await.unwrap();
-    let page = "https://app.devin.ai/sessions/devin-abc123def456";
+    let page = "https://app.devin.ai/sessions/abc123def456";
     assert_eq!(started.url.as_deref(), Some(page));
     assert_eq!(started.provider_instance_id.as_str(), "one");
     assert_eq!(started.repository.as_deref(), Some("github.com/acme/app"));
@@ -670,7 +729,7 @@ async fn a_refused_step_forgets_what_the_account_reached() {
     assert_eq!(lab.driver.calls().len(), 1);
 }
 
-/// Never start a session through [drivers::all] in a test: the drivers run this machine's own programs and accounts.
+/// Only lists. A test never starts a driver of [drivers::all]: a real one could start a paid session.
 #[tokio::test]
 async fn every_provider_of_this_build_is_listed() {
     let dir = tempfile::tempdir().unwrap();
@@ -698,4 +757,180 @@ async fn every_provider_of_this_build_is_listed() {
         .collect();
     assert_eq!(states, ["ready", "ready", "closed", "credential_missing"]);
     assert_eq!(drivers::all().len(), expected.len());
+}
+
+/// A provider this build names but cannot run.
+struct Declared;
+
+impl CloudAgentDriver for Declared {
+    fn provider(&self) -> Provider {
+        Provider::Devin
+    }
+    fn credential_rule(&self) -> CloudAccountRule {
+        Scripted::default().credential_rule()
+    }
+}
+
+#[tokio::test]
+async fn a_provider_without_a_working_driver_refuses_a_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = CloudRuntimeDispatch::with_drivers(dir.path().into(), vec![Arc::new(Declared)]);
+    assert!(!runtime.ready());
+    let accounts = Accounts::default();
+    let call = CloudCall {
+        accounts: &accounts,
+        holder: None,
+    };
+    let request = serde_json::from_value(spawn()).unwrap();
+    let refused = runtime.run(call, &request).await.unwrap_err();
+    assert_eq!(refused.reason, "not_available");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_forbidden_account_takes_no_step_that_adds_cost_and_can_still_be_ended() {
+    let lab = full_lab();
+    let id = lab.started(Lifecycle::Running).await;
+    lab.accounts.forbidden.store(true, Ordering::SeqCst);
+    for step in [
+        json!({ "kind": "send", "text": "hi" }),
+        json!({ "kind": "send", "text": "hi", "allowWake": true }),
+        json!({ "kind": "wake" }),
+        json!({ "kind": "keepAwake" }),
+        json!({ "kind": "raiseBudgetAndResume", "maxCostCents": 900 }),
+    ] {
+        let refused = lab.session(control(&id, step.clone())).await.unwrap_err();
+        assert_eq!(refused.reason, "provider_unavailable", "{step}");
+    }
+    assert_eq!(lab.driver.calls(), []);
+    for step in ["cancelKeepAwake", "sleep", "stop"] {
+        lab.session(control(&id, json!({ "kind": step })))
+            .await
+            .unwrap();
+    }
+    let read = json!({ "kind": "session", "id": id, "refresh": true });
+    lab.session(read).await.unwrap();
+    let called: Vec<_> = lab.driver.calls().iter().map(|call| call.0).collect();
+    assert_eq!(called, ["control", "control", "control", "read"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_start_that_is_cut_off_can_be_stopped() {
+    let lab = lab();
+    *lab.driver.acts.lock().unwrap() = Some(Act::NamesThenSends);
+    *lab.driver.takes.lock().unwrap() = Duration::from_secs(60);
+    lab.driver.will(Ok(named()));
+    let lost = lab.run(spawn()).await.unwrap_err();
+    assert_eq!(lost.reason, "unknown_outcome");
+    let row = lab.sessions().await.remove(0);
+    assert_eq!(row.lifecycle, Lifecycle::Unconfirmed);
+    assert_eq!(row.session_id.as_deref(), Some("devin-abc123def456"));
+    *lab.driver.takes.lock().unwrap() = Duration::ZERO;
+    lab.session(control(&row.id, json!({ "kind": "stop" })))
+        .await
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_limit_is_shown_once_it_holds_also_after_the_request_ended() {
+    let lab = full_lab();
+    let mut request = spawn();
+    request["input"]["maxCostCents"] = json!(500);
+    lab.driver.will(Ok(named()));
+    let started = lab.session(request.clone()).await.unwrap();
+    assert_eq!(started.max_cost_cents, None);
+
+    *lab.driver.acts.lock().unwrap() = Some(Act::SettlesLater);
+    *lab.driver.takes.lock().unwrap() = Duration::from_secs(25);
+    lab.run(request).await.unwrap_err();
+    assert_eq!(lab.sessions().await[0].max_cost_cents, None);
+    // discipline-allow: test-fixed-sleep paused test clock, no real wait
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let row = lab.sessions().await.remove(0);
+    assert_eq!(row.max_cost_cents, Some(500));
+    assert!(row.message.unwrap().starts_with("limit set"));
+    assert!(!lab.file().contains(STORED));
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_sent_after_a_stop() {
+    let lab = lab();
+    let id = lab.started(Lifecycle::Running).await;
+    *lab.driver.acts.lock().unwrap() = Some(Act::NamesThenSends);
+    let slow = Duration::from_secs(5);
+    *lab.driver.takes.lock().unwrap() = slow;
+    let send = lab.session(control(&id, json!({ "kind": "send", "text": "hi" })));
+    let stop = async {
+        // discipline-allow: test-fixed-sleep paused test clock, no real wait
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        lab.session(control(&id, json!({ "kind": "stop" }))).await
+    };
+    let (sent, stopped) = tokio::join!(send, stop);
+    assert_eq!(sent.unwrap_err().reason, "provider_refused");
+    stopped.unwrap();
+    // The stop itself is the only step that got through.
+    assert_eq!(lab.driver.sent.load(Ordering::SeqCst), 1);
+
+    // A stop that waits too long is refused as busy, and still ends the step before it.
+    *lab.driver.takes.lock().unwrap() = slow * 3;
+    let send = lab.session(control(&id, json!({ "kind": "send", "text": "hi" })));
+    let stop = async {
+        // discipline-allow: test-fixed-sleep paused test clock, no real wait
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        lab.session(control(&id, json!({ "kind": "stop" }))).await
+    };
+    let (sent, stopped) = tokio::join!(send, stop);
+    let stopped = stopped.unwrap_err();
+    assert_eq!(
+        (stopped.reason.as_str(), stopped.retryable),
+        ("session_busy", true)
+    );
+    assert_eq!(sent.unwrap_err().reason, "provider_refused");
+    assert_eq!(lab.driver.sent.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_account_without_the_drivers_key_is_never_used() {
+    let lab = lab_with(Scripted {
+        variable: Some("CLOUD_KEY"),
+        ..Scripted::default()
+    });
+    lab.driver.will(Ok(named()));
+    let started = lab.session(spawn()).await.unwrap();
+    assert_eq!(started.provider_instance_id.as_str(), "two");
+    let mut request = spawn();
+    request["input"]["providerInstanceId"] = json!("one");
+    let refused = lab.run(request).await.unwrap_err();
+    assert_eq!(refused.reason, "credential_missing");
+    assert!(refused.message.contains("CLOUD_KEY"));
+    let overview = lab.run(json!({ "kind": "overview" })).await.unwrap();
+    let CloudAgentResult::Overview { providers } = overview else {
+        panic!("not an overview")
+    };
+    let states: Vec<_> = (providers[0].accounts.iter())
+        .map(|account| account.state.as_str())
+        .collect();
+    let missing = "credential_missing";
+    assert_eq!(states, [missing, "ready", missing, missing]);
+    let chosen = providers[0].selected_instance_id.as_ref().unwrap();
+    assert_eq!(chosen.as_str(), "two");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_step_the_provider_does_not_know_ends_no_other_step() {
+    let lab = lab_with(Scripted {
+        sleepless: true,
+        ..Scripted::default()
+    });
+    let id = lab.started(Lifecycle::Running).await;
+    *lab.driver.acts.lock().unwrap() = Some(Act::NamesThenSends);
+    *lab.driver.takes.lock().unwrap() = Duration::from_secs(5);
+    let send = lab.session(control(&id, json!({ "kind": "send", "text": "hi" })));
+    let sleep = async {
+        // discipline-allow: test-fixed-sleep paused test clock, no real wait
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        lab.session(control(&id, json!({ "kind": "sleep" }))).await
+    };
+    let (sent, slept) = tokio::join!(send, sleep);
+    assert_eq!(slept.unwrap_err().reason, "not_supported");
+    sent.unwrap();
 }

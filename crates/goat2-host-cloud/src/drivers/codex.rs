@@ -142,6 +142,7 @@ pub(super) async fn spawn_with(
     let folder = Scratch::new().map_err(|_| cli::not_prepared())?;
     cli::write_repository(folder.path(), repo, facts.default_branch.as_deref())
         .map_err(|_| cli::not_prepared())?;
+    call.may_send()?;
     let session = follow::start(Start {
         command: cli::codex(&call.target, &args, folder.path())?,
         input: input.prompt.clone(),
@@ -179,6 +180,7 @@ async fn send(
         "-",
     ];
     let folder = Scratch::new().map_err(|_| cli::not_prepared())?;
+    call.may_send()?;
     let sent = follow::start(Start {
         command: cli::codex(&call.target, &args.map(str::to_owned), folder.path())?,
         input: text.to_owned(),

@@ -24,6 +24,7 @@ import { useExecutionMachine } from "./executionMachine.tsx";
 import { useOptionalHostClient } from "./host/HostProvider.tsx";
 import { setGoat2RefsClient } from "./state/vcs";
 import { useWebT } from "./i18n/index.ts";
+import { CloudControlSlot } from "./cloud-agents/CloudSlots.tsx";
 
 function NewThreadToolbarContent({ hasHostClient, hasMachinePicker, trailing, supportsAdditionalFolders }: { readonly hasHostClient: boolean; readonly hasMachinePicker: boolean; readonly trailing?: ReactNode; readonly supportsAdditionalFolders: boolean }) {
   const draft = useNewThreadDraft();
@@ -44,7 +45,7 @@ function NewThreadToolbarContent({ hasHostClient, hasMachinePicker, trailing, su
   if (!showWorkspaces && !showFolders && !hasMachinePicker && !remoteOffersWorktree && !missingProject && !showGitControls) {
     return trailing ? (
       <div data-new-thread-toolbar="" className="pointer-events-auto">
-        <ComposerSurface.ContextStrip className="items-center gap-1 text-xs font-normal text-foreground/75 dark:text-muted-foreground">{trailing}</ComposerSurface.ContextStrip>
+        <ComposerSurface.ContextStrip className="items-center gap-1 text-xs font-normal text-foreground/75 dark:text-muted-foreground"><CloudControlSlot />{trailing}</ComposerSurface.ContextStrip>
       </div>
     ) : null;
   }
@@ -90,6 +91,7 @@ function NewThreadToolbarContent({ hasHostClient, hasMachinePicker, trailing, su
       /></div> : null}
       {showWorkspaces && <FolderWorkspacePicker key={`saved:${draft.machineRevision}`} supported={supportsAdditionalFolders} />}
       {showFolders && <NewThreadFolderPicker key={draft.machineRevision} supported={supportsAdditionalFolders} />}
+      <CloudControlSlot />
       {trailing}
       </ComposerSurface.ContextStrip>
     </div>

@@ -135,6 +135,7 @@ pub(super) async fn spawn_with(
     (folder.fill(repo, facts.default_branch.as_deref())).map_err(|_| cli::not_prepared())?;
     let (command, _) = claude(&call.target, &args, folder.path())?;
     let until = call.deadline - ANSWER;
+    call.may_send()?;
     let session = start::run(command, folder, &input.prompt, until).await?;
     Ok(SessionUpdate {
         session_id: Some(session),
@@ -195,6 +196,7 @@ async fn send(
     ];
     let (command, _) = claude(&call.target, &args, folder.path())?;
     let left = (call.deadline - ANSWER).saturating_duration_since(tokio::time::Instant::now());
+    call.may_send()?;
     let output = match cli::run(command, Some(text.to_owned()), left).await {
         Ok(output) => output,
         Err(RunError::NotStarted) => return Err(cli::missing("Claude Code")),

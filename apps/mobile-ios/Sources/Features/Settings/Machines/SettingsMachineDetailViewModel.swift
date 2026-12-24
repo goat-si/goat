@@ -105,8 +105,18 @@ public final class SettingsMachineDetailViewModel {
             return
         }
         async let version: Void = loadGoatVersion(generation)
+        async let cloud: Void = loadCloudAgents()
         await loadProviders(generation)
         await version
+        await cloud
+    }
+
+    /// Again whenever the machine's status says something else.
+    func loadCloudAgents() async {
+        let generation = loadGeneration
+        let runs = await cloudAgentsClient?.runsCloudAgents(environmentID: environmentID) ?? false
+        guard generation == loadGeneration, !Task.isCancelled else { return }
+        runsCloudAgents = runs
     }
 
     /// Without an answer the row stays out.
@@ -158,6 +168,16 @@ public final class SettingsMachineDetailViewModel {
 
     private var worktreeClient: (any GoatWorktreeInventoryClientProtocol)? { providerClient as? any GoatWorktreeInventoryClientProtocol }
     public var showsWorktrees: Bool { isMachineOnline && showsDirectConnection && worktreeClient != nil }
+
+    private var runsCloudAgents = false
+    private var cloudAgentsClient: (any GoatCloudAgentsClientProtocol)? { providerClient as? any GoatCloudAgentsClientProtocol }
+    /// Only a machine this phone reaches itself answers, and only with a provider that works.
+    var showsCloudAgents: Bool { isMachineOnline && showsDirectConnection && runsCloudAgents }
+
+    func makeCloudAgents() -> CloudAgentsModel? {
+        guard showsCloudAgents, let cloudAgentsClient else { return nil }
+        return CloudAgentsModel(environmentID: environmentID, client: cloudAgentsClient)
+    }
 
     /// Every worktree of this computer (DevTools/Worktrees).
     public func makeWorktreeInventory() -> WorktreeInventoryViewModel? {

@@ -1,12 +1,16 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use goat2_contracts::{CloudAgentLifecycle as L, CloudAgentProviderIdKnown as Provider};
+use goat2_contracts::{
+    CloudAgentLifecycle as L, CloudAgentProviderIdKnown as Provider, CloudAgentResult,
+};
+use goat2_host_ports::cloud::{CloudCall, CloudRuntimePort};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use super::super::codex::testkit::{Kit, NEEDS_SIGN_IN, PUBLIC, input, repo, row};
+use super::super::codex::testkit::{Kit, NEEDS_SIGN_IN, PUBLIC, eventually, input, repo, row};
 use super::*;
+use crate::cloud::CloudRuntimeDispatch;
 
 const KEY: &str = "gemini-key-0123456789";
 
@@ -364,4 +368,88 @@ async fn a_quiet_message_and_a_foreign_position_send_nothing() {
     let odd = r#"{"interaction":"../../models"}"#;
     refused(read_with(&server, &call, &row("quiet", "x", &L::Sleeping, Some(odd))).await);
     assert!(server.asked().is_empty());
+}
+
+/// The driver against the test's server. A message is held back until a person asked for a stop.
+struct Held {
+    server: Server,
+    arrived: tokio::sync::Notify,
+}
+
+#[async_trait]
+impl CloudAgentDriver for Held {
+    fn provider(&self) -> Provider {
+        Provider::Antigravity
+    }
+    fn credential_rule(&self) -> CloudAccountRule {
+        RULE
+    }
+    fn capabilities(&self) -> Option<CloudAgentCapabilities> {
+        AntigravityCloud.capabilities()
+    }
+    async fn spawn(
+        &self,
+        call: &DriverCall<'_>,
+        input: &CloudAgentSpawnRequest,
+        repos: &[Repository],
+    ) -> Result<SessionUpdate, DriverError> {
+        spawn_with(&self.server, &Tools::default(), call, input, repos).await
+    }
+    async fn control(
+        &self,
+        call: &DriverCall<'_>,
+        known: &SessionRow,
+        control: &CloudAgentControl,
+    ) -> Result<SessionUpdate, DriverError> {
+        if matches!(control, CloudAgentControl::Send { .. }) {
+            self.arrived.notify_one();
+            let record = call.record.as_ref().unwrap();
+            eventually("the stop", || record.halted()).await;
+        }
+        control_with(&self.server, call, known, control).await
+    }
+}
+
+/// Through the dispatcher: a message that has not gone out when a person stops the session is not sent any more.
+#[tokio::test]
+async fn a_message_is_not_sent_after_a_stop() {
+    let kit = kit("halted");
+    let answers = [
+        json!({ "id": "v1_first", "status": "requires_action", "environment_id": "env_1" }),
+        json!({ "id": "v1_first", "status": "cancelled" }),
+    ];
+    let driver = Arc::new(Held {
+        server: Server::new(answers.map(|answer| (200, answer)).to_vec()).await,
+        arrived: tokio::sync::Notify::default(),
+    });
+    let data = tempfile::tempdir().unwrap();
+    let runtime = CloudRuntimeDispatch::with_drivers(data.path().into(), vec![driver.clone()]);
+    let run = async |request: Value| {
+        let call = CloudCall {
+            accounts: &kit.providers,
+            holder: None,
+        };
+        let request = serde_json::from_value(request).unwrap();
+        match runtime.run(call, &request).await {
+            Ok(CloudAgentResult::Session { session }) => Ok(*session),
+            Ok(other) => panic!("not a session: {other:?}"),
+            Err(error) => Err(error.message),
+        }
+    };
+    let start = json!({ "kind": "spawn", "input": { "providerId": "antigravityCloud", "prompt": "Fix it" } });
+    let id = run(start).await.unwrap().id;
+    let control = |control: Value| json!({ "kind": "control", "id": id, "control": control });
+    let send = control(json!({ "kind": "send", "text": "And this", "allowWake": true }));
+    let stop = async {
+        driver.arrived.notified().await;
+        run(control(json!({ "kind": "stop" }))).await
+    };
+    let (sent, stopped) = tokio::join!(run(send), stop);
+    assert!(sent.unwrap_err().contains("stopped meanwhile"));
+    assert_eq!(stopped.unwrap().lifecycle, L::Sleeping);
+    let asked: Vec<String> = (driver.server.asked().iter())
+        .map(|asked| asked.line.clone())
+        .collect();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(asked[1].contains("/v1_first/cancel"));
 }
