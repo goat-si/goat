@@ -5,7 +5,7 @@ import { remoteThreadOp, type BoardEpoch, type BoardId, type BoardUpdate, type B
 import { LIVE_VIEW_DISCONNECTED_ERROR, LIVE_VIEW_INPUT_TIMEOUT_ERROR, attachWatch, createPreviewFrameWatch, createPullRequestWatch, createVcsBranchWatch, createVcsStatusWatch, keybindingsSaveBody, listDesktopAppsBody, liveViewCloseTabBody, liveViewControlBody, liveViewControlOf, liveViewInputFrame, liveViewNavigateBody, liveViewRemoteGuardBody, liveViewRemoteOf, notifyListeners, openWatchSubscription, previewFramesSubscribeFrame, pullRequestSubscribeFrame, stopComputerUseBody, subscribePanelWatch, vcsBranchSubscribeFrame, vcsStatusSubscribeFrame, type PanelGate, type WatchError, type WatchLifecyclePort } from "../watchCommands.ts";
 import { awaitHostAnswer, type PendingAnswerPort } from "../settingsCommands.ts";
 import { type CommandResult } from "../wire.ts";
-import type { ClientFrame, ThreadId } from "@goat2/contracts-rs";
+import type { ThreadId } from "@goat2/contracts-rs";
 import { newId } from "../clientSharedTypes.ts";
 import { threadKey } from "../threadIdentity.ts";
 import { type PullRequestWatch, type VcsStatusUpdateEvent, type VcsBranchUpdateEvent, type VcsStatusWatch, type VcsBranchWatch, type PreviewFrameSubscribeInput, type LiveViewCloseTabInput, type LiveViewNavigateInput, type LiveViewTargetInput, type PreviewFrameWatch } from "../watchCommands.ts";
@@ -17,16 +17,13 @@ type PanelInput = { readonly cwd: string; readonly threadId?: ThreadId; readonly
 /** compact_storage: the host works ten seconds and answers within a minute (crates/goat2-host-ws/src/ws/storage_compact.rs). */
 const STORAGE_COMPACT_TIMEOUT_MS = 60_000;
 
-type WithoutReqId<F> = F extends unknown ? Omit<F, "reqId"> : never;
-export type ExternalJobReadBody = WithoutReqId<Extract<ClientFrame, { type: "external_job_list" | "external_job_detail" }>>;
-
 export abstract class HostClientWatches extends HostClientFeeds {
   /** This client's socket for @goat2/client watch lifecycles. */
   protected get watchPort(): WatchLifecyclePort {
-    return { isOpen: () => this.snapshot.connection === "open", send: (frame) => this.send(frame), nextSubId: (prefix) => `${prefix}-${++this.subCounter}` };
+    return { isOpen: () => this.snapshot.connection === "open", send: (frame) => this.send(frame), nextSubId: this.nextSubId };
   }
   /** This client's pending map for @goat2/client requests answered by reqId. */
-  protected get answerPort(): PendingAnswerPort {
+  get answerPort(): PendingAnswerPort {
     return { isOpen: () => this.snapshot.connection === "open", newId, send: (frame) => this.send(frame), pending: this.pending, timers: this.timers };
   }
   private get panelGate(): PanelGate {
@@ -199,10 +196,6 @@ export abstract class HostClientWatches extends HostClientFeeds {
   boardAction(action: BoardWsAction, machine?: MachineRef): Promise<CommandResult> {
     if (machine && !this.hostFlags.remoteBoard) return this.boardUnavailable();
     return this.command({ type: "board_action", action, ...(machine && { machine }) });
-  }
-  /** Reads external jobs (external_jobs/1). The host refuses these frames with a clientRequestId, so they are no command. */
-  externalJobRead(body: ExternalJobReadBody): Promise<CommandResult> {
-    return awaitHostAnswer(this.answerPort, { frame: (reqId) => ({ ...body, reqId }), timeoutMs: this.commandTimeoutMs, track: this.pendingReadOnly });
   }
   /** Subscribe to real-time `temporary_web_session_alert` notifications pushed by the host. */
   subscribeTemporaryWebSessionAlert(cb: (alert: import("@goat2/contracts-rs").TemporaryWebSessionAlert) => void): () => void {

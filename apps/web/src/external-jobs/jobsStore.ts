@@ -10,7 +10,7 @@ import { localizeHostError } from "../i18n/hostErrors.ts";
 import { JobFeed, readCompleted, readJob, readJobList, type JobDetail } from "./jobContract.ts";
 import { NO_JOBS, type ExternalJob, type JobsState } from "./model.ts";
 
-export type JobsHost = Pick<HostClient, "command" | "externalJobRead" | "joinFeed" | "watchHostStatus" | "lookupProjectCards" | "getSnapshot" | "subscribe">;
+export type JobsHost = Pick<HostClient, "command" | "answerPort" | "commandTimeoutMs" | "joinFeed" | "watchHostStatus" | "lookupProjectCards" | "getSnapshot" | "subscribe">;
 
 /** A job's completed threads as far as they are loaded. next: the cursor of the page after them, null at the end. */
 export interface JobThreads {

@@ -120,7 +120,7 @@ export abstract class HostClientState {
   protected readonly nextSubId = (prefix: string) => `${prefix}-${++this.subCounter}`;
   /** Feeds whose code loads after the client (HostClientConnection.joinFeed). */
   protected readonly joinedFeeds: JoinedFeed[] = [];
-  protected readonly hostStatusFeed = new HostStatusFeed(this.sendFrame, () => "host-status-" + (++this.subCounter));
+  protected readonly hostStatusFeed = new HostStatusFeed(this.sendFrame, () => this.nextSubId("host-status"));
   /** Remote thread views whose machine could not be reached: each subscribes again from its cursor after a backoff. */
   protected readonly remoteThreadRecovery = new RemoteThreadRecovery<HostTimer>(this.timers, (threadId) => this.resumeRemoteThreadView(threadId));
   /** The latest host_status flags (@goat2/client readHostStatusFlags), published in stages by the status watcher. */
@@ -156,7 +156,7 @@ export abstract class HostClientState {
   /** Durable artifacts per machine (GOAT Artifacts P1-D, artifacts.ts): subscribed while a view uses a machine. */
   protected readonly artifactsFeed = new ArtifactsFeedController(this.sendFrame, this.nextSubId, this.hostStatusFeed, (frame) => this.command(frame));
   /** Live memory status feed (MS-H subscribe_memory -> memory_status). */
-  protected readonly memoryFeed = new MemoryStatusFeedController(this.sendFrame, () => `memory-${++this.subCounter}`, this.timers);
+  protected readonly memoryFeed = new MemoryStatusFeedController(this.sendFrame, () => this.nextSubId("memory"), this.timers);
   /** Every machine's provider limits (fleetUsageFeed.ts): subscribed only while host_status.fleetUsage says the host serves it. */
   protected readonly fleetUsageFeed = new FleetUsageFeedController(this.sendFrame, this.nextSubId, this.hostStatusFeed);
   /** The host's bot attention events (attentionFeed.ts): one cursor-resumed subscription while anything watches. */
@@ -169,7 +169,7 @@ export abstract class HostClientState {
     isOpen: () => this.snapshot.connection === "open",
     capability: () => this.hostFlags.remoteSettingsSupported,
     send: (frame) => this.send(frame),
-    nextSubId: (prefix) => `${prefix}-${++this.subCounter}`,
+    nextSubId: this.nextSubId,
   }, {
     sanitizeProviders: (raw) => this.platform.sanitizeProviders(raw),
     onWatcherError: (error) => this.platform.error("Remote host settings watcher failed", error),
@@ -179,7 +179,7 @@ export abstract class HostClientState {
     isOpen: () => this.snapshot.connection === "open",
     capability: () => this.hostFlags.remoteStorageSupported,
     send: (frame) => this.send(frame),
-    nextSubId: (prefix) => `${prefix}-${++this.subCounter}`,
+    nextSubId: this.nextSubId,
     newKey: () => newId(),
     command: (frame, clientRequestId) => this.command(frame, clientRequestId),
   }, this.timers);

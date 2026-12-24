@@ -26,7 +26,7 @@ export abstract class HostClientThreads extends HostClientCommands {
     const first = acquireThreadWatch(this.watched, threadId);
     this.closedThreads = this.closedThreads.filter((id) => id !== threadId);
     if (first) {
-      const subId = `thread-${++this.subCounter}`;
+      const subId = this.nextSubId("thread");
       const prev = this.snapshot.state.threads[threadId];
       let view = prev ? { ...prev, subId, caughtUp: false, subscriptionError: null, subscriptionErrorCode: null } : emptyThread(threadId, subId);
       if (this.snapshot.connection === "open") view = this.subscribeThreadView(view, owner ? { owner } : undefined);
@@ -107,7 +107,7 @@ export abstract class HostClientThreads extends HostClientCommands {
     this.clearBrowserOwners(threadId);
     this.discardStreamDrafts(threadId);
     this.send({ type: "unsubscribe", subId: view.subId });
-    const fresh = { ...emptyThread(threadId, `thread-${++this.subCounter}`), resetCount: view.resetCount + 1 };
+    const fresh = { ...emptyThread(threadId, this.nextSubId("thread")), resetCount: view.resetCount + 1 };
     const next = this.subscribeThreadView(fresh);
     this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: next } });
   }
@@ -124,7 +124,7 @@ export abstract class HostClientThreads extends HostClientCommands {
     this.clearBrowserOwners(threadId);
     this.resumedSubs.delete(view.subId);
     this.send({ type: "unsubscribe", subId: view.subId });
-    const next = this.subscribeThreadView({ ...view, subId: `thread-${++this.subCounter}`, caughtUp: false, pageReqId: null }, { keep: true });
+    const next = this.subscribeThreadView({ ...view, subId: this.nextSubId("thread"), caughtUp: false, pageReqId: null }, { keep: true });
     this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: next } });
   }
 

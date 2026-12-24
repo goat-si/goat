@@ -120,7 +120,7 @@ export class ProjectCardPager {
   }
 
   /** Sent with project pages to a host that serves external jobs: it then leaves their quiet threads out of pages and counts. */
-  jobFold: { readonly foldExternalJobs?: true } = {};
+  foldJobs = false;
 
   get supported() { return this.ready; }
 
@@ -144,7 +144,7 @@ export class ProjectCardPager {
   }
 
   /** Whether the host holds threads this client does not. One that folds external jobs never counts their threads in a page. */
-  get partial() { return this.jobFold.foldExternalJobs === true || this.all.some(page => page.remaining > 0); }
+  get partial() { return this.foldJobs || this.all.some(page => page.remaining > 0); }
 
   private publish(pages: readonly ProjectPageState[]) {
     if (!pages.length && !this.all.length) return;
@@ -274,7 +274,7 @@ export class ProjectCardPager {
       kind: "next", projectId: page.projectId, sort: order,
       ...(page.nodeId === undefined ? {} : { nodeId: page.nodeId }),
       before: order === page.sort ? page.before : null,
-      ...this.jobFold,
+      ...(this.foldJobs ? { foldExternalJobs: true } : {}),
     };
     if (page.loading) return this.flights.get(JSON.stringify(request))?.result ?? Promise.resolve(false);
     return this.read(request, page, order);

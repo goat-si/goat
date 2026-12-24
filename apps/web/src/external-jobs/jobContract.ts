@@ -1,6 +1,7 @@
 // The one place that knows the host's external job frames (external_jobs/1, crates/goat2-contracts external_job.rs); everything else
 // in this folder uses model.ts.
 import type { ClientFrame, CommandValue, ExternalJob as WireJob, ExternalJobActionFailure, ExternalJobDetail as WireDetail, HostFrame, ThreadCard } from "@goat2/contracts-rs";
+import { awaitHostAnswer } from "@goat2/client";
 import type { HostClient } from "../host/client.ts";
 import type { CommandResult } from "../host/wire.ts";
 import { localizeHostError } from "../i18n/hostErrors.ts";
@@ -33,8 +34,13 @@ export interface JobDetail extends CompletedPage {
 }
 export interface JobActionResult { readonly affected: number; readonly failed: ReadonlyArray<ExternalJobActionFailure> }
 
-export type JobsClient = Pick<HostClient, "command" | "externalJobRead" | "joinFeed">;
-type JobReader = Pick<JobsClient, "externalJobRead">;
+export type JobsClient = Pick<HostClient, "command" | "answerPort" | "commandTimeoutMs" | "joinFeed">;
+type JobReader = Pick<JobsClient, "answerPort" | "commandTimeoutMs">;
+type ReadBody<F> = F extends unknown ? Omit<F, "reqId"> : never;
+
+/** The host refuses a job read that carries a clientRequestId, so it is no command. */
+const readHost = (client: JobReader, body: ReadBody<Extract<ClientFrame, { type: "external_job_list" | "external_job_detail" }>>): Promise<CommandResult> =>
+  awaitHostAnswer(client.answerPort, { frame: (reqId) => ({ ...body, reqId }), timeoutMs: client.commandTimeoutMs });
 
 function answerOf<K extends "externalJobList" | "externalJobDetail" | "externalJobAction">(result: CommandResult, key: K): JobAnswer<NonNullable<CommandValue[K]>> {
   const value = result.value?.[key];
@@ -45,12 +51,12 @@ function answerOf<K extends "externalJobList" | "externalJobDetail" | "externalJ
 const completedOf = (detail: WireDetail): CompletedPage => ({ job: jobOf(detail.job), threads: detail.completedThreads, next: detail.completedNextCursor ?? null });
 
 export async function readJobList(client: JobReader, state: "past" | "archived", cursor: string | null): Promise<JobAnswer<JobPage>> {
-  const answer = answerOf(await client.externalJobRead({ type: "external_job_list", state, ...(cursor ? { cursor } : {}) }), "externalJobList");
+  const answer = answerOf(await readHost(client, { type: "external_job_list", state, ...(cursor ? { cursor } : {}) }), "externalJobList");
   return answer.ok ? { ok: true, value: { jobs: answer.value.jobs.map(jobOf), next: answer.value.nextCursor ?? null } } : answer;
 }
 
 export async function readJob(client: JobReader, jobId: string): Promise<JobAnswer<JobDetail>> {
-  const answer = answerOf(await client.externalJobRead({ type: "external_job_detail", jobId }), "externalJobDetail");
+  const answer = answerOf(await readHost(client, { type: "external_job_detail", jobId }), "externalJobDetail");
   if (!answer.ok) return answer;
   const detail = answer.value;
   return { ok: true, value: {
@@ -63,7 +69,7 @@ export async function readJob(client: JobReader, jobId: string): Promise<JobAnsw
 
 /** The host leaves the other lists empty in this answer, so only the completed threads are read from it. */
 export async function readCompleted(client: JobReader, jobId: string, cursor: string): Promise<JobAnswer<CompletedPage>> {
-  const answer = answerOf(await client.externalJobRead({ type: "external_job_detail", jobId, completedCursor: cursor }), "externalJobDetail");
+  const answer = answerOf(await readHost(client, { type: "external_job_detail", jobId, completedCursor: cursor }), "externalJobDetail");
   return answer.ok ? { ok: true, value: completedOf(answer.value) } : answer;
 }
 

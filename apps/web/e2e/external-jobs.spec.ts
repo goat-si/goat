@@ -14,6 +14,7 @@ const row = (page: Page, jobId: string) => page.locator('[data-external-job="' +
 const view = (page: Page, jobId: string) => page.locator('[data-job-mission-control="' + jobId + '"]');
 /** What the row adds to the list: the child rows under it are the threads' own. */
 const ROW_PARTS = "[data-external-job] > [data-sidebar-row], [data-past-external-jobs]";
+const keep = async (page: Page, name: string) => { if (shotDir) await page.screenshot({ path: path.join(shotDir, name + ".png"), animations: "disabled" }); };
 const children = (page: Page) => page.locator('[data-thread-item*=":xj-"]');
 
 async function open(browser: Browser, scheme: "light" | "dark" = "light", query = "fake=machine-picker&demo=external-jobs") {
@@ -132,6 +133,7 @@ test("a stopped job leaves Priority, says what it could not stop, and lands in P
   await stop();
   await expect(job.locator("[data-job-problem]")).toHaveText("Threads that did not stop: 1. Try again.");
   await expect(job.locator('[data-job-failed-thread*="xj-docs"]')).toHaveText("Check every link in the docsThe computer did not answer.");
+  await keep(page, "5-stop-not-reached-light");
   await page.evaluate(() => { (window as unknown as { __goat2Fake: Fake }).__goat2Fake.externalJobs.unreachable.clear(); });
   await stop();
   await expect(row(page, "job-docs")).toHaveCount(0);
@@ -150,7 +152,7 @@ test("a stopped job leaves Priority, says what it could not stop, and lands in P
 });
 
 test("a finished job can be archived and brought back, and stays within reach", async ({ browser }) => {
-  const { page, done } = await open(browser);
+  const { page, done } = await open(browser, "dark");
   const past = page.locator('[data-external-jobs-toggle="past"]');
   const archived = page.locator('[data-external-jobs-toggle="archived"]');
   await past.click();
@@ -162,6 +164,10 @@ test("a finished job can be archived and brought back, and stays within reach", 
   await expect(past).toHaveText("Past external jobs · 1");
   await expect(page.locator("[data-past-external-job]")).toHaveCount(1);
   await expect(archived).toHaveText("Archived · 1");
+  await archived.click();
+  await expect(page.locator("[data-past-external-job]")).toHaveCount(2);
+  await keep(page, "6-archived-job-dark");
+  await archived.click();
   // The last one goes too: then the archived line stands by itself.
   await page.locator('[data-past-external-job="job-flags"]').click({ button: "right" });
   await page.getByText("Archive", { exact: true }).click();

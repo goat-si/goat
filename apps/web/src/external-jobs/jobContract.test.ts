@@ -1,13 +1,14 @@
 import { expect, test, vi } from "vitest";
 import type { ClientFrame, ExternalJob, HostFrame } from "@goat2/contracts-rs";
 import { wireJob } from "../host/fakeExternalJobs.ts";
+import { readsAnswered } from "./jobReads.test-utils.ts";
 import { actOnJob, JobFeed, readCompleted, readJob, readJobList } from "./jobContract.ts";
 
 const wire = (jobId: string, more: Partial<ExternalJob> = {}) => wireJob(jobId, { totalThreads: 4, runningThreads: 1, needsYouThreads: 1, doneThreads: 2, failedThreads: 1, ...more });
 const answering = (answer: object) => {
   const command = vi.fn(async (_frame: object) => ({ type: "command_result", reqId: "r", ...answer }));
-  const externalJobRead = vi.fn(async (_frame: object) => ({ type: "command_result", reqId: "r", ...answer }));
-  return { client: { command, externalJobRead } as never, command, externalJobRead };
+  const read = vi.fn((_frame: object) => answer);
+  return { client: { command, ...readsAnswered(read) } as never, command, read };
 };
 function feed() {
   const sent: ClientFrame[] = [];
@@ -55,12 +56,12 @@ test("with more active jobs than the frame holds, no job is called finished", ()
 });
 
 test("finished jobs are read a page at a time", async () => {
-  const { client, command, externalJobRead } = answering({ ok: true, value: { externalJobList: { jobs: [wire("p1")], total: 40, nextCursor: "c2" } } });
+  const { client, command, read } = answering({ ok: true, value: { externalJobList: { jobs: [wire("p1")], total: 40, nextCursor: "c2" } } });
   const answer = await readJobList(client, "past", "c1");
-  expect(externalJobRead.mock.calls[0]?.[0]).toEqual({ type: "external_job_list", state: "past", cursor: "c1" });
+  expect(read.mock.calls[0]?.[0]).toEqual({ type: "external_job_list", reqId: "read-1", state: "past", cursor: "c1" });
   expect(command).not.toHaveBeenCalled();
   await readJobList(client, "archived", null);
-  expect(externalJobRead.mock.calls[1]?.[0]).toEqual({ type: "external_job_list", state: "archived" });
+  expect(read.mock.calls[1]?.[0]).toEqual({ type: "external_job_list", reqId: "read-2", state: "archived" });
   expect(answer).toMatchObject({ ok: true, value: { next: "c2", jobs: [{ id: "p1", client: { kind: "claude_code", label: "Claude Code" }, counts: { total: 4, failed: 1, unavailable: 0 } }] } });
 });
 
@@ -71,9 +72,9 @@ test("the detail keeps the source thread of a pull request", async () => {
 });
 
 test("a completed page carries only completed threads", async () => {
-  const { client, externalJobRead } = answering({ ok: true, value: { externalJobDetail: { job: wire("j1"), activeThreads: [], completedThreads: [], pullRequests: [], artifacts: [] } } });
+  const { client, read } = answering({ ok: true, value: { externalJobDetail: { job: wire("j1"), activeThreads: [], completedThreads: [], pullRequests: [], artifacts: [] } } });
   const answer = await readCompleted(client, "j1", "c");
-  expect(externalJobRead.mock.calls[0]?.[0]).toEqual({ type: "external_job_detail", jobId: "j1", completedCursor: "c" });
+  expect(read.mock.calls[0]?.[0]).toEqual({ type: "external_job_detail", reqId: "read-1", jobId: "j1", completedCursor: "c" });
   expect(answer.ok && Object.keys(answer.value).sort()).toEqual(["job", "next", "threads"]);
 });
 

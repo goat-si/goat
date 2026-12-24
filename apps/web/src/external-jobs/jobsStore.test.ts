@@ -1,6 +1,7 @@
 import { expect, test, vi } from "vitest";
 import type { ClientFrame, ExternalJob, HostFrame, ThreadCard } from "@goat2/contracts-rs";
 import { activeJob, loadMoreThreads, useJobThreads } from "./jobsStore.ts";
+import { readsAnswered, type SentFrame } from "./jobReads.test-utils.ts";
 import * as store from "./jobsStore.ts";
 import { wireJob } from "../host/fakeExternalJobs.ts";
 import { createElement } from "react";
@@ -26,14 +27,14 @@ function host() {
     lookupProjectCards,
     getSnapshot: () => ({ state: { cardsCaughtUp: cards$.settled } }),
     subscribe: (tell: () => void) => { cards$.tell = tell; return () => {}; },
-    externalJobRead: async (frame: (typeof commands)[number]) => {
+    ...readsAnswered(async ({ reqId: _reqId, ...frame }: SentFrame & { readonly reqId?: string }) => {
       commands.push(frame);
       if (frame.type === "external_job_list") return { ok: true, value: { externalJobList: { total: 3, jobs: [wireJob(frame.state + (frame.cursor ?? "1"))], ...(frame.cursor === "3" ? {} : { nextCursor: String(Number(frame.cursor ?? "1") + 1) }) } } };
       const active = world.active;
       await world.gate;
       const page = frame.completedCursor ? { completedThreads: cards(25, 25), completedNextCursor: undefined } : { completedThreads: cards(world.from, 25), completedNextCursor: "c1" };
       return { ok: true, value: { externalJobDetail: { job: wire("j1"), activeThreads: frame.completedCursor ? [] : cards(100, active), pullRequests: [], artifacts: [], ...page } } };
-    },
+    }),
   };
   const jobs = (active: ExternalJob[], changedJobIds: string[] = []) =>
     feed!.onFrame({ type: "external_jobs", subId: (sent.at(-1) as { subId: string }).subId, active, activeTotal: active.length, pastTotal: 2, archivedTotal: world.archived, changedJobIds });

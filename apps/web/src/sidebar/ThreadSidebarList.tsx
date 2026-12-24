@@ -239,7 +239,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const projectScopeKey = scopedKeys === null ? null : JSON.stringify([[...scopedKeys].sort(), admittedThreadKeys ? [...admittedThreadKeys].sort() : []]);
   const scopedProjectIds = widensScope ? undefined : scopedProjectIdsOf(projectGroups, search.scopeKeys);
   const memberPages = scopedKeys === null ? pages : pages.filter(page => scopedKeys.has(pageScope(page)));
-  const launchHeld = pager?.jobFold.foldExternalJobs === true || launchPages.some((page) => page.remaining > 0);
+  const launchHeld = pager?.foldJobs === true || launchPages.some((page) => page.remaining > 0);
   const threadSearch = usePagedThreadSearch(memberPages.some((page) => page.remaining > 0) || launchHeld ? pager : undefined,
     search.query, scopedProjectIds, memberPages, shellsData.shells, scopedKeys, launchHeld);
   useEffect(() => { if (widensScope) clearThreadSidebarScope(); }, [widensScope]);

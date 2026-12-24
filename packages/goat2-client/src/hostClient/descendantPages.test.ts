@@ -38,9 +38,6 @@ describe("held descendants (launch_pages/3)", () => {
     expect(cards(sent)).toHaveLength(1);
     expect(cards(sent)[0]!.projectPage).toEqual({ kind: "initial", launchChildren: true, crossMachineLaunchChildren: true, foldDescendants: true, foldExternalJobs: true });
     expect(client.projectPages.partial).toBe(true);
-    // The two reads each keep to the fields the host takes: a job read is no command and carries no clientRequestId.
-    void client.externalJobRead({ type: "external_job_detail", jobId: "j1" });
-    expect(sent.at(-1)).toEqual({ type: "external_job_detail", jobId: "j1", reqId: expect.any(String) });
     deliver({ type: "error", subId: "cards-1", code: "bad_frame", message: "unknown field foldDescendants" });
     expect(cards(sent).at(-1)!.projectPage).toEqual({ kind: "initial", launchChildren: true, crossMachineLaunchChildren: true, foldExternalJobs: true });
   });
