@@ -565,15 +565,15 @@ export class HostSupervisor {
   }
 
   /** The host's part of a full desktop update, once the target is staged and the app is about to quit. Without force
-   * the host itself decides idle; force: the person agreed to stop its running work. */
-  async stopForUpdate(targetVersion: string, force: boolean): Promise<HostStopResult> {
+   * the host itself decides idle; force: the person agreed to stop its running work. unattended: an install the host runs is waited for. */
+  async stopForUpdate(targetVersion: string, force: boolean, unattended = false): Promise<HostStopResult> {
     const queued = await this.#settleQueue();
     await this.#detaching;
     if (this.#stopping) return { kind: "none" };
     const child = this.#child;
     const { stopHostForUpdate } = await import("./hostUpdateStop.ts");
     const result = await stopHostForUpdate({
-      options: this.#opts, ownerId: this.#ownerId, target: `goat2-v${targetVersion}`, force,
+      options: this.#opts, ownerId: this.#ownerId, target: `goat2-v${targetVersion}`, force, unattended,
       attachedPid: this.#attachedPid,
       looking: () => this.#looking,
       // A host still starting runs nothing, and the quit ends it.

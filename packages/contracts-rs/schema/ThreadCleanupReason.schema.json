@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "enum": [
+        "running",
+        "needs_you",
+        "queued",
+        "background_work",
+        "never_finished",
+        "pinned",
+        "bot",
+        "moved_elsewhere",
+        "has_kept_child",
+        "changed",
+        "not_below",
+        "unsaved",
+        "not_recoverable"
+      ],
+      "type": "string"
+    },
+    {
+      "type": "string"
+    }
+  ],
+  "title": "ThreadCleanupReason"
+}

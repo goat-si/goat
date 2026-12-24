@@ -19,6 +19,7 @@ pub const PART5_PATHS: &[&str] = &[
     "project.clone",
     "project.delete",
     "thread.delete",
+    "thread.delete_finished",
     "thread.diff",
     "queue.promote_to_steer",
 ];
@@ -148,6 +149,14 @@ pub fn validate(path: &str, args: &Value) -> Result<(), String> {
                 return Err("threadId, confirm:true and clientRequestId are required".to_owned());
             }
             Ok(())
+        }
+        "thread.delete_finished" => {
+            let decoded: ThreadDeleteFinishedArgs =
+                serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+            if !valid_request_key(&decoded.client_request_id) {
+                return Err("clientRequestId is required".to_owned());
+            }
+            decoded.check().map_err(str::to_owned)
         }
         "thread.diff" => {
             let decoded: ThreadDiffArgs =

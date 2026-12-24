@@ -127,6 +127,14 @@ for (const [name, env] of [
   });
 }
 
+test("an unattended update never cuts off an install the host runs; a person's own still stops it", async () => {
+  const h = await staleHost({ FAKE_HOST_INSTALLING: "1" });
+  assert.equal((await h.supervisor.stopForUpdate("1.3.0", true, true)).kind, "refused");
+  assert.equal(alive(h.pid), true);
+  assert.equal(h.stopped(), false);
+  assert.equal((await h.supervisor.stopForUpdate("1.3.0", true)).kind, "stopped");
+});
+
 test("a full update stops a busy attached host only when the person agreed", async () => {
   const h = await staleHost();
   await h.release();
