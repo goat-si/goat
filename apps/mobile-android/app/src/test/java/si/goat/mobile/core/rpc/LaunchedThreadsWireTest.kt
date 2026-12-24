@@ -2,6 +2,7 @@ package si.goat.mobile.core.rpc
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -22,6 +23,8 @@ import si.goat.mobile.Beta26Computer.Companion.REMOTE
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.RustGroupCounts
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.threads.launched.ChangedJobs
+import si.goat.mobile.features.threads.launched.ExternalJobRef
 import si.goat.mobile.features.threads.launched.GroupRead
 import si.goat.mobile.features.threads.launched.ThreadReadPlan
 
@@ -204,6 +207,37 @@ class LaunchedThreadsWireTest {
         older.emit(JSONObject().put("type", "card_changed").put("subId", "s").put("card", card("child")))
         assertEquals(listOf(null), older.launched.noteReads(older.drawn()).map { it.groupOwnerId })
         assertEquals(emptyList<Any>(), older.launched.groupSources("$ENV::lead"))
+    }
+
+    @Test
+    fun aGroupOfAnyComputerThatIsAwayCanNotLookComplete() = runTest(UnconfinedTestDispatcher()) {
+        val computer = computer("launch_pages/1")
+        assertEquals("It sent everything", emptyList<Any>(), computer.launched.groupSources("$ENV::lead"))
+        computer.client.runtime.attachedSockets.remove(ENV)
+        val source = computer.launched.groupSources("$ENV::lead").single()
+        assertTrue(source.isUnknown && computer.launched.loadGroupPage(source, null) is CoreValueResult.Failure)
+        assertEquals(emptyList<Any>(), computer.sheetRequests())
+    }
+
+    @Test
+    fun theFirstJobsOfAConnectionAskEveryOpenSheetToLoadAgain() {
+        val held = LiveGroupsAndJobs({ emptyMap() }, { _, _ -> true })
+        val seen = mutableListOf<ChangedJobs>()
+        fun connect(socket: String) = JSONObject().put("externalJobs", true).let { held.take(ENV, socket, "host_status", it, it.toString()) }
+        fun jobs(vararg changed: String) = JSONObject().put("type", "external_jobs").put("active", JSONArray()).put("activeTotal", 0).put("pastTotal", 1)
+            .put("archivedTotal", 0).put("changedJobIds", JSONArray(changed.toList())).let { held.take(ENV, "s", "external_jobs", it, it.toString()) }
+        runTest(UnconfinedTestDispatcher()) {
+            backgroundScope.launch { held.changedJobs.collect { seen += it } }
+            connect("one")
+            jobs()
+            jobs("a")
+            jobs()
+            held.disconnect(ENV)
+            connect("two")
+            jobs()
+        }
+        assertEquals(listOf(ChangedJobs(ENV, null), ChangedJobs(ENV, setOf("a")), ChangedJobs(ENV, null)), seen)
+        assertTrue(ExternalJobRef(ENV, "past") in seen.last())
     }
 
     @Test

@@ -54,16 +54,16 @@ class JobSheetTest {
     fun aJobThatChangesLoadsAgainAndAlsoWhenItChangedDuringALoad() = test {
         val computers = FakeComputers()
         val sheet = sheet(computers)
-        computers.changedJobs.emit(ExternalJobRef(HOST, "a"))
+        computers.changedJobs.emit(ChangedJobs(HOST, setOf("a")))
         assertEquals("One request at a time", 1, computers.jobs.size)
         computers.give(jobDetail(title = "Before"))
         assertEquals(2, computers.jobs.size)
         computers.give(jobDetail(title = "After"))
         assertEquals("After", sheet.state.value.job.title)
-        computers.changedJobs.emit(ExternalJobRef(HOST, "another"))
+        computers.changedJobs.emit(ChangedJobs(HOST, setOf("another")))
         assertEquals(2, computers.jobs.size)
         sheet.close()
-        computers.changedJobs.emit(ExternalJobRef(HOST, "a"))
+        computers.changedJobs.emit(ChangedJobs(HOST, setOf("a")))
         assertEquals("A closed sheet asks for nothing", 2, computers.jobs.size)
     }
 
@@ -100,7 +100,7 @@ class JobSheetTest {
         computers.give(jobDetail(active = listOf("runs"), completed = listOf("d1", "d2")))
         assertFalse(sheet.state.value.hasUnread)
         assertEquals(null, sheet.state.value.readFailure)
-        computers.changedJobs.emit(ExternalJobRef(HOST, "a"))
+        computers.changedJobs.emit(ChangedJobs(HOST, setOf("a")))
         computers.give(jobDetail(active = listOf("runs"), completed = listOf("d1", "d2"), unread = listOf("d2"), sequence = 2))
         assertEquals("News after the tap is unread", listOf("d2"), sheet.unread())
         assertTrue(sheet.state.value.hasUnread)

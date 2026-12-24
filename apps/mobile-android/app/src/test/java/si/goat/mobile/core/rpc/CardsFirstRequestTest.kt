@@ -104,6 +104,8 @@ class CardsFirstRequestTest {
         computer.sendCards(sub, linked("linked-active"))
         computer.caughtUp(sub, REMOTE)
         assertEquals(setOf("linked-active"), computer.shown())
+        val forgotten = computer.bridge.ingestedRawFrames.map(::JSONObject).filter { it.getString("type") == "card_removed" }
+        assertEquals("They leave the saved list too", listOf("finished" to null, "linked-old" to REMOTE), forgotten.map { it.getString("threadId") to it.optJSONObject("machine")?.getString("nodeId") })
     }
 
     @Test

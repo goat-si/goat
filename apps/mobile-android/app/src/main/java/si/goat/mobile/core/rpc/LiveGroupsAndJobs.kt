@@ -15,6 +15,7 @@ import si.goat.mobile.core.ffi.RustJobThreadPlace
 import si.goat.mobile.core.ffi.ThreadGroupsFfi
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.threads.launched.ChangedJobs
 import si.goat.mobile.features.threads.launched.CoordinatorCounts
 import si.goat.mobile.features.threads.launched.CountedGroup
 import si.goat.mobile.features.threads.launched.ExternalJobItem
@@ -44,6 +45,9 @@ internal class LiveGroupsAndJobs(
 
         @Volatile var jobsSocketId: String? = null
 
+        /** The first answer of a connection does not say what changed before it. */
+        @Volatile var isFirstJobsAnswer = false
+
         /** Its counts are from before it went away. */
         @Volatile var isAway = false
     }
@@ -59,8 +63,8 @@ internal class LiveGroupsAndJobs(
     val groupCounts: StateFlow<Map<String, CoordinatorCounts>> = _groupCounts
     private val _jobs = MutableStateFlow(ExternalJobLists())
     val jobs: StateFlow<ExternalJobLists> = _jobs
-    private val _changedJobs = MutableSharedFlow<ExternalJobRef>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    val changedJobs: SharedFlow<ExternalJobRef> = _changedJobs
+    private val _changedJobs = MutableSharedFlow<ChangedJobs>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val changedJobs: SharedFlow<ChangedJobs> = _changedJobs
 
     private fun host(environmentId: String) = hosts.getOrPut(environmentId) { Host(rules) }
 
@@ -81,9 +85,12 @@ internal class LiveGroupsAndJobs(
                 return true
             }
             "external_jobs" -> {
-                val changed = host(environmentId).jobs.applyFrameJson(rawJson) ?: return true
+                val host = host(environmentId)
+                val changed = host.jobs.applyFrameJson(rawJson) ?: return true
                 refreshJobs()
-                changed.forEach { _changedJobs.tryEmit(ExternalJobRef(environmentId, it)) }
+                val isFirst = host.isFirstJobsAnswer
+                host.isFirstJobsAnswer = false
+                if (isFirst || changed.isNotEmpty()) _changedJobs.tryEmit(ChangedJobs(environmentId, if (isFirst) null else changed.toSet()))
                 return true
             }
             "host_status" -> if (root.isNull("machine")) noteJobSupport(environmentId, socketId, root.optBoolean("externalJobs"))
@@ -107,6 +114,7 @@ internal class LiveGroupsAndJobs(
             refreshJobs()
         } else if (host.jobsSocketId != socketId) {
             val frame = JSONObject().put("type", "subscribe_external_jobs").put("subId", "external-jobs-${nextId.getAndIncrement()}")
+            host.isFirstJobsAnswer = true
             host.jobsSocketId = socketId.takeIf { send(environmentId, frame) }
         }
     }

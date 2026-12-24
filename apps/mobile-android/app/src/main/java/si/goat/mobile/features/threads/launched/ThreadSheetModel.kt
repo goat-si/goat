@@ -97,7 +97,7 @@ internal class ThreadSheetModel(
      */
     fun hasAllSources(): Boolean {
         val now = client.groupSources(group.coordinator.id)
-        if (now.any { new -> sources.none(new::isSameList) }) return false
+        if (now.any { new -> sources.none(new::isSameList) } || (now.isEmpty() && sources.any { it.isUnknown })) return false
         sources = sources.map { old -> now.firstOrNull(old::isSameList) ?: old }
         return true
     }

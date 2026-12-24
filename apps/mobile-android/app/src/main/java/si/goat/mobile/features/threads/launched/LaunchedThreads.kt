@@ -26,6 +26,11 @@ data class ExternalJobItem(val environmentId: String, val job: RustExternalJob) 
 
 data class ExternalJobRef(val environmentId: String, val jobId: String)
 
+/** Jobs of one computer that changed. [jobIds] is null when it can not say which, as after a new connection. */
+data class ChangedJobs(val environmentId: String, val jobIds: Set<String>?) {
+    operator fun contains(job: ExternalJobRef): Boolean = job.environmentId == environmentId && (jobIds == null || job.jobId in jobIds)
+}
+
 /** The ended jobs that a computer counts. */
 data class PastJobs(val environmentId: String, val count: Long)
 
@@ -55,6 +60,11 @@ data class LaunchedGroupSource(
 ) {
     /** The same list when it only counts something else now. */
     fun isSameList(other: LaunchedGroupSource): Boolean = copy(count = other.count) == other
+
+    /** No computer said yet what else there is. Loading it always fails. */
+    val isUnknown: Boolean get() = environmentId.isEmpty()
+
+    companion object { fun unknown(parentThreadId: String) = LaunchedGroupSource("", null, null, parentThreadId, 0) }
 }
 
 /** A thread in a sheet, as its card describes it. */
@@ -109,7 +119,7 @@ interface LaunchedThreadsClient {
     val externalJobs: StateFlow<ExternalJobLists>
 
     /** Jobs whose open sheet is out of date. */
-    val changedJobs: SharedFlow<ExternalJobRef>
+    val changedJobs: SharedFlow<ChangedJobs>
 
     /** The threads that a screen shows now, by id. */
     val threadsOnScreen: StateFlow<Set<String>>
@@ -140,8 +150,8 @@ internal class ThreadsOnThisPhone(private val list: ThreadsListClient) : Launche
     override val groupCounts: StateFlow<Map<String, CoordinatorCounts>> = MutableStateFlow(emptyMap())
     override val externalJobs: StateFlow<ExternalJobLists> = MutableStateFlow(ExternalJobLists())
     override val threadsOnScreen: StateFlow<Set<String>> = MutableStateFlow(emptySet())
-    override val changedJobs: SharedFlow<ExternalJobRef> = MutableSharedFlow()
-    override fun groupSources(coordinatorId: String) = listOf(LaunchedGroupSource("", null, null, coordinatorId, 0))
+    override val changedJobs: SharedFlow<ChangedJobs> = MutableSharedFlow()
+    override fun groupSources(coordinatorId: String) = listOf(LaunchedGroupSource.unknown(coordinatorId))
     override suspend fun loadGroupPage(source: LaunchedGroupSource, before: String?): CoreValueResult<LaunchedGroupPage> = unavailable()
     override suspend fun loadExternalJob(environmentId: String, paramsJson: String): CoreValueResult<String> = unavailable()
     override suspend fun loadPastJobs(environmentId: String, before: String?): CoreValueResult<PastJobsPage> = unavailable()

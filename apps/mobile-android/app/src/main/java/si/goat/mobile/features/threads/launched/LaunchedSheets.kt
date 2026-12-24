@@ -159,7 +159,7 @@ internal class JobSheetModel(
     private val readUpTo = HashMap<String, Long>()
     private var countsWhenRead: RustGroupCounts? = null
     private var readFailure: String? = null
-    private val changes: Job = scope.launch { client.changedJobs.collect { if (it == ref) refresh() } }
+    private val changes: Job = scope.launch { client.changedJobs.collect { if (ref in it) refresh() } }
 
     init { refresh() }
 

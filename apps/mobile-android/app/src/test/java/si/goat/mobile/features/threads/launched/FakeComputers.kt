@@ -48,7 +48,7 @@ internal class FakeComputers(var sources: List<LaunchedGroupSource> = emptyList(
     override val groupCounts = MutableStateFlow(emptyMap<String, CoordinatorCounts>())
     override val externalJobs = MutableStateFlow(ExternalJobLists())
     override val threadsOnScreen = MutableStateFlow(emptySet<String>())
-    override val changedJobs = MutableSharedFlow<ExternalJobRef>(extraBufferCapacity = 8)
+    override val changedJobs = MutableSharedFlow<ChangedJobs>(extraBufferCapacity = 8)
     override fun groupSources(coordinatorId: String) = sources
     override suspend fun loadGroupPage(source: LaunchedGroupSource, before: String?) = Asked(source, before).also { pages += it }.answer.await()
     override suspend fun loadExternalJob(environmentId: String, paramsJson: String) = AskedJob(JSONObject(paramsJson)).also { jobs += it }.answer.await()

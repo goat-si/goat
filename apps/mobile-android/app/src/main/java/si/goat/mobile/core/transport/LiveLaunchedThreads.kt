@@ -44,7 +44,7 @@ internal class LiveLaunchedThreads(
         }
         // An older host says with its first answer how many finished threads of a coordinator it holds back.
         val nodes = runtime.frames.localNodeIdToEnvironmentIdSnapshot()
-        return runtime.frames.cardPagesFor(null, null).mapNotNull { page ->
+        val heldBack = runtime.frames.cardPagesFor(null, null).mapNotNull { page ->
             val parent = page.parentThreadId?.trim()?.ifEmpty { null } ?: return@mapNotNull null
             val node = page.nodeId?.trim()?.ifEmpty { null }
             val machine = LiveGoatCoreClientProjections.canonicalizeMachineNodeId(node, nodes) ?: page.environmentId
@@ -54,9 +54,13 @@ internal class LiveLaunchedThreads(
                 page.environmentId, node?.takeUnless { runtime.frames.isLocalEnvironmentNode(page.environmentId, it) }, null, rawParent, page.remaining,
             )
         }
+        val transport = runtime.resolveTransportAndMachine(owner.environmentId.ifBlank { null }).first
+        // While the computer is away it is not known what else there is.
+        return if (heldBack.isEmpty() && (transport == null || !runtime.firstCards.hasHello(transport))) listOf(LaunchedGroupSource.unknown(owner.threadId)) else heldBack
     }
 
     override suspend fun loadGroupPage(source: LaunchedGroupSource, before: String?): CoreValueResult<LaunchedGroupPage> {
+        if (source.isUnknown) return CoreValueResult.Failure(NOT_CONNECTED, isUnavailable = true)
         val page = if (source.groupKey != null) {
             if (!runtime.firstCards.sendsOnlyActive(source.environmentId)) return CoreValueResult.Failure(NOT_CONNECTED, isUnavailable = true)
             JSONObject(DirectThreadGroupsUniFfi.groupPageJson(source.groupKey, source.nodeId, RustGroupPageFilter.ALL, before))

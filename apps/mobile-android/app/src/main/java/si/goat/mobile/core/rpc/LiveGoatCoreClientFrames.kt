@@ -422,7 +422,7 @@ internal class LiveGoatCoreClientFrames(
                 if (threadId.isNotEmpty()) { cardDigests.invalidate(HostScopedThreadId.format(targetEnv, threadId)); cardsStore.removeCard(environmentId, targetEnv, threadId) }
             }
             "cards_caught_up" -> {
-                firstCards?.leftOut(environmentId, root)?.forEach { cardDigests.invalidate(it.compositeId); cardsStore.removeCard(environmentId, it.environmentId, it.threadId) }
+                firstCards?.leftOut(environmentId, root)?.forEach { cardDigests.invalidate(it.compositeId); cardsStore.removeCard(environmentId, it.environmentId, it.threadId); firstCards?.forgetSaved(environmentId, it) }
                 cardsStore.handleCardsCaughtUp(environmentId, root)
             }
             "terminal_status", "terminal_exited", "terminal_opened", "terminal_closed",

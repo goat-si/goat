@@ -232,6 +232,19 @@ class ThreadSheetTest {
     }
 
     @Test
+    fun aSheetOpenedWhileNothingIsKnownBecomesCompleteWhenTheComputerSentEverything() = test {
+        val computers = FakeComputers(listOf(LaunchedGroupSource.unknown("lead")))
+        val sheets = LaunchedSheets({ computers }, backgroundScope) { 5L }
+        val group = coordinator(total = 2)
+        sheets.onList(listOf(group))
+        sheets.openThreads(group.coordinator.id)
+        assertTrue(sheets.threads.value!!.state.value.hasMore)
+        computers.sources = emptyList()
+        sheets.onList(listOf(group))
+        assertFalse(sheets.threads.value!!.state.value.hasMore)
+    }
+
+    @Test
     fun oneThreadIsReadUpToTheCardInTheList() = test {
         val computers = FakeComputers()
         val sheets = LaunchedSheets({ computers }, backgroundScope) { 5L }

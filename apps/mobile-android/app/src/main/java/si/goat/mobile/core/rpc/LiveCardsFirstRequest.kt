@@ -38,7 +38,10 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
 
     /** False only when the computer said on this connection that it does not count groups. Without a hello its last counts still stand. */
     fun mayCountGroups(environmentId: String): Boolean =
-        hellos[environmentId]?.socketId.let { it == null || it != socketOf(environmentId) } || sendsOnlyActive(environmentId)
+        !hasHello(environmentId) || sendsOnlyActive(environmentId)
+
+    /** Whether the computer said on this connection what it can do. */
+    fun hasHello(environmentId: String): Boolean = hellos[environmentId]?.let { it.socketId == socketOf(environmentId) } == true
 
     /** Null when the computer has to be asked for its whole list. */
     fun cursor(environmentId: String): String? = if (sendsOnlyActive(environmentId)) null else rt.frames.cardsCursorFor(environmentId)
@@ -95,6 +98,18 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
             rt.frames.cardsStore.heldCardIds(environmentId).filter { it !in answer.ids }.map { HostScopedThreadId.parse(it, environmentId) }
                 .filter { it.environmentId in now && rt.activeThreadIdsByEnv[it.environmentId] != it.threadId }
         }
+    }
+
+    /** Takes a thread out of the saved list too, in the way of a thread the computer removed. Else it is back after the next start. */
+    fun forgetSaved(environmentId: String, thread: HostScopedThreadId) {
+        val socket = rt.attachedSockets[environmentId] ?: return
+        val frame = JSONObject().put("type", "card_removed").put("threadId", thread.threadId)
+        if (thread.environmentId != environmentId) {
+            // Saved under the name the computer uses for the machine.
+            val node = rt.frames.localNodeIdToEnvironmentIdSnapshot().entries.firstOrNull { it.value == thread.environmentId }?.key ?: thread.environmentId
+            frame.put("machine", JSONObject().put("nodeId", node).put("name", node))
+        }
+        rt.bridge.ingestRawFrame(environmentId, socket.socketId, socket.attachmentEpoch, frame.toString(), rt.clockMs())
     }
 
     fun clearEnvironment(environmentId: String) {
