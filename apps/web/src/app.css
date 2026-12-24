@@ -757,6 +757,9 @@ html:is([data-platform="win32"], [data-platform="linux"]) :is([data-slot="kbd"],
 [data-active="false"] { background-color: transparent !important; box-shadow: none !important; }
 /* The one selected row (DESIGN.md section 2.3): the fill alone, no border and no shadow. A row on a card sets --selected-fill. */
 [data-selected="true"]:not(mark) { background-color: var(--selected-fill, var(--surface-row-selected)) !important; border-color: transparent !important; box-shadow: none !important; }
+/* A card that takes the focus shows the ring in place of its edge. The edge is an inline style (cardSurface.ts), so only
+   !important reaches it. */
+[style*="--card-outline"]:focus-visible { outline: 2px solid var(--goat2-focus-ring) !important; outline-offset: 2px !important; }
 [role="button"]:not([aria-disabled="true"]) { cursor: default; }
 [data-spin] { animation: goat2-spin 0.9s linear infinite; transform-origin: 50% 50%; }
 @keyframes goat2-spin { to { transform: rotate(360deg); } }
