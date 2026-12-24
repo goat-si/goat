@@ -244,14 +244,21 @@ final class Build27BlankFeedTests: XCTestCase {
         lines += (42...101).map { $0.isMultiple(of: 2) ? Self.note($0) : Self.command($0) }
         lines.append(SlowNetHost.message(102, "Done").merging(["runId": "live"]) { $1 })
         lines.append(["v": 1, "seq": 103, "type": "run.finished", "runId": "live", "outcome": "completed", "at": "2026-12-22T01:09:00Z"])
-        let vm = try await show(lines), folded = try XCTUnwrap(scrollView).contentSize.height
+        let vm = try await show(lines)
+        // The rows are counted. The height of the feed is a guess about rows that are not laid out, and can be 4,000 pt off.
+        func rows() throws -> Set<String> {
+            let detail = try XCTUnwrap(vm.feedDetail)
+            return Set(vm.feedState.rows(for: vm.feedState.resolved(for: detail, steerOrder: vm.turnControl.steerOrder)).map(\.id))
+        }
+        let folded = try rows()
         for round in 1...3 {
             vm.feedState.toggleRunFold("live")
             try await settle(0.6)
-            XCTAssertGreaterThan(try XCTUnwrap(scrollView).contentSize.height, folded + 2_000, "60 rows opened")
+            XCTAssertEqual(try rows().subtracting(folded).count, 30, "the work of 30 steps opened, between their notes")
             watch()
             vm.feedState.toggleRunFold("live")
             try await settle(0.8)
+            XCTAssertEqual(try rows(), folded, "round \(round)")
             XCTAssertLessThan(longestBlank, 0.05, "round \(round)")
             XCTAssertFalse(rowsOnScreen.isEmpty, "round \(round)")
         }

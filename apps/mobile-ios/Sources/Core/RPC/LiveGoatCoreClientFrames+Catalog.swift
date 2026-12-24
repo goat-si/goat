@@ -16,6 +16,8 @@ final class LiveHostCatalogStore: @unchecked Sendable {
     private var hasFleetSummaryByTransport: Set<String> = []
     private var fleetHomeNodeIDByTransport: [String: String] = [:]
     private var localNodeIDsByTransport: [String: Set<String>] = [:]
+    /// Computers of the last launch that no hub has listed in this one. Nil until the saved list was read.
+    private var awaitedNodeIDs: Set<String>?
     private var poolOwnerByEnv: [String: LivePoolOwnerRecord] = [:]
     private var botChatTabsSupportedByEnv: [String: Bool] = [:]
     private var composerConfigBaselineByScopedThread: [String: LiveThreadEngineConfig] = [:]
@@ -35,6 +37,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         providerSlashStore.clearEnvironment(environmentID)
         ThreadPromptSuggestionStore.shared.clear(environmentID: environmentID)
         lock.withLock {
+            awaitedNodeIDs?.remove(environmentID)
             projectsByEnv.removeValue(forKey: environmentID)
             modelsByEnv.removeValue(forKey: environmentID)
             providerInstanceByEnvAndModel.removeValue(forKey: environmentID)
@@ -54,6 +57,16 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             for node in openedFleetProjectsOrder where !remaining.contains(node) { openedFleetProjectsByNodeID.removeValue(forKey: node) }
             openedFleetProjectsOrder.removeAll { !remaining.contains($0) }
         }
+    }
+
+    /// Takes the saved computers once in a launch. A list saved later in it can already lack some.
+    func awaitSavedMachines(_ ids: [String]) {
+        lock.withLock { if awaitedNodeIDs == nil { awaitedNodeIDs = Set(ids) } }
+    }
+
+    /// The saved computers that a hub among `transports` can still list, because one of them has not sent its list yet.
+    func awaitedMachines(transports: [String]) -> Set<String> {
+        lock.withLock { transports.contains { fleetPeersByTransport[$0] == nil } ? awaitedNodeIDs ?? [] : [] }
     }
 
     @discardableResult
@@ -353,6 +366,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         return lock.withLock {
             if let detectedLocalNodeID { _ = localNodeIDsByTransport[transportEnvironmentID, default: []].insert(detectedLocalNodeID) }
             guard !hasFleetSummaryByTransport.contains(transportEnvironmentID) else { return false }
+            awaitedNodeIDs?.subtract(discovered.keys)
             let changed = fleetHomeNodeIDByTransport[transportEnvironmentID] != homeNodeID || fleetPeersByTransport[transportEnvironmentID] != discovered
             fleetHomeNodeIDByTransport[transportEnvironmentID] = homeNodeID
             fleetPeersByTransport[transportEnvironmentID] = discovered
@@ -375,6 +389,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             let changed = fleetHomeNodeIDByTransport[transportEnvironmentID] != homeNodeID || fleetPeersByTransport[transportEnvironmentID] != discovered
             hasFleetSummaryByTransport.insert(transportEnvironmentID)
             fleetSummarySeqByTransport[transportEnvironmentID] = seq > 0 ? seq : nil
+            awaitedNodeIDs?.subtract(discovered.keys)
             fleetHomeNodeIDByTransport[transportEnvironmentID] = homeNodeID
             fleetPeersByTransport[transportEnvironmentID] = discovered
             return changed
@@ -397,7 +412,10 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             }
             let activeHome = fleetHomeNodeIDByTransport[transportEnvironmentID]
             var peers = fleetPeersByTransport.removeValue(forKey: transportEnvironmentID) ?? [:]
-            defer { fleetPeersByTransport[transportEnvironmentID] = peers }
+            defer {
+                fleetPeersByTransport[transportEnvironmentID] = peers
+                awaitedNodeIDs?.subtract(peers.keys)
+            }
             for entry in updated {
                 guard let nodeID = Self.nonEmpty((entry["machine"] as? [String: Any])?["nodeId"]) else { continue }
                 if (entry["hidden"] as? Bool) == true { if peers.removeValue(forKey: nodeID) != nil { changed = true }; continue }

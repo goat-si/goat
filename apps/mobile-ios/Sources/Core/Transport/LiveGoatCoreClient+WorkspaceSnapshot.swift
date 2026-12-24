@@ -216,7 +216,8 @@ extension LiveGoatCoreClient {
         let snapshot = WorkspaceSnapshot(
             accountInitials: "G2", activeMachine: activeMachine, machines: machines, bots: bots, threads: threads, inboxItems: inbox,
             librarySections: LiveGoatCoreClientProjections.defaultLibrarySections(threadCount: threads.count, machineCount: machines.count),
-            isBotsSyncing: bots.isEmpty && anyOnlineBotsPending
+            isBotsSyncing: bots.isEmpty && anyOnlineBotsPending,
+            awaitedMachineIDs: frames.catalog.awaitedMachines(transports: envOrder).subtracting(machines.map(\.id))
         )
         if !connectedEnvs.isEmpty && (!liveThreads.isEmpty || !bots.isEmpty) {
             scheduleHotShellPersist(from: snapshot, connectedEnvs: connectedEnvs, rawBotsByEnv: rawBotsByEnv)
@@ -236,7 +237,11 @@ extension LiveGoatCoreClient {
         let hotShell: NativeHotShellSnapshot?
         if let existing { hotShell = existing }
         else if let loaded = await hotShellStore.readAsync() {
-            lock.withLock { if cachedHotShellSnapshot == nil { cachedHotShellSnapshot = loaded } }
+            let isFromLastLaunch = lock.withLock {
+                if cachedHotShellSnapshot == nil { cachedHotShellSnapshot = loaded }
+                return hotShellLastPersistKey.isEmpty
+            }
+            if isFromLastLaunch { frames.catalog.awaitSavedMachines(loaded.machines.map(\.id)) }
             hotShell = loaded
         } else { hotShell = nil }
         guard let hotShell, (!hotShell.cards.isEmpty || !hotShell.bots.isEmpty) else { return nil }

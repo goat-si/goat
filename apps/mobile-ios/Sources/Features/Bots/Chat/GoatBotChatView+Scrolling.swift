@@ -141,6 +141,29 @@ extension GoatBotChatView {
         )
     }
 
+    /// Rows of the live chat, in the lazy stack or below it.
+    func feedRows(_ items: ArraySlice<GoatBotChatListItem>, isLazy: Bool, width: CGFloat, proxy: ScrollViewProxy) -> some View {
+        GoatBotChatFeedRows(
+            viewModel: viewModel,
+            items: items,
+            places: scrollTracker.places,
+            isLazy: isLazy,
+            width: width,
+            scrollViewportSpace: Self.scrollViewportSpace,
+            onDividerFrameChange: { frame in
+                scrollTracker.lastDividerFrame = frame
+                viewModel.updateUnreadDividerViewport(
+                    frame: frame,
+                    viewportHeight: scrollTracker.viewportHeight,
+                    isAtBottom: scrollTracker.anchor.isFollowingBottom,
+                    contentFits: scrollTracker.contentFits
+                )
+            },
+            onDisclosureToggle: { handleDisclosureToggle(proxy: proxy) },
+            onReplyToggle: { handleDisclosureToggle(proxy: proxy, opensReply: $0) }
+        )
+    }
+
     func feedStack(width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if viewModel.rows.isEmpty, viewModel.loadPhase == .loaded, let bot = viewModel.bot {

@@ -6,8 +6,11 @@ import SwiftUI
 /// an inner disclosure collapses and shrinks height sharply).
 struct GoatBotChatFeedRows: View {
     let viewModel: GoatBotFullViewModel
+    let items: ArraySlice<GoatBotChatListItem>
+    /// Nil where nothing scrolls.
+    var places: ThreadFeedRowPlaces? = nil
+    var isLazy = false
     let width: CGFloat
-    var isFollowingBottom: Bool = true
     var scrollViewportSpace: String = "goat-bot-scroll-viewport"
     var onDividerFrameChange: ((CGRect?) -> Void)? = nil
     var onDisclosureToggle: (() -> Void)? = nil
@@ -15,8 +18,12 @@ struct GoatBotChatFeedRows: View {
     var onReplyToggle: ((Bool) -> Void)? = nil
 
     var body: some View {
-        ForEach(viewModel.chatListItems) { item in
-            feedItemView(item)
+        ForEach(items) { item in
+            if let places {
+                feedItemView(item).modifier(ThreadFeedRowMarker(rowID: item.id, isLazy: isLazy, places: places))
+            } else {
+                feedItemView(item)
+            }
         }
         .environment(\.threadWorkspaceMediaLoader, viewModel.workspaceMediaLoader)
         .environment(\.goatOpenFeedFile, viewModel.feedFileOpener)
@@ -127,28 +134,6 @@ struct GoatBotChatFeedRows: View {
                 }
             }
         }
-    }
-}
-
-/// Feed body wrapper used by eager `staticLayout` headless `ImageRenderer` snapshots.
-struct GoatBotChatFeedContent: View {
-    let viewModel: GoatBotFullViewModel
-    let width: CGFloat
-    var isLazy: Bool = true
-
-    var body: some View {
-        Group {
-            if isLazy {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    GoatBotChatFeedRows(viewModel: viewModel, width: width)
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 0) {
-                    GoatBotChatFeedRows(viewModel: viewModel, width: width)
-                }
-            }
-        }
-        .padding(.horizontal, GoatBotFullMetrics.feedGutter)
     }
 }
 
