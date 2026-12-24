@@ -43,6 +43,8 @@ it.each(["es", "fr", "ru", "de"] as const)("keeps every control under the compos
   const container = document.createElement("div");
   // The composer's width in a 1024px window with the sidebar open, as ComposerSurface.Shell measures it.
   container.className = "@container/composer-surface";
+  // The Tailwind classes apply inside a [data-v1] parent only (postcss.config.js), as the app root is.
+  container.dataset.v1 = "";
   container.style.width = "640px";
   document.body.append(container);
   const root = createRoot(container);
@@ -53,6 +55,9 @@ it.each(["es", "fr", "ru", "de"] as const)("keeps every control under the compos
     const controls = [...strip.querySelectorAll<HTMLElement>("button")].filter((button) => button.getClientRects().length > 0);
     expect(controls.length).toBeGreaterThan(2);
     const bounds = strip.getBoundingClientRect();
+    expect(getComputedStyle(strip).display).toBe("flex");
+    const ordered = controls.map((control) => control.getBoundingClientRect()).sort((a, b) => a.left - b.left);
+    for (const [index, box] of ordered.slice(1).entries()) expect(box.left).toBeGreaterThanOrEqual(ordered[index]!.right - 0.5);
     for (const control of controls) {
       const box = control.getBoundingClientRect();
       expect(Math.abs(box.top + box.height / 2 - (controls[0]!.getBoundingClientRect().top + controls[0]!.getBoundingClientRect().height / 2))).toBeLessThan(4);

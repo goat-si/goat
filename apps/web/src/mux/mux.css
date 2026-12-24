@@ -213,8 +213,9 @@
 
 .goat-mux-ghost kbd { color: var(--fg-faint); font-family: inherit; font-size: 12px; }
 
-/* "Open terminal (⌘J)" contracts with the composer: label without the key under 480px, icon only under 360px. */
-.goat-mux-open-terminal-host { container-type: inline-size; display: flex; flex: 1; justify-content: flex-end; margin-left: auto; min-width: 0; }
+/* "Open terminal (⌘J)" contracts with the composer: label without the key under 480px, icon only under 360px. A size
+ * container has no width of its own, so it always keeps room for the icon button (16px of padding, a 14px glyph). */
+.goat-mux-open-terminal-host { container-type: inline-size; display: flex; flex: 1; justify-content: flex-end; margin-left: auto; min-width: 30px; }
 @container (max-width: 480px) { .goat-mux-open-terminal kbd { display: none; } }
 @container (max-width: 360px) { .goat-mux-open-terminal .goat-mux-ghost-label { display: none; } }
 

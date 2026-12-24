@@ -53,7 +53,7 @@ function NewThreadToolbarContent({ hasHostClient, hasMachinePicker, trailing, su
   return (
     <div data-new-thread-toolbar="" className="pointer-events-auto">
       {/* One row from 36rem on: the controls share the width, cut their labels and name themselves on hover. */}
-      <ComposerSurface.ContextStrip className="flex-wrap items-center gap-0.75 @min-[36rem]/composer-surface:flex-nowrap @min-[36rem]/composer-surface:[&_button[data-composer-context-control]]:min-w-0 @min-[36rem]/composer-surface:[&_button[data-composer-context-control]]:shrink @min-[36rem]/composer-surface:[&_.goat-mux-open-terminal-host]:min-w-7.5 @min-[50rem]/composer-surface:gap-1 text-xs font-normal text-foreground/75 dark:text-muted-foreground">
+      <ComposerSurface.ContextStrip className="flex-wrap items-center gap-0.75 @min-[36rem]/composer-surface:flex-nowrap @min-[36rem]/composer-surface:[&_button[data-composer-context-control]]:min-w-0 @min-[36rem]/composer-surface:[&_button[data-composer-context-control]]:shrink @min-[50rem]/composer-surface:gap-1 text-xs font-normal text-foreground/75 dark:text-muted-foreground">
       {hasHostClient ? <NewThreadMachinePicker /> : null}
       {draft.machine ? remoteOffersWorktree ? <>
         <BranchToolbarEnvModeSelector
