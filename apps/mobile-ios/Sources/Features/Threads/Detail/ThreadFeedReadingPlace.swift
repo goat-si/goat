@@ -35,9 +35,19 @@ final class ThreadFeedRowPlaces {
     /// Called in the layout pass in which a row got another size.
     var onLayout: (@MainActor (ThreadFeedRowFrame) -> Void)?
 
-    fileprivate func note(_ rowID: String, isShown: Bool) {
-        let count = (shown[rowID] ?? 0) + (isShown ? 1 : -1)
-        shown[rowID] = count > 0 ? count : nil
+    private var lazyShown: [String: Int] = [:]
+    /// The lazy stack let its last row go, which may be the only sign of a blank feed.
+    var onEmpty: (@MainActor () -> Void)?
+
+    fileprivate func note(_ rowID: String, isLazy: Bool, isShown: Bool) {
+        func count(_ rows: inout [String: Int]) {
+            let count = (rows[rowID] ?? 0) + (isShown ? 1 : -1)
+            rows[rowID] = count > 0 ? count : nil
+        }
+        count(&shown)
+        guard isLazy else { return }
+        count(&lazyShown)
+        if !isShown, lazyShown.isEmpty { onEmpty?() }
     }
 
     #if canImport(UIKit)
@@ -134,13 +144,15 @@ final class ThreadFeedRowPlaces {
 /// Lies behind a row and is as large as it.
 struct ThreadFeedRowMarker: ViewModifier {
     let rowID: String
+    /// Whether a lazy stack holds the row, as in the bot chat. The thread feed has none.
+    var isLazy = false
     let places: ThreadFeedRowPlaces
 
     func body(content: Content) -> some View {
         #if canImport(UIKit)
         content.background(ThreadFeedRowMarkerRepresentable(rowID: rowID, places: places).accessibilityHidden(true))
-            .onAppear { places.note(rowID, isShown: true) }
-            .onDisappear { places.note(rowID, isShown: false) }
+            .onAppear { places.note(rowID, isLazy: isLazy, isShown: true) }
+            .onDisappear { places.note(rowID, isLazy: isLazy, isShown: false) }
         #else
         content
         #endif
@@ -175,9 +187,9 @@ final class ThreadFeedRowMarkerView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard window != nil, bounds.height > 0, let scroll = enclosingScrollView else { return }
+        guard let onLayout = places?.onLayout, window != nil, bounds.height > 0, let scroll = enclosingScrollView else { return }
         let frame = convert(bounds, to: scroll)
-        places?.onLayout?(ThreadFeedRowFrame(rowID: rowID, minY: frame.minY, maxY: frame.maxY))
+        onLayout(ThreadFeedRowFrame(rowID: rowID, minY: frame.minY, maxY: frame.maxY))
     }
 
     var enclosingScrollView: UIScrollView? {
