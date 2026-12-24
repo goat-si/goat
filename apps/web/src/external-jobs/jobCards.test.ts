@@ -44,6 +44,11 @@ test("a finished job's threads leave the rows, except the open one, a pinned one
   expect(Object.keys(project(cards, state([]), { ...plain, searching: true })).sort()).toEqual(["done", "open", "pin"]);
 });
 
+test("a thread that works or waits is never hidden with a finished job", () => {
+  const cards = map(card("run", { externalJobId: "old", status: "running" }), card("ask", { externalJobId: "old", status: "needs_you", needsYou: { kind: "question", summary: "?" } }), card("quiet", { externalJobId: "old", unread: true }));
+  expect(Object.keys(createJobCards()(cards, state([]), plain)).sort()).toEqual(["ask", "run"]);
+});
+
 test("before the host has sent every active job, a thread of an unlisted job is a normal row", () => {
   const cards = map(card("a", { externalJobId: "j9" }));
   expect(createJobCards()(cards, state([job("j1")], { complete: false }), plain)["a"]).toBe(cards["a"]);

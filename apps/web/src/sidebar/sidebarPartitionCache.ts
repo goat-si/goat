@@ -829,6 +829,9 @@ export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPar
 
 export type SidebarLaunchSummary = ReturnType<typeof summarizeLaunchGroup> & {
   readonly dotStates: readonly LaunchDotState[];
+  /** An external job counts threads that are not loaded: how many of its children are here, and its page size. */
+  readonly loaded?: number;
+  readonly page?: number;
 };
 
 function summarizeSidebarLaunches(fold: SidebarPartitionResult["fold"], input: SidebarPartitionInput) {

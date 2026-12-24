@@ -1,0 +1,89 @@
+import { expect, test, vi } from "vitest";
+import type { ClientFrame, HostFrame, ThreadCard } from "@goat2/contracts-rs";
+import { activeJob, loadMoreThreads, readJobs, useJobThreads } from "./jobsStore.ts";
+import * as store from "./jobsStore.ts";
+import type { WireJob } from "./jobContract.ts";
+import { createElement } from "react";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { JSDOM } from "jsdom";
+
+const wire = (jobId: string, doneThreads = 60): WireJob => ({
+  jobId, title: jobId, originClient: { key: "k", label: "Codex", kind: "codex" }, createdAt: "a", updatedAt: "b",
+  totalThreads: doneThreads + 1, runningThreads: 1, needsYouThreads: 0, doneThreads, failedThreads: 0, unreadThreads: 0,
+});
+const cards = (from: number, count: number) => Array.from({ length: count }, (_, i) => ({ id: "t" + (from + i) }) as ThreadCard);
+
+function host() {
+  const sent: ClientFrame[] = [];
+  let feed: { onOpen(): void; onClosed(): void; onFrame(frame: HostFrame): boolean } | null = null;
+  let status: ((status: object | null) => void) | null = null;
+  const commands: Array<{ type: string; jobId?: string; completedCursor?: string }> = [];
+  const lookupProjectCards = vi.fn(async (_keys: readonly string[]) => true);
+  const client = {
+    joinFeed: (make: (send: (f: ClientFrame) => void, next: (p: string) => string) => NonNullable<typeof feed>) => { feed = make((f) => sent.push(f), (p) => p + sent.length); feed.onOpen(); return feed; },
+    watchHostStatus: (cb: NonNullable<typeof status>) => { status = cb; cb(null); return () => {}; },
+    lookupProjectCards,
+    command: async (frame: (typeof commands)[number]) => {
+      commands.push(frame);
+      const page = frame.completedCursor ? { completedThreads: cards(25, 25), completedNextCursor: undefined } : { completedThreads: cards(0, 25), completedNextCursor: "c1" };
+      return { ok: true, value: { externalJobDetail: { job: wire("j1"), activeThreads: frame.completedCursor ? [] : cards(100, 1), pullRequests: [], artifacts: [], ...page } } };
+    },
+  };
+  const jobs = (active: WireJob[], changedJobIds: string[] = []) =>
+    feed!.onFrame({ type: "external_jobs", subId: (sent.at(-1) as { subId: string }).subId, active, activeTotal: active.length, pastTotal: 2, archivedTotal: 0, changedJobIds } as unknown as HostFrame);
+  return { client: client as never, sent, commands, lookupProjectCards, jobs, status: (value: object | null) => status!(value), reopen: () => { feed!.onClosed(); feed!.onOpen(); } };
+}
+
+async function mount(h: ReturnType<typeof host>, jobId: string | null) {
+  const dom = new JSDOM("<div id=root></div>");
+  vi.stubGlobal("window", dom.window); vi.stubGlobal("document", dom.window.document); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  let shown: ReturnType<typeof useJobThreads> | null = null;
+  function View() { store.useJobs(h.client); shown = useJobThreads(h.client, jobId); return null; }
+  const root = createRoot(dom.window.document.getElementById("root")!);
+  await act(async () => { root.render(createElement(View)); });
+  return { shown: () => shown!, act: (run: () => unknown) => act(async () => { await run(); }), end: () => act(async () => root.unmount()) };
+}
+
+test("an older host is asked nothing and has no jobs", async () => {
+  const h = host();
+  const view = await mount(h, "j1");
+  await view.act(() => h.status({ launchPages: true }));
+  expect(h.sent).toEqual([]);
+  expect(h.commands).toEqual([]);
+  expect(readJobs(h.client)).toMatchObject({ complete: false, active: [] });
+  await view.end();
+});
+
+test("a job on screen loads one page of 25, then the next, and puts the cards where the app reads them", async () => {
+  const h = host();
+  const view = await mount(h, "j1");
+  await view.act(() => { h.status({ externalJobs: true }); h.jobs([wire("j1")]); });
+  expect(activeJob(h.client, "j1")?.title).toBe("j1");
+  expect(h.commands).toEqual([{ type: "external_job_detail", jobId: "j1" }]);
+  expect(view.shown()).toMatchObject({ next: "c1", loading: false });
+  expect(h.lookupProjectCards.mock.calls[0]?.[0]).toHaveLength(26);
+  await view.act(() => loadMoreThreads(h.client, "j1"));
+  expect(h.commands.at(-1)).toMatchObject({ completedCursor: "c1" });
+  expect(view.shown().completed).toHaveLength(50);
+  expect(view.shown().next).toBeNull();
+  // A change reads the first page again and keeps the page the person opened.
+  await view.act(() => h.jobs([wire("j1")], ["j1"]));
+  expect(view.shown().completed).toHaveLength(50);
+  await view.end();
+});
+
+test("jobs that are not on screen load no thread, and a reconnect reads the open one again", async () => {
+  const h = host();
+  const closed = await mount(h, null);
+  await closed.act(() => { h.status({ externalJobs: true }); h.jobs([wire("j1")]); h.jobs([wire("j1")], ["j1"]); });
+  expect(h.commands).toEqual([]);
+  await closed.end();
+  const view = await mount(h, "j1");
+  expect(h.commands).toHaveLength(1);
+  await view.act(() => { h.status(null); h.reopen(); });
+  expect(readJobs(h.client).active).toHaveLength(1);
+  await view.act(() => { h.status({ externalJobs: true }); h.jobs([wire("j1")]); });
+  expect(h.commands).toHaveLength(2);
+  await view.end();
+});

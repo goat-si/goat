@@ -127,6 +127,8 @@ export declare function useRailJumpShortcutLabels(): ReadonlyArray<string | null
 export declare const ThreadSidebarList: ComponentType<{
   readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
   readonly activeThreadId: string | null;
+  readonly openJobId?: string | null;
+  readonly onOpenJob?: (jobId: string) => void;
   readonly foldOpen: boolean;
   readonly snoozedOpen: boolean;
   readonly onSnoozedOpenChange: (open: boolean) => void;

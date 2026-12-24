@@ -42,6 +42,7 @@ import ns_deviceUi from "./ko/deviceUi.json";
 import ns_diskWarning from "./ko/diskWarning.json";
 import ns_dock from "./ko/dock.json";
 import ns_editFromHere from "./ko/editFromHere.json";
+import ns_externalJobs from "./ko/externalJobs.json";
 import ns_featureSlots from "./ko/featureSlots.json";
 import ns_files from "./ko/files.json";
 import ns_fleet from "./ko/fleet.json";
@@ -212,6 +213,7 @@ const catalog = {
   ...ns_diskWarning,
   ...ns_dock,
   ...ns_editFromHere,
+  ...ns_externalJobs,
   ...ns_featureSlots,
   ...ns_files,
   ...ns_fleet,

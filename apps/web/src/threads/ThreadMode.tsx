@@ -33,7 +33,10 @@ import { SETTINGS_COMPUTER_USE_PATH, SETTINGS_PROJECTS_PATH } from "../settings/
 import { readShowBotConversationsInThreads, useShowBotConversationsInThreads } from "../settings/bot/botThreadsVisibility.ts";
 import { BotCodingFold } from "./BotCodingFold.tsx";
 import { useBotCodingFoldKeys } from "./useBotCodingFoldKeys.ts";
-import type { UiState } from "../ui-state/uiState.ts";
+import { panelKeyOf, type UiState } from "../ui-state/uiState.ts";
+import { JobMissionControlSlot, jobPullRequestSource } from "../external-jobs/jobSlots.tsx";
+import { useKnownJob } from "../external-jobs/jobsStore.ts";
+import { RootErrorBoundary } from "../components/RootErrorBoundary.tsx";
 import { replaceNextThreadRedirect } from "../ui-state/history.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useNeedsYouCount } from "../requests/inboxCountFeed.ts";
@@ -339,7 +342,12 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const peerProjects = useHostProjects(selected?.machine, { enabled: Boolean(selected?.machine && selected.projectId) });
   const sidebarProjects = hostProjects.projects.length ? hostProjects.projects : client.sidebarProjects ?? hostProjects.projects;
   // P3-W: v1's right panel for the open thread (tab list per thread, kept on this device by v1's rightPanelStore).
-  const rightPanel = useThreadRightPanel(ui.threadId);
+  // An open external job has no thread: threadId is null then, and its own panel shows (external-jobs/).
+  const jobId = ui.externalJobId ?? null;
+  const job = useKnownJob(client, jobId);
+  const jobProject = job ? hostProjects.projects.find((project) => project.id === job.projectId)?.title ?? job.repo?.split("/").pop() ?? null : null;
+  const openJob = (id: string) => { setUi({ mode: "threads", threadId: null, externalJobId: id, nativeAgent: null }); if (sidebarOverlay) onDismissOverlay?.(); };
+  const rightPanel = useThreadRightPanel(panelKeyOf(ui));
   const boardHere = boardCapable && selected !== null;
   const boardShown = useThreadBoardShown(ui.threadId);
   const nativePlace = ui.nativeAgent?.parentThreadId === ui.threadId ? ui.nativeAgent : null;
@@ -558,6 +566,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           sidebarView={effectiveActivityActive ? "activity" : "projects"}
           foldOpen={ui.threadsFoldOpen ?? false} onFoldOpenChange={(threadsFoldOpen) => setUi({ threadsFoldOpen })}
           snoozedOpen={ui.snoozedShelfOpen ?? false} onSnoozedOpenChange={(snoozedShelfOpen) => setUi({ snoozedShelfOpen })}
+          openJobId={jobId} onOpenJob={openJob}
           onOpenThread={open}
           onPin={(threadId, orderKey) => command(orderKey !== null ? { type: "pin_thread", threadId, orderKey } : { type: "pin_thread", threadId }, "Could not pin")}
           onUnpin={unpinThread}
@@ -636,7 +645,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       rowRef={setWorkspaceRow} panelInline={panelInline} chatAway={panelInline && rightPanel.maximized}
       rightPanel={<V1Boundary data-right-panel-column="" style={{ display: "flex", flex: panelInline && rightPanel.maximized ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
         <div data-sidebar-state={inlineSidebarOpen ? "expanded" : "collapsed"} style={{ display: "contents" }}>
-        <V1ThreadRightPanel threadId={ui.threadId} cwd={effectiveThreadCwd(selected)} container={workspaceRow} onOpenThread={openFromThread} onOpenThreadKey={openThreadKey}
+        <V1ThreadRightPanel threadId={ui.threadId} {...(jobId === null ? {} : { panelKey: panelKeyOf(ui) ?? undefined, pullRequestSource: (at: { repository: string; number: number }) => jobPullRequestSource(client, jobId, at) })} cwd={effectiveThreadCwd(selected)} container={workspaceRow} onOpenThread={openFromThread} onOpenThreadKey={openThreadKey}
           agentsCount={panelAgents.total}
           {...(boardHere && selected ? {
             boardSurface: (visible: boolean) => <Suspense fallback={null}><LazyBoard part="panel" key={selectedKey} client={client} threadId={selected.id} machine={selected.machine} visible={visible} onOpenThread={openThreadKey} /></Suspense>,
@@ -647,7 +656,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             const threadId = sourceThreadId ?? ui.threadId;
             return threadId === null ? null : <Suspense fallback={null}><LazyAgentsPanel key={threadId} threadId={threadId} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={openFromThread} onOpenAgent={(agent) => openAgent(agent, sourceThreadId)} /></Suspense>;
           }}
-          onAsk={threadComposer ? (page) => threadComposer.insert(askText(page)) : undefined}
+          onAsk={threadComposer && jobId === null ? (page) => threadComposer.insert(askText(page)) : undefined}
           // A side chat tab's page (P3-T; v1 ChatView.tsx:3236-3242): nothing when the thread offers no side chat.
           sideChat={sideChatAvailable ? (id: string) => (
             <V1SideChatSurface key={id} parent={selected} threadId={id} cards={threadCards}
@@ -677,7 +686,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       panelHint={webT("nav.toggleRightPanel", undefined, modeLocale)}
       panelBadge={boardHere && selected && !boardShown ? <Suspense fallback={null}><LazyBoard part="count" placement="toggle" id="board-panel-toggle-count" client={client} threadId={selected.id} machine={selected.machine} /></Suspense> : null}
       sideChat={sideChatAvailable ? <V1SideChatToggle pressed={sideChatShown} onToggle={sideChats.toggleSideChat} shortcutLabel={sideChatShortcutLabel} /> : null}
-      threadPanel={selected && selectedKey ? <V1ThreadDetailsPopover key={selectedKey} threadId={selectedKey} card={selected} cards={threadCards} /> : !opening ? <NewThreadDetailsToggle /> : undefined}
+      threadPanel={selected && selectedKey ? <V1ThreadDetailsPopover key={selectedKey} threadId={selectedKey} card={selected} cards={threadCards} /> : !opening && jobId === null ? <NewThreadDetailsToggle /> : undefined}
       headerActions={selected && !nativePlace && threadPopoutsBridge() ? <PopOutThreadButton card={selected} /> : undefined}
       header={selected ? (() => {
         const breadcrumbParent = nativePlace
@@ -701,7 +710,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             onOpenThread={openThreadKey}
           />
         );
-      })() : null}
+      })() : job ? <ThreadHeaderBreadcrumb project={jobProject ?? job.client.label} title={job.title} /> : null}
       main={<div style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", containerType: "inline-size", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
         {/* An open thread whose card has not arrived yet (cold start without a cache, hosted, or after cards_reset): its
             canvas says it is opening above its own composer until the cards catch up, never the new-thread hero; once
@@ -718,7 +727,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         }} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, visibility: nativePlace ? "hidden" : "visible" }}>
         {/* P4-C frame 1: an opening thread renders the started canvas with the thread's own composer (ThreadColumn
             pendingThread), keyed like the loaded view, so text typed before the card arrives stays in the same editor. */}
-        {mux.stage(!opening && selected === null && pendingRemote !== null
+        {mux.stage(jobId !== null
+          ? <RootErrorBoundary key={jobId} route={"job:" + jobId}><V1Boundary style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0 }}><JobMissionControlSlot client={client} jobId={jobId} projectName={jobProject} onOpenThread={openThreadKey}
+              onNewChat={() => { beginNewThreadDraft({ intent: "default" }); setUi({ threadId: null }); }} /></V1Boundary></RootErrorBoundary>
+          : !opening && selected === null && pendingRemote !== null
           ? <RemoteThreadPending key={ui.threadId} machine={pendingRemote.machine} threadId={pendingRemote.threadId} settled={snap.cardsCaughtUp} inferred={isInferredThreadKey(ui.threadId)}
               onRedirect={(key) => { replaceNextThreadRedirect(); setUi({ threadId: key, nativeAgent: null }); }} />
           : selected === null && pendingRemote === null && ui.threadId !== null && (lookup === "failed" || isLinkedThreadKey(ui.threadId)) && lookup !== "pending"

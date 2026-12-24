@@ -1,5 +1,6 @@
 import { observeSidebarSpinner } from "./sidebarSpinner";
 import { useSidebarBranch, withoutRemovedCheckout } from "./useSidebarBranch";
+import { ROW_ACTIVE, ROW_CARD_BODY, ROW_DETAIL_LINE, ROW_FRAME, ROW_IDLE, ROW_LINE_1, ROW_LINE_2, ROW_SLIM, rowCardHeight } from "./sidebarRowFrame";
 import { JumpHintBadge } from "./SidebarJumpHintBadge";
 import { sidebarWorkingLabel } from "./sidebarWorkingLabel";
 import { ThreadHoverCard, ThreadHoverCardPopup } from "../ThreadHoverCard";
@@ -882,19 +883,19 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     : undefined;
   const isRowSelected = isSelected || props.sweepAction !== null;
   const rowSurfaceClassName = cn(
-    "group/sidebar-row @container/sidebar-row relative w-full cursor-pointer overflow-hidden rounded-lg text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+    ROW_FRAME,
     variantAction === "unsettle" &&
       !props.isActive &&
       "[&:not(:hover):not(:focus-within)_*]:text-secondary-label/70",
     props.isActive
-      ? "bg-sidebar-row-active text-sidebar-foreground"
+      ? ROW_ACTIVE
       : isRowSelected
         ? "bg-sidebar-row-selected text-sidebar-foreground"
         : hasUnsentDraft
           ? cn(draftSurfaceClassName, "text-sidebar-foreground")
           : shouldRecede
             ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-            : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",
+            : ROW_IDLE,
     recedesWorking &&
       !recedeByParts &&
       "opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none",
@@ -1112,7 +1113,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 aria-busy={isRegeneratingTitle || undefined}
                 className={cn(
                   rowSurfaceClassName,
-                  "flex h-9 items-center gap-2.5 px-2.5 [content-visibility:auto] [contain-intrinsic-size:auto_36px]",
+                  ROW_SLIM,
+                  "[content-visibility:auto] [contain-intrinsic-size:auto_36px]",
                 )}
                 onClick={handleClick}
                 onDoubleClick={handleDoubleClick}
@@ -1542,7 +1544,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     : sidebarFolderName(props.project?.workspaceRoot) ?? props.projectDisplayName;
   const rowLines = (
     <>
-      <div className="flex h-5 min-w-0 items-center gap-1.5">
+      <div className={ROW_LINE_1}>
         {/* GOAT 2 PERF-P0-04: the leading cluster in one box (same flex layout: it grows like the title did),
           so a receding row dims it as one part without the status slot's spinner. */}
         <div className={cn("flex min-w-0 flex-1 items-center gap-1.5", recedePartClassName)}>
@@ -1563,7 +1565,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       </div>
       <div
         className={cn(
-          "mt-0.5 flex h-4 min-w-0 items-center gap-1.5 text-xs text-secondary-label",
+          ROW_LINE_2,
           recedePartClassName,
         )}
       >
@@ -1604,7 +1606,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         <div
           data-sidebar-row-detail=""
           className={cn(
-            "mt-0.5 flex h-4 min-w-0 items-center gap-1.5 text-xs text-muted-foreground",
+            ROW_DETAIL_LINE,
             recedePartClassName,
           )}
         >
@@ -1663,8 +1665,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         >
           <div
             className={cn(
-              "relative z-10 px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)",
-              props.rowSlots ? "min-h-9" : props.detailLine ? "h-[4.625rem]" : "h-[3.375rem]",
+              ROW_CARD_BODY,
+              props.rowSlots ? "min-h-9" : rowCardHeight(props.detailLine),
             )}
           >
             {props.rowSlots ? (

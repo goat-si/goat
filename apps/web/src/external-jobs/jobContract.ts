@@ -92,7 +92,7 @@ export async function actOnJob(client: Pick<JobsClient, "command">, jobId: strin
   return answer.ok ? { ok: true, value: { affected: answer.value.affected, failed: answer.value.failed?.length ?? 0 } } : answer;
 }
 
-/** subscribe_external_jobs: one subscription per window connection, renewed by the client after a reconnect. */
+/** subscribe_external_jobs: one subscription per window connection, sent once this connection's host has said that it serves jobs. */
 export class JobFeed {
   private subId: string | null = null;
   private readonly send: (frame: ClientFrame) => void;
@@ -106,7 +106,10 @@ export class JobFeed {
     this.onJobs = onJobs;
   }
 
-  onOpen() {
+  onOpen() { this.subId = null; }
+
+  serve(serves: boolean) {
+    if (!serves || this.subId !== null) return;
     this.subId = this.nextSubId("external-jobs");
     this.first = true;
     this.send({ type: "subscribe_external_jobs", subId: this.subId } as unknown as ClientFrame);

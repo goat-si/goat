@@ -46,6 +46,7 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
     if (this.state !== "open") return;
     // The test log never keeps secrets: auth responses and environment values are recorded redacted.
     this.received.push(redactFrame(frame));
+    if (this.externalJobs?.take(frame)) return;
     if (frame.type === "subscribe_board" || frame.type === "unsubscribe_board" || frame.type === "board_action") {
       const node = frame.machine?.nodeId;
       const boards = this.boards.get(node) ?? new FakeBoards(this.opts.now);
@@ -134,7 +135,9 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
           });
         }
         let max = 0;
-        for (const t of Object.values(this.world.threads)) { max = Math.max(max, t.card.cardSeq); this.emit({ type: "card_changed", subId: frame.subId, card: t.card }); }
+        for (const t of Object.values(this.world.threads)) { if (this.externalJobs?.hides(t.card)) continue; max = Math.max(max, t.card.cardSeq); this.emit({ type: "card_changed", subId: frame.subId, card: t.card }); }
+        // A host with external jobs answers card pages, so the client may ask for cards by id.
+        if (this.externalJobs) this.emit({ type: "card_page", subId: frame.subId, pages: [] });
         this.emit({ type: "cards_caught_up", subId: frame.subId, cursor: { epoch: this.world.epoch, cardSeq: max } });
         return;
       }

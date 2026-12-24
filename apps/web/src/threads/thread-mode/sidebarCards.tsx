@@ -1,6 +1,10 @@
 // The threads sidebar list with its own cards subscription (split from ThreadMode.tsx).
 import { projectDisplayTitle } from "@goat2/contracts-rs";
-import type { ComponentProps } from "react";
+import { useState, type ComponentProps } from "react";
+import { jobCallbacks } from "../../external-jobs/jobCallbacks.ts";
+import { createJobCards } from "../../external-jobs/jobCards.ts";
+import { useJobs } from "../../external-jobs/jobsStore.ts";
+import { useThreadSidebarSearch } from "../../sidebar/ThreadSidebarHeader.tsx";
 import { useClient } from "../../host/HostProvider.tsx";
 import { SidebarCardsFlushContext, SidebarFoldedKeysContext, useSidebarCards } from "../useSidebarCards.ts";
 import type { UiState } from "../../ui-state/uiState.ts";
@@ -40,5 +44,7 @@ export function ThreadSidebarCards({ ui, manualUnread, showBotConversations, bot
   // The projection reads only these four fields of ui (ListReadState), so other ui changes keep the derived list.
   const { readPositions, firstSeenAnswers, hostReadState, threadId } = ui;
   const listCards = project(cards, listReadState(readPositions, firstSeenAnswers, hostReadState, threadId), manualUnread, showBotConversations, client.getSnapshot().state.cards, botFoldKeys, localNodeId);
-  return <SidebarCardsFlushContext.Provider value={flush}><SidebarFoldedKeysContext.Provider value={setFolded}><ThreadSidebarList cards={listCards} {...props} /></SidebarFoldedKeysContext.Provider></SidebarCardsFlushContext.Provider>;
+  const [placeJobs] = useState(createJobCards);
+  const rows = placeJobs(listCards, useJobs(client), { openThreadId: threadId, searching: useThreadSidebarSearch().query.trim().length > 0 });
+  return <SidebarCardsFlushContext.Provider value={flush}><SidebarFoldedKeysContext.Provider value={setFolded}><ThreadSidebarList cards={rows} {...props} {...jobCallbacks(client, props)} /></SidebarFoldedKeysContext.Provider></SidebarCardsFlushContext.Provider>;
 }

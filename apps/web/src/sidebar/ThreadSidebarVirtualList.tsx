@@ -216,6 +216,8 @@ export interface BuildSidebarVirtualItemsInput {
     readonly childrenByParentKey: ReadonlyMap<string, readonly EnvironmentThreadShell[]>;
     readonly shownChildren: (key: string) => readonly EnvironmentThreadShell[];
     readonly remaining?: (key: string) => number;
+    /** An external job can be open before any of its threads is here. */
+    readonly isExpanded?: (key: string) => boolean;
     readonly sectionOf: (child: EnvironmentThreadShell) => SidebarSection;
   };
 }
@@ -242,14 +244,18 @@ export function buildSidebarVirtualItems(input: BuildSidebarVirtualItemsInput): 
     const shown = launch && children ? launch.shownChildren(key) : undefined;
     items.push({
       kind: "thread", key, threadId, thread, section, unread: input.isUnread(key),
-      depth, parentKey, parentVariant, expanded: Boolean(shown?.length),
+      depth, parentKey, parentVariant, expanded: Boolean(shown?.length) || launch?.isExpanded?.(key) === true,
     });
     orderedThreadIds.push(threadId);
-    if (!launch || !children || !shown?.length) return;
+    const hidden = (children?.length ?? 0) - (shown?.length ?? 0) + (launch?.remaining?.(key) ?? 0);
+    const more = () => { if (hidden > 0) items.push({ kind: "launch-more", key: "launch-more:" + key, parentKey: key, depth: depth + 1, hidden }); };
+    if (!launch || !children || !shown?.length) {
+      if (!children && launch?.isExpanded?.(key)) more();
+      return;
+    }
     const variant = resolveSidebarRowVariant(section, parentVariant, launch.layout);
     for (const child of shown) pushThread(child, launch.sectionOf(child), depth + 1, key, variant);
-    const hidden = children.length - shown.length + (launch.remaining?.(key) ?? 0);
-    if (hidden > 0) items.push({ kind: "launch-more", key: "launch-more:" + key, parentKey: key, depth: depth + 1, hidden });
+    more();
   };
 
   if (input.pinnedRows.length > 0) {

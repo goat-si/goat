@@ -42,6 +42,7 @@ import ns_deviceUi from "./pt-BR/deviceUi.json";
 import ns_diskWarning from "./pt-BR/diskWarning.json";
 import ns_dock from "./pt-BR/dock.json";
 import ns_editFromHere from "./pt-BR/editFromHere.json";
+import ns_externalJobs from "./pt-BR/externalJobs.json";
 import ns_featureSlots from "./pt-BR/featureSlots.json";
 import ns_files from "./pt-BR/files.json";
 import ns_fleet from "./pt-BR/fleet.json";
@@ -212,6 +213,7 @@ const catalog = {
   ...ns_diskWarning,
   ...ns_dock,
   ...ns_editFromHere,
+  ...ns_externalJobs,
   ...ns_featureSlots,
   ...ns_files,
   ...ns_fleet,

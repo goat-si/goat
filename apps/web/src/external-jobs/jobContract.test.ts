@@ -23,6 +23,7 @@ function feed() {
 test("the feed subscribes on each connection and asks every open view to read again after it", () => {
   const { made, sent, heard, jobs } = feed();
   made.onOpen();
+  made.serve(true);
   expect(sent).toEqual([{ type: "subscribe_external_jobs", subId: "external-jobs-1" }]);
   expect(jobs("external-jobs-1", [wire("j1")])).toBe(true);
   expect(heard).toHaveBeenLastCalledWith(expect.objectContaining({ complete: true, pastCount: 7 }), null);
@@ -31,13 +32,25 @@ test("the feed subscribes on each connection and asks every open view to read ag
   made.onClosed();
   expect(jobs("external-jobs-1", [])).toBe(false);
   made.onOpen();
+  made.serve(true);
   jobs("external-jobs-2", []);
   expect(heard).toHaveBeenLastCalledWith(expect.anything(), null);
+});
+
+test("a host that does not serve jobs is asked nothing", () => {
+  const { made, sent } = feed();
+  made.onOpen();
+  made.serve(false);
+  expect(sent).toEqual([]);
+  made.serve(true);
+  made.serve(true);
+  expect(sent).toHaveLength(1);
 });
 
 test("with more active jobs than the frame holds, no job is called finished", () => {
   const { made, heard, jobs } = feed();
   made.onOpen();
+  made.serve(true);
   jobs("external-jobs-1", [wire("j1")], 201);
   expect(heard.mock.calls[0]?.[0]).toMatchObject({ complete: false });
 });

@@ -62,6 +62,9 @@ function launcherIsListed(card: ThreadCard, cards: Cards): boolean {
 const hasOwnPlace = (card: ThreadCard, cards: Cards): boolean =>
   card.parent !== null || card.sideChatOf !== undefined || card.organizedParentThreadId !== undefined || launcherIsListed(card, cards);
 
+/** At work or waiting for the person: such a thread is never hidden, also when the job list is a moment behind. */
+const isLive = (card: ThreadCard) => card.activeRunId != null || card.needsYou !== null || card.status === "running" || card.status === "queued";
+
 function place(cards: Cards, jobs: JobsState, view: JobCardsView): Cards {
   const active = new Set(jobs.active.map((job) => job.id));
   const rows: Record<string, ThreadCard> = {};
@@ -71,8 +74,8 @@ function place(cards: Cards, jobs: JobsState, view: JobCardsView): Cards {
     if (!card) continue;
     const jobId = jobIdOf(card);
     if (jobId !== null && active.has(jobId)) rows[key] = hasOwnPlace(card, cards) ? card : linked(card, jobId);
-    // The host has named every active job, so this one has finished: "Past external jobs" holds its threads.
-    else if (jobId === null || !jobs.complete || view.searching || key === view.openThreadId || card.pinnedAt != null) rows[key] = card;
+    // The host has named every active job, so this one has finished: "Past external jobs" holds its quiet threads.
+    else if (jobId === null || !jobs.complete || view.searching || key === view.openThreadId || card.pinnedAt != null || isLive(card)) rows[key] = card;
   }
   return rows;
 }

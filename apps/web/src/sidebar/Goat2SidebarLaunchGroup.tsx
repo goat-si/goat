@@ -87,7 +87,12 @@ export function resolveLaunchDotState<T extends LaunchFoldThread>(
   return isFailed && card?.unread === true ? "failed" : "finished";
 }
 
-type LaunchSummary = ReturnType<typeof summarizeLaunchGroup> & { readonly dotStates: readonly LaunchDotState[] };
+type LaunchSummary = ReturnType<typeof summarizeLaunchGroup> & {
+  readonly dotStates: readonly LaunchDotState[];
+  /** An external job counts threads that are not loaded: how many of its children are here, and its page size. */
+  readonly loaded?: number;
+  readonly page?: number;
+};
 
 export const MAX_LAUNCH_INDENT = 4;
 
@@ -122,17 +127,18 @@ export function useLaunchControls<T extends LaunchFoldThread>(
     const original = summaries.get(parentKey);
     if (!original) return undefined;
     const extra = remaining(parentKey);
-    const summary = extra ? { ...original, count: original.count + extra } : original;
+    const summary = extra && original.loaded === undefined ? { ...original, count: original.count + extra } : original;
     const expanded = groups.isExpanded(parentKey);
     if (!expanded && closed.has(summary)) return closed.get(summary);
     // Only plain and grouped views nest children. LegendList places the
     // same paging control after the last visible descendant as a flat item.
     const shown = expanded && renderChild ? groups.shownChildren(parentKey) : null;
+    const hidden = shown ? (summary.loaded === undefined ? summary.count : summary.loaded + extra) - shown.length : 0;
     const element = (
       <Goat2SidebarLaunchGroup depth={depth} parentKey={parentKey} summary={summary} expanded={expanded} onToggle={toggle}>
         {shown && renderChild ? <>
           {shown.map(renderChild)}
-          {summary.count > shown.length ? <LaunchGroupMore parentKey={parentKey} hidden={summary.count - shown.length} onShowAll={more} /> : null}
+          {hidden > 0 ? <LaunchGroupMore parentKey={parentKey} hidden={hidden} page={summary.page} onShowAll={more} /> : null}
         </> : null}
       </Goat2SidebarLaunchGroup>
     );
@@ -142,9 +148,10 @@ export function useLaunchControls<T extends LaunchFoldThread>(
   return { control, more };
 }
 
-export function LaunchGroupMore({ parentKey, hidden, onShowAll }: {
+export function LaunchGroupMore({ parentKey, hidden, page = LAUNCH_GROUP_PAGE_COUNT, onShowAll }: {
   readonly parentKey: string;
   readonly hidden: number;
+  readonly page?: number | undefined;
   readonly onShowAll: (parentKey: string) => void;
 }) {
   const t = useWebT();
@@ -157,7 +164,7 @@ export function LaunchGroupMore({ parentKey, hidden, onShowAll }: {
         onClick={() => onShowAll(parentKey)}
         className={cn(LINE_CLASS, "px-3")}
       >
-        {t("sidebar.launch.more", { count: Math.min(hidden, LAUNCH_GROUP_PAGE_COUNT) })}
+        {t("sidebar.launch.more", { count: Math.min(hidden, page) })}
       </button>
     </li>
   );

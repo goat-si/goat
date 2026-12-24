@@ -28,6 +28,8 @@ import { fakeHostCounters,encodedBytes,inheritedContext,line,item,defaultFakeHos
 
 
 export abstract class FakeHostState {
+  /** Demo preset "external-jobs" (host_status.externalJobs); null: a host without them. */
+  externalJobs: import("../fakeExternalJobs.ts").FakeExternalJobs | null = null;
   protected reviewedDeployments = new Set<number>();
   protected demoIssueCreationTimes = new Map<number, string>();
   // Cursor tokens are opaque in the fake; a stable token is assigned to each complete lineage.
