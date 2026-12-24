@@ -5,6 +5,7 @@ import "../i18n/groups/settings.ts";
 import { useCopyFeedback, writeClipboardText } from "../bot-home/useCopyFeedback.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { useWebLocale, useWebT, webT as translate, type WebLocale } from "../i18n/index.ts";
+import { HostErrorText } from "../i18n/HostErrorText.tsx";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import {
   isVoiceInputLanguage,
@@ -484,7 +485,7 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
                 <span style={text(12, "var(--goat2-danger, var(--signal-danger))", 500)}>
                   {webT("settings.voice.statusCheckFailed")}
                 </span>
-                <span style={{ ...text(12, MUTED), overflowWrap: "anywhere" }}>{statusState.message}</span>
+                <span style={{ ...text(12, MUTED), overflowWrap: "anywhere" }}><HostErrorText message={statusState.message} /></span>
               </div>
               <button
                 type="button"

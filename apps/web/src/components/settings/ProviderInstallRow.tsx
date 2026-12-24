@@ -13,6 +13,7 @@ import { Button } from "../ui/button";
 import { SettingsRow } from "./settingsLayout";
 import "../../i18n/groups/providerSetup.ts";
 import { useWebLocale, useWebT, webT } from "../../i18n/index.ts";
+import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 
 /** Installs a provider CLI that the environment can download itself (setup.canInstall). */
 export function ProviderInstallRow({
@@ -99,7 +100,7 @@ export function ProviderInstallRow({
         error || query.error ? (
           <div className="flex flex-wrap items-center gap-2">
             <p role="alert" className="text-destructive [overflow-wrap:anywhere]">
-              {error ?? query.error}
+              <HostErrorText message={error ?? query.error ?? ""} />
             </p>
             {query.error !== null ? (
               <Button

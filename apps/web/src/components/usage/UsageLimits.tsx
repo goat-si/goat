@@ -44,6 +44,7 @@ import { UsageLimitsPooled } from "./UsageLimitsPooled";
 import { PROVIDER_PRESENTATION } from "./usageProviders";
 import "../../i18n/groups/usageView.ts";
 import { useWebLocale, useWebT, webT, type WebLocale, type WebTranslationKey } from "../../i18n/index.ts";
+import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { localizeDurationText } from "../../durationText.ts";
 
 const PACE: Record<LimitPace, { readonly labelKey: WebTranslationKey; readonly icon: typeof GaugeIcon }> = {
@@ -387,7 +388,7 @@ export function ResetCredits({
           ) : null}
         </div>
       ))}
-      {status ? <span className="text-foreground">{status}</span> : null}
+      {status ? <span className="text-foreground"><HostErrorText message={status} /></span> : null}
       <ResetCreditDialog
         open={confirming}
         onOpenChange={setConfirming}

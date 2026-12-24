@@ -8,6 +8,7 @@ import type { ForgeGithubAppAction, ForgeGithubAppHostStatus, ForgeGithubAppStat
 import { useClient } from "../host/HostProvider.tsx";
 import { useHostConnectionEpoch } from "../host/useHostConnectionEpoch.ts";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
+import { HostErrorText } from "../i18n/HostErrorText.tsx";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { DANGER } from "./bot/ui.tsx";
 import { CheckIcon, CopyIcon, ExternalLinkIcon } from "../solarEntry.ts";
@@ -217,7 +218,7 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, remoteTarget =
 
       {!blocked && error ? (
         <div style={{ ...ROW_BETWEEN, gap: 10 }}>
-          <span role="alert" style={text(12, DANGER)}>{error}</span>
+          <span role="alert" style={text(12, DANGER)}><HostErrorText message={error} /></span>
           <button
             type="button"
             data-github-app-retry=""

@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type CSSProperties, type RefCallback } from "react";
 import type { WebLocale } from "../../i18n/index.ts";
+import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import { MONO_TEXT, SECONDARY_BUTTON, disabledStyle } from "../projects/styles.tsx";
 import {
@@ -525,7 +526,7 @@ export function WebhookDeliveriesDrawer({
                         overflowWrap: "anywhere",
                       }}
                     >
-                      {feedback.message}
+                      <HostErrorText message={feedback.message} />
                     </div>
                   ) : null}
                 </li>

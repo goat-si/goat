@@ -66,6 +66,7 @@ import { ProviderEnvironmentSection } from "./ProviderInstanceCard";
 import { localPresetDraft } from "./AddProviderInstanceDialog.presets";
 import "../../i18n/groups/providerSetup.ts";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
+import { localizeHostError } from "../../i18n/hostErrors.ts";
 
 const INSTANCE_ID_PATTERN = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
@@ -445,7 +446,7 @@ export function AddProviderInstanceDialog({
       toastManager.add({
         type: "error",
         title: gt("Could not add provider instance"),
-        description: error instanceof Error ? error.message : gt("The settings update failed."),
+        description: error instanceof Error ? localizeHostError(error.message) : gt("The settings update failed."),
       });
       return;
     }
