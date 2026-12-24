@@ -11,7 +11,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { composerFloatingLayerProps } from "./composerEventScope";
 import { QUIET_CARD_BUTTON } from "../../dock/requestCardStyles.ts";
 import "../../i18n/groups/threadView.ts";
-import { useWebT } from "../../i18n/index.ts";
+import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
 
 interface ComposerPendingApprovalActionsProps {
   requestId: RuntimeRequestId;
@@ -23,6 +23,19 @@ interface ComposerPendingApprovalActionsProps {
     requestId: RuntimeRequestId,
     decision: ProviderApprovalDecision,
   ) => Promise<unknown>;
+}
+
+const OPTION_KEYS: Readonly<Record<string, WebTranslationKey>> = {
+  Cancel: "dock.approval.option.cancel",
+  Decline: "dock.approval.option.decline",
+  "Always allow this session": "dock.approval.option.acceptForSession",
+  Approve: "dock.approval.option.accept",
+};
+
+/** GOAT's own option names in the interface language. A provider's name for an option stays as it is. */
+function optionLabel(option: ProviderApprovalOption, t: ReturnType<typeof useWebT>): string {
+  const key = OPTION_KEYS[option.label];
+  return key === undefined ? option.label : t(key);
 }
 
 const DEFAULT_APPROVAL_OPTIONS = [
@@ -66,7 +79,7 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
             }}
           >
             {option.warning ? <TriangleAlertIcon className="size-3 shrink-0" /> : null}
-            <span className="max-w-40 truncate">{option.label}</span>
+            <span className="max-w-40 truncate">{optionLabel(option, t)}</span>
           </Button>
         );
         return option.warning ? (
@@ -106,7 +119,7 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
                   }}
                 >
                   {option.warning ? <TriangleAlertIcon className="size-3 text-warning" /> : null}
-                  <span className="min-w-0 whitespace-normal wrap-break-word">{option.label}</span>
+                  <span className="min-w-0 whitespace-normal wrap-break-word">{optionLabel(option, t)}</span>
                 </MenuItem>
               );
               return option.warning ? (

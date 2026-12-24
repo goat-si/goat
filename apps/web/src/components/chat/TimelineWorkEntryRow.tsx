@@ -106,8 +106,7 @@ import {
   workEntryRawCommand,
   buildToolCallExpandedBody,
   workEntryIconName,
-  THINKING_PREVIEW_PLUGINS,
-  THOUGHT_PREVIEW_PLUGINS,
+  thoughtPreviewPluginsFor,
   sliceThoughtPreviewSource,
 } from "./TimelineWorkEntryRow.logic";
 import "../../i18n/groups/threadView.ts";
@@ -654,8 +653,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                     parseRawHtml={false}
                     extraRemarkPlugins={
                       workEntry.toolLifecycleStatus === "inProgress"
-                        ? THINKING_PREVIEW_PLUGINS
-                        : THOUGHT_PREVIEW_PLUGINS
+                        ? thoughtPreviewPluginsFor(tr("botHome.liveThinking"))
+                        : thoughtPreviewPluginsFor(tr("ux.runtime.summary.thought.one"))
                     }
                   />
                 ) : threadLabel ? (

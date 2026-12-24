@@ -1013,6 +1013,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
     return <p {...props}>{plain ? <StreamingWordReveal text={children} active={reveal} onSelectionHoldChange={setSelectionHeld} /> : rendered}</p>;
   },
   blockquote: function MarkdownBlockquote({ node: _node, children, ...props }) {
+    const t = useWebT();
     const alertKind = String((props as Record<string, unknown>)["data-alert"] ?? "");
     const alert = GITHUB_ALERT_PRESENTATIONS[alertKind];
     if (!alert) {
@@ -1034,7 +1035,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           className={cn("mb-1 flex items-center gap-1.5 font-semibold", alert.titleClassName)}
         >
           <alert.Icon aria-hidden className="size-3.5 shrink-0" />
-          {alert.label}
+          {t(alert.labelKey)}
         </p>
         {children}
       </div>
@@ -1798,7 +1799,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           fenceTitle={fenceTitle}
           theme={resolvedTheme}
           isStreaming={isStreaming && !closedCodeFence(node, text, codeBlock.code)}
-          onExpand={(src) => expandMedia({ images: [{ src, name: "Mermaid diagram" }], index: 0 })}
+          onExpand={(src) => expandMedia({ images: [{ src, name: webT("artifacts.kind.mermaid") }], index: 0 })}
         >
           {highlightedCode}
         </MarkdownMermaidCodeBlock>

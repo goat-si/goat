@@ -46,6 +46,10 @@ const FIXED: ReadonlyMap<string, WebTranslationKey> = new Map<string, WebTransla
   ["Context compacted", "chat.contextCompacted"],
   ["Provider error", "workLabels.providerError"],
   ["Usage limit reached", "sidebar.rowTooltip.usageLimit"],
+  // How a run ended, when neither the host nor the engine gave a reason (timeline/projectThread.ts).
+  ["The run ended without a result.", "workLabels.runNoResult"],
+  ["The run was stopped.", "workLabels.runStopped"],
+  ["The run failed.", "workLabels.runFailed"],
   // An approval without a prompt shows its request kind.
   ["command", "backgroundWork.command"],
   ["file-read", "workLabels.fileRead"],

@@ -68,8 +68,7 @@ import {
   WorkLogLineCountsLabel,
 } from "./TimelineWorkEntryRow";
 import {
-  THINKING_PREVIEW_PLUGINS,
-  THOUGHT_PREVIEW_PLUGINS,
+  thoughtPreviewPluginsFor,
   computeDeduplicatedWorkEntryIds,
   formatWorkLogDuration,
   sliceThoughtPreviewSource,
@@ -692,7 +691,7 @@ export function LiveWorkEntryTimelineRow({
                 text={thoughtLine}
                 cwd={ctx.markdownCwd}
                 parseRawHtml={false}
-                extraRemarkPlugins={THOUGHT_PREVIEW_PLUGINS}
+                extraRemarkPlugins={thoughtPreviewPluginsFor(t("ux.runtime.summary.thought.one"))}
               />
             </span>
           }
@@ -720,7 +719,7 @@ export function LiveWorkEntryTimelineRow({
               text={sliceThoughtPreviewSource(row.entry.detail ?? label)}
               cwd={ctx.markdownCwd}
               parseRawHtml={false}
-              extraRemarkPlugins={row.active ? THINKING_PREVIEW_PLUGINS : THOUGHT_PREVIEW_PLUGINS}
+              extraRemarkPlugins={row.active ? thoughtPreviewPluginsFor(t("botHome.liveThinking")) : thoughtPreviewPluginsFor(t("ux.runtime.summary.thought.one"))}
             />
           ) : threadLabel ? (
             <ThreadReadLabel

@@ -55,5 +55,11 @@
   "app.hostStartRelaunchHint": "Quit GOAT and open it again to retry after fixing the issue.",
   "app.loading": "Loading…",
   "app.loadingBots": "Loading bots…",
-  "app.reload": "Reload"
+  "app.reload": "Reload",
+  "app.spinner": "Loading",
+  "app.toast.copyError": "Copy error",
+  "app.toast.copyFailed": "Failed to copy",
+  "app.toast.dismiss": "Dismiss notification",
+  "app.toast.errorCopied": "Copied error",
+  "app.toast.showDetails": "Show details"
 }

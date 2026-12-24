@@ -41,14 +41,14 @@ export function v2EventPresentation(item: OrchestrationV2TurnItem, locale?: WebL
     case "run_interrupt_request":
       return {
         label: webT("chat.interruptRequested", undefined, locale),
-        detail: item.message,
+        detail: item.message == null ? null : localizeWorkLabel(item.message, locale),
         tone: "muted",
         icon: SquareIcon,
       };
     case "run_interrupt_result":
       return {
         label: webT("chat.runInterrupted", undefined, locale),
-        detail: item.message,
+        detail: item.message == null ? null : localizeWorkLabel(item.message, locale),
         tone: "muted",
         icon: SquareIcon,
       };

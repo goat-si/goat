@@ -64,7 +64,7 @@ import { randomUUID } from "../lib/utils";
 import { isElectron } from "../electronEnv";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { cardShell } from "../sidebar/cardShell";
-import { sideChatParentStatus } from "../components/sideChat/sideChat.logic";
+import { PARENT_STATUS_KEYS, sideChatParentStatus } from "../components/sideChat/sideChat.logic";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { useSideChatUnread } from "./sideChatUnread";
 import { retainViewedRightPanelThread } from "./viewedRightPanelThreads";
@@ -188,10 +188,11 @@ export interface V1ThreadRightPanelProps {
 // The side chat tooltip's parent part (v1 sideChatParentStatus over the parent's shell, the same call V1SideChatSurface
 // makes for its empty-state status, so both always agree).
 const IDLE_PARENT = { runtime: null, latestRun: null, hasPendingApprovals: false, hasPendingUserInput: false, goal: null } as const;
-function sideChatParentLabel(parent: V1ThreadRightPanelProps["sideChatParent"], localNodeId: string | null): string | null {
+function sideChatParentLabel(parent: V1ThreadRightPanelProps["sideChatParent"], localNodeId: string | null, t: ReturnType<typeof useWebT>): string | null {
   if (!parent) return null;
   const status = sideChatParentStatus(cardShell(parent.card, parent.cards, localNodeId) ?? IDLE_PARENT);
-  return parent.card.title + " · " + status.label;
+  const key = PARENT_STATUS_KEYS[status.label];
+  return parent.card.title + " · " + (key === undefined ? status.label : t(key));
 }
 
 const sideChatThreadId = (surface: RightPanelSurface): string | null =>
@@ -848,7 +849,7 @@ function PresentRightPanel(
       onAddSideChat={props.onNewSideChat}
       addSideChatShortcut={props.newSideChatShortcut}
       onOpenSideChatThread={props.onOpenSideChatThread}
-      sideChatParentTitle={sideChatParentLabel(props.sideChatParent, localNodeId)}
+      sideChatParentTitle={sideChatParentLabel(props.sideChatParent, localNodeId, webT)}
       sideChatSummariesByThreadId={sideChatSummariesByThreadId}
       browserAvailable
       terminalAvailable={hasWorkspace && terminals !== null}
