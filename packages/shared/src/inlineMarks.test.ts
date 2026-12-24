@@ -7,7 +7,7 @@ import {
   renderCodexDirectivesForCopy,
   renderCodexInlineDirectivesAsMarkdown,
 } from "./codexMarkdownDirectives.ts";
-import { holdBackIncompleteMark, readMarkRank, readMarkTone } from "./inlineMarks.ts";
+import { holdBackIncompleteMark, readMarkAttributes } from "./inlineMarks.ts";
 
 interface TestNode {
   readonly type: string;
@@ -36,15 +36,20 @@ describe("inline marks", () => {
     [":mark[key]", "2", "neutral"],
     [":mark[key]{rank=9 tone=loud}", "2", "neutral"],
     [":mark[key]{tone=warn}", "2", "warn"],
+    [":mark[key]{rank: 1, tone: good}", "1", "good"],
+    [":mark[key] {rank=1}", "1", "neutral"],
+    [":mark[key]{rank=1 rank=3 rank=9}", "3", "neutral"],
+    [":mark[key]{Tone='Danger'}", "2", "danger"],
   ])("reads %s", (markdown, rank, tone) => {
     const [mark] = marks(parse(`Before ${markdown} after`));
     expect(mark?.data?.hProperties).toEqual({ dataMarkRank: rank, dataMarkTone: tone });
     expect(text(mark!)).toBe("key");
   });
 
-  it("keeps inline formatting, balanced brackets and nested marks", () => {
+  it("keeps inline formatting and balanced brackets, and the outer of two marks counts", () => {
     const root = parse(":mark[a **b** [c] :mark[d]{rank=1}]{rank=3}");
-    expect(marks(root).map(text)).toEqual(["a b [c] d", "d"]);
+    expect(marks(root).map(text)).toEqual(["a b [c] d"]);
+    expect(marks(root)[0]?.data?.hProperties?.dataMarkRank).toBe("3");
   });
 
   it("marks text in a sentence without spaces", () => {
@@ -66,6 +71,9 @@ describe("inline marks", () => {
   it.each([
     ["A :mark[key]{rank=1 tone=good} point", "A key point"],
     [":mark[a **b** :mark[c]{rank=1}]{rank=3}!", "a **b** c!"],
+    [":mark[a]{rank: 1, tone: good}, b", "a, b"],
+    [":mark[a] {rank=1} b", "a b"],
+    [":mark[a] {see} b", "a {see} b"],
     [":mark[one] and :mark[two]{tone=warn}", "one and two"],
     ["`:mark[key]` and :mark[key]", "`:mark[key]` and key"],
     ["```\n:mark[key]\n```", "```\n:mark[key]\n```"],
@@ -80,7 +88,8 @@ describe("inline marks", () => {
     ["- :mark[one\n- two", "- one\n- two"],
     ["A :mark[key]{rank=1", "A key"],
     ["A :mark[key]{rank=1 tone=", "A key"],
-    ["A :mark[key] {rank", "A key {rank"],
+    ["A :mark[key] {rank", "A key"],
+    ["A :mark[key] {see", "A key {see"],
     ["A :mark[one :mark[two", "A one two"],
     ["A :mark[**b", "A **b"],
     ["A :mark[] b", "A  b"],
@@ -91,9 +100,8 @@ describe("inline marks", () => {
     if (!/[`\\]/.test(markdown)) expect(text(parse(markdown))).not.toMatch(/:mark|rank=/);
   });
 
-  it("normalizes attributes from any source", () => {
-    expect([1, "1", " 3 ", 4, null, undefined].map(readMarkRank)).toEqual([1, 1, 3, 2, 2, 2]);
-    expect(["good", " Warn ", "x", null].map(readMarkTone)).toEqual(["good", "warn", "neutral", "neutral"]);
+  it("reads attributes only from their own names", () => {
+    expect(readMarkAttributes("{xrank=1 rank=2x}")).toEqual({ rank: 2, tone: "neutral", set: false });
   });
 });
 
@@ -113,12 +121,14 @@ describe("holdBackIncompleteMark", () => {
     expect(holdBackIncompleteMark("A :mark[forty tw")).toBe("A forty tw");
     expect(holdBackIncompleteMark("A :mark[forty two]")).toBe("A forty two");
     expect(holdBackIncompleteMark("A :mark[forty two]{ra")).toBe("A forty two");
+    expect(holdBackIncompleteMark("A :mark[forty two] {ra")).toBe("A forty two");
+    expect(holdBackIncompleteMark("As follows:")).toBe("As follows");
     expect(holdBackIncompleteMark("A :mark[forty two] and")).toBe("A :mark[forty two] and");
   });
 
   it.each([
     "Ready at 10:30",
-    "As follows:",
+    "As follows: a",
     "Read `:mark[a",
     "```md\n:mark[a",
     "~~~\n\n:mark[a",

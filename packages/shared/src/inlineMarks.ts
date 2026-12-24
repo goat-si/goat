@@ -11,19 +11,32 @@ export type MarkTone = (typeof MARK_TONES)[number];
 export const DEFAULT_MARK_RANK: MarkRank = 2;
 export const DEFAULT_MARK_TONE: MarkTone = "neutral";
 
-export function readMarkRank(value: unknown): MarkRank {
-  const rank = Number(typeof value === "string" ? value.trim() || Number.NaN : (value ?? Number.NaN));
-  return MARK_RANKS.find((known) => known === rank) ?? DEFAULT_MARK_RANK;
+const ATTRIBUTE = /(?:^|[\s,{])(rank|tone)\s*[=:]\s*(?:"([^"]*)"|'([^']*)'|([^\s,"'{}]+))/gi;
+
+export interface MarkAttributes {
+  readonly rank: MarkRank;
+  readonly tone: MarkTone;
+  /** Whether the braces set a rank or a tone at all. */
+  readonly set: boolean;
 }
 
-export function readMarkTone(value: unknown): MarkTone {
-  const tone = typeof value === "string" ? value.trim().toLowerCase() : "";
-  return MARK_TONES.find((known) => known === tone) ?? DEFAULT_MARK_TONE;
+/** The rank and tone in a mark's braces, as models write them: any order, `=` or `:`, quotes or none, commas or spaces. */
+export function readMarkAttributes(source: string): MarkAttributes {
+  let rank: MarkRank | undefined;
+  let tone: MarkTone | undefined;
+  for (const [, name, double, single, bare] of source.matchAll(ATTRIBUTE)) {
+    const value = (double ?? single ?? bare ?? "").trim().toLowerCase();
+    if (name?.toLowerCase() === "rank") rank = MARK_RANKS.find((known) => String(known) === value) ?? rank;
+    else tone = MARK_TONES.find((known) => known === value) ?? tone;
+  }
+  return { rank: rank ?? DEFAULT_MARK_RANK, tone: tone ?? DEFAULT_MARK_TONE, set: rank !== undefined || tone !== undefined };
 }
 
 const NAME = `:${MARK_DIRECTIVE_NAME}`;
 const OPENER = `${NAME}[`;
-const UNFINISHED_ATTRIBUTES = /^\{[\w\s="'-]*$/;
+const UNFINISHED_ATTRIBUTES = /^ ?\{[\w\s=:,"'-]*$/;
+const LOOSE_ATTRIBUTES = /^( ?)\{([^{}]*)\}/;
+const TRAILING_NAME = /:(?:m(?:a(?:rk?)?)?)?$/;
 const FENCE = /^ {0,3}(`{3,}(?![^`\n]*`)|~{3,})/;
 // A line that starts a new block ends the paragraph a label could still be open in.
 const BLOCK_START = /^[ \t]*(?:[-*+][ \t]|\d{1,9}[.)][ \t]|#{1,6}[ \t]|>|\|)/;
@@ -77,7 +90,7 @@ function attributesEnd(text: string, from: number): number {
 export function holdBackIncompleteMark(text: string): string {
   const lastBlank = text.lastIndexOf("\n\n");
   const start = lastBlank < 0 ? 0 : lastBlank + 2;
-  if (text.indexOf(":m", start) < 0) return text;
+  if (text.indexOf(OPENER, start) < 0 && !TRAILING_NAME.test(text.slice(-NAME.length))) return text;
 
   let fence: string | null = null;
   for (let line = 0; line < start; ) {
@@ -125,7 +138,7 @@ export function holdBackIncompleteMark(text: string): string {
         at += OPENER.length;
         continue;
       }
-      if (text.length - at >= 2 && NAME.startsWith(text.slice(at, at + OPENER.length))) {
+      if (NAME.startsWith(text.slice(at, at + OPENER.length))) {
         cuts.push([at, text.length]);
         break;
       }
@@ -137,7 +150,13 @@ export function holdBackIncompleteMark(text: string): string {
       else {
         open.pop();
         const next = at + 1;
-        const end = text.charAt(next) === "{" ? attributesEnd(text, next) : next < text.length ? at : -1;
+        const rest = text.slice(next, next + 80);
+        const end =
+          text.charAt(next) === "{"
+            ? attributesEnd(text, next)
+            : rest.trim() === "" || UNFINISHED_ATTRIBUTES.test(rest)
+              ? text.length - next <= rest.length ? -1 : at
+              : at;
         if (end < 0) {
           cuts.push([label.at, label.at + OPENER.length], [at, text.length]);
           break;
@@ -156,7 +175,18 @@ export function holdBackIncompleteMark(text: string): string {
 
 /** Whether text right after a mark is only attributes that never closed, as in `:mark[key]{rank=1`. */
 export function isUnfinishedMarkAttributes(text: string): boolean {
-  return UNFINISHED_ATTRIBUTES.test(text);
+  return UNFINISHED_ATTRIBUTES.test(text) && (!text.startsWith(" ") || /^ \{\s*(?:rank|tone)/i.test(text));
+}
+
+/**
+ * Braces the directive parser left in the text after a mark: `{rank: 1, tone: good}` is not its syntax, and it ends a
+ * mark at a space. Braces after a space count only when they set a rank or tone.
+ */
+export function readLooseMarkAttributes(text: string): { readonly length: number; readonly attributes: MarkAttributes } | null {
+  const match = LOOSE_ATTRIBUTES.exec(text);
+  if (!match) return null;
+  const attributes = readMarkAttributes(match[2] ?? "");
+  return match[1] && !attributes.set ? null : { length: match[0].length, attributes };
 }
 
 function applyCuts(text: string, cuts: ReadonlyArray<readonly [start: number, end: number]>): string {

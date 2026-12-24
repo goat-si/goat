@@ -18,8 +18,9 @@ import { codexFileCitationMarkdown, resolveCodexFileCitationLink } from "./codex
 import {
   isUnfinishedMarkAttributes,
   MARK_DIRECTIVE_NAME,
-  readMarkRank,
-  readMarkTone,
+  type MarkAttributes,
+  readLooseMarkAttributes,
+  readMarkAttributes,
 } from "./inlineMarks.ts";
 
 const COLON = 58;
@@ -55,6 +56,8 @@ interface MarkdownAstNode {
     codexFileCitationMarkdown?: string;
     codexFollowUp?: true;
     inlineMark?: true;
+    /** Where the mark's braces end when the parser left them in the text after it. */
+    markEnd?: number;
     /** Source range of unfinished mark syntax this node stands for. It shows nothing. */
     markSyntax?: readonly [start: number, end: number];
     hName?: string;
@@ -230,21 +233,24 @@ function renderFollowUp(node: MarkdownAstNode, source: string): void {
   delete node.attributes;
 }
 
-function renderMark(node: MarkdownAstNode, source: string): void {
-  // Without a label there is no sign this was meant as a mark, except for the empty brackets themselves.
-  if (!node.children?.length && !sourceForDirective(node, source, ":").includes("[")) {
+function markProperties({ rank, tone }: MarkAttributes): Record<string, unknown> {
+  return { dataMarkRank: String(rank), dataMarkTone: tone };
+}
+
+function renderMark(node: MarkdownAstNode, source: string, insideMark: boolean): void {
+  const own = sourceForDirective(node, source, ":");
+  // Only the bare name, as in "a :mark of quality".
+  if (!node.children?.length && !own.includes("[")) {
     restoreTextDirective(node, source);
     return;
   }
 
-  node.data = {
-    inlineMark: true,
-    hName: "mark",
-    hProperties: {
-      dataMarkRank: String(readMarkRank(node.attributes?.rank)),
-      dataMarkTone: readMarkTone(node.attributes?.tone),
-    },
-  };
+  const labelEnd = node.children?.at(-1)?.position?.end.offset ?? node.position?.start.offset ?? 0;
+  const attributes = readMarkAttributes(own.slice(labelEnd - (node.position?.start.offset ?? 0)));
+  // The outer mark counts. An inner one only loses its syntax.
+  node.data = insideMark
+    ? { inlineMark: true, hName: "span" }
+    : { inlineMark: true, hName: "mark", hProperties: markProperties(attributes) };
   delete node.name;
   delete node.attributes;
 }
@@ -281,7 +287,12 @@ function renderArtifactTemplate(node: MarkdownAstNode, source: string): void {
   delete node.url;
 }
 
-function transformCodexDirectives(node: MarkdownAstNode, source: string, insideLink = false): void {
+function transformCodexDirectives(
+  node: MarkdownAstNode,
+  source: string,
+  insideLink = false,
+  insideMark = false,
+): void {
   if (node.type === "textDirective" && node.name === CODEX_FILE_CITATION_NAME) {
     renderFileCitation(node, source, insideLink);
     return;
@@ -316,7 +327,16 @@ function transformCodexDirectives(node: MarkdownAstNode, source: string, insideL
       next.value = next.value.slice(1);
       return;
     }
-    transformCodexDirectives(child, source, childrenInsideLink);
+    transformCodexDirectives(child, source, childrenInsideLink, insideMark || isMark);
+    const loose =
+      child.data?.inlineMark && next?.type === "text" && end !== undefined && source.charAt(end - 1) === "]"
+        ? readLooseMarkAttributes(next.value ?? "")
+        : null;
+    if (loose && child.data && next && end !== undefined) {
+      if (child.data.hProperties) child.data.hProperties = markProperties(loose.attributes);
+      child.data.markEnd = end + loose.length;
+      next.value = (next.value ?? "").slice(loose.length);
+    }
     if (
       child.type === "text" &&
       next === undefined &&
@@ -328,7 +348,7 @@ function transformCodexDirectives(node: MarkdownAstNode, source: string, insideL
       hideMarkSyntax(child, start, end);
     }
   });
-  if (isMark) renderMark(node, source);
+  if (isMark) renderMark(node, source, insideMark);
 }
 
 function attachCodexDirectives(this: Processor) {
@@ -385,12 +405,12 @@ function collectDirectiveMatches(node: MarkdownAstNode, matches: DirectiveMatch[
       return;
     }
     if (node.data?.inlineMark && !node.children?.length) {
-      matches.push({ start, end, markdown: "" });
+      matches.push({ start, end: node.data.markEnd ?? end, markdown: "" });
       return;
     }
     if (node.data?.inlineMark && labelStart !== undefined && labelEnd !== undefined) {
       // Only the syntax around the label goes, so directives inside the label render too.
-      matches.push({ start, end: labelStart, markdown: "" }, { start: labelEnd, end, markdown: "" });
+      matches.push({ start, end: labelStart, markdown: "" }, { start: labelEnd, end: node.data.markEnd ?? end, markdown: "" });
     }
   }
   for (const child of node.children ?? []) collectDirectiveMatches(child, matches);

@@ -6,7 +6,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import ChatMarkdown from "../components/ChatMarkdown.tsx";
-import { applyMarkStyle, DEFAULT_MARK_STYLE, readMarkStyle, startMarkTheme } from "./markTheme.ts";
+import { applyMarkStyle, readMarkStyle, startMarkTheme } from "./markTheme.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const TEXT =
@@ -24,64 +24,70 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await cdp().send("Emulation.setEmulatedMedia", { features: [] });
-  applyMarkStyle(DEFAULT_MARK_STYLE);
+  applyMarkStyle(null, "light");
   act(() => root.unmount());
   host.remove();
 });
 
 const mark = (text: string) => [...host.querySelectorAll("mark")].find((node) => node.textContent === text)!;
 const style = (text: string) => getComputedStyle(mark(text));
+const apply = (marks: unknown, appearance: "light" | "dark" = "light") => applyMarkStyle(readMarkStyle(marks), appearance);
+const CLEAR = "rgba(0, 0, 0, 0)";
+/** How a mark shows: its fill and its underline's width. */
 const painted = (text: string) => {
-  const { backgroundColor, backgroundImage, textDecorationColor, textDecorationLine } = style(text);
-  return {
-    fill: backgroundColor !== "rgba(0, 0, 0, 0)",
-    gradient: /gradient/.test(backgroundImage) && !/^linear-gradient\(to top, rgba\(0, 0, 0, 0\)/.test(backgroundImage),
-    line: textDecorationLine === "underline" && textDecorationColor !== "rgba(0, 0, 0, 0)",
-  };
+  const { backgroundColor, textDecorationLine, textDecorationThickness } = style(text);
+  return [backgroundColor === CLEAR ? "" : "fill", textDecorationLine === "underline" ? textDecorationThickness : ""].join("");
 };
+const POINTS = ["main point", "key point", "detail"];
+
+it("is plain text until the theme has marks", () => {
+  for (const marks of [null, { intensity: "off" }, { shape: "none", intensity: "high" }]) {
+    apply(marks);
+    expect(POINTS.map(painted)).toEqual(["", "", ""]);
+    expect(style("main point").fontWeight).toBe(getComputedStyle(host.querySelector("p")!).fontWeight);
+  }
+});
 
 it("shows ranks by intensity", () => {
   const shown = (intensity: string) => {
-    applyMarkStyle(readMarkStyle({ shape: "plate", intensity }));
-    return ["main point", "key point", "detail"].map((text) => painted(text).fill);
+    apply({ shape: "plate", intensity });
+    return POINTS.map(painted);
   };
-  expect(shown("off")).toEqual([false, false, false]);
-  expect(shown("low")).toEqual([true, false, false]);
-  expect(shown("medium")).toEqual([true, true, false]);
-  expect(shown("high")).toEqual([true, true, true]);
+  expect(shown("low")).toEqual(["fill", "", ""]);
+  expect(shown("medium")).toEqual(["fill", "2px", ""]);
+  expect(shown("high")).toEqual(["fill", "2px", "1px"]);
 });
 
-it("draws each shape its own way and keeps the line height", () => {
+it("draws the conclusion in each shape and keeps the line height", () => {
   const height = () => host.querySelector("p")!.getBoundingClientRect().height;
-  applyMarkStyle(readMarkStyle({ shape: "none", intensity: "high" }));
+  apply(null);
   const plain = height();
-  expect(painted("main point")).toEqual({ fill: false, gradient: false, line: false });
   for (const [shape, expected] of [
-    ["highlighter", { fill: false, gradient: true, line: false }],
-    ["plate", { fill: true, gradient: false, line: false }],
-    ["pill", { fill: true, gradient: false, line: false }],
-    ["underline", { fill: false, gradient: false, line: true }],
+    ["highlighter", "fill"],
+    ["plate", "fill"],
+    ["pill", "fill"],
+    ["underline", "3px"],
+    ["band", ""],
   ] as const) {
-    applyMarkStyle(readMarkStyle({ shape, intensity: "high" }));
-    expect(painted("main point"), shape).toEqual(expected);
+    apply({ shape, intensity: "high" });
+    expect(painted("main point"), shape).toBe(expected);
     expect(height(), shape).toBe(plain);
   }
-  applyMarkStyle(readMarkStyle({ shape: "band", intensity: "low" }));
-  expect(painted("main point").fill).toBe(false);
-  expect(getComputedStyle(host.querySelector('[data-has-mark-rank="1"]')!).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+  expect(getComputedStyle(host.querySelector('[data-has-mark-rank="1"]')!).backgroundColor).not.toBe(CLEAR);
 });
 
-it("uses the theme's colors and ignores unsafe or unknown values", () => {
-  applyMarkStyle(
-    readMarkStyle({ shape: "plate", intensity: "loud", ranks: { 1: "#ff0000", 2: "url(x)" }, tones: { good: "#00ff00" } }),
-  );
-  expect(document.documentElement.dataset.markIntensity).toBe("medium");
-  expect(style("main point").backgroundColor).toMatch(/1 0 0 \/ 0\.22|255, 0, 0, 0\.22/);
-  expect(style("passed").backgroundColor).toMatch(/0 1 0 \/ 0\.14|0, 255, 0, 0\.14/);
-  expect(document.documentElement.style.getPropertyValue("--mark-rank-2")).toBe("");
+it("uses the theme's colors over the stock ones and keeps text readable on a fill", () => {
+  apply({ shape: "plate", intensity: "loud", ranks: { 1: "#ffff00", 2: "url(x)" }, tones: { neutral: "#0000ff" } });
+  expect(document.documentElement.dataset.markIntensity).toBe("low");
+  expect([style("main point").backgroundColor, style("main point").color]).toEqual(["rgb(255, 255, 0)", "rgb(17, 17, 17)"]);
+  expect([style("blocked").backgroundColor, style("blocked").color]).toEqual(["rgb(185, 28, 28)", "rgb(255, 255, 255)"]);
+  apply({ intensity: "medium", tones: { neutral: "#0000ff" } }, "dark");
+  expect(style("key point").textDecorationColor).toBe("rgb(0, 0, 255)");
+  expect(style("blocked").backgroundColor).toBe("rgb(248, 113, 113)");
 });
 
 it("stays visible in Windows High Contrast", async () => {
+  apply({ shape: "band", intensity: "medium" });
   await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }] });
   expect(matchMedia("(forced-colors: active)").matches).toBe(true);
   expect(style("main point").backgroundColor).toBe("rgb(255, 255, 0)");
@@ -90,6 +96,7 @@ it("stays visible in Windows High Contrast", async () => {
 });
 
 it("names a mark for screen readers without adding text to the page", async () => {
+  apply({ intensity: "medium" });
   // The test page is a frame of the runner's page.
   type Frame = { frame: { id: string }; childFrames?: Frame[] };
   const { frameTree } = (await cdp().send("Page.getFrameTree")) as { frameTree: Frame };
