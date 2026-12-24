@@ -34,7 +34,7 @@
   "threadPr.state.closed": "Закрыт",
   "threadPr.state.draft": "Черновик",
   "threadPr.state.merged": "Слит",
-  "threadPr.state.open": "Открыть",
+  "threadPr.state.open": "Открыт",
   "threadPr.stopWatching": "Перестать следить",
   "threadPr.switcherAria": "Связанные пул-реквесты",
   "threadPr.systemBrowserClickHint": "{modifier}+щелчок — открыть в браузере",
@@ -55,5 +55,5 @@
   "threadPr.worst.draft": "Черновик",
   "threadPr.worst.merged": "Слит",
   "threadPr.worst.none": "Нет пул-реквестов",
-  "threadPr.worst.open": "Открыть"
+  "threadPr.worst.open": "Открыт"
 }

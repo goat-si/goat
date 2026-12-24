@@ -1,4 +1,5 @@
 import { useGT } from "gt-react";
+import { useWebT } from "../../i18n/index.ts";
 import type { ScopedThreadRef } from "@goat2/contracts";
 import { resolveAddressBarInput } from "@goat2/shared/preview";
 import { type RefObject, useRef, useState } from "react";
@@ -44,6 +45,7 @@ export interface PreviewAddressBarProps {
 export function PreviewAddressBar(props: PreviewAddressBarProps) {
   const imeForm = useImeSafeFormProps();
   const gt = useGT();
+  const t = useWebT();
   const localInputRef = useRef<HTMLInputElement | null>(null);
   const inputRef = props.inputRef ?? localInputRef;
   const anchorRef = useRef<HTMLDivElement | null>(null);
@@ -59,7 +61,7 @@ export function PreviewAddressBar(props: PreviewAddressBarProps) {
     activeTabId: props.tabId,
     tabs: props.tabs,
     history: props.history,
-  });
+  }, t);
 
   const dismiss = () => {
     setOpen(false);

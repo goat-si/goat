@@ -1,6 +1,5 @@
 import {
-  FULL_ACCESS_OVERRIDE_QUESTION,
-  fullAccessOverrideExplanation,
+  fullAccessOverrideExplanationKey,
 } from "~/lib/threadRequests.ts";
 import { memo } from "react";
 import { type PendingApproval } from "../../session-logic";
@@ -8,6 +7,8 @@ import { InlineButton } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { composerFloatingLayerProps } from "./composerEventScope";
 import { cn } from "~/lib/utils";
+import "../../i18n/groups/threadView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 interface ComposerPendingApprovalPanelProps {
   approval: PendingApproval;
@@ -20,30 +21,31 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
   pendingCount,
   className,
 }: ComposerPendingApprovalPanelProps) {
+  const t = useWebT();
   // GOAT 2: the Codex engine's hook trust notice reads as an app permission; its prompt names the hooks.
   const hooks = String(approval.requestKind) === "codex-hooks";
   const permission = hooks || approval.requestKind === "permission";
   const Detail = hooks || approval.requestKind === "mcp-elicitation" ? "span" : "code";
   const fallbackLabel =
     approval.requestKind === "mcp-elicitation"
-      ? "App access approval"
+      ? t("inbox.approval.mcpElicitation")
       : approval.requestKind === "command"
-        ? "Command approval"
+        ? t("inbox.approval.command")
         : approval.requestKind === "file-read"
-          ? "File read approval"
+          ? t("inbox.approval.fileRead")
           : permission
-            ? "App permission approval"
-            : "File change approval";
+            ? t("inbox.approval.permission")
+            : t("inbox.approval.fileChange");
   const detailAriaLabel =
     approval.requestKind === "mcp-elicitation"
-      ? "App access request"
+      ? t("threadView.approvalAppRequest")
       : approval.requestKind === "command"
-        ? "Command"
+        ? t("threadView.approvalCommand")
         : approval.requestKind === "file-read"
-          ? "File to read"
+          ? t("threadView.approvalFileRead")
           : permission
-            ? "Permission request"
-            : "File change";
+            ? t("threadView.approvalPermission")
+            : t("threadView.approvalFileChange");
 
   return (
     <span
@@ -57,16 +59,16 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
         {approval.fullAccessOverride ? (
           <Popover>
             <PopoverTrigger openOnHover render={<InlineButton tone="muted" />}>
-              {FULL_ACCESS_OVERRIDE_QUESTION}
+              {t("threadView.fullAccessWhy")}
             </PopoverTrigger>
             <PopoverPopup
               {...composerFloatingLayerProps}
-              aria-label={FULL_ACCESS_OVERRIDE_QUESTION}
+              aria-label={t("threadView.fullAccessWhy")}
               tooltipStyle
               side="top"
               className="max-w-[min(22rem,calc(100vw-2rem))] whitespace-normal"
             >
-              {fullAccessOverrideExplanation(approval.fullAccessOverride)}
+              {t(fullAccessOverrideExplanationKey(approval.fullAccessOverride))}
             </PopoverPopup>
           </Popover>
         ) : null}
@@ -86,7 +88,7 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
         tabIndex={0}
       >
         {approval.responseCapability === "not_resumable"
-          ? "Provider process is gone. Interrupt or restart the run to respond."
+          ? t("threadView.approvalProcessGone")
           : approval.detail || fallbackLabel}
       </Detail>
       {approval.reason ? (

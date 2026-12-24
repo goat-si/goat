@@ -62,6 +62,7 @@ import { SettingsScopeProvider } from "./settingsScope.tsx";
 import { SettingsScopeFrame } from "./SettingsScopeFrame.tsx";
 import { LazyRouteLoaded, RootErrorBoundary } from "../components/RootErrorBoundary.tsx";
 import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
+import "./fixedMessages.ts";
 
 // P14-4b: each Settings page is its own chunk (2.9 MB of pages before, parsed whichever page opened). A page whose chunk
 // has not arrived suspends (React.lazy) in the route's Suspense below, which shows the route placeholder and holds back
@@ -348,7 +349,6 @@ export function SettingsRouteContent({
             flexDirection: "column",
             minWidth: 0,
             overflow: "auto",
-            paddingBlock: 28,
           }}
         >
           <SkillsMcpSettingsScreen

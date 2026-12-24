@@ -2,6 +2,7 @@
 // Adapted from GOAT v1 apps/web/src/hooks/useThreadActions.ts (:168-186, :952-971) and
 // apps/web/src/components/Sidebar.tsx (:2307-2312) / useThreadActionMenu.ts (:339-371) (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
 
+import { webT } from "../i18n/index.ts";
 export type ThreadConfirmationAction = "unpin" | "archive" | "delete";
 
 export interface ThreadConfirmationSettings {
@@ -12,7 +13,7 @@ export interface ThreadConfirmationSettings {
 
 export type ConfirmDialogFn = (
   message: string,
-  options?: { readonly variant?: "default" | "destructive"; readonly initialFocus?: "cancel" | "confirm" },
+  options?: { readonly variant?: "default" | "destructive"; readonly initialFocus?: "cancel" | "confirm"; readonly confirmLabel?: string },
 ) => Promise<boolean>;
 
 export function shouldConfirmThreadAction(
@@ -43,46 +44,50 @@ export function threadConfirmationPrompt(
   action: ThreadConfirmationAction,
   title: string,
   context: ThreadDeletePromptContext = {},
-): { readonly message: string; readonly variant: "default" | "destructive" } {
-  const label = title.trim() || "this thread";
+): { readonly message: string; readonly variant: "default" | "destructive"; readonly confirmLabel?: string } {
+  const label = title.trim() || webT("thread.confirm.fallbackTitle");
   const machine = context.machine ? context.machine.name.trim() || context.machine.nodeId : null;
   switch (action) {
     case "unpin":
       return {
-        message: `Unpin thread "${label}"?\nThis will move the thread out of your pinned section.`,
+        message: webT("thread.confirm.unpin", { title: label }),
         variant: "default",
       };
     case "archive":
       return {
-        message: machine ? `Archive thread "${label}" on ${machine}?` : `Archive thread "${label}"?`,
+        message: machine ? webT("thread.confirm.archiveOn", { title: label, machine }) : webT("thread.confirm.archive", { title: label }),
         variant: "default",
       };
     case "delete":
       // Another machine deletes under its own soft-delete setting, which this host does not know; only it can restore.
       if (machine) {
         return {
-          message: `Delete thread "${label}" on ${machine}?\nIt is deleted on ${machine}. Only ${machine} can restore it, from its Recently deleted list if it keeps one.`,
+          message: webT("thread.confirm.deleteOn", { title: label, machine }),
           variant: "destructive",
+          confirmLabel: webT("sidebar.childMenu.delete"),
         };
       }
       // GOAT 1 wording for a host that deletes for good (useThreadActionMenu.ts:365 @ 916b5ccc1b2).
       if (context.softDeleteReceipts === false) {
         return {
-          message: `Delete thread "${label}"?\nThis permanently clears conversation history for this thread.`,
+          message: webT("thread.confirm.deleteForever", { title: label }),
           variant: "destructive",
+          confirmLabel: webT("sidebar.childMenu.delete"),
         };
       }
       // Recovery is promised only when the host said it keeps deleted threads: an older host (no field) or no status
       // yet may run with soft delete off and delete for good.
       if (context.softDeleteReceipts !== true) {
         return {
-          message: `Delete thread "${label}"?\nIt may be deleted permanently: this host has not said whether it keeps deleted threads for 7 days.`,
+          message: webT("thread.confirm.deleteUnknown", { title: label }),
           variant: "destructive",
+          confirmLabel: webT("sidebar.childMenu.delete"),
         };
       }
       return {
-        message: `Delete thread "${label}"?\nYou can restore it from Recently deleted in Settings for 7 days.`,
+        message: webT("thread.confirm.deleteRestorable", { title: label }),
         variant: "destructive",
+        confirmLabel: webT("sidebar.childMenu.delete"),
       };
   }
 }
@@ -115,10 +120,10 @@ export function runWithThreadConfirmation(input: {
     return false;
   }
   inFlight.add(lockKey);
-  const { message, variant } = threadConfirmationPrompt(input.action, input.title, input.deleteContext);
+  const { message, variant, confirmLabel } = threadConfirmationPrompt(input.action, input.title, input.deleteContext);
   try {
     void Promise.resolve(
-      input.confirm(message, variant === "destructive" ? { variant } : undefined),
+      input.confirm(message, variant === "destructive" ? { variant, ...(confirmLabel ? { confirmLabel } : {}) } : undefined),
     ).then(
       (confirmed) => {
         inFlight.delete(lockKey);

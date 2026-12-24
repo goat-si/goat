@@ -10,6 +10,7 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { browseErrorMessage } from "../palette/browse";
 import { addProjectMachineFor } from "../palette/addProjectTarget";
 import { currentPalettePort, palettePortGeneration, subscribePalettePort } from "../palette/palettePort";
+import { useWebT, webT } from "../i18n/index.ts";
 
 const unavailable = new Error("GOAT 2 cannot read workspace files from the UI yet.");
 
@@ -64,7 +65,7 @@ const browseFamily = Atom.family((key: string) =>
     // Lane RP: the New chat's other machine browses its own folders.
     const machine = addProjectMachineFor(target.environmentId);
     if ((target.environmentId !== GOAT2_ENVIRONMENT_ID && machine === null) || port === null) {
-      return AsyncResult.failure(Cause.fail(new Error("This environment is not connected.")));
+      return AsyncResult.failure(Cause.fail(new Error(webT("appError.environmentDisconnected"))));
     }
     void (machine === null
       ? port.browse(target.input.partialPath, target.input.cwd)
@@ -94,7 +95,7 @@ const browseFamily = Atom.family((key: string) =>
         if (!live) return;
         get.setSelf(
           AsyncResult.failure(
-            Cause.fail(error instanceof Error ? error : new Error("Could not browse folders.")),
+            Cause.fail(error instanceof Error ? error : new Error(webT("appError.browseFailed"))),
           ),
         );
       });
@@ -115,13 +116,14 @@ export function useFilesystemReadAccess(environmentId: EnvironmentId | null): {
   readonly isPending: boolean;
   readonly error: string | null;
 } {
+  const t = useWebT();
   const refusal = useSyncExternalStore(
     subscribeBrowseAccessRefusal,
     () => browseAccessRefusal,
     () => null,
   );
   if (environmentId !== GOAT2_ENVIRONMENT_ID && addProjectMachineFor(environmentId) === null) {
-    return { canReadFiles: false, isPending: false, error: "This environment is not connected." };
+    return { canReadFiles: false, isPending: false, error: t("appError.environmentDisconnected") };
   }
   if (refusal !== null) {
     return { canReadFiles: false, isPending: false, error: refusal };

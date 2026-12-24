@@ -183,12 +183,11 @@ describe("a Codex call on v2 by default", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const socket = await call();
     send(socket, golden.withApproval);
-    // The transcript commits in steps of 50 ms.
-    await new Promise((resolve) => setTimeout(resolve, 80));
     const container = document.createElement("div");
     const root = createRoot(container);
     await act(async () => root.render(createElement(LiveActivityCard, { id: "job-1", spin: false, onPreviewThread: vi.fn() })));
-    expect(container.querySelector("[data-live-voice-confirm-text]")?.textContent).toBe(golden.withApproval.payload.approval?.text);
+    // The transcript commits in steps.
+    await vi.waitFor(() => expect(container.querySelector("[data-live-voice-confirm-text]")?.textContent).toBe(golden.withApproval.payload.approval?.text));
     expect(container.querySelector(".goat2-live-act-title")?.textContent).toContain("Release checklist");
     expect(container.querySelector(".goat2-live-act-meta")?.textContent).toBe("Sent after its current work");
     await act(async () => container.querySelector<HTMLButtonElement>("[data-live-voice-confirm-approve]")?.click());

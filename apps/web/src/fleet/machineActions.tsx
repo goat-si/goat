@@ -121,7 +121,7 @@ export function useMachineActions(): MachineActions {
 }
 
 const BUTTON: CSSProperties = {
-  all: "unset", alignItems: "center", backgroundColor: "var(--goat2-surface, #FFFFFF)", borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
+  all: "unset", alignItems: "center", backgroundColor: "var(--goat2-surface, #FFFFFF)", borderRadius: "calc(var(--radius-control) - 2px)", boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
   boxSizing: "border-box", cursor: "pointer", display: "flex", flexShrink: 0, height: 28, paddingInline: 10, ...t(12, 16, INK, 500),
 };
 

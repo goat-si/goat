@@ -89,7 +89,7 @@ export async function fanOutRemoteMemorySettings(
         return {
           ok: false as const,
           label: remote.name,
-          message: res.error?.message || translate("settings.memory.scoped.hostDidNotSave"),
+          message: res.error?.message || translate("common.memoryScopedHostDidNotSave"),
         };
       } catch (error) {
         return {
@@ -322,7 +322,7 @@ export function MemoryRemoteScopeView() {
                   style={{
                     backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)",
                     border: "1px solid var(--goat2-input-border, #D8DADF)",
-                    borderRadius: 7,
+                    borderRadius: "max(1px, calc(var(--radius-control) - 3px))",
                     padding: "5px 28px 5px 10px",
                     ...text(12, INK, 500),
                   }}
@@ -394,7 +394,7 @@ export function MemoryRemoteScopeView() {
                     style={{
                       backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)",
                       border: "1px solid var(--goat2-input-border, #D8DADF)",
-                      borderRadius: 7,
+                      borderRadius: "max(1px, calc(var(--radius-control) - 3px))",
                       padding: "5px 28px 5px 10px",
                       ...text(12, INK, 500),
                     }}

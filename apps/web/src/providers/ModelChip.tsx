@@ -29,7 +29,7 @@ import { cycleSpeed, persisted, resolveEffortTrack, resolveSpeed } from "./effor
 import { ComposerEffortPopover, ModelPicker } from "./deferredModelPicker.ts";
 import { accountIndexOf } from "./accounts.ts";
 import { useDefaultAccounts } from "./accountView.ts";
-import { StatusDot, needsYou } from "./modelPickerStatus.tsx";
+import { StatusDot, setupUnderWay, needsYou } from "./modelPickerStatus.tsx";
 import { InfinityGlyph, SpeedGlyph } from "./composerGlyphs.tsx";
 import "./composerControls.css";
 
@@ -315,7 +315,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const logo = (
     <span data-model-chip-logo="" style={{ alignItems: "center", display: "flex", flexShrink: 0, height: logoSize, justifyContent: "center", position: "relative", width: logoSize }}>
       <Logo icon={entry ? iconOf(entry) : { driver }} size={logoSize} accountIndex={accountIndex} />
-      {chipNeed ? <StatusDot ring={bg} need={chipNeed} /> : null}
+      {chipNeed ? <StatusDot ring={bg} need={chipNeed} underWay={setupUnderWay(entry)} /> : null}
     </span>
   );
   const align = popupAlign ?? (composer ? "end" : "start");
@@ -328,8 +328,8 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   // chip's own box only shrinks: nowrap stays on the trigger, since the panel inside the chip wraps its text.
   const shrinkBox = { minWidth: 0, flexShrink: 1, overflow: "hidden", whiteSpace: "nowrap" } as const;
   const nameStyle = { ...text(13, INK, 500), minWidth: 0, flex: "1 1 auto", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } as const;
-  const shown = selected ? [...(composer ? [] : [entry ? title(entry) : selection.instanceId]), short, ...(!composer && effort ? [effort] : [])].join(" \u00b7 ") : t("welcome.defaults.chooseModel");
   const effortText = translateTrait(effort ?? "", t);
+  const shown = selected ? [...(composer ? [] : [entry ? title(entry) : selection.instanceId]), short, ...(!composer && effort ? [effortText] : [])].join(" \u00b7 ") : t("welcome.defaults.chooseModel");
   // v23 rail: one phrase "⚡ <logo> <model> <effort>"; Persistent shows only ∞ in the effort slot.
   const persistent = persistence?.supported === true && persistence.enabled;
   // While a model change waits for the host, Persistence would be built from the selection before it (C-Gate P2): lock it.
@@ -337,8 +337,8 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const hasComposerEffort = composer && selected !== null && (effort !== null || persistent);
   const speedLabel = speed ? translateTrait(speed.choices[speed.index]?.label ?? "", t) : "";
   const frame = composer
-    ? { alignItems: "center", ...(open ? { backgroundColor: "var(--surface-row-selected, var(--goat2-selected-strong))" } : {}), borderRadius: 7, display: "flex", gap: 5, height: 26, paddingLeft: 4, paddingRight: hasComposerEffort ? 2 : 6 } as const
-    : { alignItems: "center", backgroundColor: bg, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", display: "flex", gap: 6, height: 30, paddingInline: 10 } as const;
+    ? { alignItems: "center", ...(open ? { backgroundColor: "var(--surface-row-selected, var(--goat2-selected-strong))" } : {}), borderRadius: "calc(var(--radius-mark) + 1px)", display: "flex", gap: 5, height: 26, paddingLeft: 4, paddingRight: hasComposerEffort ? 2 : 6 } as const
+    : { alignItems: "center", backgroundColor: bg, borderRadius: "calc(var(--radius-control) - 2px)", boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", display: "flex", gap: 6, height: 30, paddingInline: 10 } as const;
   // A locked chip shows only its reason: Base UI suppresses a parent tooltip over an enabled nested trigger, so the name and
   // speed hints switch off while the chip is locked.
   return (
@@ -392,7 +392,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
             alignItems: "center",
             backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
             border: "1px solid var(--goat2-border, #ECECEC)",
-            borderRadius: 8,
+            borderRadius: "calc(var(--radius-control) - 2px)",
             boxSizing: "border-box",
             display: "inline-flex",
             flexWrap: "wrap",

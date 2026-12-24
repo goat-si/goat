@@ -105,7 +105,9 @@ describe("terminal groups", () => {
     const trayBlock = muxCss.match(/\.goat-mux-terminals\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(trayBlock).not.toContain("border-top");
     expect(trayBlock).toContain("margin: 0 6px 6px;");
-    expect(trayBlock).toContain("border-radius: 8px;");
+    // 6px inside the 14px well: 8px, and still concentric if the well's corner ever changes.
+    expect(trayBlock).toContain("border-radius: calc(var(--well-radius) - 6px);");
+    expect(fs.readFileSync(path.join(import.meta.dirname, "../app.css"), "utf8")).toContain("--well-radius: 14px;");
     expect(trayBlock).toContain("background-color: var(--surface-code-well);");
     expect(trayBlock).toContain("overflow: visible;");
     expect(muxCss).toContain(".goat-mux-terminals-bar:focus-visible");

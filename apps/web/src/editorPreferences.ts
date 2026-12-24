@@ -31,6 +31,7 @@ import {
   shellEnvironment,
   useDesktopAvailableEditors,
 } from "./state/shell";
+import { webT } from "./i18n/index.ts";
 
 const LAST_EDITOR_KEY = "goat:last-editor";
 
@@ -41,7 +42,7 @@ export class PreferredEditorEnvironmentRequiredError extends Schema.TaggedError<
   },
 ) {
   override get message(): string {
-    return `Cannot open ${this.targetPath} because no environment is selected.`;
+    return webT("appError.editorNoEnvironment", { path: this.targetPath });
   }
 }
 
@@ -54,7 +55,10 @@ export class PreferredEditorUnavailableError extends Schema.TaggedError<Preferre
   },
 ) {
   override get message(): string {
-    return `No available editor can open ${this.targetPath} in environment ${this.environmentId}.`;
+    return webT("appError.editorNoneAvailable", {
+      path: this.targetPath,
+      environment: this.environmentId,
+    });
   }
 }
 
@@ -129,7 +133,7 @@ export function useOpenInPreferredEditor(
         Cause.fail(
           new EnvironmentAuthorizationError({
             requiredScope: AuthOrchestrationOperateScope,
-            message: "Cannot open files from a remote machine in a local editor.",
+            message: webT("appError.editorRemoteFile"),
           }),
         ),
       );
@@ -148,7 +152,7 @@ export function useOpenInPreferredEditor(
         Cause.fail(
           new EnvironmentAuthorizationError({
             requiredScope: AuthOrchestrationOperateScope,
-            message: "This connection cannot open an editor on this environment.",
+            message: webT("appError.editorNotAllowed"),
           }),
         ),
       );
@@ -211,6 +215,6 @@ export async function openPathInFavoriteEditor(
   });
   if (result._tag !== "Success") return false;
   const platform = typeof navigator !== "undefined" ? navigator.platform : "";
-  announce(`Opened in ${editorLabelForPlatform(editor, platform)}`);
+  announce(webT("chat.openIn.opened", { editor: editorLabelForPlatform(editor, platform) }));
   return true;
 }

@@ -1,4 +1,4 @@
-import type { LiveTimelineEvent, LiveRole, LiveDeltaMode } from "./types.ts";
+import type { LiveTimelineEvent, LiveRole, LiveDeltaMode } from "../liveTranscript/types.ts";
 
 function part(
   text: string,

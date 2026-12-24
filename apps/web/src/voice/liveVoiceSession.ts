@@ -51,6 +51,7 @@ import {
   LiveVoiceTurnGuard,
   registerLiveVoiceEndpointResetHook,
   resolvePreferredLiveTransport,
+  eventSocketAuthError,
 } from "./liveVoiceCapabilities.ts";
 import {
   adoptAssistantAudioElement,
@@ -698,7 +699,7 @@ async function connectV1(gen: number, base: string, input: StartLiveVoiceInput, 
     const authQuery = await fetchLiveVoiceWsAuthQuery(base);
     if (gen !== activeGeneration) return abandonStarted();
     startedSessionId = null;
-    if (!authQuery) throw new LiveVoiceStartError("not_allowed", "Live voice could not authenticate its event socket.");
+    if (!authQuery) throw eventSocketAuthError();
     // Connected means the event socket is open: a socket that never opens is a failed attempt.
     const socket = await openLiveVoiceSocket(base, `/ws/speech/live/${started.sessionId}`, authQuery);
     if (gen !== activeGeneration) return socket.close();

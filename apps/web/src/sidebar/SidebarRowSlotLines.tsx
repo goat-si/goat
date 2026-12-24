@@ -21,8 +21,9 @@ export default function SidebarRowSlotLines(props: {
       key={line}
       data-sidebar-row-line={line}
       className={cn(
-        "flex min-w-0 items-center gap-1.5",
-        index === 0 ? "min-h-5" : "mt-0.5 min-h-4 text-xs text-secondary-label",
+        // Facts are quiet on every line. The title brings its own ink and size.
+        "flex min-w-0 items-center gap-1.5 text-xs text-secondary-label",
+        index === 0 ? "min-h-5" : "mt-0.5 min-h-4",
         // A line without a value to show takes no height, unless the arrangement keeps it.
         index > 0 && !(line !== "top" && slots.keep.includes(line)) && "[&:not(:has([data-sidebar-row-item]:not(:empty)))]:hidden",
       )}
@@ -39,7 +40,8 @@ export default function SidebarRowSlotLines(props: {
               className={cn(
                 "inline-flex min-w-0 items-center gap-1.5 empty:hidden",
                 item.id === "title" && "flex-[1_1_60%] [&>span]:text-sm",
-                item.id === "title" && item.option === "wrap" && "[&>span]:whitespace-normal [&>span]:text-wrap",
+                // Important, because sidebar.css keeps every row title on one line.
+                item.id === "title" && item.option === "wrap" && "[&>span[dir]]:whitespace-normal! [&>span[dir]]:wrap-anywhere",
               )}
             >
               {props.values[item.id]?.(item.option)}

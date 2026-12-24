@@ -132,7 +132,7 @@ function RoutinesLoadingSkeleton({ label }: { readonly label: string }) {
               style={{
                 width: "38%",
                 height: 16,
-                borderRadius: 6,
+                borderRadius: "var(--radius-mark)",
                 backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
               }}
             />
@@ -140,7 +140,7 @@ function RoutinesLoadingSkeleton({ label }: { readonly label: string }) {
               style={{
                 width: 150,
                 height: 22,
-                borderRadius: 6,
+                borderRadius: "var(--radius-mark)",
                 backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
               }}
             />
@@ -149,7 +149,7 @@ function RoutinesLoadingSkeleton({ label }: { readonly label: string }) {
             style={{
               width: "64%",
               height: 12,
-              borderRadius: 6,
+              borderRadius: "var(--radius-mark)",
               backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
             }}
           />
@@ -234,7 +234,7 @@ function RoutinesSettingsView({
               type="button"
               data-return-banner-back=""
               onClick={returnBanner.onReturn}
-              style={{ ...SECONDARY_BUTTON, display: "inline-flex", alignItems: "center", gap: 6, borderRadius: 8 }}
+              style={{ ...SECONDARY_BUTTON, display: "inline-flex", alignItems: "center", gap: 6, borderRadius: "max(1px, calc(var(--radius-control) - 2px))" }}
             >
               <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M19 12H5m6-6-6 6 6 6" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
@@ -246,7 +246,7 @@ function RoutinesSettingsView({
               data-return-banner-dismiss=""
               aria-label={webT("botSidebar.returnDismiss")}
               onClick={returnBanner.onDismiss}
-              style={{ ...SECONDARY_BUTTON, padding: "5px 7px", borderRadius: 8 }}
+              style={{ ...SECONDARY_BUTTON, padding: "5px 7px", borderRadius: "max(1px, calc(var(--radius-control) - 2px))" }}
             >
               <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
@@ -344,7 +344,7 @@ function RoutinesSettingsView({
         </header>
 
         {defaultsOpen ? (
-          <div data-routines-defaults-sheet="" style={{ border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: 12, overflow: "hidden" }}>
+          <div data-routines-defaults-sheet="" style={{ border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: "var(--radius-row)", overflow: "hidden" }}>
             <RoutinesGlobalSettingsMain embedded />
           </div>
         ) : null}

@@ -44,7 +44,7 @@ describe("new thread machine rows", () => {
     const fleet = { machines: [remote] } as FleetSnapshot;
     const [, live] = newThreadMachineRows(fleet, true, null, "This machine");
     expect(live).toMatchObject({ available: true, running: 0, attention: 0 });
-    expect(machineStatusText(live!, t as never)).toBe("settings.machines.status.online");
+    expect(machineStatusText(live!, t as never)).toBe("common.machinesStatusOnline");
 
     const [, stale] = newThreadMachineRows(fleet, false, null, "This machine");
     expect(stale).toMatchObject({ reconnecting: true, available: false });

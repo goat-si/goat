@@ -64,8 +64,8 @@ person. The inbox still lists parent-routed items, marked "<parent> is handling 
   (`apps/web/src/components/goatBot/GoatBotNeedsYou.tsx`).
 - GOAT 2 card: `openAsks` = the thread's open requests except kind `resend` (store fold). `unread` is separate: the
   newest line not from the person is after `lastReadSeq` (`~/.goat2/ui-state.json`, owner decision 2026-11-29).
-- Visual (PRD `ux.md`): rail shows a black count; the blue dot `#0169CC` marks "needs you" on faces, tiles, rows and
-  inbox rows. See §7 for the open question about unread.
+- Visual (PRD `ux.md`): rail shows a black count; the amber `--signal-needs` dot marks "needs you" on faces, tiles, rows and
+  inbox rows, and the blue `--signal-unread` dot marks unread (`DESIGN.md` §4.3).
 
 ## 6. Notifications (OS)
 
@@ -140,7 +140,8 @@ GOAT 2 Part 2 is local only; remote items come with the remote-machines design.
   without the person, so it is listed and counted like a question, and it docks at the composer of the waiting
   thread. Deliberate difference from v1 (strip + notification only); notification rule unchanged.
 - **O-4 Blue dot = needs you only.** Unread is shown as a bold row/label (v1), never as the blue dot. `bot.md`
-  wording ("unread or decision waiting") is superseded.
+  wording ("unread or decision waiting") is superseded. Superseded itself on 2026-12-24: "needs you" is amber and
+  unread has the blue dot (`DESIGN.md` §4.3).
 - **O-5 Notifications: keep v1 default `needs_you`.** Finished/failed work notifies only with
   `needs_you_and_results`; `off` sends nothing; no notification for the thread the person is looking at.
 

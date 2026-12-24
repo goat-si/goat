@@ -56,6 +56,7 @@ async fn snapshot(ws: &mut Socket) -> LiveV2Snapshot {
 async fn idle(service: &SpeechService) {
     timeout(Duration::from_secs(5), async {
         while service.live_voice().active_session_count() != 0 {
+            // discipline-allow: test-fixed-sleep polls inside a bounded wait
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -332,6 +333,7 @@ async fn a_new_call_replaces_the_owners_held_call_and_no_other() {
             }
             // The host has not read the end of the old socket yet.
             assert_eq!(next.status(), StatusCode::CONFLICT);
+            // discipline-allow: test-fixed-sleep polls inside a bounded wait
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -452,6 +454,7 @@ async fn a_codex_call_outlives_its_sideband_and_ends_with_the_provider_process()
             failed.send(()).unwrap();
         }
     }
+    // discipline-allow: test-fixed-sleep nothing may end the call in this time, and there is no event to wait for
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!running.is_finished());
     // The stream itself ends only with the provider process.

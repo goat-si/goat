@@ -26,7 +26,6 @@ import { flatten, type Point, resample, strokeOutline } from "./svg-path.ts";
 export const RIG_PATH = fileURLToPath(new URL("../rig/face-rig.json", import.meta.url));
 
 const EYE_POINTS = 44;
-const PART_POINTS = 40;
 const OUTLINE_POINTS = 180;
 /** The mouth's stroke in GoatBotFace.tsx and BotFaceV1.tsx. */
 const MOUTH_STROKE = 1.05;
@@ -108,19 +107,84 @@ function sleepingArt(scale: number, mouthScale: number, mouthDrop: number): RigA
 const HEAD_PARTS = flatten(GOAT_HEAD).map((sub) => sub.points);
 if (HEAD_PARTS.length !== 5) throw new Error("GOAT_HEAD must be the face, two ears and two horns");
 
+/** Middle and radius. */
 type Ball = readonly [number, number, number];
-const EAR_BALLS: readonly Ball[] = [[7, 8.9, 1.2], [5.4, 9.8, 1.25], [4, 11.2, 0.95]];
-const HORN_BALLS: readonly Ball[] = [[8.7, 8.2, 0.9], [9.5, 7.1, 1.05], [9.3, 5.6, 0.6], [9.05, 4.1, 0.16]];
 
-function part(side: -1 | 1, ear: boolean, outline: readonly Point[], balls: readonly Ball[], z: number) {
+/** The largest ball inside an outline that touches it at one of its points. */
+function ballAt(outline: readonly Point[], i: number): Ball {
+  const n = outline.length;
+  const at = item(outline, i);
+  const [before, after] = [item(outline, (i + n - 3) % n), item(outline, (i + 3) % n)];
+  const length = Math.hypot(after[0] - before[0], after[1] - before[1]);
+  // The outlines run clockwise on screen, so the inside lies to the right of the way along them.
+  const [inX, inY] = [(before[1] - after[1]) / length, (after[0] - before[0]) / length];
+  let radius = Infinity;
+  for (const [x, y] of outline) {
+    const [dx, dy] = [x - at[0], y - at[1]];
+    const depth = inX * dx + inY * dy;
+    // Its own neighbours lie on the edge too and say nothing.
+    if (dx * dx + dy * dy > 0.04 && depth > 1e-6) radius = Math.min(radius, (dx * dx + dy * dy) / (2 * depth));
+  }
+  return [at[0] + inX * radius, at[1] + inY * radius, radius];
+}
+
+/** A ball and the point of the outline it touches. */
+interface Filling {
+  readonly ball: Ball;
+  readonly touches: Point;
+}
+
+/**
+ * The row of balls that fills a left ear or horn, from its tip to its root in the head. Each touches both sides of the drawn
+ * outline, so the row has the outline's own shape, hollow sides too. The root is hidden at rest. Balls smaller than least grow
+ * there and touch only the edge that shows, so the part has a round end and no thin neck. The
+ * middles are at least step apart.
+ */
+function ballsAlong(outline: readonly Point[], from: Point, to: Point, step: number, least: number): Filling[] {
+  const points = resample(outline, 800, true);
+  const nearest = ([x, y]: Point) => {
+    const far = points.map((p) => Math.hypot(p[0] - x, p[1] - y));
+    return far.indexOf(Math.min(...far));
+  };
+  const [first, last] = [nearest(from), nearest(to)];
+  const count = (last - first + points.length) % points.length;
+  const row: Filling[] = [];
+  for (let k = 0; k <= count; k++) {
+    const i = (first + k) % points.length;
+    const touches = item(points, i);
+    let ball = ballAt(points, i);
+    if (k > count / 2 && ball[2] < least) {
+      const grow = least / ball[2];
+      ball = [touches[0] + (ball[0] - touches[0]) * grow, touches[1] + (ball[1] - touches[1]) * grow, least];
+    }
+    const before = row.at(-1)?.ball;
+    if (before === undefined || k === count || Math.hypot(ball[0] - before[0], ball[1] - before[1]) >= step) row.push({ ball, touches });
+  }
+  return row;
+}
+
+/** An ear hangs down from here, fully from this far out, and the bend starts and ends softly. */
+const EAR_PIVOT: Point = [7.8, 8.9];
+const EAR_FOLD = 3;
+
+const earRow = ballsAlong(item(HEAD_PARTS, 1), [2.76, 11.93], [8.2, 7.09], 0.4, 1.25).map(({ ball, touches }) => {
+  const out = Math.min(1, Math.max(0, (EAR_PIVOT[0] - touches[0]) / EAR_FOLD));
+  return [...ball, out * out * (3 - 2 * out)] as const;
+});
+/** From the root to the tip, the way an ear bends. */
+const EAR_BALLS = earRow.toReversed();
+const hornRow = ballsAlong(item(HEAD_PARTS, 3), [9.2, 3.83], [10.4, 5.65], 0.35, 0).map(({ ball }) => ball);
+/** The point of the tip, the row, and a round trip through the foot of the horn, where it is wider than high. */
+const HORN_BALLS = [[9.02, 3.62, 0.01] as const, ...hornRow, [9.36, 7.2, 1.13] as const, [9.9, 6.43, 0.77] as const, item(hornRow, hornRow.length - 1)].map((ball) => [...ball, 1] as const);
+
+/** Both sides use the left outline, so the head is the same in a mirror. */
+function part(side: -1 | 1, ear: boolean, z: number) {
   const mirror = (x: number) => round(side < 0 ? x : 24 - x);
   return {
     side,
     ear,
-    pivot: ear ? ([mirror(6.9), 8.9] as const) : ([12, 13] as const),
-    points: flat(resample(outline, PART_POINTS, true)),
-    z,
-    balls: balls.map(([x, y, r]) => [mirror(x), y, z, r] as const),
+    pivot: ear ? ([mirror(EAR_PIVOT[0]), EAR_PIVOT[1]] as const) : ([12, 13] as const),
+    balls: (ear ? EAR_BALLS : HORN_BALLS).map(([x, y, r, droop]) => [mirror(x), round(y), z, round(r), round(droop)] as const),
   };
 }
 
@@ -133,14 +197,18 @@ const goat: RigGoat = {
   centre: [12, 13],
   radii: [6.5, 7.1],
   bodyPoints: 96,
-  ballPoints: 32,
+  thickness: 0.8,
   parts: [
-    part(-1, true, item(HEAD_PARTS, 1), EAR_BALLS, -0.1),
-    part(1, true, item(HEAD_PARTS, 2), EAR_BALLS, -0.1),
-    part(-1, false, item(HEAD_PARTS, 3), HORN_BALLS, 0.04),
-    part(1, false, item(HEAD_PARTS, 4), HORN_BALLS, 0.04),
+    part(-1, true, -0.1),
+    part(1, true, -0.1),
+    part(-1, false, 0.04),
+    part(1, false, 0.04),
   ],
-  earReach: 1.6,
+  earReach: 3.4,
+  // Ears hang down by up to 16 degrees at rest and by 30 in a move.
+  fill: [EAR_BALLS.findIndex(([x]) => x < 4.6), EAR_BALLS.findIndex(([x]) => x < 4.15)],
+  fillFrom: 0.28,
+  fillOver: 0.2,
   backDepth: -0.02,
   nearDepth: 0.22,
   nearGain: 2.2,
@@ -176,6 +244,12 @@ function reach(outline: readonly Point[], centre: Point, angle: number): number 
   return best;
 }
 
+/**
+ * The star's eyes lie on a small ball, which squeezes its mouth flat when it looks down, and the notches beside the
+ * clover's stem cut the corners off. Both need the mouth higher up then.
+ */
+const MOUTH_LIFT: Partial<Record<BotShape, number>> = { star: 2.6, clover: 5 };
+
 function member(shape: BotShape): RigMember {
   const { body, eyes: rects } = SHAPES[shape];
   // The apps draw the 40 unit shape with translate(2 0) scale(0.5); an eye rect is 3.2 by 6.6.
@@ -194,8 +268,10 @@ function member(shape: BotShape): RigMember {
     const row = resample(outline, 960, true).filter((p) => Math.abs(p[1] - y) < 0.08).map((p) => p[0]);
     if (row.length > 1) half = Math.min(half, (Math.max(...row) - Math.min(...row)) / 2);
   }
+  const mouthLift = MOUTH_LIFT[shape];
   return {
     eyes,
+    ...(mouthLift === undefined ? {} : { mouthLift }),
     roundScale: 0.89,
     ball: {
       centre: pair([(eyes[0][0] + eyes[1][0]) / 2, eyes[0][1] + 0.35]),

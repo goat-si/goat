@@ -40,5 +40,5 @@ test('thread work summary is localized', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await chooseKorean(page);
   await page.goto('/?fake=1NEM-1');
-  await expect(page.getByText('도구 1개 사용, 파일 1개 변경 및 명령 2개 실행', { exact: true })).toBeVisible();
+  await expect(page.getByText('도구 1개 사용, 파일 1개 변경, 명령 2개 실행', { exact: true })).toBeVisible();
 });

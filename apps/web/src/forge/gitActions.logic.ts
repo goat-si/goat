@@ -94,7 +94,7 @@ export function buildGitActionMenuItems(
 
   const commitItem: GitActionMenuItem = {
     id: "commit",
-    label: webT("settings.developer.commit"),
+    label: webT("common.developerCommit"),
     disabled: !canCommit,
     icon: "commit",
     kind: "open_dialog",
@@ -141,12 +141,12 @@ export function resolveGitQuickAction(
   gitPullSupported = false,
 ): GitQuickAction {
   if (isBusy) {
-    return { label: webT("settings.developer.commit"), disabled: true, kind: "show_hint", hint: webT("forge.inProgress") };
+    return { label: webT("common.developerCommit"), disabled: true, kind: "show_hint", hint: webT("forge.inProgress") };
   }
 
   if (!gitStatus) {
     return {
-      label: webT("settings.developer.commit"),
+      label: webT("common.developerCommit"),
       disabled: true,
       kind: "show_hint",
       hint: webT("forge.statusUnavailable"),
@@ -165,7 +165,7 @@ export function resolveGitQuickAction(
 
   if (!hasBranch) {
     return {
-      label: webT("settings.developer.commit"),
+      label: webT("common.developerCommit"),
       disabled: true,
       kind: "show_hint",
       hint: webT("forge.createRefHint", { kind: singular }),
@@ -174,7 +174,7 @@ export function resolveGitQuickAction(
 
   if (hasChanges) {
     if (isBehind || (!gitStatus.hasUpstream && !hasPrimaryRemote)) {
-      return { label: webT("settings.developer.commit"), disabled: false, kind: "run_action", action: "commit" };
+      return { label: webT("common.developerCommit"), disabled: false, kind: "run_action", action: "commit" };
     }
     if (hasOpenPr || isDefaultRef) {
       return { label: webT("forge.commitPush"), disabled: false, kind: "run_action", action: "commit_push" };
@@ -199,7 +199,7 @@ export function resolveGitQuickAction(
     if (!isAhead) {
       if (hasOpenPr) {
         return {
-          label: webT("settings.developer.commit"),
+          label: webT("common.developerCommit"),
           disabled: true,
           kind: "show_hint",
           hint: webT("forge.branchUpToDate"),
@@ -258,7 +258,7 @@ export function resolveGitQuickAction(
 
   if (hasOpenPr && gitStatus.hasUpstream) {
     return {
-      label: webT("settings.developer.commit"),
+      label: webT("common.developerCommit"),
       disabled: true,
       kind: "show_hint",
       hint: webT("forge.branchUpToDate"),
@@ -275,7 +275,7 @@ export function resolveGitQuickAction(
   }
 
   return {
-    label: webT("settings.developer.commit"),
+    label: webT("common.developerCommit"),
     disabled: true,
     kind: "show_hint",
     hint: webT("forge.branchUpToDate"),

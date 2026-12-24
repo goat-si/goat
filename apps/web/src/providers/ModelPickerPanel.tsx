@@ -36,7 +36,7 @@ import { EffortSlider } from "./EffortSliders.tsx";
 import { FooterDropdown, PersistentButton, shortEffortLabel } from "./composerChoices.tsx";
 import { SpeedGlyph } from "./composerGlyphs.tsx";
 import { effortStepSelection } from "./ComposerEffortPopover.tsx";
-import { needsYou, StatusDot, type NeedsYou } from "./modelPickerStatus.tsx";
+import { needsYou, StatusDot, setupUnderWay, type NeedsYou } from "./modelPickerStatus.tsx";
 import "./composerControls.css";
 
 /** Default choices whose name says nothing on its own: the footer shows the option's name instead. */
@@ -251,7 +251,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
             // v1 ModelPickerSidebar.tsx:149-155: an unavailable provider says why first, then a locked-out one gives the lock's reason.
             <RailButton key={key} railId={key} label={needsYou(p) ? t("providers.modelChip.needsYouLabel", { name }) : matchesProviderLock(p, locked) ? name : lockedProviderReason(p, locked)}
               active={!q && active === key} onClick={() => selectTab(key)}
-              need={needsYou(p)} lockedOut={!matchesProviderLock(p, locked)}
+              need={needsYou(p)} underWay={setupUnderWay(p)} lockedOut={!matchesProviderLock(p, locked)}
               description={needsYou(p) && !matchesProviderLock(p, locked) ? lockedProviderReason(p, locked) : undefined}>
               <Logo icon={iconOf(p)} size={15} />
             </RailButton>
@@ -452,7 +452,7 @@ function Star({ filled, size = 14 }: { filled: boolean; size?: number }) {
  * ModelPickerSidebar.tsx:139-160), unless it needs you: its tab then opens the sign-in panel (owner 2026-11-30). The
  * chosen tab is a tonal tile, with no side bar and no divider line.
  */
-function RailButton({ children, label, active, need = null, lockedOut = false, description, railId, add = false, onClick }: { children: ReactNode; label: string; active: boolean; need?: NeedsYou | null; lockedOut?: boolean; description?: string | undefined; railId?: string; add?: boolean; onClick: () => void }) {
+function RailButton({ children, label, active, need = null, underWay = false, lockedOut = false, description, railId, add = false, onClick }: { children: ReactNode; label: string; active: boolean; need?: NeedsYou | null; underWay?: boolean; lockedOut?: boolean; description?: string | undefined; railId?: string; add?: boolean; onClick: () => void }) {
   const needs = need !== null;
   const ring = active ? "var(--surface-row-selected, var(--goat2-popover-selected))" : "var(--surface-bevel-outer, var(--goat2-surface-muted))";
   const off = lockedOut && !needs;
@@ -461,7 +461,7 @@ function RailButton({ children, label, active, need = null, lockedOut = false, d
       <button type="button" data-rail-btn="" data-rail-add={add ? "" : undefined} aria-pressed={add ? undefined : active} aria-label={label} aria-description={description} aria-disabled={off || undefined} data-locked-out={off ? "" : undefined} data-rail-provider={railId}
         onClick={off ? undefined : onClick} style={{ cursor: off ? "not-allowed" : "pointer", ...(off ? { opacity: 0.5 } : {}) }}>
         <span style={{ alignItems: "center", display: "flex", height: 15, justifyContent: "center", width: 15, ...(needs ? { opacity: 0.55 } : {}) }}>{children}</span>
-        {need ? <StatusDot ring={ring} need={need} corner="tile" /> : null}
+        {need ? <StatusDot ring={ring} need={need} underWay={underWay} corner="tile" /> : null}
       </button>
     </HintTooltip>
   );

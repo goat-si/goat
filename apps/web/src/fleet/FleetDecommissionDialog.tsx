@@ -214,7 +214,7 @@ export function FleetDecommissionDialog({ machineId, machineLabel, record, onReq
               style={{
                 backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle))",
                 border: "1px solid var(--border-subtle, var(--goat2-border))",
-                borderRadius: 10,
+                borderRadius: "var(--radius-control)",
                 display: "flex",
                 flexDirection: "column",
                 gap: 6,

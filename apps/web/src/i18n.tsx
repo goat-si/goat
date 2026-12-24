@@ -17,7 +17,8 @@ export { DEFAULT_LOCALE };
 declare const process: { readonly versions?: { readonly node?: string } } | undefined;
 
 let started = false;
-function ensureStarted() {
+/** Reads the person's language and loads its words, once per page. The boot screen needs it before any V1I18n is there. */
+export function startWebLanguage(): void {
   if (started) return;
   started = true;
   if (typeof process !== "undefined" && Boolean(process.versions?.node)) {
@@ -30,6 +31,6 @@ function ensureStarted() {
 }
 
 export function V1I18n({ children }: { children: ReactNode }) {
-  ensureStarted();
+  startWebLanguage();
   return <I18nProvider>{children}</I18nProvider>;
 }

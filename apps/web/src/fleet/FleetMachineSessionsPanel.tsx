@@ -37,7 +37,7 @@ const QUIET_BUTTON_CLASS =
 const QUIET_BUTTON_STYLE: CSSProperties = {
   alignItems: "center",
   border: "none",
-  borderRadius: 7,
+  borderRadius: "calc(var(--radius-mark) + 1px)",
   boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
   boxSizing: "border-box",
   cursor: "pointer",

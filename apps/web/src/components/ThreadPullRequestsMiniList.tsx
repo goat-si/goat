@@ -9,6 +9,8 @@ import { cn } from "../lib/utils";
 import { PullRequestGlyph, type PullRequestGlyphIcon } from "./pullRequest/pullRequestIcons";
 import { resolvePullRequestState } from "./pullRequest/pullRequestPresentation";
 import { Button } from "./ui/button";
+import "../i18n/groups/threadView.ts";
+import { useWebT } from "../i18n/index.ts";
 
 // Hover previews stay short: rendering hundreds of rows froze the page and
 // filled the screen. The full list lives in the Linked items tab.
@@ -21,9 +23,10 @@ function LinkedItemsOverflow({
   hidden: number;
   onShowAll?: (() => void) | undefined;
 }) {
+  const t = useWebT();
   if (hidden <= 0) return null;
   if (!onShowAll) {
-    return <div className="px-1 pt-1 text-muted-foreground">+{hidden} more</div>;
+    return <div className="px-1 pt-1 text-muted-foreground">{t("threadView.moreCount", { count: hidden })}</div>;
   }
   return (
     <Button
@@ -37,7 +40,7 @@ function LinkedItemsOverflow({
         onShowAll();
       }}
     >
-      +{hidden} more in Linked items
+      {t("threadView.moreLinked", { count: hidden })}
     </Button>
   );
 }
@@ -51,6 +54,7 @@ export function ThreadPullRequestsMiniList({
   onOpenPullRequest?: (event: MouseEvent<HTMLAnchorElement>, url: string) => void;
   onShowAll?: (() => void) | undefined;
 }) {
+  const t = useWebT();
   const lines = pullRequestListLines(
     resolveThreadPullRequestChains(visibleThreadPullRequests(pullRequests)),
   );
@@ -76,7 +80,7 @@ export function ThreadPullRequestsMiniList({
             >
               {line.stack ? (
                 <span className="ml-auto shrink-0 pl-1 text-3xs">
-                  {line.stack.kind === "native" ? "stack" : "chain"} · {line.stack.size}
+                  {line.stack.kind === "native" ? t("threadView.prStack") : t("threadView.prChain")} · {line.stack.size}
                 </span>
               ) : null}
             </ThreadPullRequestMiniListItem>

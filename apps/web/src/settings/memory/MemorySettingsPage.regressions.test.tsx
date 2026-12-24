@@ -147,7 +147,7 @@ describe("Settings > Memory P1/P2 regression proofs", () => {
     expect(container.querySelector("[data-memory-dream-cancel]")).toBeNull();
 
     await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-memory-tab="overview"]')?.click();
+      container.querySelector<HTMLButtonElement>('[data-settings-subpage-back="memory"]')?.click();
       await new Promise((resolve) => setTimeout(resolve, 35));
     });
     expect(container.querySelector("[data-memory-dream-banner]")).toBeNull();

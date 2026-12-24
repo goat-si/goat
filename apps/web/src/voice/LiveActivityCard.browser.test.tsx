@@ -36,12 +36,13 @@ for (const theme of ["light", "dark"] as const) {
     document.documentElement.style.colorScheme = theme;
     resetLiveTimeline({ sessionId: frame.sessionId, epoch: frame.epoch, scopeRevision: frame.scopeRevision });
     dispatchLiveTimeline({ kind: "frame", frame, atMs: liveTimelineNow() });
-    await new Promise((resolve) => setTimeout(resolve, 80));
     host = document.createElement("div");
     host.style.cssText = "width:372px;padding:24px;background:var(--surface-well);color:var(--fg-primary);font:14px system-ui";
     document.body.appendChild(host);
     root = createRoot(host);
     act(() => root?.render(createElement(LiveActivityCard, { id: frame.payload.jobId, spin: false, onPreviewThread: vi.fn() })));
+    // The transcript commits in steps.
+    await expect.poll(() => host?.querySelector("[data-live-voice-confirm-text]")).toBeTruthy();
     const text = host.querySelector<HTMLElement>("[data-live-voice-confirm-text]")!;
     expect(text.textContent).toBe(frame.payload.approval.text);
     expect(text.scrollWidth).toBeLessThanOrEqual(text.clientWidth);

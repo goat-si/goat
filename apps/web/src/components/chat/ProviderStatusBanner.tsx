@@ -8,6 +8,8 @@ import { formatProviderDriverKindLabel } from "../../providerModels";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import "../../i18n/groups/threadView.ts";
+import { useWebT, webT, type WebTranslationKey } from "../../i18n/index.ts";
 
 function getIncompatibleVersion(status: ServerProvider) {
   const compatibility = status.compatibilityAdvisory;
@@ -108,22 +110,29 @@ export function getProviderStatusMessage(status: ServerProvider): string {
   if (status.message) return status.message;
   const providerName = status.displayName?.trim() || formatProviderDriverKindLabel(status.driver);
   if (!status.installed && hasProviderSetup(status)) {
-    return `Open provider setup to install ${formatProviderDriverKindLabel(status.driver)} on this environment.`;
+    return webT("threadView.providerInstall", { name: formatProviderDriverKindLabel(status.driver) });
   }
   if (status.auth.status === "unauthenticated") {
     if (hasProviderSetup(status)) {
       return status.driver === "antigravity"
-        ? "Open provider setup to sign in with Google."
-        : "Open provider setup to sign in.";
+        ? webT("threadView.providerSignInGoogle")
+        : webT("threadView.providerSignIn");
     }
-    return "Sign in via the CLI to authenticate again.";
+    return webT("threadView.providerSignInCli");
   }
   return status.status === "ready"
-    ? "No models are available for this provider."
+    ? webT("threadView.providerNoModels")
     : status.status === "error"
-      ? `${providerName} provider is unavailable.`
-      : `${providerName} provider has limited availability.`;
+      ? webT("threadView.providerUnavailable", { name: providerName })
+      : webT("threadView.providerLimited", { name: providerName });
 }
+
+const DISMISS_KEYS = {
+  error: "threadView.providerDismissError",
+  warning: "threadView.providerDismissWarning",
+  ready: "threadView.providerDismissReady",
+  disabled: "threadView.providerDismissDisabled",
+} as const satisfies Record<ServerProvider["status"], WebTranslationKey>;
 
 export const ProviderStatusBanner = memo(function ProviderStatusBanner({
   environmentId,
@@ -136,6 +145,7 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
   onOpenProviderSetup?: (instanceId: ProviderInstanceId) => void;
   status: ServerProvider | null;
 }) {
+  const t = useWebT();
   const canRefresh = useAtomValue(serverEnvironment.refreshProviders.permissionAtom(environmentId));
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     label: "Refresh provider status",
@@ -164,10 +174,13 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
   const isUnauthenticated = status.status === "error" && status.auth.status === "unauthenticated";
   const incompatible = getIncompatibleVersion(status);
   const title = isUnauthenticated
-    ? `${providerName} is unauthenticated`
+    ? t("threadView.providerUnauthenticated", { name: providerName })
     : incompatible
-      ? `${providerName} ${status.version ?? ""} is ${incompatible.status === "broken" ? "known to be broken" : "unsupported"}`
-      : `${providerName} provider status`;
+      ? t(incompatible.status === "broken" ? "threadView.providerBroken" : "threadView.providerUnsupported", {
+          name: providerName,
+          version: status.version ?? "",
+        })
+      : t("threadView.providerStatus", { name: providerName });
   const message = incompatible?.message ?? getProviderStatusMessage(status);
   const isWarning =
     incompatible?.status !== "broken" && (status.status === "warning" || incompatible !== null);
@@ -191,22 +204,22 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
           </Tooltip>
           {onOpenProviderSetup && hasProviderSetup(status) ? (
             <InlineButton onClick={() => onOpenProviderSetup(status.instanceId)}>
-              Open provider setup
+              {t("threadView.openProviderSetup")}
             </InlineButton>
           ) : null}
           <Button
-            aria-label={`Refresh ${providerName} provider status`}
+            aria-label={t("threadView.providerRefresh", { name: providerName })}
             disabled={!canRefresh || isRefreshing}
             onClick={() => void refresh()}
             size="xs"
             variant="outline"
           >
-            {isRefreshing ? "Refreshing..." : "Refresh"}
+            {isRefreshing ? t("threadView.refreshing") : t("botHome.waits.refresh")}
           </Button>
         </AlertDescription>
         <AlertAction>
           <Button
-            aria-label={`Dismiss ${providerName} provider ${status.status}`}
+            aria-label={t(DISMISS_KEYS[status.status], { name: providerName })}
             onClick={onDismiss}
             size="icon-xs"
             variant="ghost-muted"
