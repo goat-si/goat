@@ -229,6 +229,7 @@ pub(super) fn update_settings_frame(
         pen_impl: None,
         automatic_runtime_updates: None,
         automatic_server_updates: None,
+        automatic_update_window: None,
         computer_use_enabled,
         cua_strict_input_guards: None,
         enable_computer_screen_capture: None,

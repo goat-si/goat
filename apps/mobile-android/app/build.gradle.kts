@@ -344,9 +344,47 @@ val cloudAgentsRequiredUniFfiExports = listOf(
     "func_cloud_agents_step_outcome",
     "func_project_cloud_agents_json",
 )
+// Groups of threads and external jobs (thread_groups_ffi, external_jobs_ffi).
+val threadGroupsRequiredUniFfiExports = listOf(
+    "func_group_summary_parts",
+    "func_initial_cards_page_json",
+    "func_group_page_json",
+    "func_sheet_page_sub_id",
+    "func_mark_group_read_params_json",
+    "func_external_job_detail_params_json",
+    "func_past_jobs_params_json",
+    "func_parse_job_list_json",
+    "constructor_threadgroupshandle_new",
+    "method_threadgroupshandle_apply_frame_json",
+    "method_threadgroupshandle_clear_machine",
+    "method_threadgroupshandle_clear",
+    "method_threadgroupshandle_is_known",
+    "method_threadgroupshandle_thread_groups",
+    "constructor_groupsheethandle_new",
+    "method_groupsheethandle_view",
+    "method_groupsheethandle_begin_load",
+    "method_groupsheethandle_finish_load",
+    "method_groupsheethandle_fail_load",
+    "method_groupsheethandle_upsert",
+    "method_groupsheethandle_remove",
+    "constructor_externaljobshandle_new",
+    "method_externaljobshandle_set_supported",
+    "method_externaljobshandle_is_supported",
+    "method_externaljobshandle_apply_frame_json",
+    "method_externaljobshandle_disconnected",
+    "method_externaljobshandle_active",
+    "method_externaljobshandle_past_total",
+    "method_externaljobshandle_place",
+    "constructor_jobsheethandle_new",
+    "method_jobsheethandle_view",
+    "method_jobsheethandle_begin_refresh",
+    "method_jobsheethandle_begin_more",
+    "method_jobsheethandle_finish_load_json",
+    "method_jobsheethandle_fail_load",
+)
 val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
     remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports +
-    inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports
+    inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports + threadGroupsRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 fun missingWave20UniFfiExports(file: File?): List<String> {
     if (file == null || !file.isFile) return requiredUniFfiExports

@@ -16,7 +16,7 @@
 //!
 //! Pure: no clock, no I/O. The host feeds it what it observed and executes what it returns.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How often a supervisor wakes: busy machines and backoffs are re-checked at this pace
 /// (GOAT 1 `ACTIVATION_INTERVAL`, autoUpdate.ts:30).
@@ -91,6 +91,8 @@ pub struct Memory {
     pub failures: BTreeMap<String, u32>,
     /// No update starts before this time (backoff after a failure).
     pub not_before_ms: u64,
+    /// Server targets whose update already stopped running threads once ([Context::interrupt]).
+    pub interrupted: BTreeSet<String>,
 }
 
 /// The key [Memory::failures] counts a candidate's target under: `<id>@<to version>`.
@@ -117,6 +119,8 @@ pub enum Held {
     /// This target failed recently and waits until then before it is tried again; other targets
     /// of the same machine go on.
     BackingOff { until_ms: u64 },
+    /// It stopped running threads once without taking hold, so it waits until none works.
+    WaitingForIdle,
 }
 
 /// Why nothing runs this round.
@@ -171,6 +175,11 @@ pub struct Context<'a> {
     /// For a Home: threads working on all its Children together; None when any Child's activity
     /// is unknown.
     pub children_busy: Option<u32>,
+    /// This machine is inside the update window its owner opted into
+    /// (goat2-contracts `AutomaticUpdateWindow`): running
+    /// threads no longer hold an update back (#7237), except OpenCodex, whose restart cuts off every
+    /// thread that runs through it, and one in [Memory::interrupted].
+    pub interrupt: bool,
 }
 
 /// Decides one round for this machine.
@@ -187,6 +196,7 @@ pub fn plan_round(
         role,
         home,
         children_busy,
+        interrupt,
     } = *context;
     let mut plan = Plan {
         apply: Vec::new(),
@@ -239,6 +249,21 @@ pub fn plan_round(
     }
     if plan.apply.is_empty() && backing_off.is_empty() {
         return plan;
+    }
+    if interrupt && busy_threads.is_some_and(|threads| threads > 0) {
+        // A version may stop running work once; if it did not take, it waits for idle.
+        let (first, again): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut plan.apply).into_iter().partition(|c| {
+                c.kind != ItemKind::OpenCodex && !memory.interrupted.contains(&target_key(c))
+            });
+        if !first.is_empty() {
+            plan.apply = first;
+            plan.held.extend(backing_off);
+            plan.held
+                .extend(again.into_iter().map(|c| (c, Held::WaitingForIdle)));
+            return plan;
+        }
+        plan.apply = again;
     }
     let only_backing_off = plan.apply.is_empty();
     plan.held.extend(backing_off);

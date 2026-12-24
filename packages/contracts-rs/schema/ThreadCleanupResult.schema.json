@@ -1,0 +1,164 @@
+{
+  "$defs": {
+    "ThreadCleanupFolder": {
+      "description": "A thread's own worktree folder and what exists only there.",
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "changedFiles": {
+          "description": "Changed and new files.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ignoredFiles": {
+          "description": "Ignored files that are no build output, such as a local database.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "unpushedCommits": {
+          "description": "Commits on no remote and no other branch.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unreadable": {
+          "description": "The folder exists but could not be read, so it counts as unsaved.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "changedFiles",
+        "ignoredFiles",
+        "unpushedCommits"
+      ],
+      "type": "object"
+    },
+    "ThreadCleanupItem": {
+      "properties": {
+        "folder": {
+          "$ref": "#/$defs/ThreadCleanupFolder",
+          "description": "Present when the folder holds work that exists nowhere else."
+        },
+        "message": {
+          "description": "The host's own words for a failure.",
+          "type": "string"
+        },
+        "parentThreadId": {
+          "$ref": "#/$defs/ThreadId",
+          "description": "The thread it is directly below. A thread is deletable only once nothing is below it."
+        },
+        "reason": {
+          "$ref": "#/$defs/ThreadCleanupReason"
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/ThreadCleanupState"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "parentThreadId",
+        "title",
+        "seq",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ThreadCleanupReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "running",
+            "needs_you",
+            "queued",
+            "background_work",
+            "never_finished",
+            "pinned",
+            "bot",
+            "moved_elsewhere",
+            "has_kept_child",
+            "changed",
+            "not_below",
+            "unsaved",
+            "not_recoverable"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadCleanupState": {
+      "anyOf": [
+        {
+          "enum": [
+            "deletable",
+            "unsaved",
+            "kept",
+            "deleted",
+            "failed",
+            "not_reached"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The answer of `delete_finished_threads`, children before their parents.",
+  "properties": {
+    "items": {
+      "items": {
+        "$ref": "#/$defs/ThreadCleanupItem"
+      },
+      "type": "array"
+    },
+    "nextCursor": {
+      "$ref": "#/$defs/ThreadId",
+      "description": "More rows follow: ask again with this cursor. Previews only."
+    },
+    "recoverable": {
+      "description": "Deleted threads can be restored for 7 days. False: they are gone for good.",
+      "type": "boolean"
+    },
+    "threadId": {
+      "$ref": "#/$defs/ThreadId"
+    }
+  },
+  "required": [
+    "threadId",
+    "items",
+    "recoverable"
+  ],
+  "title": "ThreadCleanupResult",
+  "type": "object"
+}

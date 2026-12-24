@@ -16,6 +16,9 @@
 //!   which fails with `ENOTDIR`), ordered after parent binds and before nested worktree binds.
 //! - Isolates the network namespace with `--unshare-net` (for `Deny` and `ProxyOnly`), binding
 //!   only the proxy Unix domain socket when `ProxyOnly { proxy_socket: Some(sock) }` is requested.
+//! - Named loopback ports and host lists keep `--unshare-net`: the launcher's network helper reads
+//!   `--info-fd`, opens its listeners inside that namespace and only then lets the program start through
+//!   `--block-fd` ([needs_gate]).
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
@@ -23,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 use crate::credentials::{CredentialMaskKind, unix_credential_targets_for_home_os};
 use crate::error::SandboxError;
-use crate::linux::{SeccompArch, compile_seccomp_plan_for_bwrap};
+use crate::linux::{SeccompArch, SocketRule, compile_seccomp_plan, needs_private_network};
 use crate::policy::{NetworkPolicy, SandboxPolicy, is_unix_absolute};
 use crate::safety_gate::ImmutableSafetyGate;
 use crate::unix_paths::{
@@ -74,6 +77,10 @@ pub enum BwrapFdKind {
         dest: PathBuf,
         read_only: bool,
     },
+    /// Where `bwrap` describes the sandbox it made (`--info-fd <fd>`), for the network helper.
+    ContainerInfo,
+    /// Where `bwrap` waits for the network helper before it starts the program (`--block-fd <fd>`).
+    ContainerGate,
 }
 
 /// One inherited file descriptor binding prepared for `bwrap`.
@@ -110,6 +117,22 @@ pub struct BubblewrapPlan {
     pub unshare_net: bool,
     /// Optional proxy Unix domain socket bind-mounted into the isolated netns.
     pub proxy_socket_bind: Option<PathBuf>,
+}
+
+/// Whether the network helper has to open listeners inside the container before the program starts.
+pub fn needs_gate(network: &NetworkPolicy) -> bool {
+    needs_private_network(network)
+        || matches!(network, NetworkPolicy::ProxyOnly { allow_local_ports, .. } if !allow_local_ports.is_empty())
+}
+
+/// Whether a read path is one the container has a private version of (`--dev`, `--proc`). This machine's own must
+/// not cover it: that would bring back its shared memory and its processes.
+fn is_provided(path: &Path) -> bool {
+    path == Path::new("/dev")
+        || path.starts_with("/proc")
+        || ["null", "zero", "full", "random", "urandom", "tty"]
+            .iter()
+            .any(|device| path == Path::new("/dev").join(device))
 }
 
 #[derive(Debug, Clone)]
@@ -343,14 +366,7 @@ pub fn build_bwrap_plan_for_homes_with_options(
     // Validate network policy fail-closed for Bubblewrap:
     let (unshare_net, proxy_socket_bind) = match &policy.network {
         NetworkPolicy::Deny => (true, None),
-        NetworkPolicy::ProxyOnly {
-            allow_local_ports, ..
-        } if !allow_local_ports.is_empty() => {
-            return Err(SandboxError::EnforcementFailed {
-                stage: "linux_bwrap_network",
-                detail: super::LOCAL_PORTS_NEED_FORWARDER.to_string(),
-            });
-        }
+        network if needs_private_network(network) => (true, None),
         NetworkPolicy::ProxyOnly {
             proxy_port: None,
             proxy_socket: Some(sock),
@@ -386,25 +402,24 @@ pub fn build_bwrap_plan_for_homes_with_options(
                 "proxy_only requires a proxy_socket on Linux".to_string(),
             ));
         }
-        NetworkPolicy::LoopbackOnly { .. } => {
+        NetworkPolicy::LoopbackOnly { .. } | NetworkPolicy::Allowlist { .. } => {
             return Err(SandboxError::EnforcementFailed {
                 stage: "linux_bwrap_network",
-                detail: "Linux Bubblewrap refuses loopback_only; use `deny` or `proxy_only` with a proxy_socket"
-                    .to_string(),
-            });
-        }
-        NetworkPolicy::Allowlist { .. } => {
-            return Err(SandboxError::EnforcementFailed {
-                stage: "linux_bwrap_network",
-                detail: "Linux Bubblewrap refuses host allowlist; use `deny` or `proxy_only` with a proxy_socket"
+                detail: "Linux cannot open every loopback port; name them in `allow_local_ports` or use \
+                         network mode `deny`"
                     .to_string(),
             });
         }
     };
 
-    let restrict_socket_to_unix_stream = proxy_socket_bind.is_some();
-    let seccomp_plan =
-        compile_seccomp_plan_for_bwrap(policy, arch, None, restrict_socket_to_unix_stream);
+    let gated = needs_gate(&policy.network);
+    let sockets = match (proxy_socket_bind.is_some(), gated) {
+        (false, false) => SocketRule::Unrestricted,
+        (true, false) => SocketRule::UnixStream,
+        (false, true) => SocketRule::Tcp,
+        (true, true) => SocketRule::UnixStreamOrTcp,
+    };
+    let seccomp_plan = compile_seccomp_plan(policy, arch, None, sockets, true);
 
     // Normalize read/write paths using raw OS bytes (zero `to_string_lossy`); split nested GOAT
     // worktree write binds so they are mounted AFTER credential masks.
@@ -432,7 +447,7 @@ pub fn build_bwrap_plan_for_homes_with_options(
     let mut seen_reads: BTreeSet<PathBuf> = BTreeSet::new();
     for path in &policy.read_paths {
         let norm = normalize_unix_path_os("read_paths", path)?;
-        if !write_set.contains(&norm) && seen_reads.insert(norm.clone()) {
+        if !is_provided(&norm) && !write_set.contains(&norm) && seen_reads.insert(norm.clone()) {
             let canon = canonicalize_unix_os_path("read_paths", &norm)?;
             read_binds.push(MountSpec {
                 lexical: norm,
@@ -639,6 +654,23 @@ pub fn build_bwrap_plan_for_homes_with_options(
     }
 
     let mut fd_bindings: Vec<BwrapFdBinding> = Vec::new();
+
+    if gated {
+        for (flag, kind) in [
+            ("--info-fd", BwrapFdKind::ContainerInfo),
+            ("--block-fd", BwrapFdKind::ContainerGate),
+        ] {
+            let fd = alloc_bwrap_fd(&mut next_fd, avoid_fd);
+            push_os(&mut args, flag);
+            push_os(&mut args, fd.to_string());
+            fd_bindings.push(BwrapFdBinding {
+                fd,
+                proc_fd_path: proc_self_fd_path(fd)?,
+                kind,
+                payload: Vec::new(),
+            });
+        }
+    }
 
     // Read-only binds first (default-deny: never `--ro-bind / /`).
     for spec in &read_binds {

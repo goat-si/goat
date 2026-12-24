@@ -475,6 +475,57 @@
     "examples": [{ "title": "Delete an owned thread", "args": { "threadId": "thr-1", "confirm": true, "clientRequestId": "delete-thread-1" } }]
   },
   {
+    "path": "thread.delete_finished",
+    "name": "goat_thread_delete_finished",
+    "summary": "List or delete the finished threads below the calling thread",
+    "description": "List every worker and launched thread below the calling thread with what stands in the way of deleting it, or delete the ones you name after a person approves exactly those. Running, waiting and pinned threads and unsaved work are always kept.",
+    "guide": "First call with only clientRequestId: items come children first, 50 per page (pass nextCursor as cursor). Then pass threads (1 to 50 of threadId and seq from that list), confirm:true and a new clientRequestId. Send the same call again once the person approved it. Each thread answers deleted, kept (with a reason), failed or not_reached; send not_reached ones again. A folder with changed files, ignored files or unpushed commits is named and its thread kept: save that work first. Only threads of this machine.",
+    "effect": "destructive",
+    "capability": "threads.launch",
+    "requires": "thread",
+    "hostRoutable": false,
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.list",
+    "annotations": { "title": "Delete finished threads", "idempotentHint": false, "openWorldHint": false },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threads": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "properties": { "threadId": { "type": "string", "minLength": 1 }, "seq": { "type": "integer", "minimum": 0 } },
+            "required": ["threadId", "seq"],
+            "additionalProperties": false
+          }
+        },
+        "confirm": { "type": "boolean" },
+        "cursor": { "type": "string", "minLength": 1 },
+        "clientRequestId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["clientRequestId"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string" },
+        "items": { "type": "array", "items": { "type": "object" } },
+        "nextCursor": { "type": "string" },
+        "recoverable": { "type": "boolean" }
+      },
+      "required": ["threadId", "items", "recoverable"],
+      "additionalProperties": false
+    },
+    "examples": [
+      { "title": "List what is below this thread", "args": { "clientRequestId": "finished-list-1" } },
+      { "title": "Delete two of them", "args": { "threads": [{ "threadId": "thr-1", "seq": 42 }, { "threadId": "thr-2", "seq": 17 }], "confirm": true, "clientRequestId": "finished-delete-1" } }
+    ]
+  },
+  {
     "path": "thread.diff",
     "name": "goat_thread_diff",
     "summary": "Read structured file stats and bounded patch diff for a thread",

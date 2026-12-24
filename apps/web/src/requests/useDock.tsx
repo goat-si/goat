@@ -15,6 +15,8 @@ export interface ComposerDock {
   readonly active: "approval" | "question" | null;
   readonly activeRequestId: string | null;
   readonly drawer: ReactNode;
+  /** Names a request that arrived while another was open (pendingList); always mounted, outside the drawer. */
+  readonly arrival: ReactNode;
   readonly primary: ReactNode;
   readonly placeholder: string | null;
   readonly inputDisabled: boolean;
@@ -53,6 +55,8 @@ export function useComposerDock(input: {
   onOpenComputerUseSettings?: () => void;
   /** Optional locale override for Computer Use dock copy. */
   locale?: WebLocale;
+  /** List every open request in place of the pager (bot chat). */
+  pendingList?: boolean;
   /** Optional handler to implement a proposed plan in a new thread (defaults to forking the active thread). */
   onImplementPlanInNewThread?: () => void;
 }): ComposerDock {
@@ -85,6 +89,7 @@ export function useComposerDock(input: {
       ? { onOpenComputerUseSettings: input.onOpenComputerUseSettings }
       : {}),
     ...(input.locale !== undefined ? { locale: input.locale } : {}),
+    ...(input.pendingList ? { pendingList: true } : {}),
     ...(onImplementPlanInNewThread ? { onImplementPlanInNewThread } : {}),
     renderCodeCellApproval: (meta) => <CodeCellApprovalContext threadId={input.threadId} meta={meta} />,
     resolve: async (body) => {
@@ -122,6 +127,7 @@ export function useComposerDock(input: {
     active: dock.active,
     activeRequestId: dock.activeRequestId,
     drawer,
+    arrival: dock.arrival,
     primary: wrap(dock.primary),
     placeholder: dock.placeholder,
     inputDisabled: dock.inputDisabled,

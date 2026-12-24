@@ -32,8 +32,7 @@ public struct ThreadLauncherCountRollup: Sendable, Equatable, Hashable {
 
 /// Host launch-page cursor & count state per launcher row (RN `launchPages.ts:15-56`, PR #6838 `launch_pages/2`
 /// `crossMachineLaunchChildren`, PR #6404 OPT-19).
-/// Note: Wave-3 Core/FFI wiring connects host `launch_pages/2` & `shell_launcher_counts` into
-/// `ThreadsViewModel.setLaunchPages(_:)` / `setLauncherRollups(_:)` once `Sources/Core/**` FFI lands.
+/// The client fills it from the `card_page` of the first answer (`LaunchedGroupsClient.launchPageTargets`).
 public struct ThreadLaunchPageTarget: Sendable, Equatable, Hashable {
     /// Monotonic pager instance / reconnect generation so auto-read re-arms cleanly on reconnect/reset.
     public let pagerGeneration: UInt64
@@ -48,8 +47,6 @@ public struct ThreadLaunchPageTarget: Sendable, Equatable, Hashable {
     public let hostTotal: Int?
     /// True when the host supports `launch_pages/2` cross-machine launcher rollups (`crossMachineLaunchChildren`).
     public let crossMachineLaunchChildren: Bool
-    public let loading: Bool
-    public let failed: Bool
 
     public init(
         pagerGeneration: UInt64 = 0,
@@ -58,9 +55,7 @@ public struct ThreadLaunchPageTarget: Sendable, Equatable, Hashable {
         beforeCursor: String? = nil,
         unsent: Int,
         hostTotal: Int? = nil,
-        crossMachineLaunchChildren: Bool = false,
-        loading: Bool = false,
-        failed: Bool = false
+        crossMachineLaunchChildren: Bool = false
     ) {
         self.pagerGeneration = pagerGeneration
         self.parentID = parentID
@@ -69,23 +64,8 @@ public struct ThreadLaunchPageTarget: Sendable, Equatable, Hashable {
         self.unsent = max(0, unsent)
         self.hostTotal = hostTotal.map { max(0, $0) }
         self.crossMachineLaunchChildren = crossMachineLaunchChildren
-        self.loading = loading
-        self.failed = failed
     }
 
-    public func withStatus(loading: Bool, failed: Bool) -> ThreadLaunchPageTarget {
-        ThreadLaunchPageTarget(
-            pagerGeneration: pagerGeneration,
-            parentID: parentID,
-            machineID: machineID,
-            beforeCursor: beforeCursor,
-            unsent: unsent,
-            hostTotal: hostTotal,
-            crossMachineLaunchChildren: crossMachineLaunchChildren,
-            loading: loading,
-            failed: failed
-        )
-    }
 }
 
 /// Counts of children belonging to a launcher that unfolded into top-level rows (pinned, detached,
@@ -268,114 +248,6 @@ public enum ThreadLaunchPageResolver {
         return (summary, true, totalCount, resolved.hostUnsent)
     }
 
-    /// RN `opensWithLaunchRead` (`launchPages.ts:66-71`): opening/viewing an expanded group reads from the host
-    /// only while fewer than one 25-row page is available locally (loaded or in SQLite/cache rollup).
-    public static func opensWithLaunchRead(loaded: Int, sqliteTotal: Int? = nil) -> Bool {
-        max(max(0, loaded), max(0, sqliteTotal ?? 0)) < LaunchFoldConstants.page
-    }
-
-    /// RN `expandedGroupsNeedingInitialRead` (`launchPages.ts:74-96`): already-expanded groups (saved preference
-    /// or route-revealed) that still hold fewer than one 25-row page locally and have a ready host target.
-    public static func expandedGroupsNeedingInitialRead(
-        items: [ThreadListItem],
-        targets: [String: ThreadLaunchPageTarget],
-        rollups: [String: ThreadLauncherCountRollup] = [:],
-        unfoldedCounts: [String: Int] = [:],
-        unfoldedEscapedCounts: [String: Int] = [:]
-    ) -> [ThreadLaunchPageTarget] {
-        guard !items.isEmpty, !targets.isEmpty else { return [] }
-        var pending: [ThreadLaunchPageTarget] = []
-        for item in items {
-            guard case .launchGroup(let group) = item, group.expanded else { continue }
-            let sqliteTotal: Int? = rollups[group.parentID].map { rollup in
-                let sub = rollup.includesPinnedOrDetached
-                    ? (unfoldedCounts[group.parentID] ?? 0)
-                    : (unfoldedEscapedCounts[group.parentID] ?? 0)
-                return max(0, rollup.totalCards - max(0, sub))
-            }
-            guard opensWithLaunchRead(loaded: group.loadedCount, sqliteTotal: sqliteTotal),
-                  let target = targets[group.parentID],
-                  target.unsent > 0,
-                  !target.loading,
-                  !target.failed else {
-                continue
-            }
-            pending.append(target)
-        }
-        return pending
-    }
-}
-
-/// Tracks per-pager-instance single-shot initial auto-reads for saved/route-expanded launch groups
-/// (OPT-19 `usePagedThreadList.ts:102-136` + Round 2 reconnect/reset re-arm without failure loops).
-public struct ThreadLaunchGroupAutoReadTracker: Sendable, Equatable {
-    private struct GroupState: Equatable, Sendable {
-        var pagerGeneration: UInt64
-        var failed: Bool
-    }
-
-    private var stateByGroup: [String: GroupState] = [:]
-
-    public init() {}
-
-    /// Marks a manually toggled group as collapsed (clearing its auto-read guard) or expanded (recording current pager).
-    public mutating func noteToggle(parentID: String, willExpand: Bool, target: ThreadLaunchPageTarget?) {
-        if !willExpand {
-            stateByGroup.removeValue(forKey: parentID)
-            return
-        }
-        if let target {
-            stateByGroup[parentID] = GroupState(pagerGeneration: target.pagerGeneration, failed: target.failed)
-        }
-    }
-
-    /// Computes which expanded launch groups should dispatch ONE initial child-page read right now.
-    public mutating func nextReadsToDispatch(
-        visible: Bool,
-        items: [ThreadListItem],
-        targets: [String: ThreadLaunchPageTarget],
-        rollups: [String: ThreadLauncherCountRollup] = [:],
-        unfoldedCounts: [String: Int] = [:],
-        unfoldedEscapedCounts: [String: Int] = [:]
-    ) -> [ThreadLaunchPageTarget] {
-        var expandedKeys = Set<String>()
-        for item in items {
-            if case .launchGroup(let group) = item, group.expanded {
-                expandedKeys.insert(group.parentID)
-            }
-        }
-        for (groupKey, existing) in stateByGroup {
-            guard expandedKeys.contains(groupKey), let target = targets[groupKey] else {
-                stateByGroup.removeValue(forKey: groupKey)
-                continue
-            }
-            if target.failed {
-                stateByGroup[groupKey] = GroupState(pagerGeneration: existing.pagerGeneration, failed: true)
-            } else if existing.failed {
-                // Target reset after failure on the same pager instance: re-arm one fresh read.
-                stateByGroup.removeValue(forKey: groupKey)
-            }
-        }
-
-        guard visible else { return [] }
-        let candidates = ThreadLaunchPageResolver.expandedGroupsNeedingInitialRead(
-            items: items,
-            targets: targets,
-            rollups: rollups,
-            unfoldedCounts: unfoldedCounts,
-            unfoldedEscapedCounts: unfoldedEscapedCounts
-        )
-        var toDispatch: [ThreadLaunchPageTarget] = []
-        for target in candidates {
-            if let existing = stateByGroup[target.parentID],
-               existing.pagerGeneration == target.pagerGeneration {
-                continue
-            }
-            stateByGroup[target.parentID] = GroupState(pagerGeneration: target.pagerGeneration, failed: false)
-            toDispatch.append(target)
-        }
-        return toDispatch
-    }
 }
 
 extension ThreadsViewModel {
@@ -408,18 +280,6 @@ extension ThreadsViewModel {
         } catch {
             guard generation == projectCatalogGeneration else { return }
         }
-    }
-
-    /// Computes pending single-shot initial host child reads for visible saved/route-expanded launch groups (OPT-19).
-    public func nextLaunchGroupInitialReads(visible: Bool, layout: ThreadListLayout) -> [ThreadLaunchPageTarget] {
-        launchGroupAutoReadTracker.nextReadsToDispatch(
-            visible: visible,
-            items: layout.items,
-            targets: launchPages,
-            rollups: effectiveLauncherRollups,
-            unfoldedCounts: layout.unfoldedCountsByParentID,
-            unfoldedEscapedCounts: layout.unfoldedEscapedCountsByParentID
-        )
     }
 
     nonisolated static func mergeLauncherRollups(

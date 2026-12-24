@@ -967,6 +967,7 @@ impl_fake_host! {
             "project.clone" => "project.clone",
             "project.delete" => "project.delete",
             "thread.delete" => "thread.delete",
+            "thread.delete_finished" => "thread.delete_finished",
             "thread.diff" => "thread.diff",
             "queue.promote_to_steer" => "queue.promote_to_steer",
             _ => return None,

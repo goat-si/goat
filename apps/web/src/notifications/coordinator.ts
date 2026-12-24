@@ -17,7 +17,7 @@
 //   reconnect resumes after the newest sequence seen, and the history a cursorless subscription replays alerts only for
 //   events that happened after the coordinator started. What the host feed does not cover keeps the card rules: relayed
 //   bots on other machines, deeper workers, a bot's own failed run, and every bot alert on a host without the feed.
-import { DEFAULT_HOST_NOTIFICATION_SETTINGS, isMutedByQuietHours } from "@goat2/client";
+import { agentAlertScopeOf, DEFAULT_HOST_NOTIFICATION_SETTINGS, isMutedByQuietHours, ownedAlertLineage } from "@goat2/client";
 import type { HostNotificationSettings } from "@goat2/contracts-rs";
 import { webT } from "../i18n/index.ts";
 import { cardsSettled } from "../host/store.ts";
@@ -217,27 +217,6 @@ const NO_ATTENTION_EVENT: ReadonlySet<string> = new Set(["resend", "usage_limit"
 const ATTENTION_KINDS: ReadonlySet<string> = new Set<BotAttentionKind>(["question", "approval", "sign_in", "failed", "finished"]);
 const isAttentionKind = (kind: string): kind is BotAttentionKind => ATTENTION_KINDS.has(kind);
 
-export function ownedNotificationLineage(id: string, cards: Readonly<Record<string, ThreadCard>>, bots: Readonly<Record<string, BotProfile>>): boolean {
-  const pending = [id];
-  const seen = new Set<string>();
-  while (pending.length) {
-    const current = pending.pop();
-    if (current === undefined) return false;
-    if (seen.has(current)) continue;
-    seen.add(current);
-    if (seen.size > 1024 || /^thr_(slack|discord|telegram)_/.test(current)) return false;
-    const card = cards[current];
-    if (!card || card.machine || (card.launchedBy && card.launchedBy.environmentId !== null)) return false;
-    const bot = card.botId != null ? bots[card.botId] : Object.values(bots).find((b) => b.sessionThreadId === current || b.chatTabs?.some((tab) => tab.threadId === current));
-    if (bot ? (bot.trustOrigin !== undefined && bot.trustOrigin !== "local_owner") || bot.archivedAt != null : card.botId != null || card.kind === "bot") return false;
-    if (card.parent) pending.push(card.parent.threadId);
-    if (card.launchedBy) pending.push(card.launchedBy.threadId);
-    if (card.sideChatOf != null) pending.push(card.sideChatOf);
-    if (card.forkedFrom) pending.push(card.forkedFrom.threadId);
-  }
-  return true;
-}
-
 /**
  * #5671: a card the coordinator sees for the first time is a thread it watched being born when this host made it after
  * the coordinator's first live look (one clock on the desktop; a remote host's clock behind ours only keeps the old
@@ -387,9 +366,9 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   const lastRunDurationMs = new Map<string, number>();
   const readHostNotifications = () => deps.hostNotifications?.() ?? DEFAULT_HOST_NOTIFICATION_SETTINGS;
   const scopeAllows = (id: string) => {
-    if (readHostNotifications().agentScope !== "owned_agents_only") return true;
+    if (agentAlertScopeOf(readHostNotifications()) === "all") return true;
     const { cards, bots } = source.getSnapshot().state;
-    return ownedNotificationLineage(id, cards, bots);
+    return ownedAlertLineage(id, cards, bots);
   };
   const quietMuted = (kind: "needs_you" | "bot_reply" | "turn_completed" | "turn_failed") =>
     isMutedByQuietHours(readHostNotifications(), kind, new Date(env.now()));
@@ -598,7 +577,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     const results: Array<{ readonly event: AttentionBatch["events"][number]; readonly kind: BotAttentionKind }> = [];
     for (const event of batch.events) {
       if (!scopeAllows(event.threadId)) continue;
-      if (readHostNotifications().agentScope === "owned_agents_only") {
+      if (agentAlertScopeOf(readHostNotifications()) === "owned_only") {
         const bot = source.getSnapshot().state.bots[event.botId];
         if (!bot || (bot.trustOrigin !== undefined && bot.trustOrigin !== "local_owner") || bot.archivedAt != null) continue;
       }

@@ -15,6 +15,7 @@ use serde_json::value::RawValue;
 
 use crate::error::redact_error_message;
 use crate::rpc_ffi::FfiRpcErrorPayload;
+use crate::thread_groups_ffi::SHEET_SUB_ID_PREFIX;
 
 use super::parser_cards::{
     LogLineFields, decode_log_line_fields, extract_machine_id, format_rfc3339_utc_ms,
@@ -260,11 +261,19 @@ impl<'a> FrameEnvelope<'a> {
         (error_code, error_message)
     }
 
+    /// Whether the frame answers a page of an open sheet, whose cards are not part of the saved list.
+    fn is_for_sheet(&self) -> bool {
+        raw_cow_str(self.sub_id).is_some_and(|id| id.starts_with(SHEET_SUB_ID_PREFIX))
+    }
+
     /// Decode this peeked envelope into a typed [`ParsedPipelineFrame`] with zero full-frame
     /// `serde_json::Value` DOM allocation.
     pub(crate) fn decode_pipeline_frame(&self, raw_json: &str) -> ParsedPipelineFrame {
         let kind = self.kind_str();
         match kind.as_ref() {
+            "card_changed" | "cards_changed" if self.is_for_sheet() => ParsedPipelineFrame::Other {
+                frame_type: kind.into_owned(),
+            },
             "text_append" => {
                 let Some(thread_id) = raw_non_empty_str(self.thread_id) else {
                     return ParsedPipelineFrame::Other {

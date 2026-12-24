@@ -41,6 +41,8 @@ export const HOST_SETTINGS_ABSENT_BY_DEFAULT = [
   "claudeOAuthUsageChecks",
   // Left out of the settings feed while empty (#6330; a host that keeps stars says so in phone_hello).
   "modelFavorites",
+  // Left out while automatic updates always wait for running threads (#7237).
+  "automaticUpdateWindow",
   // Labs: left out while rust, the host's default since Pen Rust Phase 4b; absent reads as rust.
   "penImpl",
 ] as const;

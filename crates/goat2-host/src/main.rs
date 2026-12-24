@@ -26,9 +26,11 @@ fn main() {
         std::process::exit(code);
     }
 
-    // Also `goat2-host --speech-worker <engine dir>`: the speech engine, one process per dictation.
+    // Also `goat2-host --speech-worker <engine dir>`: the speech engine, one process per dictation;
+    // and `goat2-host --document-text-worker <format>`: the text of one file, for thread search.
     if let Some(code) = goat2_host_kit::swap_exchange::maybe_run_from_args()
         .or_else(goat2_host_speech::worker::maybe_run_from_args)
+        .or_else(goat2_host_search::documents::worker::maybe_run_from_args)
     {
         std::process::exit(code);
     }
@@ -258,6 +260,7 @@ fn main() {
     // stopped when idle, so ONNX Runtime memory never stays in this process.
     goat2_host_memory::embed_helper::install_self_exec_worker();
     goat2_host_speech::install_self_exec_worker();
+    goat2_host_search::documents::install_self_exec_worker();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .on_thread_start(user_initiated_qos)

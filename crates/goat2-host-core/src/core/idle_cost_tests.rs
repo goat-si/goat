@@ -144,6 +144,50 @@ async fn status_with_a_pinned_text_model_prepares_no_other_provider_home() {
     assert!(!home.exists(), "status prepared a provider it did not need");
     pin("gone");
     assert!(crate::git_text::ready(&host), "a fallback answers");
+    assert!(!home.exists(), "asking the fallbacks prepared a home");
+}
+
+/// A running turn asks after every streamed event whether its engine can take a steer. The answer
+/// makes and re-protects no folder.
+#[tokio::test]
+async fn asking_whether_an_engine_steers_prepares_no_provider_home() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("provider-instances.json"),
+        serde_json::json!([
+            { "instanceId": "codex", "driver": "codex", "enabled": true },
+            { "instanceId": "codex-2", "driver": "codex", "enabled": true },
+            { "instanceId": "codex-3", "driver": "codex", "enabled": false }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let (host, store) = open(dir.path(), None);
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    host.providers_ready(Duration::from_secs(10))
+        .await
+        .expect("the first provider list");
+    let id = threads(&store, 1).remove(0);
+    let mut card = store.card(&id).unwrap();
+    let home = dir.path().join("provider-homes").join("codex-2");
+    let _ = std::fs::remove_dir_all(&home);
+    let steers = |card: &goat2_contracts::ThreadCard| crate::bot::engine_steers(&host, card);
+    card.engine.provider_instance_id = "codex".into();
+    let default_steers = steers(&card);
+    card.engine.provider_instance_id = "codex-2".into();
+    for _ in 0..1_000 {
+        assert_eq!(steers(&card), default_steers, "one driver, one answer");
+    }
+    assert!(!home.exists(), "a question prepared the provider's home");
+    for refused in ["codex-3", "gone"] {
+        card.engine.provider_instance_id = refused.into();
+        assert!(!steers(&card), "{refused} cannot start");
+    }
+    // The start itself still prepares it.
+    let start = host.inner.providers.factory_for_start("codex-2");
+    assert!(start.is_ok());
+    assert!(home.is_dir());
 }
 
 #[tokio::test(start_paused = true)]

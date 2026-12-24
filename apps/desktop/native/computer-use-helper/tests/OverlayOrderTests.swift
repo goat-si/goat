@@ -354,6 +354,20 @@ struct OverlayOrderTests {
           false)
       }
 
+      // A staged window's border stays while the agent thinks; any other one still fades after 2 s.
+      for (hold, expected) in [(true, OverlayFollowPhase.active), (false, .resting)] {
+        var holdReducer = OverlayCommandReducer()
+        let held = holdReducer.apply([
+          "op": "show", "windowId": 7, "phase": "resting", "identity": ownerDict(gen: 1, seq: 1),
+          "showBorder": true, "hold": hold,
+        ])
+        if case let .show(plan) = held {
+          check("a resting show with hold \(hold) follows as \(expected)", plan.followPhase == expected)
+        } else {
+          check("a resting show with hold \(hold) is drawn", false)
+        }
+      }
+
       // 8. Unscoped host safety hides (human_input / screen_locked) hide immediately and reset
       //    the reducer so a fresh session/generation can draw after resume.
       var safetyReducer = OverlayCommandReducer()

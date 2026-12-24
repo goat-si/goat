@@ -152,6 +152,8 @@ pub fn max_live_secret_len() -> usize {
 /// arbitrary chunk boundaries from leaking before masking.
 pub struct StreamingRedactor {
     buf: String,
+    /// Text was emitted: the buffer no longer starts where the stream does.
+    emitted: bool,
     min_hold_back: usize,
 }
 
@@ -161,6 +163,7 @@ impl StreamingRedactor {
     pub fn new(min_hold_back: usize) -> Self {
         Self {
             buf: String::new(),
+            emitted: false,
             min_hold_back,
         }
     }
@@ -176,7 +179,7 @@ impl StreamingRedactor {
         if self.buf.len() <= hold_back {
             return String::new();
         }
-        let redacted = crate::redact_text(&self.buf);
+        let redacted = crate::redact_stream_buffer(&self.buf, self.edges(false));
         if redacted.len() <= hold_back {
             self.buf = redacted;
             return String::new();
@@ -187,7 +190,16 @@ impl StreamingRedactor {
         }
         let emit = redacted[..split_at].to_owned();
         self.buf = redacted[split_at..].to_owned();
+        self.emitted |= !emit.is_empty();
         emit
+    }
+
+    /// A token at an edge of the buffer that is not the stream's may go on beyond it.
+    fn edges(&self, last: bool) -> crate::cards::TextEdges {
+        crate::cards::TextEdges {
+            start: !self.emitted,
+            end: last,
+        }
     }
 
     /// Flushes and redacts all remaining buffered bytes at end-of-stream.
@@ -195,7 +207,7 @@ impl StreamingRedactor {
         if self.buf.is_empty() {
             String::new()
         } else {
-            crate::redact_text(&self.buf)
+            crate::redact_stream_buffer(&self.buf, self.edges(true))
         }
     }
 }

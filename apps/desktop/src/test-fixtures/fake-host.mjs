@@ -48,6 +48,7 @@
 //   FAKE_HOST_STOP_IDLE_BUSY  stop-if-idle answers 409 busy with this count (work started after the
 //                             app's proof saw none)
 //   POST /lifecycle/stop      as goat2-host: accepted in every state; FAKE_HOST_STOP_LOG appends a line per request
+//   FAKE_HOST_INSTALLING=1    /lifecycle/stop is refused when nobody watches (x-goat-unattended), as goat2-host while it installs
 //   FAKE_HOST_HEALTH_FAIL_AFTER_READY=1  the second /health request gets no answer (a loaded machine)
 //   FAKE_HOST_STOP_REPLY_LOST=1  /lifecycle/stop is accepted but its connection drops
 //   FAKE_HOST_IDENTITY        identity written to an app-owned host.json instead of the real one
@@ -223,6 +224,10 @@ const server = createServer((req, res) => {
     }
     if (req.method === "POST" && req.url === "/lifecycle/stop") {
       // As goat2-host's explicit stop: accepted in every state, also with work running.
+      if (process.env.FAKE_HOST_INSTALLING === "1" && req.headers["x-goat-unattended"] === "1") {
+        res.writeHead(409, { "content-type": "application/json" });
+        return void res.end(JSON.stringify({ refused: "installing" }));
+      }
       if (process.env.FAKE_HOST_STOP_LOG) appendFileSync(process.env.FAKE_HOST_STOP_LOG, "stop\n");
       stopping = true;
       releasedForUpdate = false;

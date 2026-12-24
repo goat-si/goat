@@ -17,6 +17,28 @@
       ],
       "type": "string"
     },
+    "AutomaticUpdateWindow": {
+      "description": "Minutes of the day in the machine's own local time. The end is not part of it, and one before\nthe start is on the next day.",
+      "properties": {
+        "endMinute": {
+          "format": "uint16",
+          "maximum": 1439,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "startMinute": {
+          "format": "uint16",
+          "maximum": 1439,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "startMinute",
+        "endMinute"
+      ],
+      "type": "object"
+    },
     "CursorNameLabel": {
       "description": "When the bot name badge is shown beside the agent cursor.",
       "oneOf": [
@@ -168,6 +190,10 @@
           "default": true,
           "description": "This machine's GOAT 2 server updates on its own, on this build's channel, while idle (S3;\nv1 `automaticServerUpdates`, settings.ts:1219, default true). The desktop app updates\nitself. An OpenCodex Child follows its Home's switch.",
           "type": "boolean"
+        },
+        "automaticUpdateWindow": {
+          "$ref": "#/$defs/AutomaticUpdateWindow",
+          "description": "The daily time at which automatic updates stop waiting for running threads and stop them\n(#7237). None, the default, always waits. A person's setting."
         },
         "blockedBrowserHosts": {
           "default": [],

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Threads that a thread or an external job started: their line in the list and their sheets. -->
+<resources>
+    <plurals name="launched_threads">
+        <item quantity="other">スレッド %1$s件</item>
+    </plurals>
+    <plurals name="launched_needs_you">
+        <item quantity="other">要対応 %1$s件</item>
+    </plurals>
+    <string name="launched_running">実行中 %1$s件</string>
+    <string name="launched_unread">未読 %1$s件</string>
+    <string name="launched_job">ジョブ</string>
+    <string name="launched_open_threads">スレッドを表示</string>
+    <string name="launched_open_job">ジョブを表示</string>
+    <string name="launched_filter_running">実行中</string>
+    <string name="launched_filter_unread">未読</string>
+    <string name="launched_filter_all">すべて</string>
+    <string name="launched_empty_running">実行中のスレッドはありません。</string>
+    <string name="launched_empty_unread">未読のスレッドはありません。</string>
+    <string name="launched_empty_all">スレッドはまだありません。</string>
+    <string name="launched_loading">スレッドを読み込み中</string>
+    <string name="launched_load_failed">スレッドを読み込めませんでした。</string>
+    <string name="launched_status_needs_you">要対応</string>
+    <string name="launched_status_failed">失敗</string>
+    <string name="launched_status_done">完了</string>
+    <string name="launched_completed">完了済み</string>
+    <string name="launched_more_active">ここに表示されていない実行中のスレッドがあります。</string>
+    <plurals name="launched_past_jobs">
+        <item quantity="other">過去のジョブ %1$s件</item>
+    </plurals>
+    <string name="launched_past_title">過去のジョブ</string>
+    <string name="launched_past_empty">過去のジョブはありません。</string>
+    <string name="launched_open_past_jobs">過去のジョブを表示</string>
+    <string name="launched_jobs_loading">ジョブを読み込み中</string>
+    <string name="launched_jobs_load_failed">ジョブを読み込めませんでした。</string>
+</resources>
