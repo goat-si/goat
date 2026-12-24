@@ -57,6 +57,8 @@ public final class ThreadDetailViewModel {
     public internal(set) var isLoadingOlderHistory: Bool = false
     public internal(set) var olderHistoryError: String?
     @ObservationIgnored var olderPages = ThreadOlderPagesState()
+    /// Keeps the lines of this thread on the device as long as this screen has them.
+    @ObservationIgnored var historyHold: ThreadHistoryHold?
     public internal(set) var inFlightOutboxIDs: Set<String> = []
     public internal(set) var inFlightDecisionIDs: Set<String> = []
     /// Approval requests the host reported as no longer open (settled on another device or closed by the agent).

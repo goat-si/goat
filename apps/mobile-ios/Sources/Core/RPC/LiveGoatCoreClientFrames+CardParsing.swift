@@ -73,7 +73,8 @@ extension LiveGoatCoreClientFrames {
                 isQueuedOnHost: parsedLife.isQueuedOnHost, needsYouAtMs: parsedLife.needsYouAtMs, latestFailedAtMs: parsedLife.latestFailedAtMs,
                 latestUserMessageAtMs: parsedLife.latestUserMessageAtMs, latestRunCompletedAtMs: parsedLife.latestRunCompletedAtMs,
                 updatedAtMs: parsedLife.updatedAtMs, branch: parsedLife.branch, remoteMachineNodeID: nil, remoteMachineName: nil,
-                autoSettleDisabled: parsedLife.autoSettleDisabled, providerInstanceID: parsedLife.providerInstanceID
+                autoSettleDisabled: parsedLife.autoSettleDisabled, providerInstanceID: parsedLife.providerInstanceID,
+                hasActiveRun: parsedLife.hasActiveRun, activeRunID: parsedLife.activeRunID
             )
             : parsedLife
 
