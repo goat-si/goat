@@ -324,6 +324,7 @@ pub fn dedupe_args(frame: &Command) -> Value {
         Command::AnswerSecretRequest { .. }
             | Command::OpenSecretIntake { .. }
             | Command::AnswerSecretEnvelope { .. }
+            | Command::RemoteVault { .. }
             | Command::MachineCheck { .. }
             | Command::SecretProviders { .. }
             | Command::ListSecrets { .. }

@@ -19,6 +19,7 @@ fn sample_vault_entry(name: &str, domain: Option<&str>) -> ManagedSecretEntry {
         created_at: "2026-12-19T00:00:00Z".to_owned(),
         rotated_at: None,
         last_used_at: None,
+        allow_cross_machine_auto_transfer: false,
     }
 }
 

@@ -587,13 +587,14 @@ async fn a_browser_that_the_host_cannot_place_cannot_pick_a_saved_item() {
 }
 
 /// Every frame about secrets, with the reason an agent run gets. A new frame fails here until it is added.
-const SECRET_FRAMES: [(&str, &str); 9] = [
+const SECRET_FRAMES: [(&str, &str); 10] = [
     ("answer_secret_envelope", "not_available"),
     ("answer_secret_request", "not_allowed"),
     ("create_secret", "not_allowed"),
     ("list_secrets", "not_allowed"),
     ("machine_check", "not_available"),
     ("open_secret_intake", "not_available"),
+    ("remote_vault", "not_available"),
     ("revoke_secret", "not_allowed"),
     ("rotate_secret", "not_allowed"),
     ("secret_providers", "not_allowed"),
@@ -611,6 +612,9 @@ async fn an_agent_run_can_use_no_command_about_secrets() {
                 "id": "sec_1", "name": "TOKEN", "scope": "global", "value": SECRET_CANARY});
             match kind {
                 "machine_check" => frame["request"] = json!({"op": "start"}),
+                "remote_vault" => {
+                    frame["action"] = json!({"type": "run_there", "vaultHost": {"nodeId": "a", "name": "A"}, "itemId": "sec_1"});
+                }
                 "secret_providers" => frame["request"] = json!({"op": "list"}),
                 _ => {}
             }

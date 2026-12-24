@@ -39,6 +39,8 @@ type UiSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 mod branching;
 #[path = "remote_thread_view/phone_answers.rs"]
 mod phone_answers;
+#[path = "remote_thread_view/remote_vault.rs"]
+mod remote_vault;
 #[path = "remote_thread_view/sealed_answers.rs"]
 mod sealed_answers;
 

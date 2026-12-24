@@ -594,6 +594,10 @@ async fn pen2_full_access_person_turn_allows_local_and_remote_read_send_wait_dif
         ("skill.list", json!({ "scope": "global" })),
         ("secret.list", json!({})),
         (
+            "secret.locate_peer_vault",
+            json!({"origin": "https://a.example"}),
+        ),
+        (
             "secret.fetch",
             json!({"secret":"K", "url":"https://api.example.com/", "headers":{"Authorization":"Bearer {{secret}}"}}),
         ),

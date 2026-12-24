@@ -25,6 +25,8 @@ pub enum ThreadCommandKind {
     /// open_secret_intake, answer_secret_envelope: `ui_thread_control.secret_envelopes/1`. Forwarded like a
     /// secret answer, with the phone it came from.
     SecretEnvelope,
+    /// remote_vault: `remote_vault/1`. The sending host keeps no receipt and writes no log.
+    RemoteVault,
     /// A side chat start (start_thread with sideChatOf) and fork_thread:
     /// `ui_thread_control.side_chat_fork/1`. The owner creates the side chat or fork next to the
     /// thread and keeps its own receipt; the sending host keeps none.
@@ -134,6 +136,9 @@ macro_rules! forwarded {
             ClientFrame::OpenSecretIntake { machine: $bind, .. }
             | ClientFrame::AnswerSecretEnvelope { machine: $bind, .. } => {
                 $body(ThreadCommandKind::SecretEnvelope)
+            }
+            ClientFrame::RemoteVault { machine: $bind, .. } => {
+                $body(ThreadCommandKind::RemoteVault)
             }
             // A start names a machine for a launch too (UiStartThread); only a side chat start is a
             // command on an existing thread of that machine.

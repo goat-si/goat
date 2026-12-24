@@ -303,6 +303,17 @@ impl ManagedSecretsVault {
             .ok_or(ResolveSecretError::Vault(VaultError::NotFound))
     }
 
+    /// The metadata of every secret saved for exactly this site, by the rule of [Self::resolve_for_origin].
+    /// Reads no value.
+    pub fn items_for_origin(
+        &self,
+        canonical_origin: &str,
+    ) -> Result<Vec<ManagedSecretEntry>, VaultError> {
+        let mut entries = self.list()?;
+        entries.retain(|entry| saved_for_origin(entry.domain.as_deref(), canonical_origin));
+        Ok(entries)
+    }
+
     /// The backend and key in use. Reads no key.
     pub fn status(&self) -> Result<VaultStatus, VaultError> {
         let state = self.core.read_state()?;
@@ -380,6 +391,7 @@ impl ManagedSecretsVault {
                 created_at: goat2_engine_api::rfc3339_ms((self.clock)()),
                 rotated_at: None,
                 last_used_at: None,
+                allow_cross_machine_auto_transfer: false,
             };
             let before = index.clone();
             index.entries.push(entry.clone());

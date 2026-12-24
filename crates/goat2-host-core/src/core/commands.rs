@@ -51,6 +51,7 @@ mod part2_ops;
 mod provider_accounts;
 mod providers;
 mod refresh;
+mod remote_vault;
 pub(super) mod reset_bot_memory;
 mod routing;
 pub(crate) mod secret_intake;

@@ -1,6 +1,6 @@
 //! Secret answers and managed secret commands.
 
-use goat2_host_mesh::secret_intake::command::unavailable;
+use goat2_host_mesh::secret_intake::command::{secret_request_command_error, unavailable};
 use goat2_host_mesh::secret_intake::plain::{PlainAnswer, store_on_record};
 
 use super::*;
@@ -42,28 +42,34 @@ pub(super) async fn answer_secret_request(
             && secret_intake::pending_request(host, &thread_id, &request_id).is_ok(),
     };
     let now_ms = host.secret_now_ms();
-    let store = store_answer(host, person, thread_id, request_id, answer);
+    let store = store_answer(host, person, thread_id, request_id, answer, false);
     store_on_record(host.secret_intake(), record, now_ms, store).await
 }
 
-/// The caller holds the answer as in progress.
+/// The caller holds the answer as in progress. other_vault: another machine sent the value from its Vault, so it stays
+/// in memory.
 pub(super) async fn store_answer(
     host: &Host,
     _: NotFromRun,
     thread_id: ThreadId,
     request_id: goat2_contracts::RequestId,
     answer: goat2_contracts::SecretRequestAnswer,
+    other_vault: bool,
 ) -> CommandReply {
     let secrets = ready_for_answer(host, &thread_id)?;
-    secrets
-        .answer(goat2_contracts::SecretRequestAnswerInput {
-            thread_id,
-            request_id,
-            answer,
-        })
-        .await
+    let input = goat2_contracts::SecretRequestAnswerInput {
+        thread_id,
+        request_id,
+        answer,
+    };
+    let stored = if other_vault {
+        secrets.answer_from_other_vault(input).await
+    } else {
+        secrets.answer(input).await
+    };
+    stored
         .map(|()| CommandValue::default())
-        .map_err(crate::core::secret_ledger::secret_request_command_error)
+        .map_err(secret_request_command_error)
 }
 
 /// The secret service, when this host can take an answer for the thread now.

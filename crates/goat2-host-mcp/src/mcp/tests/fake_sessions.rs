@@ -907,6 +907,7 @@ impl_fake_host! {
             "skill.set_enabled" => "skill.set_enabled",
             "secret.list" => "secret.list",
             "secret.fetch" => "secret.fetch",
+            "secret.locate_peer_vault" => "secret.locate_peer_vault",
             "channel.list" => "channel.list",
             "channel.status" => "channel.status",
             "device.list" => "device.list",

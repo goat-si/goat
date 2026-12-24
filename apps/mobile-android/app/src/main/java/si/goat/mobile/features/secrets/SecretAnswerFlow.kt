@@ -47,6 +47,9 @@ internal class SecretAnswerFlow(
     var notice by mutableStateOf<SecretFlowNotice?>(null)
         private set
 
+    /** Asks for saved items of other machines the same way as an answer goes. */
+    class RemoteVault(val calls: RemoteVaultCalls, val delivery: String?, val path: () -> SecretAnswerPath)
+    val remoteVault = connections.remoteVault?.let { RemoteVault(it, connections.binding?.delivery, connections.path) }
     /** What is missing for a sealed answer on the way that was checked last. */
     var sealing by mutableStateOf(SealingState.NOT_NEEDED)
         private set
