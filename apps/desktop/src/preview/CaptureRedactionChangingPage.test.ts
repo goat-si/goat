@@ -109,7 +109,12 @@ describe("screenshots of pages that change while they are taken", { skip: TEST_C
   const capture = async (item: Case): Promise<unknown> => {
     const { frameTree } = (await page.sendCommand("Page.getFrameTree")) as { frameTree: { frame: { id: string } } };
     await page.sendCommand("Page.setDocumentContent", { frameId: frameTree.frame.id, html: "<!doctype html>" + item.html });
-    await run("scrollTo(0, 0); new Promise((done) => setTimeout(done, 60))");
+    // Painted, with its iframes loaded.
+    await run(`scrollTo(0, 0); new Promise((done) => {
+      const look = () => [...document.querySelectorAll("iframe")].every((frame) => frame.contentDocument?.readyState === "complete" && frame.contentDocument.body?.firstChild)
+        ? requestAnimationFrame(() => done(true)) : requestAnimationFrame(look);
+      requestAnimationFrame(look);
+    })`);
     let redaction: CaptureRedaction | undefined;
     let beforeFrame = item.beforeFrame;
     const debuggee: RedactionDebuggee = {
