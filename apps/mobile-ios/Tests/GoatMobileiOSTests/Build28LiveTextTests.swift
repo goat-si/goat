@@ -127,8 +127,11 @@ final class Build28LiveTextTests: XCTestCase {
         for sample in Self.samples {
             let live = ThreadMarkdownLiveProse()
             for (index, entries) in Self.flushes(of: sample.text).enumerated() {
-                let grown = Self.build(entries, live: live), whole = Self.build(entries)
+                // A live text holds back the ":" at its end, which may start a mark, so the other one is live as well.
+                let grown = Self.build(entries, live: live), whole = Self.build(entries, live: ThreadMarkdownLiveProse())
                 Self.assertSame(grown.attributedString, whole.attributedString, "\(sample.name) flush \(index)")
+                let held = InlineMarkScanner.partialOpenerLength(Self.build(entries).attributedString.string)
+                XCTAssertEqual(whole.attributedString.length, Self.build(entries).attributedString.length - held, sample.name)
                 XCTAssertEqual(Set(grown.menusByKey.keys), Set(whole.menusByKey.keys), sample.name)
                 XCTAssertEqual(grown.menuOnlyLinks, whole.menuOnlyLinks, sample.name)
             }

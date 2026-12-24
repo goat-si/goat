@@ -231968,7 +231968,7 @@
         }
       }
     },
-    "Good" : {
+    "source:Good" : {
       "comment" : "VoiceOver: what a marked part of a reply is",
       "extractionState" : "manual",
       "localizations" : {
@@ -232028,7 +232028,7 @@
         }
       }
     },
-    "Warning" : {
+    "source:Warning" : {
       "comment" : "VoiceOver: what a marked part of a reply is",
       "extractionState" : "manual",
       "localizations" : {
@@ -232088,7 +232088,7 @@
         }
       }
     },
-    "Danger" : {
+    "source:Danger" : {
       "comment" : "VoiceOver: what a marked part of a reply is",
       "extractionState" : "manual",
       "localizations" : {
@@ -232148,7 +232148,7 @@
         }
       }
     },
-    "Important" : {
+    "source:Important" : {
       "comment" : "VoiceOver: what a marked part of a reply is",
       "extractionState" : "manual",
       "localizations" : {

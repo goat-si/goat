@@ -251,6 +251,15 @@ final class InlineMarkTests: XCTestCase {
         XCTAssertEqual(ConversationFindEngine.plainFindText(source), "careful now")
     }
 
+    func testVoiceOverNamesATonesMeaningInTheAppsLanguage() {
+        let locale = GoatL10n.activeLocale
+        defer { GoatL10n.setActiveLocale(locale) }
+        GoatL10n.setActiveLocale(Locale(identifier: "de"))
+        XCTAssertEqual(InlineMark(tone: .warn).spokenLabel, "Warnung")
+        XCTAssertEqual(InlineMark(rank: 1).spokenLabel, "Wichtig")
+        XCTAssertNil(InlineMark().spokenLabel)
+    }
+
     func testCodeKeepsAnEscapedOpenerAsTyped() {
         let source = "\\:mark[a] \u{60}\\:mark[b]\u{60}"
         XCTAssertEqual(shown(RustRichMarkdownBridge.parseInlineSpansCached(source)), ":mark[a] \\:mark[b]")
