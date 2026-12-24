@@ -19,7 +19,7 @@ import {
 import { observeResize } from "~/lib/observeResize";
 import { useWebT } from "~/timeline/webI18n";
 
-import { Button } from "../ui/button";
+import { Button } from "../components/ui/button";
 import {
   Menu,
   MenuCheckboxItem,
@@ -30,11 +30,11 @@ import {
   MenuRadioItemIndicator,
   MenuSeparator,
   MenuTrigger,
-} from "../ui/menu";
-import { RefreshIcon } from "../ui/refresh-icon";
-import { Separator } from "../ui/separator";
-import { Toggle, ToggleGroup } from "../ui/toggle-group";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+} from "../components/ui/menu";
+import { RefreshIcon } from "../components/ui/refresh-icon";
+import { Separator } from "../components/ui/separator";
+import { Toggle, ToggleGroup } from "../components/ui/toggle-group";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import {
   DIFF_TOOL_SLOTS,
   type DiffToolSlot,
@@ -139,7 +139,7 @@ interface ViewTool {
   readonly change: (pressed: boolean) => void;
 }
 
-export function DiffPanelToolbar(props: DiffPanelToolbarProps) {
+export function DiffPanelToolbar({ ref, ...props }: DiffPanelToolbarProps) {
   const t = useWebT();
   const inStrip = (tool: { readonly slot: DiffToolSlot }) =>
     DIFF_TOOL_SLOTS.indexOf(tool.slot) < props.toolCount;
@@ -358,7 +358,7 @@ export function DiffPanelToolbar(props: DiffPanelToolbarProps) {
 
   return (
     <div
-      ref={props.ref}
+      ref={ref}
       className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]"
       data-diff-toolbar=""
     >

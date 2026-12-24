@@ -58,7 +58,6 @@ import {
   resolveFileDiffPath,
 } from "../lib/diffRendering";
 import { selectVisibleDiffFiles } from "./DiffPanel.logic";
-import { DiffPanelToolbar, useDiffToolbarLayout } from "./diffs/DiffPanelToolbar";
 import { DiffPanelAwaitingCheckpoint, useDiffPanelTurn } from "./diffs/DiffPanelTurn";
 import { PREFERRED_HIGHLIGHTER } from "../lib/syntaxHighlighting";
 import { areAllDiffFilesCollapsed, toggleAllDiffFiles } from "../lib/diffCollapse";
@@ -110,6 +109,8 @@ import { useReviewFilePatches } from "./diffs/useReviewFilePatches";
 import { DiffFileLoadingBoundary } from "./diffs/DiffFileLoadingBoundary";
 // GOAT 2 (diff hunk actions): per-hunk Stage / Unstage / Revert in an edited file's sticky header.
 import { HunkActionsMenu } from "../changes/HunkActionsMenu";
+// GOAT 2: the header row's tools and the overflow menu of a narrow panel.
+import { DiffPanelToolbar, useDiffToolbarLayout } from "../changes/DiffPanelToolbar";
 
 type DiffThemeType = "light" | "dark";
 const AUTOMATIC_BASE_REF = "__automatic_base_ref__";
