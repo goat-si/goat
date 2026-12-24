@@ -238,6 +238,18 @@ describe("artifact windows", () => {
     expect(h.ids()).toEqual(["d", "b", "a"]);
   });
 
+  it("ends the window when a page names itself as the next one", async () => {
+    const h = await paged();
+    h.controller.loadMore(null, T1);
+    await h.page(1, [record("a", 10)], "c1");
+    expect(h.view()).toMatchObject({ status: "ready", hasMore: false, reading: false });
+    expect(h.ids()).toEqual(["d", "b", "a"]);
+    // The first page read again may well name the page it named before.
+    h.error("artifacts_resync");
+    await h.page(2, [record("d", 40), record("b", 20)], "c1");
+    expect(h.view().hasMore).toBe(true);
+  });
+
   it("is unavailable where the host does not serve the machine, or the machine refuses", async () => {
     const h = harness({ artifacts: true });
     h.controller.useWindow(REMOTE, T1, () => {});
@@ -252,6 +264,21 @@ describe("artifact windows", () => {
     h.controller.useWindow(REMOTE, other, () => {});
     expect(h.controller.window(REMOTE, other)).toMatchObject({ status: "unavailable", message: "Mac Studio is offline" });
     expect(h.lists).toHaveLength(1);
+  });
+
+  it("subscribes again on loadMore after the machine refused, and waits for the connection while there is none", async () => {
+    const h = await paged();
+    h.error("unavailable", "Mac Studio is offline");
+    h.controller.loadMore(null, T1);
+    expect(h.count("subscribe_artifacts")).toBe(2);
+    expect(h.view()).toMatchObject({ reading: true });
+    await h.page(1, [record("d", 40)]);
+    expect(h.view()).toMatchObject({ status: "ready", hasMore: false, message: null });
+    expect(h.ids()).toEqual(["d"]);
+    h.controller.onClosed();
+    h.controller.loadMore(null, T1);
+    expect(h.view().status).toBe("ready");
+    expect(h.lists).toHaveLength(2);
   });
 
   it("forgets a released window and its late answer", async () => {

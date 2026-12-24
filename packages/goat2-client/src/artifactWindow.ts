@@ -170,7 +170,8 @@ class ArtifactWindow {
     this.fresh = true;
     this.ranged = true;
     this.end = page.artifacts.at(-1) ?? this.end;
-    this.cursor = page.nextCursor;
+    // A page that names itself as the next one would be read forever.
+    this.cursor = !first && page.nextCursor === this.cursor ? null : page.nextCursor;
     this.merge(page, heard);
     this.showRows({ status: "ready", reading: false, message: null });
   }

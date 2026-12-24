@@ -180,9 +180,14 @@ export class ArtifactsFeedController {
     return this.scopes.get(artifactsScopeKey(machine))?.windows.get(source)?.view ?? EMPTY_ARTIFACT_WINDOW;
   }
 
-  /** Reads a held window's next page, or again the one that failed. One page at a time: nothing while one is read. */
+  /** Reads a held window's next page, or again the one that failed, and subscribes again where the machine refused. One
+   * page at a time: nothing while one is read, nor while there is no connection (onOpen starts over). */
   loadMore(machine: MachineRef | null, source: ArtifactPageSource): void {
-    this.scopes.get(artifactsScopeKey(machine))?.windows.get(source)?.loadMore();
+    const scope = this.scopes.get(artifactsScopeKey(machine));
+    const window = scope?.windows.get(source);
+    if (!scope || !window || !this.open) return;
+    if (scope.subId === null) this.start(scope);
+    else window.loadMore();
   }
 
   /** Re-list an existing scope after a failed request without releasing other consumers. */
