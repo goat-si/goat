@@ -282,7 +282,7 @@ final class Build26ScrollUpPaginationTests: XCTestCase {
     func testAWindowThatWasDroppedIsReadAgainBeforeTheNextOlderPage() async throws {
         let (host, vm) = try await open(PagedLog(SlowNetHost.messages(1...900)))
         for _ in 0..<3 { await vm.loadOlderHistory() }
-        host.client.historyPages.clearAll()
+        host.client.historyPages.clearThread("env-1::thr-1")
         await vm.loadOlderHistory()
         XCTAssertEqual(numbers(vm), Array(401...900), "no hole between the older page and the newest messages")
         await scrollUp(vm)

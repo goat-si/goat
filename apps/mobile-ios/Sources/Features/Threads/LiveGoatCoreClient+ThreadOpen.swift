@@ -259,7 +259,8 @@ extension LiveGoatCoreClient: ThreadOpenClient {
             }
             if closing.isNew, await ThreadRefreshRace.finishes(within: threadOpens.timing.gapWait, { _ = await closing.task.value }) {
                 page = historyPages.cachedParsedPage(scopedThreadID: target.cacheScopedID) ?? page
-            } else if closing.isNew {
+            } else {
+                // Also when another refresh asked: its answer can be dropped, and the mark between the messages would stay.
                 let environmentID = target.logicalEnvironmentID, rawThreadID = target.wireThreadID
                 Task { if await closing.task.value { self.notifyThreadChanged(environmentID: environmentID, rawThreadID: rawThreadID) } }
             }

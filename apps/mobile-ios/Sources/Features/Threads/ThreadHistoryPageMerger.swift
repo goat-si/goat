@@ -103,6 +103,8 @@ struct ThreadParsedPage {
     let epoch: String?
     /// Loaded lines above a hole. The other fields speak of the newest lines without one.
     let behind: ThreadLinesBehind?
+    /// A newer answer came first, so this one said nothing about the end of the thread.
+    var isOvertaken = false
 
     init(
         lines: [[String: Any]],

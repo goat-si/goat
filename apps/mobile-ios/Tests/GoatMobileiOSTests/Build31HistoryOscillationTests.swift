@@ -129,12 +129,23 @@ final class Build31HistoryOscillationTests: XCTestCase {
         XCTAssertEqual(numbers(vm), Array(501...950))
     }
 
-    /// A memory warning dropped the thread while another screen covered it.
-    func testARefreshAfterTheStoreDroppedTheThreadReadsItAgain() async throws {
+    /// A memory warning frees what no screen shows. On a slow link the reader would look at the newest page alone for a while.
+    func testAMemoryWarningKeepsTheThreadOfAnOpenScreen() async throws {
+        let (host, vm) = try await open(900)
+        _ = host.client.historyPages.mergeLatestPageParsed(scopedThreadID: "env-1::thr-2", pageJSON: SlowNetHost.page(SlowNetHost.messages(1...100)))
+        host.client.historyPages.clearAll()
+        XCTAssertNil(host.client.historyPages.readingPosition(scopedThreadID: "env-1::thr-2"))
+        host.bridge.setLog(SlowNetHost.messages(1...950))
+        host.bridge.holdsOlderPages = true
+        await vm.refreshInPlace(afterSave: false, isAsked: true)
+        XCTAssertEqual(numbers(vm), Array(501...950))
+    }
+
+    func testARefreshAfterTheStoreLostTheThreadReadsItAgain() async throws {
         let (host, vm) = try await open(900)
         vm.updateFeedEnd(contentFits: false, nearEnd: false, following: false)
         XCTAssertEqual(numbers(vm).first, 501)
-        host.client.historyPages.clearAll()
+        host.client.historyPages.clearThread("env-1::thr-1")
         XCTAssertNil(host.client.historyPages.readingPosition(scopedThreadID: "env-1::thr-1"))
         host.bridge.setLog(SlowNetHost.messages(1...950))
         await vm.refreshInPlace(afterSave: false, isAsked: true)
@@ -146,7 +157,7 @@ final class Build31HistoryOscillationTests: XCTestCase {
     /// And the machine cannot be reached: the shorter page saved on the device does not replace the screen.
     func testASavedPageDoesNotShortenTheScreen() async throws {
         let (host, vm) = try await open(900)
-        host.client.historyPages.clearAll()
+        host.client.historyPages.clearThread("env-1::thr-1")
         await host.socketState("closed")
         await vm.refreshInPlace(afterSave: false, isAsked: true)
         XCTAssertEqual(numbers(vm).first, 501)
@@ -164,7 +175,7 @@ final class Build31HistoryOscillationTests: XCTestCase {
     }
 
     private func texts(_ page: ThreadParsedPage) -> Set<String> {
-        Set(page.shownLines(currentRunID: nil, waitsForAnswer: false).compactMap { ($0["item"] as? [String: Any])?["text"] as? String })
+        Set(page.shownLines(currentRunID: nil, openRequests: 0).compactMap { ($0["item"] as? [String: Any])?["text"] as? String })
     }
 
     /// Its lines can have higher numbers than the old ones, touch them or lie before them. Nothing of the old log stays.
@@ -225,6 +236,28 @@ final class Build31HistoryOscillationTests: XCTestCase {
         XCTAssertTrue(vm.hasOpenApproval)
     }
 
+    /// One request was answered in the missing lines, and another one waits in the newest. The machine counts one.
+    func testAnotherOpenRequestDoesNotBringAnAnsweredOneBack() async throws {
+        let (host, vm) = try await open(300, older: 1)
+        func log(_ head: Int) -> [[String: Any]] {
+            var lines = SlowNetHost.messages(1...head)
+            lines[304] = Self.line(305, "request.opened", ["requestId": "req-1", "kind": "approval", "summary": "Run make clean"])
+            if head > 590 {
+                lines[399] = Self.line(400, "request.resolved", ["requestId": "req-1", "outcome": "accept"])
+                lines[589] = Self.line(590, "request.opened", ["requestId": "req-2", "kind": "approval", "summary": "Run make install"])
+            }
+            return lines
+        }
+        host.bridge.setLog(log(310))
+        await vm.refreshInPlace(afterSave: false, isAsked: true)
+        host.bridge.setLog(log(600))
+        host.sendCard(["openAsks": 1])
+        host.bridge.holdsOlderPages = true
+        await vm.refreshInPlace(afterSave: false, isAsked: true)
+        XCTAssertEqual(numbers(vm).first, 101)
+        XCTAssertEqual(vm.messages.filter { $0.inlineApproval != nil && $0.inlineApproval?.resolutionLabel == nil }.count, 1)
+    }
+
     /// A plan above the gap can be read. Whether it was answered is in the lines that are missing.
     func testAPlanFromBeforeTheGapCannotBeApproved() async throws {
         let (host, vm) = try await open(300, older: 1)
@@ -252,7 +285,14 @@ final class Build31HistoryOscillationTests: XCTestCase {
     /// The page starts after the line that says the turn started. Its work showed only while a tool ran, and folded away between two of them.
     func testATurnThatRunsStaysOpenWithoutItsFirstLine() async throws {
         let started = Date(timeIntervalSince1970: 1_766_365_200)
-        for card in [["status": "running", "activeRunId": "r1", "activeRunStartedAt": ISO8601DateFormatter().string(from: started)], ["status": "running"]] {
+        let named: [String: Any] = ["status": "running", "activeRunId": "r1", "activeRunStartedAt": ISO8601DateFormatter().string(from: started)]
+        let cards: [[String: Any]] = [
+            named,
+            // It works on while a request waits. The second machine names itself in its cards.
+            named.merging(["openAsks": 1]) { _, new in new },
+            named.merging(["openAsks": 1, "machine": ["nodeId": "node-1", "name": "Studio"]]) { _, new in new },
+        ]
+        for card in cards {
             let host = try await SlowNetHost()
             host.sendCard(card)
             host.bridge.setLog([Self.line(1, "run.started", [:])] + (2...300).map(Self.call))
@@ -261,8 +301,9 @@ final class Build31HistoryOscillationTests: XCTestCase {
             await vm.waitForLiveRefreshIdle()
             XCTAssertEqual(vm.feedDetail?.feed?.latestRun?.runID, "r1")
             XCTAssertEqual(vm.feedDetail?.feed?.latestRun?.status, .running)
-            if card["activeRunId"] != nil { XCTAssertEqual(vm.feedDetail?.feed?.activeWorkStartedAt, started) }
+            XCTAssertEqual(vm.feedDetail?.feed?.activeWorkStartedAt, started)
             XCTAssertEqual(groups(vm).count, 1, "its calls show")
+            XCTAssertTrue(vm.isStreamingActive)
         }
     }
 
@@ -356,6 +397,37 @@ final class Build31HistoryOscillationTests: XCTestCase {
         XCTAssertEqual(numbers(vm).first, 101)
     }
 
+    /// Two refreshes find the same gap. The answer of the one that asked for its lines is dropped, and the other one shows them.
+    func testARefreshThatJoinedAReadOfTheGapShowsItsLines() async throws {
+        let (host, vm) = try await open(500)
+        follow(vm)
+        host.client.threadOpens.timing.gapWait = .seconds(20)
+        host.bridge.setLog(SlowNetHost.messages(1...800))
+        host.bridge.holdsOlderPages = true
+        let asked = host.bridge.pages.count
+        let first = Task { try await host.client.loadThread(threadID: SlowNetHost.threadID, machineID: "env-1", limit: 30) }
+        await eventually("the lines between are asked for") { host.bridge.pages.count == asked + 2 }
+        await vm.refreshInPlace(afterSave: false, isAsked: true)
+        XCTAssertLessThan(numbers(vm).count, 700)
+        host.bridge.holdsOlderPages = false
+        host.bridge.answerHeldPages()
+        _ = try await first.value
+        await eventually("the screen shows them") { self.numbers(vm) == Array(101...800) }
+    }
+
+    /// The lines between two stretches arrive while a newer gap is open. The two become one, with nothing twice and no mark.
+    func testStretchesThatReachEachOtherBecomeOne() {
+        let store = ThreadHistoryPageStore()
+        func page(_ range: ClosedRange<Int>) -> String { SlowNetHost.page(SlowNetHost.messages(range), hasMore: true) }
+        _ = store.mergeLatestPageParsed(scopedThreadID: "t", pageJSON: page(101...200))
+        store.beginReadingBack(scopedThreadID: "t")
+        _ = store.mergeLatestPageParsed(scopedThreadID: "t", pageJSON: page(701...800))
+        _ = store.mergeLatestPageParsed(scopedThreadID: "t", pageJSON: page(1_301...1_400))
+        let joined = store.prependOlderPageParsed(scopedThreadID: "t", requestedBeforeSeq: 701, olderPageJSON: page(151...700)).page
+        let seqs = joined.shownLines(currentRunID: nil, openRequests: 0).compactMap { LiveGoatCoreClientProjections.uint64Value($0["seq"]) }
+        XCTAssertEqual(seqs, Array(101...801) + Array(1_301...1_400), "one mark, at 801")
+    }
+
     /// The reader goes further up while a gap is open.
     func testScrollingUpDuringAGapGoesOnFromTheOldestLine() async throws {
         let (host, vm) = try await open(500)
@@ -395,6 +467,26 @@ final class Build31HistoryOscillationTests: XCTestCase {
         XCTAssertEqual(after.id, before.id)
         XCTAssertTrue(after.isExpanded)
         XCTAssertEqual(groups(vm).count, 1)
+    }
+
+    /// A notice splits a group. Each part keeps its own row and stays open when earlier calls join the first one.
+    func testThePartsOfASplitGroupKeepTheirRows() async throws {
+        let host = try await SlowNetHost()
+        host.sendCard(["status": "running", "activeRunId": "r1"])
+        var log = [Self.line(1, "run.started", [:])] + (2...400).map(Self.call)
+        log[349] = Self.line(350, "item.completed", ["item": ["id": "note", "type": "system_notice", "severity": "warning", "message": "Slow down"]])
+        host.bridge.setLog(log)
+        let vm = host.screen(), feed = vm.feedState
+        await vm.load()
+        await vm.waitForLiveRefreshIdle()
+        let before = groups(vm).map(\.groupID)
+        XCTAssertEqual(before.count, 2)
+        before.forEach(feed.toggleWorkGroup)
+        for _ in 0..<2 {
+            await vm.loadOlderHistory()
+            XCTAssertEqual(groups(vm).map(\.groupID), before)
+            XCTAssertEqual(groups(vm).map(\.isExpanded), [true, true])
+        }
     }
 
     /// "Working" stands above the first loaded row. An older page moves it up, and the row below it says where the reader is.

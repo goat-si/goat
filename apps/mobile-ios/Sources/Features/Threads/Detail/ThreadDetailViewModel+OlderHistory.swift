@@ -120,8 +120,7 @@ final class ThreadHistoryHold: Sendable {
 
     /// The ID under which the lines are held can change once the machine of a thread is known.
     func hold(_ scopedThreadID: String, readerIsAway: Bool) {
-        store.hold(scopedThreadID, token: token)
-        store.noteReader(isAway: readerIsAway, scopedThreadID: scopedThreadID)
+        store.hold(scopedThreadID, token: token, readerIsAway: readerIsAway)
     }
 }
 

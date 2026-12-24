@@ -240,11 +240,12 @@ enum LiveGoatCoreClientFeedProjection {
             if let rid = tool.runID, finishedRunIDs.contains(rid) { return false }
             return tool.completedSeq.map { $0 > pageEndSeq } ?? true
         }
-        if activeRunID == nil, isStreamingActive, let rid = activeRun?.id ?? lastRunID(in: unsortedEntries), !finishedRunIDs.contains(rid) {
-            // The page starts after this run's `run.started` line. Without a current run all of its work would fold away.
-            activeRunID = rid
-            latestRunID = rid
-            latestRunStart = (activeRun?.id == rid ? activeRun?.startedAt : nil) ?? firstDate(ofRun: rid, in: rawEntries) ?? lastKnownDate
+        if activeRunID == nil, let activeRun, !finishedRunIDs.contains(activeRun.id) {
+            // The page starts after this run's `run.started` line. Without a current run all of its work would fold away. The card names
+            // the run also while it waits for an answer, when the thread does not count as running.
+            activeRunID = activeRun.id
+            latestRunID = activeRun.id
+            latestRunStart = activeRun.startedAt ?? firstDate(ofRun: activeRun.id, in: rawEntries) ?? lastKnownDate
             latestRunEnd = nil
             latestRunStatus = .running
         }

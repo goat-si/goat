@@ -265,7 +265,8 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
                 }
                 return parsed
             }
-            if validScope, let envID, !parsed.lines.isEmpty {
+            // An answer that a newer one overtook would be saved as the newest page.
+            if validScope, let envID, !parsed.lines.isEmpty, !parsed.isOvertaken {
                 let now = Date(), seq = parsed.newestSeq ?? 0, byteCount = pageJSON.utf8.count
                 threadOpens.noteSaved(scoped, at: now)
                 if historyPages.shouldPersistBaseline(scopedThreadID: scoped, seq: seq, byteCount: byteCount)
@@ -431,10 +432,10 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
             ?? (envID != transportEnvID ? bridge.activeMarkdownSnapshot(environmentID: envID, threadID: resolvedWireID) : nil)
             ?? remoteMachineNodeID.flatMap { $0 != envID ? bridge.activeMarkdownSnapshot(environmentID: $0, threadID: resolvedWireID) : nil }
             ?? (resolvedWireID != rawThreadID ? bridge.activeMarkdownSnapshot(environmentID: transportEnvID, threadID: rawThreadID) : nil)
-        let card = frames.threadList.lifecycleRecord(forScopedID: scoped)
+        let card = isOffline ? nil : frames.threadList.lifecycleRecord(forScopedID: scoped)
         let shownLines = parsedPage.shownLines(
             currentRunID: card?.activeRunID ?? LiveGoatCoreClientFeedProjection.lastRunID(in: parsedPage.lines),
-            waitsForAnswer: card.map { $0.openAsks > 0 || $0.needsInput || $0.hasOpenApprovalOrOtherRequest } ?? false
+            openRequests: card.map { max($0.openAsks, $0.needsInput || $0.hasOpenApprovalOrOtherRequest ? 1 : 0) } ?? 0
         )
         let inheritedLines = LiveGoatCoreClientProjections.extractInheritedHistoryLines(fromSegments: parsedPage.shownInheritedSegments)
         let projected = LiveGoatCoreClientProjections.projectThreadPage(lines: shownLines, inheritedLines: inheritedLines, activeMarkdownOverride: activeMarkdown)
@@ -464,7 +465,9 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
         let config = resolveComposerConfig(scoped: scoped, cardMeta: cardMeta, lines: parsedPage.lines, availableModels: availableModels, appliedSeq: liveLifecycle?.appliedSeq ?? projected.maxSeq)
         // Across a hole the lines do not say whether a turn goes on: it can have started or ended in there. The machine's card does.
         let logDecides = parsedPage.behind == nil || summary.runState != .running
-        let isStreaming = (projected.sawRunLifecycle && !projected.hasOpenRun && logDecides) ? false : (projected.hasOpenRun || summary.runState == .running || hydratedMessages.contains(where: \.isStreaming))
+        // The page can start after the line that says the turn started. It runs also while it waits for an answer.
+        let runsWithoutStart = !projected.sawRunLifecycle && card?.activeRunID != nil
+        let isStreaming = (projected.sawRunLifecycle && !projected.hasOpenRun && logDecides) ? false : (projected.hasOpenRun || runsWithoutStart || summary.runState == .running || hydratedMessages.contains(where: \.isStreaming))
         let rawFeed = LiveGoatCoreClientFeedProjection.projectFeedSource(
             lines: shownLines, inheritedLines: inheritedLines, foldedTurns: parsedPage.foldedTurns,
             messages: hydratedMessages, isStreamingActive: isStreaming, threadID: resolvedWireID,

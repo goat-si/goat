@@ -11,16 +11,22 @@ struct ThreadLinesBehind {
 }
 
 extension ThreadParsedPage {
+    var overtaken: ThreadParsedPage {
+        var page = self
+        page.isOvertaken = true
+        return page
+    }
+
     /// Where the thread on screen starts. oldestSeq is the start of the newest lines without a hole.
     var shownOldestSeq: UInt64? { behind == nil ? oldestSeq : behind?.oldestSeq }
     var shownHasMore: Bool { behind?.hasMore ?? hasMore }
     var shownInheritedSegments: [[String: Any]] { behind?.inheritedSegments ?? inheritedSegments }
 
     /// The lines to draw. The missing ones may have settled what was open above them, so nothing up there asks, waits or runs.
-    /// currentRunID is the run that is active now. waitsForAnswer is true while the machine says that the thread has an open request.
-    func shownLines(currentRunID: String?, waitsForAnswer: Bool) -> [[String: Any]] {
+    /// currentRunID is the run that is active now, openRequests what the machine counts as waiting for an answer.
+    func shownLines(currentRunID: @autoclosure () -> String?, openRequests: Int) -> [[String: Any]] {
         guard let behind else { return lines }
-        let facts = ThreadGapFacts(lines: behind.stretches.flatMap { $0 } + lines, currentRunID: currentRunID, waitsForAnswer: waitsForAnswer)
+        let facts = ThreadGapFacts(above: behind.stretches.flatMap { $0 }, newest: lines, currentRunID: currentRunID(), openRequests: openRequests)
         var shown: [[String: Any]] = []
         for stretch in behind.stretches {
             shown += stretch.compactMap(facts.readable)
@@ -49,14 +55,15 @@ private struct ThreadGapFacts {
     private static let opened: Set<String> = ["request.opened", "request_opened"]
 
     private let currentRunID: String?
-    private let waitsForAnswer: Bool
+    /// More requests are open than the newest lines hold, so one above the hole can still be.
+    private var waitsForAnswer = false
     private var settledRequests: Set<String> = []
     private var settledItems: Set<String> = []
     private var finishedRuns: Set<String> = []
 
-    init(lines: [[String: Any]], currentRunID: String?, waitsForAnswer: Bool) {
+    init(above: [[String: Any]], newest: [[String: Any]], currentRunID: String?, openRequests: Int) {
         self.currentRunID = currentRunID
-        self.waitsForAnswer = waitsForAnswer
+        let lines = above + newest
         for line in lines {
             let type = Self.type(line)
             if Self.resolved.contains(type), let id = Self.text(line["requestId"]) { settledRequests.insert(id) }
@@ -67,6 +74,8 @@ private struct ThreadGapFacts {
                   let item = Self.text(line["itemId"]) ?? Self.text((line["item"] as? [String: Any])?["id"]) else { continue }
             settledItems.insert(item)
         }
+        let open = newest.filter { Self.opened.contains(Self.type($0)) && !Self.isUsageLimit($0) }.compactMap { Self.text($0["requestId"]) }
+        waitsForAnswer = openRequests > Set(open).subtracting(settledRequests).count
     }
 
     /// The line as it can stand above a hole, or nil when it cannot.
@@ -74,7 +83,7 @@ private struct ThreadGapFacts {
         let type = Self.type(line)
         if Self.opened.contains(type) {
             // A usage limit is over as soon as the thread went on.
-            let waits = waitsForAnswer && Self.text(line["kind"])?.lowercased() != "usage_limit"
+            let waits = waitsForAnswer && !Self.isUsageLimit(line)
             return waits || Self.text(line["requestId"]).map(settledRequests.contains) == true ? line : nil
         }
         if type == "run.started" {
@@ -98,6 +107,8 @@ private struct ThreadGapFacts {
         }
         return line
     }
+
+    private static func isUsageLimit(_ line: [String: Any]) -> Bool { text(line["kind"])?.lowercased() == "usage_limit" }
 
     private static func type(_ line: [String: Any]) -> String { (line["type"] as? String ?? "").lowercased() }
 

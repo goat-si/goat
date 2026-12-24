@@ -26,6 +26,22 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
             guard let oldestSeq, let newestSeq else { return false }
             return oldestSeq <= seq && seq <= newestSeq + 1
         }
+
+        /// Takes the lines of a stretch before this one when no line is missing between them.
+        mutating func join(_ next: Stretch) -> Bool {
+            guard let oldest = oldestSeq, let newest = next.newestSeq, oldest <= newest + 1 else { return false }
+            lines = ThreadHistoryPageMerger.mergeLines(older: next.lines, newer: lines, maxLines: .max)
+            if let nextOldest = next.oldestSeq, nextOldest < oldest {
+                oldestSeq = nextOldest
+                hasOwnMore = next.hasOwnMore
+            }
+            if next.hasInheritedState {
+                inheritedSegments = next.inheritedSegments
+                inheritedNextCursor = next.inheritedNextCursor
+                inheritedStatus = next.inheritedStatus
+            }
+            return true
+        }
     }
 
     private struct Entry {
@@ -35,8 +51,6 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
         var behind: [Stretch] = []
         /// The reader paged back, or opened the work of a folded turn.
         var isExtended = false
-        /// The reader is not at the end of the feed now.
-        var readerIsAway = false
         /// Only what this device saved, maybe long ago. No machine has sent a page since.
         var isSaved = false
         /// The log these lines come from, and the ones it replaced.
@@ -66,25 +80,17 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
             )
         }
 
-        /// Puts the stretches back that the window reaches now.
+        /// Puts the stretches back that the window reaches now, and joins those that reach each other.
         mutating func joinStretchesBehind() {
-            while let next = behind.first, let oldest = window.oldestSeq, let newest = next.newestSeq, oldest <= newest + 1 {
-                behind.removeFirst()
-                window.lines = ThreadHistoryPageMerger.mergeLines(older: next.lines, newer: window.lines, maxLines: .max)
-                if let nextOldest = next.oldestSeq, nextOldest < oldest {
-                    window.oldestSeq = nextOldest
-                    window.hasOwnMore = next.hasOwnMore
-                }
-                if next.hasInheritedState {
-                    window.inheritedSegments = next.inheritedSegments
-                    window.inheritedNextCursor = next.inheritedNextCursor
-                    window.inheritedStatus = next.inheritedStatus
-                }
+            var index = 0
+            while index + 1 < behind.count {
+                if behind[index].join(behind[index + 1]) { behind.remove(at: index + 1) } else { index += 1 }
             }
+            while let next = behind.first, window.join(next) { behind.removeFirst() }
         }
 
         mutating func trim(to maxLines: Int) {
-            guard !isExtended, !readerIsAway, window.lines.count > maxLines else { return }
+            guard !isExtended, window.lines.count > maxLines else { return }
             // What is above a hole is further back than the lines that go.
             behind = []
             window.lines = Array(window.lines.suffix(maxLines))
@@ -129,8 +135,8 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
     private var foldedTurnsOrder: [String] = []
     private var lastSavedBaselineSignature: [String: (seq: UInt64, byteCount: Int)] = [:]
     private var baselineSignatureOrder: [String] = []
-    /// The threads that open screens show, also covered ones.
-    private var holds: [UUID: String] = [:]
+    /// The threads that open screens show, also covered ones, and whether the reader of the screen is away from the end.
+    private var holds: [UUID: (scopedThreadID: String, readerIsAway: Bool)] = [:]
 
     /// The thread the reader looks at. Its lines are never dropped to make room. Set once, before the first page.
     var threadOnScreen: @Sendable () -> String? = { nil }
@@ -225,23 +231,23 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
 
     // MARK: - The reader's place
 
-    /// A screen shows this thread until the token is released. It never makes room for another one.
-    func hold(_ scopedThreadID: String, token: UUID) { lock.withLock { holds[token] = scopedThreadID } }
+    /// A screen shows this thread until the token is released. It never makes room for another one, and nothing trims it while the reader of
+    /// the screen is away from the end.
+    func hold(_ scopedThreadID: String, token: UUID, readerIsAway: Bool) { lock.withLock { holds[token] = (scopedThreadID, readerIsAway) } }
     func release(token: UUID) { lock.withLock { _ = holds.removeValue(forKey: token) } }
 
     private func isShownLocked(_ scopedThreadID: String, onScreen: String?) -> Bool {
-        scopedThreadID == onScreen || holds.values.contains(scopedThreadID)
+        scopedThreadID == onScreen || holds.values.contains { $0.scopedThreadID == scopedThreadID }
+    }
+
+    private func isReadLocked(_ scopedThreadID: String) -> Bool {
+        holds.values.contains { $0.scopedThreadID == scopedThreadID && $0.readerIsAway }
     }
 
     /// The reader asked for older lines: from now on nothing trims this thread. Called before the request leaves, because a live
     /// refresh meanwhile would otherwise move the window away from the page.
     func beginReadingBack(scopedThreadID: String) {
         lock.withLock { entries[scopedThreadID]?.isExtended = true }
-    }
-
-    /// The reader left the end of the feed, or is there again. Away from it nothing trims the thread.
-    func noteReader(isAway: Bool, scopedThreadID: String) {
-        lock.withLock { entries[scopedThreadID]?.readerIsAway = isAway }
     }
 
     /// Where the next older page starts, and whether the machine has one. Nil when the thread is not held.
@@ -291,10 +297,11 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
                 inheritedStatus: incoming.isParentUnavailable ? "pending" : incoming.inheritedStatus
             )
             let held = entries[scopedThreadID], isShown = isShownLocked(scopedThreadID, onScreen: onScreen)
+            let isRead = isReadLocked(scopedThreadID)
             // The answer to a request from before the log was written anew.
-            if let held, let epoch = incoming.epoch, held.pastEpochs.contains(epoch) { return held.asParsedPage }
+            if let held, let epoch = incoming.epoch, held.pastEpochs.contains(epoch) { return held.asParsedPage.overtaken }
             let isOtherLog = held.map { Self.isOtherLog(page, epoch: incoming.epoch, than: $0) } ?? false
-            var next: Entry
+            var next: Entry, isOvertaken = false
             if let existing = held, !isOtherLog, !existing.window.lines.isEmpty, Self.canContinuouslyMerge(existing: existing.window, incoming: page) {
                 next = existing
                 Self.merge(latest: page, into: &next.window)
@@ -304,15 +311,13 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
             } else if let existing = held, !isOtherLog, Self.isLate(page, epoch: incoming.epoch, for: existing) {
                 // A newer answer overtook this one. The log did not get shorter.
                 next = existing
+                isOvertaken = true
                 if let oldest = existing.window.oldestSeq, let newest = page.newestSeq, newest + 1 >= oldest { Self.merge(latest: page, into: &next.window) }
             } else {
-                next = Entry(
-                    window: page, readerIsAway: held?.readerIsAway ?? false,
-                    foldedTurns: incoming.foldedTurns ?? caughtUpFolded, providerSlashCommands: incoming.providerSlashCommands
-                )
+                next = Entry(window: page, foldedTurns: incoming.foldedTurns ?? caughtUpFolded, providerSlashCommands: incoming.providerSlashCommands)
                 // Without a rewind the lines on screen are still right. They stay above a hole until the pages between have arrived.
                 // A saved page that nobody reads gives way: a day of work can lie between it and the new one.
-                if let existing = held, !isOtherLog, existing.isExtended || existing.readerIsAway || (isShown && !existing.isSaved),
+                if let existing = held, !isOtherLog, existing.isExtended || isRead || (isShown && !existing.isSaved),
                    let newest = existing.window.newestSeq, let oldest = page.oldestSeq, oldest > newest {
                     next.behind = [existing.window] + existing.behind
                     // The last one is what the reader went back to. One in the middle is read again when the hole closes.
@@ -328,9 +333,9 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
             if isReadingBack { next.isExtended = true }
             next.isSaved = isSaved
             // A thread that is followed on a screen keeps more, so that its first messages do not go after a few minutes.
-            next.trim(to: isShown ? max(maxLinesPerThread, ThreadHistoryPageMerger.maxCachedLinesPerThread) : maxLinesPerThread)
+            if !isRead { next.trim(to: isShown ? max(maxLinesPerThread, ThreadHistoryPageMerger.maxCachedLinesPerThread) : maxLinesPerThread) }
             storeLocked(scopedThreadID, entry: next, onScreen: onScreen)
-            return next.asParsedPage
+            return isOvertaken ? next.asParsedPage.overtaken : next.asParsedPage
         }
     }
 
@@ -572,12 +577,12 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
         }
     }
 
-    /// Drops everything except the thread on screen: its reader would lose the place.
+    /// Drops everything except the threads that open screens show: their readers would lose the place.
     func clearAll() {
         let onScreen = threadOnScreen()
         lock.withLock {
             let known = Set(entries.keys).union(foldedTurnsByScopedThread.keys).union(lastSavedBaselineSignature.keys)
-            for key in known where key != onScreen { forgetLocked(key) }
+            for key in known where !isShownLocked(key, onScreen: onScreen) { forgetLocked(key) }
         }
     }
 

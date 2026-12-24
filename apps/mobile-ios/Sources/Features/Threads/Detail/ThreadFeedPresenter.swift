@@ -392,15 +392,17 @@ public enum ThreadFeedPresenter {
         }
         guard !visible.isEmpty else { return }
         var run: [ThreadFeedActivity] = []
-        var parts: [String: Int] = [:]
+        var named: Set<String> = []
         func flush(trailing: Bool) {
             guard let first = run.first else { return }
             let known = run.lazy.map { "work-group:\($0.id)" }.filter(disclosure.knownWorkGroupIDs.contains)
             var groupID = known.first(where: disclosure.expandedWorkGroupIDs.contains) ?? known.first
                 ?? "work-group:\(anchorByActivity[first.id] ?? first.id)"
-            // A notice inside a group splits it. Each part is a group with a row of its own.
-            parts[groupID, default: 0] += 1
-            if let part = parts[groupID], part > 1 { groupID += "#\(part)" }
+            // A notice inside a group splits it. Each part is a group with a row of its own, named after its own first call.
+            if !named.insert(groupID).inserted {
+                groupID = "work-group:\(first.id)"
+                named.insert(groupID)
+            }
             appendToolGroupRows(
                 &result,
                 sourceGroup: group,
