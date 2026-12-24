@@ -153,7 +153,7 @@ function Header({ client, job, projectName, onOpenThread }: { readonly client: J
   const act = (run: () => Promise<JobOutcome>, stopping = false) => {
     setBusy(true);
     setProblem(null);
-    void run().then((outcome) => { setProblem(outcome.message === null ? null : outcome); setUnstopped(stopping && outcome.failed.length > 0); }).finally(() => setBusy(false));
+    void run().then((outcome) => { setProblem(outcome.message === null ? null : outcome); setUnstopped((before) => (stopping ? outcome.failed.length > 0 || (before && !outcome.ok) : before)); }).finally(() => setBusy(false));
   };
   const working = workingThreads(counts);
   const status = [

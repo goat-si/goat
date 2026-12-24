@@ -43,7 +43,7 @@ export const machineNameOf = (machine: MachineRef | undefined): string | null =>
 
 /** From the sidebar, where the row has no place for a message. */
 function announced(outcome: JobOutcome): boolean {
-  const reasons = new Set(outcome.failed.map(({ machine, message }) => [machineNameOf(machine), reasonOf(message)].filter(Boolean).join(": ")));
+  const reasons = new Set(outcome.failed.map(({ machine, message }) => [machine && machine.name !== machine.nodeId ? machine.name : null, reasonOf(message)].filter(Boolean).join(": ")));
   if (outcome.message !== null) shortcutActionToast("error", [outcome.message, ...[...reasons].slice(0, 3)].join(" "));
   return outcome.ok;
 }

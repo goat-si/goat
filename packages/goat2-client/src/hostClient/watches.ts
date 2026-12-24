@@ -20,11 +20,11 @@ const STORAGE_COMPACT_TIMEOUT_MS = 60_000;
 export abstract class HostClientWatches extends HostClientFeeds {
   /** This client's socket for @goat2/client watch lifecycles. */
   protected get watchPort(): WatchLifecyclePort {
-    return { isOpen: () => this.snapshot.connection === "open", send: (frame) => this.send(frame), nextSubId: this.nextSubId };
+    return { isOpen: this.connectionOpen, send: this.sendFrame, nextSubId: this.nextSubId };
   }
   /** This client's pending map for @goat2/client requests answered by reqId. */
   get answerPort(): PendingAnswerPort {
-    return { isOpen: () => this.snapshot.connection === "open", newId, send: (frame) => this.send(frame), pending: this.pending, timers: this.timers };
+    return { isOpen: this.connectionOpen, newId, send: this.sendFrame, pending: this.pending, timers: this.timers };
   }
   private get panelGate(): PanelGate {
     return { remotePanels: this.hostFlags.remotePanels, remotePanelsSupported: this.hostFlags.remotePanelsSupported, outdatedError: (machine) => this.remotePanelsOutdatedError(machine) };

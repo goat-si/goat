@@ -76,6 +76,7 @@ const keyOf = (card: ThreadCard) => threadKey(card.id, card.machine);
 async function keepCards(client: JobsHost, keys: ReadonlyArray<string>): Promise<boolean> {
   return !cardsSettled(client.getSnapshot().state) || client.lookupProjectCards(keys).catch(() => false);
 }
+const notConnected = () => localizeHostError("Not connected to the host.");
 const noAnswer = () => localizeHostError("The host did not answer.");
 const cardKeysOf = ({ detail, completed }: Pick<JobThreads, "detail" | "completed">): string[] => [
   ...[...(detail?.active ?? []), ...completed].map(keyOf),
@@ -101,7 +102,8 @@ async function readFirstPage(client: JobsHost, jobId: string): Promise<void> {
 export async function loadJob(client: JobsHost, jobId: string): Promise<void> {
   const due = dueOf(client);
   due.add(jobId);
-  if (threadsOf(client, jobId).loading || !answers(client)) return;
+  if (threadsOf(client, jobId).loading) return;
+  if (!answers(client)) return put(client, jobId, { error: notConnected() });
   put(client, jobId, { loading: true, error: null });
   while (due.delete(jobId)) {
     await readFirstPage(client, jobId);
@@ -113,7 +115,8 @@ export async function loadJob(client: JobsHost, jobId: string): Promise<void> {
 export async function loadMoreThreads(client: JobsHost, jobId: string): Promise<void> {
   const { next, loading, detail, again } = threadsOf(client, jobId);
   if (!detail || again) return loadJob(client, jobId);
-  if (next === null || loading || !answers(client)) return;
+  if (next === null || loading) return;
+  if (!answers(client)) return put(client, jobId, { error: notConnected() });
   put(client, jobId, { loading: true, error: null });
   const answer = await readCompleted(client, jobId, next);
   if (answer.ok) {
@@ -139,9 +142,9 @@ function restoreCards(client: JobsHost) {
 
 /** more: the page after the loaded ones; else the list from its start, as far as it was open. What is shown stays until it is here. */
 export async function loadJobList(client: JobsHost, kind: JobListKind, more: boolean): Promise<void> {
-  if (!answers(client)) return;
   const { store, reads } = lists[kind];
   const before = store.read(client);
+  if (!answers(client)) return store.write(client, { ...before, loading: false, error: notConnected(), failedMore: more });
   if (more && before.loading) return;
   const read = (reads.get(client) ?? 0) + 1;
   reads.set(client, read);

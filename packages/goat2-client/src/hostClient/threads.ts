@@ -131,7 +131,7 @@ export abstract class HostClientThreads extends HostClientCommands {
   /** A detached history page, isolated from transcript scroll-back. */
   readAgentHistoryPage(threadId: string, before: number, limit = 256) {
     return requestHistoryPage({
-      connected: this.snapshot.connection === "open", pending: this.agentPages, send: (frame) => this.send(frame),
+      connected: this.snapshot.connection === "open", pending: this.agentPages, send: this.sendFrame,
       timers: this.timers, cancelGraceMs: this.commandTimeoutMs, newId, machineOf: (key) => this.snapshot.state.cards[key]?.machine,
     }, threadId, before, limit);
   }

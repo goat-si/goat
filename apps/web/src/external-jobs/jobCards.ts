@@ -1,6 +1,7 @@
 // External jobs in the Threads sidebar: each active job becomes one launcher card, and the job's threads name it as their
 // launcher, so the list's own fold, Priority ranking, virtual list and Projects view place them. Only the sidebar's projection
 // sees these cards (threads/thread-mode/sidebarCards.tsx): no command, search on the host or other reader does.
+import type { ProjectPageState } from "@goat2/client";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { LOCAL_HOST_ENVIRONMENT_ID, resolveLauncherOwnerNode, threadKey } from "../host/threadIdentity.ts";
 import type { TopSections } from "../sidebar/topSections.ts";
@@ -14,6 +15,8 @@ export interface JobCardsView {
   readonly searching: boolean;
   /** Threads in a section that the person made. */
   readonly sections: TopSections["sections"];
+  /** What the host holds back under each launcher (launch_pages/3). */
+  readonly held?: readonly ProjectPageState[];
 }
 
 export const EXTERNAL_JOB_KIND = "external_job";
@@ -63,7 +66,7 @@ function launcherKeyOf(card: ThreadCard, cards: Cards): string | null {
 const isLive = (card: ThreadCard) => card.activeRunId != null || card.needsYou !== null || card.status === "running" || card.status === "queued";
 
 /** Finished work that is not settled does not fold under a settled launcher (threadLaunchState.ts staysFoldedUnderLauncher). */
-const foldsUnder = (card: ThreadCard, launcher: ThreadCard | undefined): boolean => launcher?.settledOverride !== "settled" || card.settledOverride === "settled" || isLive(card);
+const foldsUnder = (card: ThreadCard, launcher: ThreadCard | undefined): boolean => launcher?.settledOverride !== "settled" || card.launchedBy?.via === "delegate_task" || card.settledOverride === "settled" || isLive(card);
 
 /** The listed thread that a card's row is under; null for a row of its own, one that a person pinned or moved out included. */
 function ownerKeyOf(card: ThreadCard, cards: Cards): string | null {
@@ -96,13 +99,13 @@ function place(cards: Cards, jobs: JobsState, view: JobCardsView): Cards {
       if (jobId !== null && jobs.complete && !view.searching && !stays(key, card)) past.add(key);
     }
   }
-  if (past.size > 0) for (const key of finishedFamilies(cards, past, stays)) delete rows[key];
+  if (past.size > 0) for (const key of finishedFamilies(cards, past, stays, view.held ?? [])) delete rows[key];
   return rows;
 }
 
 /** The finished threads and what is under them, which would otherwise become rows of their own. A thread that stays keeps everything
- * above it. So does an unread one without a job: no count of the job names it. */
-function finishedFamilies(cards: Cards, past: ReadonlySet<string>, stays: (key: string, card: ThreadCard) => boolean): Set<string> {
+ * above it. So does an unread one without a job, loaded or held by the host: no count of the job names it. */
+function finishedFamilies(cards: Cards, past: ReadonlySet<string>, stays: (key: string, card: ThreadCard) => boolean, held: readonly ProjectPageState[]): Set<string> {
   const ownerOf = (key: string) => { const card = cards[key]; return card ? ownerKeyOf(card, cards) : null; };
   const under = new Map<string, boolean>();
   const isUnder = (key: string): boolean => {
@@ -121,11 +124,16 @@ function finishedFamilies(cards: Cards, past: ReadonlySet<string>, stays: (key: 
   };
   const hidden = new Set(past);
   const kept = new Set<string>();
+  const keep = (key: string) => { for (let at: string | null = key; at !== null && !kept.has(at); at = ownerOf(at)) kept.add(at); };
   for (const key in cards) {
     const card = cards[key];
     if (!card || past.has(key) || !isUnder(key)) continue;
     if (!stays(key, card) && !(card.unread && jobIdOf(card) === null)) hidden.add(key);
-    else for (let at: string | null = key; at !== null && !kept.has(at); at = ownerOf(at)) kept.add(at);
+    else keep(key);
+  }
+  for (const page of held) {
+    const key = page.unreadCount && page.parentThreadId !== undefined ? threadKey(page.parentThreadId, page.nodeId === undefined ? null : { nodeId: page.nodeId }) : null;
+    if (key !== null && cards[key]) keep(key);
   }
   for (const key of kept) hidden.delete(key);
   return hidden;
@@ -136,7 +144,7 @@ export function createJobCards() {
   let last: { readonly cards: Cards; readonly jobs: JobsState; readonly view: JobCardsView; readonly rows: Cards } | null = null;
   return (cards: Cards, jobs: JobsState, view: JobCardsView): Cards => {
     if (!jobs.complete && jobs.active.length === 0) return cards;
-    if (last?.cards === cards && last.jobs === jobs && last.view.openThreadId === view.openThreadId && last.view.searching === view.searching && last.view.sections === view.sections) return last.rows;
+    if (last?.cards === cards && last.jobs === jobs && last.view.openThreadId === view.openThreadId && last.view.searching === view.searching && last.view.sections === view.sections && last.view.held === view.held) return last.rows;
     const rows = place(cards, jobs, view);
     last = { cards, jobs, view, rows };
     return rows;

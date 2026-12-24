@@ -38,4 +38,4 @@ export function openThreadPatch(
 
 /** Thread mode on the thread a surface names, on its own machine; none names New chat. */
 export const sourceThreadPatch = (id: string | null, machine: { readonly nodeId: string } | null): Partial<UiState> =>
-  ({ mode: "threads", threadId: id && machine ? threadKey(id, machine) : id });
+  ({ mode: "threads", threadId: id && threadKey(id, machine) });

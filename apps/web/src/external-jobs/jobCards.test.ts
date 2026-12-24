@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { blankCard } from "../host/fakeHost.ts";
+import { threadKey } from "../host/threadIdentity.ts";
 import { createJobCards } from "./jobCards.ts";
 import { jobCardId, NO_JOBS, type ExternalJob, type JobsState } from "./model.ts";
 
@@ -109,4 +110,22 @@ test("a very long chain of launches is placed at once", () => {
   const began = performance.now();
   expect(Object.keys(createJobCards()(map(...chain), state([]), plain))).toEqual([]);
   expect(performance.now() - began).toBeLessThan(2000);
+});
+
+test("a finished job's thread stays while the host holds an unread result under it", () => {
+  const rows = (unreadCount: number, nodeId?: string) => {
+    const machine = nodeId === undefined ? {} : { machine: { nodeId, name: "Mac" } };
+    const lead = card("lead", { externalJobId: "old", ...machine });
+    const held = [{ projectId: null, ...(nodeId === undefined ? {} : { nodeId }), parentThreadId: "lead", before: "b", totalCount: 3, remaining: 3, unreadCount }];
+    return Object.keys(createJobCards()({ [threadKey("lead", lead.machine)]: lead, other: card("other") }, state([]), { ...plain, held: held as never })).sort();
+  };
+  expect(rows(2)).toEqual(["lead", "other"]);
+  expect(rows(1, "mac")).toEqual([threadKey("lead", { nodeId: "mac" }), "other"].sort());
+  expect(rows(0)).toEqual(["other"]);
+});
+
+test("a task that a thread gave to another machine goes with it, also when it is not settled", () => {
+  const lead = card("lead", { externalJobId: "old", settledOverride: "settled" });
+  const task = card("task", { machine: { nodeId: "mac", name: "Mac" }, launchedBy: { kind: "launch", via: "delegate_task", threadId: "lead", environmentId: "goat2-local", environmentLabel: null, threadTitle: null } });
+  expect(Object.keys(createJobCards()(map(lead, task), state([]), plain))).toEqual([]);
 });

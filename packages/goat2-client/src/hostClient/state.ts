@@ -117,6 +117,7 @@ export abstract class HostClientState {
   protected usagePending = new Map<string, import("../feedCommands.ts").UsagePendingEntry<UsageLedgerSnapshot, HostTimer>>();
   /** What a feed that follows the connection needs: a way to send, and subscription ids of its own. */
   protected readonly sendFrame = (frame: ClientFrame) => this.send(frame);
+  protected readonly connectionOpen = (): boolean => this.snapshot.connection === "open";
   protected readonly nextSubId = (prefix: string) => `${prefix}-${++this.subCounter}`;
   /** Feeds whose code loads after the client (HostClientConnection.joinFeed). */
   protected readonly joinedFeeds: JoinedFeed[] = [];
@@ -166,9 +167,9 @@ export abstract class HostClientState {
   protected readonly remoteProjectsFeed = new RemoteProjectsFeedController(this.sendFrame, this.nextSubId, this.hostStatusFeed);
   /** Per-machine remote settings & providers feeds (P1 machine-scoped settings). */
   protected readonly remoteSettingsFeeds = new RemoteSettingsFeedRegistry<ServerProviderEntry>({
-    isOpen: () => this.snapshot.connection === "open",
+    isOpen: this.connectionOpen,
     capability: () => this.hostFlags.remoteSettingsSupported,
-    send: (frame) => this.send(frame),
+    send: this.sendFrame,
     nextSubId: this.nextSubId,
   }, {
     sanitizeProviders: (raw) => this.platform.sanitizeProviders(raw),
@@ -176,9 +177,9 @@ export abstract class HostClientState {
   });
   /** Per-machine Settings > Storage cleanup feeds and runs (R2 remote parity S4). */
   protected readonly remoteStorage = new RemoteStorageCleanupRegistry({
-    isOpen: () => this.snapshot.connection === "open",
+    isOpen: this.connectionOpen,
     capability: () => this.hostFlags.remoteStorageSupported,
-    send: (frame) => this.send(frame),
+    send: this.sendFrame,
     nextSubId: this.nextSubId,
     newKey: () => newId(),
     command: (frame, clientRequestId) => this.command(frame, clientRequestId),

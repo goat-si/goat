@@ -4,6 +4,7 @@ import { useState, type ComponentProps } from "react";
 import { jobCallbacks } from "../../external-jobs/jobCallbacks.ts";
 import { createJobCards } from "../../external-jobs/jobCards.ts";
 import { useJobs } from "../../external-jobs/jobsStore.ts";
+import { useLaunchPages } from "../../sidebar/heldLaunches.ts";
 import { useTopSections } from "../../sidebar/topSections.ts";
 import { useThreadSidebarSearch } from "../../sidebar/ThreadSidebarHeader.tsx";
 import { useClient } from "../../host/HostProvider.tsx";
@@ -46,6 +47,6 @@ export function ThreadSidebarCards({ ui, manualUnread, showBotConversations, bot
   const { readPositions, firstSeenAnswers, hostReadState, threadId } = ui;
   const listCards = project(cards, listReadState(readPositions, firstSeenAnswers, hostReadState, threadId), manualUnread, showBotConversations, client.getSnapshot().state.cards, botFoldKeys, localNodeId);
   const [placeJobs] = useState(createJobCards);
-  const rows = placeJobs(listCards, useJobs(client), { openThreadId: threadId, searching: useThreadSidebarSearch().query.trim().length > 0, sections: useTopSections().sections });
+  const rows = placeJobs(listCards, useJobs(client), { openThreadId: threadId, searching: useThreadSidebarSearch().query.trim().length > 0, sections: useTopSections().sections, held: useLaunchPages(client.projectPages) });
   return <SidebarCardsFlushContext.Provider value={flush}><SidebarFoldedKeysContext.Provider value={setFolded}><ThreadSidebarList cards={rows} {...props} {...jobCallbacks(client, props)} /></SidebarFoldedKeysContext.Provider></SidebarCardsFlushContext.Provider>;
 }

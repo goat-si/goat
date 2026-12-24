@@ -194,6 +194,7 @@ test("between two connections nothing is read, and a new host that serves no job
   const view = await mount(h, "j1");
   await view.act(async () => { await store.loadJob(h.client, "j1"); await store.loadJobList(h.client, "past", false); });
   expect(h.commands).toEqual([]);
+  expect(view.shown()).toMatchObject({ loading: false, error: "Not connected to the host." });
   await view.act(() => h.status({ launchPages: true }));
   expect(h.commands).toEqual([]);
   await view.end();
