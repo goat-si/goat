@@ -54,6 +54,7 @@ Fresh runs on the branch:
 - Both taint tests failed before their fix with the reported symptom, and so did the tests for the four behaviour findings of the final review.
 - `pnpm check:ratchets` -> one regression, `host-core-src-lines` 88367 of 88000. This branch does not change that crate.
 - After merging `goat2` at `c3a265d83a`: the same six crates -> 2771 passed, 0 failed, 1 ignored. `remote_phone` -> 8 passed. Clippy, fmt, discipline, `pnpm check:parity` and `pnpm check:ratchets` -> exit 0.
+- After merging `goat2` at `fe94f3d09a`, which tightened the screen API topics: the phone text follows that style, and `phone` is now held to the 7,500 B topic limit like the others. `cargo test -p goat2-host-mcp -p goat2-host-mcp-catalog -p goat2-host-skills` on macOS -> 523 passed, 7 failed. The 7 are `stdio_pool` tests whose fake server uses a `sed` pattern that macOS `sed` does not support. This branch does not change them.
 - Observed on a real iOS simulator with the pinned `v0.1.0-alpha.28` driver, through the host engine: `설정` is listed and opens Settings, `ttings` is refused unsent, an assert passes and one fails, and a batch of five steps ends with its closing observation. `annotate` is answered with `annotated: false` and `ifChangedSince` with `unchanged: false`, because this driver ignores both.
 
 NOT RUN: any check of the new code on a physical phone or an Android emulator, and the taint fix on a live page with a password field.
