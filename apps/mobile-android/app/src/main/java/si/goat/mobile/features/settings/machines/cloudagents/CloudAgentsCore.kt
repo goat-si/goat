@@ -12,8 +12,8 @@ internal class CloudAgentsRules(
     val isAvailable: (hostStatusJson: String) -> Boolean,
     private val project: (answerJson: String, overviewJson: String) -> String,
     private val request: (stepJson: String) -> String,
-    /** What a failed step means: refused, unknown or lost. The second value is the outcome of an earlier try with the same request id. */
-    val stepOutcome: (code: String?, held: String?) -> String,
+    /** What a failed step means: refused, repeatable, unknown or lost. The last value is the outcome of an earlier try with the same request id. */
+    val stepOutcome: (action: String, code: String?, held: String?) -> String,
     /** Whether a good refresh settles a step, by the time from its last send to the start of the refresh. */
     val refreshSettles: (outcome: String, waitedMs: Long) -> Boolean,
     /** The cents of a typed limit. Null when it is not an amount above the current one. */

@@ -15,7 +15,7 @@ internal object DirectCloudAgentsUniFfi {
 
     fun request(stepJson: String): String = nativeCloudAgentRequestJson(stepJson)
 
-    fun stepOutcome(code: String?, held: String?): String = nativeCloudAgentsStepOutcome(code, held)
+    fun stepOutcome(action: String, code: String?, held: String?): String = nativeCloudAgentsStepOutcome(action, code, held)
 
     fun refreshSettles(outcome: String, waitedMs: Long): Boolean =
         nativeCloudAgentsRefreshSettles(outcome, waitedMs.coerceAtLeast(0).toULong())

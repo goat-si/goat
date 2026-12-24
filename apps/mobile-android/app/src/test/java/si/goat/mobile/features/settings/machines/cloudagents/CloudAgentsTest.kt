@@ -75,8 +75,9 @@ class CloudAgentsTest {
             val json = JSONObject(step).apply { if (opt("allowWake") == false) remove("allowWake") }
             envelope(expected("requests", "step", json))
         },
-        stepOutcome = { code, held ->
-            cases("outcomes").first { plain(it.opt("code")) == code && plain(it.opt("held")) == held }.getString("expect")
+        stepOutcome = { action, code, held ->
+            cases("outcomes").first { it.getString("action") == action && plain(it.opt("code")) == code && plain(it.opt("held")) == held }
+                .getString("expect")
         },
         // The cases stand at the limit, so another wait has the answer of the nearest one.
         refreshSettles = { outcome, waited ->
@@ -235,31 +236,50 @@ class CloudAgentsTest {
         }
     }
 
-    /** The computer answers a used id with "unknown" forever, so without this a running session could not be stopped. */
+    /** The computer answers a used id with "unknown" forever, so with the old id a running session could not be stopped. */
     @Test
-    fun afterARefreshAnUnknownStepIsTakenAnew() {
+    fun aStopThatEndedUnknownIsSentAnew() {
         val computer = Computer()
         val model = loaded(computer)
         val first = take("stop", model, computer, lost("unknown_outcome"), confirm = "ends_session")
-        computer.answers += lost()
-        model.refresh("s-1")
-        assertEquals(first, take("stop", model, computer, lost("unknown_outcome"), confirm = "ends_session"))
-        model.refresh("s-1")
+        assertEquals(CloudAgentsProblem.Unsure("Connection lost."), model.uiState.value.problem)
         assertNotEquals(first, take("stop", model, computer, lost("unknown_outcome"), confirm = "ends_session"))
     }
 
     @Test
-    fun aLostStepIsGivenUpOnlyWhenItCannotBeOnItsWay() {
+    fun aPaidStepIsGivenUpOnlyByARefreshAfterItCannotTakeEffectAnyMore() {
+        for (code in listOf(null, "unknown_outcome")) {
+            val phone = Phone()
+            val computer = Computer()
+            val model = loaded(computer, phone)
+            val first = take("wake", model, computer, lost(code))
+            phone.nowMs += 44_999
+            model.refresh("s-1")
+            assertEquals(first, take("wake", model, computer, lost(code)))
+            phone.nowMs += 45_000
+            computer.answers += lost()
+            model.refresh("s-1")
+            assertEquals(first, take("wake", model, computer, lost(code)))
+            phone.nowMs += 45_000
+            model.refresh("s-1")
+            assertNotEquals(first, take("wake", model, computer, lost(code)))
+        }
+    }
+
+    /** The computer answers the old id with the old success, and the session may have slept again since. */
+    @Test
+    fun aHeldStepThatSucceedsShowsTheSessionAsItIsNow() {
         val phone = Phone()
         val computer = Computer()
+        take("wake", loaded(computer, phone), computer, lost())
         val model = loaded(computer, phone)
-        val first = take("wake", model, computer, lost())
-        phone.nowMs += 29_999
-        model.refresh("s-1")
-        assertEquals(first, take("wake", model, computer, lost()))
-        phone.nowMs += 30_000
-        model.refresh("s-1")
-        assertNotEquals(first, take("wake", model, computer, lost()))
+        val before = computer.sent.size
+        model.choose(CloudAgentAction("wake", available = true, confirm = "costs_money"), model.session("sleeping").copy(id = "s-1"))
+        model.agree()
+        val sent = computer.sent.drop(before).map { it.first }
+        assertEquals(listOf("control", "session"), sent.map { it.getString("kind") })
+        assertTrue(sent.last().getBoolean("refresh"))
+        assertTrue(phone.held.steps.isEmpty())
     }
 
     @Test
@@ -327,7 +347,9 @@ class CloudAgentsTest {
         for (case in cases("requests")) check(DirectCloudAgentsUniFfi.request(case.getJSONObject("step").toString()), case.getJSONObject("expect"))
         for (case in cases("available")) assertEquals(case.getBoolean("expect"), DirectCloudAgentsUniFfi.isAvailable(case.get("status").toString()))
         for (case in cases("outcomes")) {
-            val outcome = DirectCloudAgentsUniFfi.stepOutcome(plain(case.opt("code")) as String?, plain(case.opt("held")) as String?)
+            val outcome = DirectCloudAgentsUniFfi.stepOutcome(
+                case.getString("action"), plain(case.opt("code")) as String?, plain(case.opt("held")) as String?,
+            )
             assertEquals("$case", case.getString("expect"), outcome)
         }
         for (case in cases("settles")) {

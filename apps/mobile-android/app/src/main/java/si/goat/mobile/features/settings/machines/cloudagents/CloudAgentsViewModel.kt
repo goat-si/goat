@@ -164,18 +164,23 @@ internal class CloudAgentsViewModel(
     private fun perform(step: CloudAgentStep.Act) = change(step.id) {
         val earlier = held.steps[step]
         // Held before it is sent, so a page that is closed meanwhile does not lose it.
-        val tried = CloudAgentsHeldSteps.Step(earlier?.requestId ?: makeId(), earlier?.outcome ?: rules.stepOutcome(null, null), nowMs())
+        val tried = CloudAgentsHeldSteps.Step(
+            requestId = earlier?.requestId ?: makeId(),
+            outcome = earlier?.outcome ?: rules.stepOutcome(step.action, null, null),
+            // The computer only repeats "unknown", so this try runs nothing.
+            sentAtMs = earlier?.takeIf { it.outcome == "unknown" }?.sentAtMs ?: nowMs(),
+        )
         held.steps[step] = tried
         val page = projection(step, tried.requestId)
-        val outcome = if (page is Outcome.Failed) rules.stepOutcome(page.code, earlier?.outcome) else null
-        if (page !is Outcome.Failed || outcome == null || outcome == "refused") {
+        if (page !is Outcome.Failed) {
             held.steps.remove(step)
-            page
-        } else {
-            held.steps[step] = tried.copy(outcome = outcome)
-            val message = (page.problem as? CloudAgentsProblem.Refused)?.message
-            if (message == null) page else page.copy(problem = CloudAgentsProblem.Unsure(message))
+            // The answer may be the one of the earlier try, from long ago.
+            return@change if (earlier == null) page else projection(CloudAgentStep.Open(step.id)) as? Outcome.Done ?: page
         }
+        val outcome = rules.stepOutcome(step.action, page.code, earlier?.outcome)
+        if (outcome == "refused" || outcome == "repeatable") held.steps.remove(step) else held.steps[step] = tried.copy(outcome = outcome)
+        val message = (page.problem as? CloudAgentsProblem.Refused)?.message
+        if (outcome == "refused" || message == null) page else page.copy(problem = CloudAgentsProblem.Unsure(message))
     }
 
     private fun change(id: String, step: suspend () -> Outcome<CloudAgentsProjection>) {
