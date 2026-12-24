@@ -11,6 +11,8 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { SettingsRow } from "./settingsLayout";
+import "../../i18n/groups/providerSetup.ts";
+import { useWebLocale, useWebT, webT } from "../../i18n/index.ts";
 
 /** Installs a provider CLI that the environment can download itself (setup.canInstall). */
 export function ProviderInstallRow({
@@ -24,6 +26,8 @@ export function ProviderInstallRow({
   readonly label: string;
   readonly disabled?: boolean;
 }) {
+  const tr = useWebT();
+  const locale = useWebLocale();
   const target = { environmentId, input: { instanceId } };
   const query = useEnvironmentQuery(serverEnvironment.providerInstallState(target));
   const commandOptions = { reportFailure: false, reportDefect: false };
@@ -37,34 +41,37 @@ export function ProviderInstallRow({
     installation?.phase === "downloading" ||
     installation?.phase === "extracting" ||
     installation?.phase === "verifying";
-  const megabytes = (bytes: number) => (bytes / 1_000_000).toFixed(1);
+  const megabytes = (bytes: number) =>
+    new Intl.NumberFormat(locale, { minimumFractionDigits: 1, useGrouping: false }).format(Number((bytes / 1_000_000).toFixed(1)));
   const installedVersion = installation?.installedVersion ?? null;
-  const updateAvailable =
-    installedVersion && installation?.version && installation.version !== installedVersion
-      ? ` ${installation.version} is available.`
-      : "";
+  const availableVersion =
+    installedVersion && installation?.version && installation.version !== installedVersion ? installation.version : null;
   const status =
     pending && !active
-      ? "Starting installation."
+      ? tr("providerSetup.startingInstall")
       : installation === null
         ? query.error !== null && !query.isPending
-          ? "Could not check installation status."
-          : "Checking installation status."
+          ? tr("providerSetup.installStatusFailed")
+          : tr("providerSetup.installStatusChecking")
         : installation.phase === "downloading"
-          ? `Downloading ${megabytes(installation.downloadedBytes)} MB${installation.totalBytes === null ? "" : ` of ${megabytes(installation.totalBytes)} MB`}.`
+          ? (installation.totalBytes === null
+              ? tr("providerSetup.downloaded", { done: megabytes(installation.downloadedBytes) })
+              : tr("providerSetup.downloadedOf", { done: megabytes(installation.downloadedBytes), total: megabytes(installation.totalBytes) }))
           : installation?.phase === "extracting"
-            ? (installation.message ?? `Extracting ${label}.`)
+            ? (installation.message ?? tr("providerSetup.extracting", { provider: label }))
             : installation?.phase === "verifying"
-              ? (installation.message ?? "Checking the download.")
+              ? (installation.message ?? tr("providerSetup.checkingDownload"))
               : installation?.phase === "succeeded"
-                ? "Installed. Checking the provider…"
+                ? tr("providerSetup.installedChecking")
                 : installation?.phase === "failed"
-                  ? (installation.message ?? "Installation failed.")
+                  ? (installation.message ?? tr("providerSetup.installFailed"))
                   : installedVersion
-                    ? `Installed · v${installedVersion}.${updateAvailable}`
+                    ? (availableVersion === null
+                        ? tr("providerSetup.installedVersion", { version: installedVersion })
+                        : tr("providerSetup.installedVersionUpdate", { version: installedVersion, latest: availableVersion }))
                     : installation?.totalBytes
-                      ? `Not installed. ${Math.ceil(installation.totalBytes / 1_000_000)} MB download.`
-                      : `${label} isn't installed on this environment.`;
+                      ? tr("providerSetup.notInstalledSize", { size: Math.ceil(installation.totalBytes / 1_000_000) })
+                      : tr("providerSetup.notInstalledHere", { provider: label });
 
   async function run(command: () => Promise<AtomCommandResult<unknown, unknown>>) {
     if (pendingRef.current) return;
@@ -75,10 +82,10 @@ export function ProviderInstallRow({
       const result = await command();
       if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
         const failure = squashAtomCommandFailure(result);
-        setError(failure instanceof Error ? failure.message : "Installation failed. Try again.");
+        setError(failure instanceof Error ? failure.message : webT("providerSetup.installFailedRetry"));
       }
     } catch {
-      setError("Installation failed. Try again.");
+      setError(webT("providerSetup.installFailedRetry"));
     }
     pendingRef.current = false;
     setPending(false);
@@ -86,7 +93,7 @@ export function ProviderInstallRow({
 
   return (
     <SettingsRow
-      title="Install"
+      title={tr("providers.action.install")}
       description={<span role="status">{status}</span>}
       status={
         error || query.error ? (
@@ -101,7 +108,7 @@ export function ProviderInstallRow({
                 disabled={query.isPending}
                 onClick={query.refresh}
               >
-                Retry status check
+                {tr("providerSetup.retryStatus")}
               </Button>
             ) : null}
           </div>
@@ -121,7 +128,7 @@ export function ProviderInstallRow({
                 );
             }}
           >
-            Cancel
+            {tr("thread.cancel")}
           </Button>
         ) : (
           <Button
@@ -132,11 +139,11 @@ export function ProviderInstallRow({
           >
             {installedVersion
               ? installation?.version && installation.version !== installedVersion
-                ? `Update ${label}`
-                : `Reinstall ${label}`
+                ? tr("providerSetup.updateProvider", { provider: label })
+                : tr("providerSetup.reinstallProvider", { provider: label })
               : installation?.phase === "failed" || installation?.phase === "cancelled"
-                ? "Retry install"
-                : `Install ${label}`}
+                ? tr("providerSetup.retryInstall")
+                : tr("providerSetup.installProvider", { provider: label })}
           </Button>
         )
       }
@@ -145,7 +152,7 @@ export function ProviderInstallRow({
       installation.totalBytes !== null &&
       installation.totalBytes > 0 ? (
         <progress
-          aria-label={`${label} download`}
+          aria-label={tr("providerSetup.downloadAria", { provider: label })}
           // Preflight makes the native widget author-styled, so forced colors need a system fill.
           className="block h-1 w-full appearance-none overflow-hidden rounded-full bg-muted forced-colors:border [&::-moz-progress-bar]:rounded-full [&::-moz-progress-bar]:bg-primary forced-colors:[&::-moz-progress-bar]:bg-[Highlight] [&::-webkit-progress-bar]:rounded-full [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:bg-primary forced-colors:[&::-webkit-progress-value]:bg-[Highlight]"
           value={installation.downloadedBytes}

@@ -4,6 +4,8 @@ import { InfoIcon } from "~/components/solar";
 
 import { serverEnvironment } from "../../state/server";
 import { Alert, AlertDescription } from "../ui/alert";
+import "../../i18n/groups/providerSetup.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 const ACCOUNT_GUIDANCE = new Map([
   ["codex", { name: "Codex", guide: "providers-codex#use-multiple-accounts" }],
@@ -20,6 +22,7 @@ export function MultipleAccountsNote({
   readonly environmentId: EnvironmentId;
   readonly driver: ProviderDriverKind;
 }) {
+  const t = useWebT();
   const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
   const guidance = ACCOUNT_GUIDANCE.get(driver);
   if (
@@ -34,15 +37,13 @@ export function MultipleAccountsNote({
       <InfoIcon aria-hidden />
       <AlertDescription>
         <p>
-          GOAT supports separate {guidance.name} accounts. Before adding another, check which
-          account is already signed in and keep each account's sign-in separate. Adding an account
-          does not increase another account's usage limits.{" "}
+          {t("providerSetup.multipleAccounts", { provider: guidance.name })}{" "}
           <a
             href={`https://trygoat.ai/docs/user/${guidance.guide}`}
             target="_blank"
             rel="noreferrer"
           >
-            Multi-account guidance
+            {t("providerSetup.multipleAccountsGuide")}
           </a>
         </p>
       </AlertDescription>

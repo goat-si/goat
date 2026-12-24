@@ -64,29 +64,31 @@ import { AddManagedCodexAccountDialog } from "./CodexSetupSection";
 import { MultipleAccountsNote } from "./MultipleAccountsNote";
 import { ProviderEnvironmentSection } from "./ProviderInstanceCard";
 import { localPresetDraft } from "./AddProviderInstanceDialog.presets";
+import "../../i18n/groups/providerSetup.ts";
+import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
 
 const INSTANCE_ID_PATTERN = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
 const ACP_REGISTRY_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 const DEFAULT_DRIVER_OPTION = providerClients.definitions[0]!;
 const EMPTY_CONFIG_DRAFT: Record<string, unknown> = {};
-function validateInstanceId(id: string, existing: ReadonlySet<string>): string | null {
-  if (id.length === 0) return "Instance ID is required.";
-  if (id.length > 64) return "Instance ID must be 64 characters or fewer.";
+function validateInstanceId(id: string, existing: ReadonlySet<string>, t: ReturnType<typeof useWebT>): string | null {
+  if (id.length === 0) return t("providerSetup.idRequired");
+  if (id.length > 64) return t("providerSetup.idTooLong");
   if (!INSTANCE_ID_PATTERN.test(id)) {
-    return "Instance ID must start with a letter and use only letters, digits, '-', or '_'.";
+    return t("providerSetup.idInvalid");
   }
-  if (existing.has(id)) return `An instance named '${id}' already exists.`;
+  if (existing.has(id)) return t("providerSetup.idTaken", { id });
   return null;
 }
 
 const DRIVER_SETUP_BADGES: Record<
   DriverSetupBadge,
-  { readonly label: string; readonly variant: "success" | "outline" | "warning" }
+  { readonly labelKey: WebTranslationKey; readonly variant: "success" | "outline" | "warning" }
 > = {
-  signedIn: { label: "Signed in", variant: "success" },
-  installed: { label: "Installed", variant: "outline" },
-  missing: { label: "Not installed", variant: "warning" },
+  signedIn: { labelKey: "providers.loginState.signedIn", variant: "success" },
+  installed: { labelKey: "providers.badge.installed", variant: "outline" },
+  missing: { labelKey: "providers.badge.notInstalled", variant: "warning" },
 };
 
 export interface AddProviderInstanceResult {
@@ -120,6 +122,7 @@ export function AddProviderInstanceDialog({
   initialDriver,
   initialInstanceId,
 }: AddProviderInstanceDialogProps) {
+  const t = useWebT();
   const gt = useGT();
   const settings = useEnvironmentSettings(environmentId);
   const persistProviderInstance = usePersistEnvironmentProviderInstanceMutation(environmentId);
@@ -256,11 +259,11 @@ export function AddProviderInstanceDialog({
       label,
       existingIds,
     );
-  const driverSettingsFields = deriveProviderSettingsFields(driverOption);
-  const instanceIdError = validateInstanceId(instanceId, existingIds);
+  const driverSettingsFields = deriveProviderSettingsFields(driverOption, undefined, t);
+  const instanceIdError = validateInstanceId(instanceId, existingIds, t);
   const showInstanceIdError = hasAttemptedSubmit && instanceIdError !== null;
   const identityStep = 1;
-  const previewLabel = label.trim() || `${driverOption.label} Workspace`;
+  const previewLabel = label.trim() || t("providerSetup.workspaceLabel", { provider: driverOption.label });
 
   const configDraft = configByDriver[driver] ?? EMPTY_CONFIG_DRAFT;
   const isLocalAcp = isAcpRegistry && isManualAcpConfiguration && configDraft.source === "local";
@@ -272,13 +275,13 @@ export function AddProviderInstanceDialog({
   const acpSelectionError = isLocalAcp
     ? localCommandPath.length > 0
       ? null
-      : "Executable is required."
+      : t("providerSetup.executableRequired")
     : selectedAcp !== null || (isManualAcpConfiguration && manualAgentId.length > 0)
       ? null
-      : "Select an ACP or configure one manually.";
+      : t("providerSetup.selectAcp");
   const wizardStepSummaries = isAcpRegistry
     ? ([
-        isLocalAcp ? "Local ACP command" : (selectedAcp?.name ?? (manualAgentId || null)),
+        isLocalAcp ? t("providerSetup.localAcpCommand") : (selectedAcp?.name ?? (manualAgentId || null)),
         previewLabel,
         null,
       ] as const)
@@ -466,7 +469,7 @@ export function AddProviderInstanceDialog({
       <WizardPopup size="wide">
         <WizardHeader
           title={gt("Add provider")}
-          description={<>Add an account or configure a provider on {environmentLabel}.</>}
+          description={t("providerSetup.addAccountOn", { environment: environmentLabel })}
         >
           <AddProviderInstanceWizardSteps
             currentStep={wizardStep}
@@ -529,7 +532,7 @@ export function AddProviderInstanceDialog({
                           </span>
                           {setupBadge ? (
                             <Badge variant={DRIVER_SETUP_BADGES[setupBadge].variant} size="sm">
-                              {DRIVER_SETUP_BADGES[setupBadge].label}
+                              {t(DRIVER_SETUP_BADGES[setupBadge].labelKey)}
                             </Badge>
                           ) : null}
                           <RadioPrimitive.Indicator
@@ -566,7 +569,7 @@ export function AddProviderInstanceDialog({
                           </h3>
                           <p className="mt-0.5 text-[max(12px,0.75rem)] text-muted-foreground">
                             {isLocalAcp
-                              ? `Run an installed ACP executable on ${environmentLabel}.`
+                              ? t("providerSetup.runAcpOn", { environment: environmentLabel })
                               : gt(
                                   "Enter an official registry ID and any local executable or auth override.",
                                 )}
@@ -611,7 +614,7 @@ export function AddProviderInstanceDialog({
                             <div>
                               <p className="text-[max(12px,0.875rem)] font-medium">{preset.label}</p>
                               <p className="text-[max(12px,0.75rem)] text-muted-foreground">
-                                Install on {environmentLabel}: {preset.installHint}
+                                {t("providerSetup.installOn", { environment: environmentLabel, command: preset.installHint })}
                               </p>
                               {safeHttpUrl(preset.docsUrl) ? (
                                 <a
@@ -630,7 +633,7 @@ export function AddProviderInstanceDialog({
                             variant="outline"
                             onClick={() => handleLocalPreset(preset)}
                           >
-                            Use {preset.label}
+                            {t("providerSetup.usePreset", { name: preset.label })}
                           </Button>
                         </div>
                       ))}
@@ -663,7 +666,7 @@ export function AddProviderInstanceDialog({
                   <div className="flex shrink-0 gap-2 text-[max(12px,0.75rem)]">
                     {safeHttpUrl(selectedAcp.website) ? (
                       <a
-                        aria-label={`Open documentation for ${selectedAcp.name} (${selectedAcp.id})`}
+                        aria-label={t("providerSetup.openDocsFor", { name: selectedAcp.name, id: selectedAcp.id })}
                         className="text-muted-foreground hover:text-foreground"
                         href={safeHttpUrl(selectedAcp.website) ?? undefined}
                         rel="noreferrer"
@@ -674,7 +677,7 @@ export function AddProviderInstanceDialog({
                     ) : null}
                     {safeHttpUrl(selectedAcp.repository) ? (
                       <a
-                        aria-label={`Open source for ${selectedAcp.name} (${selectedAcp.id})`}
+                        aria-label={t("providerSetup.openSourceFor", { name: selectedAcp.name, id: selectedAcp.id })}
                         className="text-muted-foreground hover:text-foreground"
                         href={safeHttpUrl(selectedAcp.repository) ?? undefined}
                         rel="noreferrer"
