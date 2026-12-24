@@ -326,7 +326,9 @@ pub(super) async fn process_managed_slack_frame(
         *message_ts = format!("command:{message_ts}");
     }
     let (suggested_tid, _, _) = build_slack_thread_spec(&cid, &conv_key, acc.linked, &text);
-    let suggested_tid_str = suggested_tid.as_str().to_owned();
+    let request_id = format!("slack:{cid}:{team_id}:{channel_id}:{message_ts}");
+    let earlier = deps.unconfirmed.thread(&request_id);
+    let suggested_tid_str = earlier.as_ref().unwrap_or(&suggested_tid).to_string();
     let msg = UnifiedInboundMessage {
         platform: ChannelPlatform::Slack,
         connection_id: cid.clone(),
@@ -339,7 +341,7 @@ pub(super) async fn process_managed_slack_frame(
         text,
         effective_runtime_mode: acc.effective_runtime_mode.clone(),
         target_bot_id: acc.bound_bot_id.clone(),
-        client_request_id: format!("slack:{cid}:{team_id}:{channel_id}:{message_ts}"),
+        client_request_id: request_id.clone(),
         attachments: inb.refs,
         auth_header_value,
     };
@@ -355,7 +357,8 @@ pub(super) async fn process_managed_slack_frame(
         notified_seq: 0,
     };
     let convs = &deps.managed_slack_convs;
-    let pre_inserted = convs.insert_new(&suggested_tid_str, new_conv(cid.clone(), addr.clone()));
+    let pre_inserted = earlier.is_none()
+        && convs.insert_new(&suggested_tid_str, new_conv(cid.clone(), addr.clone()));
     let (asked, since_ms) = (acc.text.clone(), now_ms());
     let keep_conversation = |tid: &ThreadId| {
         if update_dm_epoch {
@@ -374,6 +377,7 @@ pub(super) async fn process_managed_slack_frame(
     let accepted_here = AtomicBool::new(false);
     let on_accepted = |accepted: AcceptedInbound<'_>| {
         accepted_here.store(true, Ordering::SeqCst);
+        deps.unconfirmed.accepted(&request_id, accepted.thread);
         if !accepted.repeated {
             keep_conversation(accepted.thread);
         }
@@ -403,6 +407,7 @@ pub(super) async fn process_managed_slack_frame(
         }
         return Err(err);
     }
+    deps.unconfirmed.confirmed(&request_id);
     let _ = deps.slack.commit_admitted(&acc.dedup_keys, now_ms());
     Ok(())
 }

@@ -88,22 +88,14 @@ impl DiscordInteractionTracker {
             .remove(&(connection_id.to_owned(), idempotency_key.to_owned()));
     }
 
-    /// False when the thread still has this interaction: a redelivered command.
     pub(super) fn push_thread_interaction(
         &self,
         thread_id: &str,
         pending: PendingDiscordInteraction,
         now_ms: u64,
-    ) -> bool {
+    ) {
         let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         prune_locked(&mut g, now_ms);
-        let token = pending.interaction_token.as_str();
-        if g.by_thread
-            .get(thread_id)
-            .is_some_and(|q| q.iter().any(|e| e.interaction_token.as_str() == token))
-        {
-            return false;
-        }
         if !g.by_thread.contains_key(thread_id) {
             while g.by_thread.len() >= MAX_TRACKED_THREADS {
                 if let Some(first_key) = g.by_thread.keys().next().cloned() {
@@ -123,7 +115,6 @@ impl DiscordInteractionTracker {
             queue.pop_front();
         }
         queue.push_back(pending);
-        true
     }
 
     pub(super) fn rekey_thread_interaction(

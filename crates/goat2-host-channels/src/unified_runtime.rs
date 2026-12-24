@@ -3,7 +3,7 @@
 //! Managed `BridgeWsRunner` (nonce-correlated `telegram_deeplink_bound` + inbound events),
 //! and host inbound/outbound glue (`UnifiedChannelInboundSink`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -199,6 +199,35 @@ pub struct AcceptedInbound<'a> {
     pub running: bool,
 }
 
+/// Accepted inputs the Hub has not confirmed, by client request id: their redelivery belongs to the
+/// same thread, whatever the conversation points to by then. A restart forgets them.
+#[derive(Default)]
+struct Unconfirmed(Mutex<VecDeque<(String, ThreadId)>>);
+
+impl Unconfirmed {
+    const MAX: usize = 1024;
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<(String, ThreadId)>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    fn thread(&self, request: &str) -> Option<ThreadId> {
+        let inputs = self.lock();
+        let known = inputs.iter().find(|(id, _)| id == request);
+        known.map(|(_, thread)| thread.clone())
+    }
+    fn accepted(&self, request: &str, thread: &ThreadId) {
+        let mut inputs = self.lock();
+        inputs.retain(|(id, _)| id != request);
+        if inputs.len() >= Self::MAX {
+            inputs.pop_front();
+        }
+        inputs.push_back((request.to_owned(), thread.clone()));
+    }
+    fn confirmed(&self, request: &str) {
+        self.lock().retain(|(id, _)| id != request);
+    }
+}
+
 /// Told once per delivery, as soon as the input is accepted.
 pub type OnAccepted<'a> = &'a (dyn Fn(AcceptedInbound<'_>) + Send + Sync);
 
@@ -363,6 +392,7 @@ struct RuntimeDeps {
     slack_http: Arc<OnceLock<Arc<SlackHttp>>>,
     supervisor_state: Weak<Mutex<SupervisorState>>,
     app_event_sink: AppEventSinkSlot,
+    unconfirmed: Arc<Unconfirmed>,
 }
 
 /// Supervises BYOB Discord Gateway loops, BYOB Telegram polling loops, outbox flushers,
@@ -454,6 +484,7 @@ impl UnifiedChannelSupervisor {
                 slack_http: Arc::default(),
                 supervisor_state: Arc::downgrade(&state),
                 app_event_sink,
+                unconfirmed: Arc::default(),
             },
             state,
         }

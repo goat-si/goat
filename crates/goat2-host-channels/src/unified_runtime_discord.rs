@@ -398,18 +398,23 @@ pub(super) async fn process_discord_inbound(
         .map_err(|e| e.to_string())?;
     match outcome {
         DiscordIngestOutcome::Accepted(acc) => {
-            let target_tid = acc
-                .existing_thread_id
+            let request_id = format!("discord:{cid}:{msg_key}");
+            let earlier = deps.unconfirmed.thread(&request_id);
+            let existing_thread_id = earlier
+                .as_ref()
+                .map(ToString::to_string)
+                .or_else(|| acc.existing_thread_id.clone());
+            let target_tid = existing_thread_id
                 .clone()
                 .unwrap_or_else(|| acc.suggested_thread_id.clone());
-            let mut pushed = false;
             let token_for_rekey = pending_interaction
                 .as_ref()
                 .map(|p| p.interaction_token.as_str().to_owned());
-            if let Some(ref pi) = pending_interaction {
-                pushed =
-                    deps.discord_interactions
-                        .push_thread_interaction(&target_tid, pi.clone(), now);
+            if let Some(ref pi) = pending_interaction
+                && earlier.is_none()
+            {
+                deps.discord_interactions
+                    .push_thread_interaction(&target_tid, pi.clone(), now);
             }
             let prev_conv = if acc.start_new_conversation {
                 deps.discord
@@ -434,7 +439,7 @@ pub(super) async fn process_discord_inbound(
             let redelivered = prev_conv
                 .as_ref()
                 .is_some_and(|c| c.thread_id == target_tid);
-            let pre_inserted = if redelivered {
+            let pre_inserted = if earlier.is_some() || redelivered {
                 false
             } else if acc.start_new_conversation {
                 deps.discord.store().upsert_conversation(&pre_conv).is_ok()
@@ -458,24 +463,24 @@ pub(super) async fn process_discord_inbound(
                 platform: ChannelPlatform::Discord,
                 connection_id: acc.connection_id.clone(),
                 conversation_key: acc.conversation_key.clone(),
-                existing_thread_id: acc.existing_thread_id.clone(),
-                suggested_thread_id: acc.suggested_thread_id.clone(),
+                existing_thread_id,
+                suggested_thread_id: target_tid.clone(),
                 input_source: acc.input_source.clone(),
                 sender_id: sender_id.clone(),
                 linked: acc.linked,
                 text: crate::channel_tools::with_identity(&acc.text, identity),
                 effective_runtime_mode: acc.effective_runtime_mode.clone(),
                 target_bot_id: acc.target_bot_id.clone(),
-                client_request_id: format!("discord:{cid}:{msg_key}"),
+                client_request_id: request_id.clone(),
                 attachments,
                 auth_header_value: None,
             };
             let accepted_here = AtomicBool::new(false);
             let on_accepted = |accepted: AcceptedInbound<'_>| {
                 accepted_here.store(true, Ordering::SeqCst);
+                deps.unconfirmed.accepted(&request_id, accepted.thread);
                 if accepted.repeated
                     && !accepted.running
-                    && pushed
                     && let Some(ref tok) = token_for_rekey
                 {
                     // Its answer is already out: the command's reply must not take the next one.
@@ -510,7 +515,9 @@ pub(super) async fn process_discord_inbound(
             let tid = match delivered {
                 Ok(tid) => tid,
                 // The bot has the message and answers it: nothing to undo or to announce.
-                Err(err) if accepted_here.load(Ordering::SeqCst) => return Err(err),
+                Err(err) if earlier.is_some() || accepted_here.load(Ordering::SeqCst) => {
+                    return Err(err);
+                }
                 Err(err) => {
                     if let Some(ref tok) = token_for_rekey {
                         deps.discord_interactions
@@ -564,6 +571,7 @@ pub(super) async fn process_discord_inbound(
                     return Err(err);
                 }
             };
+            deps.unconfirmed.confirmed(&request_id);
             let app_event = AppEventEnvelope {
                 provider: AppEventProvider::Discord,
                 connection_id: cid.clone(),

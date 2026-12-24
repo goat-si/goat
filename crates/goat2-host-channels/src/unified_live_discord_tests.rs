@@ -405,6 +405,12 @@ async fn an_unconfirmed_command_is_answered_in_both_modes() {
         }
         let thread = turn.thread().await;
         assert_eq!(turn.seen().await, "reply: Working… [Stop]");
+        if one_click {
+            // A redelivery the Hub turns away says nothing about the message that is being worked on.
+            turn.run.inner.refuses.store(true, Ordering::SeqCst);
+            assert!(new_command(&turn, "i-1").await.is_err());
+            turn.run.inner.refuses.store(false, Ordering::SeqCst);
+        }
         turn.answer(&thread, "Fixed");
         assert_eq!(turn.seen().await, "reply: Fixed");
         let store = turn.mgr.discord().store();
@@ -416,10 +422,17 @@ async fn an_unconfirmed_command_is_answered_in_both_modes() {
         );
         if one_click {
             // The bridge sends it again: the same thread, which knows the message.
+            // It does not take the conversation back from a newer one.
             turn.run.inner.unconfirmed.store(false, Ordering::SeqCst);
+            new_command(&turn, "i-2").await.unwrap();
+            let newer = turn.thread().await;
+            assert_ne!(newer, thread);
             new_command(&turn, "i-1").await.unwrap();
             assert_eq!(turn.thread().await, thread);
-            assert_eq!(turn.run.inner.accepted.lock().unwrap().len(), 1);
+            assert_eq!(turn.run.inner.accepted.lock().unwrap().len(), 2);
+            let store = turn.mgr.discord().store();
+            let newest = store.get_conversation_by_thread(newer.as_str());
+            assert!(newest.unwrap().is_some());
         }
         assert_eq!(turn.disconnect().await, Vec::<String>::new());
         turn.mgr.shutdown().await;

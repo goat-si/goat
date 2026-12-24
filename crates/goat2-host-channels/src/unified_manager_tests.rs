@@ -178,6 +178,8 @@ struct MockSink {
     accepted: Mutex<std::collections::BTreeSet<String>>,
     /// The Hub does not confirm what the thread accepted.
     unconfirmed: AtomicBool,
+    /// Nothing is accepted.
+    refuses: AtomicBool,
 }
 
 #[derive(Default)]
@@ -222,6 +224,7 @@ impl MockSink {
                 creds,
                 accepted: Mutex::default(),
                 unconfirmed: AtomicBool::new(false),
+                refuses: AtomicBool::new(false),
             }),
             inbound_rx,
         )
@@ -249,6 +252,9 @@ impl UnifiedChannelInboundSink for MockSink {
                 .clone()
                 .unwrap_or_else(|| msg.suggested_thread_id.clone()),
         );
+        if self.refuses.load(Ordering::SeqCst) {
+            return Err("Hub is not writable".into());
+        }
         let id = msg.client_request_id.clone();
         let repeated = !self.accepted.lock().unwrap().insert(id);
         let _ = self.inbound_tx.send(msg);
