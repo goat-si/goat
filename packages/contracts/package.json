@@ -70,7 +70,7 @@
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",
-    "vite-plus": "1.4.0",
+    "vite-plus": "1.11.1",
     "typescript": "npm:@tsc-rs/typescript@0.8.0"
   }
 }

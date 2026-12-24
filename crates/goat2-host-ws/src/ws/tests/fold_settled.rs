@@ -21,6 +21,7 @@ fn item(run: &str, id: &str, body: Value) -> LogEvent {
         item: serde_json::from_value(value).unwrap(),
         engine_locator: None,
         blob: None,
+        full_item: None,
     }))
 }
 

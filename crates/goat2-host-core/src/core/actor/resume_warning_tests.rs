@@ -39,14 +39,8 @@ async fn check_resume(
             output_meta: None,
         };
     }
-    let result = |item| {
-        LogEvent::ItemCompleted(Box::new(ItemCompleted {
-            run_id: run_id.clone(),
-            item,
-            engine_locator: None,
-            blob: None,
-        }))
-    };
+    let result =
+        |item| LogEvent::ItemCompleted(Box::new(ItemCompleted::new(run_id.clone(), item, None)));
     let mut events = vec![LogEvent::RunStarted(RunStarted {
         run_id: run_id.clone(),
         generation: 1,

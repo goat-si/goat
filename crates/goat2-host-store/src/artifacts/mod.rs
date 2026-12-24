@@ -92,6 +92,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub use disk::available_bytes;
 pub use library::{LibraryFilter, LibraryQuery};
 pub use recovery::RecoveryReport;
 pub use sqlite::MaintenanceReport;

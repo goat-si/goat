@@ -53,7 +53,8 @@ NOT RUN: the browser test project (its Chromium build was not installed), a real
 - The thread sidebar's "Artifacts (N)" rows (`ThreadSidebarList.tsx`, `useSidebarArtifactFeed`) still list every machine a
   listed thread runs on. With that sidebar mounted the machine is listed anyway. The rows need counts per project from the
   host before they can stop.
-- `MarkdownArtifactLink.tsx` still lists machines. A link that names no machine is looked up on several, so it needs its own
-  rule for which machine to ask.
+- Closed 2026-12-25: `MarkdownArtifactLink.tsx` reads its artifact with record holds too. A link that names no machine sends one
+  `artifact_get` to the machine its thread runs on and one to this machine, and shows the first one's where both have it. A
+  link that names another machine still asks it nothing until the person clicks.
 - The panel's viewer also sends its own `artifact_get` for the versions, so opening the panel sends two.
 - Every chip of a different artifact sends its own read. A resync or a reconnect repeats one read per held artifact.

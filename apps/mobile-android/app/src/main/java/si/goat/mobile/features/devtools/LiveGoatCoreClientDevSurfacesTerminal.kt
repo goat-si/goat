@@ -1,5 +1,6 @@
 package si.goat.mobile.features.devtools
 
+import si.goat.mobile.core.copyWhileShared
 import si.goat.mobile.features.devtools.terminal.TerminalStrings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -194,7 +195,7 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
     ): CoreValueResult<TerminalSnapshot> {
         val target = resolveTarget(sessionId, fallbackEnvironmentId) ?: return unknownTerminal()
         val rawTid = target.rawThreadId ?: fallbackThreadId?.let { HostScopedThreadId.parse(it).threadId }?.ifBlank { null }
-        for (other in activeTerminalSubs.keys.toList()) {
+        for (other in activeTerminalSubs.keys.copyWhileShared()) {
             if (other == target.key || other.environmentId != target.key.environmentId) continue
             val otherThread = terminalState.getSession(other.address)?.threadId.orEmpty()
             if (rawTid == null || otherThread.isBlank() || otherThread == rawTid) unsubscribeTerminalSubscription(other)

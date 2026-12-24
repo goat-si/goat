@@ -1,6 +1,8 @@
 //! Shared child-process utilities: bounded front-trimming stderr tails and process-group guards.
 
+mod app_image_env;
 mod env_scrub;
+pub use app_image_env::{APP_IMAGE_NAMES, app_image_env_edits};
 pub use env_scrub::*;
 
 /// Default byte cap kept by [StderrTail] (64 KiB).

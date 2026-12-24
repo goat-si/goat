@@ -3,6 +3,7 @@
 import { type HostStatus, type HostStatusEvent } from "../hostStatus.ts";
 import { type ArtifactsFeed } from "../artifactsFeed.ts";
 import { type ArtifactRecordView } from "../artifactRecordHolds.ts";
+import { type ArtifactPageSource, type ArtifactWindowView } from "../artifactWindow.ts";
 import type { MachineRef as ArtifactsMachineRef } from "@goat2/contracts-rs";
 import type { MachineIdentity, MachineInvite, MachineJoinResult, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer, AccountJoinAnswer, LanConnectionsStatus } from "@goat2/contracts-rs";
 import type { CommandBody, CommandResult } from "../wire.ts";
@@ -74,6 +75,18 @@ export abstract class HostClientSettings extends HostClientWatches {
   /** The held artifact's view; the same object until it changes. */
   artifactRecord(machine: ArtifactsMachineRef | null, artifactId: string): ArtifactRecordView {
     return this.artifactsFeed.record(machine, artifactId);
+  }
+  /** Keeps a window on one machine's artifacts read and live until the returned release runs. It reads one page. */
+  holdArtifactWindow(machine: ArtifactsMachineRef | null, source: ArtifactPageSource, changed: () => void): () => void {
+    return this.artifactsFeed.useWindow(machine, source, changed);
+  }
+  /** The held window's view; the same object until it changes. */
+  artifactWindow(machine: ArtifactsMachineRef | null, source: ArtifactPageSource): ArtifactWindowView {
+    return this.artifactsFeed.window(machine, source);
+  }
+  /** Reads the held window's next page, or again the one that failed. */
+  loadMoreArtifacts(machine: ArtifactsMachineRef | null, source: ArtifactPageSource): void {
+    this.artifactsFeed.loadMore(machine, source);
   }
   retryArtifacts(machine: ArtifactsMachineRef | null): void {
     this.artifactsFeed.retry(machine);
