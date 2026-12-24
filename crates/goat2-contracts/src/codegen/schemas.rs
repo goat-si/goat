@@ -292,6 +292,14 @@ pub fn render_json_schemas() -> Files {
     schema_file::<RemoteVaultItem>(&mut files, "RemoteVaultItem");
     schema_file::<RemoteVaultReply>(&mut files, "RemoteVaultReply");
     schema_file::<RemoteVaultAction>(&mut files, "RemoteVaultAction");
+    schema_file::<MachineCheckRequest>(&mut files, "MachineCheckRequest");
+    schema_file::<MachineCheckReply>(&mut files, "MachineCheckReply");
+    schema_file::<OnePasswordAccount>(&mut files, "OnePasswordAccount");
+    schema_file::<SecretProviderTestResult>(&mut files, "SecretProviderTestResult");
+    schema_file::<SecretProviderUseKind>(&mut files, "SecretProviderUseKind");
+    schema_file::<SecretProviderUse>(&mut files, "SecretProviderUse");
+    schema_file::<SecretProvidersRequest>(&mut files, "SecretProvidersRequest");
+    schema_file::<SecretProvidersReply>(&mut files, "SecretProvidersReply");
     schema_file::<SecretRequestAnswerInput>(&mut files, "SecretRequestAnswerInput");
     schema_file::<SecretRequestFailureReason>(&mut files, "SecretRequestFailureReason");
     schema_file::<McpAppRequestErrorReason>(&mut files, "McpAppRequestErrorReason");

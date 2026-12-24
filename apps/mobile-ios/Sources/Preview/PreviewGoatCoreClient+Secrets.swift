@@ -43,7 +43,7 @@ extension PreviewGoatCoreClient: SecretVaultActionsClient {
         route: SecretRouteTrust(tier: .penRelaySealed), allowsPhoneVaultSave: false, fileTtlSeconds: 3_600
     ))
 
-    func openSecretIntake(threadID: String, requestID: String) async throws -> SecretIntakeCheck { SecretIntakeCheck(reply: Self.intake) }
+    func openSecretIntake(threadID: String, requestID: String, request: SecretRequestFacts) async throws -> SecretIntakeCheck { SecretIntakeCheck(reply: Self.intake) }
     func answerThreadSecretRequest(
         threadID: String, requestID: String, submission: InboxSecretSubmission, expectedKind: InboxSecretRequestKind, pin: SecretRoutePin?
     ) async throws {}

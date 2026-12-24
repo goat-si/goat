@@ -24,6 +24,8 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -34,19 +36,26 @@ import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.inbox.InboxSecretKind
 import si.goat.mobile.features.inbox.InboxSecretReply
+import si.goat.mobile.features.library.projects.ApprovalSigner
 
 /** What the thread hands to the card besides the request. All of it is optional; a missing part hides what depends on it. */
 data class SecretCardConnections(
     val context: SecretVaultContext = SecretVaultContext(),
     val calls: SecretVaultCalls? = null,
-    val sas: DirectSasVerificationState? = null,
     val hostTrust: SecretHostTrust? = null,
     /** The request in the terms of a sealing offer. */
     val binding: SecretOfferBinding? = null,
     /** The way an answer takes right now. Asked again for every check. */
     val path: () -> SecretAnswerPath = { SecretAnswerPath() },
-    /** Present once this phone has a registered device key. From then on nothing goes out unsealed to a host that offers sealing. */
+    /** Seals an answer that goes through a hub. A direct answer never uses it. */
     val envelopeSender: SecretEnvelopeSender? = null,
+    val machineChecks: MachineChecks? = null,
+    val sealingSetup: SealingSetupCalls? = null,
+    val approvalSigner: ApprovalSigner? = null,
+    /** Where the keys of an offer are checked. They are read from the keystore, which can be slow. */
+    val sealingContext: CoroutineContext = EmptyCoroutineContext,
+    /** Opens the camera page for the target of a way. */
+    val onScanMachine: ((SecretAnswerPath) -> Unit)? = null,
     val onTakeOver: (() -> Unit)? = null,
     val onHandBack: (() -> Unit)? = null,
     val remoteVault: RemoteVaultCalls? = null,
@@ -66,6 +75,8 @@ data class SecretAnswerPath(
     /** The connection and the `machine` value of a call. Every call about one answer uses the same two. */
     val transport: String? = null,
     val machine: String? = null,
+    /** The keys at both ends of a way through a hub. Null on a direct connection. */
+    val sealing: SealingRoute? = null,
 )
 
 /** [nodeId] is the id made from the computer's signing key, as saved when it was paired. */
@@ -99,7 +110,7 @@ internal fun SecretRequestDockCard(
     val currentSubmit by rememberUpdatedState(onSubmit)
     val draft = remember(store, key, kind) { store.draft(key, kind) }
     // The callbacks for taking over may change on every recomposition; they are no reason to check the route again.
-    val route = connections.copy(onTakeOver = null, onHandBack = null)
+    val route = connections.copy(onTakeOver = null, onHandBack = null, onScanMachine = null)
     val flow = remember(draft, request.label, route) {
         SecretAnswerFlow(
             draft = draft,
@@ -111,7 +122,8 @@ internal fun SecretRequestDockCard(
     val enabled = canOperateThread && canRespond && !responding && gone == null
     val acceptsPaste by rememberUpdatedState(enabled && !flow.context.inputLocked && !flow.context.oneTimeCode)
     val sheetOpen = store.openSheet == key
-    var comparing by remember(key) { mutableStateOf(false) }
+    var check by remember(key) { mutableStateOf<MachineCheckSession?>(null) }
+    val setup = remember(flow) { connections.sealingSetup?.let { calls -> connections.approvalSigner?.let { SealingSetup(calls, it) } } }
     val phoneSecrets by remember(store, key.threadKey) { store.chips(key.threadKey) }.collectAsStateWithLifecycle()
 
     DisposableEffect(store, draft) {
@@ -120,6 +132,8 @@ internal fun SecretRequestDockCard(
     }
     DisposableEffect(flow) { onDispose { flow.retire() } }
     LaunchedEffect(flow, gone) { if (gone == null) flow.check() }
+    LaunchedEffect(flow, flow.sealing) { if (flow.sealing == SealingState.NO_KEY) setup?.pairAgain() }
+    LaunchedEffect(flow, setup?.state) { if (setup?.state == SealingSetupState.WAITS_FOR_APPROVAL) flow.watchForApproval() }
     // While the request is out of sight, the end of "responding" says nothing about the answer.
     LaunchedEffect(draft, responding, draft.submission, gone) { if (gone == null) draft.onResponding(responding) }
     LaunchedEffect(draft, draft.submission) {
@@ -144,18 +158,26 @@ internal fun SecretRequestDockCard(
             SecretRouteBadge(flow.context.route, showDetail = false)
             if (!canRespond) Text(text.requestUnavailable, style = type.caption, color = colors.foregroundMuted)
             if (!canOperateThread) Text(text.cannotAnswer, style = type.caption, color = colors.foregroundMuted)
-            val problem = errorMessage?.takeIf { it.isNotBlank() } ?: text.notSent.takeIf { draft.submission == SecretSubmission.NOT_SENT }
+            if (draft.submission == SecretSubmission.DELIVERED) {
+                Text(text.sealedDelivered, style = type.caption, color = colors.foregroundMuted, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
+            val problem = errorMessage?.takeIf { it.isNotBlank() } ?: when (draft.submission) {
+                SecretSubmission.NOT_SENT -> text.notSent
+                SecretSubmission.UNCLEAR -> text.sealedUnclear
+                else -> null
+            }
             if (problem != null) {
                 Text(problem, style = type.caption, color = colors.danger, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GoatPrimaryButton(
                     text = when {
+                        draft.submission == SecretSubmission.DELIVERED -> text.sent
                         flow.busy || responding -> text.sending
                         draft.hasValue -> text.continueEntry
                         else -> text.enterSecurely
                     },
-                    enabled = enabled && !flow.busy,
+                    enabled = enabled && !flow.busy && !flow.isOver,
                     fullWidth = true,
                     onClick = { store.openSheet = key },
                     modifier = Modifier.weight(1f),
@@ -193,17 +215,30 @@ internal fun SecretRequestDockCard(
                     onDecline()
                 },
                 onRetryCheck = { scope.launch { flow.check() } },
-                onCompareNumber = connections.sas?.let { { comparing = true } },
+                onCheckMachine = { check = flow.context.route.path?.let { connections.machineChecks?.session(it) } },
+                onScanMachine = connections.onScanMachine?.let { scan ->
+                    {
+                        flow.context.route.path?.let { path ->
+                            // The camera page would open behind the sheet.
+                            store.openSheet = null
+                            scan(path)
+                        }
+                    }
+                },
+                onSetUpSealing = { flow.context.route.hubId?.let { hub -> scope.launch { setup?.start(hub, text.sealingKeyReason) } } },
                 onTakeOver = connections.onTakeOver,
                 onHandBack = connections.onHandBack,
                 onFieldFocused = onOpened,
             ),
             onDismiss = { store.openSheet = null },
             gone = gone,
+            setup = setup?.state,
         )
-        val sas = connections.sas
-        if (comparing && sas != null) {
-            DirectHostSasPinSheet(state = sas, onConfirm = flow::confirmSafetyNumber, onDismiss = { comparing = false })
+        check?.let { session ->
+            DirectHostSasPinSheet(session, onDismiss = {
+                check = null
+                scope.launch { flow.check() }
+            })
         }
     }
 }

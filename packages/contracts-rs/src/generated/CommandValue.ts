@@ -71,6 +71,7 @@ import type { LanConnectionsStatus } from "./LanConnectionsStatus.ts";
 import type { LiveViewControlState } from "./LiveViewControlState.ts";
 import type { LiveViewInputAck } from "./LiveViewInputAck.ts";
 import type { LiveViewRemoteState } from "./LiveViewRemoteState.ts";
+import type { MachineCheckReply } from "./MachineCheckReply.ts";
 import type { MachineIdentity } from "./MachineIdentity.ts";
 import type { MachineInvite } from "./MachineInvite.ts";
 import type { MachineJoinResult } from "./MachineJoinResult.ts";
@@ -140,6 +141,7 @@ import type { ScheduledTaskRunResult } from "./ScheduledTaskRunResult.ts";
 import type { ScheduledTaskView } from "./ScheduledTaskView.ts";
 import type { ScheduledTaskWebhookDelivery } from "./ScheduledTaskWebhookDelivery.ts";
 import type { SecretIntakeReply } from "./SecretIntakeReply.ts";
+import type { SecretProvidersReply } from "./SecretProvidersReply.ts";
 import type { SecretReceipt } from "./SecretReceipt.ts";
 import type { SessionClearedResult } from "./SessionClearedResult.ts";
 import type { SlackChannelResult } from "./SlackChannelResult.ts";
@@ -464,6 +466,14 @@ secretReceipt?: SecretReceipt,
  * Result of `remote_vault` with the action locate.
  */
 remoteVault?: RemoteVaultReply,
+/**
+ * Result of `machine_check`.
+ */
+machineCheck?: MachineCheckReply,
+/**
+ * Result of `secret_providers`.
+ */
+secretProviders?: SecretProvidersReply,
 /**
  * Result of `memory_list_files`.
  */

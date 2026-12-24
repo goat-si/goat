@@ -1,7 +1,7 @@
 import { dialog, type BrowserWindow } from "electron";
 import { desktopPluralId, desktopText } from "../i18n/desktopText.ts";
 import type { HostState, ReplaceOutcome } from "../hostSupervisor.ts";
-import { localizeHostReason } from "./hostWindowTitle.ts";
+import { localizeHostReason } from "./hostReason.ts";
 
 export interface RestartAttachedHostDeps {
   readonly dataDir: string;

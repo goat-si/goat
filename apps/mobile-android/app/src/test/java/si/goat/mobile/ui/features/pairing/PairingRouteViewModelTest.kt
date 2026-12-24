@@ -89,6 +89,18 @@ private class FakePairingHost(loaded: Boolean = true, environments: List<SavedEn
         return penGate.await()
     }
 
+    val scannedFlags = mutableListOf<Boolean>()
+    var changedMachine: String? = null
+    val newKeyAnswers = mutableListOf<Boolean>()
+
+    override suspend fun runPenPairing(
+        request: PenPairingRequest, scanned: Boolean, confirmNewKeys: suspend (machine: String) -> Boolean, onView: (PenPairingView) -> Unit,
+    ): PenPairingOutcome {
+        scannedFlags += scanned
+        changedMachine?.let { newKeyAnswers += confirmNewKeys(it) }
+        return runPenPairing(request, onView)
+    }
+
     override suspend fun awaitPenIdentity(): PenIdentityOutcome = PenIdentityOutcome.COMPLETED
 
     override suspend fun cancelPenPairing(discardPending: Boolean) {
@@ -160,6 +172,38 @@ class PairingRouteViewModelTest {
         vm.onQrScanned("https://new.example.com/#token=tok")
         runCurrent()
         assertEquals(listOf("env-old"), host.removed)
+    }
+
+    @Test
+    fun onlyACodeFromTheCameraCountsAsScanned() = runTest {
+        val scan = FakePairingHost()
+        viewModel(scan).onQrScanned(penLink)
+        runCurrent()
+        assertEquals(listOf(true), scan.scannedFlags)
+        val typed = FakePairingHost()
+        viewModel(typed).run { onPenLinkChange(penLink); onPenLinkSubmit() }
+        runCurrent()
+        assertEquals(listOf(false), typed.scannedFlags)
+        val opened = FakePairingHost()
+        viewModel(opened, PairingRouteParams(pen = token))
+        runCurrent()
+        assertFalse(true in opened.scannedFlags)
+    }
+
+    @Test
+    fun otherKeysForAConfirmedComputerAreAskedAbout() = runTest {
+        for (answer in listOf(true, false, null)) {
+            val host = FakePairingHost().apply { changedMachine = "Studio" }
+            val vm = viewModel(host)
+            vm.onQrScanned(penLink)
+            runCurrent()
+            assertEquals(PairingDialog.ConfirmedMachineChanged("Studio"), vm.state.value.dialog)
+            assertTrue(host.newKeyAnswers.isEmpty())
+            if (answer == null) vm.onDialogDismiss() else vm.onConfirmNewKeys(answer)
+            runCurrent()
+            assertEquals(listOf(answer == true), host.newKeyAnswers)
+            assertNull(vm.state.value.dialog)
+        }
     }
 
     @Test

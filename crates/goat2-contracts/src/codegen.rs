@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 452] = [
+pub const ROOTS: [&str; 460] = [
     "CloudAgentRequest",
     "CloudAgentResult",
     "IssueWriteInput",
@@ -260,6 +260,14 @@ pub const ROOTS: [&str; 452] = [
     "RemoteVaultItem",
     "RemoteVaultReply",
     "RemoteVaultAction",
+    "MachineCheckRequest",
+    "MachineCheckReply",
+    "OnePasswordAccount",
+    "SecretProviderTestResult",
+    "SecretProviderUseKind",
+    "SecretProviderUse",
+    "SecretProvidersRequest",
+    "SecretProvidersReply",
     "SecretRequestAnswerInput",
     "SecretRequestFailureReason",
     "ServerProviderEntry",

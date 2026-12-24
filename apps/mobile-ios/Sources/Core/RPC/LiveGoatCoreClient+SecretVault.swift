@@ -15,7 +15,13 @@ struct SecretRouteMoved: Error {}
 
 /// Vault calls for one request of a thread. They go to the thread's machine, as `answerThreadSecretRequest` does.
 protocol SecretVaultActionsClient: Sendable {
-    func openSecretIntake(threadID: String, requestID: String) async throws -> SecretIntakeCheck
+    func openSecretIntake(threadID: String, requestID: String, request: SecretRequestFacts) async throws -> SecretIntakeCheck
+    /// Seals, asks the person and sends one envelope. `willSend` runs right before it leaves. It throws `SealedAnswerError`,
+    /// `SecretRouteMoved`, or the host's clear refusal.
+    func sendSealedAnswer(
+        threadID: String, requestID: String, submission: InboxSecretSubmission, expectedKind: InboxSecretRequestKind,
+        ticket: SealedAnswerTicket, pin: SecretRoutePin, willSend: @escaping @MainActor @Sendable () -> Void
+    ) async throws
     func answerThreadSecretRequest(
         threadID: String, requestID: String, submission: InboxSecretSubmission, expectedKind: InboxSecretRequestKind, pin: SecretRoutePin?
     ) async throws
@@ -25,8 +31,15 @@ protocol SecretVaultActionsClient: Sendable {
     func findVaultSecret(threadID: String, marker: String, pin: SecretRoutePin?) async throws -> (id: String, name: String)?
 }
 
+extension SecretVaultActionsClient {
+    func sendSealedAnswer(
+        threadID: String, requestID: String, submission: InboxSecretSubmission, expectedKind: InboxSecretRequestKind,
+        ticket: SealedAnswerTicket, pin: SecretRoutePin, willSend: @escaping @MainActor @Sendable () -> Void
+    ) async throws { throw SealedAnswerError.notSealed }
+}
+
 extension LiveGoatCoreClient: SecretVaultActionsClient {
-    func openSecretIntake(threadID: String, requestID: String) async throws -> SecretIntakeCheck {
+    func openSecretIntake(threadID: String, requestID: String, request: SecretRequestFacts = SecretRequestFacts()) async throws -> SecretIntakeCheck {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
         let method = "open_secret_intake", capability = SecretIntakeCapability.shared
         let environmentID = target.transportEnvironmentID, machine = target.remoteMachineWire
@@ -37,7 +50,9 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
         let viaHub = machine != nil || relay != nil
         // Both names come from the pairing record. A machine behind a hub has none, and its name is only the hub's word.
         let paired = lock.withLock { pairedMachines[hubID]?.displayName }
-        let hub = viaHub ? paired : nil, directName = viaHub ? nil : paired
+        let hub = viaHub ? paired : nil
+        // The exact record of the machine, never one that an alias or a node id leads to.
+        let ownName = lock.withLock { pairedMachines[viaHub ? targetID : hubID]?.displayName }
         let pin = SecretRoutePin(environmentID: environmentID, nodeID: target.remoteMachineNodeID, socketID: secretSocketID(environmentID))
         // Without a live connection there is nothing to check, and the call could take another way.
         guard pin.socketID != nil else { throw GoatCoreError.environmentOffline(environmentID: environmentID) }
@@ -53,7 +68,7 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
                 machineIDs: [targetID] + [frames.catalog.transportEnvironmentID(forLocalNodeID: targetID)].compactMap { $0 },
                 viaHub: viaHub, hub: hub, hubID: hubID
             )
-            return SecretIntakeCheck(reply: reply, pin: pin, machineName: directName)
+            return SecretIntakeCheck(reply: reply, pin: pin, machineName: ownName)
         }
         let raw = try await performCanonicalRPCWithStructuredError(
             environmentID: environmentID, method: method, paramsJSON: params, clientRequestID: UUID().uuidString, timeoutMs: 10_000,
@@ -61,10 +76,20 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
         )
         let intake = try Self.parseSecretIntake(raw)
         capability.remember(targetID)
-        return SecretIntakeCheck(reply: SecretIntakeCapability.reply(intake, viaHub: viaHub, hub: hub, hubID: hubID), pin: pin, machineName: directName)
+        var check = SecretIntakeCheck(
+            reply: SecretIntakeCapability.reply(intake, viaHub: viaHub, hub: hub, hubID: hubID), pin: pin, machineName: ownName,
+            choices: intake.choices, skip: intake.skip
+        )
+        if viaHub {
+            applySealingRule(to: &check, intake: intake, targetID: targetID, hubID: hubID,
+                             threadID: target.wireThreadID, requestID: requestID, request: request)
+        } else if intake.route.tier == .directUnpinnedSas {
+            applyDirectCheck(to: &check, intake: intake, environmentID: environmentID)
+        }
+        return check
     }
 
-    private func secretSocketID(_ environmentID: String) -> String? {
+    func secretSocketID(_ environmentID: String) -> String? {
         let hubID = TerminalLauncherLogic.parseRemoteMachineKey(environmentID)?.environmentId
         return lock.withLock { socketIDByEnv[environmentID] ?? hubID.flatMap { socketIDByEnv[$0] } }
     }
@@ -78,10 +103,20 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
               ]),
               let route = details.route
         else { throw GoatCoreError.rpcFailure(message: "The machine sent an unreadable connection report.") }
-        // Only the site is read from the offer. This build does not seal, so it takes no key and no machine id from it.
-        let meta = (intake["offer"] as? [String: Any])?["meta"] as? [String: Any]
-        return SecretIntake(route: route, allowsPhoneVaultSave: details.allowsPhoneVaultSave, fileTtlSeconds: details.fileTtlSeconds,
-                            origin: SecretVaultDetails.canonicalOrigin(meta?["canonicalOrigin"] as? String))
+        // Only the site is read here. Keys and the machine id stay in the raw offer, which the shared Rust code checks.
+        let offer = intake["offer"] as? [String: Any]
+        let meta = offer?["meta"] as? [String: Any]
+        let hasChoices = intake["vaultChoices"].map { !($0 is NSNull) } ?? false, hasSkip = intake["vaultSkip"].map { !($0 is NSNull) } ?? false
+        let saved = hasChoices || hasSkip
+            ? SecretVaultDetails.parse(["kind": meta?["kind"] ?? "secret", "vaultChoices": intake["vaultChoices"] ?? [], "vaultSkip": intake["vaultSkip"] ?? NSNull()])
+            : nil
+        return SecretIntake(
+            route: route, allowsPhoneVaultSave: details.allowsPhoneVaultSave, fileTtlSeconds: details.fileTtlSeconds,
+            origin: SecretVaultDetails.canonicalOrigin(meta?["canonicalOrigin"] as? String),
+            offerJSON: offer.map(LiveGoatCoreClientProjections.encodeJSON),
+            isSealedHop: (intake["routeTrust"] as? [String: Any])?["kind"] as? String == "hub_forwarded_sealed",
+            choices: hasChoices || saved?.skip == .sandboxBypass ? saved?.choices : nil, skip: saved?.skip
+        )
     }
 
     func answerThreadSecretRequest(
@@ -128,7 +163,7 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
     }
 
     @discardableResult
-    private func sendSecretCall(
+    func sendSecretCall(
         _ method: String, threadID: String, fields: [String: Any], namesThread: Bool = false, pin: SecretRoutePin?
     ) async throws -> String? {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
@@ -163,9 +198,17 @@ extension CutoverGatedGoatCoreClient: SecretVaultActionsClient {
         return vault
     }
 
-    func openSecretIntake(threadID: String, requestID: String) async throws -> SecretIntakeCheck {
+    func openSecretIntake(threadID: String, requestID: String, request: SecretRequestFacts) async throws -> SecretIntakeCheck {
         guard underlying is any SecretVaultActionsClient else { return SecretIntakeCheck(reply: .notReported) }
-        return try await vault().openSecretIntake(threadID: threadID, requestID: requestID)
+        return try await vault().openSecretIntake(threadID: threadID, requestID: requestID, request: request)
+    }
+
+    func sendSealedAnswer(
+        threadID: String, requestID: String, submission: InboxSecretSubmission, expectedKind: InboxSecretRequestKind,
+        ticket: SealedAnswerTicket, pin: SecretRoutePin, willSend: @escaping @MainActor @Sendable () -> Void
+    ) async throws {
+        try await vault().sendSealedAnswer(threadID: threadID, requestID: requestID, submission: submission, expectedKind: expectedKind,
+                                           ticket: ticket, pin: pin, willSend: willSend)
     }
 
     func answerThreadSecretRequest(
@@ -198,9 +241,17 @@ extension DeferredLiveGoatCoreClient: SecretVaultActionsClient {
         return vault
     }
 
-    func openSecretIntake(threadID: String, requestID: String) async throws -> SecretIntakeCheck {
+    func openSecretIntake(threadID: String, requestID: String, request: SecretRequestFacts) async throws -> SecretIntakeCheck {
         guard let vault = resolveForPenPairing() as? any SecretVaultActionsClient else { return SecretIntakeCheck(reply: .notReported) }
-        return try await vault.openSecretIntake(threadID: threadID, requestID: requestID)
+        return try await vault.openSecretIntake(threadID: threadID, requestID: requestID, request: request)
+    }
+
+    func sendSealedAnswer(
+        threadID: String, requestID: String, submission: InboxSecretSubmission, expectedKind: InboxSecretRequestKind,
+        ticket: SealedAnswerTicket, pin: SecretRoutePin, willSend: @escaping @MainActor @Sendable () -> Void
+    ) async throws {
+        try await vault().sendSealedAnswer(threadID: threadID, requestID: requestID, submission: submission, expectedKind: expectedKind,
+                                           ticket: ticket, pin: pin, willSend: willSend)
     }
 
     func answerThreadSecretRequest(

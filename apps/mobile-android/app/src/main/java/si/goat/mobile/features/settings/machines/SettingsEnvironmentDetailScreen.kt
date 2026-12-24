@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.LaptopMac
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -84,6 +85,8 @@ import si.goat.mobile.features.settings.SettingsTarget
 import si.goat.mobile.features.settings.localizedSettingsText
 import si.goat.mobile.features.settings.routeFor
 import si.goat.mobile.features.settings.pages.SettingsSwitch
+import si.goat.mobile.features.settings.secretproviders.offersSecretProviders
+import si.goat.mobile.features.settings.secretproviders.rememberSecretProvidersText
 
 /**
  * Environment detail route screen (RN features/settings/SettingsEnvironmentDetailRouteScreen.tsx:55-598).
@@ -118,6 +121,7 @@ fun SettingsEnvironmentDetailScreen(
             actions = actions,
             modifier = modifier,
             computerUse = computerUse,
+            offersSecretProviders = { offersSecretProviders(coreClient, environmentId) },
             onOpenWorktrees = worktrees?.let { inventory ->
                 {
                     if (inventory.uiState.value.inventory != null) inventory.load()
@@ -171,6 +175,7 @@ internal fun SettingsEnvironmentDetailContent(
     modifier: Modifier = Modifier,
     computerUse: ComputerUseReadinessViewModel? = null,
     onOpenWorktrees: (() -> Unit)? = null,
+    offersSecretProviders: suspend () -> Boolean = { false },
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
@@ -179,6 +184,8 @@ internal fun SettingsEnvironmentDetailContent(
     // Asked on opening and again on every reconnect: a restarted machine may have changed its answer.
     val canAskReadiness = state.isConnected && state.detail?.canRead == true
     LaunchedEffect(computerUse, canAskReadiness) { if (canAskReadiness) computerUse?.load() }
+    var showsSecretProviders by remember(viewModel) { mutableStateOf(false) }
+    LaunchedEffect(viewModel, canAskReadiness) { if (canAskReadiness) showsSecretProviders = offersSecretProviders() }
 
     Column(
         modifier
@@ -299,6 +306,14 @@ internal fun SettingsEnvironmentDetailContent(
                                         )
                                         Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.foregroundTertiary)
                                     }
+                                }
+                            }
+                        }
+                        val accountsTarget = SettingsTarget.SecretProviders(detail.environmentId)
+                        if (showsSecretProviders && actions.canOpen(accountsTarget)) {
+                            item(key = "secret-providers") {
+                                DetailSectionCard(rememberSecretProvidersText().title) {
+                                    DetailActionRow(rememberSecretProvidersText().manage, leadingIcon = Icons.Outlined.Key) { actions.open(accountsTarget) }
                                 }
                             }
                         }

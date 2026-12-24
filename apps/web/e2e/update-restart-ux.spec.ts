@@ -6,7 +6,7 @@ const SCRATCH_OUT = process.env["GOAT2_U1_SCREENSHOT_DIR"] || null;
 async function maybeSnap(page: Page, name: string) {
   if (!SCRATCH_OUT) return;
   mkdirSync(SCRATCH_OUT, { recursive: true });
-  await page.screenshot({ path: join(SCRATCH_OUT, name) });
+  await page.screenshot({ path: join(SCRATCH_OUT, name), animations: "disabled" });
 }
 
 async function installMockDesktopUpdater(page: Page, initialTheme: "dark" | "light") {
@@ -67,12 +67,6 @@ async function installMockDesktopUpdater(page: Page, initialTheme: "dark" | "lig
 
     (window as unknown as { __pushDesktopUpdateState?: (patch: Record<string, unknown>) => void }).__pushDesktopUpdateState = emit;
 
-    (window as unknown as { goat2Host: unknown }).goat2Host = {
-      wsUrl: null,
-      token: "t",
-      build: { commit: "29066f22eb9a", branch: "goat2", builtAt: "2026-12-10T03:00:00.000Z", dirty: false },
-    };
-
     (window as unknown as { goat2Desktop: unknown }).goat2Desktop = {
       platform: "darwin",
       getUpdateState: async () => currentState,
@@ -107,6 +101,7 @@ async function installMockDesktopUpdater(page: Page, initialTheme: "dark" | "lig
               deadlineMs: Date.now() + 15_000,
               activeWorkCount: 2,
               preStaged: true,
+              uiOnlyAvailable: true,
             },
           });
         }
@@ -114,11 +109,17 @@ async function installMockDesktopUpdater(page: Page, initialTheme: "dark" | "lig
       },
       forceQuitAndRelaunchUpdate: async () => ({ accepted: true, completed: true, state: currentState }),
       openUpdateLog: async () => true,
+      restartHostCore: async (force: boolean) => {
+        if (!force) return { kind: "busy", busyThreads: 2 };
+        emit({ hostCore: null });
+        return { kind: "replaced" };
+      },
       dismissPostUpdateNotice: async () => currentState,
       confirmUpdateWorkspace: async () => ({ confirmed: false }),
       setUpdateChannel: async () => currentState,
       setInstallPolicy: async () => currentState,
       openExternal: async () => true,
+      setNotificationBadge: async () => undefined,
     };
   }, initialTheme);
 }
@@ -155,14 +156,28 @@ for (const theme of ["dark", "light"] as const) {
     });
     await expect(about.getByRole("button", { name: "Restart to update" })).toBeVisible();
 
-    // Click Restart to update -> opens RestartActiveWorkDialog with safe initial focus on "Restart after runs finish".
+    // Click Restart to update -> opens RestartActiveWorkDialog with safe initial focus on waiting.
     await about.getByRole("button", { name: "Restart to update" }).click();
-    const deferBtn = page.getByRole("button", { name: "Restart after runs finish" });
-    await expect(deferBtn).toBeVisible();
+    const question = page.locator("[data-restart-active-work-dialog]");
+    await expect(question.getByRole("button", { name: /^Update when work finishes/ })).toBeFocused();
+    await expect(question.getByRole("button", { name: /^Update only the app/ })).toBeEnabled();
     await maybeSnap(page, `u1-active-work-dialog-${theme}.png`);
 
-    // Confirm Stop and force restart -> shows RestartProgressOverlay with >15s Escape Hatch bar.
-    await page.getByRole("button", { name: "Stop and force restart" }).click();
+    // Without a compatible host the app-only answer stays in place, dimmed, and says why.
+    const offerAppOnly = (uiOnlyAvailable: boolean) => page.evaluate((available: boolean) => {
+      (window as unknown as { __pushDesktopUpdateState?: (p: Record<string, unknown>) => void })
+        .__pushDesktopUpdateState?.({
+          restart: { attemptId: "e2e-attempt-1", startedAtMs: Date.now(), deadlineMs: Date.now() + 15_000, activeWorkCount: 2, preStaged: true, uiOnlyAvailable: available },
+        });
+    }, uiOnlyAvailable);
+    await offerAppOnly(false);
+    await expect(question.getByRole("button", { name: /^Update only the app/ })).toBeDisabled();
+    await expect(question).toContainText("The new app needs the new host core.");
+    await maybeSnap(page, "u1-active-work-dialog-app-only-unavailable-" + theme + ".png");
+    await offerAppOnly(true);
+
+    // Stop work and update now -> shows RestartProgressOverlay with >15s Escape Hatch bar.
+    await question.getByRole("button", { name: /^Stop work and update now/ }).click();
     await expect(page.locator("[data-restart-progress-overlay]")).toBeVisible();
     await expect(page.locator("[data-restart-escape-hatch]")).toBeVisible();
     await maybeSnap(page, `u1-restart-overlay-escape-${theme}.png`);
@@ -210,5 +225,36 @@ for (const theme of ["dark", "light"] as const) {
     await page.locator('[data-fleet-tab="runtimes"]').click();
     await expect(page.locator('[data-fleet-auto-runtimes]')).toBeVisible();
     await maybeSnap(page, `pr-021-switches-${theme}.png`);
+  });
+}
+
+for (const theme of ["dark", "light"] as const) {
+  test("a stale host core is named on the rail and restarts from the Update dialog in " + theme + " mode", async ({ page }) => {
+    await page.emulateMedia({ colorScheme: theme });
+    await installMockDesktopUpdater(page, theme);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/?fake=1NEM-1");
+    await expect(page.locator('[data-fleet-update-trigger="sidebar"]')).toBeVisible();
+    await page.evaluate(() => {
+      (window as unknown as { __pushDesktopUpdateState?: (p: Record<string, unknown>) => void })
+        .__pushDesktopUpdateState?.({
+          status: "up-to-date", currentVersion: "0.2.0-nightly.20261224.1", availableVersion: null, downloadedVersion: null, stagedVersion: null, releaseNotes: [],
+          hostCore: { runningVersion: "v0.2.0-nightly.20261223.1", shippedVersion: "v0.2.0-nightly.20261224.1", replaceQueued: true, busyThreads: 2 },
+        });
+    });
+    const trigger = page.locator('[data-fleet-update-trigger="sidebar"]');
+    await expect(trigger).toHaveAttribute("aria-label", "Host core restart required");
+    await trigger.click();
+    const notice = page.locator("[data-host-core-notice]");
+    await expect(notice).toContainText("Host core: v0.2.0-nightly.20261223.1 → v0.2.0-nightly.20261224.1");
+    await expect(notice).toContainText("once 2 running tasks finish");
+    await maybeSnap(page, "host-core-notice-" + theme + ".png");
+    await notice.getByRole("button", { name: "Restart host now" }).click();
+    const confirm = page.locator("[data-host-core-confirm]");
+    await expect(confirm).toContainText("2 running tasks will stop");
+    await expect(confirm.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await maybeSnap(page, "host-core-confirm-" + theme + ".png");
+    await confirm.getByRole("button", { name: "Stop work and restart host" }).click();
+    await expect(notice).toHaveCount(0);
   });
 }

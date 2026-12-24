@@ -114,6 +114,11 @@ public enum QrApprovalCrypto {
         return computed == expectedHashBase64URL
     }
 
+    /// Binds the approval key to one pairing. The host checks it over the bytes behind the six digits.
+    static func phoneBindPairV1Transcript(noisePub: Data, sas: Data, signPub: Data) -> Data {
+        Data("goat2-phone-bind-pair/v1\0".utf8) + noisePub + sas + signPub
+    }
+
     public static func phoneBindSessionV1Transcript(
         meshID: String,
         phoneID: String,

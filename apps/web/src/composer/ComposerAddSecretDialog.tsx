@@ -1,12 +1,14 @@
 // Adds a key without putting it in the message: the message gets `[secret:NAME]` and the value stays in memory.
 import { useId, useState } from "react";
-import { isOnePasswordReference } from "@goat2/contracts";
 import { readSingleSecretPaste } from "@goat2/client/secret-paste";
 import { isValidPendingKeyName } from "@goat2/client/secret-pending-keys";
 import { useWebT } from "../i18n/index.ts";
 import { useProtectedSecret } from "../lib/useProtectedSecret.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import { EyeIcon, EyeOffIcon } from "../components/solar";
+import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { OnePasswordReferenceHelp } from "../secrets/OnePasswordReferenceHelp.tsx";
+import { readReference, useOnePassword } from "../secrets/onePasswordStore.ts";
 import { SecretTextInput } from "../secrets/SecretTextInput.tsx";
 import { Button } from "../components/ui/button";
 import {
@@ -54,8 +56,12 @@ function AddSecretForm({
   const [value, setValue] = useState("");
   const protectedSecret = useProtectedSecret({ active: true });
   const imeForm = useImeSafeFormProps({});
-  const trimmedValue = value.trim();
-  const isReference = isOnePasswordReference(trimmedValue);
+  const { accounts } = useOnePassword(useOptionalHostClient());
+  const [accountId, setAccountId] = useState<string | null>(null);
+  const account = accounts.find((item) => item.id === accountId) ?? accounts[0];
+  const reference = readReference(value, account);
+  const trimmedValue = reference ?? value.trim();
+  const isReference = reference !== null;
   const nameInvalid = name.trim() !== "" && !isValidPendingKeyName(name.trim());
   const canAdd = trimmedValue !== "" && isValidPendingKeyName(name.trim());
 
@@ -128,6 +134,7 @@ function AddSecretForm({
                 <span>{protectedSecret.revealed ? t("secret.action.hide") : t("secret.action.show")}</span>
               </Button>
             </div>
+            <OnePasswordReferenceHelp accounts={accounts} account={account} value={value} onAccount={setAccountId} onValue={setValue} />
           </div>
           <div>
             <label htmlFor={nameId} className="mb-1 block text-xs text-muted-foreground">

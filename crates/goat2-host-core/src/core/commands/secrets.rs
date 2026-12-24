@@ -1,5 +1,8 @@
 //! Secret answers and managed secret commands.
 
+use goat2_host_mesh::secret_intake::command::{secret_request_command_error, unavailable};
+use goat2_host_mesh::secret_intake::plain::{PlainAnswer, store_on_record};
+
 use super::*;
 
 /// Proof that no agent run sent the command. The handlers below take it, so that no way in can leave the check out.
@@ -28,10 +31,23 @@ pub(super) async fn answer_secret_request(
     request_id: goat2_contracts::RequestId,
     answer: goat2_contracts::SecretRequestAnswer,
 ) -> CommandReply {
-    store_answer(host, person, thread_id, request_id, answer, false).await
+    // A removal must not take the answer for gone between its record and the stored value.
+    let _in_flight = host.begin_secret_answer(&thread_id, &request_id);
+    let record = PlainAnswer {
+        thread_id: thread_id.clone(),
+        request_id: request_id.clone(),
+        scope: crate::core::secret_ledger::secret_scope(host, &thread_id)
+            .map_err(|error| unavailable(&error.0)),
+        stores_value: !matches!(answer, goat2_contracts::SecretRequestAnswer::Decline)
+            && secret_intake::pending_request(host, &thread_id, &request_id).is_ok(),
+    };
+    let now_ms = host.secret_now_ms();
+    let store = store_answer(host, person, thread_id, request_id, answer, false);
+    store_on_record(host.secret_intake(), record, now_ms, store).await
 }
 
-/// [answer_secret_request]. other_vault: another machine sent the value from its Vault, so it stays in memory.
+/// The caller holds the answer as in progress. other_vault: another machine sent the value from its Vault, so it stays
+/// in memory.
 pub(super) async fn store_answer(
     host: &Host,
     _: NotFromRun,
@@ -41,7 +57,6 @@ pub(super) async fn store_answer(
     other_vault: bool,
 ) -> CommandReply {
     let secrets = ready_for_answer(host, &thread_id)?;
-    let _in_flight = host.begin_secret_answer(&thread_id, &request_id);
     let input = goat2_contracts::SecretRequestAnswerInput {
         thread_id,
         request_id,
@@ -54,7 +69,7 @@ pub(super) async fn store_answer(
     };
     stored
         .map(|()| CommandValue::default())
-        .map_err(crate::core::secret_ledger::secret_request_command_error)
+        .map_err(secret_request_command_error)
 }
 
 /// The secret service, when this host can take an answer for the thread now.

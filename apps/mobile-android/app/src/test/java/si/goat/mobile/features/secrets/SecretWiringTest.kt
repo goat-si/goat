@@ -30,9 +30,11 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.transport.PersistedPairedHost
+import si.goat.mobile.core.transport.machineKeys
 import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.inbox.InboxSecretKind
+import si.goat.mobile.features.settings.secretproviders.OnePasswordAccount
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.detail.ThreadDraftHandOver
@@ -232,6 +234,11 @@ class SecretWiringTest {
         val studio = secretAnswerPath("env-mini", machine("env-studio"), paired)
         assertEquals(hub to SecretPairedHost("node-studio", "Studio"), studio.hub to studio.target)
         assertEquals("env-mini" to "env-studio", studio.transport to JSONObject(studio.machine!!).getString("nodeId"))
+        assertEquals(SealingRoute(paired[1].machineKeys, paired[0].machineKeys, "phone"), studio.sealing)
+        // A name may be found by node id. A sealed answer needs the record with exactly the environment id.
+        val alias = secretAnswerPath("env-mini", machine("node-studio"), paired)
+        assertEquals("Studio" to null, alias.target?.name to alias.sealing?.target)
+        assertNull(secretAnswerPath("node-mini", machine("env-studio"), paired).sealing)
         assertEquals(hub to null, secretAnswerPath("env-mini", machine("env-unpaired"), paired).let { it.hub to it.target })
         assertEquals(SecretAnswerPath(transport = "env-unpaired"), secretAnswerPath("env-unpaired", null, paired))
     }
@@ -253,8 +260,10 @@ class SecretWiringTest {
         assertNull(SecretIntakeHosts.advertises(null, "hub"))
         HostLiveFeatureFrameBus.dispatch("hub", status)
         assertEquals(true, SecretIntakeHosts.advertises(null, "hub"))
-        HostLiveFeatureFrameBus.dispatch("hub", JSONObject().put("type", "host_status"))
+        assertFalse(SecretIntakeHosts.hasSaid("hub", HostSecretFeature.MACHINE_CHECK))
+        HostLiveFeatureFrameBus.dispatch("hub", JSONObject().put("type", "host_status").put("machineCheck", true).put("secretProviders", true))
         assertEquals(false, SecretIntakeHosts.advertises(null, "hub"))
+        assertTrue(SecretIntakeHosts.hasSaid("hub", HostSecretFeature.MACHINE_CHECK) && SecretIntakeHosts.hasSaid("hub", HostSecretFeature.PROVIDERS))
     }
 
     private fun paste(before: String, selection: TextRange, inserted: String): TextFieldValue? {
@@ -338,10 +347,10 @@ class SecretWiringTest {
     }
 
     @Test
-    fun onePasswordSourcesComeFromTheHostSettings() {
-        val settings = JSONObject("""{"secretProviders":{"op":{"kind":"one_password","label":"Team"},"x":{"kind":"other"},"bad":3}}""")
-        assertEquals(listOf("op" to "Team"), onePasswordProviders(settings).map { it.id to it.label })
-        assertTrue(onePasswordProviders(null).isEmpty())
+    fun onePasswordSourcesComeFromTheAccountsOfTheComputer() {
+        val accounts = listOf(OnePasswordAccount("op", "Team", "team.1password.com"), OnePasswordAccount("home", account = "my.1password.com"))
+        assertEquals(listOf("op" to "Team", "home" to "home"), onePasswordProviders(accounts).map { it.id to it.label })
+        assertTrue(onePasswordProviders(emptyList()).isEmpty())
     }
 
     @Test

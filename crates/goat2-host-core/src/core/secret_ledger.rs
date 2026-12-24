@@ -8,13 +8,12 @@ use std::sync::Weak;
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    AgentSurfaceErrorCode, CommandError, LogEvent, RequestId, RequestKind, RequestOpened,
-    RequestOutcome, RequestResolved, RequestSecret, SecretRequest, SecretRequestFailureReason,
-    SecretRequestStatus, ThreadId,
+    LogEvent, RequestId, RequestKind, RequestOpened, RequestOutcome, RequestResolved,
+    RequestSecret, SecretRequest, SecretRequestStatus, ThreadId,
 };
 
 use super::{Host, Inner};
-use crate::secrets::{Clock, LedgerError, LedgerRequest, SecretRequestError, SecretRequestLedger};
+use crate::secrets::{Clock, LedgerError, LedgerRequest, SecretRequestLedger};
 
 const MAX_CAS_ATTEMPTS: usize = 16;
 
@@ -358,43 +357,5 @@ impl SecretRequestLedger for HostSecretLedger {
         Err(LedgerError(
             "could not record secret request after retries".to_owned(),
         ))
-    }
-}
-
-/// Maps [SecretRequestError] to a value-free [CommandError] whose `reason` is the canonical
-/// [SecretRequestFailureReason] literal and whose `message` is v1's fixed copy.
-pub(crate) fn secret_request_command_error(error: SecretRequestError) -> CommandError {
-    use SecretRequestFailureReason as R;
-    let code = match &error.reason {
-        R::AnswerMismatch
-        | R::LoginRef
-        | R::CardRef
-        | R::InvalidCard
-        | R::InvalidAuthenticatorSetupKey
-        | R::InvalidRef
-        | R::TooShortForSignIn => AgentSurfaceErrorCode::InvalidRequest,
-        R::NotFound | R::RefUnavailable => AgentSurfaceErrorCode::NotFound,
-        R::AlreadyAnswered => AgentSurfaceErrorCode::Conflict,
-        R::AgentStopped => AgentSurfaceErrorCode::Cancelled,
-        R::RefExpired => AgentSurfaceErrorCode::Expired,
-        R::ReferenceUnreadable
-        | R::NotAFileRequest
-        | R::OriginRequired
-        | R::OriginMismatch
-        | R::OriginBound => AgentSurfaceErrorCode::FailedPrecondition,
-        R::LoadFailed
-        | R::StoreFailed
-        | R::RecordFailed
-        | R::ReadFailed
-        | R::ConsumeFailed
-        | R::Unknown(_) => AgentSurfaceErrorCode::Internal,
-    };
-    let retryable = matches!(error.reason, R::ReferenceUnreadable | R::ConsumeFailed);
-    CommandError {
-        code,
-        reason: error.reason.as_str().to_owned(),
-        message: error.to_string(),
-        retryable,
-        details: None,
     }
 }

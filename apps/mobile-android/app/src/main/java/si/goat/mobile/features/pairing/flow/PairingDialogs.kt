@@ -16,6 +16,7 @@ internal fun PairingDialogs(
     onConfirmRemoveOldHub: (Boolean) -> Unit,
     onOpenSettings: () -> Unit,
     onConfirmCancelPairing: () -> Unit,
+    onConfirmNewKeys: (Boolean) -> Unit = {},
 ) {
     when (dialog) {
         null -> Unit
@@ -27,6 +28,15 @@ internal fun PairingDialogs(
             confirmLabel = stringResource(R.string.action_remove),
             destructive = true,
             onConfirm = { onConfirmRemoveOldHub(true) },
+        )
+        is PairingDialog.ConfirmedMachineChanged -> PairingAlert(
+            title = stringResource(R.string.b27_pair_new_keys_title, dialog.machine),
+            message = stringResource(R.string.b27_pair_new_keys_body),
+            dismissLabel = stringResource(R.string.b27_pair_new_keys_keep),
+            onDismiss = { onConfirmNewKeys(false) },
+            confirmLabel = stringResource(R.string.b27_pair_new_keys_replace),
+            destructive = true,
+            onConfirm = { onConfirmNewKeys(true) },
         )
         is PairingDialog.ClientNotSupported -> PairingAlert(
             title = stringResource(R.string.threads_empty_unsupported_title),

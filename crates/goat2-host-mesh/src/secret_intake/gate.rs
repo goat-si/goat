@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{BurnedRequest, IntakeError, RevokedSource, SecretIntake};
 
@@ -17,8 +17,20 @@ pub type RemoveAnswer = Box<dyn Fn(&BurnedRequest) -> bool + Send + Sync>;
 pub(super) struct Compared {
     phones: AtomicBool,
     nodes: AtomicBool,
+    /// The phones of this machine, from the last list that could be read.
+    listed: Mutex<Option<BTreeSet<String>>>,
     /// The machines of the mesh, from the last snapshot.
     members: Mutex<Option<BTreeSet<String>>>,
+    /// The list whose comparison failed, to be compared again. Held during a comparison, so an older list never
+    /// comes after a newer one.
+    failed_phones: Mutex<Option<BTreeSet<String>>>,
+    failed_nodes: Mutex<Option<BTreeSet<String>>>,
+}
+
+type HeldList<'a> = MutexGuard<'a, Option<BTreeSet<String>>>;
+
+fn hold(list: &Mutex<Option<BTreeSet<String>>>) -> HeldList<'_> {
+    list.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl SecretIntake {
@@ -54,8 +66,20 @@ impl SecretIntake {
     /// Compares with the phones of this machine. None: the list could not be read, which says nothing about who was
     /// removed. Call it after the start and after every change of the list.
     pub fn compare_phones(&self, listed: Option<&BTreeSet<String>>, now_ms: i64) {
-        let (Some(listed), Some(burn)) = (listed, &self.burn) else {
-            self.compared.phones.store(false, Ordering::SeqCst);
+        let mut failed = hold(&self.compared.failed_phones);
+        *hold(&self.compared.listed) = listed.cloned();
+        *failed = listed.cloned();
+        match listed {
+            Some(_) => self.compare_failed_phones(&mut failed, now_ms),
+            None => self.compared.phones.store(false, Ordering::SeqCst),
+        }
+        drop(failed);
+        self.remove_revoked_now(now_ms);
+    }
+
+    fn compare_failed_phones(&self, failed: &mut HeldList<'_>, now_ms: i64) {
+        let (Some(listed), Some(burn)) = (failed.as_ref(), &self.burn) else {
+            **failed = None;
             return;
         };
         // First, because it waits for an answer that is being taken: its row is then among the sources, and later
@@ -67,14 +91,25 @@ impl SecretIntake {
                 .try_for_each(|id| self.revoke(RevokedSource::Device(id), now_ms).map(|_| ()))
         });
         self.compared.phones.store(done.is_ok(), Ordering::SeqCst);
-        self.remove_revoked(now_ms);
+        if done.is_ok() {
+            **failed = None;
+        }
     }
 
     /// Compares with the machines of this mesh, from a fresh Pen snapshot. One that was revoked or belongs to another
     /// mesh is not among them.
     pub fn compare_nodes(&self, members: &BTreeSet<String>, now_ms: i64) {
+        let mut failed = hold(&self.compared.failed_nodes);
         *self.members() = Some(members.clone());
-        let Some(burn) = &self.burn else {
+        *failed = Some(members.clone());
+        self.compare_failed_nodes(&mut failed, now_ms);
+        drop(failed);
+        self.remove_revoked_now(now_ms);
+    }
+
+    fn compare_failed_nodes(&self, failed: &mut HeldList<'_>, now_ms: i64) {
+        let (Some(members), Some(burn)) = (failed.as_ref(), &self.burn) else {
+            **failed = None;
             return;
         };
         self.drop_offers(|slot| slot.node.as_ref().is_none_or(|node| members.contains(node)));
@@ -84,12 +119,21 @@ impl SecretIntake {
                 .try_for_each(|id| self.revoke(RevokedSource::Node(id), now_ms).map(|_| ()))
         });
         self.compared.nodes.store(done.is_ok(), Ordering::SeqCst);
-        self.remove_revoked(now_ms);
+        if done.is_ok() {
+            **failed = None;
+        }
     }
 
     /// The Pen session ended, so nobody would hear of a revoke any more.
     pub fn forget_nodes(&self) {
+        *hold(&self.compared.failed_nodes) = None;
         self.compared.nodes.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether the last list, if it could be read, has this phone.
+    pub(super) fn may_be_listed(&self, phone: &str) -> bool {
+        let listed = hold(&self.compared.listed);
+        listed.as_ref().is_none_or(|all| all.contains(phone))
     }
 
     /// Whether the last snapshot, if there was one, has this machine.
@@ -97,9 +141,8 @@ impl SecretIntake {
         self.members().as_ref().is_none_or(|all| all.contains(node))
     }
 
-    fn members(&self) -> std::sync::MutexGuard<'_, Option<BTreeSet<String>>> {
-        let members = self.compared.members.lock();
-        members.unwrap_or_else(|poisoned| poisoned.into_inner())
+    fn members(&self) -> HeldList<'_> {
+        hold(&self.compared.members)
     }
 
     /// Installs the removal once. Until then revoked values stay blocked.
@@ -107,19 +150,45 @@ impl SecretIntake {
         self.remove_answer.set(remove).is_ok()
     }
 
-    /// Tries again to remove every revoked value that may still be stored.
-    fn remove_revoked(&self, now_ms: i64) {
+    /// Removes what a comparison found, and leaves the rest to [super::retry_removals].
+    fn remove_revoked_now(&self, now_ms: i64) {
+        if self.remove_revoked(now_ms) > 0 || self.has_failed_list() {
+            self.removals.notify_one();
+        }
+    }
+
+    fn has_failed_list(&self) -> bool {
+        let compared = &self.compared;
+        hold(&compared.failed_phones).is_some() || hold(&compared.failed_nodes).is_some()
+    }
+
+    /// Another try at everything that failed. False: something is still left.
+    pub(super) fn try_again(&self, now_ms: i64) -> bool {
+        self.compare_failed_phones(&mut hold(&self.compared.failed_phones), now_ms);
+        self.compare_failed_nodes(&mut hold(&self.compared.failed_nodes), now_ms);
+        self.remove_revoked(now_ms) == 0 && !self.has_failed_list()
+    }
+
+    /// Tries to remove every revoked value that may still be stored. Returns how many are left, at least 1 when the
+    /// ledger could not be read. Without an installed removal there is nothing to try.
+    pub(super) fn remove_revoked(&self, now_ms: i64) -> usize {
         let (Some(burn), Some(remove)) = (&self.burn, self.remove_answer.get()) else {
-            return;
+            return 0;
         };
-        for answer in burn.awaiting_removal().unwrap_or_default() {
+        let Ok(answers) = burn.awaiting_removal() else {
+            return 1;
+        };
+        let mut left = 0;
+        for answer in answers {
             let gone = remove(&answer)
                 && burn
                     .mark_discarded(&answer.request_id, &answer.thread_id, now_ms)
                     .is_ok();
             if !gone {
+                left += 1;
                 tracing::warn!(request_id = %answer.request_id, "a secret from a revoked device was not removed yet; its scope stays blocked");
             }
         }
+        left
     }
 }

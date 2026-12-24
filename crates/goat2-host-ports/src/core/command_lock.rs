@@ -1,6 +1,8 @@
 //! Serializes host commands and exposes a payload-free snapshot of the current holder.
 use std::sync::Mutex;
 
+use crate::api::Command;
+
 #[derive(Default)]
 pub struct CommandLock {
     lock: tokio::sync::Mutex<()>,
@@ -128,6 +130,8 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::OpenSecretIntake { .. } => "OpenSecretIntake",
         crate::api::Command::AnswerSecretEnvelope { .. } => "AnswerSecretEnvelope",
         crate::api::Command::RemoteVault { .. } => "RemoteVault",
+        crate::api::Command::MachineCheck { .. } => "MachineCheck",
+        crate::api::Command::SecretProviders { .. } => "SecretProviders",
         crate::api::Command::ListSecrets { .. } => "ListSecrets",
         crate::api::Command::CreateSecret { .. } => "CreateSecret",
         crate::api::Command::RotateSecret { .. } => "RotateSecret",
@@ -430,90 +434,90 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
 
 /// A command that runs without the command lock: it waits on work outside this host (a peer, git,
 /// a download, a person) or serializes itself, so other commands proceed meanwhile.
-pub fn runs_off_the_command_lock(frame: &ClientFrame) -> bool {
+pub fn runs_off_the_command_lock(frame: &Command) -> bool {
     matches!(
         frame,
-        ClientFrame::FleetUpdateCheck { .. }
+        Command::FleetUpdateCheck { .. }
         // The thread actor serializes pause/resume. A native interrupt may wait on the engine.
-        | ClientFrame::PersistenceControl { .. }
-        | ClientFrame::IdentityRead { .. }
-        | ClientFrame::IdentitySet { .. }
+        | Command::PersistenceControl { .. }
+        | Command::IdentityRead { .. }
+        | Command::IdentitySet { .. }
         // Commits through the Pool record's leader (a quorum round trip): never under the command lock.
-        | ClientFrame::PoolPrimarySet { .. }
+        | Command::PoolPrimarySet { .. }
         // Reads Tailscale, Pen (up to 5 s) and probes devices (1.5 s each): never under the command lock.
-        | ClientFrame::TailnetPeersList { .. }
+        | Command::TailnetPeersList { .. }
         // A code join waits on another machine and its person (up to 10 minutes): never under the command lock.
-        | ClientFrame::CodeJoinStart { .. }
-        | ClientFrame::CodeJoinFinish { .. }
-        | ClientFrame::CodeJoinAnswer { .. }
-        | ClientFrame::AccountJoinAnswer { .. }
-        | ClientFrame::MachineJoinInvite { .. }
+        | Command::CodeJoinStart { .. }
+        | Command::CodeJoinFinish { .. }
+        | Command::CodeJoinAnswer { .. }
+        | Command::AccountJoinAnswer { .. }
+        | Command::MachineJoinInvite { .. }
         // Waits minutes on OpenCodex Children (P1-03.1); FleetUpdater runs one sync at a time itself.
         // lan_lease changes the in-memory switch only (docs/design/pen-lan-off.md rule 4 B).
-        | ClientFrame::LanLease { .. }
-        | ClientFrame::OpencodexSync { .. }
-        | ClientFrame::SearchAcpRegistry { .. }
-        | ClientFrame::PrepareAcpRegistryAgent { .. }
+        | Command::LanLease { .. }
+        | Command::OpencodexSync { .. }
+        | Command::SearchAcpRegistry { .. }
+        | Command::PrepareAcpRegistryAgent { .. }
         // Starts the agent and waits up to 25 s for its session/list: never under the command lock.
-        | ClientFrame::ListAcpRegistrySessions { .. }
-        | ClientFrame::RescanGlobalSkills { .. }
-        | ClientFrame::TerminalOpenTui { .. }
-        | ClientFrame::WorkspaceWriteFile { .. }
-        | ClientFrame::WorkspaceCreateDirectory { .. }
-        | ClientFrame::CreateDirectory { .. }
-        | ClientFrame::GetTurnItem { .. }
-        | ClientFrame::CreateAssetUrl { .. }
+        | Command::ListAcpRegistrySessions { .. }
+        | Command::RescanGlobalSkills { .. }
+        | Command::TerminalOpenTui { .. }
+        | Command::WorkspaceWriteFile { .. }
+        | Command::WorkspaceCreateDirectory { .. }
+        | Command::CreateDirectory { .. }
+        | Command::GetTurnItem { .. }
+        | Command::CreateAssetUrl { .. }
         // Waits up to stop_agents_wait for runs to end: never under the command lock.
-        | ClientFrame::StopAgents { .. }
-        | ClientFrame::CloudAgent { .. } // waits on a provider
+        | Command::StopAgents { .. }
+        | Command::CloudAgent { .. } // waits on a provider
         // git, a snapshot and a folder move (P5-W): never under the command lock.
-        | ClientFrame::RemoveWorktree { .. }
-        | ClientFrame::CleanWorktreeBuildArtifacts { .. }
-        | ClientFrame::RestoreThreadWorkspace { .. }
-        | ClientFrame::HandoffWorktree { .. }
-        | ClientFrame::ChangeThreadWorkspace { .. }
-        | ClientFrame::RevertCheckpoint { .. }
+        | Command::RemoveWorktree { .. }
+        | Command::CleanWorktreeBuildArtifacts { .. }
+        | Command::RestoreThreadWorkspace { .. }
+        | Command::HandoffWorktree { .. }
+        | Command::ChangeThreadWorkspace { .. }
+        | Command::RevertCheckpoint { .. }
         // A provider fork and a file restore; the thread's actor serializes them per thread.
-        | ClientFrame::RewindBranch { .. }
-        | ClientFrame::SwitchBranch { .. }
+        | Command::RewindBranch { .. }
+        | Command::SwitchBranch { .. }
         // Local Git commit/push/create-PR & branch ops (P3-G): serialized per-repo, never under the command lock.
-        | ClientFrame::GitRunAction { .. }
-        | ClientFrame::GitPull { .. }
-        | ClientFrame::IssueWrite { .. }
-        | ClientFrame::PullRequestRunAction { .. }
-        | ClientFrame::PullRequestUpdate { .. }
-        | ClientFrame::PullRequestComment { .. }
-        | ClientFrame::PullRequestUpdateComment { .. }
-        | ClientFrame::PullRequestSubmitReview { .. }
-        | ClientFrame::PullRequestReplyThread { .. }
-        | ClientFrame::PullRequestSetThreadResolution { .. }
-        | ClientFrame::PullRequestSetReaction { .. }
-        | ClientFrame::PullRequestSetFileViewed { .. }
-        | ClientFrame::PullRequestRequestReviewers { .. }
-        | ClientFrame::PullRequestSetLabels { .. }
-        | ClientFrame::PullRequestSetMilestone { .. }
-        | ClientFrame::PullRequestSetAssignees { .. }
-        | ClientFrame::GitCreateBranch { .. }
-        | ClientFrame::GitCheckoutBranch { .. }
-        | ClientFrame::GitPreparePullRequestThread { .. }
-        | ClientFrame::GitInit { .. }
-        | ClientFrame::GitApplyPatch { .. }
-        | ClientFrame::PublishRepository { .. }
-        | ClientFrame::GitDeleteBranch { .. }
-        | ClientFrame::LinkThreadPullRequest { .. }
-        | ClientFrame::UnlinkThreadPullRequest { .. }
-        | ClientFrame::WatchThreadPullRequest { .. }
-        | ClientFrame::RunStorageCleanup { .. }
-        | ClientFrame::RespondWorktreeCleanupPreview { .. }
+        | Command::GitRunAction { .. }
+        | Command::GitPull { .. }
+        | Command::IssueWrite { .. }
+        | Command::PullRequestRunAction { .. }
+        | Command::PullRequestUpdate { .. }
+        | Command::PullRequestComment { .. }
+        | Command::PullRequestUpdateComment { .. }
+        | Command::PullRequestSubmitReview { .. }
+        | Command::PullRequestReplyThread { .. }
+        | Command::PullRequestSetThreadResolution { .. }
+        | Command::PullRequestSetReaction { .. }
+        | Command::PullRequestSetFileViewed { .. }
+        | Command::PullRequestRequestReviewers { .. }
+        | Command::PullRequestSetLabels { .. }
+        | Command::PullRequestSetMilestone { .. }
+        | Command::PullRequestSetAssignees { .. }
+        | Command::GitCreateBranch { .. }
+        | Command::GitCheckoutBranch { .. }
+        | Command::GitPreparePullRequestThread { .. }
+        | Command::GitInit { .. }
+        | Command::GitApplyPatch { .. }
+        | Command::PublishRepository { .. }
+        | Command::GitDeleteBranch { .. }
+        | Command::LinkThreadPullRequest { .. }
+        | Command::UnlinkThreadPullRequest { .. }
+        | Command::WatchThreadPullRequest { .. }
+        | Command::RunStorageCleanup { .. }
+        | Command::RespondWorktreeCleanupPreview { .. }
         // Downloads and verifies the pinned driver (up to minutes on a slow link); the install
         // runs one at a time on its own lock, never under the command lock.
-        | ClientFrame::ComputerUseInstallDriver { .. }
+        | Command::ComputerUseInstallDriver { .. }
         // Pen 2 remote machine open/interest may dial a remote peer: never under the command lock.
-        | ClientFrame::OpenMachine { .. }
-        | ClientFrame::RetryMachine { .. }
-        | ClientFrame::SetMachineInterest { .. }
-        | ClientFrame::SetMachineEnabled { .. }
-        | ClientFrame::StartThread { machine: Some(_), .. }
+        | Command::OpenMachine { .. }
+        | Command::RetryMachine { .. }
+        | Command::SetMachineInterest { .. }
+        | Command::SetMachineEnabled { .. }
+        | Command::StartThread { machine: Some(_), .. }
     )
 }
 

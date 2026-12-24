@@ -4,7 +4,6 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import {
-  isOnePasswordReference,
   type EnvironmentId,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2TurnItem,
@@ -53,6 +52,8 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
+import { OnePasswordReferenceHelp } from "../../secrets/OnePasswordReferenceHelp.tsx";
+import { readReference, useOnePassword } from "../../secrets/onePasswordStore.ts";
 import { SecretBrowserPreviewFrame } from "../../secrets/SecretBrowserPreviewFrame.tsx";
 import { SecretReceipt, secretReceiptText } from "../../secrets/SecretReceipt.tsx";
 import { EMPTY_CARD, SecretCardFields, SecretLoginFields, SecretValueField } from "../../secrets/SecretRequestFields.tsx";
@@ -210,6 +211,14 @@ function SecretRequestCardContent({
     },
   });
 
+  // The machine that asked reads the reference, so its accounts count.
+  const onePassword = useOnePassword(client, {
+    machine: hostFacts?.machine,
+    active: open && !disabled && (kind === "secret" || kind === "code"),
+  });
+  const [accountId, setAccountId] = useState<string | null>(null);
+  const account = onePassword.accounts.find((item) => item.id === accountId) ?? onePassword.accounts[0];
+
   const formId = useId();
   const draft = useSecretRequestDraft({
     threadId,
@@ -288,7 +297,8 @@ function SecretRequestCardContent({
   const origin = actions.originConflict ? null : canonicalSecretOrigin(item.siteOrigin);
   const canInteract = !disabled && !submitting && Boolean(onSubmit || onDecline || client);
   const canEnter = canInteract && !actions.inputLocked;
-  const isReference = (kind === "secret" || kind === "code") && isOnePasswordReference(draft.secret.trim());
+  const reference = kind === "secret" || kind === "code" ? readReference(draft.secret, account) : null;
+  const isReference = reference !== null;
   // The timeline does not know the exact kind, so only a card with the host's own facts offers to save.
   const offersSave =
     hostFacts !== undefined &&
@@ -328,8 +338,8 @@ function SecretRequestCardContent({
         ...(setupKey ? { authenticatorSetupKey: setupKey } : {}),
       };
     }
-    if (isReference) {
-      return { type: "reference", reference: { provider: "1password", reference: draft.secret.trim() } };
+    if (reference !== null) {
+      return { type: "reference", reference: { provider: account?.id ?? "1password", reference } };
     }
     return { type: "save", secret: draft.secret };
   };
@@ -487,6 +497,15 @@ function SecretRequestCardContent({
           onChange={(value) => setDraftField("secret", value)}
         />
       )}
+
+      <OnePasswordReferenceHelp
+        accounts={onePassword.accounts}
+        account={account}
+        value={draft.secret}
+        disabled={!canEnter}
+        onAccount={setAccountId}
+        onValue={(value) => setDraftField("secret", value)}
+      />
 
       {vaultSkip !== null ? (
         <p data-secret-vault-skip={vaultSkip} className="text-xs text-muted-foreground">

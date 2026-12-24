@@ -67,10 +67,11 @@ fn is_other(host: &impl VaultHost, machine: &MachineRef) -> bool {
         .is_none_or(|me| me.node_id != machine.node_id)
 }
 
-/// A remote_vault frame from a connection of this machine. by_person: it came from the window of this computer or from
-/// a phone that is paired with it and may operate it.
+/// A remote_vault frame from a connection of this machine. own_device: the window of this computer or a phone paired with
+/// it, as for saved items of this machine. by_person: such a device that may also operate this machine.
 pub async fn from_connection<H: VaultHost>(
     host: &H,
+    own_device: bool,
     by_person: bool,
     frame: ClientFrame,
 ) -> CommandReply {
@@ -118,6 +119,13 @@ pub async fn from_connection<H: VaultHost>(
                 ))
             })
             .map(|()| receipt_reply(request_id));
+    }
+    if !own_device {
+        return Err(refusal(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Only the GOAT window of this computer or a phone paired with it can use items of other machines",
+        ));
     }
     match asker {
         Some(machine) => host.forward(&machine, frame).await,

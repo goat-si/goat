@@ -17,6 +17,14 @@ pub(super) fn decode(root: &str, value: Value) -> Result<Value, String> {
         "remote_vault_item" => super::roundtrip::<RemoteVaultItem>(value),
         "remote_vault_reply" => super::roundtrip::<RemoteVaultReply>(value),
         "remote_vault_action" => super::roundtrip::<RemoteVaultAction>(value),
+        "machine_check_request" => super::roundtrip::<MachineCheckRequest>(value),
+        "machine_check_reply" => super::roundtrip::<MachineCheckReply>(value),
+        "secret_providers_request" => super::roundtrip::<SecretProvidersRequest>(value),
+        "secret_providers_reply" => super::roundtrip::<SecretProvidersReply>(value),
+        "one_password_account" => super::roundtrip::<OnePasswordAccount>(value),
+        "secret_provider_test_result" => super::roundtrip::<SecretProviderTestResult>(value),
+        "secret_provider_use_kind" => super::roundtrip::<SecretProviderUseKind>(value),
+        "secret_provider_use" => super::roundtrip::<SecretProviderUse>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -37,6 +45,14 @@ pub(super) fn schema(root: &str) -> Value {
         "remote_vault_item" => codegen::schema_value::<RemoteVaultItem>(),
         "remote_vault_reply" => codegen::schema_value::<RemoteVaultReply>(),
         "remote_vault_action" => codegen::schema_value::<RemoteVaultAction>(),
+        "machine_check_request" => codegen::schema_value::<MachineCheckRequest>(),
+        "machine_check_reply" => codegen::schema_value::<MachineCheckReply>(),
+        "secret_providers_request" => codegen::schema_value::<SecretProvidersRequest>(),
+        "secret_providers_reply" => codegen::schema_value::<SecretProvidersReply>(),
+        "one_password_account" => codegen::schema_value::<OnePasswordAccount>(),
+        "secret_provider_test_result" => codegen::schema_value::<SecretProviderTestResult>(),
+        "secret_provider_use_kind" => codegen::schema_value::<SecretProviderUseKind>(),
+        "secret_provider_use" => codegen::schema_value::<SecretProviderUse>(),
         _ => panic!("unknown root {root}"),
     }
 }

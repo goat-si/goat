@@ -253,9 +253,8 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_conversation_branching: bool,
-                /// This host accepts `background` on `run_storage_cleanup` and
-                /// `respond_worktree_cleanup_preview` and sends `storage_cleanup_run` frames (lane WC).
-                /// Omitted when false; older hosts refuse the field.
+                /// This host accepts `background` on `run_storage_cleanup` and `respond_worktree_cleanup_preview` and
+                /// sends `storage_cleanup_run` frames (lane WC). Omitted when false; older hosts refuse the field.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 storage_cleanup_background: bool,
@@ -305,6 +304,14 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_vault: bool,
+                /// This host takes `machine_check` from its paired phones and shows the digits in its window.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                machine_check: bool,
+                /// This host takes `secret_providers`, also with `machine`.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                secret_providers: bool,
                 /// This host also routes machine-targeted `subscribe_storage_cleanup` and
                 /// `run_storage_cleanup` to the named Pen peer (Settings > Storage for another machine).
                 /// Clients send those frames with `machine` only when this is true: an older host drops
@@ -367,11 +374,10 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_usage_ledger: bool,
-                /// This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`
-                /// without `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to
-                /// the named Pen peer. Clients send those frames with `machine` only
-                /// when this is true: an older host drops the unknown `machine` and would act on itself.
-                /// Omitted when false.
+                /// This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills` without
+                /// `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to the named Pen peer.
+                /// Clients send those frames with `machine` only when this is true: an older host drops the unknown
+                /// `machine` and would act on itself. Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_skills_mcp: bool,
@@ -382,18 +388,16 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_mcp_edit: bool,
-                /// This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,
-                /// `keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to
-                /// `<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted
-                /// when false, as a host before this field sends.
+                /// This host keeps this machine's custom keyboard shortcuts (`keybindings_get`, `keybindings_save`,
+                /// `keybindings_updated`; Settings > Shortcuts saves to `<dataDir>/keybindings.json`). Clients send
+                /// those frames only when this is true. Omitted when false, as a host before this field sends.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 keybindings: bool,
-                /// This host keeps this machine's appearance settings for its local windows
-                /// (`read_appearance`, `update_appearance`, `appearance_updated`; Settings > Appearance
-                /// saves to `<dataDir>/settings/client.json`). Clients send those frames only when this is
-                /// true. Sent to local UI connections only; omitted when false, as a host before this field
-                /// sends.
+                /// This host keeps this machine's appearance settings for its local windows (`read_appearance`,
+                /// `update_appearance`, `appearance_updated`; Settings > Appearance saves to
+                /// `<dataDir>/settings/client.json`). Clients send those frames only when this is true. Sent to local
+                /// UI connections only; omitted when false, as a host before this field sends.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 appearance_sync: bool,
@@ -415,9 +419,8 @@ macro_rules! host_frame_status {
                 #[ts(as = "Option<bool>", optional)]
                 storage_compact: bool,
                 /// This host sends a person's answer to a secret request of a thread on another machine
-                /// (`answer_secret_request` with `machine`) to that machine, over the direct peer link and
-                /// never into a cache or log. Clients send `machine` on it only when this is true. Omitted
-                /// when false.
+                /// (`answer_secret_request` with `machine`) to that machine, over the direct peer link and never into
+                /// a cache or log. Clients send `machine` on it only when this is true. Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_secret_answers: bool,
@@ -439,9 +442,8 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 launch_pages: bool,
-                /// This host rolls up and pages quiet launched threads per launcher across local
-                /// and linked remote machines (capability
-                /// [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
+                /// This host rolls up and pages quiet launched threads per launcher across local and linked remote
+                /// machines (capability [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
                 /// `projectPage.initial.crossMachineLaunchChildren`). Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
@@ -464,11 +466,10 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_skills: bool,
-                /// This host reads another machine's project list, scripts included
-                /// (`subscribe_projects` with `machine`, peer capability `ui_remote_panels.projects/1`), for the
-                /// project scripts of a thread on that machine. Clients send `machine` on it only when this is
-                /// true: an older host refuses the unknown field as `bad_frame`, so the client says to update
-                /// it instead. Omitted when false.
+                /// This host reads another machine's project list, scripts included (`subscribe_projects` with
+                /// `machine`, peer capability `ui_remote_panels.projects/1`), for the project scripts of a thread on
+                /// that machine. Clients send `machine` on it only when this is true: an older host refuses the
+                /// unknown field as `bad_frame`, so the client says to update it instead. Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_projects: bool,
@@ -542,11 +543,10 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 board_resolve: bool,
-                /// This host also routes the board frames (`subscribe_board`, `unsubscribe_board`,
-                /// `board_action`) with `machine` to the named Pen peer, so a thread on another machine shows
-                /// its board here, and relays that peer's `board_update` frames with the same `machine`.
-                /// Clients send `machine` on them only when this is true. Omitted when false, which is also
-                /// what a host before this field sends.
+                /// This host also routes the board frames (`subscribe_board`, `unsubscribe_board`, `board_action`)
+                /// with `machine` to the named Pen peer, so a thread on another machine shows its board here, and
+                /// relays that peer's `board_update` frames with the same `machine`. Clients send `machine` on them
+                /// only when this is true. Omitted when false, which is also what a host before this field sends.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_board: bool,
@@ -916,6 +916,20 @@ macro_rules! host_frame_status {
                 invite_id: String,
                 reason: crate::PhoneInviteEndReason,
             },
+            /// A phone checks this machine: the digits that the person compares with the phone. Only in the feed of this
+            /// computer's own window, never in one of a browser. There is no answer to it, the phone decides.
+            #[serde(rename_all = "camelCase")]
+            MachineCheckCode {
+                sub_id: String,
+                run_id: String,
+                phone_name: String,
+                code: String,
+                /// Unix milliseconds.
+                expires_at: i64,
+            },
+            /// The check is over, or it took too long.
+            #[serde(rename_all = "camelCase")]
+            MachineCheckEnded { sub_id: String, run_id: String },
             /// A notification became stale on every surface (N-2): a request resolved or a thread was read
             /// somewhere. Host-wide and unsolicited (no subId), sent only to connections that sent
             /// `set_client_presence`; older clients drop the unknown frame type. `requestId` is set for

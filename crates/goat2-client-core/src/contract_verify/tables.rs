@@ -299,6 +299,8 @@ pub(super) const ORCHESTRATION_OPERATE_METHODS: &[&str] = &[
     "answer_secret_envelope",
     "open_secret_intake",
     "remote_vault",
+    "machine_check",
+    "secret_providers",
     "update_project",
     "delete_project",
     "remove_worktree",

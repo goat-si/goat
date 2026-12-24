@@ -65,6 +65,15 @@ export interface PhonePairingEnd { readonly pairingId: string; readonly inviteId
 /** An invite of this machine that stopped pairing (phone_invite_ended, #5642): a QR showing it can no longer pair. */
 export interface PhoneInviteEnd { readonly inviteId: string; readonly reason: PhoneInviteEndReason }
 
+/** A paired phone checks this computer. Only a window on this computer is told the digits. */
+export interface PhoneMachineCheck {
+  readonly runId: string;
+  readonly phoneName: string;
+  readonly code: string;
+  /** Unix milliseconds. */
+  readonly expiresAt: number;
+}
+
 export interface PhonesFeed {
   /** host_status has answered: until then the capability is unknown. */
   readonly known: boolean;
@@ -81,11 +90,12 @@ export interface PhonesFeed {
   readonly endedInvites: readonly PhoneInviteEnd[];
   /** Bumped by every connection to the host: a QR made under an older connection may have ended unseen meanwhile. */
   readonly connection: number;
+  readonly machineCheck: PhoneMachineCheck | null;
   /** The host refused the phones feed (its reason). */
   readonly unavailable: string | null;
 }
 
-const EMPTY: PhonesFeed = { known: false, capacity: null, phones: null, pairings: [], ended: [], endedInvites: [], connection: 0, unavailable: null };
+const EMPTY: PhonesFeed = { known: false, capacity: null, phones: null, pairings: [], ended: [], endedInvites: [], connection: 0, machineCheck: null, unavailable: null };
 const ENDED_KEPT = 8;
 // As many as the host keeps for a feed that fell behind (phones.rs INVITE_ENDS_KEPT).
 const INVITE_ENDS_KEPT = 64;
@@ -138,7 +148,7 @@ export class PhonesFeedController {
       this.statusSubId = null;
       this.phonesSubId = null;
       // Unsubscribed, no ending reaches us: the host replays what still waits on the next watch.
-      if (this.feed.pairings.length > 0) this.feed = { ...this.feed, pairings: [] };
+      if (this.feed.pairings.length > 0 || this.feed.machineCheck) this.feed = { ...this.feed, pairings: [], machineCheck: null };
     };
   }
 
@@ -147,7 +157,7 @@ export class PhonesFeedController {
     this.statusSubId = null;
     this.phonesSubId = null;
     // The host replays every waiting pairing on subscribe: drop ours so a reconnect neither loses nor doubles one.
-    this.publish({ ...this.feed, pairings: [], connection: this.feed.connection + 1 });
+    this.publish({ ...this.feed, pairings: [], machineCheck: null, connection: this.feed.connection + 1 });
     if (this.watchers.size > 0 && this.statusFeed === null) this.subscribeStatus();
   }
 
@@ -189,8 +199,16 @@ export class PhonesFeedController {
           this.publish({ ...this.feed, endedInvites: [...this.feed.endedInvites, { inviteId: frame.inviteId, reason: frame.reason }].slice(-INVITE_ENDS_KEPT) });
         }
         break;
+      case "machine_check_code": {
+        const { runId, phoneName, code, expiresAt } = frame;
+        this.publish({ ...this.feed, machineCheck: { runId, phoneName, code, expiresAt: Number(expiresAt) } });
+        break;
+      }
+      case "machine_check_ended":
+        if (this.feed.machineCheck?.runId === frame.runId) this.publish({ ...this.feed, machineCheck: null });
+        break;
       case "error":
-        this.publish({ ...this.feed, pairings: [], unavailable: frame.message || frame.code });
+        this.publish({ ...this.feed, pairings: [], machineCheck: null, unavailable: frame.message || frame.code });
         break;
       default:
         break;

@@ -544,3 +544,28 @@ async fn a_thread_without_personal_vaults_is_offered_nothing_and_gets_nothing() 
     none_on_b(&two);
     two.close().await;
 }
+
+/// Behind a proxy or in a temporary web session the host cannot tell who looks.
+#[tokio::test]
+async fn only_the_persons_own_devices_see_items_of_other_machines() {
+    let two = Two::new().await;
+    let item = two.save("DEPLOY_NAME_5520", "deploy.example");
+    let request = two.ask(SecretRequestKindKnown::Secret, "one").await;
+    for on in [&two.a, &two.b] {
+        for sender in [SealedSender::WebSession, SealedSender::Browser] {
+            for action in [json!({"type": "locate"}), run_there(&item)] {
+                let refused = two.command(on, sender.clone(), &request, action).await;
+                assert_eq!(reason(refused), "not_allowed", "{sender:?}");
+            }
+        }
+        let locate = json!({"type": "locate"});
+        let shown = two
+            .command(on, SealedSender::LocalWindow, &request, locate)
+            .await;
+        let items = shown.unwrap().remote_vault.unwrap().items;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].label, "DEPLOY_NAME_5520");
+    }
+    assert!(two.is_open(&request));
+    two.close().await;
+}

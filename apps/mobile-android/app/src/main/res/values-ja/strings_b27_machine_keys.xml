@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b27_pair_keys_changed">このコンピューターのキーが変わりました。画面のコードをスキャンして、もう一度確認してください。</string>
+    <string name="b27_pair_new_keys_title">%1$s のキーを置き換えますか？</string>
+    <string name="b27_pair_new_keys_body">このスマートフォンで以前に確認したコンピューターが、今は別のキーで応答しています。そこで GOAT を設定し直した場合は正常です。そうでなければ、別のコンピューターが同じ名前を使っている可能性があります。</string>
+    <string name="b27_pair_new_keys_keep">保存済みのキーを残す</string>
+    <string name="b27_pair_new_keys_replace">置き換える</string>
+</resources>

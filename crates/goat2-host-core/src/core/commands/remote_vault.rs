@@ -5,9 +5,10 @@
 use goat2_contracts::{MachineRef, ManagedSecretEntry, RequestOpened, RequestOutcome};
 use goat2_host_mesh::phones::may_operate;
 use goat2_host_mesh::remote_vault::host::{self, PenIdentity, VaultHost};
+use goat2_host_mesh::secret_intake::command::require_request_key;
 use goat2_host_peer::{access::PeerAccess, client::PeerRpcClient};
 
-use super::secret_intake::{pending_request, require_request_key};
+use super::secret_intake::pending_request;
 use super::*;
 use crate::api::{SealedSender, SurfaceResult};
 use crate::core::secret_ledger::close_secret_request_with;
@@ -27,7 +28,8 @@ pub(super) async fn from_connection(
             .is_some_and(|(trust, scopes)| may_operate(&trust, &scopes)),
         SealedSender::WebSession | SealedSender::Browser => false,
     };
-    Box::pin(host::from_connection(host, by_person, frame)).await
+    let own_device = sender.may_pick_saved_item();
+    Box::pin(host::from_connection(host, own_device, by_person, frame)).await
 }
 
 /// The rule of [crate::secrets::SavedItems] for this machine's items: a thread that may not use personal vaults is

@@ -303,6 +303,9 @@ pub const PHONE_BOT_MODEL_REQUEST_PREFIX: &str = "phone-hub-bot-model-v1:";
 /// `revoke_secret` in `PeerRpcBody::UiSettings`, `ManageSettings` and thread-control trust). A typed value
 /// is stored there only and never echoed. A host sends them only to a peer that advertises this.
 pub const MESH_CAP_UI_REMOTE_SECRETS: &str = "ui_remote_settings.secrets/1";
+/// Peer lets a person on another machine edit and test its 1Password accounts (secret_providers in
+/// PeerRpcBody::UiSettings, ManageSettings and thread-control trust). Accounts are names, never credentials.
+pub const MESH_CAP_UI_SECRET_PROVIDERS: &str = "ui_remote_settings.secret_providers/1";
 /// Peer runs Settings > Skills & MCP for a person on another machine: its own global skill
 /// inventory (`rescan_global_skills` without a thread or folder), `remove_global_skill`,
 /// `patch_mcp_server` (on/off, dropped keys) and `remove_mcp_server` in `PeerRpcBody::UiSettings`, same
@@ -529,6 +532,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_BOT_MEMORY_RESET,
     MESH_CAP_UI_BOT_CHANNEL_WRITES,
     MESH_CAP_UI_REMOTE_SECRETS,
+    MESH_CAP_UI_SECRET_PROVIDERS,
     MESH_CAP_UI_REMOTE_SKILLS_MCP,
     MESH_CAP_UI_REMOTE_MCP_EDIT,
     MESH_CAP_UI_REMOTE_CODEX_HOOKS,
