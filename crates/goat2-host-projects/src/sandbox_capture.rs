@@ -93,6 +93,7 @@ where
                 cmd.env(k, v);
             }
         }
+        goat2_sandbox::scrub_loader_env(&mut cmd);
         Ok(tokio::process::Command::from(cmd))
     }
 

@@ -25,7 +25,7 @@ extension LiveGoatCoreClientFrames {
         let routed = HostFrameRouter.route(rawJSON: rawJSON, preParsedRoot: root, environmentID: environmentID, socketID: socketID)
         if frameType != "phone_hello" {
             memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
-            livePreview.handleFrame(frameType, root: root, environmentID: environmentID)
+            livePreview.handleFrame(frameType, root: root, environmentID: environmentID, routed: routed)
         }
         threadList.facts.record(frameType: frameType, root: root, environmentID: environmentID,
                                 terminalNodeID: botSettings.terminalOutput.remoteNodeID(forSubID: root["subId"] as? String))
@@ -520,7 +520,7 @@ extension LiveGoatCoreClientFrames {
             if last { pendingInboxParts.removeValue(forKey: environmentID); return acc.items }
             pendingInboxParts[environmentID] = acc; return nil
         }
-        guard let completedItems else { return false }
+        guard let completedItems, let report = applyInboxList(completedItems, environmentID: environmentID) else { return false }
         let envName = lock.withLock { hostLabelsByEnv[environmentID] } ?? machineNameLookup(environmentID)
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
         var projected: [InboxDecisionItem] = [], metas: [InboxResolutionMeta] = [], dismissible: Set<String> = []
@@ -533,12 +533,8 @@ extension LiveGoatCoreClientFrames {
         let changed: Bool = lock.withLock {
             let didChange = (inboxByEnv[environmentID] != projected)
             inboxByEnv[environmentID] = projected
-            inboxMetaByID = inboxMetaByID.filter { $0.value.environmentID != environmentID }
-            for meta in metas {
-                inboxMetaByID[meta.itemID] = meta
-                if !meta.requestID.isEmpty { inboxMetaByID[meta.requestID] = meta }
-            }
-            return didChange
+            inboxMetasByEnv[environmentID] = Dictionary(metas.map { ($0.itemID, $0) }) { _, last in last }
+            return didChange || report.changed
         }
         threadList.facts.recordInbox(dismissible: dismissible, environmentID: environmentID)
         let feedChanged = threadList.recordInboxFeed(LiveInboxFeedRecord(unreadable: unreadable, metas: metas), environmentID: environmentID)

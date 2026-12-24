@@ -195,111 +195,54 @@ final class Build18InboxNotesPRsUsageTests: XCTestCase {
         XCTAssertNil(inboxExtractRemoteHost(fromObj: ["environmentId": "other-env-id", "threadId": "thr-local"], machineObj: nil, environmentID: Self.hubEnvID).remoteHost)
     }
 
-    func testB18ILP01CanonicalRelayDedupDirectBeatsHubAndMultiHubDeterministic() {
-        let machines = [
-            MachineSummary(id: Self.hubEnvID, name: "Home Hub", transportLabel: "Pen", status: .online, activeThreadCount: 1),
-            MachineSummary(id: Self.ownerEnvID, name: "Studio Direct", transportLabel: "LAN", status: .online, activeThreadCount: 1),
-            MachineSummary(id: Self.secondHubEnvID, name: "Backup Hub", transportLabel: "Pen", status: .online, activeThreadCount: 1),
-        ]
+    /// The lists go through the shared core. The words of each case are those of #6417.
+    func testB18ILP01CanonicalRelayDedupDirectBeatsHubAndMultiHubDeterministic() async throws {
+        func item(_ id: String, _ thread: String, _ kind: String, node: String? = nil) -> [String: Any] {
+            var wire: [String: Any] = [
+                "id": id, "source": kind == "decision" ? "decision" : "pending_request", "kind": kind, "status": "open", "title": id,
+                "from": ["threadId": thread], "options": [["id": "go", "label": "Go"]], "createdAt": "2026-12-21T09:00:00Z",
+            ]
+            if let node { wire["machine"] = ["nodeId": node, "name": node] }
+            if id.contains(":remote-") {
+                wire["truncated"] = true
+            } else if kind != "decision" {
+                wire["pending"] = ["threadId": thread, "requestId": String(id.split(separator: ":").last ?? ""), "questions": [["id": "q", "question": "Which?"]]]
+            }
+            return wire
+        }
+        func listed(_ lists: [(String, [[String: Any]])]) async throws -> [InboxDecisionItem] {
+            let (client, bridge, sockets) = try await makeMultiHostLiveClient(connectOwnerDirect: true, connectSecondHub: true)
+            for (env, items) in lists {
+                bridge.emitInboundFrame(
+                    environmentID: env, socketID: try XCTUnwrap(sockets[env]),
+                    rawJSON: LiveGoatCoreClientProjections.encodeJSON(["type": "inbox", "items": items])
+                )
+            }
+            await client.waitForDrainIdle()
+            return client.frames.liveInboxItems()
+        }
 
-        // 1. Direct owner emits two live requests on `thr-1`; Hub also forwards a synthesized `:remote-` card projection for `thr-1`.
-        let directApproval = InboxDecisionItem(
-            id: "pending:thr-1:req-live-1",
-            threadID: "\(Self.ownerEnvID)::thr-1",
-            kind: .approval,
-            title: "Run cargo test",
-            summary: "Live approval",
-            requiresBiometricApproval: false,
-            machineID: Self.ownerEnvID,
-            canOperate: true,
-            createdAt: Date(timeIntervalSince1970: 1_700_000_001)
-        )
-        let directQuestion = InboxDecisionItem(
-            id: "pending:thr-1:req-live-2",
-            threadID: "\(Self.ownerEnvID)::thr-1",
-            kind: .userInput,
-            title: "Pick target",
-            summary: "Live question",
-            requiresBiometricApproval: false,
-            machineID: Self.ownerEnvID,
-            canOperate: true,
-            createdAt: Date(timeIntervalSince1970: 1_700_000_002)
-        )
-        let hubSynthetic = InboxDecisionItem(
-            id: "pending:thr-1:remote-node-b18-owner-approval",
-            threadID: "\(Self.ownerEnvID)::thr-1",
-            kind: .approval,
-            title: "Run cargo test",
-            summary: "Synthesized remote card",
-            requiresBiometricApproval: false,
-            machineID: Self.ownerEnvID,
-            canOperate: false,
-            createdAt: Date(timeIntervalSince1970: 1_700_000_001)
-        )
+        // 1. The owner lists two requests of a thread, and a hub sends its summary of the same thread.
+        let direct = [item("pending:thr-1:req-live-1", "thr-1", "approval"), item("pending:thr-1:req-live-2", "thr-1", "question")]
+        let summary = [item("pending:thr-1:remote-node-b18-owner-approval", "thr-1", "approval", node: Self.ownerNodeID)]
+        for lists in [[(Self.ownerEnvID, direct), (Self.hubEnvID, summary)], [(Self.hubEnvID, summary), (Self.ownerEnvID, direct)]] {
+            let live = try await listed(lists)
+            XCTAssertEqual(Set(live.map(\.id)), ["pending:thr-1:req-live-1", "pending:thr-1:req-live-2"])
+            XCTAssertEqual(live.count, 2)
+        }
 
-        let live = inboxLiveItems([hubSynthetic, directApproval, directQuestion], machines: machines)
-        XCTAssertEqual(Set(live.map(\.id)), Set([directApproval.id, directQuestion.id]))
-        XCTAssertEqual(inboxNeedsYouCount(items: [hubSynthetic, directApproval, directQuestion], machines: machines), 2)
-
-        // 2. Two Hubs both relay the SAME remote-only owner's thread (`thr-9`) with different relay IDs.
-        let hubARelay = InboxDecisionItem(
-            id: "pending:thr-9:remote-\(Self.remoteOnlyNodeID)-approval",
-            threadID: "\(Self.remoteOnlyNodeID)::thr-9",
-            kind: .approval,
-            title: "Remote approval",
-            summary: "Via Hub A",
-            requiresBiometricApproval: false,
-            machineID: Self.remoteOnlyNodeID,
-            canOperate: false,
-            createdAt: Date(timeIntervalSince1970: 1_700_000_010)
-        )
-        let hubBRelay = InboxDecisionItem(
-            id: "pending:thr-9:remote-\(Self.remoteOnlyNodeID)-approval-hub2",
-            threadID: "\(Self.remoteOnlyNodeID)::thr-9",
-            kind: .approval,
-            title: "Remote approval",
-            summary: "Via Hub B",
-            requiresBiometricApproval: false,
-            machineID: Self.remoteOnlyNodeID,
-            canOperate: false,
-            createdAt: Date(timeIntervalSince1970: 1_700_000_010)
-        )
-        let forward = inboxLiveItems([hubARelay, hubBRelay], machines: machines)
-        let reverse = inboxLiveItems([hubBRelay, hubARelay], machines: machines)
+        // 2. Two hubs list the same request of a computer behind them.
+        let id = "pending:thr-9:remote-\(Self.remoteOnlyNodeID)-approval"
+        let relayed = [item(id, "thr-9", "approval", node: Self.remoteOnlyNodeID)]
+        let other = [item(id + "-hub2", "thr-9", "approval", node: Self.remoteOnlyNodeID)]
+        let forward = try await listed([(Self.hubEnvID, relayed), (Self.secondHubEnvID, other)])
+        let reverse = try await listed([(Self.secondHubEnvID, other), (Self.hubEnvID, relayed)])
         XCTAssertEqual(forward.count, 1)
-        XCTAssertEqual(reverse.count, 1)
-        XCTAssertEqual(forward.first?.id, reverse.first?.id, "Multi-Hub relay dedup must be deterministic regardless of arrival order")
+        XCTAssertEqual(forward.map(\.id), reverse.map(\.id), "Multi-Hub relay dedup must be deterministic regardless of arrival order")
 
-        // 3. P1-1: Hub-relayed durable decision on a remote-only thread must NOT drop a synthesized
-        // pending approval on that same remote thread (only direct owner live items supersede synthesized cards).
-        let remoteEncodedThread = HostScopedThreadID.format(
-            environmentID: Self.hubEnvID,
-            threadID: inboxEncodeRemoteMachineThreadID(nodeID: Self.remoteOnlyNodeID, rawThreadID: "thr-9")
-        )
-        let hubRelayedDecision = InboxDecisionItem(
-            id: "dec-remote-durable",
-            threadID: remoteEncodedThread,
-            kind: .decision,
-            title: "Choose deploy mode",
-            summary: "Durable relayed decision",
-            requiresBiometricApproval: false,
-            machineID: Self.remoteOnlyNodeID,
-            canOperate: true,
-            createdAt: Date(timeIntervalSince1970: 1_700_000_011)
-        )
-        let hubSynthesizedOnRemote = InboxDecisionItem(
-            id: "pending:thr-9:remote-\(Self.remoteOnlyNodeID)-approval",
-            threadID: remoteEncodedThread,
-            kind: .approval,
-            title: "Approve command",
-            summary: "Synthesized pending approval",
-            requiresBiometricApproval: false,
-            machineID: Self.remoteOnlyNodeID,
-            canOperate: false,
-            createdAt: Date(timeIntervalSince1970: 1_700_000_012)
-        )
-        let combinedRemote = inboxLiveItems([hubRelayedDecision, hubSynthesizedOnRemote], machines: machines)
-        XCTAssertEqual(Set(combinedRemote.map(\.id)), Set([hubRelayedDecision.id, hubSynthesizedOnRemote.id]))
+        // 3. P1-1: a relayed decision of a thread behind the hub never drops that thread's pending approval.
+        let both = try await listed([(Self.hubEnvID, relayed + [item("dec-remote-durable", "thr-9", "decision", node: Self.remoteOnlyNodeID)])])
+        XCTAssertEqual(Set(both.map(\.id)), ["dec-remote-durable", id])
     }
 
     func testB18ILP01RefusesSyntheticNonResumableRemoteApprovalSubmission() async throws {

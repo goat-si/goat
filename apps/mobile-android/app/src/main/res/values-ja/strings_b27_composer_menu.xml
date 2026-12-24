@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b27_menu_capabilities">機能</string>
+    <string name="b27_menu_skills">スキル</string>
+    <string name="b27_menu_apps">アプリ</string>
+    <string name="b27_menu_files_and_folders">ファイルとフォルダー</string>
+    <string name="b27_menu_models">モデル</string>
+    <string name="b27_menu_commands">コマンド</string>
+    <string name="b27_menu_categories">カテゴリー</string>
+    <string name="b27_menu_mentions">メンション</string>
+</resources>

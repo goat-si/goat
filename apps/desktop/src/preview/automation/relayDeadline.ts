@@ -49,6 +49,12 @@ export const onRelayRequestCancelled = (requestId: string, listener: () => void)
   };
 };
 
+/** Which attachment a relay request id belongs to and its number there ("<epoch>.<attachment>:<n>"); null for another shape. */
+export const relayRequestSeq = (requestId: string): { readonly client: string; readonly seq: number } | null => {
+  const [, client, seq] = /^[0-9a-f]{32}\.([^:\s]{1,95}):(\d{1,15})$/.exec(requestId) ?? [];
+  return client !== undefined && seq !== undefined ? { client, seq: Number(seq) } : null;
+};
+
 /** Whether a relay request may no longer act: its deadlineAt (on deadlineClock) passed, or the host cancelled it. */
 export const relayDeadlinePassed = (requestId: string, deadlineAt: number | undefined): boolean =>
   cancelledRelayRequests.has(requestId) || (deadlineAt !== undefined && deadlineClock() >= deadlineAt);

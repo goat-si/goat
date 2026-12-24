@@ -548,6 +548,8 @@ impl ScreenChild {
                     table.tab_ids.clear();
                     table.shot_hashes.clear();
                     table.shown_shots.clear();
+                    table.last_shots.clear();
+                    table.attached_shots.clear();
                     table.long_reads.clear();
                     table.phone_cursor_cache.clear();
                     std::mem::take(&mut table.cursor_targets)

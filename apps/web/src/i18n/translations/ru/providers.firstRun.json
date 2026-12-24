@@ -1,0 +1,8 @@
+{
+  "providers.firstRun.addAll": "Добавить все ({count})",
+  "providers.firstRun.browse": "Все провайдеры",
+  "providers.firstRun.introFound": "Провайдером называется кодинг-агент, который GOAT запускает для вас, например Codex или Claude. Вот что мы нашли на этом {machinePrep}.",
+  "providers.firstRun.introNone": "Провайдером называется кодинг-агент, который GOAT запускает для вас, например Codex или Claude. На этом {machinePrep} мы пока ничего не нашли.",
+  "providers.firstRun.introUnchecked": "Провайдером называется кодинг-агент, который GOAT запускает для вас, например Codex или Claude. GOAT проверит, установлен ли он, когда вы его добавите.",
+  "providers.firstRun.title": "Провайдеров пока нет"
+}

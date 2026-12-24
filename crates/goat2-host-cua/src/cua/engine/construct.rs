@@ -135,6 +135,7 @@ impl CuaAppEngine {
                 active_recordings:
                     crate::cua::native_recording::ActiveNativeRecordingTracker::default(),
                 silent_freeze: Default::default(),
+                shot_sweep: false,
             })),
             ready: Arc::new(std::sync::Mutex::new(None)),
             #[cfg(target_os = "linux")]
@@ -176,6 +177,7 @@ impl CuaAppEngine {
             escape_tap_available: Arc::new(std::sync::atomic::AtomicBool::new(initial_escape_tap)),
             helper_escape_tap: Arc::new(helper_escape_tap),
             pasteboard: Arc::new(crate::cua::desktop::clipboard_owner::SystemPasteboard),
+            closed_menu: Arc::new(super::closed_menu::HelperClosedMenu),
             activity_tx: tokio::sync::watch::channel(CuaActivityState {
                 active: false,
                 emergency_stopped: false,
@@ -612,6 +614,7 @@ impl CuaAppEngine {
             return;
         }
         inner.ephemeral_frames.purge_thread(&thread);
+        inner.forget_thread_screenshots(&thread);
         inner.silent_freeze.forget_thread(&thread);
         inner.leases.release_thread(&thread);
         inner

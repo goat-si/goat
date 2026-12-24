@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.DirectWave19RoutingAndDeliveryUniFfi
+import si.goat.mobile.core.ffi.InboxRef
 import si.goat.mobile.core.ffi.RustBackfillMachineRef
 import si.goat.mobile.core.ffi.RustHistoryBackfillCommand
 import si.goat.mobile.core.ffi.RustNormalizedHostFrame
@@ -17,20 +18,12 @@ import si.goat.mobile.core.ffi.UniFFIPenSocketProxy
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.models.HostScopedThreadId
-import si.goat.mobile.core.models.InboxItem
 import si.goat.mobile.core.models.NewTaskProject
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.artifacts.ArtifactInvalidationEpochStore
 import si.goat.mobile.features.bots.LiveBotRosterFrames
 import si.goat.mobile.features.devtools.LiveTerminalFrameState
 import si.goat.mobile.features.git.GitLiveSubscriptionStore
-import si.goat.mobile.features.inbox.InboxApprovalOption
-import si.goat.mobile.features.inbox.InboxApprovalRequestKind
-import si.goat.mobile.features.inbox.InboxHandoffKind
-import si.goat.mobile.features.inbox.InboxQuestion
-import si.goat.mobile.features.inbox.InboxResponseCapability
-import si.goat.mobile.features.inbox.InboxRouting
-import si.goat.mobile.features.inbox.InboxSecretKind
 import si.goat.mobile.features.library.LibraryPhoneCapabilities
 import si.goat.mobile.features.library.MemoryStatus
 import si.goat.mobile.features.prs.data.PullRequestLiveSubscriptionStore
@@ -44,18 +37,6 @@ import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
-
-/** Host-authoritative metadata retained per [InboxItem.id] from `HostFrame::Inbox`. */
-internal data class InboxResolutionMeta(
-    val itemId: String, val environmentId: String, val threadId: String, val requestId: String, val source: String,
-    val rawKind: String = "", val threadTitle: String? = null, val firstQuestionId: String?, val options: List<Pair<String, String>>,
-    val optionConsequences: Map<String, String> = emptyMap(), val recommended: String? = null, val questions: List<InboxQuestion> = emptyList(),
-    val responseCapability: InboxResponseCapability = InboxResponseCapability.LIVE, val approvalOptions: List<InboxApprovalOption>? = null,
-    val approvalRequestKind: InboxApprovalRequestKind? = null, val approvalReason: String? = null, val routing: InboxRouting = InboxRouting(),
-    val routedToAgent: Boolean = false, val handoffKind: InboxHandoffKind = InboxHandoffKind.STEP, val handoffLocation: String? = null,
-    val secretKind: InboxSecretKind = InboxSecretKind.SECRET, val secretPlaceholder: String? = null, val secretPendingHandoff: Boolean = false,
-    val remoteMachineNodeId: String? = null, val remoteMachineName: String? = null, val wireRemoteMachineNodeId: String? = null,
-)
 
 internal data class PhonePushTargetRecord(val baseUrl: String, val accountId: String, val entitlement: String? = null)
 
@@ -80,6 +61,8 @@ internal class LiveGoatCoreClientFrames(
     private val latestSeqByThread: ConcurrentHashMap<String, Long>,
     private val defaultThreadSnapshot: (String) -> ThreadDetailSnapshot,
     private val isConnected: (String) -> Boolean,
+    /** Without the computers that only a hub reaches. The client passes its own. */
+    isDirectlyConnected: (String) -> Boolean = isConnected,
     private val onPhoneHelloConnected: (String, String) -> Unit = { _, _ -> },
     private val onFleetUpdated: () -> Unit = {},
     private val onThreadReset: (String) -> Unit = {},
@@ -134,7 +117,7 @@ internal class LiveGoatCoreClientFrames(
             cardDigests.invalidate(scopedId)
             cardsStore.updateCardFromThreadEvents(envId, scopedId, running, excerpt, ts)
         },
-        clockMs,
+        clockMs, coalesceScope,
     )
 
     internal val publishCardsCount: AtomicLong get() = cardsStore.publishCardsCount
@@ -170,15 +153,9 @@ internal class LiveGoatCoreClientFrames(
     private val hostArtifactsEnabledByEnv = ConcurrentHashMap<String, Boolean>()
     private val terminalResumeByKey = ConcurrentHashMap<String, JSONObject>()
 
-    private val inboxLock = Any()
-    private val inboxByEnv = LinkedHashMap<String, List<InboxItem>>()
-    private val inboxMetaByEnv = LinkedHashMap<String, LinkedHashMap<String, InboxResolutionMeta>>()
-    private val dismissedBadgeCountByEnv = LinkedHashMap<String, Int>()
-    private val disconnectedInboxEnvs = HashSet<String>()
-    private val inboxMetaById = ConcurrentHashMap<String, InboxResolutionMeta>()
+    val inbox = LiveInboxLists(workspaceFlow, isDirectlyConnected, ::localNodeIdToEnvironmentIdSnapshot, clockMs)
     private val threadRequestTargets = ConcurrentHashMap<String, Pair<String, String>>()
     private val askQuestionIds = ConcurrentHashMap<String, String>()
-    private val pendingInboxParts = LinkedHashMap<String, PendingInboxParts>()
 
     private val previewFrameListeners = ConcurrentHashMap<String, Pair<String?, (JSONObject) -> Unit>>()
     private val liveViewControlListeners = ConcurrentHashMap<String, MutableSet<(JSONObject) -> Unit>>()
@@ -191,8 +168,6 @@ internal class LiveGoatCoreClientFrames(
     private val localNodeIdToEnvId = ConcurrentHashMap<String, String>()
     private val cardDigests = LiveGoatCoreClientCardDigests(::localNodeIdToEnvironmentIdSnapshot)
     internal val cardRoutes = LiveGoatCoreClientCardRoutes()
-
-    private data class PendingInboxParts(val snapshotId: String, var nextIndex: Int, val items: MutableList<JSONObject>)
 
     internal fun localNodeIdToEnvironmentIdSnapshot(): Map<String, String> {
         val map = LinkedHashMap<String, String>(localNodeIdToEnvId.size + 8)
@@ -240,11 +215,7 @@ internal class LiveGoatCoreClientFrames(
     fun onEnvironmentDisconnected(environmentId: String) {
         cardDigests.clearEnvironment(environmentId)
         cardsStore.onEnvironmentDisconnected(environmentId)
-        val shouldRepublish = synchronized(inboxLock) {
-            disconnectedInboxEnvs.add(environmentId)
-            dismissedBadgeCountByEnv.remove(environmentId) != null || inboxByEnv.containsKey(environmentId)
-        }
-        if (shouldRepublish) publishInbox(updateItems = true)
+        inbox.onDisconnected(environmentId)
         onEnvironmentDisconnectedCallback?.invoke(environmentId)
     }
     fun projectsForEnvironment(environmentId: String): List<LiveProjectRecord> = cardsStore.projectsForEnvironment(environmentId)
@@ -285,8 +256,8 @@ internal class LiveGoatCoreClientFrames(
     fun hostSupportsCapability(environmentId: String, capability: String): Boolean = hostCapabilitiesByEnv[environmentId]?.contains(capability) == true
     fun pushTargetFor(environmentId: String): PhonePushTargetRecord? = pushTargetsByEnv[environmentId]
     fun phoneIdFor(environmentId: String): String? = phoneIdsByEnv[environmentId]
-    fun inboxResolutionMeta(itemId: String): InboxResolutionMeta? = inboxMetaById[itemId]
-    fun hasAuthoritativeInbox(): Boolean = synchronized(inboxLock) { inboxByEnv.isNotEmpty() }
+    fun inboxResolutionMeta(itemId: String): InboxResolutionMeta? = (inbox.listing(itemId) ?: inbox.find(InboxRef(itemId = itemId)))?.meta
+    fun hasAuthoritativeInbox(): Boolean = inbox.hasLists()
     fun browserTabOwnerEpochFor(scopedThreadId: String): String? = threadFrames.browserTabOwnerEpochFor(scopedThreadId)
     fun terminalResumeFor(environmentId: String, terminalId: String): JSONObject? = terminalResumeByKey["$environmentId::$terminalId"]
 
@@ -355,13 +326,7 @@ internal class LiveGoatCoreClientFrames(
         PullRequestLiveSubscriptionStore.clearEnvironment(environmentId)
         SettingsLiveSubscriptionStore.clearEnvironment(environmentId)
         _fleetVersion.value += 1L
-        synchronized(inboxLock) {
-            inboxByEnv.remove(environmentId)
-            inboxMetaByEnv.remove(environmentId)
-            dismissedBadgeCountByEnv.remove(environmentId)
-            disconnectedInboxEnvs.remove(environmentId)
-            pendingInboxParts.remove(environmentId)
-        }
+        inbox.remove(environmentId)
         threadRequestTargets.entries.removeAll { it.value.first == environmentId }
         botRoster.disconnect(environmentId)
         botRoster.clearHostPoolState(environmentId)
@@ -376,7 +341,7 @@ internal class LiveGoatCoreClientFrames(
         localNodeIdToEnvId.entries.removeAll { it.value == environmentId }
         notifyPreviewEnvironmentDisconnected(environmentId)
         cardsStore.flushCardsNow(forceIfDirtyOnly = true)
-        publishInbox(updateItems = true)
+        inbox.publish()
         onFleetUpdated()
     }
 
@@ -457,7 +422,7 @@ internal class LiveGoatCoreClientFrames(
             }
             "terminal_output" -> terminalState.handleTerminalOutput(environmentId, root)
             "terminal_resized" -> terminalState.handleTerminalResized(environmentId, root)
-            "inbox" -> { handleInboxFrame(environmentId, root); HostLiveFeatureFrameBus.dispatch(targetEnv, root) }
+            "inbox" -> { inbox.handleFrame(environmentId, root); HostLiveFeatureFrameBus.dispatch(targetEnv, root) }
             "attention" -> {
                 val snap = AttentionFrameSnapshot(
                     subId = routed?.subId ?: root.optNonNullString("subId"),
@@ -533,6 +498,8 @@ internal class LiveGoatCoreClientFrames(
             "board_update" -> boardUpdateListeners.forEach { listener -> runCatching { listener(root) } }
             "browser_tab_owner", "browser_tab_owners_caught_up" -> {
                 if (type == "browser_tab_owners_caught_up") {
+                    // What the shared core read counts, also when it says that the host did not say.
+                    routed?.let { root.put("tabsComplete", it.tabsComplete ?: JSONObject.NULL) }
                     val tid = (routed?.threadId ?: root.optNullableString("threadId"))?.trim().orEmpty()
                     val epoch = routed?.epoch ?: root.optNullableString("ownerEpoch")
                     if (tid.isNotEmpty() && !epoch.isNullOrBlank()) {
@@ -614,9 +581,7 @@ internal class LiveGoatCoreClientFrames(
         }
         GoatCoreLog.i("Received phone_hello env=$environmentId reportedEnv=$reportedEnv label=$label")
         onPhoneHelloConnected(environmentId, socketId)
-        if (synchronized(inboxLock) { disconnectedInboxEnvs.remove(environmentId) && inboxByEnv.containsKey(environmentId) }) {
-            publishInbox(updateItems = true)
-        }
+        inbox.onConnected(environmentId)
         botRoster.accept(environmentId, socketId, root)
         fleetState.hostStatus(environmentId)?.let { botRoster.onHostStatus(environmentId, it, localNodeIdsFor(environmentId)) }
         val capsArr = root.optJSONObject("hello")?.optJSONArray("capabilities") ?: root.optJSONArray("capabilities")
@@ -654,84 +619,6 @@ internal class LiveGoatCoreClientFrames(
         return LiveGoatCoreClientProjections.canonicalizeMachineNodeId(raw, localNodeIdToEnvironmentIdSnapshot()) ?: transportEnvId
     }
 
-    private fun handleInboxFrame(environmentId: String, root: JSONObject) {
-        val itemsArr = root.optJSONArray("items") ?: JSONArray()
-        val part = root.optJSONObject("part")
-        val completedItems: List<JSONObject> = synchronized(inboxLock) {
-            if (part == null) {
-                pendingInboxParts.remove(environmentId)
-                collectJsonObjects(itemsArr)
-            } else {
-                val snapshotId = part.optString("snapshotId", "")
-                val index = part.optInt("index", -1)
-                val existing = pendingInboxParts[environmentId]
-                val acc = when {
-                    index == 0 -> PendingInboxParts(snapshotId, 1, collectJsonObjects(itemsArr).toMutableList())
-                    existing != null && existing.snapshotId == snapshotId && existing.nextIndex == index -> {
-                        existing.items.addAll(collectJsonObjects(itemsArr))
-                        existing.nextIndex = index + 1
-                        existing
-                    }
-                    else -> { pendingInboxParts.remove(environmentId); return }
-                }
-                if (part.optBoolean("last", false)) { pendingInboxParts.remove(environmentId); acc.items }
-                else { pendingInboxParts[environmentId] = acc; return }
-            }
-        }
-        val envName = workspaceFlow.value.hosts.firstOrNull { it.id == environmentId }?.name
-            ?: workspaceFlow.value.activeEnvironmentName ?: environmentId
-        val nowMs = clockMs()
-        val localNodeMap = localNodeIdToEnvironmentIdSnapshot()
-        val projected = ArrayList<InboxItem>(completedItems.size)
-        val metas = LinkedHashMap<String, InboxResolutionMeta>(completedItems.size)
-        for (obj in completedItems) {
-            if (obj.optString("status", "open").lowercase() != "open") continue
-            val (item, meta) = LiveGoatCoreClientProjections.parseDecisionItem(environmentId, envName, obj, nowMs, localNodeMap) ?: continue
-            projected.add(item)
-            metas[meta.itemId] = meta
-        }
-        synchronized(inboxLock) {
-            disconnectedInboxEnvs.remove(environmentId)
-            dismissedBadgeCountByEnv.remove(environmentId)
-            inboxByEnv[environmentId] = projected
-            inboxMetaByEnv[environmentId] = metas
-        }
-        GoatCoreLog.i("Inbox updated env=$environmentId openItems=${projected.size}")
-        publishInbox(updateItems = true)
-    }
-
-    private fun publishInbox(updateItems: Boolean = true) {
-        data class OwnedInboxCandidate(val envId: String, val item: InboxItem, val meta: InboxResolutionMeta?, val active: Boolean, val rank: Int)
-        val (publishedItems, needsYou) = synchronized(inboxLock) {
-            fun isActiveHost(envId: String): Boolean = isConnected(envId) || envId !in disconnectedInboxEnvs
-            val deduped = LinkedHashMap<Pair<String, String>, OwnedInboxCandidate>()
-            for ((envId, items) in inboxByEnv) {
-                val active = isActiveHost(envId)
-                val envMetaMap = inboxMetaByEnv[envId]
-                for (item in items) {
-                    val meta = envMetaMap?.get(item.id)
-                    val rank = (if (active) 2 else 0) + (if (meta?.remoteMachineNodeId == null) 1 else 0)
-                    val key = item.threadId to item.id
-                    if (deduped[key]?.let { rank > it.rank } != false) deduped[key] = OwnedInboxCandidate(envId, item, meta, active, rank)
-                }
-            }
-            inboxMetaById.clear()
-            val visibleItems = ArrayList<InboxItem>(deduped.size)
-            var personWaiting = 0
-            for (c in deduped.values) {
-                c.meta?.let { m -> inboxMetaById[m.itemId] = m; if (m.requestId.isNotBlank()) inboxMetaById[m.requestId] = m }
-                if (!c.active) continue
-                val override = dismissedBadgeCountByEnv[c.envId]
-                if (override == 0) continue
-                visibleItems.add(c.item)
-                if (override == null && c.item.requiresAction && c.meta?.routedToAgent != true) personWaiting += 1
-            }
-            dismissedBadgeCountByEnv.forEach { (envId, count) -> if (isActiveHost(envId)) personWaiting += count.coerceAtLeast(0) }
-            visibleItems to personWaiting
-        }
-        workspaceFlow.update { cur -> if (updateItems) cur.copy(inboxItems = publishedItems, needsYouCount = needsYou) else cur.copy(needsYouCount = needsYou) }
-    }
-
     private fun handleLiveViewControlChanged(root: JSONObject) {
         val control = root.optJSONObject("control") ?: return
         val rawTid = (control.optNullableString("threadId") ?: root.optNullableString("threadId"))?.trim().orEmpty()
@@ -743,14 +630,7 @@ internal class LiveGoatCoreClientFrames(
         val reason = root.optNullableString("reason")?.trim().orEmpty()
         val openAsks = root.optInt("threadOpenAsks", -1)
         val badgeCount = if (root.has("badgeCount") && !root.isNull("badgeCount")) root.optInt("badgeCount", -1) else -1
-        if (badgeCount >= 0) {
-            val hasAuth = synchronized(inboxLock) {
-                disconnectedInboxEnvs.remove(environmentId)
-                dismissedBadgeCountByEnv[environmentId] = badgeCount.coerceAtLeast(0)
-                inboxByEnv.isNotEmpty()
-            }
-            publishInbox(updateItems = hasAuth)
-        }
+        if (badgeCount >= 0) inbox.onBadgeCount(environmentId, badgeCount)
         if (rawThreadId.isEmpty()) return
         val scopedId = HostScopedThreadId.format(environmentId, rawThreadId)
         cardDigests.invalidate(scopedId)

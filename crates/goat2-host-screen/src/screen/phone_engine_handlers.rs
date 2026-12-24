@@ -57,52 +57,38 @@ impl Goat2PhoneEngine {
                 Err(err) => return Err(map_bind_adapter_error(&err)),
             },
             Some(explicit) => {
-                let alias = self.access_policy().resolve_device_alias(explicit).await;
-                let match_candidate = |devices: &[DeviceDescriptor]| -> Option<String> {
-                    find_device_match(devices, explicit)
-                        .or_else(|| {
-                            alias
-                                .as_deref()
-                                .and_then(|resolved| find_device_match(devices, resolved))
-                        })
-                        .map(|d| d.device_id.clone())
-                };
-                let current = self
-                    .adapter
-                    .try_list_devices()
-                    .await
-                    .map_err(|err| map_bind_adapter_error(&err))?;
-                if let Some(matched_id) = match_candidate(&current) {
-                    (matched_id, Some(current))
-                } else {
-                    let report = self.adapter.discover_devices().await;
-                    if let Some(matched_id) = match_candidate(&report.devices) {
-                        (matched_id, Some(report.devices))
-                    } else if report.devices.is_empty()
-                        && let Some(first_err) = report.errors.first()
-                    {
-                        return Err(map_discovery_error(&first_err.error));
-                    } else {
-                        let mut candidates = vec![explicit];
-                        candidates.extend(alias.as_deref().filter(|a| *a != explicit));
-                        let complete = report.errors.is_empty();
-                        return Err(self
-                            .unplugged_device_refusal(ctx, &candidates, complete)
-                            .await);
-                    }
-                }
+                let (id, devices) = Box::pin(self.find_requested_phone(ctx, explicit)).await?;
+                (id, Some(devices))
             }
         };
 
-        let descriptor = match discovered {
-            Some(devices) => devices.into_iter().find(|d| d.device_id == device_id),
-            None => self
-                .adapter
-                .list_devices()
-                .await
-                .into_iter()
-                .find(|d| d.device_id == device_id),
+        let devices = match discovered {
+            Some(devices) => devices,
+            None => self.adapter.list_devices().await,
         };
+        let listed = |devices: &[DeviceDescriptor], id: &str| {
+            devices.iter().find(|d| d.device_id == id).cloned()
+        };
+        let mut device_id = device_id;
+        let mut descriptor = listed(&devices, &device_id);
+        // The phone picked without an id may still be connecting: wait for it, never move to another phone. One that
+        // does not trust this computer needs a person, so a device that is ready goes first.
+        if let Some(picked) = descriptor.as_ref().filter(|d| !rebind::is_ready(d)) {
+            let ready: Vec<_> = if rebind::is_unauthorized(picked) {
+                devices.into_iter().filter(rebind::is_ready).collect()
+            } else {
+                Vec::new()
+            };
+            let (id, devices) = match select_preferred_device_id(&ready) {
+                Some(id) => (id, ready),
+                None => Box::pin(self.find_requested_phone(ctx, &device_id)).await?,
+            };
+            descriptor = listed(&devices, &id);
+            device_id = id;
+        }
+        if let Some(device) = descriptor.as_ref() {
+            self.relist_bound_phone(ctx, device).await;
+        }
         let mut control = self.adapter.lock_state(&device_id).await;
         let mutation_decision = self
             .access_policy()
@@ -180,7 +166,15 @@ impl Goat2PhoneEngine {
                 .get("includeMedia")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+        let skip_unchanged = match args.get("skipUnchanged") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(skip)) => *skip,
+            Some(_) => return Err(invalid_arg("skipUnchanged must be a boolean.")),
+        };
+        let caller =
+            super::super::observe_image::ScreenshotCallerKey::from_ids(&ctx.thread, &ctx.run_id);
         let cache_gen_before = self.screenshot_cache.device_generation(&binding.device_id);
+        let shot_gen_before = self.screenshot_cache.shot_generation(&binding.device_id);
         let curtain_before = self.adapter.privacy_curtain().snapshot(&binding.device_id);
         let pre_context = if include_image {
             self.adapter
@@ -329,30 +323,51 @@ impl Goat2PhoneEngine {
         let has_pw_or_redacted = reply.value.get("hasPasswordField").and_then(Value::as_bool)
             == Some(true)
             || reply.value.get("tierBRedacted").and_then(Value::as_bool) == Some(true);
-        let locked_or_curtained_or_protected = curtain_before.active
+        let refused_for_privacy = curtain_before.active
             || curtain_after.active
             || curtain_before != curtain_after
             || !flag_false(&reply.value, "locked")
             || !flag_false(&reply.value, "secureScreenDetected")
             || !flag_false(&reply.value, "privacyCurtainActive")
-            || fg_is_protected
-            || has_pw_or_redacted
-            || fg_bundle.is_none();
-        if locked_or_curtained_or_protected {
+            || fg_is_protected;
+        let locked_or_curtained_or_protected =
+            refused_for_privacy || has_pw_or_redacted || fg_bundle.is_none();
+        if refused_for_privacy {
             self.screenshot_cache.evict_device(&binding.device_id);
+        } else if locked_or_curtained_or_protected {
+            self.screenshot_cache
+                .evict_device_images(&binding.device_id);
         } else if let Some(fg) = fg_bundle.as_deref() {
             self.screenshot_cache
                 .evict_mismatched_foreground(&binding.device_id, fg);
         }
 
-        super::super::observe_image::attach_observe_image_with_context(
+        // Read only now, so a refusal or pause during the capture leaves nothing to compare with.
+        // The cell host names the one picture the agent has (child/shot_dedupe.rs).
+        let known = args.get("unchangedFromImageRef").and_then(Value::as_str);
+        let last_shot = (include_image && skip_unchanged)
+            .then(|| self.screenshot_cache.last_shot(&caller, &binding.device_id))
+            .flatten()
+            .filter(|last| known.is_none_or(|known| known == last.image_ref));
+        let shot = super::super::observe_image::attach_observe_image_or_unchanged(
             &mut reply,
             include_image,
             curtain_before,
             curtain_after,
             ctx.limits.image_bytes,
             pre_context.as_ref(),
+            last_shot.as_ref(),
         )?;
+        match shot {
+            Some(shot) => {
+                self.screenshot_cache
+                    .note_shot(&caller, &binding.device_id, shot_gen_before, shot);
+                self.screenshot_cache.watch_shot_age();
+            }
+            // A withheld screenshot is a refusal: nothing seen before it is compared with later.
+            None if include_image => self.screenshot_cache.evict_device(&binding.device_id),
+            None => {}
+        }
         super::super::observe_image::attach_observe_coordinate_metadata(
             &mut reply.value,
             reply.image.as_ref(),
@@ -360,18 +375,15 @@ impl Goat2PhoneEngine {
         let post_has_pw_or_redacted = reply.value.get("hasPasswordField").and_then(Value::as_bool)
             == Some(true)
             || reply.value.get("tierBRedacted").and_then(Value::as_bool) == Some(true);
-        if reply.value.get("contextMismatch").and_then(Value::as_bool) == Some(true)
-            || post_has_pw_or_redacted
-        {
+        if reply.value.get("contextMismatch").and_then(Value::as_bool) == Some(true) {
             self.screenshot_cache.evict_device(&binding.device_id);
+        } else if post_has_pw_or_redacted {
+            self.screenshot_cache
+                .evict_device_images(&binding.device_id);
         } else if !locked_or_curtained_or_protected
             && let Some(ref img) = reply.image
             && let Some(dims) = super::super::observe_image::image_pixel_dimensions(&img.bytes)
         {
-            let caller = super::super::observe_image::ScreenshotCallerKey::from_ids(
-                &ctx.thread,
-                &ctx.run_id,
-            );
             let screen_ctx =
                 super::super::observe_image::extract_screen_context(&reply.value, Some(dims));
             let snap_id = reply

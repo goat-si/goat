@@ -9,9 +9,16 @@ public enum SettingsConnectorAction: Equatable, Sendable {
     case approveAction(id: String, hash: String, scope: SettingsConnectorApprovalDecisionScope = .once)
     case revokeGrant(id: String)
     case saveSecret(connectorID: String, slotName: String, value: String)
-    case startOAuth(server: String, mobileScheme: String)
+    /// Without an account id the computer signs in the account named "default".
+    case startOAuth(server: String, mobileScheme: String, accountID: String? = nil)
     case completeOAuth(state: String, code: String)
     case revokeOAuth(server: String)
+    /// Adds an app from the computer's catalog. Only for a computer that says phones may (`phoneCanInstallCatalog`).
+    case install(presetID: String)
+    /// Tells the computer what the person decided about sending this app's data to the AI the fingerprint names.
+    case recordGoogleConsent(connectorID: String, fingerprint: String, consented: Bool)
+    /// The person says the Gemini key on the computer is a paid one.
+    case attestPaidGeminiKey(providerInstanceID: String, fingerprint: String)
 }
 
 public enum SettingsConnectorAccess: String, CaseIterable, Sendable {

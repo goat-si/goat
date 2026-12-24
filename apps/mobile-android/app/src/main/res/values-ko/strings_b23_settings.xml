@@ -232,7 +232,7 @@
     <string name="b23_conn_scope_header">봇 커넥터 범위</string>
     <string name="b23_conn_pending_header">소유자 승인 대기</string>
     <string name="b23_conn_installed_header">설치된 커넥터 (%1$s)</string>
-    <string name="b23_conn_none_installed">이 컴퓨터에 설치된 커넥터가 아직 없습니다. GOAT Desktop에서 공식 MCP 또는 Google Workspace 커넥터를 추가하세요.</string>
+    <string name="b23_conn_none_installed">이 컴퓨터에 설치된 커넥터가 아직 없습니다. GOAT Desktop에서 공식 MCP 커넥터를 추가하세요.</string>
     <string name="b23_conn_builtin_header">기본 제공 연동</string>
     <string name="b23_conn_manual_oauth">OAuth 콜백 직접 입력(대체 방법)</string>
     <string name="b23_conn_oauth_state">OAuth state 값</string>
@@ -346,7 +346,6 @@
     <string name="b23_mach_secondary">보조 기기</string>
     <string name="b23_mach_always_on">기기 플릿, 모바일 동기화, 봇을 관리하는 상시 가동 기본 기기입니다.</string>
     <string name="b23_mach_update_goat_machine">이 기기의 GOAT를 업데이트하세요.</string>
-    <string name="b23_mach_connect_soon">GOAT Connect · 출시 예정입니다. 지금은 Tailscale로 연결하세요.</string>
     <string name="b23_mach_connect_to_manage">관리하려면 이 환경을 연결하세요.</string>
     <string name="b23_mach_no_manage_permission">이 연결에는 환경을 관리할 권한이 없습니다.</string>
     <string name="b23_mach_keep_recent">최근 워크트리 유지</string>

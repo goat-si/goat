@@ -461,8 +461,8 @@ public final class PullRequestsViewModel {
         pendingConfirmation = nil
     }
 
-    public func confirmPendingAction() async {
-        guard let pending = pendingConfirmation else { return }
+    /// Takes the action the dialog showed: the dialog clears `pendingConfirmation` before its button's task runs.
+    public func confirmPendingAction(_ pending: PendingPullRequestListConfirmation) async {
         pendingConfirmation = nil
         await performMutation(entry: pending.entry, action: pending.mutation)
     }
@@ -478,15 +478,15 @@ public final class PullRequestsViewModel {
                   detail.capabilities.canWrite
             else {
                 activeAlert = PullRequestListAlert(
-                    title: "Couldn't update this \(entry.changeRequestSingular)",
-                    message: "Review requests aren't available for this \(entry.changeRequestSingular)."
+                    title: GoatL10n.sourceText("Couldn't update this \(ForgeText.term(entry.changeRequestSingular))"),
+                    message: GoatL10n.sourceText("Review requests aren't available for this \(ForgeText.term(entry.changeRequestSingular)).")
                 )
                 return nil
             }
             return entry.target
         } catch {
             activeAlert = PullRequestListAlert(
-                title: "Couldn't update this \(entry.changeRequestSingular)",
+                title: GoatL10n.sourceText("Couldn't update this \(ForgeText.term(entry.changeRequestSingular))"),
                 message: error.localizedDescription
             )
             return nil
@@ -501,8 +501,8 @@ public final class PullRequestsViewModel {
             let detail = try await client.loadPullRequestDetailV2(target: entry.target)
             guard detail.capabilities.canWrite else {
                 activeAlert = PullRequestListAlert(
-                    title: "Couldn't update this \(entry.changeRequestSingular)",
-                    message: "This action isn't available for this \(entry.changeRequestSingular)."
+                    title: GoatL10n.sourceText("Couldn't update this \(ForgeText.term(entry.changeRequestSingular))"),
+                    message: GoatL10n.sourceText("This action isn't available for this \(ForgeText.term(entry.changeRequestSingular)).")
                 )
                 return
             }
@@ -511,7 +511,7 @@ public final class PullRequestsViewModel {
             coordinator.bumpRefresh(for: entry.target)
         } catch {
             activeAlert = PullRequestListAlert(
-                title: "Couldn't update this \(entry.changeRequestSingular)",
+                title: GoatL10n.sourceText("Couldn't update this \(ForgeText.term(entry.changeRequestSingular))"),
                 message: error.localizedDescription
             )
         }

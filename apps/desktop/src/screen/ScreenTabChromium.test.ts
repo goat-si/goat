@@ -3,8 +3,7 @@
 // clicks, typing and key presses come back confirmed in one hop while a no-op stays unverifiable.
 // Skipped when no Chrome or Chromium is installed (set GOAT2_TEST_CHROME to point at one).
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
+import type { ChildProcess } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import type { AddressInfo } from "node:net";
@@ -14,7 +13,7 @@ import { after, before, describe, it } from "node:test";
 import { createAutomationActions, type ActionContext } from "../preview/automation/AutomationActions.ts";
 import { createAutomationDomHelpers, type LiveSession } from "../preview/automation/AutomationDomHelpers.ts";
 import type { AgentTabRef, AutomationPort, AutomationRefusal, CdpLease } from "../preview/automation/AutomationPort.ts";
-import { cleanHostTestEnv } from "../test-fixtures/cleanTestEnv.ts";
+import { CHROME, Cdp, launchChrome } from "./testing/chromeBrowser.ts";
 import { serveExtendedTabOp } from "./ScreenTabOps.ts";
 import type { ScreenTabOutcome } from "./ScreenTabVerify.ts";
 
@@ -30,6 +29,17 @@ const PAGE = `<!doctype html>
   <div id="inert" style="width:200px;height:40px">Inert text</div>
   <div contenteditable="true" style="-webkit-text-security: disc">hunter2-masked-credential</div>
   <p>Session: tok3n-abcdef123456</p>
+  <style>
+    .row { position: relative; display: block; width: 200px; height: 40px; }
+    .row input { position: absolute; left: 92px; top: 12px; width: 16px; height: 16px; margin: 0; }
+    .row .art { position: absolute; inset: 0; background: #ccc; }
+  </style>
+  <label class="row"><input type="checkbox" id="inside"><span class="art">Inside</span></label>
+  <div class="row"><input type="radio" id="beside"><label class="art" for="beside">Beside</label></div>
+  <label class="row"><input type="checkbox" id="linked"><a class="art" href="#terms">Terms</a></label>
+  <label class="row"><input type="checkbox" id="off" disabled><span class="art">Off</span></label>
+  <div class="row"><input type="checkbox" id="foreign"><label class="art" for="inside">Other control</label></div>
+  <div class="row"><button id="quiet" type="button" class="art">Quiet</button><div id="cover" class="art">Loading</div></div>
   <script>
     document.getElementById("toggle").addEventListener("click", function () {
       var modal = document.createElement("div");
@@ -47,77 +57,7 @@ const PAGE = `<!doctype html>
   </script>
 </body></html>`;
 
-const CHROME = [
-  process.env["GOAT2_TEST_CHROME"],
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  "/Applications/Chromium.app/Contents/MacOS/Chromium",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-].find((path): path is string => typeof path === "string" && path.length > 0 && existsSync(path));
-
 const REF: AgentTabRef = { threadId: "env:thread", tabId: "tab-1", generation: 1 };
-
-class Cdp {
-  private nextId = 0;
-  private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
-  private readonly ws: WebSocket;
-  constructor(ws: WebSocket) {
-    this.ws = ws;
-    ws.addEventListener("message", (event) => {
-      const msg = JSON.parse(String(event.data)) as { id?: number; result?: unknown; error?: { message?: string } };
-      const waiter = msg.id === undefined ? undefined : this.pending.get(msg.id);
-      if (!waiter || msg.id === undefined) return;
-      this.pending.delete(msg.id);
-      if (msg.error) waiter.reject(new Error(msg.error.message ?? "cdp error"));
-      else waiter.resolve(msg.result ?? {});
-    });
-  }
-  static async connect(url: string): Promise<Cdp> {
-    const ws = new WebSocket(url);
-    await new Promise<void>((resolve, reject) => {
-      ws.addEventListener("open", () => resolve(), { once: true });
-      ws.addEventListener("error", () => reject(new Error("websocket error")), { once: true });
-    });
-    return new Cdp(ws);
-  }
-  send(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
-    this.nextId += 1;
-    const id = this.nextId;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-  close(): void {
-    this.ws.close();
-  }
-}
-
-async function launchChrome(dir: string): Promise<{ child: ChildProcess; browserWs: string }> {
-  const executable = CHROME as string;
-  const child = spawn(
-    executable,
-    ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--disable-extensions", "about:blank"],
-    { stdio: ["ignore", "ignore", "pipe"], env: cleanHostTestEnv() },
-  );
-  // The child proves it started with its DevTools line before anything is timed.
-  const browserWs = await new Promise<string>((resolve, reject) => {
-    let buffered = "";
-    // discipline-allow: test-fixed-sleep upper bound on Chrome printing its ready line; the child proves it started before anything is timed
-    const timer = setTimeout(() => reject(new Error("Chrome did not print its DevTools endpoint in 20s")), 20_000);
-    child.stderr?.on("data", (chunk: Buffer) => {
-      buffered += chunk.toString("utf8");
-      const match = /DevTools listening on (ws:\/\/\S+)/.exec(buffered);
-      if (match?.[1]) {
-        clearTimeout(timer);
-        resolve(match[1]);
-      }
-    });
-    child.once("exit", () => reject(new Error("Chrome exited before it was ready")));
-  });
-  return { child, browserWs };
-}
 
 describe("Desktop browser path on real Chrome: in-page waitFor and single-hop verification", { skip: CHROME === undefined ? "no Chrome or Chromium installed" : false }, () => {
   let dir = "";
@@ -178,6 +118,7 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
       tabs: {
         ...(runner ? { runInPage: runner.runInPage } : {}),
         probeElementState: dom.probeElementState,
+        probeClickTarget: dom.probeClickTarget,
         hasOpenDialog: () => false,
         readCookies: async () => [{ name: "session", value: "tok3n-abcdef123456" }],
       },
@@ -225,7 +166,7 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
       clearTimeout(timer);
     }
     await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
-    if (dir) await rm(dir, { recursive: true, force: true });
+    if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it("waitFor resolves a generic [data-testid] div and split inline text in under 50 ms without observe()", async () => {
@@ -287,5 +228,60 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
     const pressed = await run("press_key", { key: "ArrowLeft" });
     assert.equal(verdict(pressed)?.verdict, "confirmed");
     assert.ok(verdict(pressed)?.evidence.includes("observed:value_changed"), JSON.stringify(verdict(pressed)));
+  });
+
+  const isChecked = async (id: string) => {
+    const reply = (await cdp?.send("Runtime.evaluate", { expression: `document.getElementById("${id}").checked`, returnByValue: true })) as { result?: { value?: boolean } };
+    return reply.result?.value;
+  };
+
+  it("clicks a checkbox and a radio through their own label, and refuses every other cover", async () => {
+    for (const id of ["inside", "beside"]) {
+      const target = { kind: "selector", selector: `#${id}` };
+      assert.deepEqual(await run("click", { target, button: "right" }), { kind: "refused", reason: "occluded" }, `${id}: a label passes on no right click`);
+      assert.equal(await isChecked(id), false);
+      assert.equal((await run("click", { target })).kind, "ok", id);
+      assert.equal(await isChecked(id), true, id);
+    }
+    // A link inside the label, a disabled control and another control's label would not toggle the target.
+    for (const id of ["linked", "off", "foreign"]) {
+      assert.deepEqual(await run("click", { target: { kind: "selector", selector: `#${id}` } }), { kind: "refused", reason: "occluded" }, id);
+      assert.equal(await isChecked(id), false, id);
+    }
+  });
+
+  it("does not count a layer that went away before the click as the click's effect", async () => {
+    // A wait installs the witness, and the 700 ms below outlast the page's own late insert, so the page is quiet when the click starts.
+    await timedWait({ target: { kind: "selector", selector: "#quiet" } });
+    // discipline-allow: test-fixed-sleep the page removes its own cover later; the click waits for that with timeoutMs
+    await cdp?.send("Runtime.evaluate", { expression: `new Promise((r) => setTimeout(r, 700)).then(() => { setTimeout(() => document.getElementById("cover").remove(), 250); })`, awaitPromise: true });
+    const clicked = await run("click", { target: { kind: "selector", selector: "#quiet" }, timeoutMs: 5_000 });
+    assert.equal(clicked.kind, "ok", JSON.stringify(clicked));
+    assert.ok(!(verdict(clicked)?.evidence ?? []).includes("observed:dom_mutated"), JSON.stringify(verdict(clicked)));
+  });
+
+  it("dom_settle answers settled on a quiet page, noisy on a busy one, and never passes its deadline", async () => {
+    const settle = async (request: Record<string, unknown> = {}) => (await run("dom_settle", request)) as { kind: string; value: { status: string; settled: boolean; elapsedMs: number; mutations: number } };
+    const quiet = await settle();
+    assert.deepEqual([quiet.value.status, quiet.value.settled, quiet.value.mutations], ["settled", true, 0]);
+    assert.ok(quiet.value.elapsedMs >= 80 && quiet.value.elapsedMs < 1_000, JSON.stringify(quiet));
+
+    await cdp?.send("Runtime.evaluate", { expression: "window.tick = setInterval(() => { document.getElementById('status').textContent = String(Math.random()); }, 15); 0" });
+    const noisy = await settle({ noisyCeilingMs: 200 });
+    assert.deepEqual([noisy.value.status, noisy.value.settled], ["noisy", false]);
+    assert.ok(noisy.value.mutations > 2 && noisy.value.elapsedMs >= 200 && noisy.value.elapsedMs < 1_500, JSON.stringify(noisy));
+
+    const now = () => performance.now();
+    const deadline = now() + 400;
+    const cut = await serveExtendedTabOp({ port, op: "dom_settle", id: "0123456789abcdef0123456789abcdef.t:900", tabRef: REF, request: { op: "dom_settle", noisyCeilingMs: 5_000, timeoutMs: 10_000 }, deadline, now, maxReplyBytes: 65_536 });
+    const answered = (cut as { value: { status: string; elapsedMs: number } }).value;
+    assert.equal(answered.status, "timeout");
+    // The answer names its own time, so a slow test machine cannot fail this.
+    assert.ok(answered.elapsedMs <= 400, `answered after the deadline: ${answered.elapsedMs} ms`);
+    await cdp?.send("Runtime.evaluate", { expression: "clearInterval(window.tick)" });
+
+    for (const bad of [{ quietMs: 5 }, { quietMs: 700 }, { timeoutMs: 20_000 }, { noisyCeilingMs: "600" }]) {
+      assert.deepEqual(await run("dom_settle", bad), { kind: "refused", reason: "params_not_allowed" }, JSON.stringify(bad));
+    }
   });
 });

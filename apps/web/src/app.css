@@ -17,6 +17,29 @@
   --surface-popover: #FFFFFF;
   --well-radius: 14px;
   --hairline-width: 1px;
+  /* Window chrome scale: one bar height, button and icon size per tier (DESIGN.md section 8.2). */
+  --chrome-topbar-h: 40px;
+  --chrome-tabbar-h: 36px;
+  --chrome-pane-bar-h: 28px;
+  --chrome-btn-topbar: 28px;
+  --chrome-btn-pane: 24px;
+  --chrome-btn-micro: 20px;
+  --chrome-icon-stroke: 1.75;
+  --chrome-radius-btn: 6px;
+  --chrome-radius-tab: 7px;
+  --chrome-gap-topbar: 4px;
+  --chrome-gap-pane: 2px;
+  --pane-header-idle-bg: var(--surface-code-well);
+  --pane-header-active-bg: var(--surface-well);
+  --pane-header-active-shadow: inset 0 1px 0 var(--bevel-highlight);
+  --pane-focus-dot: var(--fg-primary);
+  --pane-inactive-action-opacity: 0.62;
+  --pane-divider-hit: 10px;
+  --pane-divider-rest: var(--border-subtle);
+  --pane-divider-hover: var(--border-strong);
+  --pane-divider-active: var(--goat2-focus-ring);
+  --pane-divider-grip-idle: var(--fg-faint);
+  --pane-divider-grip-active: var(--goat2-focus-ring);
   --shell-rim: rgb(21 23 27 / 0.06);
   --well-rim: rgb(21 23 27 / 0.06);
   --well-rim-top: rgb(21 23 27 / 0.07);
@@ -172,6 +195,7 @@ html.wco {
    Recessed Code Well #101114, Surface #24262C, Composer #2B2E35, 100% Opaque Overlay #363940. */
 html.dark {
   --rail-glyph-brightness: 1.28;
+  --pane-header-active-bg: var(--surface-row-hover);
   --surface-shell: #0B0B0D;
   --surface-sidebar: #101013;
   --surface-well: #16171A;
@@ -795,7 +819,7 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   --resizable-width: initial;
 }
 
-/* Unified 55ms Resize Handles (PRD §2.2 YES 4 & §7.1): 8-10px hitzone, 55ms intent delay, 90ms ease-out scale rail, 0ms drag. */
+/* Resize handles: 8-10px hit zone. The sidebar seam waits 55ms (the pointer crosses it all day); every pane rail answers at once. */
 /* Keep the sidebar resize pointer hitzone bounded to the straight vertical edge while [data-main-well]::before draws a
    continuous curved 14px rim highlight around both the top-left and bottom-left corners, feathering into the top/bottom rims. */
 [data-resizable-sidebar=""] > [data-sidebar-resize-handle=""] {
@@ -912,9 +936,9 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   opacity: 1;
   transform: scaleY(1);
   transition:
-    transform 90ms ease-out 55ms,
-    opacity 90ms ease-out 55ms,
-    background-color 90ms ease-out 55ms;
+    transform 0ms,
+    opacity 0ms,
+    background-color 0ms;
 }
 [data-resize-handle="vertical"]:focus-visible > [data-resize-rail=""] {
   background-color: var(--goat2-focus-ring);
@@ -945,9 +969,9 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   opacity: 1;
   transform: scaleX(1);
   transition:
-    transform 90ms ease-out 55ms,
-    opacity 90ms ease-out 55ms,
-    background-color 90ms ease-out 55ms;
+    transform 0ms,
+    opacity 0ms,
+    background-color 0ms;
 }
 [data-resize-handle="horizontal"]:focus-visible > [data-resize-rail=""],
 [data-resize-handle="horizontal"][data-dragging="true"] > [data-resize-rail=""],
@@ -1152,9 +1176,6 @@ html[data-reduced-motion="true"] [data-resize-handle]:hover > [data-resize-rail=
   padding-top: 0;
   padding-bottom: 12px;
 }
-[data-goat2-hidden-control] {
-  display: none !important;
-}
 
 /* Scrollbars show on hover or while scrolling (docs/lanes/goat2_ts_overlay_scrollbars.md, owner 2026-12-05). Only the
    visibility of the bars the app already draws changes: their width, look and scrolling stay as they were, and areas
@@ -1321,6 +1342,59 @@ html[data-reduced-motion="true"] [data-resize-handle]:hover > [data-resize-rail=
   min-height: 24px;
   padding: 3px 9px;
   font-size: 12px;
+}
+/* Window chrome icon buttons: 28px in the 40px topbar, 24px in pane headers and tab bars, 20px for a tab's close. One
+   grammar for all three: muted ink at rest, a flat tint on hover (0ms in, 90ms out), the selected fill only while
+   aria-pressed="true", the focus ring only for the keyboard. */
+.goat2-chrome-btn,
+.goat2-pane-btn {
+  --chrome-btn-size: var(--chrome-btn-topbar);
+  appearance: none;
+  position: relative;
+  box-sizing: border-box;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: var(--chrome-btn-size);
+  height: var(--chrome-btn-size);
+  padding: 0;
+  border: 0;
+  border-radius: var(--chrome-radius-btn);
+  background-color: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+}
+.goat2-pane-btn { --chrome-btn-size: var(--chrome-btn-pane); }
+.goat2-pane-btn[data-size="micro"] { --chrome-btn-size: var(--chrome-btn-micro); }
+.goat2-pane-btn[data-size="micro"]::before { content: ""; position: absolute; inset: -2px; }
+:is(.goat2-chrome-btn, .goat2-pane-btn) > svg { flex-shrink: 0; }
+:is(.goat2-chrome-btn, .goat2-pane-btn) > svg[stroke-width] { stroke-width: var(--chrome-icon-stroke); }
+:is(.goat2-chrome-btn, .goat2-pane-btn)[aria-pressed="true"] { background-color: var(--surface-row-selected); color: var(--fg-primary); }
+:is(.goat2-chrome-btn, .goat2-pane-btn):is(:hover, [aria-expanded="true"]):not(:disabled, [aria-disabled="true"], [aria-pressed="true"]) {
+  background-color: var(--surface-row-hover);
+  color: var(--fg-primary);
+  transition-duration: 0ms;
+}
+:is(.goat2-chrome-btn, .goat2-pane-btn):focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: -2px; }
+:is(.goat2-chrome-btn, .goat2-pane-btn):is(:disabled, [aria-disabled="true"]) { cursor: default; opacity: 0.45; }
+@media (pointer: coarse) {
+  /* A finger gets the whole height of the bar and half of the gap on each side. Reaching further would cover the next
+     button, and the one after a menu or a split is Close. */
+  .goat2-chrome-btn::after,
+  .goat2-pane-btn:not([data-size="micro"])::after { content: ""; position: absolute; inset: calc((100% - var(--chrome-pane-bar-h)) / 2) calc(var(--chrome-gap-pane) / -2); }
+  .goat2-chrome-btn::after { inset: calc((100% - var(--chrome-topbar-h)) / 2) calc(var(--chrome-gap-topbar) / -2); }
+}
+
+/* The active pane of a split: a 6px ink dot whose place is always kept, so moving focus never shifts a title, and
+   quieter actions in the other panes. */
+.goat2-pane-dot { flex-shrink: 0; width: 6px; height: 6px; border-radius: 999px; }
+.goat2-pane-dot[data-on="true"] { background-color: var(--pane-focus-dot); }
+.goat2-pane-actions { display: flex; flex-shrink: 0; align-items: center; gap: var(--chrome-gap-pane); }
+.goat2-pane-actions[data-quiet="true"]:not(:hover, :focus-within) { opacity: var(--pane-inactive-action-opacity); }
+@media (prefers-reduced-motion: reduce) {
+  .goat2-chrome-btn, .goat2-pane-btn { transition: none; }
 }
 .goat2-switch-pill {
   appearance: none;

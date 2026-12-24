@@ -22,7 +22,7 @@ use goat2_contracts::screen_relay::{
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tokio::time::Instant;
 
 pub(in crate::screen) mod agent_url;
@@ -38,6 +38,7 @@ pub(crate) use self::cookie_guard::is_blocked_cookie_evaluate_expression;
 pub(crate) use self::leapfrog_args::route_host_blocked;
 mod cursor;
 mod images;
+pub(crate) use images::jpeg_dimensions;
 mod inspect_args;
 mod leapfrog_args;
 mod method;
@@ -110,7 +111,8 @@ const RELAY_TIMEOUT_GRACE: std::time::Duration = std::time::Duration::from_milli
 struct StoredTabObservationRow {
     index: usize,
     key: (Option<String>, u64),
-    rendered_body: String,
+    /// Where the row's body is in the snapshot's text.
+    body: std::ops::Range<usize>,
     metadata_sig: String,
 }
 
@@ -125,9 +127,17 @@ struct StoredTabObservation {
     scope: Option<String>,
     frames: BTreeSet<Option<String>>,
     frame_list: Option<Value>,
+    /// The numbered rows, one per line. Shared, so keeping or copying a snapshot copies no row.
+    text: Arc<String>,
     rows: Vec<StoredTabObservationRow>,
     next_index: usize,
     truncated: bool,
+}
+
+impl StoredTabObservation {
+    fn body(&self, row: &StoredTabObservationRow) -> &str {
+        &self.text[row.body.clone()]
+    }
 }
 
 /// A tab targetRef the host minted for an open or select, and the desktop tab it names.
@@ -507,21 +517,6 @@ async fn call_single_step(
             }
         }
         TabMethod::ClaimExternalTab => {
-            let engine = match args.get("engine") {
-                None => goat2_contracts::BrowserEngine::Chrome,
-                Some(v) => match parse_browser_engine_arg(v) {
-                    Some(engine) => engine,
-                    None => {
-                        return (
-                            invalid_arg(
-                                "claimTab engine must be \"chrome\" (or omitted to default to \"chrome\"); nothing was sent.",
-                                "Pass screen.claimTab({ engine: \"chrome\", tabId }) with a tabId from screen.listTabs({ engine: \"chrome\" }).",
-                            ),
-                            false,
-                        );
-                    }
-                },
-            };
             let raw_tab_id = args.get("tabId").and_then(|v| {
                 v.as_str()
                     .map(str::to_owned)
@@ -531,11 +526,36 @@ async fn call_single_step(
                 return (
                     invalid_arg(
                         "claimTab requires a valid tabId (string or positive integer); nothing was sent.",
-                        "Pass a tabId from screen.listTabs({ engine: \"chrome\" }).",
+                        "Pass a tabId from screen.listTabs(), or from screen.listTabs({ engine: \"chrome\" }) for Chrome.",
                     ),
                     false,
                 );
             };
+            // Without an engine the id says where the tab is: only Chrome's ids are "chrome:..." or a number.
+            let engine = match args.get("engine") {
+                None if super::engines::chrome::parse_external_tab_id(tab_id.as_str())
+                    .is_some() =>
+                {
+                    goat2_contracts::BrowserEngine::Chrome
+                }
+                None => goat2_contracts::BrowserEngine::Builtin,
+                Some(v) => match parse_browser_engine_arg(v) {
+                    Some(engine) => engine,
+                    None => {
+                        return (
+                            invalid_arg(
+                                "claimTab engine must be \"builtin\" or \"chrome\"; nothing was sent.",
+                                "Pass the engine and tabId of an entry from screen.listTabs() or screen.listTabs({ engine: \"chrome\" }).",
+                            ),
+                            false,
+                        );
+                    }
+                },
+            };
+            let mention_id = (engine == goat2_contracts::BrowserEngine::Builtin)
+                .then(|| ctx.binding_hints.consented_tab(tab_id.as_str()))
+                .flatten()
+                .and_then(|hint| ScreenRelayTabId::new(&hint.mention_id));
             let profile = match args.get("profile") {
                 None => None,
                 Some(v) => match v.as_str().and_then(ScreenRelayShortText::new) {
@@ -572,6 +592,7 @@ async fn call_single_step(
                     profile,
                     expected_origin,
                     expected_url,
+                    mention_id,
                 },
                 None,
             )
@@ -599,7 +620,7 @@ async fn call_single_step(
                     None => return (bad_url(), false),
                 },
             };
-            let mention_id = match args.get("mentionId") {
+            let mut mention_id = match args.get("mentionId") {
                 None => None,
                 Some(v) => match v.as_str().and_then(ScreenRelayTabId::new) {
                     Some(id) => Some(id),
@@ -630,6 +651,16 @@ async fn call_single_step(
                 },
             };
             if let Some(ref mention) = mention_id {
+                if ctx.binding_hints.is_clashing(mention.as_str()) {
+                    return (
+                        refused(
+                            "unsupported",
+                            "Two messages of this turn use this mentionId for different targets; nothing was sent.",
+                            "Pass the mentioned tab's tabId instead of the mentionId.",
+                        ),
+                        false,
+                    );
+                }
                 let Some(hint) = ctx.binding_hints.tab_by_mention_id(mention.as_str()) else {
                     return (
                         refused(
@@ -673,6 +704,12 @@ async fn call_single_step(
                     tab_id = Some(stored.tab.tab_id.clone());
                 }
             }
+            // The host alone says whether this answers the person's own mention, which lets the browser bind a tab
+            // they opened. It holds however the agent named the tab, and never for a mention an agent wrote.
+            mention_id = tab_id
+                .as_ref()
+                .and_then(|id| ctx.binding_hints.consented_tab(id.as_str()))
+                .and_then(|hint| ScreenRelayTabId::new(&hint.mention_id));
             (
                 ScreenTabRequest::SelectTab {
                     tab_id,
@@ -731,6 +768,7 @@ async fn call_single_step(
                 | TabMethod::WsFrames
                 | TabMethod::Analyze
                 | TabMethod::WaitForFunction
+                | TabMethod::DomSettle
                 | TabMethod::Pdf
                 | TabMethod::ExportHar
                 | TabMethod::Route
@@ -1071,7 +1109,8 @@ async fn call_single_step(
             });
             let observation::BuiltObservation {
                 shown: mut obs,
-                lines,
+                text,
+                rows,
                 full_elements,
                 mut snapshot,
             } = build_observation(
@@ -1170,7 +1209,7 @@ async fn call_single_step(
             if obs["mode"] == "diff"
                 && (json_byte_len(&obs) > max_obs_bytes || exceeds_snapshot_char_cap(&obs))
             {
-                // Fall back to full mode before truncating so `lines` matches `elements`.
+                // Fall back to full mode before truncating so the rows match `elements`.
                 obs["mode"] = json!("full");
                 if let Some(obj) = obs.as_object_mut() {
                     obj.remove("baseObservationId");
@@ -1178,14 +1217,14 @@ async fn call_single_step(
                     obj.remove("removedIndices");
                     obj.remove("elementOrder");
                 }
-                let full_text = lines.join("\n");
                 let prev_total = obs.get("totalChars").and_then(Value::as_u64).unwrap_or(0);
-                obs["totalChars"] = json!(prev_total.max(full_text.chars().count() as u64));
+                obs["totalChars"] = json!(prev_total.max(text.chars().count() as u64));
                 obs["elements"] = Value::Array(full_elements);
                 obs["resetReason"] = json!("budget");
-                obs["indexedText"] = json!(full_text);
+                obs["indexedText"] = json!(text.as_str());
             }
-            let whole_text_bytes = lines.iter().map(|l| l.len() + 1).sum::<usize>();
+            let lines: Vec<&str> = rows.iter().map(|row| &text[row.clone()]).collect();
+            let whole_text_bytes = if lines.is_empty() { 0 } else { text.len() + 1 };
             let _ = truncate_observation_to_fit(&mut obs, &lines, max_obs_bytes);
             let shown_bytes = obs["indexedText"].as_str().map_or(0, str::len);
             if shown_bytes + 1 < whole_text_bytes
@@ -1195,12 +1234,13 @@ async fn call_single_step(
                 keep_long_read(
                     &mut tabs.lock().unwrap_or_else(|e| e.into_inner()).long_reads,
                     id,
-                    lines.join("\n"),
+                    text.as_ref().clone(),
                 );
             }
             if obs["truncated"] == true {
                 snapshot.truncated = true;
                 snapshot.rows.clear();
+                snapshot.text = Arc::default();
             }
             if let Some(id) = minted_id.as_deref()
                 && let Some(stored) = tabs.lock().unwrap().tabs.get_mut(id)

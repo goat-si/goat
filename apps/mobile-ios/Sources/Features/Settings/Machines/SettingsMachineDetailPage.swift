@@ -151,11 +151,11 @@ public struct SettingsMachineDetailPage: View {
         .scrollContentBackground(.hidden)
         .background(palette.screen.color)
         .navigationTitle(model.title)
-        .alert(model.removePrompt?.title ?? "", isPresented: promptPresented) {
-            Button(model.removePrompt?.cancelTitle ?? "Cancel", role: .cancel) { model.cancelRemove() }
-            Button(model.removePrompt?.confirmTitle ?? "Remove", role: .destructive) { Task { await model.confirmRemove() } }
-        } message: {
-            Text(model.removePrompt?.message ?? "")
+        .alert(model.removePrompt?.title ?? "", isPresented: promptPresented, presenting: model.removePrompt) { prompt in
+            Button(prompt.cancelTitle, role: .cancel) { model.cancelRemove() }
+            Button(prompt.confirmTitle, role: .destructive) { Task { await model.confirmRemove(prompt) } }
+        } message: { prompt in
+            Text(prompt.message)
         }
         .alert(model.setAsHubPrompt?.title ?? "", isPresented: setAsHubPresented) {
             Button("Cancel", role: .cancel) { model.cancelSetAsHub() }
@@ -273,7 +273,7 @@ public struct SettingsMachineDetailPage: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Circle()
-                            .fill((connection.statusText == "Connected" ? palette.statusOnline : palette.iconMuted).color)
+                            .fill((connection.isConnected ? palette.statusOnline : palette.iconMuted).color)
                             .frame(width: 8, height: 8)
                             .accessibilityHidden(true)
                         Image(systemName: connection.machineSymbol)

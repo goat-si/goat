@@ -17,6 +17,7 @@
   "settings.machines.details": "Details",
   "settings.machines.detailsCopied": "Kopiert",
   "settings.machines.detailsCopy": "Kopieren",
+  "settings.machines.detailsCopyFailed": "Kopieren fehlgeschlagen. Markiere den Text und kopiere ihn selbst.",
   "settings.machines.detailsEndpoint": "Host-Endpunkt",
   "settings.machines.detailsLastSeen": "Zuletzt gesehen",
   "settings.machines.detailsMcpUrl": "MCP-URL",

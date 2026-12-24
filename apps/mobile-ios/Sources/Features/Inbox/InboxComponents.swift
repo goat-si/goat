@@ -63,7 +63,7 @@ struct InboxUndoRow: View {
         }
         .buttonStyle(.plain)
         .background(RNWorkspaceSurfaces.rnGroupedCard(for: palette))
-        .accessibilityLabel("Undo \(title)")
+        .accessibilityLabel(GoatL10n.sourceText("Undo \(title)"))
     }
 }
 
@@ -105,7 +105,7 @@ struct InboxRowHeader: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel)
-        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+        .accessibilityValue(isExpanded ? GoatL10n.sourceText("Expanded") : GoatL10n.sourceText("Collapsed"))
     }
 }
 
@@ -195,7 +195,7 @@ struct InboxLoadingSkeleton: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Loading requests…")
+            Text(GoatL10n.sourceText("Loading requests…"))
                 .goatScaledFont(size: 14)
                 .foregroundStyle(palette.foregroundMuted.color)
             ForEach(0..<3, id: \.self) { _ in
@@ -213,6 +213,6 @@ struct InboxLoadingSkeleton: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Loading requests…")
+        .accessibilityLabel(GoatL10n.sourceText("Loading requests…"))
     }
 }

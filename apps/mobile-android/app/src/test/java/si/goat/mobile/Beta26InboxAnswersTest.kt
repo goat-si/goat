@@ -34,6 +34,8 @@ import si.goat.mobile.Beta26Computer.Companion.REMOTE
 import si.goat.mobile.Beta26Computer.Companion.line
 import si.goat.mobile.Beta26Computer.Companion.page
 import si.goat.mobile.Beta26Computer.Companion.summary
+import si.goat.mobile.core.ffi.DirectInboxUniFfi
+import si.goat.mobile.core.ffi.InboxPhase
 import si.goat.mobile.core.rpc.ThreadLogNotes
 import si.goat.mobile.features.inbox.InboxDisplayMode
 import si.goat.mobile.features.inbox.InboxHandoffAction
@@ -41,7 +43,6 @@ import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.inbox.InboxQueueViewModel
 import si.goat.mobile.features.inbox.InboxRequestBody
-import si.goat.mobile.features.inbox.InboxRequestState
 import si.goat.mobile.features.inbox.InboxResponseCapability
 import si.goat.mobile.features.inbox.InboxSecretKind
 import si.goat.mobile.features.inbox.InboxSecretReply
@@ -118,8 +119,7 @@ class Beta26InboxAnswersTest {
         pc.connectMacmini(scopes = listOf("orchestration:read", "orchestration:operate"))
         assertEquals(2, pc.items().size)
         pc.inbox(own("approval", "req-1", "thr-r"), env = Beta26Computer.MINI)
-        assertEquals("Its own card stays, and so does the question it has not sent", setOf("req-1", null), pc.items().map { it.requestId }.toSet())
-        assertEquals(2, pc.items().size)
+        assertEquals("The computer that asks speaks for its own thread", listOf("req-1"), pc.items().map { it.requestId })
     }
 
     // ---- A2: the thread is read without looking at it ----
@@ -127,16 +127,16 @@ class Beta26InboxAnswersTest {
     @Test
     fun a2_anOpenCardReadsItsThreadOverTheHubAndIsNotAVisit() = runTest {
         val pc = relayed("resend", "Send failed", resend("resend:run-1", "Send failed"))
-        assertEquals(InboxRequestState.NEEDS_LOADING, pc.item().requestState)
+        assertEquals(InboxPhase.NEEDS_LOADING, pc.item().requestState)
         assertTrue("Nothing is read for a closed card", pc.sent("read_page").isEmpty())
         pc.hold("read_page")
         pc.client.openInboxRequest(pc.item().id)
         pc.pump()
-        assertEquals(InboxRequestState.LOADING, pc.item().requestState)
+        assertEquals(InboxPhase.LOADING, pc.item().requestState)
         val asked = pc.sent("read_page").single()
         assertEquals("thr-r" to REMOTE, asked.getString("threadId") to asked.getJSONObject("machine").getString("nodeId"))
         pc.release("read_page")
-        assertEquals(InboxRequestState.READY, pc.item().requestState)
+        assertEquals(InboxPhase.READY, pc.item().requestState)
         val rt = pc.client.runtime
         assertTrue("The person did not open the thread", rt.activeThreadIdsByEnv.isEmpty())
         assertTrue(rt.screenThreads.isEmpty())
@@ -150,7 +150,7 @@ class Beta26InboxAnswersTest {
         assertEquals(InboxResponseCapability.LIVE, pc.item().responseCapability)
         pc.client.closeInboxRequest(pc.item().id)
         runCurrent()
-        assertEquals(InboxRequestState.NEEDS_LOADING, pc.item().requestState)
+        assertEquals(InboxPhase.NEEDS_LOADING, pc.item().requestState)
         assertNull(pc.item().requestRef())
     }
 
@@ -265,7 +265,7 @@ class Beta26InboxAnswersTest {
             .put("summary", "Which region?").put("context", "The new service needs a home.")
         val pc = opened("question", "Which region?", line(40, "checkpoint") { put("fold", JSONObject().put("openRequests", JSONArray().put(open))) })
         val item = pc.item()
-        assertEquals("agent-1" to InboxRequestState.READY, item.requestId to item.requestState)
+        assertEquals("agent-1" to InboxPhase.READY, item.requestId to item.requestState)
         assertTrue("The question can be read", "Which region?" in item.questions.single().text)
         assertTrue(item.detail.orEmpty().contains("needs a home"))
     }
@@ -276,7 +276,7 @@ class Beta26InboxAnswersTest {
         val checkpoint = line(40, "checkpoint") { put("fold", JSONObject().put("openRequests", JSONArray().put(open))) }
         val pc = opened("approval", "Run a command", checkpoint)
         assertFalse("The command is not known", pc.item().responseCapability == InboxResponseCapability.LIVE)
-        assertEquals(InboxRequestState.FAILED, pc.item().requestState)
+        assertEquals(InboxPhase.UNREACHABLE, pc.item().requestState)
         pc.lines(
             "thr-r",
             line(41, "item.completed") {
@@ -371,9 +371,9 @@ class Beta26InboxAnswersTest {
         pc.emit(
             JSONObject().put("type", "thread_reset").put("threadId", "thr-r").put("machine", JSONObject().put("nodeId", REMOTE).put("name", "macmini")),
         )
-        assertTrue(ThreadLogNotes.openRequests("thr-r").isEmpty())
+        assertFalse("requestId" in ThreadLogNotes.openRequestLines("thr-r"))
         ThreadLogNotes.record("thr-r", listOf(question("ask-1", "Which region?", seq = 3)))
-        assertEquals(listOf("ask-1"), ThreadLogNotes.openRequests("thr-r").map { it.requestId })
+        assertEquals(listOf("ask-1"), DirectInboxUniFfi.openRequests(ThreadLogNotes.openRequestLines("thr-r")).map { it.requestId })
     }
 
     @Test
@@ -391,10 +391,10 @@ class Beta26InboxAnswersTest {
         val item = pc.item()
         assertTrue(vm.approve(item, "accept", grouped = false))
         vm.closeRequest(item)
-        assertEquals("The answer still needs it", InboxRequestState.READY, pc.item().requestState)
+        assertEquals("The answer still needs it", InboxPhase.SUBMITTING, pc.item().requestState)
         page.cancel()
         runCurrent()
-        assertEquals(InboxRequestState.NEEDS_LOADING, pc.item().requestState)
+        assertEquals(InboxPhase.NEEDS_LOADING, pc.item().requestState)
     }
 
     @Test
@@ -410,7 +410,7 @@ class Beta26InboxAnswersTest {
         wait.complete(Unit)
         runCurrent()
         assertAnswered(pc, "req-1") { assertEquals("accept", getString("outcome")) }
-        assertEquals("Then nothing is kept", InboxRequestState.NEEDS_LOADING, pc.item().requestState)
+        assertEquals("What was answered here is not offered again", InboxPhase.RESOLVED, pc.item().requestState)
         assertNull(vm.actions.value.errors[item.id])
     }
 
@@ -438,20 +438,20 @@ class Beta26InboxAnswersTest {
         val pc = relayed("resend", "Send failed", resend("resend:run-1", "Send failed"))
         pc.refuse("read_page")
         pc.open()
-        assertEquals(InboxRequestState.FAILED, pc.item().requestState)
+        assertEquals(InboxPhase.UNREACHABLE, pc.item().requestState)
         pc.accept("read_page")
         pc.client.retryInboxRequest(pc.item().id)
         pc.pump()
-        assertEquals(InboxRequestState.READY to "resend:run-1", pc.item().requestState to pc.item().requestId)
+        assertEquals(InboxPhase.READY to "resend:run-1", pc.item().requestState to pc.item().requestId)
     }
 
     @Test
     fun a5_fullAccessIsAnsweredOnTheComputerThatAsks() = runTest {
         val pc = opened("approval", "Allow full access", approval("escalation_1", "Allow full access", "Run without a sandbox"))
-        assertEquals(InboxRequestState.OWNER_ONLY, pc.item().requestState)
+        assertEquals(InboxPhase.OWNER_ONLY, pc.item().requestState)
         assertFalse(pc.item().responseCapability == InboxResponseCapability.LIVE)
         pc.inbox(own("approval", "escalation_2"))
-        assertEquals("Also on a computer the phone is paired with", InboxRequestState.OWNER_ONLY, pc.item().requestState)
+        assertEquals("Also on a computer the phone is paired with", InboxPhase.OWNER_ONLY, pc.item().requestState)
     }
 
     @Test

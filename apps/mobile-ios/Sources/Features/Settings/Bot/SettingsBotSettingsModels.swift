@@ -478,6 +478,8 @@ final class SettingsBotConnectorsModel {
     private(set) var selectedComputerID: String?
     @ObservationIgnored private let computerService: (any SettingsConnectorComputersServing)?
     @ObservationIgnored private let detailService: (any SettingsConnectorDetailsServing)?
+    @ObservationIgnored private let preferredComputerID: String?
+    let signIn: SettingsConnectorSignInFlow
     var selectedComputer: SettingsConnectorComputer? { computers.first { $0.id == selectedComputerID } }
     var busy: Bool { loading || busyRevision == revision }
     init(load: @escaping @MainActor () async throws -> SettingsBotConnectorsSnapshot,
@@ -495,7 +497,11 @@ final class SettingsBotConnectorsModel {
          performDetail: @escaping @MainActor (SettingsConnectorDetailAction) async throws -> Void = { _ in
              throw GoatCoreError.coreBindingNotAttached(operation: "performSettingsConnectorDetailAction")
          },
-         detailService: (any SettingsConnectorDetailsServing)? = nil) {
+         detailService: (any SettingsConnectorDetailsServing)? = nil,
+         preferredComputerID: String? = nil,
+         signIn: SettingsConnectorSignInFlow = SettingsConnectorSignInFlow()) {
+        self.preferredComputerID = preferredComputerID
+        self.signIn = signIn
         self.load = load; self.canOpen = canOpen; self.onOpen = onOpen; self.callbackScheme = callbackScheme; self.setEnabled = setEnabled; self.performAction = perform; self.openURL = openURL
         self.performDetailAction = performDetail
         self.computerService = computerService
@@ -508,20 +514,22 @@ final class SettingsBotConnectorsModel {
     @ObservationIgnored private let acceptsScheme: @MainActor (String) -> Bool
     /// RN runPost (useMobileConnectors.ts:358-376): the host's own redacted message, else "Request failed.".
     static func hostRefusal(_ error: any Error) -> String {
-        SettingsBotErrorFormatter.message(error, fallback: "Request failed.")
+        SettingsBotErrorFormatter.message(error, fallback: SettingsConnectorText.requestFailed.string())
     }
     var showsLoadedContent: Bool { snapshot != nil }
     var canStartOAuth: Bool { acceptsScheme(callbackScheme) }
     func handleOAuthReturn(_ url: URL) async {
+        if await finishGuide(returning: url) { return }
         guard let state = pendingOAuthState, acceptsScheme(callbackScheme),
               let result = SettingsConnectorOAuthReturn.parse(url, scheme: callbackScheme, expectedState: state) else { return }
         pendingOAuthState = nil
         let expectedRevision = revision &+ 1
         await refresh()
         guard revision == expectedRevision else { return }
-        if result == "error" { error = "OAuth sign-in did not complete. Try again or use manual fallback." }
+        if result == "error" { error = SettingsConnectorText.signInIncomplete.string() }
     }
     func setOpenURL(_ handler: @escaping @MainActor (URL) async throws -> Void) { openURL = handler }
+    func openInBrowser(_ url: URL) async throws { try await openURL(url) }
     func canOpenBuiltIn(platform: String) -> Bool {
         canOpen(platform == "github" ? .settingsEnvironmentSourceControl : .settingsChannels)
     }
@@ -532,28 +540,34 @@ final class SettingsBotConnectorsModel {
     @discardableResult
     func perform(_ action: SettingsConnectorAction) async -> Bool {
         guard !busy else { return false }
-        if case let .startOAuth(_, scheme) = action, (!canStartOAuth || scheme != callbackScheme) { return false }
+        if opensClosedGoogleApp(action) {
+            refuseGoogleApp()
+            return false
+        }
+        if case let .startOAuth(server, scheme, _) = action {
+            guard canSignIn(server), scheme == callbackScheme, googleConsentAllows(server), await googleConsentIsRecorded(server) else { return false }
+            if signIn.authorize != nil { return await runSignIn(server) }
+        }
         let actionRevision = revision
         busyRevision = actionRevision
         defer { if busyRevision == actionRevision { busyRevision = nil } }
         error = nil
         do {
-            let url: URL? = if let computerService, let selectedComputerID {
-                try await computerService.performConnectorAction(environmentID: selectedComputerID, action)
-            } else {
-                try await performAction(action)
-            }
+            let url = try await send(action)
             guard revision == actionRevision else { return false }
-            if case .startOAuth = action {
-                guard let url, url.scheme?.lowercased() == "https", url.host != nil, url.user == nil else {
-                    throw SettingsConnectorOAuthStartError.invalidAuthorizationURL
+            if case let .revokeOAuth(server) = action {
+                if signIn.notice?.connectorID == server { dismissSignInNotice() }
+                await withdrawGoogleConsent(server)
+                guard revision == actionRevision else { return false }
+            }
+            if case let .startOAuth(server, _, _) = action {
+                let address = try SettingsConnectorSignInAddress(url)
+                if !offersGoogleApps, sendsGoogleData(server, address) {
+                    refuseGoogleApp()
+                    return false
                 }
-                let states = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.filter { $0.name == "state" } ?? []
-                guard states.count == 1, let state = states[0].value, !state.isEmpty else {
-                    throw SettingsConnectorOAuthStartError.missingState
-                }
-                pendingOAuthState = state
-                try await openURL(url)
+                pendingOAuthState = address.state
+                try await openURL(address.url)
                 guard revision == actionRevision else { return false }
             }
             let expectedRevision = revision &+ 1
@@ -566,8 +580,51 @@ final class SettingsBotConnectorsModel {
             return false
         }
     }
+    /// Says why nothing happens. A question or an old notice about the app would only lead back here.
+    func refuseGoogleApp() {
+        signIn.sheet = nil
+        dismissSignInNotice()
+        error = ConnectAppsText.stateNotReleased.string()
+    }
+    /// Signing out, turning off and taking access away always work.
+    private func opensClosedGoogleApp(_ action: SettingsConnectorAction) -> Bool {
+        switch action {
+        case .startOAuth(let id, _, _), .install(let id), .reconsent(let id, _): isClosedGoogleApp(id)
+        case .decideApproval(let id, _, true): installsClosedGoogleApp(approvalID: id)
+        default: false
+        }
+    }
+    func send(_ action: SettingsConnectorAction) async throws -> URL? {
+        guard let computerService, let selectedComputerID else { return try await performAction(action) }
+        return try await computerService.performConnectorAction(environmentID: selectedComputerID, action)
+    }
+    /// Asks the computer on screen for a sign-in address, and opens nothing.
+    func requestSignInAddress(_ connectorID: String) async -> Result<SettingsConnectorSignInAddress, SettingsConnectorRequestFailure> {
+        switch await sendStep(startOAuth(connectorID)) {
+        case .success(let url):
+            do { return .success(try SettingsConnectorSignInAddress(url)) } catch { return .failure(.init(message: Self.hostRefusal(error))) }
+        case .failure(let failure): return .failure(failure)
+        }
+    }
+    /// One step of a longer flow: it keeps the page as it is.
+    func sendStep(_ action: SettingsConnectorAction) async -> Result<URL?, SettingsConnectorRequestFailure> {
+        guard !busy else { return .failure(.init(message: nil)) }
+        let actionRevision = revision
+        busyRevision = actionRevision
+        defer { if busyRevision == actionRevision { busyRevision = nil } }
+        error = nil
+        do {
+            let url = try await send(action)
+            guard revision == actionRevision else { return .failure(.init(message: nil)) }
+            return .success(url)
+        } catch {
+            return .failure(.init(message: revision == actionRevision ? Self.hostRefusal(error) : nil))
+        }
+    }
     var canOpenChannels: Bool { canOpen(.settingsChannels) }
     func openChannels() { if canOpenChannels { onOpen(SettingsRouteRequest(.settingsChannels)) } }
+    func canOpenSettingsPage(_ name: SettingsRouteName) -> Bool { canOpen(name) }
+    func openSettingsPage(_ name: SettingsRouteName) { if canOpen(name) { onOpen(SettingsRouteRequest(name)) } }
 
     @discardableResult
     func performDetail(_ action: SettingsConnectorDetailAction) async -> Bool {
@@ -582,11 +639,7 @@ final class SettingsBotConnectorsModel {
         defer { if busyRevision == actionRevision { busyRevision = nil } }
         error = nil
         do {
-            if let detailService, let selectedComputerID {
-                try await detailService.performConnectorDetailAction(environmentID: selectedComputerID, action)
-            } else {
-                try await performDetailAction(action)
-            }
+            try await send(action)
             guard revision == actionRevision else { return false }
             let expectedRevision = revision &+ 1
             await refresh(preservingSnapshotOnFailure: true)
@@ -601,32 +654,40 @@ final class SettingsBotConnectorsModel {
         }
     }
 
-    enum InstructionsSave: Equatable { case saved(String), changedElsewhere(String), failed }
-
-    /// Reads the computer's own text first, so an open page never puts old words back.
-    func saveInstructions(_ text: String, connectorID: String, editedFrom original: String) async -> InstructionsSave {
-        guard !busy else { return .failed }
-        await refresh(preservingSnapshotOnFailure: true)
-        guard error == nil, let current = instructions(of: connectorID) else { return .failed }
-        guard current == original else { return .changedElsewhere(current) }
-        let action = SettingsConnectorDetailAction.updateConnector(connectorID: connectorID, customInstructions: text, accountAction: nil)
-        guard await performDetail(action) else { return .failed }
-        // The computer may trim what it stores.
-        return .saved(instructions(of: connectorID) ?? text)
+    private func send(_ action: SettingsConnectorDetailAction) async throws {
+        guard let detailService, let selectedComputerID else { return try await performDetailAction(action) }
+        try await detailService.performConnectorDetailAction(environmentID: selectedComputerID, action)
     }
 
-    private func instructions(of connectorID: String) -> String? {
-        let connectors: [SettingsBotConnector] = switch snapshot {
-        case .available(let connectors), .detailed(let connectors, _, _, _, _): connectors
-        default: []
+    /// One step of a longer flow: it keeps the page as it is.
+    func sendStep(_ action: SettingsConnectorDetailAction) async -> Result<Void, SettingsConnectorRequestFailure> {
+        guard !busy else { return .failure(.init(message: nil)) }
+        let actionRevision = revision
+        busyRevision = actionRevision
+        defer { if busyRevision == actionRevision { busyRevision = nil } }
+        do {
+            try await send(action)
+            return revision == actionRevision ? .success(()) : .failure(.init(message: nil))
+        } catch {
+            return .failure(.init(message: revision == actionRevision ? Self.hostRefusal(error) : nil))
         }
-        return connectors.first { $0.id == connectorID }.map { $0.customInstructions ?? "" }
     }
 
     @discardableResult
     func submitCallbackURL(_ rawURL: String) async -> Bool {
         guard let callback = SettingsConnectorOAuthReturn.pastedCallbackURL(rawURL) else {
             error = SettingsConnectorL10n.invalidCallback(GoatL10n.activeLocale)
+            return false
+        }
+        // The try it belongs to knows its app, and asks about Google data where that is needed.
+        if signIn.notice?.attempt?.address.accepts(rawURL) == true {
+            finishWithAddress()
+            // The question about Google data is on screen, or the app is closed. The address waits.
+            if signIn.attempt == nil { return false }
+        }
+        if signIn.attempt?.isGuided == true, signIn.attempt?.address.accepts(rawURL) == true { return await submitGuideAddress(rawURL) }
+        guard !callback.isFromGoogle else {
+            error = ConnectAppsText.guideWrongAddress.string()
             return false
         }
         let succeeded = await performDetail(.completeOAuthCallback(callbackURL: callback.url))
@@ -638,7 +699,7 @@ final class SettingsBotConnectorsModel {
     }
 
     private func removeReadOnlyAllow(_ record: SettingsConnectorBotReadOnlyAllow) {
-        guard case let .detailed(connectors, bots, grants, approvals, builtIns) = snapshot else { return }
+        guard case let .detailed(connectors, bots, grants, approvals, builtIns, catalog) = snapshot else { return }
         let updated = connectors.map { connector in
             guard connector.id == record.connectorID else { return connector }
             return SettingsBotConnector(
@@ -650,7 +711,7 @@ final class SettingsBotConnectorsModel {
                 defaultWriteTier: connector.defaultWriteTier
             )
         }
-        snapshot = .detailed(connectors: updated, bots: bots, grants: grants, approvals: approvals, builtIns: builtIns)
+        snapshot = .detailed(connectors: updated, bots: bots, grants: grants, approvals: approvals, builtIns: builtIns, catalog: catalog)
     }
     func refresh(preservingSnapshotOnFailure: Bool = false) async {
         if !preservingSnapshotOnFailure { pendingOAuthState = nil }
@@ -660,14 +721,15 @@ final class SettingsBotConnectorsModel {
         do {
             guard let next = try await loadSnapshot(requestRevision), revision == requestRevision else { return }
             snapshot = next; error = nil
+            if next != .noComputer { signIn.consent.reconcile(computerID: selectedComputerID, connectors: connectors) }
         } catch {
             guard revision == requestRevision else { return }
             if !preservingSnapshotOnFailure { snapshot = nil }
             // Keep generic refresh fallback per SettingsBotRegressionTests.connectorRefreshFailureKeepsLoadedViewAndDoesNotSucceed.
             self.error = if let computer = selectedComputer, !computer.connected {
-                "\(computer.label) is offline. Connect it or choose another computer."
+                SettingsConnectorText.selectedOffline.format(GoatL10n.activeLocale, computer.label)
             } else {
-                "The action could not be completed. Try again."
+                SettingsConnectorText.actionFailed.string()
             }
         }
         loading = false
@@ -679,8 +741,10 @@ final class SettingsBotConnectorsModel {
         guard revision == requestRevision else { return nil }
         computers = listed
         if selectedComputer == nil {
-            selectedComputerID = (listed.first(where: \.connected) ?? listed.first)?.id
+            let preferred = listed.first { $0.id == preferredComputerID }
+            selectedComputerID = (preferred ?? listed.first(where: \.connected) ?? listed.first)?.id
             snapshot = nil
+            signIn.showOtherComputer()
         }
         guard let selectedComputerID else { return .noComputer }
         return try await computerService.loadConnectors(environmentID: selectedComputerID)
@@ -689,12 +753,14 @@ final class SettingsBotConnectorsModel {
     func selectComputer(_ id: String) async {
         guard id != selectedComputerID, busyRevision != revision, computers.contains(where: { $0.id == id }) else { return }
         selectedComputerID = id
+        signIn.showOtherComputer()
         snapshot = nil
         error = nil
         await refresh()
     }
     func toggle(_ connector: SettingsBotConnector) async {
         guard !busy, connector.onboardingState != "pending_approval" else { return }
+        if !connector.enabled, isClosedGoogleApp(connector.id) { return refuseGoogleApp() }
         let actionRevision = revision
         busyRevision = actionRevision
         defer { if busyRevision == actionRevision { busyRevision = nil } }
@@ -721,28 +787,4 @@ enum SettingsConnectorOAuthStartError: Error {
 /// A channel connect step that failed, with RN's sentence for it (runConnectPlatformFlow, useMobileBotChannels.ts:218-373).
 struct SettingsChannelConnectFailure: Error {
     let message: String
-}
-
-/// Extracts and redacts host RPC rejection messages for Settings Bot models (`S1-P1-5`),
-/// falling back to a concise caller-supplied message only when the error carries no host detail.
-enum SettingsBotErrorFormatter {
-    static func message(_ error: any Error, fallback: String) -> String {
-        if case let .rpcFailure(raw) = error as? GoatCoreError {
-            let redacted = SettingsChannelPresentation.redact(raw).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !redacted.isEmpty { return redacted }
-        }
-        return fallback
-    }
-}
-
-extension SettingsBotChannelsModel {
-    static let browserFallback = "Couldn't open system browser."
-    /// RN host_error: the computer's message with secrets redacted; a call that got no answer reads as unreachable
-    /// (useMobileBotChannels.ts:290-295,388).
-    static func hostMessage(_ error: any Error) -> String {
-        message(error, fallback: "Couldn't reach the computer. Try again.")
-    }
-    static func message(_ error: any Error, fallback: String) -> String {
-        SettingsBotErrorFormatter.message(error, fallback: fallback)
-    }
 }

@@ -3,6 +3,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 // Notification permission handling: GOAT 1 NotificationSettings.tsx:49-76 @ 916b5ccc1b2.
 // C5-44 identifies the app whose grants are reported; v1 passes a target to MacPermissions.ts:31-43 @ 916b5ccc1b2.
 import { useEffect, useRef, useState } from "react";
+import { writeClipboardText } from "../bot-home/useCopyFeedback.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { readComputerUsePermissions, type ComputerUsePermissions } from "../host/computerUsePermissions.ts";
 import { resolveComputerUsePlatform, resolvePermissionGuideTarget } from "../host/computerUseViewModel.ts";
@@ -149,6 +150,8 @@ export function PermissionsSettingsMain({
   const [grants, setGrants] = useState<ComputerUsePermissions | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copyFailedId, setCopyFailedId] = useState<string | null>(null);
+  const copyAttemptRef = useRef(0);
   const copiedTimerRef = useRef<number | null>(null);
   const [recheckNonce, setRecheckNonce] = useState(0);
   const [rechecking, setRechecking] = useState(false);
@@ -264,23 +267,31 @@ export function PermissionsSettingsMain({
   };
   if (!permissionsAvailable()) return null;
   const platform = resolveComputerUsePlatform(window.goat2Desktop?.platform, grants?.platform);
-  const canCopyClipboard =
-    typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function";
   const copyText = (id: string, value: string) => {
-    const writeText = typeof navigator !== "undefined" ? navigator.clipboard?.writeText : undefined;
-    if (!writeText) return;
-    void writeText
-      .call(navigator.clipboard, value)
-      .then(() => {
+    const attempt = ++copyAttemptRef.current;
+    setCopiedId(null);
+    setCopyFailedId(null);
+    writeClipboardText(value).then(
+      () => {
+        if (attempt !== copyAttemptRef.current) return;
         setCopiedId(id);
         if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
         copiedTimerRef.current = window.setTimeout(() => {
           setCopiedId(null);
           copiedTimerRef.current = null;
         }, 2000);
-      })
-      .catch(() => {});
+      },
+      () => {
+        if (attempt === copyAttemptRef.current) setCopyFailedId(id);
+      },
+    );
   };
+  const copyFailure = (id: string) =>
+    copyFailedId === id ? (
+      <div role="alert" data-permissions-copy-failed={id} style={{ flexBasis: "100%", ...text(12, "var(--goat2-danger-text, var(--goat2-danger, #B42318))") }}>
+        {t("settings.permissions.copyFailed")}
+      </div>
+    ) : null;
   const hasMacOnlyOpenSystemSettings = typeof window.goat2Desktop?.openSystemSettings === "function";
   const windowsRows: ReadonlyArray<{
     readonly id: string;
@@ -418,17 +429,16 @@ export function PermissionsSettingsMain({
                     {t("settings.permissions.windows.openSettings")}
                   </a>
                 ) : null}
-                {canCopyClipboard ? (
-                  <button
-                    type="button"
-                    data-permissions-copy-uri={row.id}
-                    onClick={() => copyText(row.id, row.uri)}
-                    style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}
-                  >
-                    {copiedId === row.id ? t("settings.permissions.windows.copiedUri") : t("settings.permissions.windows.copyUri")}
-                  </button>
-                ) : null}
+                <button
+                  type="button"
+                  data-permissions-copy-uri={row.id}
+                  onClick={() => copyText(row.id, row.uri)}
+                  style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}
+                >
+                  {copiedId === row.id ? t("settings.permissions.windows.copiedUri") : t("settings.permissions.windows.copyUri")}
+                </button>
               </div>
+              {copyFailure(row.id)}
             </div>
           ))}
         </div>
@@ -443,16 +453,15 @@ export function PermissionsSettingsMain({
                 {row.status ? <div style={text(12, MUTED)}>{row.status}</div> : null}
                 <code data-permissions-command={row.id} style={{ ...text(12, MUTED), fontFamily: "var(--font-mono, ui-monospace, monospace)", overflowWrap: "anywhere" }}>{row.command}</code>
               </div>
-              {canCopyClipboard ? (
-                <button
-                  type="button"
-                  data-permissions-copy-command={row.id}
-                  onClick={() => copyText(row.id, row.command)}
-                  style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", flexShrink: 0, ...text(12, INK, 500) }}
-                >
-                  {copiedId === row.id ? t("settings.computerUse.readiness.copiedCommand") : t("settings.computerUse.readiness.copyCommand")}
-                </button>
-              ) : null}
+              <button
+                type="button"
+                data-permissions-copy-command={row.id}
+                onClick={() => copyText(row.id, row.command)}
+                style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", flexShrink: 0, ...text(12, INK, 500) }}
+              >
+                {copiedId === row.id ? t("settings.computerUse.readiness.copiedCommand") : t("settings.computerUse.readiness.copyCommand")}
+              </button>
+              {copyFailure(row.id)}
             </div>
           ))}
         </div>

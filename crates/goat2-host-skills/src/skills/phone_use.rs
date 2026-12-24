@@ -42,7 +42,7 @@ await phone.swipe({ x: 200, y: 780 }, { x: 200, y: 360 }, { durationMs: 250, mot
 await phone.press("home");                           // "home" | "lock" | "volume_up" | "volume_down" | "back"
 await phone.openApp("com.apple.Preferences");        // launch/activate by bundle/package ID
 await phone.pressKey("enter");                       // keyboard key ("enter" | "delete" | "tab") or iOS key chord ("cmd+a", "cmd+c") when keyChords is advertised; press() is hardware
-await phone.waitFor("Sign in", { timeoutMs: 5000 }); // polls observe until shown -> { refId, snapshotId }; sends nothing
+await phone.waitFor("Sign in", { timeoutMs: 5000 }); // observes until shown (first again after 50 ms, no sleep needed) -> { refId, snapshotId }; sends nothing
 await phone.waitGone("Loading");                     // until gone from a complete, unlocked, uncurtained screen
 await phone.waitStable();                            // until the screen stops changing ({ stableMs?, timeoutMs? })
 await phone.fillSecret(secretHandle, "text", obs.ref(3)); // mode "keypad" | "ax_press" | "text"; target = the secure field (never echoes)
@@ -83,7 +83,8 @@ See references/phone.md section 5 for the edit-to-reload table and per-platform 
 - **Secrets**: fill agreed credentials only with `await phone.fillSecret(handle, mode?, target?)` (`"keypad"` | `"ax_press"` | `"text"`; without a mode, text for a target or an Android phone, else keypad); `target` is the secure field or keypad (`obs.ref(n)`, `"@eN"`, `{ ref }`). Refusals (nothing sent): `secret_handle_required`, `secure_target_required`, `target_not_secure_field`, `keypad_target_required`. Plaintext never echoes.
 
 ## Practical recipes
-- **Multiple screenshots in one cell**: GOAT attaches **only the latest capture** by default and counts the rest in `screenshotsDropped` / `droppedImageRefs` / `screenshotHint` (incomplete cells and secret-fill cells attach none unless named). To keep each one (within the cell's 2 MiB `imageBytes`), call `screen.emitImage(obs)` per capture or return them / their `imageRef`s.
+- **Multiple screenshots in one cell**: GOAT attaches **only the latest capture** and lists the rest in `droppedImageRefs` (`screenshotsDropped`, `screenshotHint`); incomplete and secret-fill cells attach none unless named. `screen.emitImage(obs)` or returning `obs` keeps each (2 MiB `imageBytes` per cell).
+- **Same screen, no picture**: `observe({ screenshot: true, skipUnchanged: true })` -> `{ unchanged: true, unchangedFromImageRef }`.
 - **Reading an observation** (iOS and Android alike): `obs.elements[i]` is `{ elementRef: { refId: "@e<i+1>", snapshotId }, label, value, role, bounds: { x, y, width, height }, enabled, isSecure }` (there is no `el.ref` or `el.refId`); its handle is `obs.ref(i + 1)` or `obs.ref(el.elementRef.refId)`. A new `phone.observe()` retires the previous `obs`: its handles then fail `stale_reference`.
 - **Offscreen rows**: lists report rows scrolled out of view; tap only elements with `bounds.height > 0` whose bounds lie on the screen, and swipe to bring others in.
 - **After a transition** (a tap that opens a screen, `openApp`, `press("back")`): `await phone.waitStable()` before observing (defaults `stableMs: 250, timeoutMs: 5000`). It compares whole observations, so where one `observe()` takes 1.5 to 2.4 s (iOS) give it at least three of them (`waitStable({ timeoutMs: 8000 })`) or just `observe()` again; a 3 s timeout there ends `wait_timeout`. A blank, loading or video-only screen has no elements to compare and never settles (`wait_timeout` with `elementlessPolls`): take `observe({ screenshot: true })` instead. On Android `press("back")` first closes a shown keyboard; with no keyboard it goes back one screen and can leave the app.

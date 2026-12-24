@@ -29,6 +29,39 @@ fn conditions_parse_and_evaluate_like_the_helper() {
 }
 
 #[test]
+fn text_is_met_by_what_is_in_view_only() {
+    let obs = json!({"title": "Dashboard", "elements": [
+        {"role": "text", "text": "Below the fold", "backendNodeId": 1, "states": ["offscreen"]},
+        {"role": "button", "name": "Covered", "backendNodeId": 2, "states": ["occluded"]},
+        {"role": "text", "text": "In view", "backendNodeId": 3},
+    ]});
+    let met = |text: &str| {
+        let condition = parse_condition(Some(&json!({ "text": text }))).unwrap();
+        evaluate_condition(("u", "Dashboard", "loaded"), &condition, Some(&obs), None).met
+    };
+    assert!(met("In view"));
+    for hidden in ["Dashboard", "Below the fold", "Covered"] {
+        assert!(!met(hidden), "{hidden}");
+    }
+}
+
+#[test]
+fn a_value_condition_never_tests_a_known_secret() {
+    let secrets = vec!["topsecretvalue".to_owned(), "abc".to_owned()];
+    assert!(value_is_secret("topsecretvalue", Some(&secrets)));
+    assert!(value_is_secret("x-topsecretvalue", Some(&secrets)));
+    assert!(value_is_secret("abc", Some(&secrets)));
+    assert!(
+        value_is_secret("Seoul", None),
+        "unreadable secrets hide all"
+    );
+    // An ordinary value is not blocked for being part of some longer secret.
+    assert!(!value_is_secret("secret", Some(&secrets)));
+    assert!(!value_is_secret("Seoul", Some(&secrets)));
+    assert!(parse_condition(Some(&json!({"value": 3}))).is_none());
+}
+
+#[test]
 fn needles_overlapping_known_secrets_stay_on_the_masked_path() {
     let secrets = vec!["topsecretvalue".to_owned()];
     assert!(text_overlaps_secret(

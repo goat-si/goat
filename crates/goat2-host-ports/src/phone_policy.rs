@@ -120,6 +120,18 @@ impl PhoneAccessPolicy for HostPhoneAccessPolicy {
         (resolved != requested).then_some(resolved)
     }
 
+    async fn expects_android_phone(&self, device_id: &str) -> bool {
+        self.devices.expects_android_phone(device_id)
+    }
+
+    async fn ensure_android_phone_listed(&self, device_id: &str) {
+        // On its own task: a bind that stops waiting must not cut off a hub that is starting.
+        let (devices, device_id) = (Arc::clone(&self.devices), device_id.to_owned());
+        let relist =
+            tokio::spawn(async move { devices.ensure_android_phone_listed(&device_id).await });
+        let _ = relist.await;
+    }
+
     async fn has_open_session(&self, thread: &ThreadId, device_id: &str) -> bool {
         let state = self.devices.state().await;
         let resolved = self
@@ -235,6 +247,13 @@ impl PhoneEngineBridge for DevicePhoneBridge {
             engine.clear_ephemeral_pause(device_id).await;
         }
     }
+
+    async fn admit_control(&self, device_id: &str, thread_id: &str) -> Result<u64, &'static str> {
+        match self.engine.upgrade() {
+            Some(engine) => engine.admit_companion_control(device_id, thread_id).await,
+            None => Err("phone_engine_unavailable"),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -275,7 +294,12 @@ pub fn spawn_device_event_watcher(
     let weak_devices = Arc::downgrade(devices);
     let weak_engine = Arc::downgrade(engine);
 
+    let registrar = engine.companion_registrar();
     Some(runtime.spawn(async move {
+        // Companion phones connect to the device service; their drivers belong to this engine.
+        if let (Some(registrar), Some(devices)) = (registrar, weak_devices.upgrade()) {
+            devices.attach_companion_registrar(registrar).await;
+        }
         let mut prev = WatcherSyncState::default();
         loop {
             tokio::select! {

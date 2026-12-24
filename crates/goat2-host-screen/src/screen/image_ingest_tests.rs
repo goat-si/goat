@@ -174,3 +174,23 @@ fn an_unreadable_capture_is_kept_one_to_one_but_never_cut_or_scaled() {
         Err(IngestError::Unreadable)
     );
 }
+
+#[test]
+fn picture_fingerprint_is_stable_and_sees_every_bit_and_the_length() {
+    let shot: Vec<u8> = (0..77u8).map(|b| b.wrapping_mul(31)).collect();
+    let base = picture_fingerprint(&shot);
+    assert_eq!(base, picture_fingerprint(&shot.clone()));
+    for at in 0..shot.len() {
+        for bit in 0..8 {
+            let mut changed = shot.clone();
+            changed[at] ^= 1 << bit;
+            assert_ne!(picture_fingerprint(&changed), base, "byte {at} bit {bit}");
+        }
+    }
+    // Zero padding of the last word does not hide a length change.
+    assert_ne!(
+        picture_fingerprint(&[1, 2, 3]),
+        picture_fingerprint(&[1, 2, 3, 0])
+    );
+    assert_ne!(picture_fingerprint(&[]), picture_fingerprint(&[0]));
+}

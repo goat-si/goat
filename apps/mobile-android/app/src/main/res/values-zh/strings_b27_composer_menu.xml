@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b27_menu_capabilities">功能</string>
+    <string name="b27_menu_skills">技能</string>
+    <string name="b27_menu_apps">应用</string>
+    <string name="b27_menu_files_and_folders">文件和文件夹</string>
+    <string name="b27_menu_models">模型</string>
+    <string name="b27_menu_commands">命令</string>
+    <string name="b27_menu_categories">类别</string>
+    <string name="b27_menu_mentions">提及</string>
+</resources>

@@ -1,7 +1,6 @@
 package si.goat.mobile.features.pairing.flow
 
 import android.Manifest
-import android.os.Build
 import androidx.activity.compose.BackHandler
 import si.goat.mobile.navigation.GoatBeforeRemove
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -31,8 +30,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -51,6 +49,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import si.goat.mobile.BuildConfig
+import si.goat.mobile.core.push.prepareAlertPermission
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.pairing.pairing.NotificationStatus
 import si.goat.mobile.features.pairing.pairing.PairingHost
@@ -121,7 +120,8 @@ fun PairingRouteScreen(
         vm.onCameraPermissionResult(granted, canAskAgain = granted || PairingPlatform.cameraCanAskAgain(context))
     }
     val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) vm.onNotificationStatus(NotificationStatus.ENABLED) else PairingPlatform.openAppSettings(context)
+        // A refusal is an answer. The settings open only when the person taps the button again and Android no longer asks.
+        vm.onNotificationStatus(if (granted) NotificationStatus.ENABLED else PairingPlatform.notificationStatus(context))
     }
 
     LaunchedEffect(vm) {
@@ -172,9 +172,13 @@ fun PairingRouteScreen(
     }
     val busyForCard = state.isSubmitting || state.penPairingActive
     val isScanning = cameraAvailable && cameraGranted && !state.scanComplete && state.pairingReady && !busyForCard
-    val room = rememberFirstConnectionRoom()
-    val showsFace = room.hasFace(state.isFirstConnection == true)
+    val isFirstConnection = state.isFirstConnection == true
     var isTypingLink by remember { mutableStateOf(false) }
+    val room = rememberFirstConnectionRoom(
+        isFirstConnection, state.isAtRest, isScanning, hasLink = state.incomingPenLink != null, scroll, isTypingLink,
+    )
+    val greeting = room.greeting.takeIf { isFirstConnection }
+    val showsFace = greeting != null
 
     Column(modifier.fillMaxSize().background(GoatTheme.colors.screen)) {
         PairingPageHeader(
@@ -202,15 +206,16 @@ fun PairingRouteScreen(
             Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .onSizeChanged { room.pageHeight = it.height }
+                .onPlaced { room.page = it }
                 .imePadding()
                 .verticalScroll(scroll)
+                .onPlaced { room.content = it }
                 .padding(horizontal = 16.dp)
                 .padding(top = 8.dp, bottom = 18.dp)
                 .windowInsetsPadding(WindowInsets.navigationBars),
             verticalArrangement = Arrangement.spacedBy(26.dp),
         ) {
-            if (showsFace) FirstConnectionHero(state, isUsingPage = isScanning || isTypingLink)
+            if (greeting != null) FirstConnectionHero(state, isUsingPage = isScanning || isTypingLink, greeting)
             state.incomingPenLink?.let { incoming ->
                 IncomingPenLinkCard(
                     machine = incoming.machine,
@@ -239,7 +244,9 @@ fun PairingRouteScreen(
                     onResume = if (state.penResumeAvailable) vm::onPenResume else null,
                     onOpenSettings = { PairingPlatform.openAppSettings(context) },
                     onEnableNotifications = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && state.notificationStatus == NotificationStatus.UNDETERMINED) {
+                        if (state.notificationStatus == NotificationStatus.UNDETERMINED && PairingPlatform.canAskForNotifications(context)) {
+                            // This is the question, so the automatic one does not follow it.
+                            prepareAlertPermission(context, automatic = false)
                             notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         } else {
                             PairingPlatform.openAppSettings(context)
@@ -272,7 +279,7 @@ fun PairingRouteScreen(
                     onPasteLink = { vm.onPasteRequested { PairingPlatform.readClipboard(context) } },
                     onEnterManual = vm::onEnterManual,
                     frameDecoder = decoder,
-                    modifier = Modifier.onGloballyPositioned { room.controlsEnd(it) },
+                    cardModifier = Modifier.onPlaced { room.scanCard = it },
                 )
                 PairingCaption(state.copy.scanHint)
                 if (cameraAvailable) {

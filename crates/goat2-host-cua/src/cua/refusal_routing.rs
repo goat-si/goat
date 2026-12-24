@@ -213,6 +213,15 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
             playbook: Some("multi-window-appkit"),
             recovery_action: RecoveryAction::UseDifferentTool,
         },
+        // The app may turn the item off only while it is in the background. The person's screen is still not
+        // taken for a menu command, so no step here names the foreground as a way out.
+        "menu_item_disabled" => PassThroughGuidance {
+            reason: "The menu item is disabled right now; the command did not run.",
+            next_step: "Do not take the foreground or click the menu open for this. The command may need a selection, focus or mode it does not have, or the app may turn it off while it is in the background: observe, use the window's own control for the same command if it has one, or set up what the command needs and call app.menu again.",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
         "element_disabled" | "element_not_visible" | "element_bounds_unavailable" => {
             PassThroughGuidance {
                 reason: "The target element is disabled, hidden, or has no bounds; nothing was sent.",
@@ -415,7 +424,7 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
 pub fn host_next_call_preferred(code: &str) -> bool {
     matches!(
         code.trim().to_ascii_lowercase().as_str(),
-        "window_not_key" | "focused_window_mismatch"
+        "window_not_key" | "focused_window_mismatch" | "menu_item_disabled"
     )
 }
 

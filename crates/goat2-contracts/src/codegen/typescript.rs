@@ -467,6 +467,9 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ProactiveSourceKind>(&cfg)?;
         export::<ProactiveChannelAddedBy>(&cfg)?;
         export::<ProactiveWatchedChannel>(&cfg)?;
+        export::<ProactiveWatchRule>(&cfg)?;
+        export::<ProactiveWatchKind>(&cfg)?;
+        export::<ProactiveItemWatch>(&cfg)?;
         export::<ProactiveSourcesSettings>(&cfg)?;
         export::<ProactiveBotSettings>(&cfg)?;
         export::<ProactiveBriefingKind>(&cfg)?;

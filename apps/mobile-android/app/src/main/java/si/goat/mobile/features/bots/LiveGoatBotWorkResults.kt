@@ -1,12 +1,12 @@
 package si.goat.mobile.features.bots
 
 import si.goat.mobile.core.rpc.LoggedChildReport
-import si.goat.mobile.features.bots.chat.GoatBotReplySanitizer
 import si.goat.mobile.features.bots.chat.GoatBotWorkResult
 import si.goat.mobile.features.bots.chat.GoatBotWorkResultState
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ThreadNotifiedWork
+import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 
 /**
  * Recognizes the lines the computer writes when a bot does not report a result itself (`format_child_fallback` in
@@ -92,7 +92,7 @@ internal class LiveGoatBotWorkResults(private val reports: List<LoggedChildRepor
     private fun result(
         item: ThreadFeedItem, title: String, body: String, state: GoatBotWorkResultState, atMillis: Long, threadId: String?, isSchedule: Boolean, asks: Boolean = false,
     ) = GoatBotWorkResult(
-        id = item.id, title = title.trim(), body = GoatBotReplySanitizer.sanitizeBotAssistantText(body, streaming = false).trim(), state = state,
+        id = item.id, title = title.trim(), body = ThreadRemoteReportsParser.visibleAssistantReply(body, streaming = false).trim(), state = state,
         atMillis = atMillis, isSchedule = isSchedule, threadId = threadId?.takeIf(String::isNotBlank), needsAnswer = asks || asksPerson(body),
     )
 

@@ -371,6 +371,10 @@ pub(super) fn page_request(
             Ok(request) => request,
             Err(refusal) => return Err((refusal, false)),
         },
+        TabMethod::DomSettle => match dom_settle_request(args, tab_ref) {
+            Ok(request) => request,
+            Err(refusal) => return Err((refusal, false)),
+        },
         TabMethod::Pdf => match pdf_request(args, tab_ref) {
             Ok(request) => request,
             Err(refusal) => return Err((refusal, false)),

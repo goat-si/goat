@@ -3,7 +3,7 @@ package si.goat.mobile.features.bots
 import java.util.Locale
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.auth.CoreActionResult
-import si.goat.mobile.features.bots.chat.GoatBotReplySanitizer
+import si.goat.mobile.features.bots.chat.GoatBotReplyText
 import si.goat.mobile.features.bots.face.BotFaceInput
 import si.goat.mobile.features.devtools.CoreValueResult
 
@@ -105,19 +105,13 @@ data class RosterSections(
     val canPinMore: Boolean,
     val collapsible: Boolean,
     val hidden: List<BotRosterEntry> = emptyList(),
-)
-
-/** RN modules/goat-bot-roster/src/layout.ts:32-58 and MobileBotRosterView.tsx:270-296. */
-fun rosterSections(entries: List<BotRosterEntry>, customPinnedIds: List<String>?, showAll: Boolean): RosterSections {
-    val hidden = entries.filter { it.hidden && !it.isMain }
-    val activeEntries = entries.filterNot { it.hidden && !it.isMain }
-    val defaults = activeEntries.take(3).map { it.id }
-    val active = (customPinnedIds ?: defaults).toSet()
-    val pinned = activeEntries.filter { it.isMain || it.id in active }.take(6)
-    val ids = pinned.map { it.id }.toSet()
-    val unpinned = activeEntries.filterNot { it.id in ids }
-    val visible = if (showAll) unpinned else unpinned.take(6)
-    return RosterSections(defaults, pinned, unpinned, visible, unpinned.size - visible.size, pinned.size < 6, unpinned.size > 6, hidden)
+) {
+    /** The same places with what [entries] say now. */
+    fun showing(entries: List<BotRosterEntry>): RosterSections {
+        val byId = entries.associateBy { it.id }
+        fun List<BotRosterEntry>.now() = mapNotNull { byId[it.id] }
+        return copy(pinned = pinned.now(), unpinned = unpinned.now(), visibleUnpinned = visibleUnpinned.now(), hidden = hidden.now())
+    }
 }
 
 data class BotStatusLine(val needsYou: Boolean, val working: Boolean, val subtitle: String)
@@ -209,13 +203,13 @@ private val SILENT_WORDS = setOf("NO_REPLY", "NOTHING_TO_DO", "SILENT")
 fun botRosterExcerpt(answer: String?): String? {
     val text = answer?.trim().orEmpty()
     if (isSilentAnswer(text)) return null
-    return botPlainLine(GoatBotReplySanitizer.sanitizeBotAssistantText(text)).takeUnless(::isSilentAnswer)
+    return GoatBotReplyText.shown(text)?.let(::botPlainLine)?.takeUnless(::isSilentAnswer)
 }
 
 private fun isSilentAnswer(text: String): Boolean {
     val words = text.trim { it.isWhitespace() || it in SILENT_WRAPPING }
     return words.isEmpty() || words.uppercase(Locale.US) in SILENT_WORDS || text.startsWith(SILENT_MARKER, ignoreCase = true) ||
-        GoatBotReplySanitizer.isSuppressedBotReply(text) || GoatBotReplySanitizer.isSuppressedBotReply(words)
+        GoatBotReplyText.shown(text) == null || GoatBotReplyText.shown(words) == null
 }
 
 private val BOT_PLAIN_FENCE_REGEX = Regex("```[^\\n]*\\n?")

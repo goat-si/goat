@@ -1,0 +1,48 @@
+{
+  "description": "Bot colors that packages/bot-face/src/engine/colors.ts (colorsGolden.test.ts) and crates/goat2-client-core/src/mobile_ui_contracts/bot_colors.rs (tests/bot_colors_golden.rs) both answer. GOAT2_UPDATE_GOLDEN=1 rewrites expect from TypeScript.",
+  "sections": {
+    "palette": [
+      {"name":"every named color in picker order","input":{},"expect":[{"id":"zinc","label":"Zinc","hex":"#18181B"},{"id":"slate","label":"Slate","hex":"#5F6672"},{"id":"stone","label":"Stone","hex":"#8C8279"},{"id":"clay","label":"Clay","hex":"#B4644A"},{"id":"ember","label":"Ember","hex":"#E9782F"},{"id":"wheat","label":"Wheat","hex":"#D6A23F"},{"id":"moss","label":"Moss","hex":"#5C9A57"},{"id":"glacier","label":"Glacier","hex":"#3E9DA0"},{"id":"goat","label":"Goat","hex":"#1B4ED8"},{"id":"dusk","label":"Dusk","hex":"#7259D6"},{"id":"heather","label":"Heather","hex":"#BE5A97"}]}
+    ],
+    "resolve": [
+      {"name":"named zinc","input":{"color":"zinc"},"expect":{"paletteId":"zinc","hex":"#18181B","neutral":true,"source":"palette"}},
+      {"name":"named slate","input":{"color":"slate"},"expect":{"paletteId":"slate","hex":"#5F6672","neutral":false,"source":"palette"}},
+      {"name":"named stone","input":{"color":"stone"},"expect":{"paletteId":"stone","hex":"#8C8279","neutral":false,"source":"palette"}},
+      {"name":"named clay","input":{"color":"clay"},"expect":{"paletteId":"clay","hex":"#B4644A","neutral":false,"source":"palette"}},
+      {"name":"named ember","input":{"color":"ember"},"expect":{"paletteId":"ember","hex":"#E9782F","neutral":false,"source":"palette"}},
+      {"name":"named wheat","input":{"color":"wheat"},"expect":{"paletteId":"wheat","hex":"#D6A23F","neutral":false,"source":"palette"}},
+      {"name":"named moss","input":{"color":"moss"},"expect":{"paletteId":"moss","hex":"#5C9A57","neutral":false,"source":"palette"}},
+      {"name":"named glacier","input":{"color":"glacier"},"expect":{"paletteId":"glacier","hex":"#3E9DA0","neutral":false,"source":"palette"}},
+      {"name":"named goat","input":{"color":"goat"},"expect":{"paletteId":"goat","hex":"#1B4ED8","neutral":false,"source":"palette"}},
+      {"name":"named dusk","input":{"color":"dusk"},"expect":{"paletteId":"dusk","hex":"#7259D6","neutral":false,"source":"palette"}},
+      {"name":"named heather","input":{"color":"heather"},"expect":{"paletteId":"heather","hex":"#BE5A97","neutral":false,"source":"palette"}},
+      {"name":"name with other case and spaces","input":{"color":"  WHEAT "},"expect":{"paletteId":"wheat","hex":"#D6A23F","neutral":false,"source":"palette"}},
+      {"name":"name after a byte order mark","input":{"color":"﻿moss"},"expect":{"paletteId":"moss","hex":"#5C9A57","neutral":false,"source":"palette"}},
+      {"name":"name with a Kelvin sign","input":{"color":"dusK"},"expect":{"paletteId":"dusk","hex":"#7259D6","neutral":false,"source":"palette"}},
+      {"name":"palette hex","input":{"color":"#D6A23F"},"expect":{"paletteId":"wheat","hex":"#D6A23F","neutral":false,"source":"palette"}},
+      {"name":"palette hex in lower case","input":{"color":" #d6a23f "},"expect":{"paletteId":"wheat","hex":"#D6A23F","neutral":false,"source":"palette"}},
+      {"name":"zinc hex","input":{"color":"#18181b"},"expect":{"paletteId":"zinc","hex":"#18181B","neutral":true,"source":"palette"}},
+      {"name":"custom hex","input":{"color":"#12ab34"},"expect":{"paletteId":null,"hex":"#12AB34","neutral":false,"source":"custom"}},
+      {"name":"three digit hex","input":{"color":" #f0a "},"expect":{"paletteId":null,"hex":"#FF00AA","neutral":false,"source":"custom"}},
+      {"name":"legacy main blue","input":{"color":"#0169cc"},"expect":{"paletteId":null,"hex":"#0169CC","neutral":true,"source":"custom"}},
+      {"name":"empty","input":{"color":""},"expect":{"paletteId":null,"hex":"#18181B","neutral":true,"source":"fallback"}},
+      {"name":"blank","input":{"color":"  "},"expect":{"paletteId":null,"hex":"#18181B","neutral":true,"source":"fallback"}},
+      {"name":"unknown name","input":{"color":"unknown"},"expect":{"paletteId":null,"hex":"#18181B","neutral":false,"source":"fallback"}},
+      {"name":"object member name","input":{"color":"toString"},"expect":{"paletteId":null,"hex":"#18181B","neutral":false,"source":"fallback"}},
+      {"name":"five digits","input":{"color":"#12345"},"expect":{"paletteId":null,"hex":"#18181B","neutral":false,"source":"fallback"}},
+      {"name":"eight digits","input":{"color":"#D6A23FFF"},"expect":{"paletteId":null,"hex":"#18181B","neutral":false,"source":"fallback"}},
+      {"name":"hex without its mark","input":{"color":"D6A23F"},"expect":{"paletteId":null,"hex":"#18181B","neutral":false,"source":"fallback"}},
+      {"name":"not hex digits","input":{"color":"#GGGGGG"},"expect":{"paletteId":null,"hex":"#18181B","neutral":false,"source":"fallback"}},
+      {"name":"wide characters","input":{"color":"#가나"},"expect":{"paletteId":null,"hex":"#18181B","neutral":false,"source":"fallback"}},
+      {"name":"ligatures that upper-case to F","input":{"color":"#ﬀﬀﬀ"},"expect":{"paletteId":null,"hex":"#18181B","neutral":false,"source":"fallback"}}
+    ],
+    "derivedFace": [
+      {"name":"bot id \"bot-1\"","input":{"botId":"bot-1"},"expect":{"shape":"drop","color":"dusk"}},
+      {"name":"bot id \"main\"","input":{"botId":"main"},"expect":{"shape":"drop","color":"ember"}},
+      {"name":"bot id \"a bot\"","input":{"botId":"a bot"},"expect":{"shape":"diamond","color":"ember"}},
+      {"name":"bot id \"고트\"","input":{"botId":"고트"},"expect":{"shape":"tri","color":"dusk"}},
+      {"name":"bot id \"🐐\"","input":{"botId":"🐐"},"expect":{"shape":"drop","color":"slate"}},
+      {"name":"bot id \"\"","input":{"botId":""},"expect":{"shape":"tri","color":"ember"}}
+    ]
+  }
+}

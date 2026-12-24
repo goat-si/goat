@@ -175,22 +175,22 @@ public struct ThreadsTabView: View {
             pendingMissingBranchKey: active ? pendingMissingBranchKey : "inactive",
             hostFetch: hostFetch
         ))
-        .alert(draftToDiscard?.destructiveAlertTitle ?? "Discard draft?", isPresented: Binding(
+        .alert(draftToDiscard?.destructiveAlertTitle ?? GoatL10n.sourceText("Discard draft?", locale: effectiveLocale), isPresented: Binding(
             get: { draftToDiscard != nil }, set: { if !$0 { draftToDiscard = nil } }
         ), presenting: draftToDiscard) { draft in
             Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) {}
-            Button(draft.destructiveActionLabel ?? "Discard", role: .destructive) {
+            Button(draft.destructiveActionLabel ?? GoatL10n.sourceText("Discard", locale: effectiveLocale), role: .destructive) {
                 Task {
                     if let error = await workspace.pendingNewTaskDrafts?.remove(draft) {
                         viewModel.alert = ThreadsAlert(
-                            title: draft.canDelete ? "Could not delete pending task" : "Could not discard draft",
+                            title: draft.canDelete ? GoatL10n.sourceText("Could not delete pending task", locale: effectiveLocale) : GoatL10n.sourceText("Could not discard draft", locale: effectiveLocale),
                             message: error
                         )
                     }
                 }
             }
         } message: { draft in
-            Text(draft.destructiveAlertMessage ?? "“\(draft.title)” will be removed.")
+            Text(draft.destructiveAlertMessage ?? GoatL10n.sourceText("“\(draft.title)” will be removed.", locale: effectiveLocale))
         }
     }
 
@@ -432,7 +432,7 @@ public struct ThreadsTabView: View {
         case .threadsDivider:
             ThreadListSectionLabel(label: GoatL10n.string(.threadsTitle, locale: effectiveLocale))
         case .unsentHeader:
-            ThreadListSectionLabel(label: "Unsent")
+            ThreadListSectionLabel(label: GoatL10n.sourceText("Unsent", locale: effectiveLocale))
         case .pendingLoadError(let message):
             ThreadPendingLoadErrorRow(message: message) {
                 Task { await workspace.pendingNewTaskDrafts?.retryPendingCreations() }
@@ -453,7 +453,7 @@ public struct ThreadsTabView: View {
                 onRetryUpload: draft.canRetryUpload ? {
                     Task {
                         if let error = await pendingList?.retryUpload(draft) {
-                            viewModel.alert = ThreadsAlert(title: "Upload failed", message: error)
+                            viewModel.alert = ThreadsAlert(title: GoatL10n.sourceText("Upload failed", locale: effectiveLocale), message: error)
                         }
                     }
                 } : nil
@@ -751,49 +751,6 @@ private struct ThreadsLiveObservers: ViewModifier {
                 await viewModel.waitForBackTransitionSettleIfNeeded()
                 guard !Task.isCancelled else { return }
                 await workspace.pendingNewTaskDrafts?.loadMissingBranches()
-            }
-    }
-}
-
-private struct ThreadsDialogs: ViewModifier {
-    @Bindable var viewModel: ThreadsViewModel
-    let client: any GoatCoreClientProtocol
-    let refresh: @MainActor () async -> Void
-    @Environment(\.goatPalette) private var palette
-
-    func body(content: Content) -> some View {
-        content
-            .alert(viewModel.alert?.title ?? "", isPresented: Binding(
-                get: { viewModel.alert != nil }, set: { if !$0 { viewModel.alert = nil } }
-            )) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(viewModel.alert?.message ?? "")
-            }
-            .alert("Rename thread", isPresented: Binding(
-                get: { viewModel.renameTarget != nil }, set: { if !$0 { viewModel.renameTarget = nil } }
-            )) {
-                TextField("Rename thread", text: $viewModel.renameText)
-                Button("Cancel", role: .cancel) {}
-                Button("Rename") { Task { await viewModel.commitRename(client: client, refresh: refresh) } }
-            }
-            .confirmationDialog("Delete thread?", isPresented: Binding(
-                get: { viewModel.deleteTarget != nil }, set: { if !$0 { viewModel.deleteTarget = nil } }
-            ), titleVisibility: .visible) {
-                Button("Delete", role: .destructive) { Task { await viewModel.confirmDelete(client: client, refresh: refresh) } }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text(viewModel.deleteTarget.map { viewModel.deletionMessage(for: $0) } ?? "")
-            }
-            .sheet(item: $viewModel.customSnoozeTarget) { thread in
-                ThreadsCustomSnoozeSheet(
-                    onClose: { viewModel.customSnoozeTarget = nil },
-                    onSnooze: { until in
-                        viewModel.customSnoozeTarget = nil
-                        Task { await viewModel.snooze(thread, until: until, client: client, refresh: refresh) }
-                    }
-                )
-                .environment(\.goatPalette, palette)
             }
     }
 }

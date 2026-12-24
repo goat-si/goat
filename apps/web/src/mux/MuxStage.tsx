@@ -2,8 +2,9 @@
 // Drag targets follow the Composer-First Drop Precedence (dropPrecedence.ts): a composer under the pointer wins before any
 // split zone, entering it clears the split preview, and a composer drop only inserts. A zoomed pane hides its siblings
 // with display: none + inert, never unmounting them, so their scroll, drafts and terminals stay exactly as they were.
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import type { MuxNode, MuxPaneNode, MuxSplitNode } from "@goat2/client";
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { adjacentPaneId, MUX_MIN_CHILD_WEIGHT, type MuxNode, type MuxPaneNode, type MuxSplitNode } from "@goat2/client";
+import { HintTooltip } from "../HintTooltip.tsx";
 import { MUX_THREAD_DROP_EVENT, muxThreadDropTargetProps, useThreadDragPoint } from "../surfaces.ts";
 import { LOCAL_HOST_ENVIRONMENT_ID, threadKey as makeThreadKey, threadKeyParts } from "../host/threadIdentity.ts";
 import { useWebT } from "../i18n/index.ts";
@@ -11,6 +12,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import { canSplitPane, hitTestZone, stageMaxPanes, zonePreviewRect, type MuxPaneKind, type MuxRect } from "./dropGeometry.ts";
 import { dropActionFor, nextDragOverlay, NO_DRAG_OVERLAY, resolveMuxDropTarget, type ComposerDropTarget, type MuxDragOverlay, type MuxDropResolvers, type SplitDropTarget } from "./dropPrecedence.ts";
 import { beginMuxDrag, setMuxDropHandler, useMuxDrag, type MuxDragState } from "./muxDrag.ts";
+import { PaneActions } from "./PaneActions.tsx";
 import { PaneTitle } from "./PaneTitle.tsx";
 import { CloseGlyph } from "./muxIcons.tsx";
 import { muxShortcutLabel } from "./muxShortcuts.ts";
@@ -19,6 +21,7 @@ import { spacesStore, useSpaces, type SpacesStore } from "./spacesStore.ts";
 import { shouldUnzoomForDragHover, ZOOM_DRAG_HOVER_UNZOOM_MS, zoomPill } from "./zoom.ts";
 import { narrowStageView, soloPaneId, useStageViewport } from "./narrowStage.ts";
 import { PaneSwitcherStrip } from "./PaneSwitcherStrip.tsx";
+import { previewShare, shareUnitPx, SplitDivider } from "../split/SplitDivider.tsx";
 import "./mux.css";
 
 /** The single view is one pane for the drop geometry. */
@@ -49,6 +52,12 @@ export interface MuxStageProps {
   readonly terminalHeaderExtras?: (entity: TerminalEntity, paneId: string) => ReactNode;
   /** MUX-3: a sticky rename of a terminal pane (double-click its title); null clears it. */
   readonly onRenameTerminal?: (entity: TerminalEntity, title: string | null) => void;
+  /** Renames the thread a chat pane shows (the pane menu's Rename). */
+  readonly onRenameChat?: (threadKey: string, title: string) => void;
+  /** Opens a terminal right of or below a pane (a terminal pane's own folder, a chat pane's thread). */
+  readonly onSplitPane?: (paneId: string, zone: "right" | "bottom") => void;
+  /** A pane swapped places from its menu: its content mounts again, so the app gives it the keyboard focus back. */
+  readonly onPaneMoved?: (paneId: string) => void;
   readonly platform?: string;
   readonly store?: SpacesStore;
 }
@@ -274,6 +283,8 @@ export function MuxStage(props: MuxStageProps) {
   const solo = space ? soloPaneId(space.layoutTree, narrowView) : null;
   const strip = space !== null && narrowView?.mode === "strip" ? narrowView : null;
 
+  const room = viewport === null || viewport.width <= 0 || paneCount < stageMaxPanes(viewport.width, viewport.height);
+
   const overlay = frame.overlay;
   return (
     <div
@@ -300,7 +311,7 @@ export function MuxStage(props: MuxStageProps) {
       onDrop={() => setFrame(NO_FRAME)}
     >
       {singleTerminal ? props.renderTerminal(singleTerminal, SINGLE_PANE_ID, false)
-        : space === null ? props.single : <NodeView node={space.layoutTree.root} space={space} stage={props} store={store} hidden={false} solo={solo} />}
+        : space === null ? props.single : <NodeView node={space.layoutTree.root} space={space} stage={props} store={store} hidden={false} solo={solo} room={room} />}
       {strip !== null && space !== null ? (
         <PaneSwitcherStrip view={strip} onShow={(paneId) => store.focusPane(space.id, paneId)} titleOf={(paneId) => {
           const entity = entityOfContent(spacePanes(space).find((pane) => pane.id === paneId)?.content ?? { kind: "launcher" });
@@ -332,7 +343,7 @@ function SpacesNotice({ store, notice, onShowSingle }: {
       <div className="goat-mux-notice" role="status" data-mux-notice="undo">
         <span>{notice.count === 1 ? t("mux.spaces.dissolved") : t("mux.spaces.dissolvedAll", { count: notice.count })}</span>
         <button type="button" className="goat-mux-ghost" onClick={() => store.undo()}>{t("mux.spaces.undo")}</button>
-        <button type="button" className="goat-mux-icon-button" aria-label={t("mux.spaces.dismiss")} onClick={() => store.dismissNotice()}><CloseGlyph /></button>
+        <button type="button" className="goat2-pane-btn" aria-label={t("mux.spaces.dismiss")} onClick={() => store.dismissNotice()}><CloseGlyph /></button>
       </div>
     );
   }
@@ -343,7 +354,7 @@ function SpacesNotice({ store, notice, onShowSingle }: {
         const result = store.dissolveOldestAndDrop();
         if (result?.outcome === "open_single") onShowSingle(notice.request.entity);
       }}>{t("mux.spaces.capAction")}</button>
-      <button type="button" className="goat-mux-icon-button" aria-label={t("mux.spaces.dismiss")} onClick={() => store.dismissNotice()}><CloseGlyph /></button>
+      <button type="button" className="goat2-pane-btn" aria-label={t("mux.spaces.dismiss")} onClick={() => store.dismissNotice()}><CloseGlyph /></button>
     </div>
   );
 }
@@ -357,15 +368,17 @@ interface NodeViewProps {
   readonly hidden: boolean;
   /** The one pane shown (zoomed, or the narrow strip's pane); null shows every pane. */
   readonly solo: string | null;
+  /** The stage fits one more pane. */
+  readonly room: boolean;
 }
 
 /** Same element tree whether or not a pane is zoomed: the zoom only changes display and inert (zero unmount). */
-function NodeView({ node, space, stage, store, hidden, solo }: NodeViewProps) {
-  if (node.type === "pane") return <PaneView pane={node} space={space} stage={stage} store={store} hidden={hidden || (solo !== null && solo !== node.id)} solo={solo} />;
-  return <SplitView split={node} space={space} stage={stage} store={store} hidden={hidden} solo={solo} />;
+function NodeView({ node, space, stage, store, hidden, solo, room }: NodeViewProps) {
+  if (node.type === "pane") return <PaneView pane={node} space={space} stage={stage} store={store} hidden={hidden || (solo !== null && solo !== node.id)} solo={solo} room={room} />;
+  return <SplitView split={node} space={space} stage={stage} store={store} hidden={hidden} solo={solo} room={room} />;
 }
 
-function SplitView({ split, space, stage, store, hidden, solo }: Omit<NodeViewProps, "node"> & { readonly split: MuxSplitNode }) {
+function SplitView({ split, space, stage, store, hidden, solo, room }: Omit<NodeViewProps, "node"> & { readonly split: MuxSplitNode }) {
   const zoomed = solo;
   const [first, second] = split.children;
   const showFirst = zoomed === null || containsPane(first, zoomed);
@@ -375,11 +388,11 @@ function SplitView({ split, space, stage, store, hidden, solo }: Omit<NodeViewPr
   return (
     <div className="goat-mux-split" data-mux-split={split.id} data-direction={split.direction}>
       <div className="goat-mux-cell" style={cell(showFirst, split.weights[0])} inert={!showFirst || undefined}>
-        <NodeView node={first} space={space} stage={stage} store={store} hidden={hidden || !showFirst} solo={solo} />
+        <NodeView node={first} space={space} stage={stage} store={store} hidden={hidden || !showFirst} solo={solo} room={room} />
       </div>
       <Divider split={split} spaceId={space.id} store={store} hidden={!both} />
       <div className="goat-mux-cell" style={cell(showSecond, split.weights[1])} inert={!showSecond || undefined}>
-        <NodeView node={second} space={space} stage={stage} store={store} hidden={hidden || !showSecond} solo={solo} />
+        <NodeView node={second} space={space} stage={stage} store={store} hidden={hidden || !showSecond} solo={solo} room={room} />
       </div>
     </div>
   );
@@ -387,58 +400,45 @@ function SplitView({ split, space, stage, store, hidden, solo }: Omit<NodeViewPr
 
 function Divider({ split, spaceId, store, hidden }: { readonly split: MuxSplitNode; readonly spaceId: string; readonly store: SpacesStore; readonly hidden: boolean }) {
   const t = useWebT();
-  const [dragging, setDragging] = useState(false);
-  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
-    const container = event.currentTarget.parentElement;
-    if (!container) return;
-    event.preventDefault();
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-    setDragging(true);
-    const box = container.getBoundingClientRect();
-    const horizontal = split.direction === "horizontal";
-    const target = event.currentTarget;
-    const move = (e: PointerEvent) => {
-      const share = horizontal ? (e.clientX - box.left) / box.width : (e.clientY - box.top) / box.height;
-      store.setSplitWeights(spaceId, split.id, [share * 100, 100 - share * 100]);
-    };
-    const up = () => {
-      setDragging(false);
-      target.removeEventListener("pointermove", move);
-      target.removeEventListener("pointerup", up);
-      target.removeEventListener("pointercancel", up);
-    };
-    target.addEventListener("pointermove", move);
-    target.addEventListener("pointerup", up);
-    target.addEventListener("pointercancel", up);
-  };
   return (
-    <div
-      className="goat-mux-divider"
-      role="separator"
-      aria-orientation={split.direction === "horizontal" ? "vertical" : "horizontal"}
-      aria-label={t("mux.pane.divider")}
-      aria-valuenow={Math.round(split.weights[0])}
-      data-mux-divider={split.id}
-      data-dragging={dragging ? "true" : "false"}
-      style={hidden ? { display: "none" } : undefined}
-      onPointerDown={onPointerDown}
-      onDoubleClick={() => store.setSplitWeights(spaceId, split.id, [50, 50])}
+    <SplitDivider
+      line={split.direction === "horizontal" ? "vertical" : "horizontal"}
+      label={t("mux.pane.divider")}
+      value={split.weights[0]}
+      valueText={Math.round(split.weights[0]) + "%"}
+      min={MUX_MIN_CHILD_WEIGHT}
+      max={100 - MUX_MIN_CHILD_WEIGHT}
+      unitPx={shareUnitPx}
+      step={2}
+      largeStep={10}
+      hidden={hidden}
+      onPreview={previewShare}
+      onCommit={(share) => store.setSplitWeights(spaceId, split.id, [share, 100 - share])}
+      onEqualize={() => store.setSplitWeights(spaceId, split.id, [50, 50])}
+      data={{ "data-mux-divider": split.id }}
     />
   );
 }
 
-function PaneView({ pane, space, stage, store, hidden }: Omit<NodeViewProps, "node"> & { readonly pane: MuxPaneNode }) {
+function PaneView({ pane, space, stage, store, hidden, room }: Omit<NodeViewProps, "node"> & { readonly pane: MuxPaneNode }) {
   const t = useWebT();
+  const [renaming, setRenaming] = useState(false);
   const entity = entityOfContent(pane.content);
-  const focused = space.layoutTree.focusedPaneId === pane.id;
-  const pill = space.layoutTree.maximizedPaneId === pane.id ? zoomPill(space.layoutTree) : null;
+  const { layoutTree } = space;
+  const focused = layoutTree.focusedPaneId === pane.id;
+  const zoomed = layoutTree.maximizedPaneId === pane.id;
+  const pill = zoomed ? zoomPill(layoutTree) : null;
+  const platform = stage.platform ?? platformOf();
   const title = entity ? stage.titleOf(entity) : t("mux.pane.missing");
   const offline = entity !== null && stage.machineOffline(entity);
+  const focus = () => { if (!focused) store.focusPane(space.id, pane.id); };
   const detach = () => {
     const result = store.detach(space.id, pane.id);
     if (result.dissolvedTo) stage.onShowSingle(result.dissolvedTo);
   };
+  const rename = entity?.kind === "terminal" ? stage.onRenameTerminal && ((value: string | null) => stage.onRenameTerminal?.(entity, value))
+    : entity?.kind === "chat" ? stage.onRenameChat && ((value: string | null) => { if (value !== null && value !== title) stage.onRenameChat?.(entity.threadKey, value); })
+    : undefined;
   const body = entity === null
     ? <div className="goat-mux-placeholder">{t("mux.pane.missing")}</div>
     : entity.kind === "terminal"
@@ -455,22 +455,55 @@ function PaneView({ pane, space, stage, store, hidden }: Omit<NodeViewProps, "no
       aria-label={title}
       inert={hidden || undefined}
       style={hidden ? { display: "none" } : undefined}
-      onPointerDownCapture={() => { if (!focused) store.focusPane(space.id, pane.id); }}
+      onPointerDownCapture={focus}
+      onFocusCapture={(event) => {
+        // Tab from one pane into the next moves the focus mark. A composer that focuses itself while a Space opens does not.
+        const from = event.relatedTarget;
+        if (from instanceof Element && from.closest("[data-mux-stage]") !== null) focus();
+      }}
     >
       <header
         className="goat-mux-pane-header"
         onPointerDown={(event) => {
-          if (entity === null || (event.target as Element).closest("button")) return;
+          const target = event.target as Element;
+          // The pane menu is a portal: its events bubble here through React without being inside the header.
+          if (entity === null || !event.currentTarget.contains(target) || target.closest("button, input")) return;
           beginMuxDrag(event.nativeEvent, { entity, sourcePaneId: pane.id, label: title });
         }}
       >
-        <PaneTitle title={title} onRename={entity?.kind === "terminal" && stage.onRenameTerminal
-          ? (value) => stage.onRenameTerminal?.(entity, value) : undefined} />
+        <span className="goat2-pane-dot" data-on={focused ? "true" : "false"} aria-hidden="true" />
+        <PaneTitle title={title} onRename={rename} editing={{ on: renaming, set: setRenaming, pencil: entity?.kind === "terminal" }}
+          inputLabel={entity?.kind === "chat" ? t("mux.pane.renameInput") : undefined} />
         {entity?.kind === "terminal" ? stage.terminalHeaderExtras?.(entity, pane.id) : null}
-        {pill ? <span className="goat-mux-zoom-pill" data-mux-zoom-pill="">{t("mux.pane.zoomed", { index: pill.index, total: pill.total, shortcut: muxShortcutLabel("zoom", stage.platform ?? platformOf()) })}</span> : null}
-        <button type="button" className="goat-mux-icon-button" aria-label={t("mux.pane.close", { shortcut: muxShortcutLabel("closePane", stage.platform ?? platformOf()) })} data-mux-pane-close="" onClick={detach}>
-          <CloseGlyph />
-        </button>
+        {pill ? (
+          <HintTooltip label={t("mux.pane.unzoom", { shortcut: muxShortcutLabel("zoom", platform) })} side="bottom">
+            <button type="button" className="goat-mux-zoom-pill" data-mux-zoom-pill="" aria-label={t("mux.pane.zoomed", { index: pill.index, total: pill.total, shortcut: muxShortcutLabel("zoom", platform) })}
+              onClick={() => store.toggleZoom(space.id, pane.id)}>{t("mux.strip.count", { index: pill.index, total: pill.total })}</button>
+          </HintTooltip>
+        ) : null}
+        <PaneActions
+          platform={platform}
+          kind={entity?.kind === "terminal" ? "terminal" : "chat"}
+          quiet={!focused}
+          zoomed={zoomed}
+          room={room}
+          onSplit={entity !== null && stage.onSplitPane ? (zone) => stage.onSplitPane?.(pane.id, zone) : null}
+          onZoom={() => store.toggleZoom(space.id, pane.id)}
+          canSwap={(direction) => adjacentPaneId(layoutTree, pane.id, direction) !== null}
+          onSwap={(direction) => {
+            const other = adjacentPaneId(layoutTree, pane.id, direction);
+            if (other === null) return;
+            store.swapPanes(space.id, pane.id, other);
+            stage.onPaneMoved?.(pane.id);
+          }}
+          onEqualize={() => store.equalize(space.id)}
+          onRename={rename ? () => setRenaming(true) : null}
+          onDissolve={() => {
+            const result = store.dissolve(space.id);
+            if (result.singleEntity) stage.onShowSingle(result.singleEntity);
+          }}
+          onClose={detach}
+        />
       </header>
       <div className="goat-mux-pane-body">{body}</div>
     </section>

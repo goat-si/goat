@@ -6,7 +6,8 @@
 //! - `HC_SOCKET` (non-empty) always wins.
 //! - Top-level `socket` in `herdr-core/config.toml` under `XDG_CONFIG_HOME`, else on Unix
 //!   `<home>/.config`, or on Windows `APPDATA`, else `<USERPROFILE>\AppData\Roaming` (fallback
-//!   `C:\AppData\Roaming`).
+//!   `C:\AppData\Roaming`). GOAT differs here on Unix: it follows the key only to a socket in one of the two
+//!   `herdr-core` folders below, because an agent can write the file and the Vault fence hides only those folders.
 //! - Default Unix socket: `<runtime>/<session>.sock` where runtime is `$XDG_RUNTIME_DIR/herdr-core`,
 //!   then `/run/user/<uid>/herdr-core` when that directory exists, then the session's state directory
 //!   `($XDG_STATE_HOME | ~/.local/state)/herdr-core/<session>`.
@@ -60,13 +61,13 @@ fn core_socket_for(env: &dyn Env, home: &Path, uid: u32, windows: bool) -> PathB
             .join("herdr-core")
             .join("config.toml")
     };
-    if let Some(socket) = std::fs::read_to_string(&config)
-        .ok()
+    let configured = (std::fs::read_to_string(&config).ok())
         .and_then(|text| config_socket(&text))
-    {
-        return PathBuf::from(socket);
-    }
+        .map(PathBuf::from);
     if windows {
+        if let Some(socket) = configured {
+            return socket;
+        }
         let user: String = non_empty("USERNAME")
             .and_then(|s| s.into_string().ok())
             .map(|s| s.chars().filter(char::is_ascii_alphanumeric).collect())
@@ -75,13 +76,27 @@ fn core_socket_for(env: &dyn Env, home: &Path, uid: u32, windows: bool) -> PathB
     }
     let state = non_empty("XDG_STATE_HOME")
         .map_or_else(|| home.join(".local/state"), PathBuf::from)
-        .join("herdr-core")
-        .join(&session);
+        .join("herdr-core");
     let run = non_empty("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
-        .or_else(|| Some(PathBuf::from(format!("/run/user/{uid}"))).filter(|p| p.is_dir()));
-    run.map_or(state, |run| run.join("herdr-core"))
+        .or_else(|| Some(PathBuf::from(format!("/run/user/{uid}"))).filter(|p| p.is_dir()))
+        .map(|run| run.join("herdr-core"));
+    if let Some(socket) = configured {
+        if (run.iter().chain([&state])).any(|folder| is_plain_path_in(&socket, folder)) {
+            return socket;
+        }
+        tracing::warn!(target: "goat2_host_terminal::terminal::service", "the socket in herdr-core's config.toml lies outside its own folders and is not used");
+    }
+    run.unwrap_or_else(|| state.join(&session))
         .join(format!("{session}.sock"))
+}
+
+/// Whether `socket` names something below `folder`, without `..` on the way.
+fn is_plain_path_in(socket: &Path, folder: &Path) -> bool {
+    socket.strip_prefix(folder).is_ok_and(|rest| {
+        let mut parts = rest.components().peekable();
+        parts.peek().is_some() && parts.all(|part| matches!(part, std::path::Component::Normal(_)))
+    })
 }
 
 /// The top-level `socket` key of a herdr-core config.toml. A config that does not parse is ignored, as

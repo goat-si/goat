@@ -62,7 +62,7 @@ extension LiveGoatCoreClientFeedProjection {
                 ),
                 inputAttribution: resolved.attribution,
                 scheduledTaskId: resolved.scheduledTaskId
-            )
+            ).sent(byThread: LiveGoatCoreClientProjections.recordedSender(item, attribution: resolved.attribution, inherited: inherited))
             guard !itemMsg.body.isEmpty || !itemMsg.attachments.isEmpty else { return }
             let intent = Self.projectedUserIntent(item["inputIntent"] as? String ?? item["intent"] as? String)
             entries.append(.message(ThreadFeedMessage(
@@ -263,15 +263,6 @@ extension LiveGoatCoreClientFeedProjection {
             let savedArtifact = Self.parseOutputMetaArtifact(outputMeta, fallbackItemID: id)
             let delegatedChildID = (outputMeta?["threadId"] as? String)?.feedTrimmedNonEmpty
                 ?? ((outputMeta?["thread"] as? [String: Any])?["threadId"] as? String)?.feedTrimmedNonEmpty
-            let turnTargets = lifecycle == .completed
-                ? TurnThreadCardsProjector.targetsFromDynamicTool(
-                    item: item,
-                    itemID: id,
-                    runID: runID,
-                    toolName: name,
-                    outputOmitted: outputOmitted
-                )
-                : []
             let inputObj = (item["input"] as? [String: Any]) ?? (item["arguments"] as? [String: Any])
             let turnThreadCards: [ThreadFeedTurnThreadCard] = (lifecycle == .completed)
                 ? TurnThreadCardsExtractor.parseDynamicToolCards(
@@ -299,7 +290,6 @@ extension LiveGoatCoreClientFeedProjection {
                 outputOmitted: outputOmitted,
                 inputSummarized: inputSummarized,
                 screenCell: screenCell,
-                turnThreadTargets: turnTargets,
                 turnThreadCards: turnThreadCards
             )
             if let calls = ThreadCodeModeCalls(outputMeta: outputMeta) { activity.extras = ThreadFeedActivityExtras(codeCalls: calls) }
@@ -570,17 +560,6 @@ extension LiveGoatCoreClientFeedProjection {
             let label = hostTitle.isEmpty
                 ? (targetMachineName.map { "Started thread on \($0)" } ?? "Started thread")
                 : hostTitle
-            let turnTargets: [ThreadFeedTurnThreadTarget] = targetThreadID.map { tid in
-                [ThreadFeedTurnThreadTarget(
-                    threadID: tid,
-                    title: hostTitle.isEmpty ? nil : hostTitle,
-                    via: .launch,
-                    machineNodeID: targetMachineNodeID,
-                    machineName: targetMachineName,
-                    modelLabel: targetModel,
-                    placed: targetMachineNodeID != nil || targetMachineName != nil
-                )]
-            } ?? []
             let turnThreadCard = TurnThreadCardsExtractor.parseThreadCreatedCard(item: item, hostTitle: hostTitle)
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
@@ -591,7 +570,6 @@ extension LiveGoatCoreClientFeedProjection {
                 notifiedChildThreadID: targetThreadID,
                 targetMachineNodeID: targetMachineNodeID,
                 targetMachineName: targetMachineName,
-                turnThreadTargets: turnTargets,
                 turnThreadCards: turnThreadCard.map { [$0] } ?? []
             )))
 

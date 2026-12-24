@@ -232,7 +232,7 @@
     <string name="b23_conn_scope_header">机器人连接器范围</string>
     <string name="b23_conn_pending_header">待所有者批准</string>
     <string name="b23_conn_installed_header">已安装的连接器 (%1$s)</string>
-    <string name="b23_conn_none_installed">此电脑尚未安装任何连接器。请在 GOAT Desktop 中添加官方 MCP 或 Google Workspace 连接器。</string>
+    <string name="b23_conn_none_installed">此电脑尚未安装任何连接器。请在 GOAT Desktop 中添加官方 MCP 连接器。</string>
     <string name="b23_conn_builtin_header">内置集成</string>
     <string name="b23_conn_manual_oauth">手动 OAuth 回调（备用方式）</string>
     <string name="b23_conn_oauth_state">OAuth state 参数</string>
@@ -346,7 +346,6 @@
     <string name="b23_mach_secondary">次要设备</string>
     <string name="b23_mach_always_on">始终开机的主设备，负责协调你的设备群、移动同步和机器人。</string>
     <string name="b23_mach_update_goat_machine">请更新此设备上的 GOAT。</string>
-    <string name="b23_mach_connect_soon">GOAT Connect · 即将推出。目前请使用 Tailscale 连接。</string>
     <string name="b23_mach_connect_to_manage">请连接此环境以进行管理。</string>
     <string name="b23_mach_no_manage_permission">此连接没有管理该环境的权限。</string>
     <string name="b23_mach_keep_recent">保留最近的工作树</string>

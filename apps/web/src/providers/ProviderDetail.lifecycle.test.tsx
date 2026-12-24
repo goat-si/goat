@@ -621,3 +621,38 @@ describe("ProviderDetail browser sign-in with a terminal fallback (Claude)", () 
     expect(cliButtons).toContain("Reinstall");
   });
 });
+
+describe("ProviderDetail environment variable names", () => {
+  const nameInput = (dom: HTMLElement) => dom.querySelector<HTMLInputElement>('input[aria-label="Variable name"]')!;
+  const type = (input: HTMLInputElement, value: string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const add = (dom: HTMLElement) => Array.from(dom.querySelector("[data-var-name-row]")!.querySelectorAll("button")).find((b) => b.textContent === "Add")!;
+  const hint = (dom: HTMLElement) => dom.querySelector<HTMLElement>("[data-var-name-hint]");
+
+  it.each(["API-KEY", "123_KEY", "MY KEY", "키"])("says which names are valid for %s, and keeps Add off", (name) => {
+    const dom = mountDetail(baseEntry("codex"), makePort(), { openDetails: true });
+    expect(hint(dom)).toBeNull();
+    type(nameInput(dom), name);
+    expect(hint(dom)?.textContent).toBe("Use only letters A–Z, numbers and underscores, and don't start with a number.");
+    expect(nameInput(dom).getAttribute("aria-invalid")).toBe("true");
+    expect(nameInput(dom).getAttribute("aria-describedby")).toBe(hint(dom)!.id);
+    expect(add(dom).disabled).toBe(true);
+  });
+
+  it("shows nothing for a valid or an empty name", async () => {
+    const call = vi.fn().mockResolvedValue({});
+    const dom = mountDetail(baseEntry("codex"), makePort(call), { openDetails: true });
+    type(nameInput(dom), "1KEY");
+    type(nameInput(dom), "_API_KEY2");
+    expect(hint(dom)).toBeNull();
+    expect(nameInput(dom).hasAttribute("aria-invalid")).toBe(false);
+    expect(add(dom).disabled).toBe(false);
+    await act(async () => { add(dom).click(); });
+    expect(call).toHaveBeenCalledWith("goat2.setProviderInstance", expect.objectContaining({ environment: [{ name: "_API_KEY2", value: "", sensitive: true }] }));
+    type(nameInput(dom), "");
+    expect(hint(dom)).toBeNull();
+    expect(add(dom).disabled).toBe(true);
+  });
+});

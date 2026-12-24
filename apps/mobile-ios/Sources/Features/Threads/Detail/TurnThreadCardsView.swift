@@ -25,7 +25,8 @@ public struct ThreadFeedTurnThreadTarget: Identifiable, Sendable, Equatable, Has
     public let placed: Bool
     /// Source tool item ID when output was omitted so `TurnThreadCardsView` can lazily fetch `get_turn_item` for `peerNodeId`/`host`.
     public let pendingSourceItemID: String?
-    public let pendingSourceRunID: String?
+    /// What the turn sent there, and the bot it reached.
+    public let sent: CrossThreadSend?
 
     public var id: String {
         "\(machineNodeID ?? machineName ?? ""):\(threadID)"
@@ -34,83 +35,26 @@ public struct ThreadFeedTurnThreadTarget: Identifiable, Sendable, Equatable, Has
     public init(
         threadID: String, title: String? = nil, via: Via = .launch, machineNodeID: String? = nil,
         machineName: String? = nil, modelLabel: String? = nil, placed: Bool = false,
-        pendingSourceItemID: String? = nil, pendingSourceRunID: String? = nil
+        pendingSourceItemID: String? = nil, sent: CrossThreadSend? = nil
     ) {
         self.threadID = threadID; self.title = title; self.via = via
         self.machineNodeID = machineNodeID; self.machineName = machineName
         self.modelLabel = modelLabel; self.placed = placed
-        self.pendingSourceItemID = pendingSourceItemID; self.pendingSourceRunID = pendingSourceRunID
+        self.pendingSourceItemID = pendingSourceItemID; self.sent = sent
+    }
+
+    init(_ card: ThreadFeedTurnThreadCard) {
+        self.init(
+            threadID: card.threadID, title: card.title, via: card.via == .send ? .send : .launch, machineNodeID: card.nodeID,
+            machineName: card.hostLabel, modelLabel: card.modelLabel, placed: card.placed,
+            pendingSourceItemID: card.pendingSourceItemID, sent: card.sent
+        )
     }
 }
 
 /// Pure RN-parity projector for `TurnThreadCards` (`packages/shared/src/turnThreadTargets.ts` &
 /// `apps/mobile/src/features/threads/turnThreadCards.logic.ts`).
 public enum TurnThreadCardsProjector {
-    private static let launchToolSuffixes: Set<String> = [
-        "thread.launch", "thread_launch", "goat_thread_launch",
-        "create_threads", "goat_ssh_thread_launch", "ssh_thread_launch",
-        "task.create", "task_create", "delegate_task",
-    ]
-    private static let sendToolSuffixes: Set<String> = [
-        "thread.send", "thread_send", "goat_thread_send",
-    ]
-    private static let serverAliases: Set<String> = [
-        "goat", "goatdirect", "goat-direct", "goat_direct", "t3-code", "t3_code", "t3code",
-    ]
-
-    /// Extracts thread targets from a completed `dynamic_tool` item (`thread.launch`, `task.create`, `thread.send`, etc.).
-    public static func targetsFromDynamicTool(
-        item: [String: Any],
-        itemID: String,
-        runID: String?,
-        toolName: String,
-        outputOmitted: Bool
-    ) -> [ThreadFeedTurnThreadTarget] {
-        let rawName = canonicalToolName(toolName, input: item["input"])
-        let via: ThreadFeedTurnThreadTarget.Via
-        if launchToolSuffixes.contains(rawName) { via = .launch }
-        else if sendToolSuffixes.contains(rawName) { via = .send }
-        else { return [] }
-
-        let inputObj = unwrapCallInput(item["input"])
-        let outputMeta = item["outputMeta"] as? [String: Any]
-        let parsedResult = unwrapToolResult(item["output"])
-        let records: [[String: Any]] = (parsedResult as? [String: Any]).map { ($0["threads"] as? [[String: Any]]).flatMap { $0.isEmpty ? nil : $0 } ?? [$0] } ?? []
-        var threadIDs: [String] = []
-        for rec in records {
-            if let tid = nonEmptyString(rec["threadId"]) ?? nonEmptyString((rec["thread"] as? [String: Any])?["threadId"]), !threadIDs.contains(tid) {
-                threadIDs.append(tid)
-            }
-        }
-        if threadIDs.isEmpty {
-            if let metaThreads = outputMeta?["threads"] as? [Any] {
-                for entry in metaThreads {
-                    let tid = (entry as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                        ?? nonEmptyString((entry as? [String: Any])?["threadId"])
-                        ?? nonEmptyString(((entry as? [String: Any])?["thread"] as? [String: Any])?["threadId"])
-                    if let tid, !tid.isEmpty, !threadIDs.contains(tid) { threadIDs.append(tid) }
-                }
-            }
-            if threadIDs.isEmpty,
-               let metaTID = nonEmptyString(outputMeta?["threadId"]) ?? nonEmptyString((outputMeta?["thread"] as? [String: Any])?["threadId"]) {
-                threadIDs.append(metaTID)
-            }
-        }
-        guard !threadIDs.isEmpty else { return [] }
-
-        let first = records.first ?? [:]
-        let nodeID = nonEmptyString(first["peerNodeId"]) ?? nonEmptyString((first["machine"] as? [String: Any])?["nodeId"])
-        let host: String? = (via == .send || nodeID != nil) ? (nonEmptyString(first["host"]) ?? nonEmptyString((first["machine"] as? [String: Any])?["name"])) : nil
-        let title = (via == .send || threadIDs.count > 1) ? nil : (nonEmptyString(inputObj?["title"]) ?? nonEmptyString(first["title"]))
-        let placed = !outputOmitted
-        return threadIDs.map {
-            ThreadFeedTurnThreadTarget(
-                threadID: $0, title: title, via: via, machineNodeID: nodeID, machineName: host,
-                modelLabel: nil, placed: placed, pendingSourceItemID: placed ? nil : itemID, pendingSourceRunID: placed ? nil : runID
-            )
-        }
-    }
-
     /// Collects and deduplicates all child thread targets for `runID` across all entries in the feed
     /// (including folded work), matching RN `collectTurnThreadTargets` (`turnThreadTargets.ts:138-183`).
     public static func targets(
@@ -118,51 +62,19 @@ public enum TurnThreadCardsProjector {
         forRunID runID: String
     ) -> [ThreadFeedTurnThreadTarget] {
         guard !runID.isEmpty else { return [] }
-        var collected: [ThreadFeedTurnThreadTarget] = []
-        for entry in entries {
-            guard case .activity(let act) = entry, act.runID == runID else { continue }
-            var candidates = act.turnThreadTargets
-            if candidates.isEmpty, act.kind == .threadCreated, let tid = nonEmptyString(act.notifiedChildThreadID) {
-                candidates = [ThreadFeedTurnThreadTarget(
-                    threadID: tid,
-                    title: nonEmptyString(act.label),
-                    via: .launch,
-                    machineNodeID: nonEmptyString(act.targetMachineNodeID),
-                    machineName: nonEmptyString(act.targetMachineName),
-                    modelLabel: nonEmptyString(act.detail),
-                    placed: act.targetMachineNodeID != nil || act.targetMachineName != nil
+        let cards = entries.flatMap { entry -> [ThreadFeedTurnThreadCard] in
+            guard case .activity(let activity) = entry, activity.runID == runID else { return [] }
+            if activity.turnThreadCards.isEmpty, activity.kind == .threadCreated, let id = nonEmptyString(activity.notifiedChildThreadID) {
+                return [ThreadFeedTurnThreadCard(
+                    threadID: id, title: nonEmptyString(activity.label), childKind: .subthread,
+                    hostLabel: nonEmptyString(activity.targetMachineName), nodeID: nonEmptyString(activity.targetMachineNodeID),
+                    modelLabel: nonEmptyString(activity.detail),
+                    placed: activity.targetMachineNodeID != nil || activity.targetMachineName != nil
                 )]
             }
-            for next in candidates {
-                if let idx = collected.firstIndex(where: { sameTarget($0, next) }) {
-                    collected[idx] = mergeTargets(collected[idx], next)
-                } else {
-                    collected.append(next)
-                }
-            }
+            return activity.turnThreadCards
         }
-        return collected
-    }
-
-    public static func resolvePendingTarget(_ target: ThreadFeedTurnThreadTarget, fromRawJSON rawJSON: String) -> ThreadFeedTurnThreadTarget? {
-        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return nil }
-        let unwrapped = (root["value"] as? [String: Any]) ?? root
-        let itemObj = (unwrapped["turnItem"] as? [String: Any]) ?? (unwrapped["item"] as? [String: Any]) ?? unwrapped
-        let bodyObj = (itemObj["body"] as? [String: Any]) ?? itemObj
-        if (bodyObj["outputOmitted"] as? Bool) == true || (bodyObj["output_omitted"] as? Bool) == true { return nil }
-        let parsedResult = unwrapToolResult(bodyObj["output"] ?? itemObj["output"])
-        let records: [[String: Any]] = (parsedResult as? [String: Any]).map { ($0["threads"] as? [[String: Any]]).flatMap { $0.isEmpty ? nil : $0 } ?? [$0] } ?? []
-        guard let matched = records.first(where: {
-            (nonEmptyString($0["threadId"]) ?? nonEmptyString(($0["thread"] as? [String: Any])?["threadId"])) == target.threadID
-        }) else { return nil }
-        let nodeID = nonEmptyString(matched["peerNodeId"]) ?? nonEmptyString((matched["machine"] as? [String: Any])?["nodeId"])
-        // RN `turnThreadTargets.ts:102, 196-204`: a local launch names this machine in `host`, so only keep `host` on `send` or remote `peerNodeId`.
-        let host: String? = (target.via == .send || nodeID != nil) ? (nonEmptyString(matched["host"]) ?? nonEmptyString((matched["machine"] as? [String: Any])?["name"])) : nil
-        return ThreadFeedTurnThreadTarget(
-            threadID: target.threadID, title: target.title ?? nonEmptyString(matched["title"]), via: target.via,
-            machineNodeID: nodeID ?? target.machineNodeID, machineName: host ?? target.machineName,
-            modelLabel: target.modelLabel, placed: true, pendingSourceItemID: nil, pendingSourceRunID: nil
-        )
+        return TurnThreadCardsExtractor.deduplicateAndMerge(cards).map(ThreadFeedTurnThreadTarget.init)
     }
 
     /// Computes the thread identifier passed to `onOpenThread` so child threads launched on another machine
@@ -244,95 +156,6 @@ public enum TurnThreadCardsProjector {
 
     // MARK: - Private Helpers
 
-    private static func sameTarget(_ lhs: ThreadFeedTurnThreadTarget, _ rhs: ThreadFeedTurnThreadTarget) -> Bool {
-        guard lhs.threadID == rhs.threadID else { return false }
-        if lhs.placed && rhs.placed {
-            return lhs.machineNodeID == rhs.machineNodeID && lhs.machineName == rhs.machineName
-        }
-        if !lhs.placed && !rhs.placed { return true }
-        let placed = lhs.placed ? lhs : rhs
-        return placed.via == .launch || (placed.machineNodeID == nil && placed.machineName == nil)
-    }
-
-    private static func mergeTargets(_ lhs: ThreadFeedTurnThreadTarget, _ rhs: ThreadFeedTurnThreadTarget) -> ThreadFeedTurnThreadTarget {
-        let placedBy: ThreadFeedTurnThreadTarget? = lhs.placed ? lhs : (rhs.placed ? rhs : nil)
-        let pendingItem = placedBy == nil ? (lhs.pendingSourceItemID ?? rhs.pendingSourceItemID) : nil
-        let pendingRun = placedBy == nil ? (lhs.pendingSourceRunID ?? rhs.pendingSourceRunID) : nil
-        return ThreadFeedTurnThreadTarget(
-            threadID: lhs.threadID,
-            title: lhs.title ?? rhs.title,
-            via: (lhs.via == .launch || rhs.via == .launch) ? .launch : .send,
-            machineNodeID: placedBy?.machineNodeID ?? lhs.machineNodeID ?? rhs.machineNodeID,
-            machineName: placedBy?.machineName ?? lhs.machineName ?? rhs.machineName,
-            modelLabel: lhs.modelLabel ?? rhs.modelLabel,
-            placed: placedBy != nil,
-            pendingSourceItemID: pendingItem,
-            pendingSourceRunID: pendingRun
-        )
-    }
-
-    private static func canonicalToolName(_ rawName: String, input: Any?) -> String {
-        var name = rawName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if name.hasPrefix("run ") { name = String(name.dropFirst(4)).trimmingCharacters(in: .whitespaces) }
-        for mcpPrefix in ["mcp__", "mcp_", "mcp-"] where name.hasPrefix(mcpPrefix) {
-            name = String(name.dropFirst(mcpPrefix.count))
-        }
-        for sep in ["__", ":", "/", " · ", " "] {
-            if let range = name.range(of: sep) {
-                let server = String(name[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
-                if serverAliases.contains(server) {
-                    name = String(name[range.upperBound...]).trimmingCharacters(in: .whitespaces); break
-                }
-            }
-        }
-        for alias in serverAliases {
-            for sep in ["_", "-", "."] where name.hasPrefix("\(alias)\(sep)") {
-                let rest = String(name.dropFirst(alias.count + 1))
-                if rest == "call" || rest.hasSuffix("goat_call") || launchToolSuffixes.contains(rest) || sendToolSuffixes.contains(rest)
-                    || launchToolSuffixes.contains("goat_\(rest)") || sendToolSuffixes.contains("goat_\(rest)") {
-                    name = rest; break
-                }
-            }
-        }
-        if name == "call" || name == "goat.call" || name.hasSuffix("goat_call") {
-            if let rawDict = input as? [String: Any] {
-                if let path = nonEmptyString(rawDict["path"])?.lowercased() ?? nonEmptyString(rawDict["tool"])?.lowercased() { return path }
-                if let argsDict = rawDict["arguments"] as? [String: Any],
-                   let path = nonEmptyString(argsDict["path"])?.lowercased() ?? nonEmptyString(argsDict["tool"])?.lowercased() { return path }
-            }
-        }
-        return name
-    }
-
-    private static func unwrapCallInput(_ raw: Any?) -> [String: Any]? {
-        guard var dict = raw as? [String: Any] else { return nil }
-        if let arguments = dict["arguments"] as? [String: Any] { dict = arguments }
-        if let args = dict["args"] as? [String: Any] { return args }
-        return dict
-    }
-
-    private static func unwrapToolResult(_ raw: Any?, depth: Int = 0) -> Any? {
-        guard depth < 4, let raw else { return nil }
-        if let str = raw as? String {
-            guard let data = str.data(using: .utf8),
-                  let parsed = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
-                return nil
-            }
-            return unwrapToolResult(parsed, depth: depth + 1)
-        }
-        guard let dict = raw as? [String: Any] else { return raw }
-        if let structured = dict["structuredContent"] as? [String: Any] {
-            return unwrapToolResult(structured, depth: depth + 1)
-        }
-        if (dict["status"] as? String) == "ok", let value = dict["value"] {
-            return unwrapToolResult(value, depth: depth + 1)
-        }
-        if let content = dict["content"] as? [[String: Any]], let first = content.first {
-            return unwrapToolResult(first["text"], depth: depth + 1)
-        }
-        return dict
-    }
-
     private static func nonEmptyString(_ raw: Any?) -> String? {
         guard let str = raw as? String else { return nil }
         let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -363,8 +186,36 @@ extension ThreadFeedTurnThreadCard {
         ThreadFeedTurnThreadCard(
             threadID: threadID, title: title, childKind: childKind, via: via, hostLabel: hostLabel, nodeID: nodeID,
             modelLabel: modelLabel, status: status, excerpt: excerpt, placed: placed,
-            pendingSourceItemID: pendingSourceItemID, resolvedScopedThreadID: resolvedScopedThreadID
+            pendingSourceItemID: pendingSourceItemID, resolvedScopedThreadID: resolvedScopedThreadID, sent: sent
         )
+    }
+
+    /// How the card names its thread's machine, best first. One nil means the machine of the thread around it.
+    func machineHints(in context: TurnThreadCardsContext) -> [String?] {
+        guard case .other(let node, let name) = machine(in: context) else { return [nil] }
+        return [node, name].compactMap { $0 }
+    }
+
+    enum Machine: Equatable {
+        case here
+        case other(node: String?, name: String?)
+
+        /// Two computers can have one name, so ids decide whenever both are known.
+        func isSame(as machine: Machine) -> Bool {
+            guard case .other(let node, let name) = self, case .other(let otherNode, let otherName) = machine else { return self == machine }
+            if let node, let otherNode { return node == otherNode }
+            return !Set([node, name].compactMap { $0?.lowercased() }).isDisjoint(with: [otherNode, otherName].compactMap { $0?.lowercased() })
+        }
+    }
+
+    /// The same rule as `openThreadIdentifier`: a name says "here" only when no known id says otherwise.
+    func machine(in context: TurnThreadCardsContext) -> Machine {
+        let node = CrossThreadText.trimmed(nodeID), name = CrossThreadText.trimmed(hostLabel)
+        guard let label = node ?? name else { return .here }
+        let ids = [context.machineNodeID, context.environmentID].compactMap(CrossThreadText.trimmed)
+        let sharesName = name != nil && name?.lowercased() == CrossThreadText.trimmed(context.machineName)?.lowercased()
+        if ids.contains(label) || sharesName && (node == nil || CrossThreadText.trimmed(context.machineNodeID) == nil) { return .here }
+        return .other(node: node, name: name)
     }
 
     /// The thread a tap opens: the listed one, else where the card's machine and the thread around it place it.
@@ -384,7 +235,9 @@ extension TurnThreadCardsExtractor {
         guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return nil }
         let answer = (root["value"] as? [String: Any]) ?? root
         let item = (answer["turnItem"] as? [String: Any]) ?? (answer["item"] as? [String: Any]) ?? answer
-        let output = (item["body"] as? [String: Any])?["output"] ?? item["output"]
+        let body = item["body"] as? [String: Any] ?? item
+        if (body["outputOmitted"] ?? body["output_omitted"]) as? Bool == true { return nil }
+        let output = body["output"] ?? item["output"]
         if let text = output as? String { return text }
         return (output as? [String: Any]).map(LiveGoatCoreClientProjections.encodeJSON)
     }
@@ -398,17 +251,9 @@ extension TurnThreadCardsExtractor {
             ThreadFeedTurnThreadCard(
                 threadID: target.threadID, title: target.title, childKind: .subthread,
                 via: target.via == .send ? .send : .launch, hostLabel: target.machineName, nodeID: target.machineNodeID,
-                modelLabel: target.modelLabel, placed: target.placed, pendingSourceItemID: target.pendingSourceItemID
+                modelLabel: target.modelLabel, placed: target.placed, pendingSourceItemID: target.pendingSourceItemID, sent: target.sent
             )
         }
-    }
-
-    /// The listed title of a thread, also when several listed copies of it leave open which one a card means.
-    static func listedTitle(of threadID: String, in threads: [ThreadSummary]) -> String? {
-        let raw = HostScopedThreadID.rawThreadID(from: threadID)
-        let titles = Set(threads.lazy.filter { HostScopedThreadID.rawThreadID(from: $0.id) == raw }
-            .map { $0.title.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
-        return titles.count == 1 ? titles.first : nil
     }
 }
 

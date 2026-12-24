@@ -2244,8 +2244,10 @@ dependencies = [
  "goat2-host-channels",
  "goat2-host-core",
  "goat2-host-forge",
+ "goat2-host-gateway",
  "goat2-host-kit",
  "goat2-host-memory",
+ "goat2-host-mesh",
  "goat2-host-peer",
  "goat2-host-ports",
  "goat2-host-projects",
@@ -2572,6 +2574,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-general-category",
+ "unicode-normalization",
  "uuid",
  "windows-sys 0.61.2",
 ]
@@ -2731,6 +2734,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -3484,6 +3488,7 @@ dependencies = [
  "goat2-host-checkpoint",
  "goat2-host-core",
  "goat2-host-cua",
+ "goat2-host-device",
  "goat2-host-diagnostics",
  "goat2-host-engines",
  "goat2-host-forge",

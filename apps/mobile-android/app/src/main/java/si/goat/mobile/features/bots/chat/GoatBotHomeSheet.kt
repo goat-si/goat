@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -70,6 +71,7 @@ import si.goat.mobile.features.bots.BotFaceContractBridge
 import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.botAvatarChoice
 import si.goat.mobile.features.bots.botAvatarColor
+import si.goat.mobile.features.bots.readableBotAccent
 import si.goat.mobile.features.bots.validateBotAvatarPath
 import si.goat.mobile.features.media.studio.CachedDecodedMedia
 import si.goat.mobile.features.media.studio.UnifiedMediaCache
@@ -201,7 +203,7 @@ internal fun GoatBotFaceMark(
         avatarImageUrl = avatarImageUrl,
         avatarCrop = avatarCrop,
     )
-    val accent = botAvatarColor(entry)?.let(::Color)
+    val accent = botAvatarColor(entry)?.let { readableBotAccent(Color(it), colors) }
     when (val choice = botAvatarChoice(entry)) {
         is BotAvatarChoice.Shape -> BotDrawnFace(
             choice.value, accent, size, entry.id,
@@ -264,6 +266,8 @@ internal fun GoatBotHomeSheet(
         onDismissRequest = {
             if (peekTask != null) viewModel.closeTaskPeek() else onDismiss()
         },
+        // On the sheet itself, not on its content: a tall sheet ends below the clock, a short one gets no empty space.
+        modifier = Modifier.statusBarsPadding(),
         sheetState = sheetState,
         containerColor = colors.screen,
         contentColor = colors.foreground,

@@ -31,7 +31,6 @@ import si.goat.mobile.features.threads.detail.CrossThreadBot
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
 import si.goat.mobile.features.threads.detail.parseCompactionTurnItem
-import si.goat.mobile.features.threads.detail.parseTurnThreadCardTargets
 import si.goat.mobile.features.threads.detail.parseWireInputIntent
 import si.goat.mobile.features.threads.questionDetails
 import si.goat.mobile.features.threads.responseCapability
@@ -129,7 +128,7 @@ internal object LiveGoatCoreClientItemParser {
                     id = id, kind = ThreadMessageKind.TOOL, authorLabel = "Reasoning", body = "", timestampLabel = timestampLabel,
                     toolCall = ToolCallPayload(
                         toolName = "reasoning", commandOrPath = "",
-                        summary = LiveGoatCoreClientFeedParser.plainLine(text).take(120).ifEmpty { "Reasoning" },
+                        summary = LiveGoatCoreClientFeedParser.thoughtLine(text).ifEmpty { "Reasoning" },
                         outputPreview = text,
                         status = if (item.optBoolean("streaming", false)) ToolCallStatus.RUNNING else ToolCallStatus.SUCCEEDED,
                         durationLabel = durationLabel, itemType = "reasoning",
@@ -329,7 +328,6 @@ internal object LiveGoatCoreClientItemParser {
             ),
             runId = runId,
             createdAtEpochMs = tsMs,
-            threadCardTargets = parseTurnThreadCardTargets(item, "todo_list"),
         )
     }
 

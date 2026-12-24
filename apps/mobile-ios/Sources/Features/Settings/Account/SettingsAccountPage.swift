@@ -86,19 +86,19 @@ public struct SettingsAccountPage: View {
                     .listRowBackground(palette.card.color)
                 } header: {
                     sectionHeader(
-                        GoatL10n.isKoreanLocale(effectiveLocale) ? "계정 삭제 복구" : "Deletion recovery"
+                        GoatL10n.sourceText("Deletion recovery", ko: "계정 삭제 복구", locale: effectiveLocale)
                     )
                 }
             }
             if let deleted = model.deletedNotice {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Account deleted")
+                        Text(GoatL10n.sourceText("Account deleted"))
                             .font(.body.weight(.semibold))
                             .foregroundStyle(palette.foreground.color)
                         Text(deleted.meshStillBound
-                             ? "Your cloud account was deleted, but this mesh is still locally bound. Use Finish unbinding mesh below."
-                             : "Your GOAT Cloud account and relay entitlement have been deleted.")
+                             ? GoatL10n.sourceText("Your cloud account was deleted, but this mesh is still locally bound. Use Finish unbinding mesh below.")
+                             : GoatL10n.sourceText("Your GOAT Cloud account and relay entitlement have been deleted."))
                             .font(.subheadline)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .fixedSize(horizontal: false, vertical: true)
@@ -371,8 +371,8 @@ public struct SettingsAccountPage: View {
                                     .foregroundStyle(palette.danger.color)
                                     .frame(width: 24)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("Delete account").font(.body.weight(.semibold)).foregroundStyle(palette.danger.color)
-                                    Text("Permanently delete your GOAT Cloud account, relay access, and bindings.")
+                                    Text(GoatL10n.sourceText("Delete account")).font(.body.weight(.semibold)).foregroundStyle(palette.danger.color)
+                                    Text(GoatL10n.sourceText("Permanently delete your GOAT Cloud account, relay access, and bindings."))
                                         .font(.caption)
                                         .foregroundStyle(palette.foregroundMuted.color)
                                         .fixedSize(horizontal: false, vertical: true)
@@ -386,11 +386,11 @@ public struct SettingsAccountPage: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(model.refreshDisabled)
-                        .accessibilityLabel("Delete account")
+                        .accessibilityLabel(GoatL10n.sourceText("Delete account"))
                         .listRowBackground(palette.card.color)
                     }
                 } header: {
-                    sectionHeader("Danger zone")
+                    sectionHeader(GoatL10n.sourceText("Danger zone"))
                 }
             }
         }
@@ -401,23 +401,23 @@ public struct SettingsAccountPage: View {
         .scrollContentBackground(.hidden)
         .background(palette.screen.color)
         .navigationTitle(SettingsRouteName.settingsAccount.localizedTitle(locale: effectiveLocale))
-        .alert(model.signOutPrompt?.title ?? "", isPresented: signOutPresented) {
-            Button(localizedAlertTitle(model.signOutPrompt?.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelSignOut() }
-            Button(localizedAlertTitle(model.signOutPrompt?.confirmTitle, fallback: .settingsSignOut), role: .destructive) { Task { await model.confirmSignOut() } }
-        } message: {
-            Text(model.signOutPrompt?.message ?? "")
+        .alert(model.signOutPrompt?.title ?? "", isPresented: signOutPresented, presenting: model.signOutPrompt) { prompt in
+            Button(localizedAlertTitle(prompt.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelSignOut() }
+            Button(localizedAlertTitle(prompt.confirmTitle, fallback: .settingsSignOut), role: .destructive) { Task { await model.confirmSignOut(prompt) } }
+        } message: { prompt in
+            Text(prompt.message)
         }
-        .alert(model.unbindPrompt?.title ?? "", isPresented: unbindPresented) {
-            Button(localizedAlertTitle(model.unbindPrompt?.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelUnbind() }
-            Button(model.unbindPrompt?.confirmTitle ?? "Unbind mesh", role: .destructive) { Task { await model.confirmUnbind() } }
-        } message: {
-            Text(model.unbindPrompt?.message ?? "")
+        .alert(model.unbindPrompt?.title ?? "", isPresented: unbindPresented, presenting: model.unbindPrompt) { prompt in
+            Button(localizedAlertTitle(prompt.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelUnbind() }
+            Button(prompt.confirmTitle, role: .destructive) { Task { await model.confirmUnbind(prompt) } }
+        } message: { prompt in
+            Text(prompt.message)
         }
-        .alert(model.meshDevices?.confirm?.title ?? "", isPresented: meshPresented) {
-            Button(localizedAlertTitle(model.meshDevices?.confirm?.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelMeshRevoke() }
-            Button(model.meshDevices?.confirm?.confirmTitle ?? "Revoke", role: .destructive) { Task { await model.confirmMeshRevoke() } }
-        } message: {
-            Text(model.meshDevices?.confirm?.message ?? "")
+        .alert(model.meshDevices?.confirm?.title ?? "", isPresented: meshPresented, presenting: model.meshDevices?.confirm) { prompt in
+            Button(localizedAlertTitle(prompt.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelMeshRevoke() }
+            Button(prompt.confirmTitle, role: .destructive) { Task { await model.confirmMeshRevoke(prompt) } }
+        } message: { prompt in
+            Text(prompt.message)
         }
         .task { await model.load() }
     }

@@ -559,7 +559,7 @@ public struct ThreadDetailView: View {
 
     private var deliveryContext: ThreadDeliveryContext {
         ThreadDeliveryContext(
-            resolveThread: viewModel.resolveDeliveryThread,
+            resolveThread: viewModel.resolveNamedDeliveryThread,
             boardID: chrome.snapshot.board?.boardID,
             openBoard: composerBoardOpener
         )

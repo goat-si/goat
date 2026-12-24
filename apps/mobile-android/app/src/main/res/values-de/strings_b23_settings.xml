@@ -232,7 +232,7 @@
     <string name="b23_conn_scope_header">CONNECTOR-BEREICH DES BOTS</string>
     <string name="b23_conn_pending_header">AUSSTEHENDE FREIGABEN DES INHABERS</string>
     <string name="b23_conn_installed_header">INSTALLIERTE CONNECTORS (%1$s)</string>
-    <string name="b23_conn_none_installed">Auf diesem Computer sind noch keine Connectors installiert. Füge offizielle MCP- oder Google-Workspace-Connectors in GOAT Desktop hinzu.</string>
+    <string name="b23_conn_none_installed">Auf diesem Computer sind noch keine Connectors installiert. Füge offizielle MCP-Connectors in GOAT Desktop hinzu.</string>
     <string name="b23_conn_builtin_header">INTEGRIERTE INTEGRATIONEN</string>
     <string name="b23_conn_manual_oauth">OAuth-Callback manuell nachholen</string>
     <string name="b23_conn_oauth_state">OAuth-State</string>
@@ -346,7 +346,6 @@
     <string name="b23_mach_secondary">Sekundäres Gerät</string>
     <string name="b23_mach_always_on">Dauerhaft eingeschaltetes Hauptgerät, das deine Flotte, die mobile Synchronisierung und deine Bots koordiniert.</string>
     <string name="b23_mach_update_goat_machine">Aktualisiere GOAT auf diesem Gerät.</string>
-    <string name="b23_mach_connect_soon">GOAT Connect · Demnächst verfügbar. Verbinde dich vorerst mit Tailscale.</string>
     <string name="b23_mach_connect_to_manage">Verbinde diese Umgebung, um sie zu verwalten.</string>
     <string name="b23_mach_no_manage_permission">Diese Verbindung darf die Umgebung nicht verwalten.</string>
     <string name="b23_mach_keep_recent">Neueste Worktrees behalten</string>

@@ -61,6 +61,17 @@ pub(super) async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
         .map_err(|e| format!("response line was not valid UTF-8: {e}"))
 }
 
+/// Why a helper request gave no result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServiceCallError {
+    /// Nothing was written to the helper.
+    NotSent(String),
+    /// The helper answered with this error.
+    Refused { code: String, message: String },
+    /// The request was written, at least in part, and no answer to it came back.
+    NoAnswer(String),
+}
+
 /// Live stdio JSON-RPC connection to a single service-mode helper process.
 pub(super) struct HelperServiceClient {
     pub(super) executable: PathBuf,
@@ -247,8 +258,27 @@ impl HelperServiceClient {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, String> {
+        self.request_checked(method, params, timeout)
+            .await
+            .map_err(|error| match error {
+                ServiceCallError::NotSent(message) | ServiceCallError::NoAnswer(message) => message,
+                ServiceCallError::Refused { code, message } => {
+                    format!("{method} failed: {code}: {message}")
+                }
+            })
+    }
+
+    /// [Self::request_with_timeout], saying whether the helper can have acted on a failed request.
+    pub(super) async fn request_checked(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, ServiceCallError> {
         if self.is_invalidated() {
-            return Err(format!("shared helper client invalidated before {method}"));
+            return Err(ServiceCallError::NotSent(format!(
+                "shared helper client invalidated before {method}"
+            )));
         }
         self.next_id = self.next_id.saturating_add(1);
         let req_id = format!("svc-{}", self.next_id);
@@ -264,29 +294,27 @@ impl HelperServiceClient {
         let mut in_flight =
             InFlightRpcGuard::arm(self.invalidated.clone(), self.service_alive.clone());
         let outcome = tokio::time::timeout_at(deadline, async {
-            let stdin = self
-                .stdin
-                .as_mut()
-                .ok_or_else(|| (true, format!("shared helper stdin closed before {method}")))?;
-            stdin
-                .write_all(payload.as_bytes())
-                .await
-                .map_err(|e| (true, format!("shared helper write {method}: {e}")))?;
-            stdin
-                .flush()
-                .await
-                .map_err(|e| (true, format!("shared helper flush {method}: {e}")))?;
+            let stdin = self.stdin.as_mut().ok_or_else(|| {
+                ServiceCallError::NoAnswer(format!("shared helper stdin closed before {method}"))
+            })?;
+            stdin.write_all(payload.as_bytes()).await.map_err(|e| {
+                ServiceCallError::NoAnswer(format!("shared helper write {method}: {e}"))
+            })?;
+            stdin.flush().await.map_err(|e| {
+                ServiceCallError::NoAnswer(format!("shared helper flush {method}: {e}"))
+            })?;
             loop {
                 let raw = match read_bounded_line(&mut self.stdout, MAX_LINE).await {
                     Ok(Some(line)) => line,
                     Ok(None) => {
-                        return Err((
-                            true,
-                            format!("shared helper closed stdout while awaiting {method}"),
-                        ));
+                        return Err(ServiceCallError::NoAnswer(format!(
+                            "shared helper closed stdout while awaiting {method}"
+                        )));
                     }
                     Err(e) => {
-                        return Err((true, format!("shared helper read {method}: {e}")));
+                        return Err(ServiceCallError::NoAnswer(format!(
+                            "shared helper read {method}: {e}"
+                        )));
                     }
                 };
                 let Ok(value) = serde_json::from_str::<Value>(raw.trim()) else {
@@ -297,12 +325,16 @@ impl HelperServiceClient {
                     continue;
                 }
                 if let Some(err) = value.get("error") {
-                    let msg = err
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("helper service error");
-                    // Structured JSON-RPC error keeps stream framing intact (do not invalidate).
-                    return Err((false, format!("{method} failed: {msg}")));
+                    let text = |key: &str, missing: &str| {
+                        err.get(key)
+                            .and_then(Value::as_str)
+                            .unwrap_or(missing)
+                            .to_owned()
+                    };
+                    return Err(ServiceCallError::Refused {
+                        code: text("code", "unknown"),
+                        message: text("message", "helper service error"),
+                    });
                 }
                 return Ok(value.get("result").cloned().unwrap_or(Value::Null));
             }
@@ -313,16 +345,19 @@ impl HelperServiceClient {
                 in_flight.disarm();
                 Ok(val)
             }
-            Ok(Err((fatal, msg))) => {
-                if !fatal {
+            Ok(Err(error)) => {
+                // Structured JSON-RPC error keeps stream framing intact (do not invalidate).
+                if matches!(error, ServiceCallError::Refused { .. }) {
                     in_flight.disarm();
                 }
-                Err(msg)
+                Err(error)
             }
             Err(_) => {
                 // Keep `in_flight` armed so dropping it invalidates the client and prevents a late
                 // reply from desynchronizing subsequent RPCs.
-                Err(format!("shared helper RPC {method} timed out"))
+                Err(ServiceCallError::NoAnswer(format!(
+                    "shared helper RPC {method} timed out"
+                )))
             }
         }
     }

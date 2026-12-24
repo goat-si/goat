@@ -8,8 +8,13 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 mod sources;
+mod watches;
 pub use sources::{
     ProactiveChannelAddedBy, ProactiveSourceKind, ProactiveSourcesSettings, ProactiveWatchedChannel,
+};
+pub use watches::{
+    MAX_PROACTIVE_WATCH_TERM_CHARS, MAX_PROACTIVE_WATCH_TERMS, MAX_PROACTIVE_WATCHES,
+    MAX_PROACTIVE_WEB_WATCHES, ProactiveItemWatch, ProactiveWatchKind, ProactiveWatchRule,
 };
 
 /// Default local wall-clock time for the Morning Briefing (`"08:30"`).
@@ -189,7 +194,8 @@ impl ProactiveBotSettings {
 
     /// These settings as the next state after `before`. A client sends the whole object and may not
     /// know every field, so details it left out stay, a channel that left a list is remembered as
-    /// removed, and a changed list or a source switched off counts as a choice.
+    /// removed, and a changed list or a source switched off counts as a choice. The watch rules always stay
+    /// as they were: they change one by one, never with a whole, possibly old, object.
     pub fn following(self, before: &Self) -> Self {
         let mut next = self.normalized();
         let was = &before.sources;
@@ -224,6 +230,7 @@ impl ProactiveBotSettings {
         next.sources.channels_chosen = chosen;
         next.sources.channels.extend(was.channels.iter().cloned());
         next.sources.settle_channels();
+        next.sources.watches = was.watches.clone();
         next
     }
 
@@ -430,6 +437,10 @@ pub struct ProactiveBriefingItem {
     pub draft_id: Option<String>,
     /// Short explanation shown in the Provenance Drawer ("Why this surfaced").
     pub why_surfaced: String,
+    /// The watch rule that found it, when only a rule did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub watch: Option<ProactiveItemWatch>,
 }
 
 /// Transparent receipt explaining why a briefing fired and what it covered.
@@ -612,6 +623,27 @@ pub enum ProactiveAction {
         source_id: String,
         muted: bool,
     },
+    /// Starts to look out for words in the watched channels, or for news at a web address.
+    AddWatch {
+        #[serde(default)]
+        terms: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        url: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(optional, as = "Option<Vec<String>>")]
+        channels: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional, type = "number")]
+        expires_at_ms: Option<i64>,
+    },
+    SetWatchMuted {
+        watch_id: String,
+        muted: bool,
+    },
+    RemoveWatch {
+        watch_id: String,
+    },
     PrepareDraftSend {
         draft_id: String,
     },
@@ -680,6 +712,21 @@ impl fmt::Debug for ProactiveAction {
                 .field("kind", kind)
                 .field("source_id", source_id)
                 .field("muted", muted)
+                .finish(),
+            // What a person watches is theirs: no words or address in a log.
+            Self::AddWatch { terms, url, .. } => f
+                .debug_struct("AddWatch")
+                .field("terms", &terms.len())
+                .field("web", &url.is_some())
+                .finish_non_exhaustive(),
+            Self::SetWatchMuted { watch_id, muted } => f
+                .debug_struct("SetWatchMuted")
+                .field("watch_id", watch_id)
+                .field("muted", muted)
+                .finish(),
+            Self::RemoveWatch { watch_id } => f
+                .debug_struct("RemoveWatch")
+                .field("watch_id", watch_id)
                 .finish(),
             Self::PrepareDraftSend { draft_id } => f
                 .debug_struct("PrepareDraftSend")

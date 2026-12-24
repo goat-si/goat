@@ -611,7 +611,11 @@ pub fn project_inbox_item(item_json: &str) -> Result<ProjectedInboxItem, FeedPro
     let obj = val
         .as_object()
         .ok_or_else(|| FeedProjectionError::InvalidJson("expected JSON object".into()))?;
+    Ok(project_inbox_object(obj))
+}
 
+/// [project_inbox_item] for an item that is already read.
+pub(crate) fn project_inbox_object(obj: &serde_json::Map<String, Value>) -> ProjectedInboxItem {
     let id = obj
         .get("id")
         .and_then(Value::as_str)
@@ -754,7 +758,7 @@ pub fn project_inbox_item(item_json: &str) -> Result<ProjectedInboxItem, FeedPro
         && !matches!(kind, ProjectedRequestKind::UsageLimit);
     let should_open_thread_instead = !is_live_answerable;
 
-    Ok(ProjectedInboxItem {
+    ProjectedInboxItem {
         id,
         thread_id,
         request_id,
@@ -765,5 +769,5 @@ pub fn project_inbox_item(item_json: &str) -> Result<ProjectedInboxItem, FeedPro
         allow_custom_answer,
         handoff_target_kind,
         summary,
-    })
+    }
 }

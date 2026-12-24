@@ -3,7 +3,11 @@
 import { useRef, useState, useSyncExternalStore } from "react";
 import type { MachineRef, SecretRequestAnswer } from "@goat2/contracts-rs";
 import { threadKey, threadKeyParts } from "@goat2/client";
-import { readSecretRouteTrust } from "@goat2/client/secret-request-extras";
+import {
+  readSecretRequestExtras,
+  readSecretRouteTrust,
+  type SecretRequestExtras,
+} from "@goat2/client/secret-request-extras";
 import {
   believableRouteTrust,
   canonicalSecretOrigin,
@@ -114,8 +118,17 @@ function supportedBefore(client: HostClient | null, machine: MachineRef | undefi
   return seen.has(CONNECTED_HOST) || (machine !== undefined && seen.has(machine.nodeId));
 }
 
-/** Asks how a value would travel. The reply is not typed yet, so nothing in it is trusted before it is read. */
-async function openSecretIntake(client: HostClient, target: SecretRequestTarget): Promise<SecretRouteState> {
+/** Saved items that this device may pick from. The host sends them only here, because agents can read the request. */
+export type OfferedVaultItems = Pick<SecretRequestExtras, "vaultChoices" | "vaultSkip">;
+
+interface IntakeAnswer {
+  readonly route: SecretRouteState;
+  readonly items: OfferedVaultItems | null;
+}
+
+/** Asks how a value would travel, and which saved items fit. Nothing in the reply is trusted before it is read. */
+async function openSecretIntake(client: HostClient, target: SecretRequestTarget): Promise<IntakeAnswer> {
+  const failed: IntakeAnswer = { route: { type: "failed" }, items: null };
   try {
     const result = await client.command({
       type: "open_secret_intake",
@@ -124,18 +137,22 @@ async function openSecretIntake(client: HostClient, target: SecretRequestTarget)
       ...(target.machine ? { machine: target.machine } : {}),
     } as unknown as CommandBody);
     const reply: unknown = result.ok ? result.value : null;
-    if (!isRecord(reply)) return { type: "failed" };
+    if (!isRecord(reply)) return failed;
     const intake = reply.secretIntake;
     const trust = isRecord(intake) ? readSecretRouteTrust(intake.routeTrust, target.machine?.name ?? "") : null;
-    if (trust === null) return { type: "failed" };
+    if (trust === null) return failed;
     if (target.machine) rememberSupport(client, target.machine.nodeId);
     if (isRecord(intake) && offerNamesOtherSite(intake.offer, target.siteOrigin)) {
-      return { type: "failed", originConflict: true };
+      return { route: { type: "failed", originConflict: true }, items: null };
     }
     const viewer = { forwarded: target.machine !== undefined, hostOnThisDevice: readConnectedHost().onThisDevice };
-    return { type: "reported", trust: believableRouteTrust(trust, viewer) };
+    const { vaultChoices, vaultSkip } = readSecretRequestExtras(intake);
+    return {
+      route: { type: "reported", trust: believableRouteTrust(trust, viewer) },
+      items: { vaultChoices, vaultSkip },
+    };
   } catch {
-    return { type: "failed" };
+    return failed;
   }
 }
 
@@ -143,6 +160,7 @@ async function openSecretIntake(client: HostClient, target: SecretRequestTarget)
 interface RouteCheck {
   readonly subscribe: Subscribe;
   readonly read: () => SecretRouteState | null;
+  readonly readItems: () => OfferedVaultItems | null;
   readonly run: () => Promise<SecretRouteState>;
 }
 
@@ -160,6 +178,7 @@ function routeCheckFor(client: HostClient, target: SecretRequestTarget): RouteCh
   if (known) return known;
   const listeners = new Set<() => void>();
   let route: SecretRouteState | null = null;
+  let items: OfferedVaultItems | null = null;
   let latest = 0;
   const run = async () => {
     latest += 1;
@@ -167,14 +186,16 @@ function routeCheckFor(client: HostClient, target: SecretRequestTarget): RouteCh
     const answer = await openSecretIntake(client, target);
     // An earlier question can be answered late. Only the newest answer is shown.
     if (turn === latest) {
-      route = answer;
+      route = answer.route;
+      items = answer.items;
       for (const listener of listeners) listener();
     }
-    return answer;
+    return answer.route;
   };
   const check: RouteCheck = {
     run,
     read: () => route,
+    readItems: () => items,
     subscribe: (listener) => {
       listeners.add(listener);
       if (listeners.size === 1) {
@@ -187,6 +208,7 @@ function routeCheckFor(client: HostClient, target: SecretRequestTarget): RouteCh
         // The next card asks again, also after a lost connection.
         latest += 1;
         route = null;
+        items = null;
       };
     },
   };
@@ -340,6 +362,8 @@ export interface SecretRequestActions {
   readonly originConflict: boolean;
   /** The vault of the machine that asked can take a new value. */
   readonly canSave: boolean;
+  /** Saved items for this request. Null while the host has not said. */
+  readonly vaultItems: OfferedVaultItems | null;
   readonly trustHub: () => void;
   /** Present when the check failed and can be tried again. */
   readonly retryRoute: (() => void) | null;
@@ -382,6 +406,7 @@ export function useSecretRequestActions(input: {
   const checkKey = targetKey(target);
   const check = client && support?.intake === true && active ? routeCheckFor(client, target) : null;
   const reported = useSyncExternalStore(check?.subscribe ?? noSubscribe, check?.read ?? readNothing, readNothing);
+  const vaultItems = useSyncExternalStore(check?.subscribe ?? noSubscribe, check?.readItems ?? readNothing, readNothing);
   const [trustedKey, setTrustedKey] = useState<string | null>(null);
   const [changedKey, setChangedKey] = useState<string | null>(null);
   const [settling, setSettling] = useState(false);
@@ -437,6 +462,7 @@ export function useSecretRequestActions(input: {
     connectedHost,
     originConflict,
     canSave: support !== null && support.vault && (machine === undefined || support.remoteVault),
+    vaultItems,
     trustHub: () => setTrustedKey(checkKey),
     retryRoute: check && !originConflict && route.type === "failed" ? () => void check.run() : null,
     send,

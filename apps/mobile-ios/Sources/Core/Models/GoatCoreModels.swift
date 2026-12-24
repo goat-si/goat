@@ -329,8 +329,12 @@ public struct BotRosterItem: Identifiable, Sendable, Equatable, Hashable {
     public let latestAnswerExcerpt: String?
     /// The bot's configured face preset, color, emoji, or custom avatar image (`BotProfile.face`).
     public let face: BotFaceDescriptor?
+    /// Every chat of the bot by raw thread id, its session thread first.
+    public var chatThreadIDs: [String] = []
     /// What the face says about the bot's conversation and workers. Nil when the computer did not send it.
     public internal(set) var faceFacts: BotFaceFacts?
+    /// Whether its computer calls it the main bot. Nil when a saved roster does not say.
+    public var isMain: Bool?
 
     public init(
         id: String,

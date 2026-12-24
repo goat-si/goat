@@ -1,9 +1,4 @@
 import SwiftUI
-#if canImport(UIKit)
-import UIKit
-#elseif canImport(AppKit)
-import AppKit
-#endif
 
 /// RN `GoatImageViewerController.swift:10-12,122-181,525-535`: zoom, pan and swipe to close.
 struct FullScreenFileImage: View {
@@ -31,14 +26,10 @@ struct FullScreenFileImage: View {
         }
     }
 
-    @ViewBuilder private func image(_ data: Data) -> some View {
-        #if canImport(UIKit)
-        if let image = UIImage(data: data) { zoomable(Image(uiImage: image)) }
-        else { failure("The image could not be rendered.") }
-        #elseif canImport(AppKit)
-        if let image = NSImage(data: data) { zoomable(Image(nsImage: image)) }
-        else { failure("The image could not be rendered.") }
-        #endif
+    /// Every pixel is kept, because the picture can be zoomed to five times its size.
+    private func image(_ data: Data) -> some View {
+        GoatOffMainImage(data: data, size: .full) { zoomable($0) } failed: { failure("The image could not be rendered.") }
+            .tint(.white)
     }
 
     private func zoomable(_ image: Image) -> some View {
@@ -69,5 +60,34 @@ struct FullScreenFileImage: View {
             Text(message)
             Button("Retry image", action: retry)
         }.padding()
+    }
+}
+
+/// A picture that is decoded off the main thread. The one on screen stays while the same bytes are decoded at another size.
+struct GoatOffMainImage<Loaded: View, Failed: View>: View {
+    private struct Request: Equatable {
+        let data: Data
+        let size: GoatPictureSize
+    }
+
+    let data: Data
+    let size: GoatPictureSize
+    @ViewBuilder let loaded: (Image) -> Loaded
+    @ViewBuilder let failed: () -> Failed
+    @State private var shown: (data: Data, image: GoatCachedImage?)?
+
+    var body: some View {
+        Group {
+            if let shown, shown.data == data {
+                if let image = shown.image { loaded(image.swiftUIImage) } else { failed() }
+            } else {
+                ProgressView()
+            }
+        }
+        .task(id: Request(data: data, size: size)) {
+            let image = await GoatImageCache.shared.decode(data: data, maxPixelDimension: size.longerSide(of: data))
+            guard !Task.isCancelled else { return }
+            shown = (data, image)
+        }
     }
 }

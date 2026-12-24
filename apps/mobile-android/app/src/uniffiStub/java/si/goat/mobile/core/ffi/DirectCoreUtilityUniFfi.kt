@@ -1,6 +1,7 @@
 package si.goat.mobile.core.ffi
 
 import si.goat.mobile.designsystem.theme.RustMobileThemePaletteTokens
+import si.goat.mobile.features.bots.BotPaletteColor
 import si.goat.mobile.features.bots.RustDerivedBotFace
 
 /**
@@ -21,7 +22,9 @@ internal object DirectCoreUtilityUniFfi {
     fun legacyThreadBaselineScopeKey(environmentId: String, threadId: String): String? = null
     fun validateBotAvatarPath(path: String): AvatarPathResult? = null
     fun isValidBotAvatarPath(path: String): Boolean? = null
-    fun deriveBotFace(botId: String): RustDerivedBotFace? = null
+    fun deriveBotFace(botId: String): RustDerivedBotFace = BotFaceStandIn.derive(botId)
+    fun botColorPalette(): List<BotPaletteColor> = BotFaceStandIn.palette
+    fun botColorHex(raw: String?): String? = BotFaceStandIn.hexOf(raw)
     fun penForgetPaths(): Boolean = false
     fun penRetireTunnels(): Int? = null
     fun normalizeMobileThemeId(rawId: String): String? = null

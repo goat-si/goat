@@ -10,6 +10,8 @@ export interface FileChooserSession {
   readonly send: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
   /** Always sends to the top-level WebContents CDP target (for Page.setInterceptFileChooserDialog & viewport mouse events). */
   readonly sendMain?: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+  /** Never refused, also when the agent just lost the tab: undoes what the helper itself pressed or switched on, nothing else. */
+  readonly letGo?: { readonly send: (method: string, params?: Record<string, unknown>) => Promise<unknown>; readonly sendMain: (method: string, params?: Record<string, unknown>) => Promise<unknown> };
   readonly onMessage?: (listener: (event: unknown, method: string, params: unknown, sessionId?: string) => void) => void;
   readonly offMessage?: (listener: (event: unknown, method: string, params: unknown, sessionId?: string) => void) => void;
   readonly runAsAgentInput?: <T>(opts: { readonly kind: "pointer" | "key" }, fn: () => Promise<T>) => Promise<T>;
@@ -180,6 +182,8 @@ export async function uploadViaFileChooserIntercept(
     const inFrame = triggerFrameId !== undefined ? { frameId: triggerFrameId } : {};
     const probe = async (point: { readonly x: number; readonly y: number }): Promise<string> => {
       const state = await probeClickTargetAcrossFrames(sendFor, { backendNodeId: triggerBackendNodeId, ...inFrame }, point);
+      // A label opens no chooser for a checkbox, so it counts as covering here.
+      if (state === "via_label") return "occluded";
       if (state !== "occluded") return state;
       // Styled upload buttons often sit under a transparent file input. A click there opens the same chooser, so the
       // input is tested in the button's place: a dialog over both still counts as covering.
@@ -262,8 +266,10 @@ export async function uploadViaFileChooserIntercept(
     try {
       // A frame's own target reports Page.fileChooserOpened only once its Page domain is on.
       if (triggerFrameId !== undefined) await session.send("Page.enable", {});
-      for (const send of triggerFrameId !== undefined ? [mainSend, session.send] : [mainSend]) {
-        armed.push(send);
+      const releaseMain = session.letGo?.sendMain ?? mainSend;
+      const releaseFrame = session.letGo?.send ?? session.send;
+      for (const [send, release] of triggerFrameId !== undefined ? [[mainSend, releaseMain], [session.send, releaseFrame]] as const : [[mainSend, releaseMain]] as const) {
+        armed.push(release);
         await send("Page.setInterceptFileChooserDialog", { enabled: true });
       }
       const clickCenter = center;
@@ -280,7 +286,7 @@ export async function uploadViaFileChooserIntercept(
           button: "left",
           clickCount: 1,
         });
-        await mainSend("Input.dispatchMouseEvent", {
+        await releaseMain("Input.dispatchMouseEvent", {
           type: "mouseReleased",
           x: clickCenter.x,
           y: clickCenter.y,

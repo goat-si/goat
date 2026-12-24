@@ -57,11 +57,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
 import java.util.Locale
 import si.goat.mobile.core.auth.NewTaskContextWireRecord
+import si.goat.mobile.core.ffi.DirectCrossThreadUniFfi
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.components.goatDropShadow
 import si.goat.mobile.designsystem.theme.GoatComposerStyle
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.threads.agents.composerMenuHeading
 
 /** Sectioned floating `$` / `@` / `/` popover above `GoatBotComposerBar` (`W5-P1-1`). */
 @Composable
@@ -107,7 +109,7 @@ internal fun GoatBotTriggerPopover(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = section.title.uppercase(Locale.ROOT),
+                        text = composerMenuHeading(section.title).uppercase(Locale.ROOT),
                         color = colors.foregroundMuted,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
@@ -336,6 +338,11 @@ internal fun rememberGoatBotComposerTriggerController(
             }
             if (typed is GoatBotTypedAddress.Unknown) {
                 viewModel.reportAttachmentError("No active bot or machine matches ${typed.handle}.")
+                return@send
+            }
+            if (typed is GoatBotTypedAddress.Ambiguous) {
+                val name = DirectCrossThreadUniFfi.koreanAddress(typed.handle)?.name ?: typed.handle
+                viewModel.reportAttachmentError(resources.getString(R.string.b28_bot_address_ambiguous, name))
                 return@send
             }
             val effectiveTarget = targetBot ?: (typed as? GoatBotTypedAddress.Bot)?.target

@@ -1,0 +1,9 @@
+{
+  "providers.limit.noAccount": "No other account available",
+  "providers.limit.noAccountHint": "Your other accounts are at their limit, paused, signed out or don't offer this model.",
+  "providers.limit.otherProvider": "Choose another model",
+  "providers.limit.paidApi": "Continue with paid API",
+  "providers.limit.resetCredit": "Use a limit reset",
+  "providers.limit.useAccount": "Use {account} in this thread",
+  "providers.limit.wait": "Wait for the reset"
+}

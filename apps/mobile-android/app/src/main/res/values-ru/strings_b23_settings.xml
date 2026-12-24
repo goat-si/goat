@@ -232,7 +232,7 @@
     <string name="b23_conn_scope_header">ОБЛАСТЬ КОННЕКТОРОВ БОТА</string>
     <string name="b23_conn_pending_header">ОЖИДАЮТ ОДОБРЕНИЯ ВЛАДЕЛЬЦА</string>
     <string name="b23_conn_installed_header">УСТАНОВЛЕННЫЕ КОННЕКТОРЫ (%1$s)</string>
-    <string name="b23_conn_none_installed">На этом компьютере пока нет установленных коннекторов. Добавьте официальные коннекторы MCP или Google Workspace в GOAT Desktop.</string>
+    <string name="b23_conn_none_installed">На этом компьютере пока нет установленных коннекторов. Добавьте официальные коннекторы MCP в GOAT Desktop.</string>
     <string name="b23_conn_builtin_header">ВСТРОЕННЫЕ ИНТЕГРАЦИИ</string>
     <string name="b23_conn_manual_oauth">Ручной обратный вызов OAuth (запасной способ)</string>
     <string name="b23_conn_oauth_state">Параметр state OAuth</string>
@@ -346,7 +346,6 @@
     <string name="b23_mach_secondary">Дополнительный компьютер</string>
     <string name="b23_mach_always_on">Постоянно включённый основной компьютер, который координирует ваш парк, мобильную синхронизацию и ботов.</string>
     <string name="b23_mach_update_goat_machine">Обновите GOAT на этом компьютере.</string>
-    <string name="b23_mach_connect_soon">GOAT Connect · Скоро. Пока подключайтесь через Tailscale.</string>
     <string name="b23_mach_connect_to_manage">Подключите это окружение, чтобы управлять им.</string>
     <string name="b23_mach_no_manage_permission">У этого подключения нет прав на управление окружением.</string>
     <string name="b23_mach_keep_recent">Сохранять последние рабочие деревья</string>

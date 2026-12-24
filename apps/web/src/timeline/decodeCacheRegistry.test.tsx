@@ -16,6 +16,8 @@ vi.mock("../components/chat/MessagesTimeline.tsx", () => ({
 }));
 
 import { V1ThreadTimeline } from "./V1ThreadTimeline.tsx";
+import { CLOSED_THREADS_KEPT } from "@goat2/client";
+import { noteIdleReclaimCandidate } from "../lib/idleMemoryReclaim.ts";
 import { MAX_CACHED_TIMELINES, timelineDecodeCache } from "./decodeCacheRegistry.ts";
 import { projectGoat2Lines } from "./projectThread.ts";
 
@@ -93,7 +95,7 @@ describe("timeline decode cache shared across remounts", () => {
     }
     // The newest MAX_CACHED_TIMELINES threads are still held, with their items.
     for (let i = 1; i <= MAX_CACHED_TIMELINES; i++) expect(timelineDecodeCache(null, "t-" + i).size).toBeGreaterThan(0);
-    // ...which made t-1 .. t-8 the newest again and left t-0 evicted: it comes back empty and decodes once more.
+    // ...which made them the newest again and left t-0 evicted: it comes back empty and decodes once more.
     mount("t-0", a);
     const after = decoded("t-0");
     expect(after).toHaveLength(before.length);
@@ -115,6 +117,21 @@ describe("decodeCacheRegistry", () => {
     expect(y0.size).toBe(0);
     // Asking for y0 again (a new cache) pushed out y1, the least recently used; "x" is still held.
     expect(timelineDecodeCache(client, "x")).toBe(first);
+  });
+
+  it("holds as many threads as keep their lines, and drops them when the window hides or memory runs low", () => {
+    expect(MAX_CACHED_TIMELINES).toBe(CLOSED_THREADS_KEPT);
+    const client = {};
+    for (const reason of ["window-hidden", "memory-watchdog"] as const) {
+      const cache = timelineDecodeCache(client, "x");
+      projectGoat2Lines("x", conversation("x", 2), undefined, cache);
+      noteIdleReclaimCandidate("thread-switch");
+      expect(timelineDecodeCache(client, "x")).toBe(cache);
+      noteIdleReclaimCandidate(reason);
+      expect(timelineDecodeCache(client, "x")).not.toBe(cache);
+      // A mounted timeline still projects from the one it holds.
+      expect(cache.size).toBeGreaterThan(0);
+    }
   });
 
   it("a cleared thread empties its cache, so a reset never serves an old item", () => {

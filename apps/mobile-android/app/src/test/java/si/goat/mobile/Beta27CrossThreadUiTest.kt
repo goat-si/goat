@@ -111,7 +111,7 @@ class Beta27CrossThreadUiTest {
 
     @Test
     fun aThreadThisPhoneDoesNotHoldShowsItsFeedTitleAndTheMessage() {
-        val named = TurnThreadCardTarget("thr_lane", via = TurnThreadCardVia.SEND, host = "MacBook", feedTitle = "Android 3B", messagePreview = "베이스 먼저 병합해줘")
+        val named = TurnThreadCardTarget("thr_lane", via = TurnThreadCardVia.SEND, host = "MacBook", title = "Android 3B", messagePreview = "베이스 먼저 병합해줘")
         val unnamed = TurnThreadCardTarget("thr_x", via = TurnThreadCardVia.SEND, host = "MacBook", messagePreview = "빌드 확인")
         screen({ Cards(listOf(named, unnamed)) {} }) {
             assertTrue(has("Android 3B"))
