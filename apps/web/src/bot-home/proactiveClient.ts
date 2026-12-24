@@ -14,7 +14,9 @@ import { buildProactiveActionFrame, computeProactiveSnoozeUntilMs, DEFAULT_PROAC
 import type { HostClient } from "../host/client.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import { useClient, useHostContext, useHostSelector } from "../host/HostProvider.tsx";
-import { useWebT, webT } from "../i18n/index.ts";
+import type { TimestampFormat } from "@goat2/contracts/settings";
+import { useWebT, webT, type WebLocale } from "../i18n/index.ts";
+import { uiDateTimeFormat } from "../uiDateTime.ts";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import "./proactive.css";
 
@@ -120,22 +122,21 @@ export function proactiveAuditLabelKey(entry: Pick<ProactiveAuditEntry, "outcome
     : proactiveOutcomeLabelKey(entry.outcome);
 }
 
-export function formatProactiveTimestamp(ms: number): string {
+export function formatProactiveTimestamp(ms: number, locale?: WebLocale, timestampFormat?: TimestampFormat): string {
   try {
-    return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    return uiDateTimeFormat({ hour: "2-digit", minute: "2-digit" }, locale, timestampFormat).format(ms);
   } catch {
     return "";
   }
 }
 
-export function formatProactiveDateTime(ms: number): string {
+export function formatProactiveDateTime(ms: number, locale?: WebLocale, timestampFormat?: TimestampFormat): string {
   try {
-    return new Date(ms).toLocaleString([], {
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+    return uiDateTimeFormat(
+      { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" },
+      locale,
+      timestampFormat,
+    ).format(ms);
   } catch {
     return "";
   }
