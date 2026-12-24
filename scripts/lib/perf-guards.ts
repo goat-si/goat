@@ -69,7 +69,7 @@ export const PERF_GUARD_DESCRIPTIONS: Readonly<Record<PerfGuardId, string>> = {
   "web-raw-interval":
     "setInterval in apps/web outside lib/visibleInterval.ts, which runs on while the page is hidden",
   "whole-snapshot-subscription":
-    "useSyncExternalStore over the whole client snapshot, which renders on every streamed frame",
+    "useSyncExternalStore or useHostSelector over the whole client snapshot or state, which renders on every streamed frame",
   "stream-frame-card-walk":
     "Card lookups that walk the map (findThreadCard, keyMachine, machineForNode, for..in cards) in a subscription that wakes on every streamed frame",
 };

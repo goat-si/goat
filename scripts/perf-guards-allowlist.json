@@ -222,11 +222,6 @@
     "uniffi-strong-self-listener": [],
     "web-raw-interval": [
       {
-        "file": "apps/web/src/appearance/AppearanceGuard.tsx",
-        "site": "apps/web/src/appearance/AppearanceGuard.tsx#interval:useNow>useEffect:setInterval#1",
-        "reason": "Countdown of an open appearance review, which must undo itself on time. Ends with the review."
-      },
-      {
         "file": "apps/web/src/appearance/studio/trialBar.tsx",
         "site": "apps/web/src/appearance/studio/trialBar.tsx#interval:startTrial:setInterval#1",
         "reason": "Countdown of a theme trial, which must undo itself on time. Ends with the trial."
@@ -342,11 +337,6 @@
         "reason": "Playback the person started. Ends with the last chapter or on pause."
       },
       {
-        "file": "apps/web/src/updates/RestartCoordinators.tsx",
-        "site": "apps/web/src/updates/RestartCoordinators.tsx#interval:RestartProgressOverlay>useEffect:setInterval#1",
-        "reason": "Elapsed time of a running app restart. Ends with the restart."
-      },
-      {
         "file": "apps/web/src/voice/liveVoiceV2.ts",
         "site": "apps/web/src/voice/liveVoiceV2.ts#interval:openLiveV2Session:setInterval#1",
         "reason": "Ends a live call when live voice is switched off, on a hidden page too."
@@ -360,9 +350,9 @@
         "reason": "Reads the running thread's lines, so it follows the stream. The card lookup is the last fallback and walks only for a thread without a card."
       },
       {
-        "file": "apps/web/src/desktop/trayMenuFeed.ts",
-        "site": "apps/web/src/desktop/trayMenuFeed.ts#walk:startTrayMenuFeed:subscribe#1",
-        "reason": "The list it walks holds only the cards of threads open here (computerUseCandidates), not the card map."
+        "file": "apps/web/src/threads/useReadBaselines.ts",
+        "site": "apps/web/src/threads/useReadBaselines.ts#walk:useReadBaselines>useEffect:subscribe#1",
+        "reason": "Returns early while the card map, the catch-up and the cache state are the ones it saw last."
       }
     ]
   }

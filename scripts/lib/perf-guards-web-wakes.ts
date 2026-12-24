@@ -1,8 +1,10 @@
 // Static guards for web work that repeats while nothing the person sees changes: intervals that run on a hidden page, and
 // subscriptions that run on every streamed frame. Backs scripts/lib/perf-guards.ts.
 //
-// They read syntax in one file. An aliased setInterval, a self-rearming setTimeout or a walk behind an imported helper
-// that is not named below passes them; apps/web/src/perf/idleWork.test.tsx covers the known readers by behaviour.
+// They read syntax in one file. These pass them: an aliased setInterval, a self-rearming setTimeout, a walk behind an
+// imported helper that is not named below, a destructured subscribe, a client under a name that does not end in "client",
+// and a class method given as the listener. apps/web/src/perf/idleWork.test.tsx covers the known readers by behaviour.
+// Object.values(cards) belongs to sync-callback-cards-scan.
 import ts from "typescript";
 import { normalizeRepoPath, scriptKindFor } from "./ratchet-source.ts";
 import type { PerfGuardFinding, PerfGuardId } from "./perf-guards.ts";
@@ -43,9 +45,18 @@ function isClientMember(node: ts.Node, member: string): boolean {
 }
 
 function isCardWalk(node: ts.Node): boolean {
-  if (ts.isCallExpression(node)) return CARD_WALKS.has(calleeName(node));
-  if (!ts.isForInStatement(node) && !ts.isForOfStatement(node)) return false;
-  const over = unwrapExpr(node.expression);
+  if (ts.isForInStatement(node)) return isCardMap(node.expression);
+  if (!ts.isCallExpression(node)) return false;
+  const name = calleeName(node);
+  if (CARD_WALKS.has(name)) return true;
+  const callee = unwrapExpr(node.expression);
+  return (name === "keys" || name === "entries") && ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) &&
+    callee.expression.text === "Object" && node.arguments[0] !== undefined && isCardMap(node.arguments[0]);
+}
+
+function isCardMap(raw: ts.Expression): boolean {
+  const over = unwrapExpr(raw);
+  if (ts.isBinaryExpression(over)) return isCardMap(over.left);
   const name = ts.isIdentifier(over) ? over.text : ts.isPropertyAccessExpression(over) ? over.name.text : "";
   return /(?:^cards|Cards)$/u.test(name);
 }
@@ -90,14 +101,47 @@ function reaches(raw: ts.Expression | undefined, predicate: (node: ts.Node) => b
   });
 }
 
-/** client.getSnapshot itself, or a function that only returns client.getSnapshot(). */
-function isWholeSnapshot(raw: ts.Expression | undefined): boolean {
+/** What a function answers when returning is all it does. */
+function onlyAnswer(expr: ts.Expression): ts.Expression | undefined {
+  if (!ts.isArrowFunction(expr) && !ts.isFunctionExpression(expr)) return undefined;
+  if (!ts.isBlock(expr.body)) return unwrapExpr(expr.body);
+  const [only] = expr.body.statements;
+  return expr.body.statements.length === 1 && only !== undefined && ts.isReturnStatement(only) && only.expression !== undefined
+    ? unwrapExpr(only.expression)
+    : undefined;
+}
+
+/** The snapshot or its whole state: both are new objects on every streamed frame. */
+function isWhole(answer: ts.Expression | undefined, isSnapshot: (expr: ts.Expression) => boolean): boolean {
+  if (answer === undefined) return false;
+  return isSnapshot(answer) || (ts.isPropertyAccessExpression(answer) && answer.name.text === "state" && isSnapshot(unwrapExpr(answer.expression)));
+}
+
+/** A read of client.getSnapshot itself, or one that only returns client.getSnapshot() or its state. */
+function readsWholeSnapshot(raw: ts.Expression | undefined): boolean {
+  return meanings(raw).some((expr) => isClientMember(expr, "getSnapshot") ||
+    isWhole(onlyAnswer(expr), (answer) => ts.isCallExpression(answer) && isClientMember(unwrapExpr(answer.expression), "getSnapshot")));
+}
+
+/** A selector that answers its own argument or the state of it. */
+function selectsWholeSnapshot(raw: ts.Expression | undefined): boolean {
   return meanings(raw).some((expr) => {
-    if (isClientMember(expr, "getSnapshot")) return true;
-    if (!ts.isArrowFunction(expr) || ts.isBlock(expr.body)) return false;
-    const body = unwrapExpr(expr.body);
-    return ts.isCallExpression(body) && isClientMember(unwrapExpr(body.expression), "getSnapshot");
+    const parameter = ts.isArrowFunction(expr) || ts.isFunctionExpression(expr) ? expr.parameters[0]?.name : undefined;
+    if (parameter === undefined || !ts.isIdentifier(parameter)) return false;
+    return isWhole(onlyAnswer(expr), (answer) => ts.isIdentifier(answer) && answer.text === parameter.text);
   });
+}
+
+/** An equality function written at the call decides what renders, such as (a, b) => a.cards === b.cards. */
+function comparesItself(raw: ts.Expression | undefined): boolean {
+  return meanings(raw).some((expr) => ts.isArrowFunction(expr) || ts.isFunctionExpression(expr));
+}
+
+function subscribesToWholeSnapshot(call: ts.CallExpression): boolean {
+  const name = calleeName(call);
+  if (name === "useSyncExternalStore") return readsWholeSnapshot(call.arguments[1]);
+  if (name === "useHostSelector") return selectsWholeSnapshot(call.arguments[0]) && !comparesItself(call.arguments[1]);
+  return name === "useOptionalHostSelector" && selectsWholeSnapshot(call.arguments[1]) && !comparesItself(call.arguments[3]);
 }
 
 export function analyzeWebWakes(filePath: string, text: string, sf?: ts.SourceFile): PerfGuardFinding[] {
@@ -131,11 +175,11 @@ export function analyzeWebWakes(filePath: string, text: string, sf?: ts.SourceFi
       if (name === "setInterval" && file !== VISIBLE_INTERVAL_FILE) {
         record("web-raw-interval", "interval", node, "setInterval runs on while the page is hidden (use visibleInterval from lib/visibleInterval.ts)");
       }
-      if (name === "useSyncExternalStore" && isWholeSnapshot(node.arguments[1])) {
+      if (subscribesToWholeSnapshot(node)) {
         record("whole-snapshot-subscription", "snapshot", node, "renders on every streamed frame (select a slice with useHostSelector or useCardsSelector)");
       }
       if (walksOnFrame(node)) {
-        record("stream-frame-card-walk", "walk", node, "walks the cards on every streamed frame (use useCardsSelector or cardsSubscribeOf)");
+        record("stream-frame-card-walk", "walk", node, "walks the cards on every streamed frame (use useCardsSelector or cardsSubscribeOf; a listener that returns early while the card map is the same may be listed by hand in the allowlist with that reason)");
       }
     }
     ts.forEachChild(node, visit);

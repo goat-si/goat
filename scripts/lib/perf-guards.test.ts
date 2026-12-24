@@ -415,6 +415,16 @@ describe("perf-guards: web wakes (web-raw-interval, whole-snapshot-subscription,
     assert.deepEqual(guardsOf("const s = useSyncExternalStore(client.subscribe, client.getSnapshot);"), ["whole-snapshot-subscription"]);
     assert.deepEqual(guardsOf("const s = useSyncExternalStore(sub, () => hostClient.getSnapshot());"), ["whole-snapshot-subscription"]);
     assert.deepEqual(guardsOf("const s = useSyncExternalStore(sub, client ? client.getSnapshot : readNull);"), ["whole-snapshot-subscription"]);
+    for (const whole of [
+      "useSyncExternalStore(client.subscribe, () => { return client.getSnapshot(); });",
+      "useSyncExternalStore(client.subscribe, () => client.getSnapshot().state);",
+      "useHostSelector((s) => s);",
+      "useHostSelector((s) => s.state, Object.is);",
+      "useHostSelector((s) => s.state).cards;",
+      "useOptionalHostSelector(client, (s) => s.state, null);",
+    ]) assert.deepEqual(guardsOf("const s = " + whole), ["whole-snapshot-subscription"], whole);
+    assert.deepEqual(guardsOf("const s = useHostSelector((s) => s.state.cards);"), []);
+    assert.deepEqual(guardsOf("const s = useHostSelector((s) => s.state, (a, b) => a.cards === b.cards);"), []);
     assert.deepEqual(guardsOf("const s = useSyncExternalStore(client.subscribe, () => client.getSnapshot().connection);"), []);
     assert.deepEqual(guardsOf("const s = useSyncExternalStore(webSessionsStore.subscribe, webSessionsStore.getSnapshot);"), []);
   });
@@ -422,6 +432,8 @@ describe("perf-guards: web wakes (web-raw-interval, whole-snapshot-subscription,
   test("flags a card walk on the plain subscription through conditions, constants, useCallback and local helpers", () => {
     const walks = [
       "useHostSelector((s) => findThreadCard(s.state.cards, id)?.machine);",
+      "useHostSelector((s) => Object.keys(s.state.cards).length);",
+      "useHostSelector((s) => Object.entries(s.state.cards ?? {}).find(([, card]) => card.pinned)?.[0]);",
       "useOptionalHostSelector(client, (s) => machineForNode(s.state.cards, node), null);",
       "useSyncExternalStore(client ? client.subscribe : none, () => findThreadCard(client.getSnapshot().state.cards, id));",
       "const subscribe = client?.subscribe ?? none; const read = useCallback(() => keyMachine(cards, id), [id]); useSyncExternalStore(subscribe, read);",
@@ -434,6 +446,8 @@ describe("perf-guards: web wakes (web-raw-interval, whole-snapshot-subscription,
       "useSyncExternalStore(client ? cardsSubscribeOf(client) : none, () => findThreadCard(client.getSnapshot().state.cards, id));",
       "useHostSelector((s) => s.state.cards[id]?.title);",
       "client.subscribe(() => { for (const view of views) use(view); });",
+      "client.subscribe(() => { for (const card of pinnedCards) use(card); });",
+      "useHostSelector((s) => Object.keys(s.state.threads).length);",
       "store.subscribe(() => findThreadCard(cards, id));",
     ];
     for (const fine of compliant) assert.deepEqual(guardsOf("export function Row() { " + fine + " }"), [], fine);

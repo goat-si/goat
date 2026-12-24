@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// What the app must not do while nothing asks for it (docs/design/devlog/2026-12-25-web-idle-and-stream-work.md):
+// What the app must not do while nothing asks for it (docs/design/devlog/2026-12-25-web-spin-guard.md):
 // 1. walk the card map because a thread streams. The client wakes its plain listeners on every animation frame of any
 //    running thread, and with thousands of cards one walk per reader and frame is the renderer's whole budget;
 // 2. keep a timer or ask the host while the page is hidden.
@@ -145,7 +145,6 @@ const READERS: ReadonlyArray<readonly [string, (client: HostClient) => ReactNode
     groupId: group.groupId, onOpenThread: () => {}, onError: () => {},
     client: Object.assign(Object.create(client) as HostClient, { watchThreadGroups: (cb: (feed: unknown) => void) => { cb({ supported: true, live: true, groups: [group], refusal: null }); return () => {}; } }) as never,
   })],
-  ["side chat summaries", (client) => probe(() => useSideChatSummaries(client, client.getSnapshot().state.threads ? "t-parent" : null, useCardsSelector((s) => s.state.cards, Object.is)))],
   ["a live call", () => {
     setLiveVoiceSnapshot({ state: "listening", sessionId: "s1", mode: "bot", activeThreadId: null, activeBotId: null } as unknown as LiveVoiceUiSnapshot);
     cleanups.push(() => setLiveVoiceSnapshot({ state: "closed", endedAtMs: null } as unknown as LiveVoiceUiSnapshot));
@@ -170,6 +169,22 @@ describe("while a thread streams", () => {
     counter.walks = 0;
     await sendCard({ ...some, id: "thr_another", title: "Another", cardSeq: 1 });
     expect(counter.walks).toBeGreaterThan(0);
+  });
+
+  it("side chat summaries walk no cards, and follow their side chat", async () => {
+    const { client, stream, sendCard } = await streamingClient();
+    const [parent, some] = Object.values(client.getSnapshot().state.cards).filter((card) => !card.machine);
+    const sideChat = { ...some!, id: "thr_side", title: "First question", sideChatOf: parent!.id, cardSeq: 1 };
+    await sendCard(sideChat);
+    const counter = countWalks(client);
+    const host = await mount(client, probe(() => useSideChatSummaries(client, parent!.id, useCardsSelector((s) => s.state.cards, Object.is))));
+    expect(host.textContent).toBe('{"thr_side":"First question"}');
+    await stream(1);
+    counter.walks = 0;
+    await stream();
+    expect(counter.walks).toBe(0);
+    await sendCard({ ...sideChat, title: "Second question", cardSeq: 2 });
+    expect(host.textContent).toBe('{"thr_side":"Second question"}');
   });
 
   it("a cards selector runs for a card and not for streamed text", async () => {
