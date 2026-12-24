@@ -562,7 +562,7 @@ extension GoatNavigator {
         case .threadPrompt(let ref, let prompt):
             guard selectDetail(.thread(.existing(ref))) else { return false }
             if case .goatBot? = path.first {
-                if case .success(let linked) = prompt { _ = BotChatTabSelectionStore.shared.attach(prompt: linked.text, for: ref) }
+                BotChatTabSelectionStore.shared.attach(prompt: prompt, for: ref)
                 return true
             }
             (draftStore ?? .live).applyLinkedPrompt(

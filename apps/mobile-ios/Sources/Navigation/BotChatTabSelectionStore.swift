@@ -10,8 +10,8 @@ final class BotChatTabSelectionStore {
         let id: Int
         let conversation: BotConversation
         let at: Date
-        /// The prompt of a link, for an empty composer.
-        var prompt: String?
+        /// The prompt of a link, or why it was refused.
+        var prompt: Result<LinkedPrompt, PromptLinkError>?
     }
 
     /// What was typed in a chat before a link moved the screen to another chat of the same bot.
@@ -34,7 +34,8 @@ final class BotChatTabSelectionStore {
     }
 
     /// Adds a link's prompt to the chat just asked for. False when no bot's chat was.
-    func attach(prompt: String, for ref: GoatThreadRef) -> Bool {
+    @discardableResult
+    func attach(prompt: Result<LinkedPrompt, PromptLinkError>, for ref: GoatThreadRef) -> Bool {
         guard pending?.conversation.threadID == ComposerRemoteThreadIDParser.parse(ref.threadId).rawThreadID else { return false }
         pending?.prompt = prompt
         return true

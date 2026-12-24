@@ -84,8 +84,11 @@ final class Build31BotChatOpeningTests: XCTestCase {
             return BotThreadResolver(bots: bots, threads: [card], machines: []).resolve(ref("thr_old", on: Base.studio))
         }
         let ops = Base.bot("bot-ops", session: "thr_ops", isMain: false)
-        XCTAssertEqual(resolve("bot-ops", [Base.bot(), ops]), .bot(BotConversation(botID: "bot-ops", machineID: Base.studio, threadID: "thr_old")))
-        XCTAssertEqual(resolve("goat", [Base.bot(), ops]), .bot(BotConversation(botID: "bot-main", machineID: Base.studio, threadID: "thr_old")))
+        func closed(_ bot: String) -> BotThreadResolution {
+            .bot(BotConversation(botID: bot, machineID: Base.studio, threadID: "thr_old", isOpenChat: false))
+        }
+        XCTAssertEqual(resolve("bot-ops", [Base.bot(), ops]), closed("bot-ops"))
+        XCTAssertEqual(resolve("goat", [Base.bot(), ops]), closed("bot-main"))
         XCTAssertEqual(resolve("bot-archived", [Base.bot()]), .thread)
         XCTAssertEqual(resolve(nil, [Base.bot(), ops]), .thread, "with several bots nobody knows which one")
     }
@@ -223,25 +226,73 @@ final class Build31BotChatOpeningTests: XCTestCase {
         model.cancelAllTasks()
     }
 
-    func testALinksPromptFillsOnlyAnEmptyComposer() async {
-        let store = BotChatTabSelectionStore(), model = await openBot()
-        for (typed, expected) in [("", "Hello"), ("mine", "mine")] {
+    /// Text from outside is never put beside the person's own words without a word about it.
+    func testALinksPromptSaysWhereItCameFrom() async throws {
+        let store = BotChatTabSelectionStore(), notices = ThreadLinkedPromptNotices(), model = await openBot()
+        let hidden = LinkedPrompt(text: "Hello", hiddenCharacters: 2), refused = PromptLinkError("not allowed")
+        let cases: [(String, Result<LinkedPrompt, PromptLinkError>, String, ThreadLinkedPromptNotices.Notice)] = [
+            ("", .success(hidden), "Hello", .added(hiddenCharacters: 2)),
+            ("mine", .success(hidden), "mine", .replaces(hidden)),
+            ("mine", .failure(refused), "mine", .refused(refused.message)),
+        ]
+        for (typed, prompt, expected, notice) in cases {
             model.composerText = typed
             store.request(BotConversation(botID: fixtureBot, machineID: fixtureMachine, threadID: "chat-main"))
-            XCTAssertTrue(store.attach(prompt: "Hello", for: ref("chat-main", on: fixtureMachine)))
-            await model.openRequestedChat(from: store)
+            XCTAssertTrue(store.attach(prompt: prompt, for: ref("chat-main", on: fixtureMachine)))
+            await model.openRequestedChat(from: store, notices: notices)
             XCTAssertEqual(model.composerText, expected)
+            XCTAssertEqual(notices.byDraftKey[try XCTUnwrap(model.chatDraftKey)], notice)
         }
         model.cancelAllTasks()
     }
 
     func testAPromptLinkToABotsThreadReachesItsChat() {
         let workspace = workspace()
-        let link = GoatDeepLink.threadPrompt(ref(Base.scoped(Base.session), on: Base.studio), .success(LinkedPrompt(text: "Hello", hiddenCharacters: 0)))
+        let prompt = LinkedPrompt(text: "Hello", hiddenCharacters: 3)
+        let link = GoatDeepLink.threadPrompt(ref(Base.scoped(Base.session), on: Base.studio), .success(prompt))
         XCTAssertTrue(workspace.navigator.open(link))
         XCTAssertEqual(workspace.navigator.path, [Base.goatChat])
-        XCTAssertEqual(BotChatTabSelectionStore.shared.pending?.prompt, "Hello")
+        XCTAssertEqual(try? BotChatTabSelectionStore.shared.pending?.prompt?.get(), prompt)
     }
+
+    /// A notification of a tab starts the app while the computer is not connected, so the bot cannot be asked for its chats.
+    func testATabOpensBeforeItsComputerAnswers() async {
+        let service = ScriptedGoatBotService(bots: [])
+        await service.setError("listBots", GoatCoreError.rpcFailure(message: "offline"))
+        let store = BotChatTabSelectionStore(), model = GoatBotFullViewModel(service: service)
+        model.requestedMachineID = Base.studio
+        model.seed(from: Base.snapshot())
+        store.request(BotConversation(botID: "bot-main", machineID: Base.studio, threadID: Base.tab))
+        await model.openRequestedChat(from: store)
+        XCTAssertEqual(model.chatID, Base.session, "the screen has not started")
+        XCTAssertNotNil(store.pending)
+        await model.start()
+        await model.openRequestedChat(from: store)
+        XCTAssertEqual(model.chatID, Base.tab)
+        await waitUntil { model.isChatSettled }
+        XCTAssertEqual(model.chatID, Base.tab)
+        model.cancelAllTasks()
+    }
+
+    #if os(macOS)
+    /// The same through the screen's own modifier.
+    func testTheScreenFollowsARequest() async {
+        let model = await openBot()
+        let view = Color.clear.frame(width: 40, height: 40).modifier(GoatBotRequestedChatModifier(viewModel: model, isOnScreen: true))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 40, height: 40), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: view)
+        window.orderFrontRegardless()
+        defer { window.close() }
+        model.composerText = "typed"
+        BotChatTabSelectionStore.shared.request(BotConversation(botID: fixtureBot, machineID: fixtureMachine, threadID: "chat-release"))
+        await waitUntil { model.chatID == "chat-release" }
+        XCTAssertNil(BotChatTabSelectionStore.shared.pending)
+        model.selectChat("chat-main")
+        await waitUntil { model.composerText == "typed" }
+        model.cancelAllTasks()
+    }
+    #endif
 
     func testAnOpenChatFindsATabMadeLater() async {
         let service = ScriptedGoatBotService()
@@ -252,8 +303,8 @@ final class Build31BotChatOpeningTests: XCTestCase {
         await service.setBots([bot([main])])
         let store = BotChatTabSelectionStore(), model = await openBot(service)
         await service.setBots([bot([main, late])])
-        store.request(BotConversation(botID: fixtureBot, machineID: fixtureMachine, threadID: "chat-late"))
-        // A redraw can stop the step while the bot is asked. The request stays for the next one.
+        // A card of a tab the roster does not list. A redraw can stop the step while the bot is asked, and the request stays for the next one.
+        store.request(BotConversation(botID: fixtureBot, machineID: fixtureMachine, threadID: "chat-late", isOpenChat: false))
         await service.hold("listBots")
         let stopped = Task { await model.openRequestedChat(from: store) }
         await service.arrived("listBots", times: 2)
@@ -266,7 +317,7 @@ final class Build31BotChatOpeningTests: XCTestCase {
         await model.openRequestedChat(from: store)
         XCTAssertEqual(model.chatID, "chat-late")
         await waitUntil { model.isChatSettled }
-        store.request(BotConversation(botID: fixtureBot, machineID: fixtureMachine, threadID: "chat-closed"))
+        store.request(BotConversation(botID: fixtureBot, machineID: fixtureMachine, threadID: "chat-closed", isOpenChat: false))
         await model.openRequestedChat(from: store)
         XCTAssertEqual(model.chatID, "chat-late")
         XCTAssertNil(store.pending, "a closed tab is asked for once")
@@ -282,7 +333,7 @@ final class Build31BotChatOpeningTests: XCTestCase {
         let wait = Task { await workspace.waitForBots(of: link, atMost: .seconds(20)) }
         try? await Task.sleep(for: .milliseconds(120))
         Base.show(Base.snapshot(), in: workspace)
-        await wait.value
+        _ = await wait.value
         workspace.navigator.openFromOutside(link)
         XCTAssertEqual(workspace.navigator.path, [Base.goatChat])
     }
@@ -294,9 +345,11 @@ final class Build31BotChatOpeningTests: XCTestCase {
         let wait = Task { await workspace.waitForBots(of: link, atMost: .seconds(60)) }
         try? await Task.sleep(for: .milliseconds(120))
         workspace.navigator.selectTab(.threads)
-        await wait.value
+        let mayOpen = await wait.value
+        XCTAssertFalse(mayOpen, "the link must not take the person away")
         XCTAssertLessThan(ContinuousClock.now - start, .seconds(30))
-        await workspace.waitForBots(of: link, atMost: .milliseconds(100))
+        let opensAnyway = await workspace.waitForBots(of: link, atMost: .milliseconds(100))
+        XCTAssertTrue(opensAnyway)
         XCTAssertTrue(workspace.awaitsBots(of: link))
     }
 

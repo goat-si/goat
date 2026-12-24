@@ -592,7 +592,7 @@ public struct GoatAppRootView: View {
         }
         Task { @MainActor in
             let resolved = await link.resolvingPushMachine(with: workspaceViewModel.client)
-            await workspaceViewModel.waitForBots(of: resolved)
+            guard await workspaceViewModel.waitForBots(of: resolved) else { return }
             workspaceViewModel.navigator.openFromOutside(resolved)
         }
     }

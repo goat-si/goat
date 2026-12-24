@@ -20,7 +20,8 @@ extension GoatNavigator {
             linkAlert = .ambiguousThread
             return false
         case .bot(let conversation):
-            if closingSheets, !closeSheets() { return false }
+            // At the root the sheets close with the page they lie on, or everything stays.
+            if closingSheets, placement != .root, !closeSheets() { return false }
             guard showBotChat(conversation.route, placement, isShown: { botThreads.shows($0, botOf: conversation) }) else { return false }
             BotChatTabSelectionStore.shared.request(conversation)
             return true

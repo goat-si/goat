@@ -6,6 +6,8 @@ struct BotConversation: Equatable, Sendable {
     let machineID: String
     /// The thread's own ID, without a computer in front.
     let threadID: String
+    /// The roster lists it now. False for a card of a chat that was closed.
+    var isOpenChat = true
 
     var route: GoatRoute { .goatBot(botId: botID, rosterEnvironmentId: machineID.isEmpty ? nil : machineID) }
 }
@@ -58,8 +60,11 @@ struct BotThreadResolver {
             let places = Set(holders.map { canonical($0.machineID) } + cards.map { canonical(Self.place(of: $0.id, on: $0.machineID).machine) })
             if isBots, places.count > 1 { return .ambiguous }
         }
-        if let bot = holders.first ?? cards.first(where: Self.isBotCard).flatMap(owner) {
+        if let bot = holders.first {
             return .bot(BotConversation(botID: bot.id, machineID: bot.machineID, threadID: place.raw))
+        }
+        if let bot = cards.first(where: Self.isBotCard).flatMap(owner) {
+            return .bot(BotConversation(botID: bot.id, machineID: bot.machineID, threadID: place.raw, isOpenChat: false))
         }
         guard isStarting else { return .thread }
         let known = bots.filter { named.isEmpty || canonical($0.machineID) == named }
@@ -142,14 +147,17 @@ extension WorkspaceViewModel: BotThreadRouting {
 
     func shows(_ route: GoatRoute, botOf conversation: BotConversation) -> Bool { botThreadResolver.shows(route, botOf: conversation) }
 
-    /// Right after a cold start a link can name a thread before the phone knows any bot. Waits shortly for the roster, and stops when the
-    /// person goes somewhere else.
-    func waitForBots(of link: GoatDeepLink, atMost limit: Duration = .seconds(2)) async {
+    /// Right after a cold start a link can name a thread before the phone knows any bot. Waits shortly for the roster. False when the person
+    /// went somewhere else meanwhile, and then the link must not take them away.
+    @discardableResult
+    func waitForBots(of link: GoatDeepLink, atMost limit: Duration = .seconds(2)) async -> Bool {
         let place = BotsScreenLocation(navigator)
         let end = ContinuousClock.now.advanced(by: limit)
-        while awaitsBots(of: link), ContinuousClock.now < end, BotsScreenLocation(navigator) == place {
-            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+        while awaitsBots(of: link), ContinuousClock.now < end {
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return true }
+            guard BotsScreenLocation(navigator) == place else { return false }
         }
+        return true
     }
 
     /// Whether the phone cannot say yet if the link's thread is a bot's conversation.
