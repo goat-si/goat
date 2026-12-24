@@ -37,6 +37,7 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.richcontent.RichContentSharing
 import si.goat.mobile.features.richcontent.code.CodeBlockFrame
 import si.goat.mobile.features.richcontent.code.CodeBlockHeaderButton
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.navigation.open
 
 @Composable
@@ -70,7 +71,7 @@ private fun TableCopyButton(table: RichBlock.Table) {
         )
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             val markdownLabel = stringResource(R.string.artifacts_kind_markdown)
-            DropdownMenuItem(text = { Text(markdownLabel) }, onClick = { copy(tableToMarkdown(table), markdownLabel) })
+            DropdownMenuItem(text = { Text(markdownLabel) }, onClick = { copy(InlineMarkScanner.strip(tableToMarkdown(table)), markdownLabel) })
             DropdownMenuItem(
                 text = { Text(CSV_LABEL) },
                 onClick = {
@@ -84,7 +85,7 @@ private fun TableCopyButton(table: RichBlock.Table) {
 
 /** A cell's text without Markdown: as the document parse read it, or read here when it came from the JVM parser. */
 internal fun tableCellText(table: RichBlock.Table, row: Int, column: Int, source: String, colors: InlineMarkdownColors): String =
-    table.inlineRows.getOrNull(row)?.getOrNull(column)?.text ?: inlineMarkdown(source, colors).text
+    table.inlineRows.getOrNull(row)?.getOrNull(column)?.let { InlineMarkScanner.strip(it.text) } ?: inlineMarkdown(source, colors).text
 
 @Composable
 private fun TableGrid(table: RichBlock.Table, style: TextStyle) {

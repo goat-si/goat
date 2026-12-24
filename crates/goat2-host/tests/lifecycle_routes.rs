@@ -180,6 +180,26 @@ async fn stop_if_idle_needs_the_token_refuses_busy_and_detached_hosts_and_stops_
     let (status, body) = lifecycle_request(port, route, token, &detached.instance, &version).await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(body["refused"], "detached");
+
+    // #7237: an explicit stop reaches it too, for this start only, and says when it was taken.
+    let explicit = |instance: String| async move {
+        let response = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/lifecycle/stop-if-idle"))
+            .bearer_auth("ui-secret")
+            .header("x-goat-explicit-stop", "1")
+            .header("x-goat-host-instance", instance)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        (status, response.json::<serde_json::Value>().await.unwrap())
+    };
+    let (status, body) = explicit("another start".into()).await;
+    assert_eq!((status, &body["refused"]), (409, &"other_instance".into()));
+    assert!(!detached.lifecycle.stopping());
+    let (status, body) = explicit(detached.instance.clone()).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(detached.lifecycle.stopping());
     detached.shutdown().await;
 }
 

@@ -71,6 +71,8 @@
   "sidebar.menu.more": "Más",
   "sidebar.menu.move": "Mover",
   "sidebar.menu.newChatOnBranch": "Nuevo chat en {branch}",
+  "sidebar.move.detach": "Separar del hilo principal",
+  "sidebar.move.detachFailed": "No se pudo separar el hilo",
   "sidebar.move.dropTop": "Suelta aquí para mover al nivel superior",
   "sidebar.move.failed": "No se pudo mover el hilo",
   "sidebar.move.nest": "Mover debajo de este hilo",

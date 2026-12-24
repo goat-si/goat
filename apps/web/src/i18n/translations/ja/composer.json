@@ -308,6 +308,7 @@
   "composer.sourceBuiltIn": "組み込み",
   "composer.sourcePersonal": "個人",
   "composer.sourceRepo": "リポジトリ",
+  "composer.sourceSystem": "システム",
   "composer.stash": "一時保存",
   "composer.stashCloseOne": "隠しプロンプト: {count}。 Close stash.",
   "composer.stashCloseOther": "隠しプロンプト: {count}。 Close stash.",

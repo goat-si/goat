@@ -4679,6 +4679,15 @@ export const client_frame__set_thread_parent = {
   "type": "set_thread_parent"
 } satisfies ClientFrame;
 
+export const client_frame__set_thread_parent_detach = {
+  "clientRequestId": "key",
+  "detach": true,
+  "parentThreadId": null,
+  "reqId": "r",
+  "threadId": "child",
+  "type": "set_thread_parent"
+} satisfies ClientFrame;
+
 export const client_frame__settle_thread = {
   "clientRequestId": "c",
   "expectedLatestRunId": "run",
@@ -5828,9 +5837,47 @@ export const cloud_agent_result__overview = {
       "selectedInstanceId": "devin-2"
     },
     {
+      "accounts": [
+        {
+          "capabilities": {
+            "githubAccess": "provider_app",
+            "keepAwake": false,
+            "models": [],
+            "operatingSystems": [
+              "linux"
+            ],
+            "resourceSamples": false,
+            "send": false,
+            "sleep": false,
+            "spendingLimit": false,
+            "steer": false,
+            "stop": false,
+            "vmPresets": []
+          },
+          "providerInstanceId": "grok",
+          "state": "ready"
+        }
+      ],
+      "available": true,
+      "capabilities": {
+        "githubAccess": "provider_app",
+        "keepAwake": false,
+        "models": [],
+        "operatingSystems": [
+          "linux"
+        ],
+        "resourceSamples": false,
+        "sleep": false,
+        "spendingLimit": false,
+        "steer": true,
+        "vmPresets": []
+      },
+      "providerId": "grokCloud"
+    },
+    {
       "accounts": [],
       "available": false,
-      "providerId": "grokCloud"
+      "providerId": "cursorCloud"
     }
   ]
 } satisfies CloudAgentResult;
@@ -20995,6 +21042,11 @@ export const thread_offload_result__unknown = {
 export const thread_organize_input__canonical = {
   "action": "snooze",
   "snoozedUntil": "2024-02-29T00:00:00Z"
+} satisfies ThreadOrganizeInput;
+
+export const thread_organize_input__detach = {
+  "action": "detach",
+  "clientRequestId": "key"
 } satisfies ThreadOrganizeInput;
 
 export const thread_organize_input__reparent = {

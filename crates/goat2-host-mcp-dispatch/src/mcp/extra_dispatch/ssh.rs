@@ -41,6 +41,7 @@ pub(super) async fn handle_ssh_thread_launch(
         workspace_strategy: None,
         message: args.message,
         notify_on_completion: None,
+        linked: None,
         report_delivery: None,
         client_request_id: args.client_request_id,
         bot_work_kind: args.bot_work_kind,

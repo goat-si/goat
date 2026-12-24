@@ -2,6 +2,7 @@
 // Enforces untrusted-data framing, secret redaction, strict Thread Live vs Bot Live scoping,
 // and mandatory user confirmation before any `send_input` mutation.
 import { isKnownTurnItem, type LiveVoiceInitialItem, type LiveVoiceMode } from "@goat2/contracts-rs";
+import { stripInlineMarks } from "@goat2/client/inline-mark-text";
 import type { HostClient } from "../host/client.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import type { ThreadCard } from "../host/wire.ts";
@@ -31,8 +32,9 @@ export function redactVoiceContextText(input: string): string {
   return out;
 }
 
+/** One line for the voice model, without mark syntax. */
 export function truncateText(input: string, maxChars: number): string {
-  const clean = redactVoiceContextText(input).replace(/\s+/g, " ").trim();
+  const clean = redactVoiceContextText(stripInlineMarks(input)).replace(/\s+/g, " ").trim();
   if (clean.length <= maxChars) return clean;
   return `${clean.slice(0, Math.max(0, maxChars - 1))}…`;
 }

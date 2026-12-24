@@ -71,6 +71,8 @@
   "sidebar.menu.more": "Ещё",
   "sidebar.menu.move": "Переместить",
   "sidebar.menu.newChatOnBranch": "Новый чат в {branch}",
+  "sidebar.move.detach": "Отсоединить от родительского треда",
+  "sidebar.move.detachFailed": "Не удалось отсоединить тред",
   "sidebar.move.dropTop": "Отпустите здесь для переноса на верхний уровень",
   "sidebar.move.failed": "Не удалось переместить тред",
   "sidebar.move.nest": "Переместить под этот тред",

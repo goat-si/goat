@@ -11,6 +11,12 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/boardSlash.json",
     // groups/boardTab.ts
     "!./translations/en/boardTab.json",
+    // groups/settingsRoutines.ts
+    "!./translations/en/settings.routines.json",
+    // groups/themeStudio.ts
+    "!./translations/en/themeStudio.json",
+    // groups/marks.ts
+    "!./translations/en/marks.json",
     // groups/contextUsage.ts
     "!./translations/en/contextUsage.json",
     // groups/hostPressureAgents.ts
@@ -19,6 +25,7 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/threadCleanup.json",
     // groups/settings.ts
     "!./translations/en/settings.json",
+    "!./translations/en/settings.appearance.json",
     "!./translations/en/settings.control.json",
     "!./translations/en/settings.computerUse.json",
     "!./translations/en/settings.search.json",
@@ -82,6 +89,8 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/terminalPaste.json",
     // groups/cloudAgents.ts
     "!./translations/en/cloudAgents.json",
+    // groups/desktopSandbox.ts
+    "!./translations/en/desktop.sandbox.json",
   ],
   { eager: true, import: "default" },
 );

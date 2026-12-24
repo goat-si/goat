@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
 import java.util.Locale
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 
 /** Turns a Markdown answer into what a voice should say (apps/web/src/speech/markdownToSpeech.ts). */
 internal object ThreadSpokenText {
@@ -24,7 +25,7 @@ internal object ThreadSpokenText {
     fun of(markdown: String, codeSummary: String): String {
         val parts = mutableListOf<String>()
         var fence: String? = null
-        for (line in COMMENT.replace(markdown, " ").lineSequence()) {
+        for (line in COMMENT.replace(InlineMarkScanner.strip(markdown), " ").lineSequence()) {
             val mark = FENCE.find(line)
             val open = fence
             if (open != null) {

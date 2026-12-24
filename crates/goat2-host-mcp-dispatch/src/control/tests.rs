@@ -2283,7 +2283,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // modelFavorites (#6330) made 36, penImpl (Phase 4a-1) 37, and keepAwakeDisplay 38.
     // hubStandbyReplication and hubStandbyMachines made 40.
     // The eight account settings made 48.
-    // publicWebhookBaseUrl (#6402) made 50.
+    // publicWebhookBaseUrl (#6402) made 49 and automaticUpdateWindow (#7237) 50.
     assert_eq!(person_count, 50);
 }
 
@@ -3419,6 +3419,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 workspace_strategy: None,
                 message: None,
                 notify_on_completion: None,
+                linked: None,
                 report_delivery: None,
                 client_request_id: Some("outbound-cordoned-1".into()),
                 generate_title: None,

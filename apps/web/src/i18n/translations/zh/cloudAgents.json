@@ -4,6 +4,7 @@
   "cloudAgents.account.limited": "已达到上限，但仍可尝试。",
   "cloudAgents.account.limitedUntil": "在 {time} 之前已达到上限，但仍可尝试。",
   "cloudAgents.account.manage": "管理",
+  "cloudAgents.account.noGrokSignIn": "需要登录 Grok Build（未启用 Private Inference），或添加变量 CURSOR_API_KEY。",
   "cloudAgents.account.noKey": "需要 API 密钥。",
   "cloudAgents.account.ready": "可用",
   "cloudAgents.advisory.antigravity": "Antigravity 使用个人 Gemini API 密钥运行。Google 会按该密钥计费。",

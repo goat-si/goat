@@ -59,7 +59,7 @@ impl Actor {
             | Msg::PersistenceControl { .. }
             | Msg::GoalControl { .. }
             | Msg::StartQueued(..)
-            | Msg::Promote(..)
+            | Msg::Detach(..)
             | Msg::Delete(..)
             | Msg::DeleteIdle(..)
             | Msg::AcquireForkHead { .. }

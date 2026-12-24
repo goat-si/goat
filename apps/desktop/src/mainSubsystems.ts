@@ -27,6 +27,8 @@ export {
 export { packagedGuideAvailable } from "./permissions/guideController.ts";
 export { closePermissionGuideIpc, openPermissionGuide, openSystemSettings } from "./permissions/systemSettings.ts";
 export { handleDesktopLoginItemGet, handleDesktopLoginItemSet } from "./settings/loginItemIpc.ts";
+export { handleChromiumSandboxStatus } from "./app/chromiumSandbox.ts";
+export { chromiumSandbox, createChromiumSandboxPageGate } from "./app/chromiumSandboxRuntime.ts";
 export { requestComputerUsePermissionPrompt } from "./permissions/requestPermissionPrompt.ts";
 export { installAppWindowContextMenu, installGuestContextMenu } from "./window/guestContextMenu.ts";
 export { createBrowserPermissionDockBridge, installBrowserPermissions } from "./preview/BrowserPermissions.ts";
@@ -46,6 +48,7 @@ export { connectRelayWebSocket, createScreenRelay } from "./screen/ScreenRelay.t
 export { createDesktopUpdaterBackend } from "./updates/desktopUpdateBackend.ts";
 export { createUpdateQuitLimit } from "./updates/updateQuitLimit.ts";
 export { openWindowDate, readUpdateWindow } from "./updates/updateWindow.ts";
+export { createUpdateFetch } from "./updates/updateFetch.ts";
 export { createHostRunningWorkAdapter } from "./updates/HostRunningWorkPort.ts";
 export { checkForUpdatesFromMenu } from "./updates/menuUpdateCheck.ts";
 export {

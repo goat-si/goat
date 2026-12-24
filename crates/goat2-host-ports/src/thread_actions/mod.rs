@@ -3,6 +3,7 @@
 
 pub mod cleanup;
 pub use cleanup::IdleDelete;
+pub mod detach;
 pub mod direct_organize;
 pub mod display_parent;
 pub mod promote;

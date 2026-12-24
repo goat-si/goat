@@ -9,6 +9,7 @@ import type { DesktopUpdateChannel } from "./updateChannels.ts";
 import type { PresencePort } from "./updatePresence.ts";
 import type { UpdateQuitLimit } from "./updateQuitLimit.ts";
 import type { UpdateHostIdentity } from "./UpdaterPort.ts";
+import type { UpdateFetch } from "./updateFetch.ts";
 import type { HostStopResult, ReplaceOutcome } from "../hostSupervisorContract.ts";
 import type { HostCoreSource } from "./hostCoreStatus.ts";
 import type { InstallQuestion } from "./desktopUpdatesHelpers.ts";
@@ -56,7 +57,8 @@ export interface CreateDesktopUpdaterBackendOptions<
   readonly runningUnderARM64Translation?: boolean;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly packagedFeedBaseUrl?: string | null;
-  readonly fetch?: typeof globalThis.fetch;
+  /** The proxy-aware client of updateFetch.ts (main process: Electron net). */
+  readonly fetch: UpdateFetch;
   readonly runningWork: RunningWorkPort & { dispose?: () => void };
   readonly ipcMain: UpdaterIpcMain<TEvent>;
   readonly isTrustedInvoke: (event: TEvent) => boolean;

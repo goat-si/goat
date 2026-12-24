@@ -71,6 +71,8 @@
   "sidebar.menu.more": "More",
   "sidebar.menu.move": "Move",
   "sidebar.menu.newChatOnBranch": "New chat on {branch}",
+  "sidebar.move.detach": "Detach from parent thread",
+  "sidebar.move.detachFailed": "Could not detach thread",
   "sidebar.move.dropTop": "Drop to move to top level",
   "sidebar.move.failed": "Could not move thread",
   "sidebar.move.nest": "Move under this thread",

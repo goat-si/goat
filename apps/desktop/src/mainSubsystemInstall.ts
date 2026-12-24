@@ -13,6 +13,7 @@ import {
   ipcMain,
   MessageChannelMain,
   nativeImage,
+  net,
   powerMonitor,
   session,
   shell,
@@ -82,6 +83,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     createHostRunningWorkAdapter,
     createPreviewManager,
     createScreenRelay,
+    createUpdateFetch,
     DesktopShellEnvironment,
     isRetryableDevelopmentRendererLoadFailure,
     MacPasskeyExecutor,
@@ -145,6 +147,12 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     }
     agentTabHost.onRendererReady(sender, active);
   });
+  // Only a Linux run without Chromium's sandbox has a gate (docs/design/devlog/2026-12-24-linux-desktop-sandbox.md).
+  const pageGate = m.createChromiumSandboxPageGate({
+    log,
+    mainWindow,
+    notice: (webContentsId, message) => previewManager.recordPageNotice(webContentsId, message),
+  });
   const previewManager = createPreviewManager(
     {
       fromId: (id) => webContents.fromId(id),
@@ -160,6 +168,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
       popupPreload: deps.popupPreload,
       agentTabHost,
       onGuestPromptReset: (webContentsId) => getPromptBridge().cancelForWebContents(webContentsId),
+      onGuestRegistered: (webContentsId) => pageGate?.guestRegistered(webContentsId),
       // Browser 4.1: agent profile tabs read their guest's partition back; download waits read the agent tab's records.
       browserPartitions: {
         partitionOf: (guestSession) => getBrowserSessions()?.partitionOfSession(guestSession),
@@ -304,6 +313,14 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     arch: process.arch,
     runningUnderARM64Translation: app.runningUnderARM64Translation,
     env: process.env,
+    // hostEnv, unlike process.env, also has the proxy variables of the person's login shell.
+    fetch: createUpdateFetch({
+      request: (options) => net.request(options),
+      fromPartition: (partition, options) => session.fromPartition(partition, options),
+      env: () => hostEnv,
+      ready: () => shellEnvironment.firstAnswer(),
+      log,
+    }),
     runningWork: runningWorkAdapterRef,
     // An automatic update quits only after this computer has been idle a while (updatePresence.ts).
     presence: { awaySeconds: () => powerMonitor.getSystemIdleTime() },
@@ -417,6 +434,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
   };
   return {
     agentTabHost,
+    pageGate,
     previewManager,
     screenRelay,
     shellEnvironment,
@@ -434,6 +452,7 @@ export function buildLateDesktopSubsystems(
   m: Subsystems,
   deps: DesktopSubsystemInstallDeps,
   previewManager: PreviewManager,
+  pageGate: ReturnType<Subsystems["createChromiumSandboxPageGate"]>,
 ) {
   const {
     AGENT_DOWNLOADS_DIR_NAME,
@@ -538,7 +557,7 @@ export function buildLateDesktopSubsystems(
       // v1 BrowserSession.ts:845-870: client hints on page loads (Electron sends them on subresources only).
       installBrowserClientHints(browserSession);
       browserDownloads.installOnSession(browserSession);
-      return { clearOriginDecisions: () => permissions.clearOriginDecisions() };
+      return { clearOriginDecisions: () => permissions.clearOriginDecisions(), ready: pageGate?.guardSession(browserSession) };
     },
     log,
   });
@@ -551,6 +570,7 @@ export function buildLateDesktopSubsystems(
     downloads: browserDownloads,
     prompts: promptBridge,
     isTrustedAppFrame: trustedInvoke,
+    onPersonNavigate: () => pageGate?.personNavigated(),
     log,
   };
   const forwardEvents: Parameters<Subsystems["installPreviewEventForwarding"]>[1] = (channel, ...args) => {

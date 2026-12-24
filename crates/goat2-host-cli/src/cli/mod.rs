@@ -10,6 +10,7 @@ pub mod client;
 pub mod computer_use_cmd;
 pub mod domains;
 mod entry;
+pub mod host_cmd;
 pub mod output;
 pub mod service_cmd;
 pub mod slot;
@@ -173,6 +174,9 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         | args::CliCommand::ServiceUninstall { .. }
         | args::CliCommand::ServiceStatus { .. } => {
             service_cmd::execute(&data_dir, &parsed.command).await
+        }
+        args::CliCommand::HostRestart { force } => {
+            host_cmd::execute_restart(&data_dir, *force).await
         }
         args::CliCommand::UpdateCheck { .. } | args::CliCommand::UpdateApply { .. } => {
             update_cmd::execute(&data_dir, &parsed.command).await

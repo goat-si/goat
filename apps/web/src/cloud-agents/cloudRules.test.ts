@@ -4,7 +4,7 @@ import { FakeCloudAgents } from "../host/fakeCloudAgents.ts";
 import { gateView, pageUrl } from "./cloudGate.ts";
 import { asksProvider, cloudGroup, cloudState, cloudSteps } from "./cloudLifecycle.ts";
 import { currentChoices, limitCents, NO_CHOICES, presetFacts, spawnInput } from "./cloudSpawn.ts";
-import { accountRows, accountStanding, canPickAccount, connectRows, defaultCloudTarget, offersCloud, switchRows, type MachineOverview } from "./cloudTargets.ts";
+import { accountRows, accountStanding, canPickAccount, capabilitiesOf, connectRows, defaultCloudTarget, offersCloud, switchRows, type MachineOverview } from "./cloudTargets.ts";
 
 const overview = (providers: ReadonlyArray<CloudAgentProviderOverview>, machine: MachineOverview["machine"] = null): MachineOverview => ({ machine, providers });
 const demo = overview(new FakeCloudAgents().providers);
@@ -34,6 +34,17 @@ describe("which account a start uses", () => {
     expect(canPickAccount(accountStanding({ providerInstanceId: "a", state: "ready", health: { status: "cooldown" } }))).toBe(true);
     expect(canPickAccount("closed")).toBe(false);
     expect(canPickAccount("credential_missing")).toBe(false);
+  });
+
+  it("goes by what the account can do before what its provider can", () => {
+    const own = can({ steer: false, send: false });
+    const grok = overview([{ providerId: "grokCloud", available: true, capabilities: can({ steer: true }), accounts: [
+      { providerInstanceId: "keyed", state: "ready" }, { providerInstanceId: "signed-in", state: "ready", capabilities: own }] }]);
+    const of = (providerInstanceId: string) => capabilitiesOf([grok], { providerId: "grokCloud", providerInstanceId, machine: null });
+    expect(of("keyed")).toEqual(can({ steer: true }));
+    expect(of("signed-in")).toEqual(own);
+    // An account that is gone goes by its provider.
+    expect(of("gone")).toEqual(can({ steer: true }));
   });
 
   it("offers to connect a provider without an account, and hides one this host cannot start", () => {
@@ -99,6 +110,15 @@ describe("a session's state and steps", () => {
     // Devin and Grok wake through a message only.
     expect(steps("sleeping", can({}))).toEqual({ steps: ["stop"], message: "wake" });
     expect(steps("budget_paused", can({})).steps).toEqual(["stop"]);
+  });
+
+  it("offers no message and no stop where the account cannot send them", () => {
+    const signedIn = can({ send: false, stop: false });
+    for (const state of ["booting", "running", "waiting_input", "pr_ready", "budget_paused", "sleeping"]) {
+      expect(steps(state, signedIn)).toEqual({ steps: [], message: null });
+      expect(steps(state, can({ ...all, send: false })).message).toBeNull();
+      expect(steps(state, can({ ...all, stop: false })).steps).not.toContain("stop");
+    }
   });
 
   it("offers nothing on a session that ended or was never confirmed", () => {

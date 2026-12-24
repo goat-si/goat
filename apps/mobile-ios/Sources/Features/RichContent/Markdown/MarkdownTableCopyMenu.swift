@@ -41,6 +41,22 @@ enum MarkdownTableCellStyles {
         _ style: UInt8, to text: AttributedString, span: MarkdownInlineSpan, font: Font, palette: GoatColorPalette
     ) -> AttributedString {
         guard style != 0 else { return text }
+        guard let mark = InlineMark(styleBits: style) else { return applyingParsed(style, to: text, span: span, font: font, palette: palette) }
+        var text = applyingParsed(style & 0x0F, to: text, span: span, font: font, palette: palette)
+        if palette.look(of: mark)?.isBold == true {
+            switch span {
+            case .text: text.font = font.weight(.semibold)
+            case .italic: text.font = font.weight(.semibold).italic()
+            default: break
+            }
+        }
+        return mark.applied(to: text, palette: palette)
+    }
+
+    private static func applyingParsed(
+        _ style: UInt8, to text: AttributedString, span: MarkdownInlineSpan, font: Font, palette: GoatColorPalette
+    ) -> AttributedString {
+        guard style != 0 else { return text }
         var text = text
         let isLink: Bool
         var styled: Font
@@ -49,7 +65,7 @@ enum MarkdownTableCellStyles {
         case .link: (isLink, styled) = (true, font)
         case .boldLink: (isLink, styled) = (true, font.weight(.semibold))
         case .inlineCode:
-            text.strikethroughStyle = .single
+            if style & RustRichMarkdownStyle.strikethrough != 0 { text.strikethroughStyle = .single }
             return text
         default: return text
         }
@@ -78,6 +94,7 @@ extension MarkdownTableCellStyles {
         case .link: (isLink, font) = (true, body)
         case .boldLink: (isLink, font) = (true, bold)
         case .inlineCode:
+            guard style & RustRichMarkdownStyle.strikethrough != 0 else { return }
             text.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
             return
         default: return

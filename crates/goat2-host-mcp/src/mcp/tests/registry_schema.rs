@@ -126,6 +126,7 @@ fn registry_schema_fields_match_structs() {
             // lists them.
             "thread.launch" => {
                 let mut full = e.clone();
+                full["examples"][0]["args"]["linked"] = json!(true);
                 full["examples"][0]["args"]["interactionMode"] = json!("plan");
                 full["examples"][0]["args"]["botWorkKind"] = json!("coding");
                 full["examples"][0]["args"]["attachments"] = json!(["/work/shot.png"]);
@@ -649,6 +650,7 @@ fn registry_schema_fields_match_structs() {
                 args["model"] = json!("gemini-nano-banana-3");
                 args["referenceImages"] = json!(["assets/ref.png"]);
                 args["resolution"] = json!("2K");
+                args["quality"] = json!("high");
                 args["outputFormat"] = json!("png");
                 fields_of::<goat2_contracts::MediaGenerateImageArgs>(e, args);
             }
@@ -658,6 +660,7 @@ fn registry_schema_fields_match_structs() {
                 args["model"] = json!("gemini-nano-banana-3");
                 args["aspectRatio"] = json!("1:1");
                 args["resolution"] = json!("2K");
+                args["quality"] = json!("high");
                 args["transparentBackground"] = json!(true);
                 args["outputFormat"] = json!("png");
                 fields_of::<goat2_contracts::MediaEditImageArgs>(e, args);
@@ -934,6 +937,7 @@ fn display_parent_schema_matches_keyed_organize_actions() {
     for args in [
         json!({"action":"reparent","parentThreadId":"target","clientRequestId":"move"}),
         json!({"action":"unparent","clientRequestId":"top"}),
+        json!({"action":"detach","threadId":"child","clientRequestId":"cut"}),
     ] {
         assert!(schema.is_valid(&args), "{args}");
     }
@@ -944,6 +948,8 @@ fn display_parent_schema_matches_keyed_organize_actions() {
         json!({"action":"reparent","parentThreadId":"target","clientRequestId":"move","parentHost":"elsewhere"}),
         json!({"action":"reparent","parentThreadId":"target","clientRequestId":"move","snoozedUntil":"2030-01-01T00:00:00Z"}),
         json!({"action":"unparent"}),
+        json!({"action":"detach"}),
+        json!({"action":"detach","clientRequestId":"cut","parentThreadId":"target"}),
         json!({"action":"unparent","clientRequestId":"top","parentThreadId":null}),
         json!({"action":"unparent","clientRequestId":"top","parentThreadId":"target"}),
         json!({"action":"pin","clientRequestId":"pin","parentThreadId":"target"}),

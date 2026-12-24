@@ -194,7 +194,7 @@ extension GoatBotFullViewModel {
         guard chatCanSend else { return }
         let merged = GoatBotMessageActionsResolver.mergeQuotedReplyIntoDraft(
             existingDraft: composerText,
-            messageText: text
+            messageText: InlineMarkScanner.strip(text)
         )
         guard merged != composerText else { return }
         composerText = merged
@@ -284,7 +284,8 @@ final class GoatBotSelectTextState {
     /// The message VoiceOver's Share action shares; the menu's Share is a ShareLink.
     var shareText: String?
 
-    func perform(_ action: GoatBotMessageAction, text message: String) {
+    func perform(_ action: GoatBotMessageAction, text source: String) {
+        let message = InlineMarkScanner.strip(source)
         switch action {
         case .copy: GoatBotPasteboard.copy(message)
         case .selectText: text = message
@@ -292,7 +293,8 @@ final class GoatBotSelectTextState {
         }
     }
 
-    func performBubbleAction(_ action: GoatBotBubbleAction, text message: String) {
+    func performBubbleAction(_ action: GoatBotBubbleAction, text source: String) {
+        let message = InlineMarkScanner.strip(source)
         switch action {
         case .copy: GoatBotPasteboard.copy(message)
         case .selectText: text = message
@@ -345,7 +347,7 @@ private struct GoatBotMessageActionsModifier: ViewModifier {
             .contextMenu {
                 ForEach(actions, id: \.rawValue) { action in
                     if action == .share {
-                        ShareLink(action.title(locale: effectiveLocale), item: text)
+                        ShareLink(action.title(locale: effectiveLocale), item: InlineMarkScanner.strip(text))
                     } else if action.isDestructive {
                         Button(action.title(locale: effectiveLocale), systemImage: action.systemImage, role: .destructive) {
                             run(action)

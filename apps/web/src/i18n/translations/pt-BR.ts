@@ -34,6 +34,7 @@ import ns_context from "./pt-BR/context.json";
 import ns_contextUsage from "./pt-BR/contextUsage.json";
 import ns_cua from "./pt-BR/cua.json";
 import ns_desktop from "./pt-BR/desktop.json";
+import ns_desktop_sandbox from "./pt-BR/desktop.sandbox.json";
 import ns_details from "./pt-BR/details.json";
 import ns_devImport from "./pt-BR/devImport.json";
 import ns_deviceAuth from "./pt-BR/deviceAuth.json";
@@ -55,6 +56,7 @@ import ns_hosted from "./pt-BR/hosted.json";
 import ns_inbox from "./pt-BR/inbox.json";
 import ns_lineage from "./pt-BR/lineage.json";
 import ns_liveVoiceOrb from "./pt-BR/liveVoiceOrb.json";
+import ns_marks from "./pt-BR/marks.json";
 import ns_mcpApp from "./pt-BR/mcpApp.json";
 import ns_mediaGen from "./pt-BR/mediaGen.json";
 import ns_modelChip from "./pt-BR/modelChip.json";
@@ -149,6 +151,8 @@ import ns_status from "./pt-BR/status.json";
 import ns_terminal from "./pt-BR/terminal.json";
 import ns_terminalPaste from "./pt-BR/terminalPaste.json";
 import ns_terminals from "./pt-BR/terminals.json";
+import ns_themeGuard from "./pt-BR/themeGuard.json";
+import ns_themeStudio from "./pt-BR/themeStudio.json";
 import ns_thread from "./pt-BR/thread.json";
 import ns_threadCleanup from "./pt-BR/threadCleanup.json";
 import ns_threadDelete from "./pt-BR/threadDelete.json";
@@ -201,6 +205,7 @@ const catalog = {
   ...ns_contextUsage,
   ...ns_cua,
   ...ns_desktop,
+  ...ns_desktop_sandbox,
   ...ns_details,
   ...ns_devImport,
   ...ns_deviceAuth,
@@ -222,6 +227,7 @@ const catalog = {
   ...ns_inbox,
   ...ns_lineage,
   ...ns_liveVoiceOrb,
+  ...ns_marks,
   ...ns_mcpApp,
   ...ns_mediaGen,
   ...ns_modelChip,
@@ -316,6 +322,8 @@ const catalog = {
   ...ns_terminal,
   ...ns_terminalPaste,
   ...ns_terminals,
+  ...ns_themeGuard,
+  ...ns_themeStudio,
   ...ns_thread,
   ...ns_threadCleanup,
   ...ns_threadDelete,

@@ -808,6 +808,8 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
       // As the host: a person's palette choice closes an open agent theme review.
       delete next.themeReview;
     }
+    const layout = (frame as { readonly layout?: ClientAppearanceSettings["layout"] }).layout;
+    if (layout) next.layout = { ...next.layout, ...layout };
     if (frame.themeAction) {
       const refused = applyFakeThemeAction(next, frame.themeAction, Date.parse(this.opts.now()));
       if (refused) {

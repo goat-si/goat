@@ -5,6 +5,7 @@ use axum::{
     http::{HeaderValue, header},
 };
 use goat2_contracts::{MEDIA_GENERATED_IMAGE_MAX_BYTES, MediaKind, MediaLibraryUpdateArgs};
+use goat2_host_kit::streamed_file::StreamedFile;
 use goat2_host_media_gen::{
     file_tokens::{FileTokens, FileVariant},
     library::MediaLibrary,
@@ -363,25 +364,30 @@ fn safe_file_name(name: &str) -> String {
 const FILE_STREAM_CHUNK: u64 = 64 * 1024;
 /// Streams `length` bytes from the file's current offset in bounded chunks, so a range of a large
 /// video never loads the whole file. A file that ends early fails the body instead of answering short.
-fn stream_file(file: tokio::fs::File, length: u64) -> Body {
-    use tokio::io::AsyncReadExt;
+fn stream_file(file: StreamedFile, length: u64) -> Body {
+    use std::io::Read as _;
     if length == 0 {
         return Body::empty();
     }
     let buf_len = FILE_STREAM_CHUNK.min(length) as usize;
     let stream = futures_util::stream::try_unfold(
-        (file.take(length), vec![0u8; buf_len]),
-        |(mut reader, mut buf)| async move {
-            let n = reader.read(&mut buf).await?;
-            if n == 0 {
-                if reader.limit() > 0 {
-                    return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
-                }
+        (file, length, vec![0u8; buf_len]),
+        |(file, left, mut buf)| async move {
+            if left == 0 {
                 return Ok(None);
+            }
+            let (n, buf) = file
+                .run(move |file| {
+                    let want = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+                    file.read(&mut buf[..want]).map(|n| (n, buf))
+                })
+                .await?;
+            if n == 0 {
+                return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
             }
             note_file_bytes_loaded(n);
             let chunk = axum::body::Bytes::copy_from_slice(&buf[..n]);
-            Ok::<_, std::io::Error>(Some((chunk, (reader, buf))))
+            Ok::<_, std::io::Error>(Some((chunk, (file, left - n as u64, buf))))
         },
     );
     Body::from_stream(stream)
@@ -527,16 +533,14 @@ pub(super) async fn file(
             note_file_bytes_loaded(bytes.len());
             Body::from(axum::body::Bytes::from(bytes).slice(start..start + count))
         }
-        FileSource::Disk(file, _) => {
-            use tokio::io::AsyncSeekExt;
-            let mut file = tokio::fs::File::from_std(file);
-            if file
-                .seek(std::io::SeekFrom::Start(start as u64))
-                .await
-                .is_err()
-            {
+        FileSource::Disk(mut file, _) => {
+            use std::io::Seek as _;
+            // Only moves the file's position: no disk access.
+            if (file.seek(std::io::SeekFrom::Start(start as u64))).is_err() {
                 return not_found(&state, &headers);
             }
+            let path = std::path::Path::new(&item.input_path);
+            let file = StreamedFile::new(file, Some(path));
             stream_file(file, count as u64)
         }
     };

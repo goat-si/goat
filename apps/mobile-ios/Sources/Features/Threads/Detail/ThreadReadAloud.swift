@@ -106,7 +106,7 @@ final class ThreadReadAloud {
 
     /// The reply as it is read: no markup, no code, no diagrams and no web addresses.
     static func spokenText(_ markdown: String) -> String {
-        MarkdownBlockParser.parseCached(markdown).compactMap(spoken).filter { !$0.isEmpty }.joined(separator: "\n")
+        MarkdownBlockParser.parseCached(InlineMarkScanner.strip(markdown)).compactMap(spoken).filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     private static func spoken(_ block: MarkdownBlock) -> String? {

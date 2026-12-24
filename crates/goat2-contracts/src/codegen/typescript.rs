@@ -472,6 +472,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<MediaSaveOutputResult>(&cfg)?;
         export::<CompactMediaGenRef>(&cfg)?;
         export::<MediaGenerationResult>(&cfg)?;
+        export::<MediaOutputSize>(&cfg)?;
         export::<MediaModelCapability>(&cfg)?;
         export::<MediaCliAuthState>(&cfg)?;
         export::<MediaProviderCircuitState>(&cfg)?;

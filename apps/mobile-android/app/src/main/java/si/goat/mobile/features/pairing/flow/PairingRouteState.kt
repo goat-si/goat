@@ -98,7 +98,7 @@ sealed interface PairingEffect {
     data class ClearClipboardIfText(val text: String) : PairingEffect
     /** Scrolls the page to the pairing card at the top (`revealPairingCardAtTop`). */
     data object RevealTop : PairingEffect
-    /** Scrolls the Advanced fields into view (`scrollManualInputIntoView`). */
+    /** Scrolls the Advanced fields into view (`scrollManualInputIntoView`) and puts the cursor in the link field. */
     data object RevealManual : PairingEffect
     /** RN `leaveSettingsPage` / `StackActions.replace("Home")`: the pairing is done. */
     data object Leave : PairingEffect

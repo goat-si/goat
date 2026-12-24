@@ -658,7 +658,7 @@ export async function stopDelegatedChildThread(input: {
   }
 }
 
-const MOVE_PARENT_IDS = new Set<string>(["move-under-thread", "move-to-top-level"]);
+const MOVE_PARENT_IDS = new Set<string>(["move-under-thread", "move-to-top-level", "detach-thread"]);
 
 /**
  * Merges a section or hierarchy move action into the single `Move▸` submenu at the start of the Organise group
@@ -791,7 +791,7 @@ export function openSidebarThreadMenu(input: {
   readonly onArchive: (threadId: string) => void;
   readonly onError: (message: string) => void;
   readonly onOpenProjectSettings: (projectId: string | null) => void;
-  readonly threadParent?: { choose: () => void; top: () => void } | undefined;
+  readonly threadParent?: { choose: () => void; top: () => void; detach?: () => void } | undefined;
   readonly onNewTopSection?: (member: string) => void;
   /** P15-6 (#5498): the host's thread groups, for "Move to section"; null when the host keeps none. */
   readonly threadSections?: { readonly groups: ReadonlyArray<ThreadGroup>; readonly port: SectionCommandPort } | null;
@@ -832,6 +832,9 @@ export function openSidebarThreadMenu(input: {
       if (hasDisplayParent(card)) {
         entries = withSectionItem(entries, { id: "move-to-top-level", icon: "arrow-up-from-line", label: webT("sidebar.move.top") });
       }
+      if (input.threadParent.detach) {
+        entries = withSectionItem(entries, { id: "detach-thread", icon: "unlink", label: webT("sidebar.move.detach") });
+      }
     }
     if (canContinueInCloud(card, hostClient)) {
       const busy = card.status === "running" || card.status === "queued";
@@ -841,6 +844,7 @@ export function openSidebarThreadMenu(input: {
     if (picked === "continue-in-cloud") return continueInCloud(card, threadProjectGroup?.repositoryIdentity ?? null, hostClient, input.onError);
     if (picked === "move-under-thread") return input.threadParent?.choose();
     if (picked === "move-to-top-level") return input.threadParent?.top();
+    if (picked === "detach-thread") return input.threadParent?.detach?.();
     if (picked === null) return;
     if (input.onNewTopSection && runTopSectionPick(picked, id, input.onNewTopSection)) return;
     if (menu && sections && menu.runThreadSectionPick(picked, card, sections.groups, sections.port, input.onError)) return;

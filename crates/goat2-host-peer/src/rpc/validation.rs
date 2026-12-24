@@ -306,6 +306,7 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "clientRequestId",
             "threadId",
             "parentThreadId",
+            "detach",
         ],
         Some("pin_thread") => &["type", "reqId", "clientRequestId", "threadId", "orderKey"],
         Some("unpin_thread") => &["type", "reqId", "clientRequestId", "threadId"],

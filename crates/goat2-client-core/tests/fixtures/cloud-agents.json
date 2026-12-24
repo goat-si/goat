@@ -62,6 +62,26 @@
           {
             "providerInstanceId": "grok",
             "state": "ready"
+          },
+          {
+            "capabilities": {
+              "githubAccess": "provider_app",
+              "keepAwake": false,
+              "models": [],
+              "operatingSystems": [
+                "linux"
+              ],
+              "resourceSamples": true,
+              "send": false,
+              "sleep": false,
+              "spendingLimit": false,
+              "steer": false,
+              "stop": false,
+              "vmPresets": []
+            },
+            "displayName": "Signed in",
+            "providerInstanceId": "grok-2",
+            "state": "ready"
           }
         ],
         "available": true,
@@ -1565,6 +1585,85 @@
       "result": {
         "kind": "sessions",
         "sessions": []
+      }
+    },
+    {
+      "expect": {
+        "data": {
+          "needsYou": 0,
+          "sessions": [
+            {
+              "accountName": "Signed in",
+              "actions": [
+                {
+                  "action": "wake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_supported",
+                  "wakes": true
+                },
+                {
+                  "action": "raise_budget",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_supported",
+                  "wakes": true
+                },
+                {
+                  "action": "sleep",
+                  "available": false,
+                  "reason": "not_supported",
+                  "wakes": false
+                },
+                {
+                  "action": "keep_awake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "not_supported",
+                  "wakes": false
+                },
+                {
+                  "action": "cancel_keep_awake",
+                  "available": false,
+                  "reason": "not_supported",
+                  "wakes": false
+                },
+                {
+                  "action": "stop",
+                  "available": false,
+                  "confirm": "ends_session",
+                  "reason": "not_supported",
+                  "wakes": false
+                }
+              ],
+              "badge": {
+                "key": "running",
+                "tone": "working"
+              },
+              "createdAt": "2026-12-24T00:00:00Z",
+              "id": "s-2",
+              "keepAwake": false,
+              "providerId": "grokCloud",
+              "providerInstanceId": "grok-2",
+              "updatedAt": "2026-12-24T00:05:00Z"
+            }
+          ],
+          "working": 1
+        }
+      },
+      "name": "an account that can do less than its provider",
+      "overview": true,
+      "result": {
+        "kind": "session",
+        "session": {
+          "createdAt": "2026-12-24T00:00:00Z",
+          "id": "s-2",
+          "lifecycle": "running",
+          "providerId": "grokCloud",
+          "providerInstanceId": "grok-2",
+          "sessionId": "bc-12345678",
+          "updatedAt": "2026-12-24T00:05:00Z"
+        }
       }
     }
   ],

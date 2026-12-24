@@ -83,7 +83,7 @@ pub(super) fn refuse(msg: Msg, gone: &dyn Fn() -> Refusal) {
             drop(reply.send(Err(gone())))
         }
         Msg::ChangeThread(_, reply) => drop(reply.send(Err(gone()))),
-        Msg::Promote(reply) => drop(reply.send(Err(gone()))),
+        Msg::Detach(_, reply) => drop(reply.send(Err(gone()))),
         Msg::ArmSettleAfter { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Delete(reply) | Msg::DeleteIdle(_, reply) | Msg::StopForPurge { reply, .. } => {
             drop(reply.send(Err(gone())))

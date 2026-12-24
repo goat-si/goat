@@ -500,7 +500,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     isPackaged: options.isPackaged,
     platform,
     arch,
-    ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
+    fetch: options.fetch,
     ...(bundlePath !== undefined ? { bundlePath } : {}),
     requireSignature: true,
     requireSignedManifest: options.isPackaged,

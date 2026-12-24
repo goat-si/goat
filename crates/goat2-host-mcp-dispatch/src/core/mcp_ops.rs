@@ -1205,18 +1205,12 @@ impl McpHost for McpSurface {
             .and_then(|c| c.project_id.as_ref())
             .map(|p| p.as_str().to_owned())
             .unwrap_or_else(|| "default".to_owned());
-        let filter_project = args
-            .project_id
-            .as_deref()
-            .map(str::trim)
-            .map(str::to_owned)
-            .unwrap_or(caller_project_id);
-
-        match self
-            .bot_state()
-            .scheduled_tasks()
-            .list_tasks(Some(filter_project.as_str()))
-        {
+        let tasks = self.bot_state().scheduled_tasks();
+        let listed = match args.project_id.as_deref().map(str::trim) {
+            Some(project) => tasks.list_tasks(Some(project)),
+            None => tasks.list_manageable_tasks(&caller_project_id),
+        };
+        match listed {
             Ok(tasks) => {
                 let mut value = json!({ "tasks": tasks });
                 if caller.kind == ThreadKind::Bot {
@@ -1786,6 +1780,10 @@ impl McpHost for McpSurface {
             Ok(c) => c,
             Err(e) => return *e,
         };
+        if card.archived_at.is_some() {
+            let why = "the thread is archived; only the person can start its queue";
+            return SurfaceResult::err(ErrorCode::PermissionDenied, "not_allowed", why, false);
+        }
         match self
             .start_queued_input_after_probe(&card.id, &args.queued_run_id)
             .await

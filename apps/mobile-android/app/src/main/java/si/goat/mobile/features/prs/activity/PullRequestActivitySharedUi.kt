@@ -62,6 +62,7 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.richcontent.RichContentWebLinks
 import si.goat.mobile.features.richcontent.markdown.isWebLinkNeverFromAMessage
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 
 /**
  * Shared composables for the PR Activity, Discussion, and Guide surfaces.
@@ -397,7 +398,7 @@ private fun styleInlineMarkdown(
     changeRequestUrl: String?,
     onOpenUrl: (String) -> Unit,
 ): AnnotatedString {
-    val spans = PullRequestMarkdownLogic.parseInline(text, provider, changeRequestUrl)
+    val spans = PullRequestMarkdownLogic.parseInline(InlineMarkScanner.strip(text), provider, changeRequestUrl)
     return buildAnnotatedString {
         spans.forEach { span ->
             when (span) {

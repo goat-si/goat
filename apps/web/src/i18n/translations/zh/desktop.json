@@ -369,6 +369,8 @@
   "desktop.updateNestedCause": "{error}；原因：{cause}",
   "desktop.updateNewest": "{name} {version} 是目前可用的最新版本。",
   "desktop.updateNoTrustedKeys": "未配置用于验证更新签名的受信任公钥。",
+  "desktop.updateProxyUnreachable": "无法通过代理连接到更新服务器。请检查代理设置，然后重试。",
+  "desktop.updateProxyVariableUnreachable": "无法通过 {variable} 设置的代理连接到更新服务器。请修正 {variable}，然后重启 GOAT。",
   "desktop.updateReadOnly": "安装程序遇到只读文件系统。重试前请检查安装位置是否可写。",
   "desktop.updateReady": "更新已就绪",
   "desktop.updateReadyGeneric": "{name} 的新版本已准备好安装。",

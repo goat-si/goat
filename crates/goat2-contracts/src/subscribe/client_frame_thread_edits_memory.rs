@@ -59,6 +59,12 @@ macro_rules! client_frame_thread_edits_memory {
                 thread_id: ThreadId,
                 #[schemars(with = "crate::serde_util::Nullable<crate::ProjectText>")]
                 parent_thread_id: Option<ThreadId>,
+                /// True, with a null parentThreadId, also cuts the thread off its parent or
+                /// launcher: it reports there no more and no longer keeps it from being deleted.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                detach: Option<bool>,
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 #[schemars(with = "ClosedMachineRef")]

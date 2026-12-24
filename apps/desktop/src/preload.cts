@@ -772,6 +772,7 @@ const trustedDesktopApi = Object.freeze({
   setCuaMiniHudEnabled: (enabled: boolean): Promise<boolean> =>
     ipcRenderer.invoke("goat2:cua-mini-hud-set-enabled", enabled === true),
   getLoginItemState: (): Promise<DesktopLoginItemState> => ipcRenderer.invoke("goat2:login-item-get-state"),
+  getChromiumSandboxStatus: (): Promise<unknown> => ipcRenderer.invoke("goat2:chromium-sandbox-get-status"),
   setLoginItemEnabled: (enabled: boolean): Promise<DesktopLoginItemState> =>
     typeof enabled === "boolean"
       ? ipcRenderer.invoke("goat2:login-item-set-enabled", enabled)

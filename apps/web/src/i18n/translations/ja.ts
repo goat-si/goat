@@ -34,6 +34,7 @@ import ns_context from "./ja/context.json";
 import ns_contextUsage from "./ja/contextUsage.json";
 import ns_cua from "./ja/cua.json";
 import ns_desktop from "./ja/desktop.json";
+import ns_desktop_sandbox from "./ja/desktop.sandbox.json";
 import ns_details from "./ja/details.json";
 import ns_devImport from "./ja/devImport.json";
 import ns_deviceAuth from "./ja/deviceAuth.json";
@@ -55,6 +56,7 @@ import ns_hosted from "./ja/hosted.json";
 import ns_inbox from "./ja/inbox.json";
 import ns_lineage from "./ja/lineage.json";
 import ns_liveVoiceOrb from "./ja/liveVoiceOrb.json";
+import ns_marks from "./ja/marks.json";
 import ns_mcpApp from "./ja/mcpApp.json";
 import ns_mediaGen from "./ja/mediaGen.json";
 import ns_modelChip from "./ja/modelChip.json";
@@ -149,6 +151,8 @@ import ns_status from "./ja/status.json";
 import ns_terminal from "./ja/terminal.json";
 import ns_terminalPaste from "./ja/terminalPaste.json";
 import ns_terminals from "./ja/terminals.json";
+import ns_themeGuard from "./ja/themeGuard.json";
+import ns_themeStudio from "./ja/themeStudio.json";
 import ns_thread from "./ja/thread.json";
 import ns_threadCleanup from "./ja/threadCleanup.json";
 import ns_threadDelete from "./ja/threadDelete.json";
@@ -201,6 +205,7 @@ const catalog = {
   ...ns_contextUsage,
   ...ns_cua,
   ...ns_desktop,
+  ...ns_desktop_sandbox,
   ...ns_details,
   ...ns_devImport,
   ...ns_deviceAuth,
@@ -222,6 +227,7 @@ const catalog = {
   ...ns_inbox,
   ...ns_lineage,
   ...ns_liveVoiceOrb,
+  ...ns_marks,
   ...ns_mcpApp,
   ...ns_mediaGen,
   ...ns_modelChip,
@@ -316,6 +322,8 @@ const catalog = {
   ...ns_terminal,
   ...ns_terminalPaste,
   ...ns_terminals,
+  ...ns_themeGuard,
+  ...ns_themeStudio,
   ...ns_thread,
   ...ns_threadCleanup,
   ...ns_threadDelete,
