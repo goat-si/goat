@@ -1,7 +1,7 @@
 # Google Workspace AI-transfer policy, enforced by the host
 
-Status: BUILD, revision 3. Both audit rounds failed the plan. Revision 3 takes in every P0 and P1, and
-the final diff review checks them again. Work class C4.
+Status: CHECK. All eight slices are built. The first review of the finished diff failed with ten P1
+findings. They are fixed, and a second review checks the result. Work class C4.
 Base: `bd137fffd7ce9f511e8278e1b5246780856409d6` (`goat2`).
 
 ## Goal
@@ -100,52 +100,52 @@ unknown. Every voice and media key has a reserved id, for example `live-voice:ge
 
 No raw key, email or token is stored, logged or returned.
 
-## One check, one lock
+## One check before content moves
 
-`admit_content(source taint, receiver)` is the only way content moves to another thread or model:
+Content moves to another thread or model in this order:
 
 1. Check the receiver's provider against the receiver's taint plus the incoming taint.
 2. If refused, write nothing and deliver nothing, so a refused read never taints an ordinary chat.
 3. If allowed, write the receiver's taint durably, then deliver. If that write fails, deliver nothing.
 
 At turn start the host stores the final model selection and sign-in fingerprint for that run and
-process. The gateway checks this record, never the thread card.
+process. The gateway and tool results check this record, never the thread card.
 
-The policy lock is held only for short state changes:
+The audited plan had a policy lock. The build has none, because holding one across a model or upstream
+call can deadlock. Every path reads the stored policy again instead:
 
-- It is never held across an upstream call, model call, actor message, engine start or steer.
-- Turns take the read side only inside the send gate, across the provider write, after the memory fence.
-- The gateway checks, writes taint, notes the policy version and releases. It rechecks before returning
-  the answer and ends a streaming answer if the version changed.
-- A steer checks, sends, rechecks, and stops the session if the version changed.
-- A tighter policy is written first, then sessions stop outside the lock. If a stop times out, the
-  denial stays. A credential change denies the instance, runs the sign-in barrier, changes the
-  credential, then clears the denial.
+- A turn is checked early, after model routing, and once more inside the send gate at the provider write.
+- The gateway checks before the call leaves, before the retry after a 401, and before each part of the
+  answer goes back. A streamed answer ends at the first event after consent ends.
+- Withdrawing consent or a paid-key attestation is saved first. Then every running turn whose thread
+  holds data that its account may no longer get is stopped.
 
-A thread with no taint never needs a fingerprint, a key store or a finished probe. A session restarts
-only on a confirmed credential or account change. An unknown identity refuses Workspace transfers only.
+A thread with no taint never needs a fingerprint, a key store or a finished probe. An unknown identity
+refuses Workspace transfers only.
 
 ## Ordinary and older threads
 
 1. New threads start with an explicit empty set and are never scanned.
-2. The host keeps a marker for "a Google Workspace server has existed here", seeded from settings, the
-   connector registry, OAuth records and a background log scan. When seeding ends without a marker,
-   unknown means clean.
-3. With the marker, an older thread is tainted when a stored server or tool name matches the six
-   connectors. A server that cannot be identified and matches nothing counts as clean.
-4. A chat on a refused provider leaves out unknown memory, board, search and remote items and goes on.
-5. Scans run in the background, outside the lock. If a needed scan is not finished, only that turn is
-   refused, with a message to retry. An unreadable log counts as tainted only with the marker.
+2. An older thread is scanned once, when something first needs the answer, and the answer is saved. The
+   scan looks for the six connectors in stored server and tool names, and follows the threads the
+   content came from. Everything else counts as clean.
+3. Names match by whole parts, so `golang-docs` is not Google Docs. A tool title in free text is not a
+   name.
+4. If the log cannot be read, only that turn is refused, with a message to retry.
+
+The audited plan also had a marker for "a Google Workspace server has existed here". It was meant to
+stop unidentified servers from tainting old threads. The scan never taints on an unidentified server,
+so the marker would change nothing for them and was not built.
 
 ## Enforcement
 
 | Path | Rule |
 |---|---|
-| Tool call | check, then write taint, before the approval tiers in `gateway.rs` run, because auto review sends arguments to a model. Hold the lock to dispatch. Recheck before the 401 retry and before returning the answer |
-| Other gateway requests | check every `GET`, every batch with an item outside `initialize`, `ping`, notifications and `tools/list`, and messages with no method. Allow `DELETE` |
+| Tool call | check before the approval tiers in `gateway.rs` run, and write taint once they allow the call. Auto review checks its own model, because it receives the arguments. Recheck before the 401 retry and before returning the answer |
+| Other gateway requests | refuse `GET` with 405, because the side stream can replay answers and clients work without it. Check every message or batch with an item outside setup, `ping`, `tools/list` and `prompts/list`. Allow `DELETE` |
 | Peer MCP proxy | refuse the six connectors, matched by id, preset and upstream URL, because the request does not say which model gets the answer |
 | Approved draft send | record taint only. The answer goes to the person |
-| Unmanaged servers | leave out HTTP and stdio servers recognised as Google Workspace unless the gateway handles them. Taint the thread when an engine reports a matching tool item |
+| Unmanaged servers | leave out HTTP and stdio servers recognised as Google Workspace unless the gateway handles them. Taint the thread when an engine reports a tool of such a server it loaded itself. Tools GOAT mounted (`<name>_goat`) are left to the gateway, so a refused call does not taint an ordinary chat |
 | Older threads | follow the rules above, and follow fork, side chat, parent and merge sources |
 | Model switch | refuse at the switch, deferred bot switch included |
 | Turn start | early check, final check in `turn_start_refusal` after model routing, then a send gate at the provider write with its own refusal reason, installed even when there is no memory policy |
@@ -154,7 +154,7 @@ only on a confirmed credential or account change. An unknown identity refuses Wo
 | Forks | initial taint inside `ThreadCreated`, source taint merged again just before creation, saved-launch retry included |
 | Side chats | merge the parent's taint after reading the parent text, on every turn and steer |
 | Between threads | children, sends, results, reports, merge back, thread mentions, bot brief, `thread.read`, `thread.search`, `thread.wait`, boards and memory recall use `admit_content`. A refused child result reaches the parent as a short "withheld" notice |
-| Other machines | refuse tainted content to a peer without the taint capability, bot conversation copies included. Clean launches and sends go on |
+| Other machines | refuse to send tainted content, bot conversation copies and thread moves included. An answering host leaves tainted threads out of what another machine's agent reads or searches. A Hub move carries the mark. Clean launches and sends go on |
 | Background models | title, git and PR text, prompt suggestions, extraction, dreaming, proactive messages, auto review, schedule filter, Artifacts AI and cache keep-warm take a taint argument. Refused targets leave the candidate list. With none left the job is skipped, and auto review asks a person |
 | Voice and media | check the stored key before session context, added context, speech or media requests |
 | Scheduled routines | every firing starts a normal turn, so the turn and tool checks above apply, team routines included |
@@ -171,6 +171,8 @@ only on a confirmed credential or account change. An unknown identity refuses Wo
 - Data already sent cannot be recalled.
 - An older thread that used a removed server with a custom name and unfamiliar tool names is not found.
   Accepted: confirmed by the coordinator thread on 2026-12-23. The PR body must state it.
+- The first tool result that names many older threads reads each of their logs once.
+- A goal resumed after an account change is refused until a new message restarts the session.
 - OpenCode 2 stays blocked until its real provider response is captured.
 
 ## Small additions
@@ -202,6 +204,15 @@ The PR is not ready until all eight are in, because a partial set would look enf
 `gateway_tiers.rs` log scrubbing.
 
 ## Audit log
+
+- Final diff, round 1 (2026-12-24, independent reviewer, read only, at `018f0e661d`): FAIL, no P0 and
+  ten P1. Hub moves and thread offload lost the mark, peer search and local answers or queue edits were
+  not screened, quoting the "withheld" notice passed the check, engine-reported tools never tainted a
+  thread, program servers were missed by URL, short names matched ordinary servers, Live Voice refused
+  every start, and withdrawn consent did not stop a run. All are fixed with regression tests, except
+  that the marker asked for with the name matcher was left out for the reason above.
+- Found while checking those fixes: a Gmail call the gateway refused was still reported by the engine and
+  would have tainted an ordinary Gemini chat. Fixed, with a test.
 
 - Round 2 (2026-12-23, same reviewer, read only): FAIL. P0: unknown counted as tainted would block normal
   Gemini chats. P1: lock deadlock and long holds, stops before the denial, refused reads tainting the
