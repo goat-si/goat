@@ -222,3 +222,70 @@ fn a_request_with_its_first_line_shows_the_fields_after_its_header() {
         text.replace(&format!("Bearer {value}"), HIDDEN)
     );
 }
+
+#[test]
+fn a_live_value_in_a_name_leaves_every_rule_its_context() {
+    // Words that no other test has: known values are registered for the whole process.
+    let _other = MirrorRedactor::new(["mango-password", "mango_token", "mangodb"]);
+    let value = "Pf5Jv0XeHs3Dq6Yc1Zt4Rb8";
+    let options = "Options=x-".repeat(14);
+    for text in [
+        format!("login --user app --auth basic --mango-password {value} https://registry.example"),
+        format!("auth=basic mango_token={value}"),
+        format!("basic mango_token = {value}"),
+        format!("Bearer mango_token={value}"),
+        format!("{{\"mango_token\":\"Server=db.example;mango_token=ab1;{options};Key={value}\"}}"),
+        format!("{} mango_token=ab12cd34.{value}.xy", "x".repeat(109)),
+    ] {
+        for redactor in [
+            MirrorRedactor::default(),
+            MirrorRedactor::new(["mango_token", "mango-password"]),
+        ] {
+            let command = PromptView::of(&approval(Some(&text)), &redactor).command;
+            for shown in [
+                redactor.screen(&text).text,
+                redactor.growing(&format!("{text}\n")).text,
+                redactor.label(&text, 1000).text,
+                command.unwrap(),
+            ] {
+                assert_hidden(&shown, value, 8);
+            }
+        }
+    }
+    for query in [
+        format!("dsn=mangodb%3A%2F%2Fmangodb%3A{value}%40db.example%2Fapp"),
+        format!("next=%2Fcb%3Fuser%3Da%26mango_token%3D{value}"),
+    ] {
+        let link = format!("https://console.example/sql?{query}");
+        let shown = MirrorRedactor::default().link(&link);
+        assert_eq!(shown.text, format!("https://console.example/sql?{HIDDEN}"));
+    }
+}
+
+#[test]
+fn a_growing_address_that_breaks_between_its_slashes_waits_too() {
+    let redactor = MirrorRedactor::default();
+    // A path below an empty row is no address.
+    assert_eq!(redactor.growing("\n/usr and\n").text, "\n/usr and\n");
+    for prefix in ["", "> ", "+", "│ "] {
+        let rows = [
+            "go to",
+            "- postgres:/",
+            "/admin:horse",
+            "horsestapleb",
+            "atterysecretcorre",
+            "ct@db.example/app",
+            "and more of it",
+        ];
+        let text: String = rows.iter().map(|row| format!("{prefix}{row}\n")).collect();
+        for end in (0..=text.len()).filter(|end| text.is_char_boundary(*end)) {
+            let shown = redactor.growing(&text[..end]).text;
+            assert!(
+                !shown.contains("horse") && !shown.contains("attery"),
+                "{shown}"
+            );
+        }
+        let shown = redactor.growing(&text).text;
+        assert!(shown.contains("more of it"), "{shown}");
+    }
+}

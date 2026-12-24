@@ -8,8 +8,8 @@
 use std::ops::Range;
 
 use goat2_secret_redaction::{
-    SecretMatchScope, find_first_live_secret_offset, find_first_secret_match, redact_text,
-    redact_text_with_replacement, replacement,
+    SecretMatchScope, find_first_live_secret_offset, find_first_secret_match, max_live_secret_len,
+    redact_text, redact_text_with_replacement, replacement,
 };
 
 use super::Redacted;
@@ -431,21 +431,54 @@ fn secrets(text: &str) -> Vec<Range<usize>> {
     // "basic" is also a plain word, and its rule takes any longer word after it for a credential, the name of a real one
     // included. So everything else is looked for without it too.
     let lower = text.to_ascii_lowercase();
+    let mut masked = None;
     if lower.contains("basic") {
-        let mut masked = text.to_owned();
+        let mut without = text.to_owned();
         for (at, _) in lower.match_indices("basic") {
-            masked.replace_range(at..=at, "_");
+            without.replace_range(at..=at, "_");
         }
-        found.extend(found_in(&masked, text));
+        found.extend(found_in(&without, text));
+        masked = Some(without);
     }
     if find_first_live_secret_offset(text.as_bytes()).is_some() {
         found.extend(secrets_beside_live(text));
+        for text in [Some(text), masked.as_deref()].into_iter().flatten() {
+            found.extend(found_in(&without_live(text), text));
+        }
     }
     found
 }
 
+/// `text` with letters of the live values in it in the other case, so that the shared rules do not see those values, only what
+/// they are a part of: most rules know a name in any case.
+fn without_live(text: &str) -> String {
+    let mut bytes = text.as_bytes().to_vec();
+    let mut from = 0;
+    while let Some(at) = find_first_live_secret_offset(&bytes[from..]) {
+        let start = from + at;
+        let end = bytes.len().min(start + max_live_secret_len());
+        let value = bytes[start..end].to_vec();
+        let is_live = |bytes: &[u8]| find_first_live_secret_offset(bytes) == Some(0);
+        for n in start..end {
+            if bytes[n].is_ascii_alphabetic() {
+                bytes[n] ^= 0x20;
+                if !is_live(&bytes[start..end]) {
+                    break;
+                }
+            }
+        }
+        if is_live(&bytes[start..end]) {
+            // It has no letters, so it is no name either.
+            bytes[start..end].copy_from_slice(&value);
+        }
+        from = start + 1;
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| text.to_owned())
+}
+
 /// What the shared rules find in `text` when they do not look for the live values of this process. Those come first and can be a
-/// part of a name: a database's password is often `postgres`.
+/// part of a name: a database's password is often `postgres`. It takes one secret after the other and can miss one that overlaps
+/// another. [without_live] finds those, but not a token whose first letters are such a value, because they count in their case.
 fn secrets_beside_live(text: &str) -> Vec<Range<usize>> {
     let mut found = Vec::new();
     let mut from = 0;

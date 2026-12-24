@@ -8,7 +8,7 @@
 //! What it cannot see: the rest of a secret that is in none of the known values, when the part that gives it its shape
 //! has scrolled off the screen.
 
-use goat2_secret_redaction::replacement;
+use goat2_secret_redaction::{find_first_live_secret_offset, replacement};
 
 use super::reducer::PromptKind;
 use super::ticket::{OptionRole, PromptContent, PromptSubject};
@@ -103,11 +103,18 @@ impl MirrorRedactor {
         }
         let address: String = plain.text.split_whitespace().collect();
         let shown = self.rows(&address, |_| None);
-        if !self.hides_more_decoded(&shown.text) {
+        // What hides a part of the address can take away the name or the scheme that something encoded in it needs.
+        let is_changed = find_first_live_secret_offset(address.as_bytes()).is_some()
+            || !self.known.find(&address).is_empty();
+        let hides_more = |shown: &str, address: &str| {
+            self.hides_more_decoded(shown) || (is_changed && self.hides_more_decoded(address))
+        };
+        if !hides_more(&shown.text, &address) {
             return shown;
         }
         let front = shown.text.split(['?', '#']).next().unwrap_or_default();
-        let text = if front.len() == shown.text.len() || self.hides_more_decoded(front) {
+        let address_front = address.split(['?', '#']).next().unwrap_or_default();
+        let text = if front.len() == shown.text.len() || hides_more(front, address_front) {
             replacement().to_owned()
         } else {
             format!("{front}?{}", replacement())
@@ -168,8 +175,8 @@ impl MirrorRedactor {
     /// the name before one, without an open private key block or quoted credential, and without the start of a known value.
     fn settled_len(&self, plain: &str) -> usize {
         let mut end = self.settled_words(plain);
-        if let Some(address) = plain[..end].rfind("//")
-            && is_open_address(&plain[address + 2..end])
+        if let Some((address, rest)) = last_address(&plain[..end])
+            && is_open_address(&plain[rest..end])
         {
             // The break can be before the slashes.
             let row_start = |at: usize| plain[..at].rfind('\n').map_or(0, |newline| newline + 1);
@@ -239,6 +246,25 @@ impl MirrorRedactor {
         }
         end
     }
+}
+
+/// Where the last two slashes of an address are, and what comes after them. The terminal can break the row between them.
+fn last_address(text: &str) -> Option<(usize, usize)> {
+    let together = text.rfind("//").map(|at| (at, at + 2));
+    let apart = text.rmatch_indices('\n').find_map(|(at, _)| {
+        let above = &text[..at];
+        let row = above.rfind('\n').map_or(0, |newline| newline + 1);
+        let slash = above[row..row + gutter::text_end(&above[row..])].strip_suffix('/')?;
+        let below = &text[at + 1..];
+        let below = below.split('\n').next().unwrap_or_default();
+        let start = gutter::READINGS
+            .iter()
+            .map(|start_of| start_of(below))
+            .find(|start| below[*start..].starts_with('/'))?;
+        let place = (row + slash.len(), at + 1 + start + 1);
+        slash.ends_with(':').then_some(place)
+    });
+    together.max(apart)
 }
 
 /// Whether an address may go on with a password, from the text after its slashes: only its `@` tells that there is one.

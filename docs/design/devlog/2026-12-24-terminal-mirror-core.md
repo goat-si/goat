@@ -46,7 +46,9 @@ Contracts, drivers, dispatch and the apps come in the next slice (PR-H1b). Nothi
   that showed the next secret. Rounds 7 and 8 both found leaks that came from this. Known values
   and private key blocks are places in the original text too: round 9 found that replacing them first had the same effect.
 - **The shared rules look for the live values of the whole process first.** One that is a plain word, such as a database's password
-  that is also its name, would hide the name of another credential. So a text with such a value is also searched without them.
+  that is also its name, would hide the name of another credential. So a text with such a value is also searched with letters of
+  that value in the other case: the rules know names in any case, and every rule still sees what stands around. A link is also
+  decoded from its original address then, and can lose its whole query.
 - **What is held back of a growing text still counts.** All of the text so far tells what is hidden, and the cut only limits what is
   shown. So a cut can never take away the end that tells what a secret is.
 - **Where a wrapped secret ends is not always certain.** The redaction then hides more: a key that ends its row can take the
@@ -126,12 +128,16 @@ Contracts, drivers, dispatch and the apps come in the next slice (PR-H1b). Nothi
 - Independent review, round 10 (same model, on `db3ad8ecf3`): 0 P0, 2 P1, 4 P2. P1: the new hold-back of an address could move the cut
   into a secret above it, which was then shown while the text grew; and a plain word registered by another part of the process still
   hid the name of a credential. P2: quadratic time with live values, the field after a header when a request line stands above it, a
-  growing password that starts with digits, and three claims in this entry. All are fixed, with tests that failed first except for
-  the time, which was measured.
+  growing password that starts with digits, and three claims in this entry. Fixed, with tests that failed first except for the
+  time, which was measured, but round 11 found the second P1 incomplete.
+- Independent review, round 11 (same model, on `960d4c5616`): 0 P0, 1 P1, 4 P2. P1: a live value that is a plain word still hid the
+  name of a credential after "basic" or "Bearer". P2: the same in an encoded link, a long value cut short by the search in pieces, a
+  growing address that breaks between its slashes, and claims in this entry. All are fixed with tests that failed first.
 - Layout fuzz (a throwaway program, not in the tree) on the final code. A leak is 12 letters and digits in a row of a secret that is
-  hidden when unbroken, on the full screen or at one of three random points while it grows. 93,541 texts, 0 panics, 0 leaks. In
-  25,091 of them the redactor was started with a value that shares up to 20 characters with the secret or stands beside it, and 1,910
-  have an address after the secret and were grown in up to 80 steps. The commit before found 0 leaks in 229,171 texts without those:
+  hidden when unbroken, on the full screen or at one of three random points while it grows. 215,169 checks, 0 panics, 0 leaks. In
+  31,367 of them the redactor was started with a value that shares up to 20 characters with the secret or stands beside it, 2,387
+  have an address after the secret and were grown in up to 80 steps, and 98,192 have plain words such as "password" as live values,
+  in rows, lines and encoded links. The last kind finds the P1 of round 11 in the commit before:
   - 32 kinds of secret and known values with and without marks, wrapped by cell width or by words at 14 to 113 columns, after
     Korean, Japanese, combining marks and joined emoji, with 28 kinds of frames, prefixes, touching marks, bullets, line numbers
     and marks at the end of a row, or on one line of a diff or a search result. Among them are cookies and other headers with
@@ -146,7 +152,7 @@ Contracts, drivers, dispatch and the apps come in the next slice (PR-H1b). Nothi
   recognized, a second token shape inside a long token took away the edge where it starts, a name that is itself broken lost its
   value, the middle of a key in JSON was shown, and a joined row looked wider to the rows below it. All are fixed.
 - 10,167 windows of 40 rows from repository files: 9 hide more than the shared rules alone.
-- Time of `screen` in a release build for 800 rows of 90 characters: 1 to 580 ms by content, and 3.2 s for rows that are filled with a
+- Time of `screen` in a release build for 800 rows of 90 characters: 1 to 580 ms by content, and 3.6 s for rows that are filled with a
   live value. `growing` takes up to twice as long. Both grow with the length of the text, measured at 200 and 800 rows.
 - The results of the gates on the head are in the PR.
 - NOT RUN: `real_hc_older_core_*` (needs an older hc), a load proof, Windows.
