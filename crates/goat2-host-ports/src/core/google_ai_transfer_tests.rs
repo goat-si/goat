@@ -164,11 +164,14 @@ fn the_state_never_carries_a_key_or_an_account_name() {
 
 fn connect(
     store: &TransferConsentStore,
-    in_use: &[GoogleAiTransferPolicyState],
-    set_up: &[GoogleAiTransferPolicyState],
+    in_use: &[&GoogleAiTransferPolicyState],
+    set_up: &[&GoogleAiTransferPolicyState],
 ) -> Option<&'static str> {
+    let owned = |states: &[&GoogleAiTransferPolicyState]| -> Vec<_> {
+        states.iter().map(|state| (*state).clone()).collect()
+    };
     let data = WorkspaceSet::from(["gmail".to_owned()]);
-    connect_refusal(&data, in_use, set_up, store).map(|refusal| refusal.code())
+    connect_refusal(&data, &owned(in_use), &owned(set_up), store).map(|refusal| refusal.code())
 }
 
 #[test]
@@ -193,27 +196,27 @@ fn connecting_a_google_app_needs_an_agreement_for_an_ai_in_use() {
         Some("google_ai_transfer_unavailable")
     );
     assert_eq!(
-        connect(&store, &[codex.clone()], &[]),
+        connect(&store, &[&codex], &[]),
         Some("google_ai_transfer_consent_required")
     );
     assert_eq!(
-        connect(&store, &[gemini.clone()], &[gemini.clone()]),
+        connect(&store, &[&gemini], &[&gemini]),
         Some("google_ai_transfer_blocked")
     );
-    assert_eq!(connect(&store, &[local.clone()], &[]), None);
+    assert_eq!(connect(&store, &[&local], &[]), None);
     assert_eq!(
-        connect(&store, &[codex.clone()], &[local]),
+        connect(&store, &[&codex], &[&local]),
         Some("google_ai_transfer_consent_required"),
         "a local model nobody uses opens nothing"
     );
 
     agree(&codex);
-    assert_eq!(connect(&store, &[codex.clone()], &[]), None);
+    assert_eq!(connect(&store, &[&codex], &[]), None);
     // A bot on another provider does not close the app for the one the person agreed to.
-    assert_eq!(connect(&store, &[gemini.clone(), codex.clone()], &[]), None);
-    assert_eq!(connect(&store, &[gemini.clone()], &[codex]), None);
+    assert_eq!(connect(&store, &[&gemini, &codex], &[]), None);
+    assert_eq!(connect(&store, &[&gemini], &[&codex]), None);
     assert_eq!(
-        connect(&store, &[other], &[]),
+        connect(&store, &[&other], &[]),
         Some("google_ai_transfer_fingerprint_stale")
     );
     let drive = WorkspaceSet::from(["gmail".to_owned(), "google-drive".to_owned()]);

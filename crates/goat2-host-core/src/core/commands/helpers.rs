@@ -1,7 +1,6 @@
 //! Shared command plumbing: refusals, callers, remote routing, merge-back hand-off and in-flight starts.
 
 use super::*;
-pub(super) use goat2_host_ports::core::command_lock::runs_off_the_command_lock;
 
 /// A command's refusal on its way to the dedupe: the wire error and whether it is a refusal of a
 /// passing condition ([passing_refusal]). `passing` never reaches the wire.

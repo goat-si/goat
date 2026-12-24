@@ -180,6 +180,7 @@ so the marker would change nothing for them and was not built.
 | Between threads | children, sends, results, reports, merge back, thread mentions, bot brief, `thread.read`, `thread.search`, `thread.wait`, boards and memory recall use `admit_content`. A refused child result reaches the parent as a short "withheld" notice |
 | Other machines | refuse to send tainted content, bot conversation copies and thread moves included. An answering host leaves tainted threads out of what another machine's agent reads or searches. A Hub move carries the mark. Clean launches and sends go on |
 | Background models | title, git and PR text, prompt suggestions, extraction, dreaming, proactive messages, auto review, schedule filter, Artifacts AI and cache keep-warm take a taint argument. Refused targets leave the candidate list. With none left the job is skipped, and auto review asks a person |
+| Cloud sessions | refuse `cloud.start` from a chat that may hold Workspace data, before a person is asked and again before the command |
 | Voice and media | check the stored key before session context, added context, speech or media requests |
 | Scheduled routines | every firing starts a normal turn, so the turn and tool checks above apply, team routines included |
 | MCP event triggers | an event from a Workspace connector puts its payload in the prompt, so it taints the run before the input is queued |
@@ -206,8 +207,8 @@ so the marker would change nothing for them and was not built.
 - `decision.answer` marks the asking chat before the answer is checked for validity.
 - `bot.create`, `bot.update` and `connector.set_instructions` can carry text a person approved into other
   chats. They are not screened.
-- Cloud agents (`cloud_agent`) have no working driver yet, and only a person can start one. A driver
-  must ask this policy before it sends a chat's text.
+- A cloud session's own account is not covered by consent. An agent in a chat with Google data cannot
+  start one (`cloud.start` is refused). What a person types into a cloud session is not checked.
 - OpenCode 2 stays blocked until its real provider response is captured.
 
 ## Small additions
@@ -254,6 +255,7 @@ Merged with `goat2` at `6e566d5b856a2eff1b0b6cdc97b5883adae3a36e`. New here:
 - Paid-key statements for Pi and OpenCode, and fingerprints that follow an API key.
 - Withdrawing a paid-key statement deletes the consents given under it.
 - Both commands answer with the updated state.
+- `cloud.start` refused for a chat with Google data. The tool landed on `goat2` after the last review.
 - Tests for the marks a deleted chat and its artifacts leave, and for calls during an unfinished
   disconnect.
 - `saved_launch` moved from `goat2-host-core` to `goat2-host-worktree` unchanged, for the line budget.
