@@ -39,28 +39,30 @@ Contracts, drivers, dispatch and the apps come in the next slice (PR-H1b). Nothi
   leaves only declining, for questions too. The caller says whether a command, the question alone or something it could not
   read is at stake. `TicketBook` applies the same rule with the terminal's own redactor, so a caller cannot skip it.
 - **The values the CLI was started with are matched without spaces, breaks, frames and marks**, in part as well, so the layout never
-  decides whether one is found. The shared rules see rows joined again, whatever their width.
+  decides whether one is found.
+- **Every finding only adds.** The shared rules look at each row alone and joined to up to seven rows below it, with and without
+  a space where a name can end, and in five readings of the marks before a row. They always see the original text, and a finding
+  marks characters of it as hidden. Before review round 8 a join rewrote the text for the next one, so it could take away the name
+  that showed the next secret. Rounds 7 and 8 both found leaks that came from this.
 - **Where a wrapped secret ends is not always certain.** The redaction then hides more: a key that ends its row can take the
   first word of the next row with it.
 - **The redaction takes drawn text only.** hc's screen reply has no escape sequences, which the real-core test checks. Output that
   still moves the cursor between its characters is hidden whole: two attempts to guess what such moves mean both leaked.
 - **The width of a row is a range.** Marks and joined pictures take a different number of cells from program to program, so an
   uncertain width never ends a wrapped secret.
-- **Marks that a program repeats before every row (`> `, `# `, `+ `, `- `, bullets) count as a frame.** One that touches the text can
-  be a diff's (`-eyJ...`) or belong to it (`--token`), and nothing in a row tells which. So the text is read each way, one after
-  another, and what one reading hides stays hidden. In a list, the first word
-  of the item below a hidden value can therefore be hidden with it.
-- **A row that starts with the name of a credential, an address or a known kind of token starts something new**, so nothing above it
-  goes on into it. What a row hides on its own, in any reading, is never visible after it was joined: otherwise all of the joined
-  rows are hidden.
-- **A token that starts with `eyJ` is looked through for 16 KiB.** If it goes on after that, all of it is hidden, so the limit
-  cannot show anything.
+- **Marks before a row (`> `, `# `, `+ `, `- `, bullets) can belong to a gutter or to the text.** One that touches the text can
+  be a diff's (`-eyJ...`) or its own (`--token`), and nothing in a row tells which. So every reading is tried. The first of the
+  joined rows has its own reading, because a line that the terminal breaks has its gutter only there.
+- **A row never counts as something new because of how it starts.** A name there can also be the rest of a cookie or of a
+  password. The next credential loses its name beside a hidden value, and its value stays hidden.
+- **A header such as `Cookie` is hidden with every row it can go on to**, up to the next field or the end of the block.
+- **A token that starts with `eyJ` and reaches the end of its rows is hidden from 20 characters on.** Its rule needs the last
+  part, which can be any number of rows away.
 - **A mirror's window title is not in `TerminalInfo`**, because a CLI can put its task there.
 - **Residual risk:** output the CLI printed that has not reached the host cannot be seen by the writer's check. hc has no write
   that depends on a position. A secret that is in no known value is shown in two cases. Its first characters have scrolled off the
   screen, so it has no shape a rule could recognise (key data without a marker is found from four full rows on). Or it is
-  wrapped beside another column of text, so its parts are not next to each other. A token of exactly the shortest length its rule
-  takes is shown when its last character is a `-` that the terminal puts alone on the next row, where it looks like a bullet.
+  wrapped beside another column of text, so its parts are not next to each other.
 
 ## Active Branches/SHAs
 
@@ -102,23 +104,27 @@ Contracts, drivers, dispatch and the apps come in the next slice (PR-H1b). Nothi
 - Independent review, round 7 (same model, on `f106971c50`): 0 P0, 1 P1, 2 P2. P1: a hidden value at the end of a row could take the
   name of the next credential with it, whose value was then shown. P2: a run of different marks was taken for a gutter, and a name
   inside quotes opened a value. All are fixed with tests that failed first.
+- Independent review, round 8 (same model, on `cbe0978f6a`): 0 P0, 3 P1, 2 P2, all regressions of the round 7 fix. A row that starts
+  with the name of a credential was taken for something new, so wrapped cookies, flags broken inside their name, address
+  parameters and passwords made of such words were shown. P2: this entry left those cases out, and `<` was no known mark. The
+  part that joins rows was then written anew, as "Every finding only adds" says. All inputs of the earlier rounds are tests.
 - Layout fuzz (a throwaway program, not in the tree) on the final code. A leak is 12 letters and digits in a row of a secret that is
-  hidden when unbroken, on the full screen or at one of three random points while it grows. 832,564 texts, 0 panics, 1 leak, which
-  is the shortest token with a `-` at its end that is stated above:
-  - 19 kinds of secret and known values with and without marks, wrapped by cell width or by words at 14 to 113 columns, after
+  hidden when unbroken, on the full screen or at one of three random points while it grows. 443,756 texts, 0 panics, 0 leaks:
+  - 32 kinds of secret and known values with and without marks, wrapped by cell width or by words at 14 to 113 columns, after
     Korean, Japanese, combining marks and joined emoji, with 28 kinds of frames, prefixes, touching marks, bullets, line numbers
-    and marks at the end of a row, or on one line of a diff or a search result;
-  - 162,000 blocks of 2 to 4 credentials next to each other in 18 forms, in commands, settings, JSON, addresses and headers;
+    and marks at the end of a row, or on one line of a diff or a search result. Among them are cookies and other headers with
+    several pairs, address parameters, and passwords made of words such as "secret" and "token";
+  - blocks of 2 to 4 credentials next to each other in 23 forms, in commands, settings, JSON, addresses and headers;
   - commands with a secret flag at any place, and a key in JSON, whole or cut;
   - private key rows, whole or cut, with and without markers, with 11 kinds of gutter, some after a certificate or armor headers.
-  - Beside them 120,000 texts of key markers in random order, for panics only.
-  - Earlier versions of the program find the leaks of rounds 4, 6 and 7 in the commits before their fixes.
+  - Beside them texts of key markers in random order, for panics only.
+- A test in the tree puts every pair of 12 credential forms next to each other at 6 widths and with 3 prefixes.
 - On the way the fuzz found leaks no review had: a dot before a long token was counted as one of its dots, a row of a growing
   secret that looks like a word released the rows above it, an end marker that was still growing or wrapped was not
   recognized, a second token shape inside a long token took away the edge where it starts, a name that is itself broken lost its
   value, the middle of a key in JSON was shown, and a joined row looked wider to the rows below it. All are fixed.
-- 10,134 windows of 40 rows from repository files: 11 hide more than the shared rules alone.
-- Time of `screen` in a release build for 800 rows of 90 characters: 1 to 404 ms by content. The slowest case took 1.9 s before.
+- 10,134 windows of 40 rows from repository files: 9 hide more than the shared rules alone.
+- Time of `screen` in a release build for 800 rows of 90 characters, with three other runs on the machine: 1 to 500 ms by content.
 - The results of the gates on the head are in the PR.
 - NOT RUN: `real_hc_older_core_*` (needs an older hc), a load proof, Windows.
 

@@ -445,3 +445,129 @@ fn marks_alone_are_not_the_first_word_of_a_row() {
         "{shown}"
     );
 }
+
+#[test]
+fn a_secret_goes_on_into_a_row_that_looks_like_a_new_one() {
+    let value = "Zt4Rb8WnKq7Lm2Vx9Pf5Jv0XeHs3Dq6Yc1";
+    for text in [
+        format!("Cookie: theme=dark; lang=en;\nsession={value}; ok=1"),
+        format!("> Cookie: theme=dark; lang=en;\n> session={value}; ok=1"),
+        format!("< Set-Cookie: theme=dark; auth_session={value}; Path=/"),
+        format!("< Set-Cookie: theme=dark;\n< auth_session={value}; Path=/"),
+        format!("Authorization: Custom id=1,\nauth={value}"),
+        format!("  12 Cookie: theme=dark; session={value}; ok=1"),
+        format!("12 13 Authorization: Custom id=1,\n      auth={value}"),
+        format!("deploy --region eu --aut\nh-token {value}"),
+        format!("deploy --region eu --a\nuth-token {value}"),
+        format!("deploy --region eu --acc\ness-token {value}"),
+        format!("curl https://api.example/cli?client=9f2&\nsession={value}"),
+    ] {
+        for shown in [
+            screen(&text),
+            MirrorRedactor::default().growing(&format!("{text}\n")),
+        ] {
+            assert!(!shown.text.contains(&value[12..]), "{}", shown.text);
+        }
+        let shown = view(&approval(Some(&text)));
+        assert_eq!(shown.approve_hidden, Some(ApproveHidden::Redacted));
+    }
+    for text in [
+        "docker run -e POSTGRES_PASSWORD=my\nsecretpassword -d postgres",
+        "DB_PASSWORD=My\nSuperSecretPassword",
+        "{\"password\":\"My\nSecretPassword\"}",
+        "password = \"correct horse\nsecret battery staple\"",
+    ] {
+        let shown = screen(text).text.to_lowercase();
+        assert!(!shown.contains("secret"), "{shown}");
+    }
+}
+
+#[test]
+fn the_last_digit_of_a_secret_is_not_a_line_number() {
+    let aws = ["AK", "IAZHVUPSURMJKPOCC9"].concat();
+    let google = ["AI", "zavVP9YHAXJYE4Bg8l53XQvvNSe4wUA6ch050"].concat();
+    for secret in [aws, google] {
+        let (head, digit) = secret.split_at(secret.len() - 1);
+        for text in [
+            format!("it is {head}\n{digit}"),
+            format!("  2 +it is {head}\n    +{digit} \n"),
+        ] {
+            assert_hidden(&screen(&text).text, head, 8);
+        }
+    }
+}
+
+#[test]
+fn every_row_of_a_header_is_hidden() {
+    let value = "Zt4Rb8WnKq7Lm2Vx9Pf5Jv0XeHs3Dq6Yc1";
+    let shown = screen(&format!(
+        "> GET / HTTP/1.1\n> Cookie: theme=dark; lang=en; tz=utc;\n> region=eu; plan=free; beta=1; ab=2\n> connect.sid={value}; ok=1\n> Accept: */*\n>\n> body"
+    ));
+    assert!(!shown.text.contains(&value[..8]), "{}", shown.text);
+    assert!(shown.text.starts_with("> GET / HTTP/1.1\n> Cookie: "));
+    assert!(shown.text.ends_with("*/*\n>\n> body"), "{}", shown.text);
+}
+
+#[test]
+fn a_gutter_on_the_first_row_only_does_not_take_marks_from_the_next_one() {
+    let google = ["AI", "zaLejNsWSp1lBmIavsS\n-IpOYBjfiOT7r1tcY9"].concat();
+    for gutter in ["-", "12 -", "12 13 -", "> + "] {
+        let shown = screen(&format!("{gutter}{google} src/main."));
+        assert!(!shown.text.contains("LejNsW"), "{}", shown.text);
+        let shown = screen(&format!(
+            "{gutter}postgres:\n//admin:ZYg7Ty5c\nDwnf7WwWIhoPpd4a\n@db.example/app"
+        ));
+        assert!(!shown.text.contains("ZYg7Ty"), "{}", shown.text);
+    }
+}
+
+#[test]
+fn a_last_mark_alone_on_its_row_belongs_to_the_secret() {
+    let token = ["gl", "pat-H1K7dJ6cOTaXdETGu_2"].concat();
+    for text in [
+        format!("it is {token}\n-"),
+        format!("│ it is {token} │\n│ -                          │"),
+    ] {
+        assert!(!screen(&text).text.contains("H1K7dJ6"));
+    }
+}
+
+#[test]
+fn credentials_next_to_each_other_are_hidden_at_every_width() {
+    let forms: [&dyn Fn(&str) -> String; 12] = [
+        &|v| format!("--token {v}"),
+        &|v| format!("DB_PASSWORD={v}"),
+        &|v| format!("client_secret = \"{v}\""),
+        &|v| format!("\"api_key\": \"{v}\","),
+        &|v| format!("Bearer {v}"),
+        &|v| format!("Authorization: Custom id=1, auth={v}"),
+        &|v| format!("Cookie: theme=dark; lang=en; session={v}; ok=1"),
+        &|v| ["the key is gh", "p_", v, " and"].concat(),
+        &|v| ["sk", "-ant-api03-", v].concat(),
+        &|v| format!("postgres://admin:{v}@db.example/app"),
+        &|v| format!("curl https://api.example/cli?client=9f2&session={v}"),
+        &|v| format!("docker run -e POSTGRES_PASSWORD={v} -d postgres"),
+    ];
+    let (a, b) = ("Zt4Rb8WnKq7Lm2Vx9Hc3Ty6", "Pf5Jv0XeHs3Dq6Yc1Gk8Nw2");
+    for first in forms {
+        for second in forms {
+            for width in [16, 19, 24, 31, 47, 90] {
+                for prefix in ["", "> ", "+"] {
+                    let rows: Vec<String> = [first(a), second(b)]
+                        .iter()
+                        .map(|line| broken(line, width, prefix, ""))
+                        .collect();
+                    let text = rows.join("\n");
+                    let shown = screen(&text).text;
+                    let joined = shown.replace(['\n', ' ', '>', '+'], "");
+                    for secret in [a, b] {
+                        assert!(
+                            (0..secret.len() - 10).all(|at| !joined.contains(&secret[at..at + 10])),
+                            "{text}\n--\n{shown}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

@@ -2,8 +2,6 @@
 
 use std::borrow::Cow;
 
-use goat2_secret_redaction::replacement;
-
 use super::gutter::{
     is_empty, numbered_text, one_mark_start, own_mark_start, text_end, text_start,
 };
@@ -166,8 +164,8 @@ pub(super) fn hide_key_blocks(plain: &str) -> String {
     out
 }
 
-/// The middle of a key that is longer than the screen has neither of its markers.
-pub(super) fn hide_base64_walls(text: &str) -> String {
+/// The rows that are nothing but base64: the middle of a key that is longer than the screen has neither of its markers.
+pub(super) fn wall_rows(text: &str) -> Vec<usize> {
     let is_wall_row = |row: &str| {
         let core = numbered_text(row);
         !core.is_empty() && core.bytes().all(is_base64)
@@ -188,14 +186,13 @@ pub(super) fn hide_base64_walls(text: &str) -> String {
             && count(u8::is_ascii_digit) * 20 >= all
     };
     let rows: Vec<&str> = text.split('\n').collect();
-    rows.chunk_by(|a, b| is_wall_row(a) == is_wall_row(b))
-        .map(|rows| {
-            if rows.first().is_some_and(|row| is_wall_row(row)) && is_wall(rows) {
-                replacement().to_owned()
-            } else {
-                rows.join("\n")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut walls = Vec::new();
+    let mut at = 0;
+    for rows in rows.chunk_by(|a, b| is_wall_row(a) == is_wall_row(b)) {
+        if rows.first().is_some_and(|row| is_wall_row(row)) && is_wall(rows) {
+            walls.extend(at..at + rows.len());
+        }
+        at += rows.len();
+    }
+    walls
 }

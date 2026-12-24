@@ -9,7 +9,7 @@ pub(super) fn is_frame(c: char) -> bool {
 pub(super) fn is_mark(c: char) -> bool {
     matches!(
         c,
-        '>' | '#' | '+' | '-' | '*' | '/' | ';' | '%' | '!' | '~' | '$'
+        '>' | '<' | '#' | '+' | '-' | '*' | '/' | ';' | '%' | '!' | '~' | '$'
     ) || !(c.is_ascii() || c.is_alphanumeric() || ('\u{FDD0}'..='\u{FDEF}').contains(&c))
 }
 
@@ -60,15 +60,27 @@ pub(super) fn mark_place(row: &str) -> usize {
         }
 }
 
-/// Where the text of a row starts when every mark before it belongs to a gutter, also one that touches the text.
-pub(super) fn marked_text_start(row: &str) -> usize {
+/// Line numbers that can stand before a row, as the old one and the new one in a diff.
+const MAX_NUMBERS: usize = 4;
+
+/// Where the text of a row starts when every mark before it belongs to a gutter, also one that touches the text, and its
+/// line numbers.
+fn marked_text_start(row: &str) -> usize {
     let mut start = 0;
+    let mut numbers = 0;
     loop {
-        let place = mark_place(&row[start..]);
-        match row[start + place..].chars().next().filter(|c| is_mark(*c)) {
-            Some(mark) => start += place + mark.len_utf8(),
-            None => return start + text_start(&row[start..]),
+        let place = start + mark_place(&row[start..]);
+        if let Some(mark) = row[place..].chars().next().filter(|c| is_mark(*c)) {
+            start = place + mark.len_utf8();
+            continue;
         }
+        let text = start + text_start(&row[start..]);
+        let rest = without_number(&row[text..]);
+        if rest.len() == row.len() - text || numbers == MAX_NUMBERS {
+            return text;
+        }
+        numbers += 1;
+        start = row.len() - rest.len();
     }
 }
 
@@ -109,17 +121,25 @@ pub(super) fn flag_start(row: &str) -> usize {
 }
 
 /// Where the text of a row can start, in the order they are tried.
-pub(super) const READINGS: [fn(&str) -> usize; 4] =
-    [marked_text_start, one_mark_start, flag_start, text_start];
+pub(super) const READINGS: [fn(&str) -> usize; 5] = [
+    marked_text_start,
+    one_mark_start,
+    flag_start,
+    frame_end,
+    text_start,
+];
 
-/// The text without the line number before it.
-pub(super) fn without_number(text: &str) -> &str {
+/// The same when no mark belongs to a gutter, only the frame.
+fn frame_end(row: &str) -> usize {
+    row.len() - row.trim_start_matches(is_frame).len()
+}
+
+/// The text without the line number before it. A number alone is the text.
+fn without_number(text: &str) -> &str {
     let after = text.trim_start_matches(|c: char| c.is_ascii_digit());
-    if after.len() < text.len() && after.starts_with(is_frame) {
-        after.trim_start_matches(is_frame)
-    } else {
-        text
-    }
+    let rest = after.trim_start_matches(is_frame);
+    let is_number = after.len() < text.len() && rest.len() < after.len() && !rest.is_empty();
+    if is_number { rest } else { text }
 }
 
 /// The text of a row without its frame, and without the numbers and the marks a file view or a diff puts before it.

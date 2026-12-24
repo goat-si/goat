@@ -33,16 +33,6 @@ pub struct Redacted {
     pub touched: bool,
 }
 
-impl Redacted {
-    fn of(plain: &str) -> Self {
-        let text = rows::shared_rules(plain);
-        Self {
-            touched: text != plain || text.contains(replacement()),
-            text,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Clipped {
     pub text: String,
