@@ -30,6 +30,7 @@ final class Build32ScrollFrameTests: XCTestCase {
         private var began = 0.0
         private var rows: Set<String> = []
         private var tops: [String: CGFloat] = [:]
+        private var seen: [ObjectIdentifier: CGFloat] = [:]
         private var bodies: [String: Int] = [:]
         private var moved: CGFloat = 0
         private var done: CheckedContinuation<Void, Never>?
@@ -69,11 +70,15 @@ final class Build32ScrollFrameTests: XCTestCase {
             let places = Build30StreamingFeedTests.mounted(in: feed)
             let now = Set(places.keys), counts = ThreadFeedRowProbe.bodies
             let height = feed.bounds.height - feed.adjustedContentInset.top - feed.adjustedContentInset.bottom
+            var texts: [ObjectIdentifier: CGFloat] = [:]
+            for text in Build30StreamingFeedTests.all(GoatSelectableProseUITextView.self, in: feed) {
+                texts[ObjectIdentifier(text)] = text.convert(text.bounds, to: feed).minY - feed.contentOffset.y - feed.adjustedContentInset.top
+            }
             if began > 0 {
-                // Rows out of sight may change their height. What the reader sees may not move.
-                let shared = places.compactMap { row, frame in
-                    frame.maxY > 0 && frame.minY < height ? tops[row].map { frame.minY - $0 + moved } : nil
-                }
+                // The texts on screen, because a row that ends there can still grow at its far end. Without one, the rows that begin there.
+                let words = seen.compactMap { text, top in texts[text].map { $0 - top + moved } }
+                let heads = places.compactMap { row, frame in (0...height).contains(frame.minY) ? tops[row].map { frame.minY - $0 + moved } : nil }
+                let shared = words + heads
                 frames.append(Frame(
                     milliseconds: spent, mounted: now.count, added: now.subtracting(rows).count, removed: rows.subtracting(now).count,
                     repeated: rows.intersection(now).reduce(0) { $0 + counts[$1, default: 0] - bodies[$1, default: 0] },
@@ -83,6 +88,7 @@ final class Build32ScrollFrameTests: XCTestCase {
                 frames[frames.count - 1].isUnfinished = screen.keeper?.showsGap ?? false
             }
             rows = now
+            seen = texts.filter { $1 > -600 && $1 < height }
             tops = places.mapValues(\.minY)
             bodies = counts
             let top = -feed.adjustedContentInset.top
@@ -156,7 +162,7 @@ final class Build32ScrollFrameTests: XCTestCase {
 
     /// Before, up to 48 rows went in one frame here.
     func testAFastScrollThroughShortMessages() async throws {
-        try await scroll(Self.short(150), [("up cold", -90), ("down warm", 90), ("up fast", -400)], "short")
+        try await scroll(Self.short(150), [("up cold", -90), ("down warm", 90), ("up at a common speed", -30), ("up fast", -400)], "short")
     }
 
     private func scroll(_ lines: [[String: Any]], _ passes: [(name: String, step: CGFloat)], _ thread: String) async throws {

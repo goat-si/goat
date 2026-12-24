@@ -31,6 +31,8 @@ struct ThreadFeedWindow {
     /// What rows that were never laid out are likely to measure.
     private var guesses: [String: CGFloat] = [:]
     private var width: CGFloat = 0
+    /// How high a message of one line is.
+    var lines: [ThreadFeedRow.Line: CGFloat] = [:]
 
     var isEmpty: Bool { ids.isEmpty }
 
@@ -40,10 +42,15 @@ struct ThreadFeedWindow {
     mutating func note(width: CGFloat) {
         guard abs(width - self.width) > 0.5 else { return }
         if self.width > 0 { heights = [:] }
+        lines = [:]
         self.width = width
     }
 
-    func height(of row: ThreadFeedRow) -> CGFloat { heights[row.id] ?? guesses[row.id] ?? row.likelyHeight }
+    func height(of row: ThreadFeedRow) -> CGFloat {
+        if let height = heights[row.id] { return height }
+        if !lines.isEmpty, let line = row.line, let height = lines[line] { return height }
+        return guesses[row.id] ?? row.likelyHeight
+    }
 
     func height(of rows: ArraySlice<ThreadFeedRow>) -> CGFloat { rows.reduce(0) { $0 + height(of: $1) } }
 

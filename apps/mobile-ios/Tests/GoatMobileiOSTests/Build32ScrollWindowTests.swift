@@ -49,7 +49,7 @@ final class Build32ScrollWindowTests: XCTestCase {
             XCTAssertTrue(feed.covers(top), "\(top)")
         }
         XCTAssertGreaterThan(most, 0)
-        XCTAssertLessThanOrEqual(most, Window.rowsPerFrame)
+        XCTAssertLessThanOrEqual(most, Window.rowsPerFastFrame)
     }
 
     /// It begins with one screen left and goes on until there are two, also when the reader stops.
@@ -59,7 +59,7 @@ final class Build32ScrollWindowTests: XCTestCase {
         var frames = 0
         while feed.frame(top: top, isMoving: false) { frames += 1 }
         XCTAssertGreaterThan(frames, 1)
-        XCTAssertLessThan(frames, 10)
+        XCTAssertLessThan(frames, 24)
         XCTAssertLessThanOrEqual(CGFloat(feed.range.lowerBound) * 100, top - 1_400)
         XCTAssertTrue(feed.window.work.isDone)
         XCTAssertFalse(feed.frame(top: top, isMoving: false), "and then nothing changes any more")
@@ -102,20 +102,19 @@ final class Build32ScrollWindowTests: XCTestCase {
         XCTAssertTrue(feed.window.work.isDone)
     }
 
-    /// Before, 48 rows went in one frame, in the middle of a fling. Now none goes until 24 are too many, and then a few at a time,
-    /// together with rows that come.
+    /// Before, 48 rows went in one frame, in the middle of a fling. Now none goes until so many are too many, and then a few at a time.
     func testRowsGoOnlyAFewAtATimeWhileTheReaderMoves() {
         var feed = Feed(rows(1...400))
         var top: CGFloat = 39_300, before = 0, removed = 0
-        while top > 39_300 - 12_000 {
+        while top > 39_300 - 24_000 {
             top -= 100
             // Rows that are further below the screen than those that stay.
-            let spare = feed.range.upperBound - Int((top + 700 * (1 + Window.keep)) / 100)
+            let spare = feed.range.upperBound - Int((top + 700 * (1 + Window.keepMoving)) / 100)
             guard feed.frame(top: top, speed: -100) else { continue }
             if spare <= Window.mostSpare { before += feed.removed }
             removed += feed.removed
-            XCTAssertLessThanOrEqual(feed.removed, max(Window.rowsPerFrame, feed.added))
-            if feed.removed > 0 { XCTAssertGreaterThan(feed.added, 0, "it costs no step of its own") }
+            XCTAssertLessThanOrEqual(feed.removed, Window.trimmedPerFrame)
+            if feed.removed > 0, spare <= 3 * Window.mostSpare { XCTAssertEqual(feed.added, 0, "one thing in each frame") }
         }
         XCTAssertEqual(before, 0)
         XCTAssertGreaterThan(removed, 0)
@@ -129,7 +128,7 @@ final class Build32ScrollWindowTests: XCTestCase {
         // The reader turns round, so that the rows on the other side are of no use any more.
         while top < 11_000 { top += 60; _ = feed.frame(top: top, speed: 60) }
         while feed.frame(top: top, isMoving: false) {
-            XCTAssertLessThanOrEqual(feed.removed + feed.added, Window.rowsPerFrame)
+            XCTAssertLessThanOrEqual(feed.removed + feed.added, Window.trimmedPerFrame)
             XCTAssertTrue(feed.covers(top))
         }
         XCTAssertTrue(feed.window.work.isDone)
@@ -145,7 +144,7 @@ final class Build32ScrollWindowTests: XCTestCase {
                 top -= 120
                 guard feed.frame(top: top, speed: -120) else { continue }
                 most = max(most, feed.range.count)
-                XCTAssertLessThanOrEqual(feed.removed, max(Window.rowsPerFrame, feed.added))
+                XCTAssertLessThanOrEqual(feed.removed, Window.trimmedPerFrame)
                 XCTAssertTrue(feed.covers(top))
             }
             XCTAssertLessThan(most, 220, "\(height)")
@@ -188,6 +187,38 @@ final class Build32ScrollWindowTests: XCTestCase {
         let feed = Feed(rows(1...5))
         let calm = try XCTUnwrap(feed.window.calmTops(.init(top: 0, bottom: 700, edges: 0...500)))
         XCTAssertTrue(calm.contains(-5_000) && calm.contains(5_000), "there is nothing to come")
+    }
+
+    // MARK: Messages of one line
+
+    private func message(_ index: Int, _ text: String, _ role: ThreadMessageRole = .user, isLast: Bool = false) -> ThreadFeedRow {
+        let item = ThreadMessageItem(id: "m\(index)", role: role, authorLabel: "", body: text, timestampLabel: "", isStreaming: false)
+        return .message(ThreadFeedMessageRow(message: ThreadFeedMessage(item: item, runID: nil, createdAt: Date(timeIntervalSince1970: 0)), showsAssistantMeta: isLast))
+    }
+
+    /// The space of a row that is as high as the row leaves the rows below it where they are.
+    func testTheHeightOfAMessageOfOneLineIsLearned() {
+        let rows = (0..<40).map { message($0, $0.isMultiple(of: 2) ? "질문 \($0)" : "Answer \($0)", $0.isMultiple(of: 2) ? .user : .assistant, isLast: !$0.isMultiple(of: 2)) }
+        var window = Window()
+        let range = window.resolve(rows, following: true, viewport: 300)
+        XCTAssertGreaterThan(range.lowerBound, 2)
+        for index in range { window.note(height: index.isMultiple(of: 2) ? 91 : 63, of: rows[index].id) }
+        window.learnLines(in: rows)
+        XCTAssertEqual(window.height(of: rows[0]), 91)
+        XCTAssertEqual(window.height(of: rows[1]), 63)
+        window.note(width: 320)
+        window.note(width: 390)
+        XCTAssertNotEqual(window.height(of: rows[0]), 91, "another width")
+    }
+
+    func testOnlyPlainShortMessagesAreTakenForOneLine() {
+        XCTAssertEqual(message(1, "Hello there").line, .question)
+        XCTAssertEqual(message(1, "Done", .assistant).line, .answer)
+        XCTAssertEqual(message(1, "Done", .assistant, isLast: true).line, .lastAnswer)
+        for text in ["", "one\ntwo", "# Title", "- item", "1. item", "> quote", "`code`", "see https://goat.si", "[a](b)", String(repeating: "word ", count: 12), String(repeating: "가", count: 20)] {
+            XCTAssertNil(message(1, text).line, text)
+        }
+        XCTAssertNil(message(1, "Hello", .system).line)
     }
 
     // MARK: What a row is compared by

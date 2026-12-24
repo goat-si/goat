@@ -3,20 +3,27 @@ import Foundation
 /// How the window changes while the feed is on screen: a few rows in each display frame, so that no frame has to lay out or take
 /// away many at once.
 extension ThreadFeedWindow {
-    /// Rows that come or go in one frame when nothing is urgent.
-    static let rowsPerFrame = 3
+    /// Rows that come in one frame when nothing is urgent. A step costs something for each row that is laid out already, so a fast
+    /// fling takes fewer steps with more rows in them.
+    static let rowsPerFrame = 1
+    static let rowsPerFastFrame = 3
+    /// From this speed on, in points per frame.
+    static let fast: CGFloat = 48
+    /// Display frames without a step after each step.
+    static let framesBetween = 1
+    /// Taking rows away costs about the same for a few as for one, so more go together.
+    static let trimmedPerFrame = 6
     /// Steps begin when fewer visible heights than this are laid out beyond the screen, and end at the second number. The first has to
     /// be more than what is urgent in a fast fling, or everything would come at once again.
     static let growsAt: CGFloat = 2
-    static let growsTo: CGFloat = 3
+    static let growsTo: CGFloat = 2.6
     /// Rows this many visible heights beyond the screen come at once, however many they are.
     static let urgent: CGFloat = 0.5
-    /// While the reader moves the feed, rows go only when there are more than this many too many, or they are higher than this. Each
-    /// row that stays makes all further steps slower.
-    static let mostSpare = 24
-    static let mostSpareHeight: CGFloat = 16
-    /// Display frames between two steps when nothing is urgent. A step costs more the more rows there are.
-    static let framesBetween = 2
+    /// While the reader moves the feed, rows further away than this go when there are more than so many of them, or they are so high.
+    /// With three times as many they go in frames that bring rows too, so that a fling without end keeps a limit.
+    static let keepMoving: CGFloat = 3
+    static let mostSpare = 16
+    static let mostSpareHeight: CGFloat = 12
 
     /// What the window still wants to do in the next frames.
     struct Work: Equatable {
@@ -71,7 +78,7 @@ extension ThreadFeedWindow {
 
     private mutating func grown(_ range: Range<Int>, _ look: Look, in rows: [ThreadFeedRow]) -> (range: Range<Int>, edges: ClosedRange<CGFloat>) {
         var lower = range.lowerBound, upper = range.upperBound, start = look.edges.lowerBound, end = look.edges.upperBound
-        var left = Self.rowsPerFrame
+        var left = abs(look.speed) >= Self.fast ? Self.rowsPerFastFrame : Self.rowsPerFrame
         if start > look.top - look.screen * Self.growsAt { work.growsUp = true }
         if end < look.bottom + look.screen * Self.growsAt { work.growsDown = true }
         func up() { lower -= 1; start -= height(of: rows[lower]); left -= 1 }
@@ -86,15 +93,15 @@ extension ThreadFeedWindow {
     }
 
     /// Takes away rows that are far from the screen. It begins where `cover` does and goes on until none is left there. A frame
-    /// that added rows takes none away, unless there are too many. Then as many go as came.
+    /// that added rows takes none away, unless there are far too many.
     private mutating func trimmed(_ range: Range<Int>, _ look: Look, added: Int, in rows: [ThreadFeedRow]) -> Range<Int> {
         var first = range.lowerBound, last = range.upperBound, above: CGFloat = 0, below: CGFloat = 0
-        let start = look.edges.lowerBound, end = look.edges.upperBound
-        while first < range.upperBound - 1, start + above + height(of: rows[first]) < look.top - look.screen * Self.keep {
+        let start = look.edges.lowerBound, end = look.edges.upperBound, keep = look.isMoving ? Self.keepMoving : Self.keep
+        while first < range.upperBound - 1, start + above + height(of: rows[first]) < look.top - look.screen * keep {
             above += height(of: rows[first])
             first += 1
         }
-        while last > first + 1, end - below - height(of: rows[last - 1]) > look.bottom + look.screen * Self.keep {
+        while last > first + 1, end - below - height(of: rows[last - 1]) > look.bottom + look.screen * keep {
             last -= 1
             below += height(of: rows[last])
         }
@@ -105,9 +112,9 @@ extension ThreadFeedWindow {
         if spareBelow >= Self.spare || below >= look.screen * Self.spareHeight || isLate { work.trimsBelow = true }
         if spareAbove == 0 { work.trimsAbove = false }
         if spareBelow == 0 { work.trimsBelow = false }
-        // Going together with rows that come costs no step of its own.
-        guard look.isMoving ? isTooMuch && added > 0 : added == 0 else { return range }
-        let most = max(Self.rowsPerFrame, added)
+        let isFarTooMuch = spareAbove + spareBelow > 3 * Self.mostSpare || above + below > 3 * look.screen * Self.mostSpareHeight
+        guard isFarTooMuch || (added == 0 && (isTooMuch || !look.isMoving)) else { return range }
+        let most = Self.trimmedPerFrame
         let fromAbove = work.trimsAbove ? min(spareAbove, most) : 0
         let fromBelow = work.trimsBelow ? min(spareBelow, most - fromAbove) : 0
         if fromAbove == spareAbove { work.trimsAbove = false }
@@ -122,5 +129,38 @@ extension ThreadFeedWindow {
         let from = hasRowsAbove ? look.edges.lowerBound + room : -.greatestFiniteMagnitude
         let to = reachesEnd ? .greatestFiniteMagnitude : look.edges.upperBound - room - look.screen
         return from <= to ? from...to : nil
+    }
+
+    // MARK: Heights that need no guess
+
+    /// Notes how high a message of one line is, from the first one that was laid out. When a row comes that is as high as the space
+    /// it had, the rows below it stay where they are, and the step takes half as long.
+    mutating func learnLines(in rows: [ThreadFeedRow]) {
+        guard lines.count < ThreadFeedRow.Line.allCases.count, let range = known(in: rows) else { return }
+        for row in rows[range] {
+            guard let line = row.line, lines[line] == nil, let height = heights[row.id] else { continue }
+            lines[line] = height
+        }
+    }
+}
+
+extension ThreadFeedRow {
+    /// The messages that are all of one height while they have one line.
+    enum Line: CaseIterable { case question, answer, lastAnswer }
+
+    var line: Line? {
+        guard case .message(let row) = self, row.checkpoint == nil, row.artifacts.isEmpty, row.turnThreadCards.isEmpty else { return nil }
+        let message = row.message.item, text = message.body
+        // About two thirds of a line on the narrowest phone. Markdown can make one line higher, and a link can become a card.
+        guard !text.isEmpty, text.utf8.count + text.utf16.count <= 48,
+              !text.utf8.contains(where: { $0 < 0x20 || "#|`$!>:[<-+*=~".utf8.contains($0) }), text.first?.isNumber != true || !text.contains(". "),
+              message.localTime == nil, message.inputAttribution == nil, message.scheduledTaskId == nil, message.steer == nil, message.attachments.isEmpty,
+              message.askRequest == nil, message.inlineApproval == nil, message.secretRequest == nil, message.proposedPlan == nil, !message.isStreaming
+        else { return nil }
+        return switch message.role {
+        case .user: .question
+        case .assistant: row.showsAssistantMeta ? .lastAnswer : .answer
+        default: nil
+        }
     }
 }

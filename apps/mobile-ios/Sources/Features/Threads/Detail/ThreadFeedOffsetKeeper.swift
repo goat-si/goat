@@ -378,16 +378,13 @@ final class ThreadFeedOffsetKeeper {
             return ticker.start()
         }
         if isTick, let next = unfinished.values.first { return next.addParts() }
-        if isTick, pause > 0 {
-            pause -= 1
-            return
-        }
         var next = window
         let changes = next.advance(look, in: rows)
-        if isTick, changes {
+        if isTick, changes, pause == 0 {
             pause = ThreadFeedWindow.framesBetween
             return step(look)
         }
+        if isTick { pause = max(0, pause - 1) }
         window.work = next.work
         let inset = look.top - (scroll?.contentOffset.y ?? 0)
         calm = unfinished.isEmpty ? window.calmTops(look).map { $0.lowerBound - inset...$0.upperBound - inset } : nil
@@ -414,6 +411,7 @@ final class ThreadFeedOffsetKeeper {
 
     private func step(_ look: ThreadFeedWindow.Look) {
         let old = window.ids, isJump = look.edges.upperBound <= look.top || look.edges.lowerBound >= look.bottom
+        window.learnLines(in: rows)
         guard window.advance(look, in: rows) else { return }
         let mounted = Set(window.ids)
         builds = builds.filter { mounted.contains($0.key) }
