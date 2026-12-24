@@ -367,7 +367,7 @@ fn an_archived_thread_runs_only_what_a_person_wrote() {
     };
     assert_eq!(
         ids(&next_batch(std::slice::from_ref(&retry), &asked)),
-        ids(&[retry.clone()])
+        ids(std::slice::from_ref(&retry))
     );
 }
 
