@@ -31,8 +31,12 @@ async fn core_listing_lists_only_core_and_gated_tools() {
 async fn only_the_full_listing_resolves_the_media_gate() {
     let (url, host) = serve().await;
     for token in ["good", "listing-core-eval"] {
-        rpc(&url, token, "tools/list", json!({})).await;
+        let list = rpc(&url, token, "tools/list", json!({})).await;
         assert_eq!(host.media_gate_lookups.load(Ordering::SeqCst), 0, "{token}");
+        // goat_call's Common paths name the image tools all the same.
+        let call = list["result"]["tools"][1]["description"].as_str().unwrap();
+        assert!(call.contains("(media.generate_image "), "{token}: {call}");
+        assert!(call.contains("(media.edit_image "), "{token}: {call}");
     }
     rpc(&url, "listing-full", "tools/list", json!({})).await;
     assert_eq!(host.media_gate_lookups.load(Ordering::SeqCst), 1);

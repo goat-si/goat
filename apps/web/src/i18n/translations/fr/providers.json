@@ -207,5 +207,14 @@
   "providers.usage.stale": "Obsolète",
   "providers.usage.staleWith": "Obsolète · {reset}",
   "providers.usage.title": "Utilisation",
-  "providers.usage.unavailable": "Limites d’utilisation indisponibles"
+  "providers.usage.unavailable": "Limites d’utilisation indisponibles",
+  "providers.usageWindow.cursorModels": "Modèles Cursor",
+  "providers.usageWindow.fiveHour": "5 heures",
+  "providers.usageWindow.monthly": "Mensuel",
+  "providers.usageWindow.monthlyCredits": "Limite mensuelle de crédits",
+  "providers.usageWindow.monthlySpend": "Dépenses mensuelles",
+  "providers.usageWindow.otherModels": "Autres modèles",
+  "providers.usageWindow.overall": "Total",
+  "providers.usageWindow.session": "Session",
+  "providers.usageWindow.weekly": "Hebdomadaire"
 }

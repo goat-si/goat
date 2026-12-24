@@ -2,6 +2,8 @@ import type { FileTree } from "@pierre/trees";
 
 import { toastManager } from "~/components/ui/toast";
 import { copyFilePath, resolveFilePathCopyTargets } from "~/filePathCopy";
+import "../../i18n/groups/fileView.ts";
+import { webT } from "../../i18n/index.ts";
 
 export type FilePathCopyCommand = "files.copyPath" | "files.copyRelativePath";
 
@@ -37,12 +39,14 @@ export async function copyFilePathsForCommand(
   });
   const missing = paths.filter((path) => path === null).length;
   if (missing > 0) {
-    const subject =
-      filePaths.length === 1 ? "This item is" : `${missing} of ${filePaths.length} items are`;
     toastManager.add({
       type: "error",
-      title: full ? "No full path to copy" : "No relative path to copy",
-      description: full ? filePaths.join("\n") : `${subject} outside ${workspaceRoot}`,
+      title: full ? webT("fileView.copy.noFullPath") : webT("fileView.copy.noRelativePath"),
+      description: full
+        ? filePaths.join("\n")
+        : filePaths.length === 1
+          ? webT("fileView.copy.outsideOne", { root: workspaceRoot })
+          : webT("fileView.copy.outsideOther", { missing, total: filePaths.length, root: workspaceRoot }),
     });
     return;
   }

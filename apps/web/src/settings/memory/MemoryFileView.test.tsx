@@ -83,7 +83,7 @@ describe("MemoryFileView anti-slop blockquote, sections, and v2 actions", () => 
     // Neutral surface step + full 1px border perimeter, never a one-sided 2px left accent bar.
     expect(quote?.style.borderLeftWidth).not.toBe("2px");
     expect(quote?.style.border).toContain("1px solid");
-    expect(quote?.style.borderRadius).toBe("8px");
+    expect(quote?.style.borderRadius).toBe("max(1px, calc(var(--radius-control) - 2px))");
     expect(quote?.style.padding).toBe("10px 12px");
 
     const paragraph = container.querySelector<HTMLElement>("[data-memory-markdown-body] p");

@@ -303,6 +303,8 @@ async fn work_identity(
             branch, base_ref, ..
         } => branch.clone().or_else(|| base_ref.clone()),
         WorkspaceStrategy::ExistingWorktree { branch, .. } => branch.clone(),
+        // A copy of the checkout: its work belongs with the branch the checkout is on.
+        WorkspaceStrategy::Snapshot {} => None,
     });
     let named = named.map(|branch| branch.as_str().to_owned());
     if let Some(Ok(Some(url))) = strategy.map(WorkspaceStrategy::repo_source_url) {

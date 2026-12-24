@@ -36,7 +36,9 @@ vi.mock("@legendapp/list/react", () => ({
   },
 }));
 
+import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts/settings";
 import { BotChat } from "../app/BotChat.tsx";
+import { __setClientSettingsForTests } from "../hooks/useSettings.ts";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
@@ -269,6 +271,26 @@ describe("BotChat model dock (S5c-C2)", () => {
     await flush();
     expect(transport.sent.some((f) => f.type === "send_input" && "modelOverride" in f)).toBe(false);
     expect(transport.sent.some((f) => f.type === "resolve_request")).toBe(false);
+  });
+
+  it("writes the last check in the interface language and the 24-hour clock when the person chose it", async () => {
+    using _settings = __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, timestampFormat: "24-hour" });
+    await loadWebLocale("ko");
+    setWebLocaleForTest("ko");
+    try {
+      const machine = { nodeId: "n-studio", name: "mac-studio" };
+      const { transport, host } = mountBot(makeBotCard("t-scout", { botId: "scout", title: "Scout", machine } as Partial<ThreadCard>));
+      answerOpens(transport);
+      await hostStatus(transport, { botModelPolicy: true });
+      const fleetSub = transport.sent.find((f) => f.type === "subscribe_fleet") as { subId: string };
+      const lastSeenAt = new Date(2026, 10, 30, 15, 5).toISOString();
+      act(() => {
+        transport.emit({ type: "fleet", subId: fleetSub.subId, snapshot: { machines: [{ status: { machine, state: "offline", lastSeenAt } }] } } as unknown as HostFrame);
+      });
+      expect(dock(host)?.querySelector("[data-model-dock-title]")?.textContent).toContain("11월 30일 15:05");
+    } finally {
+      setWebLocaleForTest(null);
+    }
   });
 
   it("B3: a member bot's pinned machine offline shows the machine, its last check and Reconnect machine; the draft is held", async () => {

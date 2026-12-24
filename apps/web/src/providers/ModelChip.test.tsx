@@ -385,11 +385,11 @@ describe("ModelChip CSS tokens & zero raw hex literals (W7-3c)", () => {
       trigger?.click();
     });
 
-    // StatusDot on rail providers that need you: red for repair, blue for a setup step (sign in, install; issue 4258).
+    // StatusDot on rail providers that need you: red for repair, the amber of "needs you" for a sign-in (owner 2026-12-25).
     const repairDot = document.querySelector<HTMLElement>('[data-status-dot="repair"]');
     expect(repairDot?.style.backgroundColor).toBe("var(--goat2-danger, #D83A3A)");
     const signInDot = document.querySelector<HTMLElement>('[data-status-dot="sign-in"]');
-    expect(signInDot?.style.backgroundColor).toBe("var(--goat2-status-info, #2F6FED)");
+    expect(signInDot?.style.backgroundColor).toBe("var(--signal-needs)");
 
     // v23: the vertical fader carries the effort, and a boolean option is a footer dropdown (no switch).
     expect(document.querySelector('[data-model-panel] input[type="range"]')).toBeNull();

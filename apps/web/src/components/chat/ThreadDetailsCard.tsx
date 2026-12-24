@@ -14,6 +14,8 @@ import {
 } from "./threadDetailsCardLayout";
 import { observeResize } from "../../lib/observeResize";
 import { requestWorkspaceFocus } from "../../lib/workspaceFocus";
+import "../../i18n/groups/threadView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 export function ThreadDetailsCard({
   threadRef,
@@ -28,7 +30,8 @@ export function ThreadDetailsCard({
   onPresentationChange: (presentation: ThreadPanelPresentation) => void;
   children: (density: "full" | "compact" | "essential") => ReactNode;
 }) {
-  const detailsArea = workspaceAreaProps("details", 3, "Thread details");
+  const t = useWebT();
+  const detailsArea = workspaceAreaProps("details", 3, t("threadView.threadDetails"));
   const canvas = useChatCanvas();
   const preferredPlacement = canvas
     ? resolveThreadDetailsCardLayout({

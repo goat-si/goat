@@ -1,6 +1,7 @@
 //! Descendants a `foldDescendants` subscription holds back (`launch_pages/3`): finished subagents and
 //! quiet launched threads, the pages that count them, and the changes that send them.
 
+use super::archived::ArchivedFold;
 use super::cross_machine::resolve_launcher_target;
 use super::*;
 use goat2_contracts::{
@@ -77,6 +78,8 @@ pub(in crate::ws) struct Fold {
     /// Everything sent outside a projection since the last reset of its machine. The client has it, so
     /// it is not held again, and an overflow that dropped it sends it again.
     released: HashSet<LauncherKey>,
+    /// `archivedPages`: archived cards this subscription leaves out. The held set never contains one.
+    pub(super) archived: ArchivedFold,
 }
 
 /// One answered `children` read: its cards, the held cards those name, and its page.
@@ -321,14 +324,18 @@ impl Fold {
             self.pages.clear();
             return Vec::new();
         }
-        let revealed: Vec<LauncherKey> = old
-            .into_keys()
-            .filter(|key| {
-                !self.held.contains_key(key)
-                    && by_key.contains_key(key)
-                    && fresh != Some(key.0.as_deref()).filter(|n| n.is_some())
-            })
-            .collect();
+        let mut revealed = Vec::new();
+        for (key, held) in old {
+            if !self.held.contains_key(&key)
+                && by_key.contains_key(&key)
+                && fresh != Some(key.0.as_deref()).filter(|n| n.is_some())
+            {
+                revealed.push(key);
+                let mut named = held.names;
+                named.retain(|key| self.withholds(key));
+                revealed.extend(named);
+            }
+        }
         self.released.extend(revealed.iter().cloned());
         revealed.into_iter().map(child_key).collect()
     }
@@ -436,12 +443,20 @@ impl Fold {
         }
     }
 
-    /// Takes the held cards among `named` and everything those name. Owners come first.
+    /// An archived card the client was never sent.
+    fn withholds(&self, key: &LauncherKey) -> bool {
+        self.archived.withheld(key.0.as_deref(), &key.1)
+    }
+
+    /// Takes the held cards among `named` and everything those name, archived owners included. Owners come first.
     fn take_named(&mut self, mut named: Vec<LauncherKey>) -> Vec<ChildKey> {
         let mut out = Vec::new();
         while let Some(key) = named.pop() {
             if let Some(held) = self.take(&key) {
                 named.extend(held.names);
+                out.push(child_key(key));
+            } else if self.withholds(&key) {
+                self.released.insert(key.clone());
                 out.push(child_key(key));
             }
         }
@@ -675,6 +690,7 @@ impl Fold {
             total_count: state.total,
             remaining,
             omitted_count: if subagents { 0 } else { self.omitted },
+            archived: false,
             subagents,
             unread_count: if subagents {
                 0
@@ -693,7 +709,10 @@ impl Fold {
             .groups
             .iter()
             .filter(|(group, state)| {
-                in_scope(group) && !state.held.is_empty() && !self.held.contains_key(&group.0)
+                in_scope(group)
+                    && !state.held.is_empty()
+                    && !self.held.contains_key(&group.0)
+                    && !self.withholds(&group.0)
             })
             .map(|(group, _)| group.clone())
             .collect();
@@ -709,16 +728,22 @@ impl Fold {
     }
 
     pub(super) fn has_updates(&self) -> bool {
-        !self.changed.is_empty()
+        !self.changed.is_empty() || self.archived.has_arrivals()
     }
 
     /// The pages that changed since they were last sent.
     pub(super) fn updates(&mut self) -> Vec<ProjectCardPage> {
+        for owner in self.archived.arrivals() {
+            let own = [(owner.clone(), false), (owner, true)];
+            let own = own.into_iter().filter(|g| self.groups.contains_key(g));
+            self.changed.extend(own);
+        }
         let mut changed: Vec<GroupKey> = self.changed.drain().collect();
         changed.sort_unstable();
         let mut out = Vec::new();
         for group in changed {
-            if self.held.contains_key(&group.0) {
+            // Its owner's arrival marks the group again.
+            if self.held.contains_key(&group.0) || self.withholds(&group.0) {
                 continue;
             }
             let page = self.page(&group);

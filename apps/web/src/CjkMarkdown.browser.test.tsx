@@ -64,3 +64,27 @@ for (const theme of ["light", "dark"]) {
     }
   });
 }
+
+it("keeps Korean words whole in list items, and still wraps a long path there", async () => {
+  const host = document.createElement("div");
+  host.style.cssText = "width:240px";
+  document.body.append(host);
+  const root = createRoot(host);
+  const client = new HostClient(new FakeHost(demoWorld(), {}), { outbox: memoryStorage(), cache: null, demo: "test" });
+  const long = "/Users/person/" + "very-long-folder-name/".repeat(8) + "report.md";
+  const text = "- 손으로 쓴 필기를 옮긴 원본\n  - 안쪽 항목도 똑같이 지켜요\n- 日本語の項目\n- 경로 " + long + "\n- 코드 `" + long + "`\n\n1. 번호가 붙은 항목";
+  try {
+    await act(async () => root.render(
+      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        <V1BotMarkdown text={text} streaming={false} streamingId="cjk-list" />
+      </HostProvider>,
+    ));
+    const items = [...host.querySelectorAll("li")];
+    expect(items.map((item) => getComputedStyle(item).wordBreak)).toEqual(["keep-all", "keep-all", "break-word", "keep-all", "keep-all", "keep-all"]);
+    expect(host.scrollWidth).toBeLessThanOrEqual(host.clientWidth);
+    for (const item of items) expect(item.scrollWidth).toBeLessThanOrEqual(item.clientWidth + 1);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});

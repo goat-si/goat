@@ -1,15 +1,17 @@
 import { useSyncExternalStore } from "react";
 import type { PullRequestLabelCandidateList, PullRequestReviewerCandidate } from "@goat2/contracts-rs";
 import { webT } from "../i18n/index.ts";
+import "../i18n/groups/prDetail.ts";
 import { newId } from "../host/client.ts";
 import { raise } from "../lib/raise.ts";
 import type { ForgePort } from "./forgePort.ts";
 import type { PrActionScope } from "./forgePrActionsPort.ts";
 import type { usePrDiscussion } from "./usePrDiscussion.ts";
 import { peopleStore, type LabelAttempt } from "./prPeopleStore.ts";
+import { localizeForgeError } from "./localizeForgeError.ts";
 
 const failureDetails = (error: unknown) => typeof error === "object" && error !== null ? error as { code?: string; reason?: string } : {};
-const failureText = (error: unknown) => error instanceof Error ? error.message : webT("pullRequestPanel.operationFailed");
+const failureText = (error: unknown) => error instanceof Error ? localizeForgeError(error.message) : webT("pullRequestPanel.operationFailed");
 function retainOverlayCandidates(incoming: PullRequestLabelCandidateList, previous: PullRequestLabelCandidateList | null, overlays: Readonly<Record<string, boolean>>): PullRequestLabelCandidateList {
   const names = new Set(incoming.candidates.map((entry) => entry.name));
   const retained = previous?.candidates.filter((entry) => overlays[entry.name] !== undefined && !names.has(entry.name)) ?? [];
@@ -116,20 +118,20 @@ export function usePrPeople(port: ForgePort, scope: PrActionScope, scopeKey: str
   };
   const requestReviewer = async (candidate: Pick<PullRequestReviewerCandidate, "id" | "kind" | "isRequested">) => {
     const ok = await discussion.reviewers({ reviewers: [{ id: candidate.id, kind: candidate.kind }], requested: !candidate.isRequested });
-    if (ok) { try { const current = await refreshPermissions(); if (!current.capabilities.reviewers.request || !current.capabilities.reviewers.listCandidates || !current.viewerPermissions.requestReviewers || !port.supportsPrMethod?.("pull_request_reviewer_candidates")) raise(new Error("Reviewer candidates are unavailable for this pull request.")); await loadReviewers(); if (snapshot.searchQuery && current.capabilities.reviewers.searchCandidates) await loadReviewers(snapshot.searchQuery); } catch (error: unknown) { update((state) => ({ ...state, reviewerError: failureText(error) })); } }
+    if (ok) { try { const current = await refreshPermissions(); if (!current.capabilities.reviewers.request || !current.capabilities.reviewers.listCandidates || !current.viewerPermissions.requestReviewers || !port.supportsPrMethod?.("pull_request_reviewer_candidates")) raise(new Error(webT("prDetail.reviewerCandidatesUnavailable"))); await loadReviewers(); if (snapshot.searchQuery && current.capabilities.reviewers.searchCandidates) await loadReviewers(snapshot.searchQuery); } catch (error: unknown) { update((state) => ({ ...state, reviewerError: failureText(error) })); } }
   };
   const retryLabels = async () => {
     try { await refreshLabelsAfterWrite(); if (!store.get(scopeKey).uncertain) await drain(); }
-    catch (error: unknown) { update((state) => ({ ...state, labelError: `Could not refresh labels: ${failureText(error)}` })); }
+    catch (error: unknown) { update((state) => ({ ...state, labelError: webT("pullRequestPanel.refreshLabelsFailed", { error: failureText(error) }) })); }
   };
   const acknowledgeLabels = async () => {
     if (!store.get(scopeKey).uncertain || store.get(scopeKey).running) return;
     try {
       const current = await refreshPermissions();
-      if (current.capabilities.labels !== true || current.viewerPermissions.labels !== true || !port.supportsPrMethod?.("pull_request_label_candidates")) raise(new Error("Label candidates are unavailable for this pull request."));
+      if (current.capabilities.labels !== true || current.viewerPermissions.labels !== true || !port.supportsPrMethod?.("pull_request_label_candidates")) raise(new Error(webT("pullRequestPanel.labelCandidatesUnavailableForPr")));
       const labels = await readLabels(); store.nextRead(scopeKey, "labelRead");
       update((state) => ({ ...state, labels, overlays: {}, uncertain: false, message: null, labelError: null }));
-    } catch (error: unknown) { update((state) => ({ ...state, labelError: `Could not refresh labels: ${failureText(error)}` })); }
+    } catch (error: unknown) { update((state) => ({ ...state, labelError: webT("pullRequestPanel.refreshLabelsFailed", { error: failureText(error) }) })); }
   };
   return { ...snapshot, loadReviewers, loadLabels, retryLabels, acknowledgeLabels, toggleLabel, requestReviewer };
 }

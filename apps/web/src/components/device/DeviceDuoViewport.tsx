@@ -4,6 +4,8 @@ import { createCanvasFrameSink } from "~/device/frame.ts";
 import type { DeviceScreenSize, DeviceStreamClient } from "~/device/stream.ts";
 import { createDuoPinch } from "@goat2/client/runtime/device/duoControl";
 import { mountDeviceViewer } from "./mountDeviceViewer";
+import "../../i18n/groups/surfaceView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 const duoSourceCanvasKeys = new WeakMap<HTMLCanvasElement, number>();
 let nextDuoSourceCanvasKey = 1;
@@ -34,6 +36,7 @@ export function DeviceDuoViewport(props: DeviceDuoViewportProps) {
 }
 
 function DeviceDuoViewportCanvas(props: DeviceDuoViewportProps) {
+  const t = useWebT();
   const viewerRef = useRef<
     (DuoViewer & { readonly sources: Record<1 | 3, HTMLCanvasElement> }) | null
   >(null);
@@ -191,7 +194,7 @@ function DeviceDuoViewportCanvas(props: DeviceDuoViewportProps) {
         />
         <canvas
           ref={mountViewer}
-          aria-label="Interactive 3D iPhone Duo. Drag the screen to interact. Drag outside it or swipe with two fingers to turn. Pinch over the device to open or close its hinge."
+          aria-label={t("surfaceView.duoViewport")}
           className="size-full touch-none"
           onPointerDown={(event) => {
             if (event.button !== 0) return;

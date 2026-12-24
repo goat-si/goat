@@ -11,8 +11,9 @@ import type * as DateTime from "effect/DateTime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { timelineHostAtom } from "../timeline/hostItems.ts";
 import { recordLocalThreadOpen } from "./threadOpens";
-import { GOAT2_REFS_UNAVAILABLE } from "./vcs";
+import { goat2RefsUnavailable } from "./vcs";
 import { findThreadCard } from "../host/threadIdentity";
+import { webT } from "../i18n/index.ts";
 
 const noHistory = new Error("GOAT 2 replays the whole thread; there is no earlier history to load.");
 
@@ -26,13 +27,13 @@ type RespondInput<T> = {
   readonly environmentId: EnvironmentId;
   readonly input: { readonly threadId: string; readonly requestId: string } & T;
 };
-const openTheThread = "Open the thread to answer this request.";
+const openTheThread = () => webT("appError.answerInThread");
 function respond<T>(label: string, toResolve: (input: RespondInput<T>["input"]) => Goat2InboxResolve | string): AtomCommand<RespondInput<T>, void, Error> {
   return {
     label,
     run: async (_registry, { environmentId, input }) => {
       const port = currentGoat2InboxPort();
-      if (environmentId !== GOAT2_ENVIRONMENT_ID || port === null) return AsyncResult.failure(Cause.fail(new Error("Not connected to GOAT host.")));
+      if (environmentId !== GOAT2_ENVIRONMENT_ID || port === null) return AsyncResult.failure(Cause.fail(new Error(webT("thread.action.notConnected"))));
       const body = toResolve(input);
       if (typeof body === "string") return AsyncResult.failure(Cause.fail(new Error(body)));
       const result = await port.resolve(body);
@@ -59,20 +60,20 @@ export const threadEnvironment: {
   respondToApproval: respond("environment-data:commands:thread:respond-to-approval", (input) =>
     KNOWN_APPROVAL_DECISIONS.has(input.decision)
       ? { threadId: input.threadId, requestId: input.requestId, outcome: input.decision }
-      : openTheThread),
+      : openTheThread()),
   respondToUserInput: respond("environment-data:commands:thread:respond-to-user-input", (input) => {
     const thread = currentGoat2InboxSource().threads[input.threadId];
-    if (!thread) return openTheThread;
+    if (!thread) return openTheThread();
     // A decision takes typed words only when the host does (host_status decisionFreeText).
     const decisionFreeText = appAtomRegistry.get(timelineHostAtom)?.decisionFreeText() === true;
     const body = resolveBody(input.requestId, { ...input.answers }, dockRequests(thread.open, thread.items, { decisionFreeText }));
-    return body ? { threadId: input.threadId, requestId: input.requestId, ...body } : openTheThread;
+    return body ? { threadId: input.threadId, requestId: input.requestId, ...body } : openTheThread();
   }),
   stopSession: {
     label: "environment-data:commands:thread:stop-session",
     run: async (_registry, { environmentId, input }) => {
       if (environmentId !== GOAT2_ENVIRONMENT_ID) {
-        return AsyncResult.failure(Cause.fail(new Error("Unknown environment.")));
+        return AsyncResult.failure(Cause.fail(new Error(webT("appError.environmentUnknown"))));
       }
       const threadId =
         input &&
@@ -87,13 +88,13 @@ export const threadEnvironment: {
       }
       const client = appAtomRegistry.get(timelineHostAtom);
       if (client === null || client.getSnapshot().connection !== "open") {
-        return AsyncResult.failure(Cause.fail(new Error("Not connected to GOAT host.")));
+        return AsyncResult.failure(Cause.fail(new Error(webT("thread.action.notConnected"))));
       }
       const result = await client.command({ type: "stop_thread", threadId });
       return result.ok
         ? AsyncResult.success(undefined)
         : AsyncResult.failure(
-            Cause.fail(new Error(result.error?.message ?? "Failed to stop thread session.")),
+            Cause.fail(new Error(result.error?.message ?? webT("appError.stopSessionFailed"))),
           );
     },
   },
@@ -120,11 +121,11 @@ export const threadEnvironment: {
               workspaceStrategy, expectedWorktreePath: card.workspace?.worktreePath ?? null, expectedBranch: card.workspace?.branch ?? null,
               ...(card.machine ? { machine: card.machine } : {}) });
             return result.ok ? AsyncResult.success(undefined)
-              : AsyncResult.failure(Cause.fail(new Error(result.error?.message ?? "Failed to change worktree.")));
+              : AsyncResult.failure(Cause.fail(new Error(result.error?.message ?? webT("appError.changeWorktreeFailed"))));
           }
         }
       }
-      return AsyncResult.failure(Cause.fail(new Error(GOAT2_REFS_UNAVAILABLE)));
+      return AsyncResult.failure(Cause.fail(new Error(goat2RefsUnavailable())));
     },
   },
   visit: {

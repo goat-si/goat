@@ -7,6 +7,7 @@ import type { PoolBrainStatus, PoolFailoverNotice } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import type { HostStatus } from "../host/hostStatus.ts";
 import { addDismissedFailover, MAX_DISMISSED_FAILOVERS, parseDismissedFailovers, poolPrimaryFailure, poolPrimaryOutcomeFromValue, poolPrimarySetFrame, visibleFailover, type PoolPrimaryOutcome } from "@goat2/client/pool-brain";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 
 type BrainClient = Pick<HostClient, "watchHostStatus">;
 
@@ -192,7 +193,7 @@ export function useVisibleFailover(brain: PoolBrainStatus | null): PoolFailoverN
 export async function setPoolPrimary(client: Pick<HostClient, "command">, machine: string | null): Promise<PoolPrimaryOutcome> {
   try {
     const res = await client.command(poolPrimarySetFrame(machine));
-    if (!res.ok) return { ok: false, message: res.error?.message ?? null };
+    if (!res.ok) return { ok: false, message: res.error?.message ? localizeHostError(res.error.message) : null };
     return poolPrimaryOutcomeFromValue(res.value);
   } catch (error) {
     return poolPrimaryFailure(error);

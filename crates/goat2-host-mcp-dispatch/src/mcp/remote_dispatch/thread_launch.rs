@@ -80,10 +80,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         }
         let is_plan = host.is_thread_in_plan_mode(&caller.thread_id);
         if is_plan
-            && matches!(
-                args.workspace_strategy,
-                Some(WorkspaceStrategy::Worktree { .. })
-            )
+            && (args.workspace_strategy.as_ref()).is_some_and(WorkspaceStrategy::makes_worktree)
         {
             return crate::core::plan_mode_read_only_error("thread.launch (worktree)");
         }
@@ -167,10 +164,9 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     // S1b: what a bot launched this for (an outside client is never a bot's thread). A worktree
     // in Scratch runs in its root, so it is not coding by GOAT 1's rule.
     let launches_worktree = args.scratch != Some(true)
-        && matches!(
-            args.workspace_strategy,
-            Some(WorkspaceStrategy::Worktree { .. } | WorkspaceStrategy::ExistingWorktree { .. })
-        );
+        && (args.workspace_strategy.as_ref()).is_some_and(|s| {
+            s.makes_worktree() || matches!(s, WorkspaceStrategy::ExistingWorktree { .. })
+        });
     let bot_work_kind = match crate::core::commands::bot_work_kind_for(
         caller_card
             .as_ref()
@@ -575,10 +571,8 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 run_id: ProjectText::parse(caller.run_id.as_str()).ok(),
             })
     });
-    if matches!(
-        args.workspace_strategy,
-        Some(WorkspaceStrategy::Worktree { .. })
-    ) && !has_managed_repo
+    if (args.workspace_strategy.as_ref()).is_some_and(WorkspaceStrategy::makes_worktree)
+        && !has_managed_repo
         && launch_id
             .as_ref()
             .and_then(|id| host.store().card(id))

@@ -6,6 +6,8 @@ import {
   remarkEnableOrderedListNumbers,
 } from "~/lib/markdownPipeline.ts";
 import { remarkLinkFileMentions } from "../../timeline/messageFileMentions";
+import "../../i18n/groups/threadView.ts";
+import { webT } from "../../i18n/index.ts";
 
 // GOAT 2: a bare `@path` file mention links to the file like a composer-picked one (messageFileMentions.ts).
 export const USER_MESSAGE_REMARK_PLUGINS = [
@@ -37,5 +39,5 @@ export function resolvePreviewAnnotationImage(input: {
 }
 
 export function userMessageFileLabel(file: Pick<ChatFileAttachment, "name" | "source">) {
-  return file.source?._tag === "pasted-text" ? "Pasted text" : file.name;
+  return file.source?._tag === "pasted-text" ? webT("threadView.pastedText") : file.name;
 }

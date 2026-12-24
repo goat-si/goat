@@ -5,6 +5,7 @@ import type { ComposerStyle } from "./ComposerStyle.ts";
 import type { CornerRadius } from "./CornerRadius.ts";
 import type { LayoutChatWidth } from "./LayoutChatWidth.ts";
 import type { SidebarRowLayout } from "./SidebarRowLayout.ts";
+import type { SidebarRowSlots } from "./SidebarRowSlots.ts";
 import type { SidebarStyle } from "./SidebarStyle.ts";
 import type { ToolbarDensity } from "./ToolbarDensity.ts";
 
@@ -14,7 +15,7 @@ import type { ToolbarDensity } from "./ToolbarDensity.ts";
  * leniently ([AppearanceLayoutSlots::from_lenient_value]) so a value from a newer build is dropped,
  * never a reason to refuse the settings file.
  */
-export type AppearanceLayoutSlots = { composerStyle?: ComposerStyle, toolbarDensity?: ToolbarDensity, cornerRadius?: CornerRadius, sidebarStyle?: SidebarStyle, chatWidth?: LayoutChatWidth, sidebarRowLayout?: SidebarRowLayout, composerLayout?: ComposerLayout, typography?: AppearanceTypography,
+export type AppearanceLayoutSlots = { composerStyle?: ComposerStyle, toolbarDensity?: ToolbarDensity, cornerRadius?: CornerRadius, sidebarStyle?: SidebarStyle, chatWidth?: LayoutChatWidth, sidebarRowLayout?: SidebarRowLayout, sidebarRowSlots?: SidebarRowSlots, composerLayout?: ComposerLayout, typography?: AppearanceTypography,
 /**
  * Accessory name -> shown. Only [HIDEABLE_TOOLBAR_ACCESSORIES] may be false.
  */

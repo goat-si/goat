@@ -43,7 +43,7 @@ import {
   createGoat2Branch,
   deleteGoat2Branch,
   formatUnmergedDeletePrompt,
-  GOAT2_REFS_UNAVAILABLE,
+  goat2RefsUnavailable,
   goat2RefsRevision,
   isBranchEligibleForDelete,
   listGoat2Refs,
@@ -58,6 +58,7 @@ import {
   type DeleteGoat2BranchInput,
   type UnmergedBranchErrorInfo,
 } from "./vcsOps.ts";
+import { webT } from "../i18n/index.ts";
 
 export {
   bumpGoat2Refs,
@@ -65,7 +66,7 @@ export {
   createGoat2Branch,
   deleteGoat2Branch,
   formatUnmergedDeletePrompt,
-  GOAT2_REFS_UNAVAILABLE,
+  goat2RefsUnavailable,
   goat2RefsRevision,
   isBranchEligibleForDelete,
   listGoat2Refs,
@@ -192,7 +193,7 @@ async function readGoat2GitStatus(
       })
     : await client.gitStatus(input);
   if (!answer.ok) {
-    throw toForgeReadError(answer.error, "Could not load Git status.");
+    throw toForgeReadError(answer.error, webT("forge.statusFailed"));
   }
   const status = answer.value?.gitStatus;
   if (!status) {
@@ -650,16 +651,16 @@ export const vcsEnvironment = {
     run: async (_registry, target) => {
       bumpGoat2Refs();
       if (target.environmentId !== GOAT2_ENVIRONMENT_ID) {
-        return AsyncResult.failure(Cause.fail(new Error("Remote git status is unavailable.")));
+        return AsyncResult.failure(Cause.fail(new Error(webT("appError.remoteGitStatus"))));
       }
       const client = resolveGoat2VcsClient();
       const input = target.input as { readonly cwd?: string; readonly localOnly?: boolean; readonly threadId?: string; readonly machine?: MachineRef } | null;
       const cwd = typeof input?.cwd === "string" ? input.cwd.trim() : "";
       if (client === null || typeof client.gitStatus !== "function") {
-        return AsyncResult.failure(Cause.fail(new Error(GOAT2_REFS_UNAVAILABLE)));
+        return AsyncResult.failure(Cause.fail(new Error(goat2RefsUnavailable())));
       }
       if (cwd.length === 0) {
-        return AsyncResult.failure(Cause.fail(new Error("Workspace path is required.")));
+        return AsyncResult.failure(Cause.fail(new Error(webT("appError.workspacePathRequired"))));
       }
       try {
         const status = await readGoat2GitStatus(client, {
@@ -680,7 +681,7 @@ export const vcsEnvironment = {
     label: "environment-data:vcs:create-ref",
     run: async (_registry, target) => {
       if (target.environmentId !== GOAT2_ENVIRONMENT_ID) {
-        return AsyncResult.failure(Cause.fail(new Error("Remote Git branch mutations are not supported.")));
+        return AsyncResult.failure(Cause.fail(new Error(webT("appError.remoteBranches"))));
       }
       try {
         const input = target.input as VcsCreateRefInput & {
@@ -710,7 +711,7 @@ export const vcsEnvironment = {
     label: "environment-data:vcs:switch-ref",
     run: async (_registry, target) => {
       if (target.environmentId !== GOAT2_ENVIRONMENT_ID) {
-        return AsyncResult.failure(Cause.fail(new Error("Remote Git branch mutations are not supported.")));
+        return AsyncResult.failure(Cause.fail(new Error(webT("appError.remoteBranches"))));
       }
       try {
         const input = target.input as VcsSwitchRefInput & {
@@ -737,7 +738,7 @@ export const vcsEnvironment = {
     label: "environment-data:vcs:delete-ref",
     run: async (_registry, target) => {
       if (target.environmentId !== GOAT2_ENVIRONMENT_ID) {
-        return AsyncResult.failure(Cause.fail(new Error("Remote Git branch mutations are not supported.")));
+        return AsyncResult.failure(Cause.fail(new Error(webT("appError.remoteBranches"))));
       }
       try {
         const input = target.input as DeleteGoat2BranchInput;

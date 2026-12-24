@@ -26,7 +26,8 @@ describe("held descendants (launch_pages/3)", () => {
       subId: "cards-1", after: null, projectPage: { kind: "initial", launchChildren: true, crossMachineLaunchChildren: true, foldDescendants: true },
     })]);
     waiting.endCardsWait();
-    expect(cards(waiting.sent)).toEqual([expect.objectContaining({ subId: "cards-1", projectPage: { kind: "initial" } })]);
+    // Without a status it already leaves archived threads out: they can be most of the answer.
+    expect(cards(waiting.sent)).toEqual([expect.objectContaining({ subId: "cards-1", projectPage: { kind: "initial", archivedPages: true } })]);
     // A host that refuses host_status answers at once.
     const refused = setup({ waitForStatus: true });
     refused.deliver({ type: "error", subId: refused.sent.find((f) => f.type === "subscribe_host_status")!.subId, code: "bad_frame", message: "unknown" });
@@ -47,6 +48,40 @@ describe("held descendants (launch_pages/3)", () => {
     const { sent, deliver } = started([]);
     deliver({ type: "error", subId: "cards-1", code: "bad_frame", message: "unknown field foldDescendants" });
     expect(cards(sent).at(-1)!.projectPage).toEqual({ kind: "initial", launchChildren: true, crossMachineLaunchChildren: true });
+  });
+
+  it("asks for descendants and archived pages together in one subscription, and steps down one field at a time", () => {
+    const FULL = { kind: "initial", launchChildren: true, crossMachineLaunchChildren: true, foldDescendants: true };
+    const { client, sent, deliver } = started([subagents, { projectId: null, before: null, totalCount: 7, remaining: 7, archived: true }], { ...ALL, archivedPages: true });
+    expect(cards(sent)).toEqual([expect.objectContaining({ subId: "cards-1", projectPage: { ...FULL, archivedPages: true } })]);
+    const pager = client.projectPages;
+    expect(pager.archived.supported).toBe(true);
+    // Neither count is a project window, and an update of one leaves the other.
+    expect([pager.getSnapshot(), pager.getLaunchSnapshot()]).toEqual([[], []]);
+    deliver({ type: "card_page", subId: "cards-1", update: true, pages: [{ ...subagents, remaining: 0, before: null }] });
+    expect(pager.subagentPage("root")).toBeUndefined();
+    expect(pager.partial).toBe(true);
+    const refuse = () => deliver({ type: "error", subId: cards(sent).at(-1)!.subId, code: "bad_frame", message: "unknown field" });
+    refuse();
+    expect(cards(sent).at(-1)!.projectPage).toEqual(FULL);
+    refuse();
+    expect(cards(sent).at(-1)!.projectPage).toEqual({ kind: "initial", launchChildren: true, crossMachineLaunchChildren: true });
+  });
+
+  it("reads an archived page beside held descendants, then loads the subagents the host counts for it", async () => {
+    const { client, sent, deliver } = started([{ projectId: null, before: null, totalCount: 1, remaining: 1, archived: true }], { ...ALL, archivedPages: true });
+    const window = client.projectPages.archived.open();
+    window.subscribe(() => {});
+    const read = cards(sent).at(-1)!;
+    expect(read.projectPage).toMatchObject({ kind: "archived" });
+    deliver({ type: "card_changed", subId: read.subId, card: { ...card("old"), archivedAt: "2026-12-20T00:00:00Z" } });
+    deliver({ type: "card_page", subId: read.subId, pages: [{ projectId: null, before: null, totalCount: 1, remaining: 0, archived: true }] });
+    await vi.waitFor(() => expect(window.getSnapshot()).toMatchObject({ loading: false, failed: false, remaining: 0 }));
+    expect(client.getSnapshot().state.cards.old?.archivedAt).toBe("2026-12-20T00:00:00Z");
+    client.watchThread("old");
+    const before = cards(sent).length;
+    deliver({ type: "card_page", subId: "cards-1", update: true, pages: [{ ...subagents, parentThreadId: "old" }] });
+    expect(cards(sent).slice(before).map((f) => f.projectPage)).toEqual([{ kind: "children", parentThreadId: "old", before: "s-0", subagents: true }]);
   });
 
   it("loads every subagent of a watched thread, and the first launched threads when it has none", async () => {

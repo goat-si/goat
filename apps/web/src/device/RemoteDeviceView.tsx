@@ -5,6 +5,7 @@ import type { DeviceServiceState, DeviceSummary } from "@goat2/contracts";
 import type { MachineRef, PhoneRelayButton, PhoneRelayFrame, PhoneRelayInput } from "@goat2/contracts-rs";
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import type { HostClient } from "../host/client";
 import { useOptionalHostClient } from "../host/HostProvider";
 import { useHostCapability } from "../host/hostCapabilityHook";
@@ -165,12 +166,10 @@ function RemoteDeviceState(props: {
       }
     };
     void read();
-    const timer = setInterval(() => {
-      if (typeof document === "undefined" || document.visibilityState === "visible") void read();
-    }, REMOTE_DEVICE_TAB_POLL_MS);
+    const stopPolling = visibleInterval(() => void read(), REMOTE_DEVICE_TAB_POLL_MS);
     return () => {
       live = false;
-      clearInterval(timer);
+      stopPolling();
     };
   }, [client, machineNodeId, machineName, visible]);
 
@@ -247,13 +246,11 @@ function RemoteDeviceState(props: {
     };
     refreshFrameRef.current = readFrame;
     readFrame();
-    const timer = setInterval(() => {
-      if (typeof document === "undefined" || document.visibilityState === "visible") readFrame();
-    }, REMOTE_PHONE_FRAME_POLL_MS);
+    const stopPolling = visibleInterval(readFrame, REMOTE_PHONE_FRAME_POLL_MS);
     return () => {
       live = false;
       refreshFrameRef.current = null;
-      clearInterval(timer);
+      stopPolling();
       setLiveFrame(null);
     };
   }, [client, machineNodeId, machineName, visible, activeKey, activeHostId, activeDeviceId, state?.hostStatus]);
@@ -463,7 +460,7 @@ function RemoteDeviceState(props: {
                       <button
                         type="button"
                         onClick={() => setSelectedKey(key)}
-                        className={`block w-full truncate rounded px-2 py-1 text-left text-foreground hover:bg-[var(--surface-row-hover)] ${selected ? "bg-[var(--surface-row-selected)] font-medium" : ""}`}
+                        className={`block w-full truncate rounded-sm px-2 py-1 text-left text-foreground hover:bg-[var(--surface-row-hover)] ${selected ? "bg-[var(--surface-row-selected)] font-medium" : ""}`}
                       >
                         {device.name} <span className="text-muted-foreground">· {deviceKind(t, device)}</span>
                       </button>

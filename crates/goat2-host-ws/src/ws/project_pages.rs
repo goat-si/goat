@@ -9,6 +9,8 @@ use goat2_contracts::{
 };
 use std::{cmp::Reverse, sync::Mutex};
 
+#[path = "project_pages_archived.rs"]
+mod archived;
 #[path = "project_pages_cross.rs"]
 mod cross_machine;
 #[path = "project_pages_list.rs"]
@@ -19,6 +21,8 @@ mod fold;
 mod fold_feed;
 #[path = "project_pages_hidden.rs"]
 mod hidden;
+#[path = "project_pages_jobs.rs"]
+mod jobs;
 #[path = "project_pages_terminal.rs"]
 mod terminal_read;
 
@@ -31,6 +35,7 @@ pub(super) use fold::PAGE_UPDATE_EVERY;
 use fold_feed::snapshot_cards;
 use hidden::Coverage;
 pub(super) use hidden::Hidden;
+use jobs::folded_job;
 pub(super) use terminal_read::terminal;
 use terminal_read::{changed, send_terminal_cards};
 
@@ -116,11 +121,6 @@ impl Anchor {
 /// An opaque page cursor: plain data (strings, integers, unit enums) that always serializes.
 fn encode_cursor(value: &impl serde::Serialize) -> String {
     URL_SAFE_NO_PAD.encode(serde_json::to_vec(value).expect("serializable page cursor"))
-}
-
-/// A quiet thread a client that asked for `foldExternalJobs` lists under its external job.
-fn folded_job(card: &ThreadCard) -> bool {
-    card.external_job_id.is_some() && card.launched_by.is_none() && quiet(card)
 }
 
 fn ordinary(card: &ThreadCard) -> bool {
@@ -253,6 +253,7 @@ fn window(
             total_count,
             remaining,
             omitted_count: 0,
+            archived: false,
             subagents: false,
             unread_count: 0,
         },
@@ -277,12 +278,7 @@ fn initial(
     let mut hidden = HashSet::new();
     let mut launched: HashMap<String, Vec<ThreadId>> = HashMap::new();
     if fold_jobs {
-        let family = family_ids(cards);
-        let jobs = cards.iter().filter(|c| folded_job(c));
-        hidden.extend(
-            jobs.filter(|c| !family.contains(c.id.as_str()))
-                .map(|c| c.id.clone()),
-        );
+        hidden.extend(jobs::folded(cards));
     }
     for card in roots(cards).filter(|c| !fold_jobs || !folded_job(c)) {
         let Some(project) = &card.project_id else {
@@ -827,13 +823,14 @@ impl ProjectFeed {
             );
             self.scoped.insert(node.to_owned(), node_pages);
         }
+        self.hidden.archived.hold_back(Some(node), changes, changed);
         revealed
     }
 
     pub(super) fn forget(&mut self, node: &str) {
         self.scoped.remove(node);
         self.remote_project_pages.remove(node);
-        self.hidden.remote_map().remove(node);
+        self.hidden.forget(node);
     }
 
     /// Forgets a remote peer in cross-machine launch mode, recomputing fleet launch pages and
@@ -847,7 +844,7 @@ impl ProjectFeed {
     ) -> Vec<ChildKey> {
         self.scoped.remove(node);
         self.remote_project_pages.remove(node);
-        self.hidden.remote_map().remove(node);
+        self.hidden.forget(node);
         if self.hidden.folds() {
             return self.forget_fold(node, host, hub);
         }
@@ -964,6 +961,7 @@ impl ProjectFeed {
         }
         changes.retain(|change| changed(change).is_none_or(|c| !hidden.contains(&c.id)));
         self.scoped.insert(node.to_owned(), pages);
+        self.hidden.archived.hold_back(Some(node), changes, changed);
     }
 
     pub(super) fn flush(&mut self, tx: &Tx, sub_id: &str) {
@@ -976,10 +974,10 @@ impl ProjectFeed {
                 self.full_flush = false;
                 self.scoped.clear();
                 self.pending = None;
-                ack(tx, sub_id, self.all_pages(), None);
+                self.ack_all(tx, sub_id, self.all_pages());
             } else {
                 for (node, pages) in std::mem::take(&mut self.scoped) {
-                    ack(tx, sub_id, pages, Some(node));
+                    self.ack_machine(tx, sub_id, pages, node);
                 }
             }
             return;
@@ -987,10 +985,10 @@ impl ProjectFeed {
         let remote = std::mem::take(&mut self.scoped);
         if let Some(mut pages) = self.pending.take() {
             pages.extend(remote.into_values().flatten());
-            ack(tx, sub_id, pages, None);
+            self.ack_all(tx, sub_id, pages);
         } else {
             for (node, pages) in remote {
-                ack(tx, sub_id, pages, Some(node));
+                self.ack_machine(tx, sub_id, pages, node);
             }
         }
     }

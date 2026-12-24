@@ -1,5 +1,6 @@
 // The Live canvas: the conversation and the work, in the order they happened. role="log" with aria-live off,
 // because the audio already speaks it. The scroller follows the end only while the person is at the end.
+import { prefersReducedMotion } from "../lib/reducedMotion.ts";
 import { useRef, useState } from "react";
 import type { LiveMarker } from "@goat2/client/live-transcript";
 import { useWebT } from "../i18n/index.ts";
@@ -94,7 +95,6 @@ export function LiveTranscript({ visualState, muted, assistantName, canType, pro
     lastSpeechRef.current = speechStartedAt;
     if (speechStartedAt !== null) stickRef.current?.notifySpeechStart(liveTimelineNow());
   };
-  const reduced = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const examples = ["liveVoiceOrb.emptyExample1", "liveVoiceOrb.emptyExample2", "liveVoiceOrb.emptyExample3"] as const;
   const runningId = summary.running?.id ?? null;
   return (
@@ -144,7 +144,7 @@ export function LiveTranscript({ visualState, muted, assistantName, canType, pro
           type="button"
           className="goat2-live-jump"
           data-live-voice-jump=""
-          onClick={() => stickRef.current?.jumpToLatest(!reduced)}
+          onClick={() => stickRef.current?.jumpToLatest(!prefersReducedMotion())}
         >
           {summary.approvalCount > 0 ? <span className="goat2-live-needs-dot" aria-hidden="true" /> : <LiveIcon name="arrowDown" size={14} />}
           <span>{summary.approvalCount > 0 ? t("liveVoiceOrb.jumpNeedsOk") : t("liveVoiceOrb.jumpToLatest")}</span>

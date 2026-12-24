@@ -1,0 +1,7 @@
+{
+  "pen_liveness_preimage": { "line": 14, "invariant": "NoEvictionWithoutPreimage" },
+  "hub_lease": { "line": 4, "invariant": "NoGrantWhileLive" },
+  "worktree_path_guard": { "line": 7, "invariant": "NoTraversal" },
+  "ws_z1_codec": { "line": 10, "invariant": "OutputWithinDeclared" },
+  "replay_ring": { "line": 9, "invariant": "NoSilentGap" }
+}

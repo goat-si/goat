@@ -13,7 +13,7 @@ export function NoProvidersPanel({ remote, onAdd }: { readonly remote: boolean; 
       {remote || onAdd === null ? null : (
         <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
           <button type="button" data-no-providers-add="" onClick={onAdd}
-            style={{ all: "unset", alignItems: "center", backgroundColor: INK, borderRadius: 8, cursor: "pointer", display: "flex", height: 28, paddingInline: 12 }}>
+            style={{ all: "unset", alignItems: "center", backgroundColor: INK, borderRadius: "calc(var(--radius-control) - 2px)", cursor: "pointer", display: "flex", height: 28, paddingInline: 12 }}>
             <span style={text(12, "var(--goat2-primary-ink)", 600)}>{t("providers.addProvider")}</span>
           </button>
         </div>

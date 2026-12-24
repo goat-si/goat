@@ -79,7 +79,7 @@ export function useMemoryDreamReview(scopedClient?: RemoteMemoryClient | null): 
   const resolve = async (approve: boolean) => {
     const expectedRunId = proposal?.runId;
     if (!expectedRunId) {
-      setError(webT("settings.memory.dreamReview.noLongerPending"));
+      setError(webT("common.memoryDreamReviewNoLongerPending"));
       await reload();
       return false;
     }
@@ -92,7 +92,7 @@ export function useMemoryDreamReview(scopedClient?: RemoteMemoryClient | null): 
       return false;
     }
     if (!outcome.value) {
-      setError(webT("settings.memory.dreamReview.noLongerPending"));
+      setError(webT("common.memoryDreamReviewNoLongerPending"));
       setResolving(false);
       await reload();
       return false;

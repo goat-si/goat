@@ -19,6 +19,9 @@ pub use repo_infer::{
     resolve_remote_task_workspace_strategy, sanitize_origin_url_to_https,
     should_infer_remote_launch_repo, should_infer_remote_task_repo,
 };
+mod snapshot;
+use snapshot::reject_snapshot_in_scratch;
+pub use snapshot::{check_workspace_snapshot_capability, reject_forwarded_send_input_strategy};
 mod state_types;
 pub use state_types::{
     MAX_ORGANIZE_RECEIPTS, ORGANIZE_RECEIPT_HOLD_SECS, OrganizeReceipt, PersistedState,
@@ -153,6 +156,8 @@ pub fn precheck_thread_launch(
 /// Validates `repoUrl`/`githubRepo` usage on `WorkspaceStrategy::Worktree`:
 /// - Rejects setting both `repoUrl` and `githubRepo`.
 /// - Rejects combining `repoUrl`/`githubRepo` with `projectId`, `cwd`, or `scratch: true`.
+///
+/// Also rejects a snapshot with `scratch: true`, which names no repository.
 #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
 pub fn validate_worktree_repo_source_args(
     project_id: Option<&ProjectId>,
@@ -163,6 +168,7 @@ pub fn validate_worktree_repo_source_args(
     let Some(strategy) = workspace_strategy else {
         return Ok(());
     };
+    reject_snapshot_in_scratch(strategy, scratch)?;
     let repo_url = match strategy.repo_source_url() {
         Ok(url) => url,
         Err(msg) => {
@@ -299,8 +305,16 @@ pub fn prepare_ui_remote_repo_strategy(
     project_id: Option<&ProjectId>,
     cwd: Option<&str>,
     supports_remote_repo_bootstrap: bool,
+    supports_workspace_snapshot: bool,
     peer_name: &str,
 ) -> Result<Option<WorkspaceStrategy>, (crate::api::Reason, String)> {
+    if let Err(SurfaceResult::Error { error }) = check_workspace_snapshot_capability(
+        peer_name,
+        workspace_strategy.as_ref(),
+        supports_workspace_snapshot,
+    ) {
+        return Err((crate::api::Reason::NotAvailable, error.message));
+    }
     if !workspace_strategy
         .as_ref()
         .is_some_and(WorkspaceStrategy::has_repo_source)
@@ -435,7 +449,9 @@ pub fn require_remote_launch_folder(
     if scratch && !worktree {
         return Ok(());
     }
-    let lead = if worktree {
+    let lead = if matches!(workspace_strategy, Some(WorkspaceStrategy::Snapshot {})) {
+        "A snapshot on another host needs cwd or projectId naming a Git repository there."
+    } else if worktree {
         "A worktree launch on another host could not infer a public Git origin remote from the caller's workspace; pass workspaceStrategy with githubRepo or repoUrl, or cwd or projectId naming a Git repository there."
     } else {
         "thread.launch on another host needs cwd or projectId (a folder or project on that host), workspaceStrategy with githubRepo/repoUrl, or scratch: true for a thread outside any project in that host's default folder."

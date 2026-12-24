@@ -10,19 +10,34 @@ import {
   shouldShowInstanceBadge,
   type ProviderInstanceEntry,
 } from "../../providerInstances";
+import "../../i18n/groups/composerView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
-function describeUnavailableInstance(entry: ProviderInstanceEntry): string {
-  const label = entry.displayName;
+function describeUnavailableInstance(
+  entry: ProviderInstanceEntry,
+  t: ReturnType<typeof useWebT>,
+): string {
+  const provider = entry.displayName;
   if (!entry.enabled || entry.status === "disabled") {
-    return `${label}: Disabled in settings.`;
+    return t("composerView.providerDisabled", { provider });
   }
   if (entry.status === "ready" && entry.isAvailable) {
-    return label;
+    return provider;
   }
-  const kind =
-    entry.status === "error" ? "Unavailable" : entry.status === "warning" ? "Limited" : "Not ready";
-  const msg = entry.snapshot.message?.trim();
-  return msg ? `${label}: ${kind}. ${msg}` : `${label}: ${kind}.`;
+  const message = entry.snapshot.message?.trim();
+  if (entry.status === "error") {
+    return message
+      ? t("composerView.providerUnavailableDetail", { provider, message })
+      : t("composerView.providerUnavailable", { provider });
+  }
+  if (entry.status === "warning") {
+    return message
+      ? t("composerView.providerLimitedDetail", { provider, message })
+      : t("composerView.providerLimited", { provider });
+  }
+  return message
+    ? t("composerView.providerNotReadyDetail", { provider, message })
+    : t("composerView.providerNotReady", { provider });
 }
 
 const SELECTED_INDICATOR_CLASS =
@@ -47,6 +62,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
   onAddProvider?: () => void;
   addProviderDisabledReason?: string | null;
 }) {
+  const t = useWebT();
   const handleSelect = (instanceId: ProviderInstanceId | "favorites") => {
     props.onSelectInstance(instanceId);
   };
@@ -77,7 +93,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
     <Toolbar.Root
       className="w-11 shrink-0 overflow-hidden bg-(--surface-bevel-outer)"
       data-model-picker-sidebar="true"
-      aria-label="Providers"
+      aria-label={t("usage.sidebar.providersSection")}
       orientation="vertical"
       onKeyDown={(event) => {
         if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -114,7 +130,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
                         )}
                         onClick={() => handleSelect("favorites")}
                         type="button"
-                        aria-label="Favorites"
+                        aria-label={t("providers.modelChip.favorites")}
                         aria-pressed={props.selectedInstanceId === "favorites"}
                       >
                         <StarIcon className="size-4 fill-current shrink-0" aria-hidden />
@@ -126,7 +142,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
                     sideOffset={PICKER_TOOLTIP_SIDE_OFFSET}
                     align="center"
                   >
-                    Favorites
+                    {t("providers.modelChip.favorites")}
                   </TooltipPopup>
                 </Tooltip>
               </div>
@@ -146,11 +162,11 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
             const showInstanceBadge = shouldShowInstanceBadge(entry, props.instanceEntries);
 
             const tooltip = isUnavailable
-              ? describeUnavailableInstance(entry)
+              ? describeUnavailableInstance(entry, t)
               : isContextDisabled
                 ? (props.getDisabledInstanceTooltip?.(entry) ?? entry.displayName)
                 : showNewBadge
-                  ? `${entry.displayName} (New)`
+                  ? t("composerView.providerNewTooltip", { provider: entry.displayName })
                   : entry.displayName;
 
             const button = (
@@ -171,7 +187,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
                   isUnavailable || isContextDisabled
                     ? tooltip
                     : showNewBadge
-                      ? `${entry.displayName}, new`
+                      ? t("composerView.providerNew", { provider: entry.displayName })
                       : entry.displayName
                 }
               >
@@ -234,6 +250,7 @@ function AddProviderRailButton(props: {
   onAddProvider: () => void;
   disabledReason: string | null;
 }) {
+  const t = useWebT();
   const disabled = props.disabledReason !== null;
   return (
     <div className="mt-auto flex w-full justify-center pt-1" data-model-picker-add-provider="true">
@@ -248,7 +265,7 @@ function AddProviderRailButton(props: {
               type="button"
               disabled={disabled}
               focusableWhenDisabled
-              aria-label={props.disabledReason ?? "Add provider"}
+              aria-label={props.disabledReason ?? t("composerView.addProvider")}
               onClick={() => {
                 if (!disabled) props.onAddProvider();
               }}
@@ -262,7 +279,7 @@ function AddProviderRailButton(props: {
           sideOffset={PICKER_TOOLTIP_SIDE_OFFSET}
           align="center"
         >
-          {props.disabledReason ?? "Add provider"}
+          {props.disabledReason ?? t("composerView.addProvider")}
         </TooltipPopup>
       </Tooltip>
     </div>

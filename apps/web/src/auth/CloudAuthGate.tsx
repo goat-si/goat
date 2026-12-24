@@ -82,13 +82,13 @@ export const prefetchAccountMeshJoinPanel = (): Promise<void> => AccountMeshJoin
 function unlockedTierLabelKey(tier: CloudEarlyAccessInfo["tier"] | string | null | undefined): WebTranslationKey {
   switch (tier) {
     case "ultra":
-      return "settings.account.earlyAccessTierUltra";
+      return "common.accountEarlyAccessTierUltra";
     case "pro":
-      return "settings.account.earlyAccessTierPro";
+      return "common.accountEarlyAccessTierPro";
     case "free":
-      return "settings.account.earlyAccessTierFree";
+      return "common.accountEarlyAccessTierFree";
     default:
-      return "settings.account.earlyAccessActiveBadge";
+      return "common.accountEarlyAccessActiveBadge";
   }
 }
 
@@ -295,7 +295,7 @@ function AuthGateSurface({
     event.preventDefault();
     const normalized = normalizeEarlyAccessCode(inviteCode);
     if (!isValidEarlyAccessCode(normalized)) {
-      setInviteError(tr("settings.account.earlyAccessInvalidFormat"));
+      setInviteError(tr("common.accountEarlyAccessInvalidFormat"));
       return;
     }
     setInviteError(null);
@@ -305,7 +305,7 @@ function AuthGateSurface({
       setRedeemedTier(outcome.tier ?? null);
       setInviteSuccess(true);
     } catch (err) {
-      setInviteError(err instanceof Error ? err.message : tr("settings.account.earlyAccessRedeemErrorFallback"));
+      setInviteError(err instanceof Error ? err.message : tr("common.accountEarlyAccessRedeemErrorFallback"));
     }
   };
 
@@ -558,8 +558,8 @@ function AuthGateSurface({
                         {copiedCode === pending.userCode ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
                         <span>
                           {copiedCode === pending.userCode
-                            ? tr("settings.account.copiedAction")
-                            : tr("settings.account.copyCodeAction")}
+                            ? tr("common.accountCopiedAction")
+                            : tr("common.accountCopyCodeAction")}
                         </span>
                       </button>
                     </div>
@@ -585,7 +585,7 @@ function AuthGateSurface({
 
                 <div role="status" className="goat2-onb-copy" style={{ fontFamily: FONT, fontSize: 12, color: MUTED }}>
                   {copiedCode === pending.userCode
-                    ? tr("settings.account.copiedAction")
+                    ? tr("common.accountCopiedAction")
                     : snap.loginExpired
                       ? tr("authGate.codeExpiredHint")
                       : tr("authGate.pollingStatus")}
@@ -637,7 +637,7 @@ function AuthGateSurface({
                 {onDesktop && !snap.loginExpired && safeLaunchUrl !== null ? (
                   <button type="button" className="goat2-onb-btn-secondary" data-auth-gate-copy-link="" onClick={() => void handleCopy(safeLaunchUrl)} style={SECONDARY_BTN}>
                     {copiedCode === safeLaunchUrl ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                    <span>{copiedCode === safeLaunchUrl ? tr("settings.account.copiedAction") : tr("providers.auth.copyLink")}</span>
+                    <span>{copiedCode === safeLaunchUrl ? tr("common.accountCopiedAction") : tr("providers.auth.copyLink")}</span>
                   </button>
                 ) : null}
 
@@ -654,7 +654,7 @@ function AuthGateSurface({
                   }}
                   style={SECONDARY_BTN}
                 >
-                  {tr("settings.account.cancelSignInAction")}
+                  {tr("common.accountCancelSignInAction")}
                 </button>
 
                 {/* Reverse-paste fallback: paste handoffCode copied from browser INTO GOAT 2 */}
@@ -753,7 +753,7 @@ function AuthGateSurface({
                     label={
                       inviteSuccess
                         ? tr(unlockedTierLabelKey(redeemedTier ?? data.earlyAccess?.tier))
-                        : tr("settings.account.earlyAccessWaitlistBadge")
+                        : tr("common.accountEarlyAccessWaitlistBadge")
                     }
                     tone={inviteSuccess ? "ready" : "warn"}
                     dot
@@ -766,13 +766,13 @@ function AuthGateSurface({
                     onClick={() => {
                       void signOutCloudAccount().catch((err: unknown) => {
                         setInviteError(
-                          err instanceof Error ? err.message : tr("settings.account.earlyAccessRedeemErrorFallback"),
+                          err instanceof Error ? err.message : tr("common.accountEarlyAccessRedeemErrorFallback"),
                         );
                       });
                     }}
                     style={{ ...QUIET_BTN, fontSize: 12, padding: "4px 8px", minHeight: 32 }}
                   >
-                    {tr("settings.account.signOutAction")}
+                    {tr("common.accountSignOutAction")}
                   </button>
                 </div>
               </div>
@@ -810,7 +810,7 @@ function AuthGateSurface({
                     autoComplete="off"
                     spellCheck={false}
                     disabled={snap.busyAction === "redeem"}
-                    placeholder={tr("settings.account.earlyAccessCodePlaceholder")}
+                    placeholder={tr("common.accountEarlyAccessCodePlaceholder")}
                     value={inviteCode}
                     onChange={(e) => {
                       setInviteCode(formatEarlyAccessInputChange(e.target.value));
@@ -827,7 +827,7 @@ function AuthGateSurface({
                     style={PRIMARY_BTN}
                   >
                     {snap.busyAction === "redeem"
-                      ? tr("settings.account.earlyAccessRedeemingAction")
+                      ? tr("common.accountEarlyAccessRedeemingAction")
                       : tr("authGate.redeemCta")}
                   </button>
                 </form>

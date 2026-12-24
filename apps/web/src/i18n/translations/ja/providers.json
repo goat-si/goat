@@ -207,5 +207,14 @@
   "providers.usage.stale": "古い情報",
   "providers.usage.staleWith": "古い情報 · {reset}",
   "providers.usage.title": "使用状況",
-  "providers.usage.unavailable": "使用量の上限を取得できません"
+  "providers.usage.unavailable": "使用量の上限を取得できません",
+  "providers.usageWindow.cursorModels": "Cursorのモデル",
+  "providers.usageWindow.fiveHour": "5時間",
+  "providers.usageWindow.monthly": "月間",
+  "providers.usageWindow.monthlyCredits": "月間クレジット上限",
+  "providers.usageWindow.monthlySpend": "月間の支出",
+  "providers.usageWindow.otherModels": "その他のモデル",
+  "providers.usageWindow.overall": "全体",
+  "providers.usageWindow.session": "セッション",
+  "providers.usageWindow.weekly": "週間"
 }

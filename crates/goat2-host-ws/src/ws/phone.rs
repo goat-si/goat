@@ -519,6 +519,7 @@ pub fn phone_router_with_services_and_mode(
     let media_gen_read_routes = match (services.assets.clone(), services.account_data_dir.clone()) {
         (Some(assets), Some(data_dir)) => Some(
             crate::media_gen_http::phone_read_router(host.clone(), assets, data_dir.clone())
+                .merge(crate::theme_studio_http::phone_read_router(host.clone()))
                 .merge(crate::bot_avatar_http::phone_read_router(
                     host.clone(),
                     data_dir,

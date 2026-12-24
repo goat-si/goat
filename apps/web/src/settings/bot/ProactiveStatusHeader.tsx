@@ -41,7 +41,7 @@ export function ProactiveStatusHeader({
       style={{
         alignItems: "center",
         backgroundColor: "var(--surface-code-well)",
-        borderRadius: 8,
+        borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
         color: "var(--fg-muted)",
         display: "flex",
         flexWrap: "wrap",
@@ -55,7 +55,7 @@ export function ProactiveStatusHeader({
       <span role="status" style={{ color: "var(--fg-primary)", fontWeight: 600 }}>{stateLabel}</span>
       {nextAtMs !== undefined ? (
         <span data-proactive-next-briefing="">
-          {tr("settings.bot.proactive.statusNext", { time: formatProactiveDateTime(nextAtMs) })}
+          {tr("settings.bot.proactive.statusNext", { time: formatProactiveDateTime(nextAtMs, locale) })}
         </span>
       ) : null}
       {status ? (

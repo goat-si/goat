@@ -2,6 +2,7 @@
 // discovery, durable Undo hydration, fresh restoreSafety checks, and revert_checkpoint / undo RPC orchestration.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { create } from "zustand";
+import { visibleTimeout } from "../lib/visibleInterval.ts";
 import type { HostClient } from "../host/client.ts";
 import { findThreadCard } from "../host/threadIdentity.ts";
 import { effectiveWritableThreadCwd } from "../host/threadCwd.ts";
@@ -293,7 +294,7 @@ registerIdleReclaimer(({ reason }) => {
 });
 
 export function formatCheckpointTargetLabel(turn: number): string {
-  return turn === 0 ? "thread start" : `Turn ${turn}`;
+  return turn === 0 ? webT("appError.checkpointStart") : webT("rollback.dialog.targetTurn", { turn });
 }
 
 export interface CheckpointItemFilesSummary {
@@ -902,13 +903,13 @@ export function useThreadCheckpoints(input: {
       });
     }
     let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancelRetry: (() => void) | undefined;
     let refresh = !freshLoad;
     let waiting = false;
     let busyRetries = 0;
     const controller = new AbortController();
     const read = () => {
-      timer = undefined;
+      cancelRetry = undefined;
       void backgroundDiff(client, {
         threadId,
         scope: "turn",
@@ -926,15 +927,15 @@ export function useThreadCheckpoints(input: {
           busyRetries = 0;
           waiting = list.state === "waiting_for_checkpoint";
           // The ended turn's checkpoint is still being sealed: read again until it lands (turnDiffFromHost.ts).
-          if (waiting && !running) timer = setTimeout(read, 2000);
+          if (waiting && !running) cancelRetry = visibleTimeout(read, 2000);
         },
         (err: unknown) => {
           if (cancelled) return;
           // A busy or timed-out read while the seal runs keeps polling; the list shown stays.
-          if (waiting && !running) { timer = setTimeout(read, 2000); return; }
+          if (waiting && !running) { cancelRetry = visibleTimeout(read, 2000); return; }
           // A busy host answers once its other diff reads end: ask again (bounded) before calling the list unloaded.
           const busyDelay = isBusyDiffError(err) ? CHECKPOINT_BUSY_RETRY_DELAYS_MS[busyRetries] : undefined;
-          if (busyDelay !== undefined) { busyRetries += 1; timer = setTimeout(read, busyDelay); return; }
+          if (busyDelay !== undefined) { busyRetries += 1; cancelRetry = visibleTimeout(read, busyDelay); return; }
           // A refresh (reconnect, window back) that fails keeps the list already shown.
           const shown = useCheckpointRollbackStore.getState().checkpointsByThread[threadId];
           if (refresh && shown?.loaded === true && !shown.error) return;
@@ -970,7 +971,7 @@ export function useThreadCheckpoints(input: {
     return () => {
       release();
       cancelled = true;
-      if (timer !== undefined) clearTimeout(timer);
+      cancelRetry?.();
       controller.abort();
     };
   }, [client, threadId, cwd, enabled, completedRunCount, rollbackEpoch, isGitRepoHint, connectionOpen, windowReturn, running]);

@@ -2,6 +2,8 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ProjectCardPager } from "@goat2/client";
+import type { ProjectCardRequest } from "@goat2/contracts-rs";
 import type { ThreadCard, ThreadDeleteReceipt } from "../host/wire.ts";
 import { ArchivedThreadsMain } from "./ArchivedThreadsPage.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
@@ -12,7 +14,7 @@ const mocked = vi.hoisted(() => {
   return {
     command,
     softDeleteReceipts,
-    client: { command, softDeleteReceipts },
+    client: { command, softDeleteReceipts, projectPages: undefined as unknown },
     toastAdd: vi.fn(() => "toast-1"),
     toastClose: vi.fn(),
     cards: {} as Record<string, ThreadCard>,
@@ -93,6 +95,7 @@ beforeEach(() => {
   });
   mocked.projects = [{ id: "p1", title: "GOAT Web" }];
   mocked.connection = "open";
+  mocked.client.projectPages = undefined;
   mocked.cards = {
     "t-1": makeArchivedCard("t-1", "Old refactor thread", "2026-11-30T03:00:00Z"),
     "t-2": makeArchivedCard("t-2", "Legacy build fix", "2026-11-30T01:00:00Z"),
@@ -102,6 +105,45 @@ beforeEach(() => {
 afterEach(() => {
   document.body.innerHTML = "";
   vi.restoreAllMocks();
+});
+
+describe("ArchivedThreadsMain on a host that pages archived threads", () => {
+  it("reads the newest page when it opens, then more, and retries a page that failed", async () => {
+    // The archived side chat of a live thread is listed here, but no page counts it.
+    mocked.cards = { "t-side": { ...makeArchivedCard("t-side", "Side chat", "2026-11-01T00:00:00Z"), sideChatOf: "t-live" } };
+    const requests: ProjectCardRequest[] = [];
+    let fail = false;
+    const pager = new ProjectCardPager(async (request) => {
+      requests.push(request);
+      if (fail) throw new Error("busy");
+      const first = requests.length === 1;
+      return {
+        cards: [first ? makeArchivedCard("t-new", "Newest", "2026-12-02T00:00:00Z") : makeArchivedCard("t-old", "Oldest", "2026-12-01T00:00:00Z")],
+        pages: [{ projectId: null, archived: true, totalCount: 2, remaining: first ? 1 : 0, before: first ? "next" : null }],
+      };
+    }, (cards) => { mocked.cards = { ...mocked.cards, ...Object.fromEntries(cards.map((card) => [card.id, card])) }; });
+    pager.replace([{ projectId: null, archived: true, totalCount: 2, remaining: 2, before: null }]);
+    pager.archived.setSupport(true);
+    mocked.client.projectPages = pager;
+    const { container, unmount } = mountPage();
+    const more = () => container.querySelector<HTMLButtonElement>("[data-archived-more]");
+    // It says that it is loading, never that there are no archived threads.
+    expect(container.querySelector("[data-archived-empty]")).toBeNull();
+    expect(more()?.disabled).toBe(true);
+    await act(async () => { await Promise.resolve(); });
+    expect(requests).toEqual([{ kind: "archived", limit: 50, sort: "archived_at" }]);
+    expect(container.textContent).toContain("Newest");
+    expect(container.textContent).not.toContain("Oldest");
+    expect(more()?.textContent).toBe("Show 1 more");
+    fail = true;
+    await act(async () => { more()?.click(); });
+    expect(more()?.textContent).toBe("Retry");
+    fail = false;
+    await act(async () => { more()?.click(); });
+    expect(container.textContent).toContain("Oldest");
+    expect(more()).toBeNull();
+    unmount();
+  });
 });
 
 describe("ArchivedThreadsMain delete wording", () => {

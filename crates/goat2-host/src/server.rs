@@ -382,6 +382,7 @@ async fn start_inner(
         goat2_host_cloud::cloud::CloudRuntimeDispatch::new(data_dir.clone()),
     ));
     opts.bot_runtime = Some(goat2_host_bot::BotService::FACTORY);
+    opts.image_tools = image_tools_port(real_engine);
     opts.host_owner = cfg.owner;
     // GOAT2_MAX_RUNS: a fixed run cap (Part 1 demo, tests). Unset = admission by host pressure.
     opts.max_runs = max_runs_from_env()?;
@@ -882,6 +883,18 @@ pub(crate) use start_support::*;
 #[cfg(all(test, unix))]
 mod tests;
 
+/// The image readiness check for session instructions. Real engines only: it runs the signed-in
+/// image CLIs.
+fn image_tools_port(real_engine: bool) -> Option<goat2_host_core::core::ImageToolsPort> {
+    real_engine.then(|| -> goat2_host_core::core::ImageToolsPort {
+        Arc::new(|assets, data_dir| {
+            Box::pin(goat2_host_mcp::media_gen::session_image_tools(
+                assets, data_dir,
+            ))
+        })
+    })
+}
+
 #[cfg(test)]
 pub(crate) mod test_support;
 
@@ -892,6 +905,9 @@ mod port_tests;
 /// stale host.json left by an exited process is not an error).
 #[cfg(test)]
 mod stop_tests;
+
+#[cfg(test)]
+mod image_port_tests;
 
 #[cfg(test)]
 mod fleet_cors_tests;

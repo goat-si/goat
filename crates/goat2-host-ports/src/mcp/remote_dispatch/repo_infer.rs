@@ -282,7 +282,11 @@ pub fn resolve_remote_task_workspace_strategy(
     if isolation == Some(ThreadStartMcpIsolation::Shared)
         && matches!(
             workspace_strategy,
-            Some(WorkspaceStrategy::Worktree { .. } | WorkspaceStrategy::ExistingWorktree { .. })
+            Some(
+                WorkspaceStrategy::Worktree { .. }
+                    | WorkspaceStrategy::ExistingWorktree { .. }
+                    | WorkspaceStrategy::Snapshot {}
+            )
         )
     {
         return Err(SurfaceResult::err(
@@ -304,6 +308,9 @@ pub fn resolve_remote_task_workspace_strategy(
     }
     let has_cwd = cwd.is_some_and(|c| !c.trim().is_empty());
     if let Some(strategy) = workspace_strategy {
+        if matches!(strategy, WorkspaceStrategy::Snapshot {}) {
+            super::require_remote_launch_folder(None, cwd, None, Some(&strategy))?;
+        }
         if matches!(
             strategy,
             WorkspaceStrategy::Worktree {
@@ -538,6 +545,38 @@ mod tests {
             SurfaceResult::Error { error } => assert_eq!(error.reason, "invalid_params"),
             other => panic!("expected invalid_params, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_remote_task_snapshot_needs_a_cwd_and_is_never_shared() {
+        let snapshot =
+            || serde_json::from_str::<WorkspaceStrategy>(r#"{"type":"snapshot"}"#).unwrap();
+        let reason = |cwd, isolation| match resolve_remote_task_workspace_strategy(
+            cwd,
+            isolation,
+            Some(snapshot()),
+            None,
+        ) {
+            Ok(strategy) => {
+                assert_eq!(strategy, Some(snapshot()));
+                None
+            }
+            Err(SurfaceResult::Error { error }) => Some(error.reason),
+            Err(other) => panic!("{other:?}"),
+        };
+        assert_eq!(reason(Some("/srv/app"), None), None);
+        assert_eq!(
+            reason(Some("/srv/app"), Some(ThreadStartMcpIsolation::Worktree)),
+            None
+        );
+        assert_eq!(
+            reason(Some("/srv/app"), Some(ThreadStartMcpIsolation::Shared)).as_deref(),
+            Some("invalid_params")
+        );
+        assert_eq!(
+            reason(None, None).as_deref(),
+            Some("remote_target_folder_required")
+        );
     }
 
     #[tokio::test]

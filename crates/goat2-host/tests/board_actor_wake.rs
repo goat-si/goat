@@ -53,6 +53,7 @@ impl Sampler for QuietMachine {
 
 struct T {
     host: Host,
+    log: Arc<LaneAStore>,
     fake: FakeEngine,
     _dir: Option<tempfile::TempDir>,
 }
@@ -86,11 +87,12 @@ async fn open_at(path: &std::path::Path, dir: Option<tempfile::TempDir>, generat
     let settled: Vec<ThreadId> = (report.settled.iter())
         .map(|s| ThreadId::new(s.thread_id.clone()))
         .collect();
+    let log = Arc::new(store);
     let fake = FakeEngine::new(manual());
     let stall = StallRecorder::open(path).unwrap();
     let host = Host::open(
         opts(path, generation),
-        Arc::new(store),
+        log.clone(),
         Arc::new(fake.clone()),
         stall,
     )
@@ -99,6 +101,7 @@ async fn open_at(path: &std::path::Path, dir: Option<tempfile::TempDir>, generat
     host.start(&settled).await.unwrap();
     T {
         host,
+        log,
         fake,
         _dir: dir,
     }
@@ -435,6 +438,39 @@ async fn a_board_only_parent_gets_a_routine_child_result_on_its_board_without_a_
         "routed through board, not child wake"
     );
     assert_eq!(done_events(&t, &parent).len(), 2);
+}
+
+/// #7241: a result that arrives while the parent's log is out of use is posted once, by the
+/// recovery that also records it.
+#[tokio::test]
+async fn a_result_for_a_parent_out_of_use_is_posted_once() {
+    let t = setup().await;
+    let parent = start_user_thread(&t, "bw-fenced", Some("go")).await;
+    eventually("parent running", || running(&t, &parent)).await;
+    create_board(&t, &parent, Wake::BoardOnly);
+    let me = caller(&t, &parent).await;
+    let child = start_child(&t, &me, None).await;
+    add_member(&t, &parent, &child);
+    eventually("child running", || running(&t, &child)).await;
+    let fail_syncs = |fail_log_syncs| {
+        t.log.set_faults(goat2_host::store::StoreFaults {
+            fail_log_syncs,
+            ..Default::default()
+        });
+    };
+    let fenced = || {
+        let cards = t.host.store().cards();
+        let card = cards.into_iter().find(|c| c.id == parent).unwrap();
+        t.host.with_fence(card).fenced.is_some()
+    };
+    fail_syncs(true);
+    t.fake.finish_turn(&parent, "started the child");
+    eventually("the parent is out of use", fenced).await;
+    fail_syncs(false);
+    t.fake.finish_turn(&child, "the child result");
+    eventually("the parent is back", || !fenced()).await;
+    eventually("child reported", || reported(&t, &parent) == 1).await;
+    assert_eq!(done_events(&t, &parent).len(), 1);
 }
 
 #[tokio::test]

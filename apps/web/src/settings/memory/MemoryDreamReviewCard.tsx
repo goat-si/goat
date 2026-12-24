@@ -3,12 +3,13 @@ import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import { INK, MUTED, text } from "../../providers/ui.tsx";
 import { SettingsSkeleton } from "../SettingsPageShell.tsx";
 import { CARD_SURFACE } from "../../cardSurface.ts";
+import { uiDateTimeFormat } from "../../uiDateTime.ts";
 
 export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDreamReviewState }) {
   const webT = useWebT();
   const locale = useWebLocale();
   const proposalTime = review.proposal
-    ? new Date(review.proposal.at).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" })
+    ? uiDateTimeFormat({ dateStyle: "medium", timeStyle: "short" }, locale).format(new Date(review.proposal.at))
     : null;
   if (review.loading && !review.proposal) {
     return <SettingsSkeleton compact rows={2} label={webT("settings.memory.dreamReview.loading")} />;
@@ -70,7 +71,7 @@ export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDream
                 maxHeight: 320,
                 overflow: "auto",
                 padding: 12,
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 backgroundColor: "var(--surface-code-well)",
                 whiteSpace: "pre-wrap",
                 overflowWrap: "anywhere",
@@ -95,7 +96,7 @@ export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDream
           data-memory-dream-review-dismiss=""
           disabled={review.resolving}
           onClick={() => void review.resolve(false)}
-          style={{ boxSizing: "border-box", cursor: review.resolving ? "default" : "pointer", minHeight: 36, paddingBlock: 8, paddingInline: 12, borderRadius: 8, background: "transparent", border: "thin solid var(--border-strong)", ...text(12, MUTED, 500) }}
+          style={{ boxSizing: "border-box", cursor: review.resolving ? "default" : "pointer", minHeight: 36, paddingBlock: 8, paddingInline: 12, borderRadius: "max(1px, calc(var(--radius-control) - 2px))", background: "transparent", border: "thin solid var(--border-strong)", ...text(12, MUTED, 500) }}
         >
           {webT("settings.memory.dreamReview.dismiss")}
         </button>
@@ -104,7 +105,7 @@ export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDream
           data-memory-dream-review-approve=""
           disabled={review.resolving}
           onClick={() => void review.resolve(true)}
-          style={{ boxSizing: "border-box", cursor: review.resolving ? "default" : "pointer", minHeight: 36, paddingBlock: 8, paddingInline: 12, borderRadius: 8, border: "thin solid transparent", background: "var(--fg-primary)", ...text(12, "var(--fg-on-primary)", 600) }}
+          style={{ boxSizing: "border-box", cursor: review.resolving ? "default" : "pointer", minHeight: 36, paddingBlock: 8, paddingInline: 12, borderRadius: "max(1px, calc(var(--radius-control) - 2px))", border: "thin solid transparent", background: "var(--fg-primary)", ...text(12, "var(--fg-on-primary)", 600) }}
         >
           {review.resolving ? webT("settings.memory.dreamReview.resolving") : webT("settings.memory.dreamReview.approve")}
         </button>

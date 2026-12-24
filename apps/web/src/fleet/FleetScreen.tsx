@@ -32,7 +32,8 @@ import {
 import { FleetMachineSessionsPanel } from "./FleetMachineSessionsPanel";
 import { FleetMachinesTable, LaptopGlyph } from "./FleetMachinesTable";
 import { FleetRaftRecoveryBanner } from "./FleetRaftRecoveryBanner";
-import { FleetLoadingSkeleton, FleetOfflineCard, FleetUnavailableCard } from "./FleetScreenStates";
+import { FleetLoadingSkeleton, FleetTabs } from "./FleetScreenPending";
+import { FleetOfflineCard, FleetUnavailableCard } from "./FleetScreenStates";
 import { FleetSummaryStrip } from "./FleetSummaryStrip";
 import { formatFleetErrorMessage } from "./fleetErrorFormat";
 import { fleetMachineVersions } from "./fleetVersions";
@@ -124,48 +125,6 @@ export function summaryLine(view: Goat2FleetView, live: boolean, tr: WebTranslat
     parts.push(tr("fleet.summary.needYouCount", { count: view.snapshot.totals.attention }));
   }
   return parts.join(" · ");
-}
-
-function Tabs(props: {
-  readonly tab: FleetTab;
-  readonly onTab: (tab: FleetTab) => void;
-  readonly analysis: boolean;
-  readonly showDevices: boolean;
-  readonly showRouting: boolean;
-}) {
-  const tr = useWebT();
-  const tab = (id: FleetTab, label: string, enabled: boolean) => {
-    const active = props.tab === id;
-    return (
-      <button
-        key={id}
-        id={`fleet-tab-${id}`}
-        type="button"
-        role="tab"
-        aria-selected={active}
-        aria-disabled={!enabled || undefined}
-        disabled={!enabled}
-        aria-controls={enabled ? `fleet-${id}-panel` : undefined}
-        onClick={() => props.onTab(id)}
-        className="goat2-segment"
-      >
-        {label}
-      </button>
-    );
-  };
-  return (
-    <div
-      role="tablist"
-      aria-label={tr("fleet.tabs.ariaLabel")}
-      className="goat2-segmented"
-      style={{ flexWrap: "wrap" }}
-    >
-      {tab("table", tr("fleet.tabs.table"), true)}
-      {props.showDevices ? tab("devices", tr("fleet.tabs.devices"), true) : null}
-      {props.showRouting ? tab("routing", tr("fleet.tabs.routing"), true) : null}
-      {tab("analysis", tr("fleet.tabs.analysis"), props.analysis)}
-    </div>
-  );
 }
 
 export interface FleetScreenProps {
@@ -451,7 +410,7 @@ export function FleetScreen(props: FleetScreenProps) {
           alerts={props.alerts}
           raftBanner={raftBanner}
           tabs={
-            <Tabs
+            <FleetTabs
               tab={props.tab}
               onTab={props.onTab}
               analysis
@@ -509,7 +468,7 @@ export function FleetScreen(props: FleetScreenProps) {
             </div>
           </div>
           {props.headerAction}
-          <Tabs
+          <FleetTabs
             tab={props.tab}
             onTab={props.onTab}
             analysis
@@ -677,7 +636,7 @@ export function FleetSidebar(props: FleetSidebarProps) {
         all: "unset",
         cursor: "pointer",
         alignItems: "center",
-        borderRadius: 8,
+        borderRadius: "calc(var(--radius-control) - 2px)",
         boxSizing: "border-box",
         display: "flex",
         flexShrink: 0,
@@ -692,7 +651,7 @@ export function FleetSidebar(props: FleetSidebarProps) {
         style={{
           alignItems: "center",
           backgroundColor: "var(--goat2-surface, #FFFFFF)",
-          borderRadius: 8,
+          borderRadius: "calc(var(--radius-control) - 2px)",
           boxShadow: "var(--goat2-border, #E6E6E6) 0px 0px 0px 1px inset",
           boxSizing: "border-box",
           display: "flex",
@@ -750,7 +709,7 @@ export function FleetSidebar(props: FleetSidebarProps) {
         style={{
           alignItems: "center",
           backgroundColor: "var(--surface-row-hover)",
-          borderRadius: 8,
+          borderRadius: "calc(var(--radius-control) - 2px)",
           boxSizing: "border-box",
           display: "flex",
           flexShrink: 0,
@@ -781,7 +740,7 @@ export function FleetSidebar(props: FleetSidebarProps) {
             cursor: "pointer",
             alignItems: "center",
             backgroundColor: props.selectedMachineId === null ? "var(--goat2-row-selected, #ECECEC)" : undefined,
-            borderRadius: 8,
+            borderRadius: "calc(var(--radius-control) - 2px)",
             boxSizing: "border-box",
             display: "flex",
             flexShrink: 0,
@@ -822,7 +781,7 @@ export function FleetSidebar(props: FleetSidebarProps) {
                 cursor: "pointer",
                 alignItems: "center",
                 backgroundColor: props.devicesActive ? "var(--goat2-row-selected, #ECECEC)" : undefined,
-                borderRadius: 8,
+                borderRadius: "calc(var(--radius-control) - 2px)",
                 boxSizing: "border-box",
                 display: "flex",
                 flexShrink: 0,
@@ -848,7 +807,7 @@ export function FleetSidebar(props: FleetSidebarProps) {
           cursor: "pointer",
           alignItems: "center",
           backgroundColor: "var(--goat2-surface, #FFFFFF)",
-          borderRadius: 8,
+          borderRadius: "calc(var(--radius-control) - 2px)",
           boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
           boxSizing: "border-box",
           display: "flex",

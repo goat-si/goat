@@ -8,11 +8,13 @@ import { shownCustomTheme, subscribeAppearancePalette } from "../appearanceHostS
 import {
   computeCompositedContrast,
   isSafeCssColor,
+  MIN_IMPORT_CONTRAST,
   parseColorToRgba,
   type ImportedThemePalette,
 } from "../appearanceThemeImport.ts";
 import { getRenderedAppearance, subscribeRenderedAppearance } from "../hooks/useTheme.ts";
 import { subscribeWebLocale, t } from "../i18n/index.ts";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "../lib/themePaletteColors.ts";
 import type { ThemeExtraValue } from "./themeExtras.ts";
 
 export const MARK_SHAPES = ["highlighter", "plate", "band", "underline", "pill", "none"] as const;
@@ -69,13 +71,31 @@ export function markStyleOf(theme: ImportedThemePalette | null, appearance: Them
   return theme ? readMarkStyle(theme.variantMarks?.[appearance], readMarkStyle(theme.marks)) : null;
 }
 
-/** Black or white text on an opaque fill, whichever reads better. What is behind a see-through one decides, so its text keeps
- * its color, as on the phones. */
-function inkOn(fill: string): string | null {
-  const color = parseColorToRgba(fill);
-  if (!color || color.a < 1) return null;
+/** The canvas a mark is drawn on. */
+export function markGround(theme: ImportedThemePalette | null, appearance: ThemeAppearance): string {
+  const stock = appearance === "dark" ? GOAT_DARK_THEME_COLORS : GOAT_LIGHT_THEME_COLORS;
+  const own: Readonly<Record<string, string | undefined>> =
+    theme?.variants?.[appearance] ?? (theme?.appearance === appearance ? theme.colors : {});
+  return own["canvas"] ?? stock.canvas;
+}
+
+/** Black or white text on a fill, whichever reads better. A see-through fill counts as it looks on the ground, as on the
+ * phones. Without a ground its text keeps its color. */
+function inkOn(fill: string, ground?: string): string | null {
+  let color = parseColorToRgba(fill);
+  if (!color) return null;
+  if (color.a < 1) {
+    const canvas = ground ? parseColorToRgba(ground) : null;
+    if (!canvas) return null;
+    const { a } = color;
+    const over = (top: number, below: number) => top * a + below * (1 - a);
+    color = { r: over(color.r, canvas.r), g: over(color.g, canvas.g), b: over(color.b, canvas.b), a: 1 };
+  }
+  const shown = color;
   const dark = 17 / 255;
-  const contrast = (ink: number) => computeCompositedContrast(color, { r: ink, g: ink, b: ink, a: 1 });
+  const contrast = (ink: number) => computeCompositedContrast(shown, { r: ink, g: ink, b: ink, a: 1 });
+  // A middle tone leaves both just short of readable. Full black is not.
+  if (Math.max(contrast(dark), contrast(1)) < MIN_IMPORT_CONTRAST) return "#000000";
   return contrast(dark) >= contrast(1) ? "#111111" : "#ffffff";
 }
 
@@ -83,6 +103,7 @@ export function applyMarkStyle(
   style: MarkStyle | null,
   appearance: ThemeAppearance,
   root: HTMLElement = document.documentElement,
+  ground?: string,
 ): void {
   const shown = style && style.intensity !== "off" && style.shape !== "none" ? style : null;
   const attribute = (name: string, value: string | undefined) =>
@@ -91,7 +112,7 @@ export function applyMarkStyle(
   attribute("data-mark-intensity", shown?.intensity);
   const stock = STOCK_MARK_TONES[appearance];
   const set = (name: string, color: string | undefined) => {
-    const ink = color ? inkOn(color) : null;
+    const ink = color ? inkOn(color, ground) : null;
     if (color) root.style.setProperty(`--mark-color-${name}`, color);
     else root.style.removeProperty(`--mark-color-${name}`);
     if (ink) root.style.setProperty(`--mark-ink-${name}`, ink);
@@ -122,7 +143,8 @@ export function startMarkTheme(): void {
   started = true;
   const paint = () => {
     const appearance = getRenderedAppearance();
-    applyMarkStyle(markStyleOf(shownCustomTheme(), appearance), appearance);
+    const theme = shownCustomTheme();
+    applyMarkStyle(markStyleOf(theme, appearance), appearance, undefined, markGround(theme, appearance));
   };
   const label = () => applyMarkLabels(document.documentElement);
   paint();

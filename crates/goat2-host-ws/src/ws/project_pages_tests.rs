@@ -1946,3 +1946,53 @@ async fn quiet_external_job_threads_leave_the_pages_of_a_client_that_asks() {
         assert_eq!(card["externalJobId"], "job_ours");
     }
 }
+
+/// `foldExternalJobs`, `foldDescendants` and `archivedPages` in one request, as the web client sends them: a quiet job
+/// thread is in no page, an archived one is only in the archived count, job or not.
+#[tokio::test]
+async fn job_descendant_and_archived_pages_work_in_one_subscription() {
+    let (_dir, host, url) = push_host().await;
+    let hub = RemoteCards::new(NonZeroUsize::new(1000).unwrap());
+    let ours = goat2_contracts::ExternalJobId::new("job_ours");
+    hub.set_card_labels(Arc::new(move |_, card| {
+        card.external_job_id = (card.id.as_str() < "p-0004").then(|| ours.clone());
+    }));
+    *host.remote.lock().unwrap() = Some(hub.clone());
+    let mut cards = peer_roots(8);
+    // One archived thread of the job, one of no job.
+    for i in [0, 7] {
+        cards[i].archived_at = Some("2026-12-24T00:00:00Z".into());
+    }
+    let mut feed = hub.attach(machine("remote")).unwrap();
+    sync(&mut feed, &cards);
+    let mut ws = connect(&url).await;
+    let mut request = initial_request();
+    for field in ["foldExternalJobs", "foldDescendants", "archivedPages"] {
+        request["projectPage"][field] = json!(true);
+    }
+    let first = subscribe(&mut ws, None, request).await;
+    let mut sent = ids(&first);
+    sent.retain(|id| id != "t");
+    sent.sort();
+    assert_eq!(sent, ["p-0004", "p-0005", "p-0006"]);
+    let archived: Vec<&Value> = metadata(&first)["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|page| page["archived"] == true && page["nodeId"] == "remote")
+        .collect();
+    assert_eq!(archived.len(), 1, "{archived:?}");
+    assert_eq!(archived[0]["totalCount"], 2);
+
+    let mut waiting = cards[1].clone();
+    waiting.card_seq = 100;
+    waiting.open_asks = 1;
+    feed.apply(|p| (p.changed(waiting), ()));
+    let shown = read(&mut ws).await;
+    assert_eq!(shown["card"]["id"], "p-0001", "{shown}");
+    assert_eq!(shown["card"]["externalJobId"], "job_ours");
+}
+
+mod archived {
+    include!("project_pages_archived_tests.rs");
+}

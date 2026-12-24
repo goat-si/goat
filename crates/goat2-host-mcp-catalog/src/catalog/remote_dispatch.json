@@ -71,7 +71,7 @@
         },
         "interactionMode": { "type": "string", "enum": ["default", "plan"] },
         "workspaceStrategy": {
-          "description": "Workspace binding before start (omitted: root; worktree omits baseRef -> HEAD; repoUrl/githubRepo bootstraps bare repo without cwd/projectId).",
+          "description": "Omitted: root, the folder itself. worktree: baseRef defaults to HEAD; repoUrl/githubRepo needs no cwd/projectId. snapshot: private copy to read or verify.",
           "oneOf": [
             {
               "type": "object",
@@ -105,6 +105,14 @@
                 "branch": { "type": "string" }
               },
               "required": ["type", "worktreePath"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "snapshot" }
+              },
+              "required": ["type"],
               "additionalProperties": false
             }
           ]
@@ -146,7 +154,7 @@
         "title": "Launch a top-level thread locally",
         "args": {
           "title": "Fix checkout race",
-          "message": "Investigate and fix the checkout race.",
+          "message": "Fix the checkout race.",
           "clientRequestId": "launch-checkout-1"
         }
       },
@@ -156,8 +164,7 @@
           "title": "Run Linux verification suite",
           "host": "peer-b",
           "cwd": "/home/dev/src/app",
-          "message": "Run cargo test -p goat2-host and report back via origin.report.",
-          "notifyOnCompletion": true,
+          "message": "Run cargo test and report via origin.report.",
           "clientRequestId": "launch-remote-1"
         }
       },
@@ -189,7 +196,7 @@
         }
       }
     ],
-    "guide": "host is a peer's name, nodeId or bound deviceId (Pen 2). A remote worktree NEVER needs a project or cwd there: omit both to use your current git repo (origin remote + tracked branch), or pass workspaceStrategy:{type:\"worktree\", githubRepo:\"owner/repo\", baseRef:\"...\"} (or repoUrl) to clone a managed mirror on ANY peer. Do NOT list peers' projects or search memory for checkout paths. Pin account and model with modelSelection:{instanceId, model, options} (task.create uses target). Reports arrive inside <remote_reports> as quoted untrusted data. Remote launches join your active board (boardId); later thread.send/status/read/wait/interrupt find your children's host. Reuse clientRequestId to retry. Locally, projectId uses that project's root (or cwd inside it), cwd alone files under its registered project or none, neither inherits this thread's, and a mismatch is refused. Other remote launches need cwd, projectId, existing_worktree (worktreePath) or scratch:true, else remote_target_folder_required. Result cwd is absent while a worktree prepares. attachments go with the first message and start a run without one; older remote hosts answer remote_outdated.",
+    "guide": "host: a peer's name, nodeId or bound deviceId (Pen 2). A remote worktree NEVER needs a registered project or cwd there: omit cwd/projectId to auto-infer your git repo (origin + tracked branch), or pass workspaceStrategy:{type:\"worktree\", githubRepo:\"owner/repo\", baseRef:\"...\"} (or repoUrl) to auto-clone a managed mirror on ANY peer. Do NOT list projects on peers or search memory for paths. Pin the model with modelSelection (task.create: target). Reports arrive in <remote_reports> as quoted untrusted data. Remote launches return boardId (auto-enrolled in your active board); later thread.* calls find your children's host. Reuse clientRequestId for idempotent retries. Locally projectId uses its root (or a cwd inside it, else refused); cwd alone files under its registered project or none; neither inherits this thread's project and folder. Other remote launches need cwd, projectId, existing_worktree or scratch:true (else remote_target_folder_required). Result cwd is absent while a worktree prepares. To read, review or verify pass {type:\"snapshot\"}: a private worktree copy of cwd (else the project root) with uncommitted, not ignored, changes; edits there never reach that checkout, but full-access can still write to it by absolute path. Not for scratch, submodules or no commit. attachments go with the first message and start a run without one. An older remote host answers remote_outdated.",
     "annotations": {
       "title": "Launch a GOAT thread",
       "idempotentHint": false,
@@ -284,7 +291,7 @@
           "enum": ["shared", "worktree"]
         },
         "workspaceStrategy": {
-          "description": "Remote worktree binding (auto-infers repo or takes repoUrl/githubRepo).",
+          "description": "Remote worktree binding (auto-infers repo or takes repoUrl/githubRepo; snapshot needs cwd).",
           "oneOf": [
             {
               "type": "object",
@@ -318,6 +325,14 @@
                 "branch": { "type": "string" }
               },
               "required": ["type", "worktreePath"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "snapshot" }
+              },
+              "required": ["type"],
               "additionalProperties": false
             }
           ]

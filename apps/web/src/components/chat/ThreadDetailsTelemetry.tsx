@@ -8,6 +8,7 @@ import { useGT } from "gt-react";
 import { useWebLocale, useWebT, type WebTranslationKey, type WebTranslationVars } from "../../i18n/index.ts";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
+import { localizeUsageWindowLabel } from "../../usageWindowLabel.ts";
 import { formatBytes } from "../../lib/formatBytes";
 import { cn } from "../../lib/utils";
 import { type LoadTone, kindTone, machineSample, useFleetLoad } from "../../hostLoad";
@@ -267,7 +268,7 @@ export function QuotaTelemetryCapsule({
   const tightestPct = clampPercent(tightest.remaining);
   const tone = quotaTone(tightestPct);
   const summary = windows
-    .map((w) => `${w.label}: ${t("providers.usage.left", { percent: clampPercent(w.remaining) })}`)
+    .map((w) => `${localizeUsageWindowLabel(w.label, locale)}: ${t("providers.usage.left", { percent: clampPercent(w.remaining) })}`)
     .join(", ");
   const trimmedAccount = typeof accountLabel === "string" && accountLabel.trim().length > 0 ? accountLabel.trim() : null;
   return (
@@ -306,7 +307,7 @@ export function QuotaTelemetryCapsule({
             const pct = clampPercent(window.remaining);
             const windowTone = quotaTone(pct);
             const resetLabel = window.resetsIn ?? formatLocalizedResetIn(window.resetsAt, now, locale, t);
-            const { prefix, suffix } = splitQuotaWindowLabel(window.label);
+            const { prefix, suffix } = splitQuotaWindowLabel(localizeUsageWindowLabel(window.label, locale));
             return (
               <div key={window.id} className="w-full">
                 <div className="flex items-center justify-between gap-2 text-xs">

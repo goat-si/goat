@@ -7,6 +7,8 @@ import {
 import { resolveDiffPathForWorkspace } from "./diffFileActions";
 import { writeTextToClipboard } from "./hooks/useCopyToClipboard";
 import { toastManager } from "./components/ui/toast";
+import "./i18n/groups/mediaView.ts";
+import { webT, type WebTranslationKey } from "./i18n/index.ts";
 
 /** Copy targets use the destination environment's roots, never the browser's origin. */
 export function resolveFilePathCopyTargets(input: {
@@ -36,6 +38,19 @@ export function resolveFilePathCopyTargets(input: {
 
 export type FilePathCopyKind = "Relative path" | "Full path";
 
+const COPY_KEYS = {
+  "Relative path": {
+    one: "mediaView.copy.relativePathCopiedOne",
+    other: "mediaView.copy.relativePathCopiedOther",
+    failed: "mediaView.copy.relativePathFailed",
+  },
+  "Full path": {
+    one: "mediaView.copy.fullPathCopiedOne",
+    other: "mediaView.copy.fullPathCopiedOther",
+    failed: "mediaView.copy.fullPathFailed",
+  },
+} as const satisfies Record<FilePathCopyKind, Record<string, WebTranslationKey>>;
+
 /**
  * Reports success only after either the Clipboard API or its fallback succeeds.
  * Several paths go on separate lines, as VS Code and Zed copy a multi-selection.
@@ -49,14 +64,16 @@ export async function copyFilePath(path: string | readonly string[], kind: FileP
     toastManager.add({
       type: "success",
       title:
-        paths.length === 1 ? `${kind} copied` : `${paths.length} ${kind.toLowerCase()}s copied`,
+        paths.length === 1
+          ? webT(COPY_KEYS[kind].one)
+          : webT(COPY_KEYS[kind].other, { count: paths.length }),
       description: text,
     });
   } catch (error) {
     toastManager.add({
       type: "error",
-      title: `Failed to copy ${kind.toLowerCase()}`,
-      description: error instanceof Error ? error.message : "An error occurred.",
+      title: webT(COPY_KEYS[kind].failed),
+      description: error instanceof Error ? error.message : webT("forge.publish.errorFallback"),
     });
   }
 }

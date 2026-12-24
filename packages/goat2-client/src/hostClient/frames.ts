@@ -48,7 +48,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       for (const card of frame.cards) this.onFrame({ type: "card_changed", subId: frame.subId, card });
       return;
     }
-    if (this.refuseLaunchPages(frame)) return;
+    if (this.refuseCardPages(frame)) return;
     if (frame.type === "error" && frame.reqId === undefined && frame.subId === undefined && this.onAnonymousRejection(frame.code, frame.message)) return;
     // Another machine's cleanup feed (its own subIds) first: the local branches below take every cleanup frame.
     if (this.remoteStorage.handleFrame(frame)) return;
@@ -553,6 +553,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       }
       if (this.projectPages.supported) {
         this.projectPages.setFleetListSupport(this.hostFlags.fleetThreadPages);
+        this.projectPages.archived.setSupport(this.subscribedArchivedPages);
       }
     }
     if (this.applyFullSync(frame)) return;

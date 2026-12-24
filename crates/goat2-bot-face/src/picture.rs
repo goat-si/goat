@@ -93,20 +93,14 @@ impl FaceLayer {
         self.ends.push((self.points.len() / 2) as u16);
     }
 
-    /// Copies the last contours of another layer.
-    pub(crate) fn copy_last(&mut self, from: &Self, contours: usize) {
-        let first = from.ends.len().saturating_sub(contours);
-        let mut start = match first {
-            0 => 0,
-            _ => usize::from(from.ends[first - 1]),
+    /// Copies the last contour of another layer.
+    pub(crate) fn copy_last(&mut self, from: &Self) {
+        let start = match from.ends.as_slice() {
+            [.., before, _] => usize::from(*before),
+            _ => 0,
         };
-        for &end in &from.ends[first..] {
-            let end = usize::from(end);
-            self.points
-                .extend_from_slice(&from.points[start * 2..end * 2]);
-            self.ends.push((self.points.len() / 2) as u16);
-            start = end;
-        }
+        self.points.extend_from_slice(&from.points[start * 2..]);
+        self.ends.push((self.points.len() / 2) as u16);
     }
 }
 
@@ -231,10 +225,10 @@ mod tests {
         assert_eq!(layer.points.len(), 12);
 
         let mut near = FaceLayer::new(FaceLayerRole::Near);
-        near.copy_last(&layer, 1);
+        near.copy_last(&layer);
         assert_eq!(near.points, layer.points[6..]);
         assert_eq!(near.ends, [3]);
-        near.copy_last(&layer, 2);
-        assert_eq!(near.ends, [3, 6, 9]);
+        near.copy_last(&layer);
+        assert_eq!(near.ends, [3, 6]);
     }
 }

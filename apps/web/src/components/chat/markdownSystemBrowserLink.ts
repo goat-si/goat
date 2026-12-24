@@ -12,6 +12,7 @@ import { isLocalEditorFileHref } from "~/markdown-links";
 
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { reportMarkdownActionFailure } from "./markdownActionFailure";
+import { webT } from "../../i18n/index.ts";
 
 // Thread links come from the environment, so its loopback servers open at the environment's address.
 export function openMarkdownLinkExternally(
@@ -27,7 +28,7 @@ export function reportMarkdownExternalOpenFailure(target: string, cause: unknown
   reportMarkdownActionFailure({ operation: "open-link-external", target }, cause);
   if (!isEnvironmentUrlUnreachableError(cause)) return;
   toastManager.add(
-    stackedThreadToast({ type: "error", title: "Unable to open link", description: cause.message }),
+    stackedThreadToast({ type: "error", title: webT("chat.visualOpenFailed"), description: cause.message }),
   );
 }
 

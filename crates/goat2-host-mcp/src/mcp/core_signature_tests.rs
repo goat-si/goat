@@ -61,6 +61,26 @@ fn common_paths_name_the_arguments_a_first_call_needs() {
 }
 
 #[test]
+fn common_paths_name_the_image_tools_with_their_key_options() {
+    let tool = listed_tools(registry(), goat2_contracts::AgentToolListing::Core, |_| {
+        false
+    })
+    .into_iter()
+    .find(|t| t.name == "goat_call")
+    .expect("goat_call listed");
+    let description = tool.description.as_deref().unwrap_or_default();
+    for signature in [
+        "(media.generate_image :prompt :provider? :transparentBackground? :outputPath? :clientRequestId ...)",
+        "(media.edit_image :prompt :provider? :referenceImages :transparentBackground? :outputPath? :clientRequestId ...)",
+    ] {
+        assert!(
+            description.contains(signature),
+            "{signature}: {description}"
+        );
+    }
+}
+
+#[test]
 fn html_preview_is_blocked_in_plan_even_with_read_effect() {
     assert!(!plan_mode_allows_path(
         "html.preview",
@@ -179,7 +199,10 @@ fn signature_shows_all_keys_for_normal_schemas_and_preserves_oversized_keys() {
         .iter()
         .filter_map(|v| v["properties"]["type"]["const"].as_str())
         .collect();
-    assert_eq!(variant_types, ["root", "worktree", "existing_worktree"]);
+    assert_eq!(
+        variant_types,
+        ["root", "worktree", "existing_worktree", "snapshot"]
+    );
     let worktree_variant = variants
         .iter()
         .find(|v| v["properties"]["type"]["const"] == "worktree")

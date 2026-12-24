@@ -12,7 +12,9 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, DiffList, HostFrame, ThreadCard } from "../host/wire.ts";
+import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover";
 import { useDiffPanelStore } from "../diffPanelStore";
+import { setWebLocaleForTest } from "../i18n/index.ts";
 import { V1ThreadRightPanel } from "../rightPanel/V1ThreadRightPanel";
 import { rightPanelThreadRef } from "../rightPanel/rightPanelControls";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
@@ -46,6 +48,15 @@ class VcsHost implements Transport {
   /** The commit range the next list names (a later run or new edits move it). */
   range = { from: FROM, to: TO };
   cards: ThreadCard[] = [];
+  /** The branches a comparison names. */
+  refs = { baseRef: "origin/main", headRef: "feature" };
+  /** Holds the answers to vcs_diff until releaseDiff, as a slow host does. */
+  holdDiff = false;
+  private heldDiffs: HostFrame[] = [];
+  releaseDiff() {
+    this.holdDiff = false;
+    for (const frame of this.heldDiffs.splice(0)) this.emit(frame);
+  }
   patchOverride: ((path: string) => string | undefined) | null = null;
   fileContentsOverride: ((frame: { oldPath: string; newPath: string; changeType: string }) => { oldContents: string; newContents: string } | undefined) | null = null;
   /** host_status advertises the pull request refresh feed (threadPrTracking). */
@@ -81,12 +92,14 @@ class VcsHost implements Transport {
         const to = frame.scope === "staged" ? "4".repeat(40) : frame.scope === "unstaged" ? "5".repeat(40) : this.range.to;
         const diff: DiffList = {
           scope: frame.scope, state: "ready", runId: "run-1", turn: 1, from: this.range.from, to, files: FILES,
-          ...(branch ? { baseRef: frame.baseRef ?? "origin/main", headRef: "feature" } : {}),
+          ...(branch ? { baseRef: frame.baseRef ?? this.refs.baseRef, headRef: this.refs.headRef } : {}),
           totals: { count: 3, additions: 3, deletions: 2 },
           turns: [{ turn: 0, runId: null, status: "ready", capturedAt: "2026-11-29T00:00:00Z" },
             { turn: 1, runId: "run-1", status: "ready", capturedAt: "2026-11-29T00:01:00Z" }],
         };
-        this.emit({ type: "vcs_diff", reqId: frame.reqId, threadId: frame.threadId, diff });
+        const answer: HostFrame = { type: "vcs_diff", reqId: frame.reqId, threadId: frame.threadId, diff };
+        if (this.holdDiff) this.heldDiffs.push(answer);
+        else this.emit(answer);
       } else if (frame.type === "list_refs") {
         const ref = (name: string, remote?: string) => ({
           name, current: name === "feature", isDefault: name === "main", worktreePath: null,
@@ -536,4 +549,149 @@ it.each([
   deepQuery(row, "[data-title]", (element) => element.textContent === "src/a.ts")!.click();
   await expect.poll(() => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, main).activeSurfaceId).toBe("file:" + opened);
   expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, rightPanelThreadRef("t-side")).surfaces).toEqual([]);
+});
+
+const baseName = (row: HTMLElement) => row.querySelector<HTMLElement>('[aria-label^="Change comparison target"] span');
+const toolNames = (root: ParentNode, attribute: string) => [...root.querySelectorAll(`[${attribute}]`)].map((node) => node.getAttribute(attribute));
+const stripTools = (row: HTMLElement) => toolNames(row, "data-diff-toolbar-slot");
+const menuTools = () => toolNames(document, "data-diff-toolbar-item");
+const moreTools = (row: HTMLElement) => row.querySelector<HTMLElement>("[data-diff-toolbar-more]");
+const ALL_TOOLS = ["refresh", "collapse", "stacked", "split", "wrap", "whitespace", "tests", "tree"];
+
+// The right panel's default width, and a narrow one.
+for (const width of [540, 360]) {
+  it(`shows the base branch in full in a ${width}px panel, and moves nothing while the diff loads`, async () => {
+    const { host, row } = mount(`t-base-name-${width}`, "open", undefined, (vcs) => {
+      vcs.holdDiff = true;
+      vcs.refs = { baseRef: "origin/main", headRef: "feature/a-long-head-branch-name" };
+    });
+    row.style.width = `${width}px`;
+    await expect.poll(() => row.querySelector("[data-diff-toolbar]")).not.toBeNull();
+    await expect.poll(() => diffs(host).length).toBeGreaterThan(0);
+    const place = () => [...row.querySelectorAll<HTMLElement>("[data-diff-toolbar] button")].map((node) => Math.round(node.getBoundingClientRect().left));
+    const before = { tools: stripTools(row), place: place() };
+    host.releaseDiff();
+    await expect.poll(() => baseName(row)?.textContent).toBe("origin/main");
+    await expect.poll(() => row.querySelectorAll("diffs-container").length).toBeGreaterThan(0);
+    expect({ tools: stripTools(row), place: place() }).toEqual(before);
+
+    const name = baseName(row)!;
+    expect(name.getBoundingClientRect().width).toBeGreaterThan(50);
+    expect(name.scrollWidth).toBeLessThanOrEqual(name.clientWidth);
+    // Readable means nothing is drawn over it either, and the scope keeps its name.
+    const box = name.getBoundingClientRect();
+    expect(name.contains(document.elementFromPoint(box.right - 2, box.top + box.height / 2))).toBe(true);
+    const scope = row.querySelector<HTMLElement>('[aria-label^="Diff scope:"] span')!;
+    expect(scope.scrollWidth).toBeLessThanOrEqual(scope.clientWidth);
+    // The tools that stay keep their 28px.
+    for (const tool of row.querySelectorAll<HTMLElement>("[data-diff-toolbar] button")) expect(tool.offsetWidth).toBe(28);
+  });
+}
+
+it("keeps a readable part of a long base branch beside a long head branch", async () => {
+  const { row } = mount("t-long-base", "open", undefined, (vcs) => {
+    vcs.refs = { baseRef: "origin/release/2026-12-desktop-parity", headRef: "feature/a-long-head-branch-name" };
+  });
+  for (const width of [900, 720, 540, 470, 400, 360]) {
+    row.style.width = `${width}px`;
+    await expect.poll(() => baseName(row)?.textContent).toBe("origin/release/2026-12-desktop-parity");
+    await expect.poll(() => baseName(row)!.getBoundingClientRect().width, { message: `${width}px` }).toBeGreaterThan(60);
+    const chevron = row.querySelector('[aria-label^="Change comparison target"] svg')!.getBoundingClientRect();
+    expect(chevron.right, `${width}px`).toBeLessThanOrEqual(row.querySelector("[data-diff-toolbar]")!.getBoundingClientRect().left);
+  }
+});
+
+it("keeps every tool in place at the default width in a scope without branch names", async () => {
+  const { row } = mount("t-worker-tools", "open", { kind: "worker" });
+  row.style.width = "540px";
+  await expect.poll(() => row.querySelectorAll("diffs-container").length).toBeGreaterThan(0);
+  expect(row.querySelector('[aria-label^="Diff scope:"]')?.textContent).toBe("This turn");
+  expect(stripTools(row)).toEqual(ALL_TOOLS);
+  expect(moreTools(row)).toBeNull();
+});
+
+it("holds the tools that do not fit in a menu, in order, with their names and states, and works from the keyboard", async () => {
+  const { row } = mount("t-tools-menu");
+  row.style.width = "540px";
+  await expect.poll(() => row.querySelectorAll("diffs-container").length).toBeGreaterThan(0);
+  await expect.poll(() => stripTools(row)).toEqual(["refresh", "collapse"]);
+
+  moreTools(row)!.focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(menuTools).toEqual(["stacked", "split", "wrap", "whitespace", "tests", "tree"]);
+  const item = (slot: string) => document.querySelector<HTMLElement>(`[data-diff-toolbar-item="${slot}"]`)!;
+  expect(ALL_TOOLS.slice(2).map((slot) => [item(slot).textContent, item(slot).getAttribute("role"), item(slot).getAttribute("aria-checked"), item(slot).hasAttribute("data-disabled")])).toEqual([
+    ["Stacked diff view", "menuitemradio", "true", false],
+    ["Split diff view", "menuitemradio", "false", false],
+    ["Enable diff line wrapping", "menuitemcheckbox", "true", false],
+    ["Hide whitespace changes", "menuitemcheckbox", "true", false],
+    // No test files in this diff: the tool stays in its place, disabled, as it does in the strip.
+    ["Hide test files", "menuitemcheckbox", "false", true],
+    ["Show file tree", "menuitemcheckbox", "true", false],
+  ]);
+
+  await userEvent.keyboard("{End}");
+  await expect.poll(() => document.activeElement).toBe(item("tree"));
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => item("tree").getAttribute("aria-checked")).toBe("false");
+  await expect.poll(() => row.querySelector("aside:not([hidden])")).toBeNull();
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(menuTools).toEqual([]);
+  await expect.poll(() => document.activeElement).toBe(moreTools(row));
+
+  // Back in the strip, the tool shows what the menu set.
+  row.style.width = "900px";
+  await expect.poll(() => stripTools(row)).toEqual(ALL_TOOLS);
+  expect(moreTools(row)).toBeNull();
+  expect(row.querySelector('[data-diff-toolbar-slot="tree"]')?.getAttribute("aria-pressed")).toBe("false");
+});
+
+it("closes the tools menu alone when the Diff panel sits in a popover", async () => {
+  const changed = vi.fn();
+  mount("t-tools-popover", "open", undefined, undefined, {
+    cards: [],
+    render: () => (
+      <Popover defaultOpen onOpenChange={changed}>
+        <PopoverTrigger>Changes</PopoverTrigger>
+        <PopoverPopup>
+          <div data-test-panel="" style={{ display: "flex", flexDirection: "column", width: "320px", height: "400px" }}>
+            <V1ChangesSurface threadId="t-tools-popover" cwd="/work/repo" visible />
+          </div>
+        </PopoverPopup>
+      </Popover>
+    ),
+  });
+  const panel = () => document.querySelector<HTMLElement>("[data-test-panel]");
+  await expect.poll(() => panel() && moreTools(panel()!)).not.toBeNull();
+  const more = moreTools(panel()!)!;
+
+  await userEvent.click(more);
+  await expect.poll(menuTools).toEqual(ALL_TOOLS);
+  await userEvent.click(document.querySelector('[data-diff-toolbar-item="wrap"]')!);
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(menuTools).toEqual([]);
+  await expect.poll(() => document.activeElement).toBe(more);
+
+  // An action closes the menu, and only the menu.
+  await userEvent.click(more);
+  await expect.poll(menuTools).toEqual(ALL_TOOLS);
+  await userEvent.click(document.querySelector('[data-diff-toolbar-item="refresh"]')!);
+  await expect.poll(menuTools).toEqual([]);
+  expect(panel()).not.toBeNull();
+  expect(changed).not.toHaveBeenCalled();
+});
+
+it("names the tools in the chosen language", async () => {
+  setWebLocaleForTest("ko");
+  cleanups.push(() => setWebLocaleForTest("en"));
+  const { row } = mount("t-tools-ko");
+  row.style.width = "360px";
+  await expect.poll(() => baseName(row)?.textContent).toBe("origin/main");
+  await expect.poll(() => moreTools(row)?.getAttribute("aria-label")).toBe("diff 도구 더 보기");
+  await userEvent.click(moreTools(row)!);
+  await expect.poll(menuTools).toEqual(ALL_TOOLS);
+  const names = [...document.querySelectorAll<HTMLElement>("[data-diff-toolbar-item]")];
+  // Files start collapsed, so the second tool offers to expand them once they are listed.
+  await expect.poll(() => names.map((node) => node.textContent)).toEqual(["diff 새로 고침", "모든 파일 펼치기", "diff 위아래로 보기", "diff 나란히 보기", "diff 줄 바꿈 켜기", "공백 변경 숨기기", "테스트 파일 숨기기", "파일 트리 표시"]);
+  for (const node of names) expect(node.scrollWidth).toBeLessThanOrEqual(node.clientWidth);
 });

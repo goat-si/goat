@@ -15,6 +15,8 @@ export interface HostStatusFlags {
   readonly fleetThreadPages: boolean;
   /** host_status.externalJobs: jobs that outside agents started, and project pages without their threads. */
   readonly externalJobs: boolean;
+  /** host_status.archivedPages: the host serves archived threads in pages (archived_pages/1). */
+  readonly archivedPages: boolean;
   /** host_status.workspaceFilesThreadScope: workspace file frames may name a thread. */
   readonly workspaceFilesThreadScope: boolean;
   /** Every remote* flag of the latest status (extractRemoteHostCapabilities); null without one. */
@@ -125,6 +127,7 @@ export function readHostStatusFlags(status: object | null | undefined, event: Ho
     descendantPages: on("descendantPages"),
     fleetThreadPages: on("fleetThreadPages"),
     externalJobs: on("externalJobs"),
+    archivedPages: on("archivedPages"),
     workspaceFilesThreadScope: s?.workspaceFilesThreadScope === true,
     remoteCaps: caps,
     remotePanels: remotePanelsSupported === true,

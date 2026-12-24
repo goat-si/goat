@@ -7,6 +7,8 @@ import { toastManager } from "../ui/toast";
 import { goatThreadCallOf } from "./turnThreadTargets";
 import type { MessagesTimelineHistoryControls } from "./MessagesTimeline";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
+import "../../i18n/groups/threadView.ts";
+import { webT } from "../../i18n/index.ts";
 
 type WorkEntry = Extract<TimelineEntry, { kind: "work" }>;
 
@@ -186,7 +188,7 @@ export function useSentCallReveal(input: {
     }
     setHandled(target.activation);
     if (rowIndex < 0) {
-      toastManager.add({ type: "info", title: "The call that sent this message isn't available" });
+      toastManager.add({ type: "info", title: webT("threadView.sentCallGone") });
       return;
     }
     onNavigate();

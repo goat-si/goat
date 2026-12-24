@@ -3,11 +3,16 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { withClientRuntimeImports } from "./testing/clientRuntimeImports.ts";
+import { withEnglishInCode } from "./testing/interfaceWords.ts";
 
 // The row adds screen metadata, thumbnails, and setup refusal recovery. Strip every approved seam and check
 // that the remainder is still the v1 lift byte for byte.
 const V1 = "369891e01ddff3e839e1a470a68ceb86ebcb527d13780e2cfa21a2a8d964d35a";
 const ADAPTATIONS: ReadonlyArray<readonly [string, string]> = [
+  // Audit of the desktop parity work (2026-12-24): the row's ink is not thinned, so it reads above 4.5:1.
+  ['? "text-secondary-label"', '? "text-secondary-label/85"'],
+  // The thumbnail's corner follows the corner setting.
+  ["h-20 max-w-32 rounded-sm object-contain", "h-20 max-w-32 rounded object-contain"],
   // Phase 09 + 10: work-log 14px/1.5px micro-glyphs, 3px mid-dot run dedupe, cd directory suffix, and trailing meta alignment.
   ['import "./TimelineWorkLog.css";\n', ""],
   ['import { workEntryCommandDisplayParts } from "../../timeline/messages-timeline/workEntryLabels";\n', ""],
@@ -393,7 +398,7 @@ function assertV1AfterAdaptations(source: string) {
 }
 
 describe("v1 TimelineWorkEntryRow: recorded adaptations", () => {
-  const source = withClientRuntimeImports("TimelineWorkEntryRow.tsx", readFileSync(fileURLToPath(new URL("../components/chat/TimelineWorkEntryRow.tsx", import.meta.url)), "utf8"));
+  const source = withClientRuntimeImports("TimelineWorkEntryRow.tsx", withEnglishInCode("TimelineWorkEntryRow.tsx", readFileSync(fileURLToPath(new URL("../components/chat/TimelineWorkEntryRow.tsx", import.meta.url)), "utf8")));
 
   it("is v1's byte for byte without the adaptations", () => {
     assertV1AfterAdaptations(source);

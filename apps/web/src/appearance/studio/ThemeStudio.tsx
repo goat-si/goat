@@ -37,6 +37,7 @@ import {
   type StudioProblem,
 } from "./studioModel.ts";
 import { startTrial } from "./trialBar.tsx";
+import { localizeFixedMessage } from "../../settings/fixedMessages.ts";
 
 const ThemeSearchSection = lazy(() => import("../../components/settings/ThemeSearchSection").then((m) => ({ default: m.ThemeSearchSection })));
 
@@ -181,6 +182,7 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
     endInspector();
     const stopBar = startTrial({
       name: kept.theme.label,
+      onFocusLost: () => document.getElementById(panelId)?.focus(),
       onUndo: () => {
         endTrial();
         setThemePreview(null);
@@ -249,7 +251,7 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
         </Button>
       </header>
 
-      <div role="tablist" aria-label={webT("themeStudio.title")} className="flex flex-wrap gap-0.5 px-2 pt-2" onKeyDown={tabKey}>
+      <div role="tablist" aria-label={webT("themeStudio.title")} className="theme-studio-tabs goat2-segmented" data-size="lg" data-fill="auto" onKeyDown={tabKey}>
         {TABS.map((name) => (
           <button
             key={name}
@@ -260,7 +262,7 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
             aria-controls={`${id}-panel`}
             tabIndex={tab === name ? 0 : -1}
             data-studio-tab={name}
-            className="theme-studio-tab"
+            className="goat2-segment"
             onClick={() => goTo(name)}
           >
             {webT(`themeStudio.tab.${name}` as WebTranslationKey)}
@@ -485,7 +487,7 @@ function JsonTab(props: { readonly theme: ImportedThemePalette; readonly webT: T
   const apply = async (reading: ReturnType<typeof importThemeJson>, mine: number, imported: boolean) => {
     const answer = await reading;
     if (mine !== request.current) return;
-    if (!answer.ok) return setError(answer.detail);
+    if (!answer.ok) return setError(localizeFixedMessage(answer.detail));
     setError(null);
     // The draft keeps its identity: this edits a theme, whatever the text calls itself.
     const { id: _id, ...read } = answer.theme;
@@ -584,7 +586,8 @@ function ImageTab({ theme, webT, onChange }: TabProps) {
             value={Math.round(opacity * 100)}
             onChange={(event) => onChange({ ...theme, backgroundImage: { ...image, opacity: event.currentTarget.valueAsNumber / 100 } })}
             className="settings-slider min-w-0 flex-1"
-            style={{ ["--settings-slider-progress" as string]: `${Math.round(opacity * 100)}%` }}
+            // The fill ends under the thumb, which travels from 5 to 100 and stops half its 1rem before each end.
+            style={{ ["--settings-slider-progress" as string]: `calc((100% - 1rem) * ${(Math.round(opacity * 100) - 5) / 95})` }}
           />
           <output className="theme-studio-percent w-10 text-xs tabular-nums">{Math.round(opacity * 100)}%</output>
         </label>

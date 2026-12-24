@@ -84,7 +84,7 @@
   height: 32px;
   gap: 8px;
   padding: 0 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   background: transparent;
   color: var(--goat2-muted, var(--fg-secondary));
   box-sizing: border-box;
@@ -139,7 +139,7 @@
   width: 20px;
   height: 20px;
   border: none;
-  border-radius: 4px;
+  border-radius: max(0px, calc(var(--radius-mark) - 2px));
   background: transparent;
   color: var(--goat2-muted, #595D66);
   cursor: pointer;
@@ -215,7 +215,7 @@
   flex-direction: column;
   gap: 3px;
   padding: 8px 10px;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   border: 1px solid transparent;
   background: transparent;
   text-align: left;
@@ -287,7 +287,7 @@
 
 .goat2-inbox-kind-pill {
   flex-shrink: 0;
-  border-radius: 5px;
+  border-radius: calc(var(--radius-mark) - 1px);
   border: 1px solid var(--border-subtle, rgb(0 0 0 / 6.8%));
   background-color: var(--goat2-surface-subtle, #F7F7F8);
   padding: 0 5px;
@@ -311,7 +311,7 @@
 .goat2-inbox-row-outdated {
   list-style: none;
   padding: 8px 10px;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   border: 1px solid var(--border-subtle, rgb(0 0 0 / 6.8%));
   background-color: var(--goat2-surface-subtle, #F7F7F8);
 }
@@ -404,7 +404,7 @@
   gap: 10px;
   width: 100%;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   border: 0;
   background-color: var(--raised-row-rest);
   text-align: left;
@@ -438,7 +438,7 @@
   width: 100%;
   min-height: 76px;
   resize: vertical;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   border: 1px solid var(--goat2-input-border, var(--border-strong));
   background-color: var(--surface-code-well);
   color: var(--goat2-ink, var(--fg-primary));
@@ -464,7 +464,7 @@
 .goat2-inbox-code-well {
   margin: 0;
   padding: 12px 14px;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   border: 1px solid var(--border-subtle, rgb(0 0 0 / 6.8%));
   background-color: var(--surface-code-well, #F7F7F8);
   color: var(--goat2-ink, #111215);
@@ -500,7 +500,7 @@
   margin: 0;
   padding: 4px 0;
   list-style: none;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   border: 1px solid var(--border-subtle, rgb(0 0 0 / 6.8%));
   background-color: var(--surface-code-well, #F7F7F8);
   max-height: 280px;

@@ -8,11 +8,12 @@ import { threadKey } from "../../host/threadIdentity.ts";
 import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } from "../../host/remoteThreadContextCapability.ts";
 import { useComposerDock } from "../../requests/useDock.tsx";
 import { draftWithInsert, NEW_THREAD_COMPOSER, publishMainComposer, useMainComposer } from "../mainComposer.ts";
-import { useWebLocale, webT } from "../../i18n/index.ts";
+import { useWebLocale, webT, useWebT } from "../../i18n/index.ts";
 import { FROM_SIDE_CHAT_PREFIX } from "./constants.ts";
 import { pastedTextInlineSendRefusal } from "../../composer/largePaste.ts";
 import type { HostSnapshot } from "../../host/client.ts";
 import type { ThreadColumnFollowUp, ThreadComposerInputRef } from "./threadColumnHelpers.ts";
+import "../../i18n/groups/threadView.ts";
 
 /** Publishes a main thread's composer for its side chat and Browser Ask, and gives a side chat its Send to main thread button. */
 export function useMainComposerBridge({ card, pending = false, sideChatOf, dock, modelPending, snap, followUp, draft, inputRef, locale, editing, composer, remoteThreadContextSupported, setError, mounted }: {
@@ -33,12 +34,13 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
   readonly setError: (message: string | null) => void;
   readonly mounted: { readonly current: boolean };
 }) {
+  const t = useWebT();
   // A main thread's composer publishes its follow-up path for its side chat's Send to main thread, with the reason it
   // could not send a follow-up now: its Send answers an open question instead, a model change is still pending, or an
   // open approval cannot be declined while the host is not connected.
-  const followUpBlocked = dock.active === "question" ? "Answer the main thread's question first."
-    : modelPending ? "The main thread's model change is still being applied."
-    : dock.active === "approval" && snap.connection !== "open" ? "Not connected: the main thread's approval cannot be declined yet."
+  const followUpBlocked = dock.active === "question" ? t("threadView.mainAnswerFirst")
+    : modelPending ? t("threadView.mainModelPending")
+    : dock.active === "approval" && snap.connection !== "open" ? t("threadView.mainApprovalOffline")
     : null;
   const followUpRef = useLatestRef(followUp);
   const cardRef = useLatestRef(card);
@@ -83,7 +85,7 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
   // through the main thread's own composer path (mainComposer.ts): its dock first, then its follow-up rule, through the
   // same outbox. The button is disabled, with the main composer's reason, whenever that composer could not send.
   const mainComposer = useMainComposer(sideChatOf ? threadKey(sideChatOf.id, sideChatOf.machine) : null);
-  const toMainBlocked = sideChatOf === undefined ? null : mainComposer === null ? "The main thread is not open." : mainComposer.blocked;
+  const toMainBlocked = sideChatOf === undefined ? null : mainComposer === null ? t("threadView.mainNotOpen") : mainComposer.blocked;
   const [sendingToMain, setSendingToMain] = useState(false);
   const canSendToMain = sideChatOf !== undefined && !editing && composer.hasContent && toMainBlocked === null && !sendingToMain;
   const sendToMain = async () => {

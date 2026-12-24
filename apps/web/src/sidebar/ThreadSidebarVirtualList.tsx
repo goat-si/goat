@@ -135,11 +135,14 @@ export function ShowMoreRow({
   parent,
   count,
   onClick,
+  status = "ready",
 }: {
   id: string;
   parent?: string;
   count: number;
   onClick: () => void;
+  /** A page that is read from the host can be on its way, or have failed (a click then asks again). */
+  status?: "ready" | "loading" | "failed";
 }) {
   const webT = useWebT();
   return (
@@ -148,11 +151,14 @@ export function ShowMoreRow({
         type="button"
         data-sidebar-row={id}
         data-sidebar-parent={parent}
+        aria-busy={status === "loading" || undefined}
+        disabled={status === "loading"}
         onClick={onClick}
-        className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground/55 hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground/55 hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default"
       >
         <ChevronDownIcon aria-hidden className="size-4 shrink-0" />
-        {webT("sidebar.list.showMore", { count })}
+        {status === "loading" ? webT("sidebar.projects.loading") : status === "failed" ? webT("sidebar.projects.retry")
+          : webT("sidebar.list.showMore", { count })}
       </button>
     </li>
   );

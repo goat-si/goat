@@ -147,17 +147,16 @@
    Selectors lead with [data-v1] so v1-css-scope.js preserves them unchanged while matching <html> attributes. */
 
 [data-v1] {
-  --chat-content-max-width: 52rem;
+  /* app.css --chat-lane-max-width, one step per html[data-chat-width]. */
+  --chat-content-max-width: var(--chat-lane-max-width, 52rem);
   --chat-rich-max-width: min(calc(100cqi - 64px), 78rem);
 }
 
 [data-v1]:is([data-chat-width="wide"], [data-chat-width="wide"] *) {
-  --chat-content-max-width: 72rem;
   --chat-rich-max-width: min(calc(100cqi - 64px), 92rem);
 }
 
 [data-v1]:is([data-chat-width="full"], [data-chat-width="full"] *) {
-  --chat-content-max-width: 100%;
   --chat-rich-max-width: 100%;
 }
 
@@ -167,7 +166,6 @@
    approvals, sign-in and Settings have no rule here. Selectors lead with [data-v1] and match the <html> attribute
    through :is(..., ... *), like the reading width above. */
 [data-v1]:is([data-chat-width="narrow"], [data-chat-width="narrow"] *) {
-  --chat-content-max-width: 40rem;
   --chat-rich-max-width: min(calc(100cqi - 64px), 60rem);
 }
 

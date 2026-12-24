@@ -1,14 +1,14 @@
 //! MCP handlers for `appearance.theme_read`, `appearance.theme_set`, and `machine.color_set`.
 
 use goat2_contracts::{
-    AppearanceThemeReadResult, AppearanceThemeSetInput, AppearanceThemeSetResult,
-    CssSanitizerErrorCode, CssSanitizerRejection, MachineColorRecord, MachineColorSetInput,
-    MachineColorSetResult,
+    AppearanceRestylingGuide, AppearanceThemeReadResult, AppearanceThemeSetInput,
+    AppearanceThemeSetResult, CssSanitizerErrorCode, CssSanitizerRejection, MachineColorRecord,
+    MachineColorSetInput, MachineColorSetResult, ThemeCssPage,
 };
 use serde_json::json;
 
 use crate::api::{Caller, ErrorCode, SurfaceError, SurfaceResult};
-use crate::appearance::sanitizer;
+use crate::appearance::{css_guard, sanitizer};
 use crate::core::Host;
 
 fn rejection_to_surface(rejection: CssSanitizerRejection) -> SurfaceResult {
@@ -39,8 +39,20 @@ fn validate_theme_set_args(
     sanitizer::ensure_agent_theme_writes_enabled(
         host.settings_store().get().enable_agent_theme_writes,
     )
+    // The tokenizer first: it sees the CSS as sent, before anything is taken out of it.
+    .and_then(|()| {
+        args.css
+            .as_deref()
+            .map_or(Ok(()), css_guard::refuse_remote_loads)
+    })
     .and_then(|()| {
         goat2_host_kit::appearance_theme_set::plan_theme_set(args, &crate::util::now_rfc3339())
+    })
+    .and_then(|plan| {
+        plan.sanitized_css
+            .as_deref()
+            .map_or(Ok(()), css_guard::refuse_remote_loads)?;
+        Ok(plan)
     })
     .map_err(rejection_to_surface)
 }
@@ -142,20 +154,88 @@ fn serialize_result<T: serde::Serialize>(value: &T) -> SurfaceResult {
     }
 }
 
-/// Handles `appearance.theme_read`.
-pub async fn theme_read(host: &Host) -> SurfaceResult {
+/// Most JSON bytes of theme CSS in one answer: a page fits the smallest result cap
+/// ([crate::mcp::outbound::ANTIGRAVITY_MCP_RESULT_MAX_BYTES]) with room for the rest.
+const CSS_PAGE_BYTES: usize = 6_000;
+
+/// The CSS from a byte on, as much as fits one answer. None when the offset is past the end or inside a character.
+fn css_page(css: &str, offset: u32) -> Option<ThemeCssPage> {
+    let start = offset as usize;
+    let rest = css
+        .get(start..)
+        .filter(|_| start == 0 || start < css.len())?;
+    let mut size = 0;
+    let end = rest
+        .char_indices()
+        .find(|(_, c)| {
+            size += match c {
+                '"' | '\\' | '\n' | '\r' | '\t' => 2,
+                c if c.is_control() => 6,
+                c => c.len_utf8(),
+            };
+            size > CSS_PAGE_BYTES
+        })
+        .map_or(rest.len(), |(at, _)| at);
+    let next = start + end;
+    Some(ThemeCssPage {
+        offset,
+        total_bytes: css.len() as u32,
+        text: rest[..end].to_owned(),
+        next_offset: (next < css.len()).then_some(next as u32),
+    })
+}
+
+/// Handles `appearance.theme_read`: the look and the restyling guide, or with `cssOffset` one page of CSS.
+pub async fn theme_read(host: &Host, css_offset: Option<u32>) -> SurfaceResult {
     let enable_agent_theme_writes = host.settings_store().get().enable_agent_theme_writes;
     let client = host.appearance_store().read_client();
-    let result = AppearanceThemeReadResult {
+    let mut theme = client.environment_theme;
+    let css = theme
+        .as_ref()
+        .and_then(|t| t.css.clone())
+        .unwrap_or_default();
+    if let Some(offset) = css_offset {
+        let Some(page) = css_page(&css, offset) else {
+            return SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                format!(
+                    "cssOffset must come from cssPage.nextOffset; the CSS has {} bytes",
+                    css.len()
+                ),
+                false,
+            );
+        };
+        return serialize_result(&AppearanceThemeReadResult {
+            enable_agent_theme_writes,
+            active_theme_id: client.theme_id,
+            theme_mode: client.theme_mode,
+            environment_theme: None,
+            machine_color: None,
+            layout: None,
+            theme_review: None,
+            css_page: Some(page),
+            guide: None,
+        });
+    }
+    // Short CSS stays in the theme; longer CSS comes in pages.
+    let css_page = css_page(&css, 0).filter(|page| page.next_offset.is_some());
+    if css_page.is_some()
+        && let Some(theme) = &mut theme
+    {
+        theme.css = None;
+    }
+    serialize_result(&AppearanceThemeReadResult {
         enable_agent_theme_writes,
         active_theme_id: client.theme_id,
         theme_mode: client.theme_mode,
-        environment_theme: client.environment_theme,
+        environment_theme: theme,
         machine_color: client.machine_color,
         layout: client.layout,
         theme_review: client.theme_review,
-    };
-    serialize_result(&result)
+        css_page,
+        guide: Some(AppearanceRestylingGuide::current()),
+    })
 }
 
 /// Handles `appearance.theme_set` (and alias `theme.set`), holding the thread's run fence across
@@ -194,10 +274,22 @@ pub async fn theme_set(
     // The host reverts at the deadline unless the person keeps it, with or without open windows.
     host.appearance_store().arm_review_timer();
 
+    // Long CSS is not sent back, twice at that; theme_read pages it.
+    let mut theme = saved.environment_theme;
+    let mut sanitized_css = validated.sanitized_css;
+    if sanitized_css
+        .as_ref()
+        .is_some_and(|css| css.len() > CSS_PAGE_BYTES)
+    {
+        sanitized_css = None;
+        if let Some(theme) = &mut theme {
+            theme.css = None;
+        }
+    }
     serialize_result(&AppearanceThemeSetResult {
         applied: true,
-        theme: saved.environment_theme,
-        sanitized_css: validated.sanitized_css,
+        theme,
+        sanitized_css,
         layout: saved.layout,
         review: Some(review),
     })

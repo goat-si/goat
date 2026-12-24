@@ -251,6 +251,19 @@ async fn launches_are_grouped_by_key_then_session_then_branch_then_the_default_j
     assert_eq!(first["job"]["grouping"], "branch");
     assert_eq!(first["job"]["title"], "fix/auth-timeout");
     assert_eq!(first["job"]["jobId"], second["job"]["jobId"]);
+    // A snapshot is a copy of the checkout, so its work belongs with the checkout's branch.
+    let committed = goat2_host_testkit::git()
+        .args(["-C", &repo, "commit", "-q", "--allow-empty", "-m", "start"])
+        .status()
+        .unwrap();
+    assert!(committed.success());
+    let copy = agent
+        .launch(
+            &host,
+            json!({"title": "Review", "cwd": repo, "workspaceStrategy": {"type": "snapshot"}}),
+        )
+        .await;
+    assert_eq!(copy["job"]["jobId"], first["job"]["jobId"]);
 
     let keyed = agent
         .launch(
