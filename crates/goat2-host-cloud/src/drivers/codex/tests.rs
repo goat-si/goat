@@ -307,7 +307,7 @@ async fn after_a_message_with_an_unclear_end_nothing_counts_as_stopped() {
                 assert_eq!(sent.lifecycle, Some(L::Unknown("not_reported".into())));
                 assert_eq!(sent.message.as_deref(), Some(UNSURE));
             } else {
-                assert!(refused(sent).contains("was not sent"));
+                assert!(refused(sent).contains("on the provider's page"));
             }
             lab.not_stopped(does).await;
         }
@@ -423,7 +423,7 @@ async fn a_start_that_fails_is_told_in_goats_own_words() {
         }
     }
     let busy = of("remote thread already has an active turn").send().await;
-    assert!(refused(busy).contains("still works"));
+    assert!(refused(busy).contains("does not follow"));
 }
 
 /// The start's request can end before Codex answers. Nobody would know of the turn, so it is interrupted once it began.

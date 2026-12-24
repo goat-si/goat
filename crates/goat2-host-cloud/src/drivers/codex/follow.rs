@@ -241,7 +241,11 @@ pub(super) async fn start(start: Start) -> Result<String, DriverError> {
     let first = (seen.wait_for(known).await).map_err(|_| lost())?.clone();
     match first.end {
         Some(End::NotStarted(error)) => return Err(error),
-        Some(End::Busy) => return Err(busy()),
+        Some(End::Busy) => {
+            return Err(DriverError::Refused(
+                "The session works on a message GOAT does not follow, so this one was not sent. Wait for it, or stop it on the provider's page.".into(),
+            ));
+        }
         Some(End::Lost) if is_message && !first.works => return Err(lost()),
         _ => {}
     }

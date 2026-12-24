@@ -31,9 +31,9 @@ Branch `feat/cloud-agents-pr3-codex-claude-antigravity` into `goat2`, on top of 
 
 1. **Codex runs `codex exec --cloud --json`, prompt on stdin, values as `--name=value`.** A detached task owns the program from its spawn, follows it to its end and keeps the
    latest state in memory. The start returns at `thread.started`. If the caller is gone by then, the task interrupts the turn, so no paid turn runs unseen.
-2. **A stop is SIGINT to the program itself** (a wrapper forwards it, so the group would get it twice), at `turn.started` or later. It counts as stopped only when the program was still running, then exits by itself, and reported no error in its events or on its error output. A program that lost its connection exits with the same code, so its outcome is unknown. A stop answers without an error only when the last turn GOAT followed is over, so after a restart it is refused. While it does not, the
+2. **A stop is SIGINT to the program itself** (a wrapper forwards it, so the group would get it twice), at `turn.started` or later. It counts as stopped only when the program was still running, then exits by itself, and reported no error in its events or on its error output. A program that lost its connection exits with the same code, so its outcome is unknown. While it does not end, the
    answer is an unknown outcome, the program is followed on and the stop can be sent again. A stop never kills. A program that a signal ended says nothing about its turn, so the session is `not_reported`. The group is on
-   record with `owned_groups`. A stop while a message still starts is sent to that message's program and takes effect once its turn began. Without SIGINT nobody could stop a turn, so Codex is not offered on Windows. A turn also ends with its program when a helper holds the output open.
+   record with `owned_groups`. A stop while a message still starts is sent to that message's program and takes effect once its turn began. Without SIGINT nobody could stop a turn, so Codex is not offered on Windows. A turn also ends with its program when a helper holds the output open. A stop answers without an error only when the last turn GOAT followed is over, so after a restart it is refused.
 3. **One turn per session.** A session is reserved before a resume, so of two messages at once one is refused. After GOAT restarted, Codex itself refuses a message to a running turn. After that refusal, and after a message whose program ended without a clear answer, the turn before it no longer speaks for the session: a read is `not_reported` and a stop is refused or unknown. The message without a clear answer returns `not_reported` with an explanation, because the dispatcher stores nothing with an error.
 4. **A finished or interrupted turn is `sleeping`**, so the dispatcher sends a message only with `allowWake`. Codex offers no steering.
 5. **A session GOAT cannot read is `not_reported`**, a value of the open state list. It maps to idle, has no run and can make room in the list, which is an exception to foundation decision 16. It comes with a message
@@ -84,8 +84,10 @@ Independent, `claude-opus-5-6`, on `c7b4abc58c`: no P0, five P1, nine P2. All fi
 | A paused key account with an unpaid bill could be named | decision 16 |
 
 Round 2 on `f5719a2879`: no P0, one P1, five P2. The P1: after a Codex message with an unknown outcome, or one refused because another turn runs, the finished turn before it made a stop
-report success (decision 3). It is fixed with a test that fails without the fix, and so are the P2: error output that was cut off no longer counts as clean, Claude's reasons are matched as whole sentences, a stop
+report success (decision 3). It is fixed with a test that fails without the fix. The P2 are fixed too, the order of the table without a test of its own: error output that was cut off no longer counts as clean, Claude's reasons are matched as whole sentences, a stop
 on a lost turn is an error in every case, a new session is in the table before its id is known, and the gap about lost Antigravity messages is described in full below.
+
+A narrow check of that fix on `bf89f19203`: PASS, no P0 or P1. Its three P2 are wording and are fixed.
 
 ## Files
 
@@ -130,5 +132,6 @@ The first Claude run ended as an unknown outcome: the program drops keys while i
 - Unproven: that `--model` and `--effort` reach a Claude cloud session. The program documents them for "the current session".
 - Codex threads have UUIDs, which the shared page format (`task_...`) does not match, so a session links to the list of Codex tasks.
 - A lost Antigravity message is stored with its session when the driver answers. When its caller left before that, the mark is in memory until the next read, so it is gone if GOAT ends first.
+- That Codex refused a message because another turn runs is known in memory only. If GOAT ends before the next read, a read shows the stored state again. A stop is refused either way.
 - A Codex turn that runs when GOAT ends can no longer be followed or stopped from GOAT.
 - A Claude task is visible in this machine's process list while the start runs, because the program takes it only as an argument.
