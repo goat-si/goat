@@ -70,6 +70,7 @@ impl Actor {
             && ((self.held && self.start_only.is_none())
                 || self.resend_blocked()
                 || self.batch_from(&self.pending()).is_empty()))
+            || (for_goal && self.archived())
             || self.is_fenced()
             || self.host.purge_fences(&self.id)
         {

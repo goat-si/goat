@@ -270,6 +270,9 @@ Merged with `goat2` at `6e566d5b856a2eff1b0b6cdc97b5883adae3a36e`. New here:
 - Tests for the marks a deleted chat and its artifacts leave, and for calls during an unfinished
   disconnect.
 - `saved_launch` moved from `goat2-host-core` to `goat2-host-worktree` unchanged, for the line budget.
+- Merged again with `goat2` at `6cf5b5f705`. For the same budget these moved out of `goat2-host-core` unchanged:
+  `stop_on_signals` to `goat2-host-service`, `cua_event_lines` to `goat2-host-screen`, `portable_fork_input` and
+  `unoffered_model` to `goat2-host-ports`.
 
 ## Audit log
 

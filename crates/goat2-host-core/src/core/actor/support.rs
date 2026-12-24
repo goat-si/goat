@@ -143,6 +143,10 @@ pub(super) fn is_terminal(status: goat2_contracts::TurnItemStatus) -> bool {
     )
 }
 
+pub(super) fn child_title(child: Option<ThreadCard>) -> String {
+    child.map(|card| card.title).unwrap_or_default()
+}
+
 /// The parent's wake input for a child result. The clientRequestId names (child, child run).
 pub(crate) fn wake_input(outcome: &ChildOutcome, child_title: &str) -> NewInput {
     let status = serde_json::to_value(&outcome.status)

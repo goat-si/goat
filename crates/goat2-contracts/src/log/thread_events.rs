@@ -385,6 +385,15 @@ pub struct ThreadChanged {
     #[ts(optional)]
     #[schemars(with = "Option<crate::ParentRef>")]
     pub parent: Option<Option<crate::ParentRef>>,
+    /// Null cuts the thread off its launcher (a detach); absent keeps it.
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<crate::LaunchLineage>")]
+    pub launched_by: Option<Option<crate::LaunchLineage>>,
     /// Updated thread kind (e.g., promoting a `worker` child thread to `user`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

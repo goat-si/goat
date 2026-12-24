@@ -202,6 +202,9 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             if let Some(value) = &e.parent {
                 card.parent = value.clone();
             }
+            if let Some(value) = &e.launched_by {
+                card.launched_by = value.clone();
+            }
             if let Some(value) = &e.kind {
                 card.kind = value.clone();
             }

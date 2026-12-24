@@ -523,6 +523,13 @@ class GoatBotFullViewModel(
         runMutating({ it.copy(isSwitchingChat = true, findOpen = false, findQuery = "", focusedFindMatch = null, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.selectChatTab(tabId, threadId) })
     }
 
+    /** Shows the chat a thread that was tapped is. */
+    fun openChat(threadId: String) {
+        val state = _uiState.value
+        if (!state.isSwitchingChat && state.snapshot?.activeThreadId == threadId) return
+        runMutating({ it.copy(isSwitchingChat = true, findOpen = false, findQuery = "", focusedFindMatch = null, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.openChat(threadId) })
+    }
+
     fun closeChatTab(threadId: String) {
         val state = _uiState.value
         if (state.isSwitchingChat || state.snapshot?.chatTabsSupported != true) return

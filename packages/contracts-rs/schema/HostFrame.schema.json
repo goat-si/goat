@@ -38226,6 +38226,17 @@
         "lastTitleRegeneration": {
           "$ref": "#/$defs/LastTitleRegeneration"
         },
+        "launchedBy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LaunchLineage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null cuts the thread off its launcher (a detach); absent keeps it."
+        },
         "modelSelection": {
           "anyOf": [
             {

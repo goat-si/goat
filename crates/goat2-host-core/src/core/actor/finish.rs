@@ -875,6 +875,9 @@ impl Actor {
     ) {
         self.strip_purged_child(&mut outcome);
         let child = self.host.inner.store.card(&outcome.child_thread_id);
+        // A child detached since it finished (#7242) wakes its old parent no more.
+        let ours = (child.as_ref())
+            .is_none_or(|c| (c.parent.as_ref()).is_some_and(|p| p.thread_id == self.id));
         let as_sent = outcome.clone();
         let admitted = self.host.admit_child_outcome(&self.id, &mut outcome);
         // A channel conversation (a Slack thread) wakes the model only for an escalation.
@@ -884,12 +887,10 @@ impl Actor {
             &outcome.status,
         );
         // P0-01: a routine result the parent's board takes is posted there instead of waking it.
-        let routed = super::board_wake::route_child(&self.host, &self.id, &outcome, false).await;
-        let wakes = wakes && !routed;
-        let title = child
-            .filter(|_| admitted)
-            .map(|c| c.title)
-            .unwrap_or_default();
+        let wakes = ours
+            && !super::board_wake::route_child(&self.host, &self.id, &outcome, false).await
+            && wakes;
+        let title = child_title(child.filter(|_| admitted));
         let reported = ChildReported {
             child_thread_id: outcome.child_thread_id.clone(),
             child_run_id: outcome.child_run_id.clone(),
@@ -926,8 +927,7 @@ impl Actor {
                 .await;
             return;
         }
-        // Other callers can wait on this child without taking its wake from its parent. What each
-        // of them may read is checked where its tool result leaves.
+        // Other callers can wait on it too. What each may read is checked where its result leaves.
         self.host.deliver_to_waiters(&as_sent);
         if let Some(expected_run) = self.stopped_wait_children.remove(&outcome.child_thread_id) {
             let matches_stopped_run =

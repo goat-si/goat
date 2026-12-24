@@ -156,6 +156,7 @@ fn offline_validation_rejects_sunset_and_unsupported_capabilities_at_0ms() {
     // 2. local_cli is rejected in BYOK direct path.
     let cli_err = validate_generate_image(
         &MediaGenerateImageArgs {
+            quality: None,
             prompt: "a clean monochrome icon".into(),
             provider: Some(MediaProviderChoice::LocalCli),
             model: None,
@@ -176,6 +177,7 @@ fn offline_validation_rejects_sunset_and_unsupported_capabilities_at_0ms() {
     // 3. xAI image rejects transparent_background and mask_path.
     let xai_trans = validate_generate_image(
         &MediaGenerateImageArgs {
+            quality: None,
             prompt: "a geometric mark".into(),
             provider: Some(MediaProviderChoice::Xai),
             model: Some("grok-imagine-image-2.0".into()),
@@ -195,6 +197,7 @@ fn offline_validation_rejects_sunset_and_unsupported_capabilities_at_0ms() {
 
     let xai_mask = validate_edit_image(
         &MediaEditImageArgs {
+            quality: None,
             prompt: "replace sky".into(),
             provider: Some(MediaProviderChoice::Xai),
             model: Some("grok-imagine-image-2.0".into()),
@@ -216,6 +219,7 @@ fn offline_validation_rejects_sunset_and_unsupported_capabilities_at_0ms() {
     // 4. transparent_background + jpeg conflict.
     let jpeg_conflict = validate_generate_image(
         &MediaGenerateImageArgs {
+            quality: None,
             prompt: "transparent emblem".into(),
             provider: Some(MediaProviderChoice::Google),
             model: Some("gemini-nano-banana-3".into()),
@@ -317,6 +321,7 @@ fn offline_validation_rejects_sunset_and_unsupported_capabilities_at_0ms() {
     // 8. outputFormat="svg" is rejected upfront before any paid API call.
     let svg_err = validate_generate_image(
         &MediaGenerateImageArgs {
+            quality: None,
             prompt: "vector compass".into(),
             provider: Some(MediaProviderChoice::Google),
             model: Some("gemini-nano-banana-3".into()),
@@ -658,6 +663,7 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
 
     // 1. OpenAI transparent PNG + save to workspace + idempotency replay.
     let img_args = MediaGenerateImageArgs {
+        quality: None,
         prompt: "minimal geometric app icon".into(),
         provider: Some(MediaProviderChoice::OpenAi),
         model: Some("gpt-image-2.6-sunburst".into()),
@@ -705,6 +711,7 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
         .generate_image(
             &ctx,
             &MediaGenerateImageArgs {
+                quality: None,
                 prompt: "studio lighting ceramic vase".into(),
                 provider: Some(MediaProviderChoice::Google),
                 model: Some("gemini-nano-banana-3".into()),
@@ -727,6 +734,7 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
         .edit_image(
             &ctx,
             &MediaEditImageArgs {
+                quality: None,
                 prompt: "change background to matte slate".into(),
                 provider: Some(MediaProviderChoice::Xai),
                 model: Some("grok-imagine-image-2.0".into()),
@@ -867,6 +875,7 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
         .is_ok()
     );
     let edit_args = MediaEditImageArgs {
+        quality: None,
         prompt: "edit reference".into(),
         provider: serde_json::from_value(json!(nb3.provider)).unwrap(),
         model: Some(nb3.model.clone()),
@@ -1207,6 +1216,7 @@ async fn dropped_jobs_release_their_image_slots() {
         may_receive: None,
     };
     let args = MediaGenerateImageArgs {
+        quality: None,
         prompt: "slot test".into(),
         provider: Some(MediaProviderChoice::OpenAi),
         model: Some("gpt-image-2.6-sunburst".into()),
@@ -1359,6 +1369,7 @@ async fn byok_circuit_breaker_trips_fails_fast_deprioritizes_auto_and_resets_on_
     };
 
     let google_args = MediaGenerateImageArgs {
+        quality: None,
         prompt: "minimal geometric mark".into(),
         provider: Some(MediaProviderChoice::Google),
         model: None,
@@ -1569,6 +1580,7 @@ async fn byok_circuit_breaker_does_not_trip_on_http_400_client_errors() {
         may_receive: None,
     };
     let args = MediaGenerateImageArgs {
+        quality: None,
         prompt: "bad client params".into(),
         provider: Some(MediaProviderChoice::OpenAi),
         model: Some("gpt-image-2.6-sunburst".into()),
@@ -1646,6 +1658,7 @@ async fn a_refused_receiver_gets_no_prompt() {
             reference_images: vec![],
             aspect_ratio: None,
             resolution: None,
+            quality: None,
             transparent_background: None,
             output_format: None,
             output_path: None,

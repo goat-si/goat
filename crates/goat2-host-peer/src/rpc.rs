@@ -94,9 +94,11 @@ pub enum BrainFenceConfirmation {
 
 mod board;
 mod body;
+mod outdated;
 mod validation;
 mod vault;
 pub use board::*;
+pub use outdated::outdated_if_bad_frame;
 pub use vault::*;
 /// Keep requests and replies comfortably below the peer transport's 8 MiB frame cap.
 pub const FLEET_HUB_MAX_BYTES: usize = 2 * 1024 * 1024;

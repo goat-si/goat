@@ -2,7 +2,6 @@
 
 pub(crate) mod coordinator;
 pub(crate) use coordinator::inherited_or_refuse;
-pub(crate) use goat2_host_ports::core::fork::history;
 pub(crate) use goat2_host_ports::core::fork::merge;
 pub(crate) use goat2_host_ports::core::fork::merge_receipt;
 pub(crate) use goat2_host_ports::core::fork::source;

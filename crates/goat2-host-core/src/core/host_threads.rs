@@ -335,10 +335,17 @@ impl Host {
 
     /// Delete a thread from the store under the thread's publish lock, so no write of it is
     /// broadcast after the deletion. The card removal reaches `cards_tx` through the store's card
-    /// channel ([card_forward]), in cardSeq order with every other card.
+    /// channel ([card_forward]), in cardSeq order with every other card. The thread's board is
+    /// closed first, and on Windows its files being streamed too: an open file in the thread's
+    /// folder keeps the folder there (#7234).
     pub(crate) fn delete_published(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
         // Looks through an older chat now: that writes to its log, which needs the order below.
         let held = goat2_thread_store::off_async_workers(|| self.workspace_data_of(id));
+        let board = self.board();
+        let closed = match goat2_thread_store::off_async_workers(|| board.close_for_delete(id)) {
+            Ok(closed) => closed,
+            Err(err) => return (None, Err(crate::store::StoreError::Io(err))),
+        };
         let order = self.publish_order(id);
         let _ordered = goat2_thread_store::lock_off_async_workers(&order).expect("publish order");
         // Read again under the order: nothing is added between this and the delete.
@@ -371,8 +378,11 @@ impl Host {
                 ))),
             );
         }
+        goat2_host_kit::streamed_file::end_for_thread(&self.inner.opts.data_dir, id.as_str());
         let (seq, result) = self.inner.store.delete_seq(id);
         if seq.is_some() {
+            let parked = board.thread_deleted(id, closed);
+            super::actor::board_wake::board_deleted(self, id.clone(), parked);
             if let Ok(mut qs) = self.inner.held_queues.lock() {
                 let _ = qs.forget(&self.inner.opts.data_dir, id);
             }

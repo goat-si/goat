@@ -68,6 +68,9 @@ interface GoatBotFullService {
     suspend fun selectChatTab(tabId: String, threadId: String): M4CResult<GoatBotFullSnapshot> =
         loadSnapshot()
 
+    /** Shows the chat a thread is, while the bot has that chat open. Else the current chat stays. */
+    suspend fun openChat(threadId: String): M4CResult<GoatBotFullSnapshot> = loadSnapshot()
+
     /** Proactive bot actions (`proactive_action`; `S3-08`). */
     suspend fun loadProactiveBriefings(limit: Int = 10): M4CResult<GoatBotProactiveState> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("proactive_action"))

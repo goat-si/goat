@@ -10,6 +10,7 @@ pub mod branch;
 /// Live cards forwarder from the store to `cards_tx` in cardSeq order (moved from goat2-host-core, host free).
 pub mod card_forward;
 pub mod chat_approval;
+pub mod child_preparation;
 /// The host command lock (moved from goat2-host-core, a pure type).
 pub mod command_lock;
 pub mod command_receipts;
@@ -23,6 +24,7 @@ pub mod dedupe_cache;
 pub mod disk_reader;
 /// Sampling delays of the disk pressure monitor (moved from goat2-host-core, host free).
 pub mod disk_schedule;
+pub mod driver_names;
 pub mod first_title;
 pub mod fork;
 /// Redacted, branch-isolated thread history renderer for PR text generation.
@@ -74,13 +76,14 @@ pub mod sched;
 /// Pure side-chat parent context rendering and numbering (extracted from goat2-host-core).
 pub mod side_chat;
 pub mod slack_origin;
+/// Pure rules of a thread's usage-limit request (moved from goat2-host-core, host free).
+pub mod thread_links;
 /// Pure thread-list and thread-read pagination/filtering helpers (moved from goat2-host-core, host free).
 pub mod thread_list;
 /// Persisting base64 tool result images as thread attachments (moved from goat2-host-core, host free).
 pub mod tool_images;
 /// Pure turn-item lookup, blob hydration, and transport detail bounds (moved from goat2-host-core, host free).
 pub mod turn_item;
-/// Pure rules of a thread's usage-limit request (moved from goat2-host-core, host free).
 pub mod usage_limit;
 /// The Files tab's writes in a thread's workspace and Add project's New folder (moved from goat2-host-core).
 pub mod workspace_files;

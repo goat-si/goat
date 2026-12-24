@@ -508,6 +508,16 @@ impl ScheduledTaskService {
         rows.iter().map(|row| self.view_of(&store, row)).collect()
     }
 
+    /// The tasks a thread of `project_id` may change, run and delete ([TaskRecord::manageable_from]).
+    pub fn list_manageable_tasks(&self, project_id: &str) -> Result<Vec<TaskView>, ScheduleError> {
+        let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+        let rows = store.list_tasks(None)?;
+        rows.iter()
+            .filter(|task| task.manageable_from(project_id))
+            .map(|row| self.view_of(&store, row))
+            .collect()
+    }
+
     /// The tasks app clients list over WebSocket (`list_scheduled_tasks`): every kind but the event
     /// kinds `mcp_event` and `thread_event`. B-15 ships behind this switch: the web, mobile and
     /// desktop routine screens cannot show them yet, and an older client fails to decode a whole
@@ -625,13 +635,7 @@ impl ScheduledTaskService {
         let task = self
             .get_task(id)?
             .ok_or_else(|| ScheduleError::NotFound(format!("scheduled task '{id}' not found")))?;
-        if let Some(caller_pid) = caller_project_id
-            && task.project_id != caller_pid
-        {
-            return Err(ScheduleError::PermissionDenied(format!(
-                "scheduled task '{id}' belongs to a different project"
-            )));
-        }
+        task.check_caller(caller_project_id)?;
         if !task.schedule.is_webhook() {
             return Err(ScheduleError::InvalidRequest(format!(
                 "scheduled task '{id}' is not a webhook routine"
@@ -732,13 +736,7 @@ impl ScheduledTaskService {
             let mut task = store.get_task(id)?.ok_or_else(|| {
                 ScheduleError::NotFound(format!("scheduled task '{id}' not found"))
             })?;
-            if let Some(caller_pid) = caller_project_id
-                && task.project_id != caller_pid
-            {
-                return Err(ScheduleError::PermissionDenied(format!(
-                    "scheduled task '{id}' belongs to a different project"
-                )));
-            }
+            task.check_caller(caller_project_id)?;
             task.timing = timing;
             if task.enabled && !task.schedule.is_event_triggered() {
                 task.next_run_at_ms =
@@ -856,13 +854,7 @@ impl ScheduledTaskService {
         let existing = store.get_task(task_id)?.ok_or_else(|| {
             ScheduleError::NotFound(format!("scheduled task '{task_id}' not found"))
         })?;
-        if let Some(caller_pid) = caller_project_id
-            && existing.project_id != caller_pid
-        {
-            return Err(ScheduleError::PermissionDenied(format!(
-                "scheduled task '{task_id}' belongs to a different project"
-            )));
-        }
+        existing.check_caller(caller_project_id)?;
         let rows = store.list_deliveries(task_id, DEFAULT_DELIVERIES_LIMIT)?;
         Ok(rows.iter().map(WebhookDeliveryRecord::to_view).collect())
     }
@@ -909,13 +901,7 @@ impl ScheduledTaskService {
         let task = store.get_task(task_id)?.ok_or_else(|| {
             ScheduleError::NotFound(format!("scheduled task '{task_id}' not found"))
         })?;
-        if let Some(caller_pid) = caller_project_id
-            && task.project_id != caller_pid
-        {
-            return Err(ScheduleError::PermissionDenied(format!(
-                "scheduled task '{task_id}' belongs to a different project"
-            )));
-        }
+        task.check_caller(caller_project_id)?;
         if task.expired_at(self.now_ms()) {
             return Err(ScheduleError::InvalidRequest(
                 super::expiry::EXPIRED.to_owned(),

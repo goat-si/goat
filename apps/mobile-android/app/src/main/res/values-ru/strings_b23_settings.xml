@@ -43,7 +43,7 @@
     <string name="b23_mem_filter_reverts">Откаты</string>
     <string name="b23_mem_kind_revert">Откат</string>
     <string name="b23_mem_kind_edit">Правка</string>
-    <string name="b23_mem_retention_never">Никогда</string>
+    <string name="b23_mem_retention_never">Никогда не удалять</string>
     <string name="b23_mem_retention_30">30 дней</string>
     <string name="b23_mem_retention_90">90 дней</string>
     <string name="b23_mem_group_core">Основное</string>

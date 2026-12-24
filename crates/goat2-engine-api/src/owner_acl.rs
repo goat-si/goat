@@ -336,25 +336,16 @@ impl Pinned {
         Ok(self.kind == Kind::File && owner_only_departure(sd.0, user.sid())?.is_none())
     }
 
-    /// [Pinned::is_strictly_owner_only_file] for a file this process has just made: its owner may
-    /// also be Administrators, which Windows makes the owner of what an elevated process creates.
-    /// Never the test for a file found on disk.
-    pub fn is_new_owner_only_file(&self) -> std::io::Result<bool> {
+    /// [Pinned::is_strictly_owner_only_file], where the owner may also be Administrators: Windows
+    /// makes that group the owner of what an elevated process creates, so SQLite's side files get it
+    /// when GOAT runs elevated (#7004). An owner may always change the entries, but an administrator
+    /// can take over any file anyway ([Pinned::foreign_writer] trusts the group too). The entries
+    /// themselves must name this user alone. Only for a file in a folder that is
+    /// [Verdict::Exact], where no other account can have put it.
+    pub fn is_owner_only_file_of_user_or_admins(&self) -> std::io::Result<bool> {
         let user = TokenUser::current()?;
         let sd = self.descriptor()?;
-        let departure = match owner_only_departure(sd.0, user.sid())? {
-            Some(OWNER_MISMATCH) => {
-                let parts = parts(sd.0)?;
-                let admins = sddl_sid("BA")?;
-                // SAFETY: the owner is set (else the departure is no_owner) and points into sd.
-                if unsafe { EqualSid(parts.owner, admins.sid()) } == 0 {
-                    return Ok(false);
-                }
-                dacl_departure(&parts, user.sid())?
-            }
-            other => other,
-        };
-        Ok(self.kind == Kind::File && departure.is_none())
+        Ok(self.kind == Kind::File && names_only_user(sd.0, user.sid())?)
     }
 
     /// The pinned object's owner and entries as one line for a log, with the first reason it is
@@ -777,6 +768,23 @@ fn owner_only_departure(
         return Ok(Some(OWNER_MISMATCH));
     }
     dacl_departure(&parts, user)
+}
+
+/// [Pinned::is_owner_only_file_of_user_or_admins] for one descriptor; pure, so each case is testable.
+fn names_only_user(sd: PSECURITY_DESCRIPTOR, user: PSID) -> std::io::Result<bool> {
+    let departure = match owner_only_departure(sd, user)? {
+        Some(OWNER_MISMATCH) => {
+            let parts = parts(sd)?;
+            let admins = sddl_sid("BA")?;
+            // SAFETY: the owner is set (else the departure is no_owner) and points into sd.
+            if unsafe { EqualSid(parts.owner, admins.sid()) } == 0 {
+                return Ok(false);
+            }
+            dacl_departure(&parts, user)?
+        }
+        other => other,
+    };
+    Ok(departure.is_none())
 }
 
 /// The DACL half of [owner_only_departure].

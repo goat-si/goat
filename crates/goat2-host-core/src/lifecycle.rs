@@ -24,59 +24,13 @@ use crate::core::Host;
 #[cfg(test)]
 use crate::server::HostJsonSnapshots;
 
-pub use goat2_host_service::app_host_lifecycle::{Lifecycle, Refused};
+use crate::screen::cua_event_lines::{CUA_EVENTS_HEARTBEAT, cua_event_lines};
+pub use goat2_host_service::app_host_lifecycle::{Lifecycle, Refused, stop_on_signals};
 
 #[derive(Clone)]
 struct App {
     host: Host,
     lifecycle: Arc<Lifecycle>,
-}
-
-/// SIGINT and SIGTERM: an explicit stop, marked under the lifecycle lock before `stop` hears of
-/// it, so a detach from then on is refused (409) instead of answered 200 by a host that is ending.
-/// The SIGTERM handler is installed before this returns. Call inside the Tokio runtime.
-pub fn stop_on_signals(
-    lifecycle: Arc<Lifecycle>,
-    stop: tokio::sync::mpsc::UnboundedSender<&'static str>,
-) {
-    // Both handlers are installed before this returns (a signal right after start is a stop,
-    // never the default termination that would leave engine groups running).
-    #[cfg(unix)]
-    if let Ok(mut interrupt) =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
-    {
-        let lifecycle = lifecycle.clone();
-        let stop = stop.clone();
-        tokio::spawn(async move {
-            if interrupt.recv().await.is_some() {
-                lifecycle.request_stop();
-                let _ = stop.send("interrupt");
-            }
-        });
-    }
-    #[cfg(not(unix))]
-    if let Ok(mut interrupt) = tokio::signal::windows::ctrl_c() {
-        let lifecycle = lifecycle.clone();
-        let stop = stop.clone();
-        tokio::spawn(async move {
-            if interrupt.recv().await.is_some() {
-                lifecycle.request_stop();
-                let _ = stop.send("interrupt");
-            }
-        });
-    }
-    #[cfg(unix)]
-    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-    {
-        tokio::spawn(async move {
-            if term.recv().await.is_some() {
-                lifecycle.request_stop();
-                let _ = stop.send("terminate");
-            }
-        });
-    }
-    #[cfg(not(unix))]
-    let _ = (lifecycle, stop);
 }
 
 fn authorized(app: &App, headers: &HeaderMap) -> bool {
@@ -184,18 +138,24 @@ async fn stop_if_idle(State(app): State<App>, headers: HeaderMap) -> Response {
     if !authorized(&app, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    if !app.lifecycle.accepts_replacement(
-        request_header(&headers, "x-goat-host-instance"),
-        request_header(&headers, "x-goat-replacement-version"),
-    ) {
+    let instance = request_header(&headers, "x-goat-host-instance");
+    // `goat2 host restart` (#7237): a person's stop, for every owner, that never interrupts work.
+    let explicit = request_header(&headers, "x-goat-explicit-stop") == "1";
+    let refused = if explicit {
+        (!app.lifecycle.is_instance(instance)).then_some("other_instance")
+    } else {
+        let target = request_header(&headers, "x-goat-replacement-version");
+        (!app.lifecycle.accepts_replacement(instance, target)).then_some("incompatible_replacement")
+    };
+    if let Some(refused) = refused {
         return (
             StatusCode::CONFLICT,
-            axum::Json(json!({"refused": "incompatible_replacement"})),
+            axum::Json(json!({ "refused": refused })),
         )
             .into_response();
     }
     let host = app.host.clone();
-    match stop_if_idle_fenced(&app.lifecycle, &host) {
+    match stop_if_idle_fenced(&app.lifecycle, &host, explicit) {
         Ok(()) => axum::Json(json!({ "stopping": true })).into_response(),
         Err(Refused::Busy(n)) => (
             StatusCode::CONFLICT,
@@ -220,9 +180,18 @@ async fn stop_if_idle(State(app): State<App>, headers: HeaderMap) -> Response {
 /// read (threads with work, runs, engine starts not settled yet), so no run is admitted between the
 /// read and the stop. An accepted stop keeps admission closed until this process exits (a stop is
 /// final); a refused one reopens it.
-pub(crate) fn stop_if_idle_fenced(lifecycle: &Lifecycle, host: &Host) -> Result<(), Refused> {
+pub(crate) fn stop_if_idle_fenced(
+    lifecycle: &Lifecycle,
+    host: &Host,
+    explicit: bool,
+) -> Result<(), Refused> {
     let hold = host.inner.sched.hold_new_runs();
-    let decided = lifecycle.stop_if_owned_and_idle(|| crate::auto_update::work_in_flight(host));
+    let busy = || crate::auto_update::work_in_flight(host);
+    let decided = if explicit {
+        lifecycle.stop_if_idle(busy)
+    } else {
+        lifecycle.stop_if_owned_and_idle(busy)
+    };
     if decided.is_ok() {
         std::mem::forget(hold);
     }
@@ -341,41 +310,6 @@ async fn cua_request_permissions(State(app): State<App>, headers: HeaderMap) -> 
         return StatusCode::UNAUTHORIZED.into_response();
     }
     axum::Json(app.host.request_computer_use_permissions().await).into_response()
-}
-
-/// An idle `/lifecycle/cua/events` stream writes an empty line this often. Node's fetch (undici)
-/// drops a response body that sends nothing for 300 s (`bodyTimeout`), which the desktop's safety
-/// bridge logged as "cua-safety: events stream dropped: TypeError: terminated" every 5 minutes,
-/// clearing its Esc stop and power hold until it reconnected. Readers skip empty lines.
-const CUA_EVENTS_HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// The NDJSON lines of the CUA activity stream: the current state, each change, and an empty
-/// heartbeat line after `heartbeat` without a change. Ends when the watch closes.
-fn cua_event_lines(
-    initial: crate::screen::app_port::CuaActivityState,
-    rx: Option<tokio::sync::watch::Receiver<crate::screen::app_port::CuaActivityState>>,
-    heartbeat: std::time::Duration,
-) -> impl futures_util::Stream<Item = String> {
-    let line = |state: &crate::screen::app_port::CuaActivityState| {
-        format!(
-            "{}\n",
-            serde_json::to_string(state).unwrap_or_else(|_| "{}".to_owned())
-        )
-    };
-    futures_util::stream::unfold((Some(initial), rx), move |(pending, rx)| async move {
-        if let Some(state) = pending {
-            return Some((line(&state), (None, rx)));
-        }
-        let mut rx = rx?;
-        match tokio::time::timeout(heartbeat, rx.changed()).await {
-            Err(_) => Some(("\n".to_owned(), (None, Some(rx)))),
-            Ok(Err(_)) => None,
-            Ok(Ok(())) => {
-                let state = *rx.borrow_and_update();
-                Some((line(&state), (None, Some(rx))))
-            }
-        }
-    })
 }
 
 async fn cua_events(State(app): State<App>, headers: HeaderMap) -> Response {
@@ -497,7 +431,7 @@ mod tests {
 
         // An engine start admitted before the check: busy, and the hold it took is gone again.
         let start = host.admit_start().unwrap();
-        assert_eq!(stop_if_idle_fenced(&l, &host), Err(Refused::Busy(1)));
+        assert_eq!(stop_if_idle_fenced(&l, &host, false), Err(Refused::Busy(1)));
         assert!(
             !host.inner.sched.holds_new_runs(),
             "a refused stop reopens admission"
@@ -512,7 +446,7 @@ mod tests {
             !host.inner.sched.holds_new_runs(),
             "the dropped hold reopened admission"
         );
-        stop_if_idle_fenced(&l, &host).unwrap();
+        stop_if_idle_fenced(&l, &host, false).unwrap();
         assert!(
             host.inner.sched.holds_new_runs(),
             "an accepted stop keeps new runs out until this process exits"

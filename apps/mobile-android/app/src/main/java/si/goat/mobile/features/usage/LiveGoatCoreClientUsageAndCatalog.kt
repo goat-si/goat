@@ -92,7 +92,8 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             if (provider.has("enabled") && !provider.optBoolean("enabled", true)) return@forEachObj
             val instanceId = provider.optNonNullString("instanceId").trim()
             val driver = provider.optNonNullString("driver").trim().ifEmpty { instanceId }
-            val providerLabel = providerInstanceDisplayName(driver, instanceId, provider.optNonNullString("displayName"))
+            // A person can call an account by its address. This name is only shown, so the address in it is masked too.
+            val providerLabel = providerInstanceDisplayName(driver, instanceId, provider.optNonNullString("displayName")).let { maskProviderLabel(it) ?: it }
             val auth = (provider.optJSONObject("probe") ?: provider).optJSONObject("auth")
             val accountLabel = maskProviderLabel(auth?.optNonNullString("label")) ?: maskProviderLabel(provider.optJSONObject("usage")?.optNonNullString("accountLabel"))
                 ?: maskProviderLabel(usageLabels[instanceId])

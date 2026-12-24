@@ -44,6 +44,7 @@ export { createLocalPreviewProtocol } from "./preview/LocalPreviewProtocol.ts";
 export { createPreviewManager } from "./preview/Manager.ts";
 export { connectRelayWebSocket, createScreenRelay } from "./screen/ScreenRelay.ts";
 export { createDesktopUpdaterBackend } from "./updates/desktopUpdateBackend.ts";
+export { createUpdateFetch } from "./updates/updateFetch.ts";
 export { createHostRunningWorkAdapter } from "./updates/HostRunningWorkPort.ts";
 export { checkForUpdatesFromMenu } from "./updates/menuUpdateCheck.ts";
 export {

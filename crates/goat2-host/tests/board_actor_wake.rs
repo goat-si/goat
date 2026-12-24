@@ -263,6 +263,7 @@ async fn launch(t: &T, me: &Caller, key: &str, notify: Option<bool>) -> ThreadId
         workspace_strategy: None,
         message: Some("work".into()),
         notify_on_completion: notify,
+        linked: None,
         report_delivery: None,
         client_request_id: Some(key.into()),
         bot_work_kind: None,
@@ -1070,6 +1071,7 @@ async fn an_explicit_wake_that_cannot_be_kept_refuses_the_launch() {
         workspace_strategy: None,
         message: Some("work".into()),
         notify_on_completion: Some(true),
+        linked: None,
         report_delivery: None,
         client_request_id: Some("bw-pin-fail-launch".into()),
         bot_work_kind: None,
@@ -2011,4 +2013,40 @@ async fn an_urgent_board_wake_does_not_race_ahead_of_a_pending_followup() {
         || steers(&t, &member) == 1 && queued_wakes(&t, &member).is_empty(),
     )
     .await;
+}
+
+/// #7240: a board wake (urgent or not) is kept on an archived member and starts no run.
+#[tokio::test]
+async fn a_board_wake_never_starts_an_archived_member() {
+    let t = setup().await;
+    let owner = start_user_thread(&t, "ba-owner", None).await;
+    create_board(&t, &owner, Wake::BoardOnly);
+    let member = start_user_thread(&t, "ba-member", Some("first")).await;
+    eventually("member running", || running(&t, &member)).await;
+    let member_id = add_member(&t, &owner, &member);
+    t.fake.finish_turn(&member, "done first");
+    eventually("member idle", || !running(&t, &member)).await;
+    t.host
+        .command(ClientFrame::ArchiveThread {
+            req_id: "r-ba-arch".into(),
+            client_request_id: "ba-arch".into(),
+            thread_id: member.clone(),
+            archived: true,
+            machine: None,
+        })
+        .await
+        .unwrap();
+    for (key, urgent) in [("ba-p1", false), ("ba-p2", true)] {
+        post_wake(&t, &owner, &member, &member_id, key, urgent).await;
+    }
+    eventually("the wake is kept or runs", || {
+        t.host.is_queue_held(&member) || turns(&t, &member) > 1
+    })
+    .await;
+    assert_eq!(turns(&t, &member), 1, "a board wake ran an archived thread");
+    assert_eq!(
+        queued_wakes(&t, &member).len(),
+        1,
+        "one kept row for the board"
+    );
 }

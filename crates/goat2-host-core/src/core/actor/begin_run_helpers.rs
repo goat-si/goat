@@ -105,7 +105,11 @@ impl Actor {
                 let store = self.host.inner.store.clone();
                 let target = self.id.clone();
                 match tokio::task::spawn_blocking(move || {
-                    portable_fork_input(store.as_ref(), &target, &lineage)
+                    goat2_host_ports::core::fork::portable_input::portable_fork_input(
+                        store.as_ref(),
+                        &target,
+                        &lineage,
+                    )
                 })
                 .await
                 {

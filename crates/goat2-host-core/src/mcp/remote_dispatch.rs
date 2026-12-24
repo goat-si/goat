@@ -37,6 +37,7 @@ use crate::api::{
     Caller, ErrorCode, OriginReportStatus, ReportDeliveryMode, SurfaceResult, ThreadListArgs,
     ThreadLive, ThreadReadArgs, ThreadStatusArgs, ThreadWaitArgs, WsHost,
 };
+use crate::bot::models::unoffered_model;
 use crate::core::Host;
 use crate::core::actor::{InputAck, Msg, NewInput};
 use crate::core::commands::{NewThread, create_thread_with_workspace, start_runtime_mode};
@@ -352,53 +353,6 @@ mod options_tests;
 #[cfg(test)]
 #[path = "remote_dispatch_security_tests.rs"]
 mod security_tests;
-
-/// Why this machine cannot run `selection`'s model, when its provider lists models and that one
-/// is not among them (slug or alias). A remote launch may carry the sender's own selection
-/// (its caller's model, inherited): PC1 (2026-12-07) accepted the Mac's
-/// `codex` + `anthropic/claude-opus-5-5` (the Mac's Codex routes through OpenCodex) and Codex refused it only
-/// at turn time ("not supported when using Codex with a ChatGPT account"). The local child resolver
-/// refuses the same way (core::mcp_ops "Model ... is not advertised"). An instance this machine
-/// does not list, an empty list, Codex's `default` and Antigravity's `<family>-<thinking>` names are
-/// left to the provider.
-fn unoffered_model(
-    providers: Option<&[goat2_contracts::ServerProviderEntry]>,
-    selection: &ModelSelection,
-) -> Option<String> {
-    if let Err(reason) = crate::bot::models::validate_persistence(providers, selection) {
-        return Some(reason.into());
-    }
-    if selection.model == "default" {
-        return None;
-    }
-    let entry = providers?
-        .iter()
-        .find(|e| e.instance_id == selection.instance_id)?;
-    let models = &entry.probe.models;
-    if models.is_empty() || entry.driver == "antigravity" {
-        return None;
-    }
-    let offered = models.iter().any(|m| {
-        m.slug == selection.model
-            || m.aliases.as_ref().is_some_and(|a| {
-                a.iter()
-                    .any(|alias| alias.eq_ignore_ascii_case(&selection.model))
-            })
-    });
-    if offered {
-        return None;
-    }
-    let mut names: Vec<&str> = models.iter().map(|m| m.slug.as_str()).take(12).collect();
-    if models.len() > names.len() {
-        names.push("...");
-    }
-    Some(format!(
-        "Model {} is not offered by provider {} on this machine (it offers {}); launch again with a modelSelection this machine lists (provider.list with host).",
-        selection.model,
-        selection.instance_id,
-        names.join(", ")
-    ))
-}
 
 #[cfg(test)]
 #[test]

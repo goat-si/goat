@@ -139,47 +139,6 @@ async fn await_start_with_stop_watch(
 
 pub use goat2_host_ports::core::switch_blocker;
 
-fn portable_fork_input(
-    store: &dyn crate::store::ThreadStore,
-    target: &ThreadId,
-    lineage: &goat2_contracts::ForkedFrom,
-) -> Result<Option<crate::engine::EngineInput>, String> {
-    let target_lines =
-        super::fork::source::read_source_lines(store, target).map_err(|err| err.message.clone())?;
-    let created = target_lines
-        .first()
-        .filter(|line| line.seq == 1)
-        .and_then(|line| match &line.event {
-            LogEvent::ThreadCreated(created) => Some(created),
-            _ => None,
-        })
-        .ok_or_else(|| "cannot read fork target creation".to_string())?;
-    if created.engine_ref.is_some()
-        || target_lines.iter().any(|line| {
-            matches!(
-                line.event,
-                LogEvent::RunAccepted(_) | LogEvent::SessionCleared(_)
-            )
-        })
-    {
-        return Ok(None);
-    }
-    let lines = super::fork::source::read_source_lines(store, &lineage.thread_id)
-        .map_err(|err| err.message.clone())?;
-    let text = super::fork::history::portable_context(store, lineage, &lines, None)
-        .map_err(|err| err.message.clone())?;
-    Ok(Some(crate::engine::EngineInput {
-        authored_text: None,
-        authored_range: None,
-        source_range: None,
-        native_skills: None,
-        kind: goat2_engine_api::EngineInputKind::Prompt,
-        input_id: InputId::new(new_id("fork_context")),
-        text,
-        attachments: Vec::new(),
-    }))
-}
-
 fn classify_engine_inputs(
     driver: &goat2_contracts::EngineDriver,
     queued: &[QueuedInput],
@@ -684,6 +643,10 @@ struct Actor {
     /// A queued start picked this input to run alone; the Stop hold stays for the rest. The run
     /// that starts with it consumes it; a Stop clears it.
     start_only: Option<InputId>,
+    /// Inputs a person asked for without writing them ([crate::core::queue_policy::BatchRules::asked]).
+    asked: Vec<InputId>,
+    /// The queue hold is [Actor::park_archived]'s, no person's Stop.
+    parked: bool,
     /// That queued start's answer, until its run.started is written or the start waits.
     start_reply: Option<Reply<Option<RunId>>>,
     /// A pending non-chat 1-click goal control waiting on a permit or cold session startup.

@@ -5,7 +5,7 @@
 //! second store on the same folder gets [BoardError::Busy]. The wait-for graph spans every board of the
 //! store; the lock order is always board, then graph.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -27,22 +27,23 @@ use crate::wake::{BoardEffectiveWakePolicy, BoardWake, ChildResult, WakeConfirm}
 
 use super::records::RecordBody;
 
+use super::closing::Boards;
 use super::handle::BoardHandle;
 use super::layout::BoardLayout;
 use super::{BoardStore, PostOutcome, StatsCounters, StoreStats, TombstoneOutcome};
 
-type Shared = Arc<Mutex<BoardHandle>>;
+pub(super) type Shared = Arc<Mutex<BoardHandle>>;
 
 /// The file-backed board store.
 pub struct FileBoardStore {
     root: PathBuf,
     clock: Arc<dyn Clock>,
-    boards: Mutex<HashMap<BoardId, Shared>>,
+    pub(super) boards: Mutex<Boards>,
     graph: Mutex<WaitGraph>,
     stats: StatsCounters,
 }
 
-fn poisoned<T>(_: T) -> BoardError {
+pub(super) fn poisoned<T>(_: T) -> BoardError {
     BoardError::Io("board lock poisoned".into())
 }
 
@@ -122,7 +123,7 @@ impl FileBoardStore {
         Ok(Self {
             root: threads_root,
             clock,
-            boards: Mutex::new(HashMap::new()),
+            boards: Mutex::new(Boards::default()),
             graph: Mutex::new(WaitGraph::default()),
             stats: StatsCounters::default(),
         })
@@ -136,7 +137,8 @@ impl FileBoardStore {
     /// The open handle of a board, loading it on first use. None when the board was never created.
     fn handle(&self, board: &BoardId) -> BoardResult<Option<Shared>> {
         let mut boards = self.boards.lock().map_err(poisoned)?;
-        if let Some(handle) = boards.get(board) {
+        boards.refuse_closed(board)?;
+        if let Some(handle) = boards.open.get(board) {
             return Ok(Some(Arc::clone(handle)));
         }
         let layout = BoardLayout::for_board(&self.root, board)?;
@@ -147,7 +149,7 @@ impl FileBoardStore {
             .owner_thread_id()
             .ok_or_else(|| BoardError::InvalidInput("invalid board id".into()))?;
         let handle = self.reopen(layout, &owner)?;
-        boards.insert(board.clone(), Arc::clone(&handle));
+        boards.open.insert(board.clone(), Arc::clone(&handle));
         Ok(Some(handle))
     }
 
@@ -172,7 +174,7 @@ impl FileBoardStore {
         op(&mut guard)
     }
 
-    fn graph(&self) -> BoardResult<MutexGuard<'_, WaitGraph>> {
+    pub(super) fn graph(&self) -> BoardResult<MutexGuard<'_, WaitGraph>> {
         self.graph.lock().map_err(poisoned)
     }
 
@@ -190,6 +192,7 @@ impl FileBoardStore {
             .boards
             .lock()
             .map_err(poisoned)?
+            .open
             .values()
             .cloned()
             .collect();
@@ -338,6 +341,7 @@ impl FileBoardStore {
             .boards
             .lock()
             .map_err(poisoned)?
+            .open
             .values()
             .cloned()
             .collect();
@@ -479,11 +483,17 @@ impl BoardStore for FileBoardStore {
         let layout = BoardLayout::for_owner(&self.root, owner)?;
         let (now, at) = self.now();
         let mut boards = self.boards.lock().map_err(poisoned)?;
-        let existing = match boards.get(&board) {
+        boards.refuse_closed(&board)?;
+        // The board folder is made with its parents: never bring a deleted thread's folder back.
+        let has_thread = || layout.dir.parent().is_some_and(std::path::Path::is_dir);
+        if boards.was_deleted(&board) && !has_thread() {
+            return Err(BoardError::NotFound);
+        }
+        let existing = match boards.open.get(&board) {
             Some(handle) => Some(Arc::clone(handle)),
             None if layout.journal.is_file() => {
                 let handle = self.reopen(layout.clone(), owner)?;
-                boards.insert(board.clone(), Arc::clone(&handle));
+                boards.open.insert(board.clone(), Arc::clone(&handle));
                 Some(handle)
             }
             None => None,
@@ -506,7 +516,8 @@ impl BoardStore for FileBoardStore {
         let _ = handle.write_plan_file();
         let _ = handle.write_snapshot();
         let summary = handle.summary();
-        boards.insert(board, Arc::new(Mutex::new(handle)));
+        let handle = Arc::new(Mutex::new(handle));
+        boards.open.insert(board, handle);
         Ok(summary)
     }
 
@@ -644,7 +655,7 @@ impl BoardStore for FileBoardStore {
         let Ok(boards) = self.boards.lock() else {
             return;
         };
-        let handles: Vec<Shared> = boards.values().cloned().collect();
+        let handles: Vec<Shared> = boards.open.values().cloned().collect();
         drop(boards);
         for handle in handles {
             let Ok(mut board) = handle.lock() else {
@@ -742,7 +753,7 @@ impl BoardStore for FileBoardStore {
         if result.is_err() {
             // Drop the handle so the next use reopens the board and finishes or undoes the swap.
             if let Ok(mut boards) = self.boards.lock() {
-                boards.remove(board);
+                boards.open.remove(board);
             }
         }
         result

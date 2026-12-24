@@ -43,6 +43,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
@@ -80,6 +81,7 @@ import si.goat.mobile.features.inbox.LocalInboxBiometricAuthorizer
 import si.goat.mobile.features.library.memory.LibraryDestination
 import si.goat.mobile.features.library.memory.LibrarySearchState
 import si.goat.mobile.features.library.memory.LibraryTabHeaderTrailing
+import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.list.ThreadsInlineSearchRow
 import si.goat.mobile.features.settings.SettingsSuiteRoutes
 import si.goat.mobile.features.threads.list.ThreadsScreen
@@ -203,6 +205,15 @@ private fun WorkspaceContent(
         merge(coreClient.workspace.map { it.hosts }.distinctUntilChanged(), coreClient.newTaskCatalog).collect { navigator.followMachineIds() }
     }
 
+    // A link can open its thread before the bots of that computer are known.
+    navigator.linkedThread?.let { ref ->
+        LaunchedEffect(navigator, coreClient, ref) {
+            listOfNotNull(coreClient.workspace, (coreClient as? ThreadsListClient)?.threadsListMetadata).merge()
+                .first { navigation.botChatOf(ref) != null }
+            navigator.followBotChat()
+        }
+    }
+
     val librarySearch = remember(coreClient) { LibrarySearchState() }
     val threadsTabFilter by holder.threadsTabFilterState.filterFlow.collectAsStateWithLifecycle()
     val hooks = rememberLazyWorkspaceComposerHooks(
@@ -217,10 +228,10 @@ private fun WorkspaceContent(
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val openThread: (String) -> Unit = remember(navigator, coreClient, mainHandler) {
         { threadId: String ->
-            if (threadId.isNotBlank()) {
-                val route = GoatRoute.Thread(
-                    GoatThreadTarget.Existing(threadRefFor(threadId, coreClient.workspace.value)),
-                )
+            // An id that several computers have opens nothing: it would be a guess.
+            val ref = threadId.takeIf { it.isNotBlank() }?.let { placeThread(it, coreClient.workspace.value) }
+            if (ref != null) {
+                val route = GoatRoute.Thread(GoatThreadTarget.Existing(ref))
                 if (Looper.myLooper() == Looper.getMainLooper()) {
                     navigator.selectDetail(route)
                 } else {
