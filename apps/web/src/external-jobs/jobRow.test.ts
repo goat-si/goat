@@ -3,6 +3,7 @@ import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models"
 import { buildSidebarVirtualItems } from "../sidebar/ThreadSidebarVirtualList.tsx";
 import { canNestThread } from "../sidebar/threadParent.ts";
 import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
+import { machineNameOf, reasonOf } from "./jobActions.ts";
 import { jobCallbacks } from "./jobCallbacks.ts";
 import { withJobSummaries } from "./jobSummaries.ts";
 import { jobCardId, workingThreads, type ExternalJob, type JobCounts } from "./model.ts";
@@ -67,4 +68,13 @@ test("a job's row reaches no thread command", async () => {
   expect(Object.keys(props).filter((name) => props[name]!.mock.calls.length > 0)).toEqual(["onOpenJob", "onMarkThreadsRead"]);
   calls["onPin"]?.("t1");
   expect(props["onPin"]).toHaveBeenCalledTimes(1);
+});
+
+test("a thread on a machine that is away is named in the person's words", () => {
+  const text = "This host does not see the thread on 7f3a now, so it was not stopped. Try again when that machine is connected.";
+  expect(reasonOf(text)).toBe("Not connected now, so it was not stopped.");
+  expect(reasonOf("Something else.")).toBe("Something else.");
+  expect(machineNameOf({ nodeId: "7f3a", name: "7f3a" })).toBe("another machine");
+  expect(machineNameOf({ nodeId: "7f3a", name: "Mac Studio" })).toBe("Mac Studio");
+  expect(machineNameOf(undefined)).toBeNull();
 });

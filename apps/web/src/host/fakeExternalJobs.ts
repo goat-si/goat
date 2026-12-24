@@ -1,7 +1,7 @@
 // Demo external jobs (?fake=<scene>&demo=external-jobs and the tests), served as goat2-host does (external_jobs/1): the counts come
 // from the threads themselves, and a job's finished threads stay out of the card stream until the client asks for them by id.
 // seen keeps every job and lookup frame, so a test can prove what was asked and what never was.
-import type { ArtifactRecord, ClientFrame, ExternalJob, ExternalJobPullRequest, HostFrame, MachineRef, ThreadCard, ThreadCardPullRequest } from "@goat2/contracts-rs";
+import type { ArtifactRecord, ClientFrame, ExternalJob, ExternalJobPullRequest, HostFrame, MachineRef, ProjectCardPage, ThreadCard, ThreadCardPullRequest } from "@goat2/contracts-rs";
 import type { FakeThread, FakeWorld } from "./fake-host/types.ts";
 import { blankCard, item, line } from "./fake-host/helpers.ts";
 
@@ -24,7 +24,7 @@ export interface FakeJobsPort {
   readonly stop: (thread: FakeThread) => void;
   readonly read: (thread: FakeThread) => void;
 }
-type Seen = { readonly type: string; readonly jobId?: string; readonly completedCursor?: string; readonly state?: string; readonly archived?: boolean; readonly clientRequestId?: string; readonly cursor?: string; readonly projectPage?: { readonly kind: string; readonly query?: string; readonly threadIds?: readonly string[] } };
+type Seen = { readonly type: string; readonly jobId?: string; readonly completedCursor?: string; readonly state?: string; readonly archived?: boolean; readonly clientRequestId?: string; readonly cursor?: string; readonly projectPage?: { readonly kind: string; readonly parentThreadId?: string; readonly foldExternalJobs?: boolean; readonly foldDescendants?: boolean; readonly query?: string; readonly threadIds?: readonly string[] } };
 type Incoming = Seen & { readonly subId?: string; readonly reqId?: string };
 
 export const jobOfCard = (card: ThreadCard) => card.externalJobId;
@@ -46,9 +46,11 @@ export class FakeExternalJobs {
   readonly seen: Seen[] = [];
   /** Threads that a Stop does not reach, as on a machine that went offline. */
   readonly unreachable = new Set<string>();
+  /** A job's threads on machines this host does not see now: it holds no card of them. */
+  readonly away = new Map<string, ReadonlyArray<{ readonly threadId: string; readonly machine: MachineRef }>>();
   private readonly archived = new Set<string>();
   private readonly subs = new Set<string>();
-  private queued = false;
+  private readonly changed = new Set<string>();
   /** Card reads: their answers are no change of a job. */
   private readonly reads = new Set<string>();
   readonly jobs: ReadonlyArray<FakeJob>;
@@ -58,9 +60,10 @@ export class FakeExternalJobs {
     this.port = port;
     this.jobs = jobs;
     port.onFrame((frame) => {
-      if (frame.type !== "card_changed" || jobOfCard(frame.card) === undefined || this.queued || this.reads.has(frame.subId)) return;
-      this.queued = true;
-      queueMicrotask(() => { this.queued = false; for (const subId of this.subs) this.emitJobs(subId, this.jobs.map((job) => job.id)); });
+      const jobId = frame.type === "card_changed" && !this.reads.has(frame.subId) ? jobOfCard(frame.card) : undefined;
+      if (jobId === undefined) return;
+      if (this.changed.size === 0) queueMicrotask(() => { const changed = [...this.changed]; this.changed.clear(); for (const subId of this.subs) this.emitJobs(subId, changed); });
+      this.changed.add(jobId);
     });
   }
 
@@ -71,9 +74,10 @@ export class FakeExternalJobs {
   private wire(job: FakeJob): ExternalJob {
     const cards = this.threads(job.id).map((thread) => thread.card);
     const count = (test: (card: ThreadCard) => boolean) => cards.filter(test).length;
+    const away = this.away.get(job.id)?.length ?? 0;
     return wireJob(job.id, {
       title: job.title, originClient: { ...job.client, transport: "mcp" }, ...(this.archived.has(job.id) ? { archivedAt: "2026-12-24T09:00:00.000Z" } : {}), repo: "github.com/goat-si/goat", ...(job.projectId ? { projectId: job.projectId } : {}), ...(job.branch ? { branch: job.branch } : {}),
-      createdAt: cards.at(-1)?.updatedAt ?? "", updatedAt: cards[0]?.updatedAt ?? "", totalThreads: cards.length,
+      createdAt: cards.at(-1)?.updatedAt ?? "", updatedAt: cards[0]?.updatedAt ?? "", totalThreads: cards.length + away, ...(away > 0 ? { unavailableThreads: away } : {}),
       runningThreads: count(runs), needsYouThreads: count(asks), doneThreads: count((card) => !active(card) && card.status !== "failed"),
       failedThreads: count((card) => card.status === "failed"), unreadThreads: count((card) => card.unread === true),
       prCount: job.pullRequests?.length ?? 0, artifactCount: job.artifacts?.length ?? 0,
@@ -89,8 +93,22 @@ export class FakeExternalJobs {
     this.port.emit({ type: "external_jobs", subId, active: open, activeTotal: open.length, pastTotal: this.finished("past").length, archivedTotal: this.finished("archived").length, changedJobIds });
   }
 
-  /** The host folds a job's quiet threads out of the card pages. */
-  hides(card: ThreadCard) { return jobOfCard(card) !== undefined && !active(card); }
+  /** The host folds a job's quiet threads, and the quiet threads that another thread launched, out of a subscription that asks for it. */
+  hides(card: ThreadCard, page: object | undefined) {
+    const { foldExternalJobs, foldDescendants } = (page ?? {}) as NonNullable<Seen["projectPage"]>;
+    return !active(card) && ((foldExternalJobs === true && jobOfCard(card) !== undefined) || (foldDescendants === true && card.launchedBy != null));
+  }
+
+  private heldUnder(threadId: string) { return Object.values(this.port.world.threads).map((thread) => thread.card).filter((card) => card.launchedBy?.threadId === threadId && !active(card)); }
+
+  /** One page for each launcher whose threads that subscription holds back. */
+  heldPages(page: object | undefined): ProjectCardPage[] {
+    if ((page as Seen["projectPage"])?.foldDescendants !== true) return [];
+    return Object.values(this.port.world.threads).flatMap(({ card }) => {
+      const { length } = this.heldUnder(card.id);
+      return length > 0 && jobOfCard(card) !== undefined ? [{ projectId: null, parentThreadId: card.id, before: "held-0", totalCount: length, remaining: length }] : [];
+    });
+  }
 
   /** Whether the frame was about external jobs, and answered. */
   take(sent: ClientFrame): boolean {
@@ -104,9 +122,17 @@ export class FakeExternalJobs {
         return true;
       }
       if (frame.type === "unsubscribe") return this.subs.delete(subId);
-      if (frame.type !== "subscribe_cards" || (frame.projectPage?.kind !== "lookup" && frame.projectPage?.kind !== "search")) return false;
+      if (frame.type !== "subscribe_cards" || !["lookup", "search", "children"].includes(frame.projectPage?.kind ?? "")) return false;
       this.seen.push(frame);
-      const { threadIds = [], query } = frame.projectPage;
+      const parent = frame.projectPage?.parentThreadId;
+      if (parent !== undefined) {
+        const held = this.heldUnder(parent);
+        this.reads.add(subId);
+        for (const card of held) this.port.emit({ type: "card_changed", subId, card });
+        this.port.emit({ type: "card_page", subId, pages: [{ projectId: null, parentThreadId: parent, before: null, totalCount: held.length, remaining: 0 }] });
+        return true;
+      }
+      const { threadIds = [], query } = frame.projectPage ?? {};
       const found = query === undefined ? threadIds.map((id) => this.port.world.threads[id]?.card)
         : Object.values(this.port.world.threads).map((thread) => thread.card).filter((card) => card.title.toLowerCase().includes(query.toLowerCase()));
       this.reads.add(subId);
@@ -125,7 +151,8 @@ export class FakeExternalJobs {
     const answer = (value: object) => this.port.emit({ type: "command_result", reqId, ok: true, value } as unknown as HostFrame);
     if (frame.type === "external_job_list") {
       const found = this.finished(frame.state);
-      answer({ externalJobList: { jobs: found.map((job) => this.wire(job)), total: found.length } });
+      const from = Number(frame.cursor ?? 0);
+      answer({ externalJobList: { jobs: found.slice(from, from + PAGE).map((job) => this.wire(job)), total: found.length, ...(found.length > from + PAGE ? { nextCursor: String(from + PAGE) } : {}) } });
       return true;
     }
     const job = this.jobs.find((entry) => entry.id === frame.jobId);
@@ -156,7 +183,10 @@ export class FakeExternalJobs {
     const targets = threads.filter(({ card }) => (stopping ? runs(card) : card.unread === true));
     const failed = targets.filter(({ card }) => this.unreachable.has(card.id));
     for (const thread of targets) if (!failed.includes(thread)) (stopping ? this.port.stop : this.port.read)(thread);
-    answer({ externalJobAction: { jobId: job.id, affected: targets.length - failed.length, failed: failed.map(({ card }) => ({ threadId: card.id, ...(card.machine ? { machine: card.machine } : {}), message: "The computer did not answer." })) } });
+    answer({ externalJobAction: { jobId: job.id, affected: targets.length - failed.length, failed: [
+      ...failed.map(({ card }) => ({ threadId: card.id, ...(card.machine ? { machine: card.machine } : {}), message: "The computer did not answer." })),
+      ...(stopping ? this.away.get(job.id) ?? [] : []).map(({ threadId, machine }) => ({ threadId, machine, message: "This host does not see the thread on " + machine.name + " now, so it was not stopped. Try again when that machine is connected." })),
+    ] } });
     return true;
   }
 }
@@ -166,10 +196,10 @@ const DONE = ["List every caller of the old billing API", "Read the new API's li
 /** Adds the demo jobs' threads to the world: one active job, one that only waits, and two that finished. */
 export function withExternalJobs(world: FakeWorld, now: Date): ReadonlyArray<FakeJob> {
   const minutesAgo = (minutes: number) => new Date(now.getTime() - minutes * 60_000).toISOString();
-  const add = (jobId: string, id: string, title: string, minutes: number, more: Partial<ThreadCard>, lines: FakeThread["lines"] = []) => {
+  const add = (jobId: string | undefined, id: string, title: string, minutes: number, more: Partial<ThreadCard>, lines: FakeThread["lines"] = []) => {
     const at = minutesAgo(minutes);
     const base = blankCard(id, "user", title, at, { botId: null, parent: null, model: "gpt-6.1-sol", cwd: "/Users/jun/code/goat", projectId: "goat" });
-    const card = { ...base, latestAnswerExcerpt: "Done. The tests pass.", appliedSeq: lines.length + 1, ...more, externalJobId: jobId } as ThreadCard;
+    const card = { ...base, latestAnswerExcerpt: "Done. The tests pass.", appliedSeq: lines.length + 1, ...more, ...(jobId === undefined ? {} : { externalJobId: jobId }) } as ThreadCard;
     world.threads[id] = { card, lines: [line(1, at, { type: "thread.created", kind: card.kind, title, projectId: card.projectId, botId: null, parent: null, engine: card.engine, followUpMode: card.followUpMode }), ...lines] };
   };
   const running = (runId: string, minutes: number, excerpt: string, machine?: MachineRef): Partial<ThreadCard> =>
@@ -185,6 +215,9 @@ export function withExternalJobs(world: FakeWorld, now: Date): ReadonlyArray<Fak
     ] }), status: "waiting" } }),
     line(4, minutesAgo(1), { type: "request.opened", requestId: "req-xj-3", runId: "run-xj-3", itemId: "it-xj-3", kind: "question", summary: "Which currency should old invoices use?" }),
   ]);
+  // What one of the job's threads launched: the host holds these back too (launch_pages/3).
+  const launchedBy = { kind: "launch", via: "thread_launch", threadId: "xj-search", environmentId: null, environmentLabel: null, threadTitle: null } as const;
+  for (const [i, title] of ["Try the filters on old data", "Compare the sort order"].entries()) add(undefined, "held-" + i, title, 7 + i, { launchedBy });
   for (let i = 0; i < 30; i++) {
     const title = (DONE[i % DONE.length] ?? "") + (i < DONE.length ? "" : " (" + (Math.floor(i / DONE.length) + 1) + ")");
     add("job-billing", "xj-done-" + i, title, 15 + i * 7, { ...(i < 2 ? { unread: true } : {}), ...(i === 1 ? { machine: STUDIO } : {}) });

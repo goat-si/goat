@@ -1,5 +1,6 @@
 // What a person can do with a job, from its row, its row menu and its own view. One call per job: the host walks the threads.
 import type { ContextMenuItem } from "@goat2/contracts";
+import type { MachineRef } from "@goat2/contracts-rs";
 import { confirmWithDialogFallback } from "../confirmDialog.ts";
 import { showContextMenuFallback } from "../contextMenuFallback.ts";
 import { shortcutActionToast } from "../surfaces.ts";
@@ -25,17 +26,24 @@ export const readJobThreadsNow = (client: JobsHost, jobId: string): Promise<JobO
 /** Puts a finished job away, or back with the past ones. Its threads stay as they are. */
 export const archiveJob = (client: JobsHost, job: ExternalJob): Promise<JobOutcome> => act(client, job.id, job.archived ? "unarchive" : "archive");
 
-/** Asks first. A person who says no gets no message. */
-export async function stopJob(client: JobsHost, job: ExternalJob): Promise<JobOutcome> {
+/** Asks first. A person who says no gets no message. again: a stop that left threads out is repeated, also when none is known to run. */
+export async function stopJob(client: JobsHost, job: ExternalJob, again = false): Promise<JobOutcome> {
   const { running } = job.counts;
   const question = webT(running === 1 ? "externalJobs.stop.askOne" : "externalJobs.stop.ask", { count: running, title: job.title });
-  if (running === 0 || !(await confirmWithDialogFallback(question, { variant: "destructive" }))) return { ok: false, message: null, failed: [] };
+  if (running === 0 ? !again : !(await confirmWithDialogFallback(question, { variant: "destructive" }))) return { ok: false, message: null, failed: [] };
   return act(client, job.id, "stop");
 }
 
+const UNSEEN = /^This host does not see the thread on [\s\S]+ now, so it was not stopped\./;
+/** Why a thread was not reached. The host names the machine in the one for a machine that is away, and so does the place that shows it. */
+export const reasonOf = (message: string): string => (UNSEEN.test(message) ? webT("externalJobs.unseen") : localizeHostError(message));
+/** A host that never met the machine sends its id as the name. */
+export const machineNameOf = (machine: MachineRef | undefined): string | null =>
+  machine === undefined ? null : machine.name === machine.nodeId ? webT("externalJobs.otherMachine") : machine.name;
+
 /** From the sidebar, where the row has no place for a message. */
 function announced(outcome: JobOutcome): boolean {
-  const reasons = new Set(outcome.failed.map(({ machine, message }) => (machine ? machine.name + ": " : "") + localizeHostError(message)));
+  const reasons = new Set(outcome.failed.map(({ machine, message }) => [machineNameOf(machine), reasonOf(message)].filter(Boolean).join(": ")));
   if (outcome.message !== null) shortcutActionToast("error", [outcome.message, ...[...reasons].slice(0, 3)].join(" "));
   return outcome.ok;
 }

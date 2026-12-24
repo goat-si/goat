@@ -576,7 +576,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.artifacts !== null ? { artifacts: true, remoteArtifacts: true } : {}),
       ...(this.fleetUsageMachines !== null ? { fleetUsage: true } : {}),
       ...(this.cloudAgents !== null ? { cloudAgents: true } : {}),
-      ...(this.externalJobs !== null ? { externalJobs: true } : {}),
+      ...(this.externalJobs !== null ? { externalJobs: true, launchPages: true, crossMachineLaunchPages: true, descendantPages: true } : {}),
       ...(this.threadGroups !== null ? { threadGroups: true } : {}),
       ...(this.remoteUsageLedgers !== null ? { remoteUsageLedger: true } : {}),
       multiFolderThreads: true,

@@ -21,6 +21,7 @@
   "externalJobs.open": "Abrir trabajo",
   "externalJobs.openThread": "Abrir hilo",
   "externalJobs.origin": "{client} · Trabajo MCP",
+  "externalJobs.otherMachine": "otro equipo",
   "externalJobs.outputs": "Resultados",
   "externalJobs.past": "Trabajos externos anteriores · {count}",
   "externalJobs.read.partly": "Hilos que no se pudieron marcar como leídos: {count}.",
@@ -34,6 +35,7 @@
   "externalJobs.threadOn": "Hilo en {machine}",
   "externalJobs.unarchive": "Desarchivar",
   "externalJobs.unavailable": "{count} en un equipo sin conexión",
+  "externalJobs.unseen": "Ahora no está conectado, así que no se detuvo.",
   "externalJobs.unsupported.help": "Actualiza GOAT en el equipo conectado y vuelve a abrir el trabajo.",
   "externalJobs.unsupported.title": "Los trabajos externos no están disponibles",
   "externalJobs.working": "Trabajando"

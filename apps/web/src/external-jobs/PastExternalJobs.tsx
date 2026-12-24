@@ -24,20 +24,20 @@ export function PastExternalJobs(props: Props) {
   const [archivedOpen, setArchivedOpen] = useState(false);
   if (!client || pastCount + archivedCount === 0) return null;
   return (
-    <div data-past-external-jobs="" className="mx-0.5 flex max-h-72 min-h-0 shrink-0 flex-col overflow-y-auto px-1">
+    <div data-past-external-jobs="" className="mx-0.5 flex max-h-72 min-h-0 shrink-0 flex-col overflow-y-auto px-1 pb-1">
       {pastCount > 0 ? <Fold {...props} key="past" client={client} kind="past" count={pastCount} open={pastOpen} onOpenChange={setPastOpen} /> : null}
-      {archivedCount > 0 && (pastOpen || pastCount === 0) ? <Fold {...props} key="archived" client={client} kind="archived" count={archivedCount} open={archivedOpen} onOpenChange={setArchivedOpen} /> : null}
+      {archivedCount > 0 && (pastOpen || pastCount === 0) ? <Fold {...props} key="archived" nested={pastCount > 0} client={client} kind="archived" count={archivedCount} open={archivedOpen} onOpenChange={setArchivedOpen} /> : null}
     </div>
   );
 }
 
-function Fold({ client, openJobId, onOpenJob, kind, count, open, onOpenChange }: Props & { readonly client: JobsHost; readonly kind: JobListKind; readonly count: number; readonly open: boolean; readonly onOpenChange: (open: boolean) => void }) {
+function Fold({ client, openJobId, onOpenJob, kind, count, open, nested = false, onOpenChange }: Props & { readonly nested?: boolean; readonly client: JobsHost; readonly kind: JobListKind; readonly count: number; readonly open: boolean; readonly onOpenChange: (open: boolean) => void }) {
   const t = useWebT();
   const pages = useJobList(client, kind, open);
   const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
   const label = t(kind === "past" ? "externalJobs.past" : "externalJobs.archived", { count });
   return (
-    <section aria-label={label} className="flex shrink-0 flex-col">
+    <section aria-label={label} className={cn("flex shrink-0 flex-col", nested && "pl-3")}>
       <button type="button" data-external-jobs-toggle={kind} aria-expanded={open} onClick={() => onOpenChange(!open)} className={LINE}>
         <Chevron aria-hidden className="size-3.5 shrink-0 opacity-75" /><span className="truncate tabular-nums">{label}</span>
       </button>
@@ -59,7 +59,7 @@ function Fold({ client, openJobId, onOpenJob, kind, count, open, onOpenChange }:
           ))}
           {pages.loading || pages.error !== null || pages.next !== null ? (
             <li className="list-none">
-              <button type="button" data-external-jobs-more={kind} disabled={pages.loading} onClick={() => void loadJobList(client, kind, pages.next !== null)} className={LINE}>
+              <button type="button" data-external-jobs-more={kind} disabled={pages.loading} onClick={() => void loadJobList(client, kind, pages.error === null || pages.failedMore)} className={LINE}>
                 <span className="truncate">{pages.loading ? t("externalJobs.loadingJobs") : pages.error !== null ? pages.error + " " + t("externalJobs.retry") : t("externalJobs.more")}</span>
               </button>
             </li>

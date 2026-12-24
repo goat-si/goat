@@ -21,6 +21,7 @@
   "externalJobs.open": "Ouvrir la tâche",
   "externalJobs.openThread": "Ouvrir le fil",
   "externalJobs.origin": "{client} · Tâche MCP",
+  "externalJobs.otherMachine": "une autre machine",
   "externalJobs.outputs": "Résultats",
   "externalJobs.past": "Tâches externes passées · {count}",
   "externalJobs.read.partly": "Fils qui n’ont pas pu être marqués comme lus : {count}.",
@@ -34,6 +35,7 @@
   "externalJobs.threadOn": "Fil sur {machine}",
   "externalJobs.unarchive": "Désarchiver",
   "externalJobs.unavailable": "{count} sur une machine hors ligne",
+  "externalJobs.unseen": "Non connecté pour le moment, il n’a donc pas été arrêté.",
   "externalJobs.unsupported.help": "Mettez GOAT à jour sur l’ordinateur connecté, puis rouvrez la tâche.",
   "externalJobs.unsupported.title": "Les tâches externes ne sont pas disponibles",
   "externalJobs.working": "Au travail"

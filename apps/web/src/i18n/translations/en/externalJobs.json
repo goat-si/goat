@@ -21,6 +21,7 @@
   "externalJobs.open": "Open job",
   "externalJobs.openThread": "Open thread",
   "externalJobs.origin": "{client} · MCP job",
+  "externalJobs.otherMachine": "another machine",
   "externalJobs.outputs": "Outputs",
   "externalJobs.past": "Past external jobs · {count}",
   "externalJobs.read.partly": "Threads that could not be marked read: {count}.",
@@ -34,6 +35,7 @@
   "externalJobs.threadOn": "Thread on {machine}",
   "externalJobs.unarchive": "Unarchive",
   "externalJobs.unavailable": "{count} on a machine that is offline",
+  "externalJobs.unseen": "Not connected now, so it was not stopped.",
   "externalJobs.unsupported.help": "Update GOAT on the computer you are connected to, then open the job again.",
   "externalJobs.unsupported.title": "External jobs are not available",
   "externalJobs.working": "Working"

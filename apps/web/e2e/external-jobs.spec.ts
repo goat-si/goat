@@ -6,7 +6,7 @@ import { lowContrastText } from "./testing/contrast.ts";
 // which keeps every job and card request it answered. GOAT2_SHOT_DIR keeps the screenshots.
 const shotDir = process.env.GOAT2_SHOT_DIR;
 interface Seen { readonly type: string; readonly jobId?: string; readonly completedCursor?: string; readonly projectPage?: { readonly threadIds?: readonly string[] } }
-interface Fake { readonly received: ReadonlyArray<{ readonly type: string }>; readonly externalJobs: { readonly seen: Seen[]; readonly unreachable: Set<string> } }
+interface Fake { readonly received: ReadonlyArray<{ readonly type: string }>; readonly externalJobs: { readonly seen: Seen[]; readonly unreachable: Set<string>; readonly away: Map<string, object[]> } }
 
 const seen = (page: Page) => page.evaluate(() => (window as unknown as { __goat2Fake: Fake }).__goat2Fake.externalJobs.seen);
 const requests = async (page: Page) => (await seen(page)).map((frame) => frame.type).filter((type) => type !== "subscribe_external_jobs" && type !== "subscribe_cards");
@@ -100,6 +100,55 @@ test("a job has no thread composer, and no frame names it as a thread", async ({
   expect(sent).not.toContain("external-job:");
   await done();
 });
+
+test("Enter on a job in the search opens the job", async ({ browser }) => {
+  const { page, done } = await open(browser);
+  const search = page.locator('input[aria-label="Search threads"]');
+  await search.fill("Check the docs for dead links");
+  await expect(page.getByRole("option", { name: /^Check the docs for dead links/ })).toBeVisible();
+  await search.press("Enter");
+  await expect(view(page, "job-docs")).toBeVisible();
+  await expect(page.locator("[data-chat-composer-form], [data-goat2-composer]")).toHaveCount(0);
+  expect(await page.evaluate(() => JSON.stringify((window as unknown as { __goat2Fake: Fake }).__goat2Fake.received))).not.toContain("external-job:");
+  await done();
+});
+
+test("a stop can be tried again while a thread on a machine that is away was left out", async ({ browser }) => {
+  const { page, done } = await open(browser);
+  await page.evaluate(() => { (window as unknown as { __goat2Fake: Fake }).__goat2Fake.externalJobs.away.set("job-docs", [{ threadId: "far", machine: { nodeId: "node-far", name: "Mac mini" } }]); });
+  await row(page, "job-docs").locator("[data-sidebar-row]").first().click();
+  const job = view(page, "job-docs");
+  await job.locator("[data-job-stop]").click();
+  await page.getByRole("alertdialog").getByRole("button").last().click();
+  await expect(job.locator("[data-job-failed-thread]")).toHaveText("Thread on Mac miniNot connected now, so it was not stopped.");
+  await expect(row(page, "job-docs")).toHaveCount(0);
+  await expect(job.locator("[data-job-archive]")).toHaveCount(0);
+  await expect(job.locator("[data-job-stop]")).toBeEnabled();
+  await page.evaluate(() => { (window as unknown as { __goat2Fake: Fake }).__goat2Fake.externalJobs.away.clear(); });
+  await job.locator("[data-job-stop]").click();
+  await expect(job.locator("[data-job-problem]")).toHaveCount(0);
+  await expect(job.locator("[data-job-archive]")).toBeVisible();
+  await done();
+});
+
+for (const list of ["fake=machine-picker&demo=external-jobs", "fake=many-threads&demo=external-jobs"]) {
+  test("threads that a job's thread launched stay held until its own bar opens " + list.split("&")[0], async ({ browser }) => {
+    const { page, done } = await open(browser, "light", list);
+    const initial = await page.evaluate(() => (window as unknown as { __goat2Fake: { received: ReadonlyArray<{ type: string; projectPage?: { kind: string } }> } }).__goat2Fake.received.filter((frame) => frame.projectPage?.kind === "initial").at(-1)?.projectPage);
+    expect(initial).toMatchObject({ foldDescendants: true, foldExternalJobs: true });
+    await row(page, "job-billing").locator("button[aria-expanded]").first().click();
+    const lead = page.locator('[data-thread-item$=":xj-search"]');
+    await expect(lead).toBeVisible();
+    // The job counts its own threads. The held ones are counted under the thread that launched them, and not in "+N more".
+    await expect(row(page, "job-billing")).toContainText("33 threads · 2 running");
+    const bar = page.getByRole("button", { name: /^Launched threads: 2 threads/ }).first();
+    await expect(bar).toBeVisible();
+    await expect(page.locator('[data-thread-item*=":held-"]')).toHaveCount(0);
+    await bar.click();
+    await expect(page.locator('[data-thread-item*=":held-"]')).toHaveCount(2);
+    await done();
+  });
+}
 
 test("answering, paging and reading from the job", async ({ browser }) => {
   const { page, done } = await open(browser);

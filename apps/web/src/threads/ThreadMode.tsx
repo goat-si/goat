@@ -35,6 +35,7 @@ import { BotCodingFold } from "./BotCodingFold.tsx";
 import { useBotCodingFoldKeys } from "./useBotCodingFoldKeys.ts";
 import { panelKeyOf, type UiState } from "../ui-state/uiState.ts";
 import { JobMissionControlSlot, jobPullRequestSource } from "../external-jobs/jobSlots.tsx";
+import { jobIdOfCard } from "../external-jobs/model.ts";
 import { useKnownJob } from "../external-jobs/jobsStore.ts";
 import { RootErrorBoundary } from "../components/RootErrorBoundary.tsx";
 import { replaceNextThreadRedirect } from "../ui-state/history.ts";
@@ -522,7 +523,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           projects={hostProjects.projects}
           projectsUnavailable={hostProjects.unavailable}
           onNewThread={() => { beginNewThreadDraft({ intent: "default" }); setUi({ threadId: null }); if (sidebarOverlay) onDismissOverlay?.(); }}
-          onOpenThread={open}
+          onOpenThread={(key) => { const found = jobIdOfCard(key); if (found === null) open(key); else openJob(found); }}
           quickTerminal={mux.quickTerminalButton}
         />
       </V1Boundary>

@@ -21,6 +21,7 @@
   "externalJobs.open": "ジョブを開く",
   "externalJobs.openThread": "スレッドを開く",
   "externalJobs.origin": "{client} · MCP ジョブ",
+  "externalJobs.otherMachine": "別のマシン",
   "externalJobs.outputs": "成果物",
   "externalJobs.past": "過去の外部ジョブ · {count}",
   "externalJobs.read.partly": "{count} 件のスレッドを既読にできませんでした。",
@@ -34,6 +35,7 @@
   "externalJobs.threadOn": "{machine} のスレッド",
   "externalJobs.unarchive": "アーカイブを解除",
   "externalJobs.unavailable": "オフラインのマシンに {count} 件",
+  "externalJobs.unseen": "現在接続されていないため、停止できませんでした。",
   "externalJobs.unsupported.help": "接続先のコンピューターの GOAT を更新してから、もう一度開いてください。",
   "externalJobs.unsupported.title": "外部ジョブを表示できません",
   "externalJobs.working": "作業中"

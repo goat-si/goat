@@ -21,6 +21,7 @@
   "externalJobs.open": "Auftrag öffnen",
   "externalJobs.openThread": "Thread öffnen",
   "externalJobs.origin": "{client} · MCP-Auftrag",
+  "externalJobs.otherMachine": "einem anderen Gerät",
   "externalJobs.outputs": "Ergebnisse",
   "externalJobs.past": "Frühere externe Aufträge · {count}",
   "externalJobs.read.partly": "Threads, die nicht als gelesen markiert werden konnten: {count}.",
@@ -34,6 +35,7 @@
   "externalJobs.threadOn": "Thread auf {machine}",
   "externalJobs.unarchive": "Archivierung aufheben",
   "externalJobs.unavailable": "{count} auf einem Gerät, das offline ist",
+  "externalJobs.unseen": "Derzeit nicht verbunden, daher nicht gestoppt.",
   "externalJobs.unsupported.help": "Aktualisiere GOAT auf dem verbundenen Computer und öffne den Auftrag erneut.",
   "externalJobs.unsupported.title": "Externe Aufträge sind nicht verfügbar",
   "externalJobs.working": "In Arbeit"

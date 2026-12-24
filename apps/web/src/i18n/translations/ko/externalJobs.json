@@ -21,6 +21,7 @@
   "externalJobs.open": "작업 열기",
   "externalJobs.openThread": "스레드 열기",
   "externalJobs.origin": "{client} · MCP 작업",
+  "externalJobs.otherMachine": "다른 기기",
   "externalJobs.outputs": "결과물",
   "externalJobs.past": "지난 외부 작업 · {count}",
   "externalJobs.read.partly": "스레드 {count}개를 읽음으로 표시하지 못했습니다.",
@@ -34,6 +35,7 @@
   "externalJobs.threadOn": "{machine}의 스레드",
   "externalJobs.unarchive": "보관 해제",
   "externalJobs.unavailable": "오프라인 기기에 {count}개",
+  "externalJobs.unseen": "지금 연결되어 있지 않아 중지하지 못했습니다.",
   "externalJobs.unsupported.help": "연결된 컴퓨터의 GOAT를 업데이트한 뒤 다시 열어 주세요.",
   "externalJobs.unsupported.title": "외부 작업을 볼 수 없습니다",
   "externalJobs.working": "작업 중"

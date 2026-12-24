@@ -14,12 +14,11 @@ import { useOpenPrLink } from "../forge/openPullRequestLink.ts";
 import { useHostSelector, useThread } from "../host/HostProvider.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 import "../i18n/groups/externalJobs.ts";
-import { localizeHostError } from "../i18n/hostErrors.ts";
 import { useWebT } from "../i18n/index.ts";
 import { openArtifactInThreadPanel } from "../rightPanel/artifactPanel.ts";
 import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { JobClientIcon } from "./JobClientIcon.tsx";
-import { archiveJob, readJobThreadsNow, stopJob, type JobOutcome } from "./jobActions.ts";
+import { archiveJob, machineNameOf, readJobThreadsNow, reasonOf, stopJob, type JobOutcome } from "./jobActions.ts";
 import { loadJob, loadMoreThreads, useJobs, useJobsServed, useJobThreads, type JobsHost } from "./jobsStore.ts";
 import { hasFinished, jobCardId, workingThreads, type ExternalJob, type JobArtifact, type JobPullRequest } from "./model.ts";
 
@@ -133,9 +132,9 @@ function FailedThreads({ failed, onOpenThread }: { readonly failed: ReadonlyArra
         const [key, title] = [keys[i] ?? "", titles[i] ?? null];
         return (
           <li key={key} data-job-failed-thread={key} className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs">
-            {title === null ? <span className="text-foreground">{t("externalJobs.threadOn", { machine: machine?.name ?? here })}</span>
+            {title === null ? <span className="text-foreground">{t("externalJobs.threadOn", { machine: machineNameOf(machine) ?? here })}</span>
               : <button type="button" dir="auto" onClick={() => onOpenThread(key)} className={LINK + " max-w-full truncate rounded-(--radius-control) text-left text-foreground hover:underline"}>{title}</button>}
-            <span className="min-w-0 text-muted-foreground">{[title === null ? null : machine?.name, localizeHostError(message)].filter(Boolean).join(" · ")}</span>
+            <span className="min-w-0 text-muted-foreground">{[title === null ? null : machineNameOf(machine), reasonOf(message)].filter(Boolean).join(" · ")}</span>
           </li>
         );
       })}
@@ -148,11 +147,13 @@ function Header({ client, job, projectName, onOpenThread }: { readonly client: J
   const [busy, setBusy] = useState(false);
   /** What the last action could not do. It stays here, beside the button to press again. */
   const [problem, setProblem] = useState<JobOutcome | null>(null);
+  /** The last stop left threads out: Stop stays to try again, also when no other thread runs. */
+  const [unstopped, setUnstopped] = useState(false);
   const { counts } = job;
-  const act = (run: () => Promise<JobOutcome>) => {
+  const act = (run: () => Promise<JobOutcome>, stopping = false) => {
     setBusy(true);
     setProblem(null);
-    void run().then((outcome) => setProblem(outcome.message === null ? null : outcome)).finally(() => setBusy(false));
+    void run().then((outcome) => { setProblem(outcome.message === null ? null : outcome); setUnstopped(stopping && outcome.failed.length > 0); }).finally(() => setBusy(false));
   };
   const working = workingThreads(counts);
   const status = [
@@ -177,9 +178,9 @@ function Header({ client, job, projectName, onOpenThread }: { readonly client: J
       </div>
       <div className="flex shrink-0 items-center gap-2">
         <Button variant="outline" size="compact" data-job-mark-read="" disabled={busy || counts.unread === 0} onClick={() => act(() => readJobThreadsNow(client, job.id))}>{t("externalJobs.markRead")}</Button>
-        {hasFinished(job)
+        {hasFinished(job) && !unstopped
           ? <Button variant="outline" size="compact" data-job-archive="" disabled={busy} onClick={() => act(() => archiveJob(client, job))}>{t(job.archived ? "externalJobs.unarchive" : "externalJobs.archive")}</Button>
-          : <Button variant="outline" size="compact" data-job-stop="" disabled={busy || counts.running === 0} onClick={() => act(() => stopJob(client, job))}>{t("externalJobs.stop")}</Button>}
+          : <Button variant="outline" size="compact" data-job-stop="" disabled={busy || (counts.running === 0 && !unstopped)} onClick={() => act(() => stopJob(client, job, unstopped), true)}>{t("externalJobs.stop")}</Button>}
       </div>
     </header>
   );

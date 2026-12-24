@@ -21,6 +21,7 @@
   "externalJobs.open": "Abrir trabalho",
   "externalJobs.openThread": "Abrir conversa",
   "externalJobs.origin": "{client} · Trabalho MCP",
+  "externalJobs.otherMachine": "outra máquina",
   "externalJobs.outputs": "Resultados",
   "externalJobs.past": "Trabalhos externos anteriores · {count}",
   "externalJobs.read.partly": "Conversas que não puderam ser marcadas como lidas: {count}.",
@@ -34,6 +35,7 @@
   "externalJobs.threadOn": "Conversa em {machine}",
   "externalJobs.unarchive": "Desarquivar",
   "externalJobs.unavailable": "{count} em uma máquina offline",
+  "externalJobs.unseen": "Sem conexão agora, por isso não parou.",
   "externalJobs.unsupported.help": "Atualize o GOAT no computador conectado e abra o trabalho novamente.",
   "externalJobs.unsupported.title": "Trabalhos externos não estão disponíveis",
   "externalJobs.working": "Trabalhando"

@@ -93,3 +93,20 @@ test("what a finished job's thread launched goes with it, and one thread that st
   expect(Object.keys(createJobCards()(working, state([]), plain)).sort()).toEqual(["child", "grandchild", "lead", "other"]);
   expect(Object.keys(createJobCards()(quiet, state([]), { ...plain, openThreadId: "child" })).sort()).toEqual(["child", "lead", "other"]);
 });
+
+test("an unread result under a finished job stays with its launcher, and a row of its own neither goes nor brings its launcher back", () => {
+  const under = (threadId: string, more: Partial<ThreadCard> = {}) => ({ launchedBy: { kind: "launch", threadId, environmentId: null, environmentLabel: null, threadTitle: null } as const, ...more });
+  const keys = (...cards: ThreadCard[]) => Object.keys(createJobCards()(map(...cards), state([]), plain)).sort();
+  const lead = card("lead", { externalJobId: "old" });
+  expect(keys(lead, card("result", under("lead", { unread: true })), card("read", under("lead")))).toEqual(["lead", "result"]);
+  // Not settled under a settled launcher: the list gives it its own row, so its launcher can go.
+  expect(keys(card("lead", { externalJobId: "old", settledOverride: "settled" }), card("result", under("lead")))).toEqual(["result"]);
+  expect(keys(lead, card("pin", under("lead", { pinnedAt: AT })), card("out", under("lead", { organizedParentThreadId: null })))).toEqual(["out", "pin"]);
+});
+
+test("a very long chain of launches is placed at once", () => {
+  const chain = Array.from({ length: 5000 }, (_, i) => card("c" + i, i === 0 ? { externalJobId: "old" } : { launchedBy: { kind: "launch", threadId: "c" + (i - 1), environmentId: null, environmentLabel: null, threadTitle: null } }));
+  const began = performance.now();
+  expect(Object.keys(createJobCards()(map(...chain), state([]), plain))).toEqual([]);
+  expect(performance.now() - began).toBeLessThan(2000);
+});

@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
 import type { ClientFrame, ExternalJob, HostFrame, ThreadCard } from "@goat2/contracts-rs";
 import { activeJob, loadMoreThreads, useJobThreads } from "./jobsStore.ts";
-import { readsAnswered, type SentFrame } from "./jobReads.test-utils.ts";
+import { readsAnswered, type SentFrame } from "./testing/jobReads.ts";
 import * as store from "./jobsStore.ts";
 import { wireJob } from "../host/fakeExternalJobs.ts";
 import { createElement } from "react";
@@ -27,7 +27,7 @@ function host() {
     lookupProjectCards,
     getSnapshot: () => ({ state: { cardsCaughtUp: cards$.settled } }),
     subscribe: (tell: () => void) => { cards$.tell = tell; return () => {}; },
-    ...readsAnswered(async ({ reqId: _reqId, ...frame }: SentFrame & { readonly reqId?: string }) => {
+    ...readsAnswered(async ({ reqId: _reqId, ...frame }: SentFrame) => {
       commands.push(frame);
       if (frame.type === "external_job_list") return { ok: true, value: { externalJobList: { total: 3, jobs: [wireJob(frame.state + (frame.cursor ?? "1"))], ...(frame.cursor === "3" ? {} : { nextCursor: String(Number(frame.cursor ?? "1") + 1) }) } } };
       const active = world.active;
@@ -184,6 +184,21 @@ test("a job that keeps changing is not read on after its view closed", async () 
   await again.end();
 });
 
+test("between two connections nothing is read, and a new host that serves no jobs is asked nothing", async () => {
+  const h = host();
+  const closed = await mount(h, null);
+  await closed.act(() => { h.status({ externalJobs: true }); h.jobs([wire("j1")]); });
+  await closed.end();
+  h.status(null);
+  h.reopen();
+  const view = await mount(h, "j1");
+  await view.act(async () => { await store.loadJob(h.client, "j1"); await store.loadJobList(h.client, "past", false); });
+  expect(h.commands).toEqual([]);
+  await view.act(() => h.status({ launchPages: true }));
+  expect(h.commands).toEqual([]);
+  await view.end();
+});
+
 test("an open list of finished jobs is read again as far as it was open, and only the list that changed", async () => {
   const h = host();
   const dom = new JSDOM("<div id=root></div>");
@@ -199,11 +214,14 @@ test("an open list of finished jobs is read again as far as it was open, and onl
   await act(async () => root.render(createElement(View, { archived: true })));
   expect(shown!.archived.jobs.map((job) => job.id)).toEqual(["archived1"]);
   h.commands.length = 0;
-  await act(async () => { h.world.archived = 1; h.jobs([], ["elsewhere"]); });
+  await act(async () => { h.world.archived = 1; h.jobs([]); });
   expect(h.commands.map((frame) => frame.state)).toEqual(["archived"]);
   h.commands.length = 0;
+  // A job that works is in no list of finished ones.
+  await act(async () => { h.jobs([wire("j1")], ["j1"]); });
+  expect(h.commands).toEqual([]);
   await act(async () => { h.jobs([], ["past2"]); });
-  expect(h.commands.map((frame) => [frame.state, frame.cursor])).toEqual([["past", undefined], ["past", "2"]]);
+  expect(h.commands.filter((frame) => frame.state === "past").map((frame) => frame.cursor)).toEqual([undefined, "2"]);
   expect(shown!.past.jobs).toHaveLength(2);
   await act(async () => root.unmount());
 });

@@ -21,6 +21,7 @@
   "externalJobs.open": "Открыть задание",
   "externalJobs.openThread": "Открыть тред",
   "externalJobs.origin": "{client} · Задание MCP",
+  "externalJobs.otherMachine": "другом компьютере",
   "externalJobs.outputs": "Результаты",
   "externalJobs.past": "Прошлые внешние задания · {count}",
   "externalJobs.read.partly": "Не удалось отметить прочитанными треды: {count}.",
@@ -34,6 +35,7 @@
   "externalJobs.threadOn": "Тред на {machine}",
   "externalJobs.unarchive": "Вернуть из архива",
   "externalJobs.unavailable": "На устройстве не в сети: {count}",
+  "externalJobs.unseen": "Сейчас нет подключения, поэтому не остановлено.",
   "externalJobs.unsupported.help": "Обновите GOAT на подключённом компьютере и откройте задание снова.",
   "externalJobs.unsupported.title": "Внешние задания недоступны",
   "externalJobs.working": "В работе"

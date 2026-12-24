@@ -59,18 +59,24 @@ function launcherKeyOf(card: ThreadCard, cards: Cards): string | null {
   return key !== null && cards[key] ? key : null;
 }
 
-/** The listed thread that a card's row is under. */
+/** At work or waiting for the person: such a thread is never hidden, also when the job list is a moment behind. */
+const isLive = (card: ThreadCard) => card.activeRunId != null || card.needsYou !== null || card.status === "running" || card.status === "queued";
+
+/** Finished work that is not settled does not fold under a settled launcher (threadLaunchState.ts staysFoldedUnderLauncher). */
+const foldsUnder = (card: ThreadCard, launcher: ThreadCard | undefined): boolean => launcher?.settledOverride !== "settled" || card.settledOverride === "settled" || isLive(card);
+
+/** The listed thread that a card's row is under; null for a row of its own, one that a person pinned or moved out included. */
 function ownerKeyOf(card: ThreadCard, cards: Cards): string | null {
+  if (card.pinnedAt != null || card.organizedParentThreadId === null) return null;
   const id = card.organizedParentThreadId ?? card.parent?.threadId ?? card.sideChatOf;
-  return id ? threadKey(id, card.machine) : launcherKeyOf(card, cards);
+  if (id) return threadKey(id, card.machine);
+  const launcher = launcherKeyOf(card, cards);
+  return launcher !== null && foldsUnder(card, cards[launcher]) ? launcher : null;
 }
 
 /** A row that a person or its owner already placed: a subagent, a side chat, a moved thread, or one a listed thread launched. */
 const hasOwnPlace = (card: ThreadCard, cards: Cards): boolean =>
   card.parent !== null || card.sideChatOf !== undefined || card.organizedParentThreadId !== undefined || launcherKeyOf(card, cards) !== null;
-
-/** At work or waiting for the person: such a thread is never hidden, also when the job list is a moment behind. */
-const isLive = (card: ThreadCard) => card.activeRunId != null || card.needsYou !== null || card.status === "running" || card.status === "queued";
 
 function place(cards: Cards, jobs: JobsState, view: JobCardsView): Cards {
   const active = new Set(jobs.active.map((job) => job.id));
@@ -94,25 +100,32 @@ function place(cards: Cards, jobs: JobsState, view: JobCardsView): Cards {
   return rows;
 }
 
-/** The finished threads and what is under them, which would otherwise become rows of their own. One thread that stays keeps
- * everything above it. */
+/** The finished threads and what is under them, which would otherwise become rows of their own. A thread that stays keeps everything
+ * above it. So does an unread one without a job: no count of the job names it. */
 function finishedFamilies(cards: Cards, past: ReadonlySet<string>, stays: (key: string, card: ThreadCard) => boolean): Set<string> {
+  const ownerOf = (key: string) => { const card = cards[key]; return card ? ownerKeyOf(card, cards) : null; };
+  const under = new Map<string, boolean>();
+  const isUnder = (key: string): boolean => {
+    const path: string[] = [];
+    let found = false;
+    for (let at: string | null = key; at !== null; at = ownerOf(at)) {
+      if (past.has(at)) { found = true; break; }
+      const known = under.get(at);
+      if (known !== undefined) { found = known; break; }
+      // Ends a loop, and is replaced below.
+      under.set(at, false);
+      path.push(at);
+    }
+    for (const at of path) under.set(at, found);
+    return found;
+  };
   const hidden = new Set(past);
   const kept = new Set<string>();
   for (const key in cards) {
-    if (past.has(key)) continue;
-    const above: string[] = [];
-    for (let at: string | null = key; at !== null && !above.includes(at);) {
-      above.push(at);
-      const card: ThreadCard | undefined = cards[at];
-      at = card ? ownerKeyOf(card, cards) : null;
-    }
-    const top = above.findLastIndex((at) => past.has(at));
-    if (top < 0) continue;
-    const family = above.slice(0, top + 1);
     const card = cards[key];
-    if (card && stays(key, card)) for (const at of family) kept.add(at);
-    else hidden.add(key);
+    if (!card || past.has(key) || !isUnder(key)) continue;
+    if (!stays(key, card) && !(card.unread && jobIdOf(card) === null)) hidden.add(key);
+    else for (let at: string | null = key; at !== null && !kept.has(at); at = ownerOf(at)) kept.add(at);
   }
   for (const key of kept) hidden.delete(key);
   return hidden;
