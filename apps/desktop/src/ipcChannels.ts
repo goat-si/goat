@@ -1,6 +1,7 @@
 export const IPC_CHANNELS = Object.freeze({
   BENCH_COMMAND: "goat2:bench-command",
   BENCH_RENDERER: "goat2:bench-renderer",
+  CHROMIUM_SANDBOX_GET_STATUS: "goat2:chromium-sandbox-get-status",
   CLOSE_PERMISSION_GUIDE: "goat2:close-permission-guide",
   CUA_MINI_HUD_GET_ENABLED: "goat2:cua-mini-hud-get-enabled",
   CUA_MINI_HUD_SET_ENABLED: "goat2:cua-mini-hud-set-enabled",

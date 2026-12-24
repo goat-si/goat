@@ -528,7 +528,16 @@ interface SessionEgressDispatcher {
   /** Sites agents showed on this session (documents and frames): the ones whose workers may be an agent's. */
   readonly agentOrigins: Set<string>;
   lastAgentOptions: AttachAgentEgressGuardOptions | undefined;
+  pageGate?: SessionPageGate;
 }
+
+/** Decides whether a document (main frame or iframe) that passed the agent checks may load. */
+export type SessionPageGate = (details: {
+  readonly id: number;
+  readonly url: string;
+  readonly mainFrame: boolean;
+  readonly webContentsId?: number;
+}) => true | Promise<boolean>;
 
 const sessionDispatchers = new WeakMap<object, SessionEgressDispatcher>();
 
@@ -658,17 +667,28 @@ function ensureSessionDispatcher(session: GuardableSession, webRequest: Guardabl
     redirectFrom.delete(details.id);
   });
 
-  webRequest.onBeforeRequest((details, callback) => {
+  const checkRequest = (
+    details: Electron.OnBeforeRequestListenerDetails,
+    callback: (response: Electron.CallbackResponse) => void,
+  ): void => {
     const wcId = normalizedWebContentsId(details);
     let settled = false;
-    const respond = (response: Electron.CallbackResponse): void => {
-      if (settled) return;
-      settled = true;
+    const answer = (response: Electron.CallbackResponse): void => {
       try {
         callback(response);
       } catch {
         // Ignore callback failure if session is tearing down.
       }
+    };
+    const respond = (response: Electron.CallbackResponse): void => {
+      if (settled) return;
+      settled = true;
+      const mainFrame = details.resourceType === "mainFrame";
+      const gate = response.cancel !== true && (mainFrame || details.resourceType === "subFrame") ? dispatcher.pageGate : undefined;
+      const admitted = gate?.({ id: details.id, url: details.url, mainFrame, ...(wcId !== undefined ? { webContentsId: wcId } : {}) }) ?? true;
+      if (admitted === true) answer(response);
+      // The wait can be long: an agent may have taken the tab, or the address may resolve elsewhere now. Check again.
+      else admitted.then((ok) => (ok ? checkRequest(details, callback) : answer({ cancel: true })), () => answer({ cancel: true }));
     };
 
     if (wcId === undefined) {
@@ -788,9 +808,19 @@ function ensureSessionDispatcher(session: GuardableSession, webRequest: Guardabl
         entry.options.onBlocked?.(details.url, "Egress policy evaluation failed.");
         respond({ cancel: true });
       });
-  });
+  };
+  webRequest.onBeforeRequest(checkRequest);
 
   return dispatcher;
+}
+
+/**
+ * Puts a gate on every page this session loads, before any guest attaches. Electron keeps one onBeforeRequest listener per
+ * session, so the gate shares the egress dispatcher's and runs after its checks.
+ */
+export function setSessionPageGate(session: GuardableSession, gate: SessionPageGate): void {
+  if (typeof session.webRequest?.onBeforeRequest !== "function") throw new Error("this browser session has no request listener");
+  ensureSessionDispatcher(session, session.webRequest).pageGate = gate;
 }
 
 /**

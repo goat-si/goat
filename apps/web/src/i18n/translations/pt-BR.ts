@@ -34,6 +34,7 @@ import ns_context from "./pt-BR/context.json";
 import ns_contextUsage from "./pt-BR/contextUsage.json";
 import ns_cua from "./pt-BR/cua.json";
 import ns_desktop from "./pt-BR/desktop.json";
+import ns_desktop_sandbox from "./pt-BR/desktop.sandbox.json";
 import ns_details from "./pt-BR/details.json";
 import ns_devImport from "./pt-BR/devImport.json";
 import ns_deviceAuth from "./pt-BR/deviceAuth.json";
@@ -200,6 +201,7 @@ const catalog = {
   ...ns_contextUsage,
   ...ns_cua,
   ...ns_desktop,
+  ...ns_desktop_sandbox,
   ...ns_details,
   ...ns_devImport,
   ...ns_deviceAuth,

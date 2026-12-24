@@ -18,6 +18,7 @@ import {
 } from "../../apps/desktop/scripts/prepare-compile-cache.ts";
 import { compileCacheVersionKey } from "../../apps/desktop/src/runtime/compileCache.ts";
 import { desktopChannelIdentity } from "../../apps/desktop/src/app/desktopChannel.ts";
+import { PRESERVED_EXTRA_CA_CERTS_ENV } from "../../apps/desktop/src/app/linuxSandboxProbe.ts";
 import { stampWindowsExeIdentity, windowsExeIdentityIssues } from "../../apps/desktop/scripts/windows-exe-identity.ts";
 import { readHostCrateVersion, resolveHostVersion, serializeBuildInfo } from "../../apps/desktop/scripts/write-build-info.ts";
 import * as rt from "./release-types.ts";
@@ -302,6 +303,10 @@ export function linuxDesktopWrapperName(channel: ReleaseChannel): string {
 export function buildLinuxDesktopWrapper(exeName: string): string {
   return [
     "#!/usr/bin/env sh",
+    // Electron's node-options fuse removes NODE_EXTRA_CA_CERTS before the app runs; DesktopShellEnvironment.ts reads this name.
+    'if [ -n "${NODE_EXTRA_CA_CERTS:-}" ]; then',
+    `  export ${PRESERVED_EXTRA_CA_CERTS_ENV}="$NODE_EXTRA_CA_CERTS"`,
+    'fi',
     'script="$0"',
     'while [ -L "$script" ]; do',
     '  dir=$(CDPATH= cd "$(dirname "$script")" && pwd)',
@@ -319,7 +324,10 @@ export function buildLinuxDesktopWrapper(exeName: string): string {
     'fi',
     'helper="$dir/chrome-sandbox"',
     // Match GOAT 1's helper check. Probe as the invoking user because sysctls alone miss per-process restrictions.
-    'if ! { [ -f "$helper" ] && [ -x "$helper" ] && [ "$(stat -Lc %u:%a -- "$helper" 2>/dev/null)" = 0:4755 ]; }; then',
+    // The app shows a start with --no-sandbox in Settings (apps/desktop/src/app/linuxSandboxProbe.ts).
+    // On a nosuid mount the helper cannot become root and Chromium aborts, so it counts as not configured there.
+    'if ! { [ -f "$helper" ] && [ -x "$helper" ] && [ "$(stat -Lc %u:%a -- "$helper" 2>/dev/null)" = 0:4755 ] &&',
+    '    case ",$(findmnt -no OPTIONS -T "$helper" 2>/dev/null)," in *,nosuid,*) false ;; esac; }; then',
     '  if command -v unshare >/dev/null && ! unshare --user --map-root-user /bin/true 2>/dev/null; then',
     '    echo "GOAT 2: chrome-sandbox is not configured and user namespaces are restricted. Starting Electron with --no-sandbox." >&2',
     '    set -- --no-sandbox "$@"',

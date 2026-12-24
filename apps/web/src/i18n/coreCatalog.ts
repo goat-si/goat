@@ -80,6 +80,8 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/terminalPaste.json",
     // groups/cloudAgents.ts
     "!./translations/en/cloudAgents.json",
+    // groups/desktopSandbox.ts
+    "!./translations/en/desktop.sandbox.json",
   ],
   { eager: true, import: "default" },
 );

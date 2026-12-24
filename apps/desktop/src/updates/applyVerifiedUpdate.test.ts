@@ -12,6 +12,7 @@ import {
   type InPlaceUpdateRequest,
 } from "./applyVerifiedUpdate.ts";
 import { FAKE_WINDOWS_HELPER_PID, makeFakeInPlaceDeps, type FakeInPlaceOptions } from "../test-fixtures/fakeInPlaceUpdateDeps.ts";
+import { relaunchCaArgs } from "./swapHelperScript.ts";
 import { BACKGROUND_RELAUNCH_FLAG } from "./updatePresence.ts";
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -485,6 +486,32 @@ describe("applyVerifiedUpdateInPlace: Linux", () => {
     await waitFor(() => exists(marker), "relaunch", 2000);
     assert.equal((await readFile(marker, "utf8")).trim(), dataDir + "|3974|unset");
     assert.equal(await exists(join(f.root, "PWNED")), false);
+  });
+
+  it("the real helper gives the relaunched launcher the CA path this launch saved, with none of the caller's environment", async () => {
+    // systemd-run --user starts the helper without the app's environment, so the path travels as an argument.
+    const f = await linuxFixture("new.tar.gz");
+    const marker = join(f.root, "relaunch-ca");
+    await writeFile(
+      f.execPath,
+      `#!/bin/sh\nprintf '%s' "\${NODE_EXTRA_CA_CERTS-unset}" > '${marker}.tmp' && mv '${marker}.tmp' '${marker}'\n`,
+      { mode: 0o755 },
+    );
+    const ca = "/etc/corp certs/$(touch PWNED) ca.pem";
+    const app = spawn("true");
+    await new Promise((resolve) => app.once("exit", resolve));
+    const deps = makeFakeInPlaceDeps();
+    await applyVerifiedUpdateInPlace({
+      ...f.request,
+      processId: app.pid!,
+      env: { PATH: "/usr/bin:/bin", GOAT2_PRESERVED_NODE_EXTRA_CA_CERTS: ca },
+    }, deps);
+    assert.equal(await runHelper(deps.spawns[0]!.args.slice(3), { PATH: "/usr/bin:/bin", GOAT2_UPDATE_HELPER_NO_EXCHANGE: "1" }), 1);
+    await waitFor(() => exists(marker), "relaunch", 2000);
+    assert.equal(await readFile(marker, "utf8"), ca);
+    for (const bad of [undefined, "", "relative.pem", "/etc/two\nlines.pem"]) {
+      assert.deepEqual(relaunchCaArgs({ GOAT2_PRESERVED_NODE_EXTRA_CA_CERTS: bad }), [], String(bad));
+    }
   });
 
   it("stages an AppImage as an executable copy and relaunches it directly", async () => {

@@ -1,78 +1,90 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  evaluateLinuxSandboxProbe,
+  chromiumSandboxFixCommand,
+  chromiumSandboxLogLine,
+  chromiumSandboxStatus,
+  isNosuidMount,
   PRESERVED_EXTRA_CA_CERTS_ENV,
   resolvePreservedLinuxExtraCaCerts,
+  type ChromiumSandboxFacts,
 } from "./linuxSandboxProbe.ts";
-import { buildFailClosedLinuxAppImageWrapper } from "../../scripts/linuxAppImageWrapper.ts";
 
-describe("linuxSandboxProbe & fail-closed AppImage wrapper (Workstream 1e)", () => {
-  it("fails closed when chrome-sandbox is missing/symlink/wrong-mode and userns is blocked", () => {
-    const denied = evaluateLinuxSandboxProbe({
-      platform: "linux",
-      chromeSandbox: { exists: true, isSymlink: true, isFile: true, executable: true, uid: 0, mode: 0o4755 },
-      userNamespacesAvailable: false,
-      env: {},
+const HELPER = "/opt/goat2/chrome-sandbox";
+const facts = (over: Partial<ChromiumSandboxFacts> = {}): ChromiumSandboxFacts => ({
+  noSandboxSwitch: true,
+  helperPath: HELPER,
+  helper: "not_set_up",
+  helperReadyIn: null,
+  appVersion: "2.0.1",
+  ...over,
+});
+
+describe("Chromium sandbox status on Linux", () => {
+  it("reports a running app without a sandbox and the command that sets the helper up", () => {
+    const status = chromiumSandboxStatus(facts());
+    assert.deepEqual(status, {
+      sandboxed: false,
+      helper: "not_set_up",
+      lostInUpdate: false,
+      fixCommand: "sudo chown root:root '/opt/goat2/chrome-sandbox' && sudo chmod 4755 '/opt/goat2/chrome-sandbox'",
     });
-    assert.equal(denied.allowed, false);
-    assert.equal(denied.useNoSandbox, false);
-    assert.equal(denied.reason, "sandbox_unavailable");
+    const line = chromiumSandboxLogLine(status);
+    assert.match(line, /running without the Chromium sandbox/u);
+    assert.doesNotMatch(line, /refus/iu);
   });
 
-  it("allows sandboxed launch when setuid root chrome-sandbox or unprivileged userns works", () => {
-    const viaSetuid = evaluateLinuxSandboxProbe({
-      platform: "linux",
-      chromeSandbox: { exists: true, isSymlink: false, isFile: true, executable: true, uid: 0, mode: 0o4755 },
-      userNamespacesAvailable: false,
-      env: {},
-    });
-    assert.equal(viaSetuid.allowed, true);
-    assert.equal(viaSetuid.useNoSandbox, false);
-
-    const viaUserns = evaluateLinuxSandboxProbe({
-      platform: "linux",
-      chromeSandbox: { exists: false, isSymlink: false, isFile: false, executable: false, uid: 1000, mode: 0o755 },
-      userNamespacesAvailable: true,
-      env: {},
-    });
-    assert.equal(viaUserns.allowed, true);
-    assert.equal(viaUserns.useNoSandbox, false);
+  it("says an update took the helper only when another version last saw it set up", () => {
+    const lost = chromiumSandboxStatus(facts({ helperReadyIn: "2.0.0" }));
+    assert.equal(lost.lostInUpdate, true);
+    assert.match(chromiumSandboxLogLine(lost), /update replaced/u);
+    assert.equal(chromiumSandboxStatus(facts({ helperReadyIn: "2.0.1" })).lostInUpdate, false);
+    assert.equal(chromiumSandboxStatus(facts({ helperReadyIn: "2.0.0", helper: "ready" })).lostInUpdate, false);
   });
 
-  it("only permits --no-sandbox when explicit unsafe opt-in env is set", () => {
-    const optIn = evaluateLinuxSandboxProbe({
-      platform: "linux",
-      chromeSandbox: { exists: false, isSymlink: false, isFile: false, executable: false, uid: 1000, mode: 0 },
-      userNamespacesAvailable: false,
-      env: { GOAT2_ALLOW_UNSAFE_NO_SANDBOX: "1" },
-    });
-    assert.equal(optIn.allowed, true);
-    assert.equal(optIn.useNoSandbox, true);
+  it("offers no command when it would not help", () => {
+    for (const helper of ["ready", "blocked", "missing"] as const) {
+      assert.equal(chromiumSandboxStatus(facts({ helper })).fixCommand, null, helper);
+    }
   });
 
-  it("preserves valid NODE_EXTRA_CA_CERTS path across Electron fuse via preserved env var", () => {
+  it("finds nosuid on the mount that holds the app", () => {
+    const mountinfo = [
+      "22 1 254:0 / / rw,relatime - ext4 /dev/vda rw",
+      "30 22 0:30 / /home rw,nosuid,nodev - ext4 /dev/vdb rw",
+      "31 30 0:31 / /home/a\\040b/apps rw,relatime - ext4 /dev/vdc rw",
+      "32 22 0:32 / /mnt rw,nosuid - tmpfs tmpfs rw",
+      "33 22 0:33 / /mnt rw,relatime - ext4 /dev/vdd rw",
+      "",
+    ].join("\n");
+    assert.equal(isNosuidMount(mountinfo, "/opt/goat2/chrome-sandbox"), false);
+    assert.equal(isNosuidMount(mountinfo, "/home/me/goat2/chrome-sandbox"), true);
+    assert.equal(isNosuidMount(mountinfo, "/homestead/chrome-sandbox"), false);
+    assert.equal(isNosuidMount(mountinfo, "/home/a b/apps/chrome-sandbox"), false);
+    assert.equal(isNosuidMount(mountinfo, "/mnt/chrome-sandbox"), false);
+    assert.equal(isNosuidMount("", "/opt/chrome-sandbox"), false);
+  });
+
+  it("trusts Chromium's own switch: user namespaces keep the sandbox on without the helper", () => {
+    const status = chromiumSandboxStatus(facts({ noSandboxSwitch: false, helperReadyIn: "2.0.0" }));
+    assert.equal(status.sandboxed, true);
+    assert.equal(status.fixCommand, null);
+    assert.match(chromiumSandboxLogLine(status), /sandbox is on/u);
+  });
+
+  it("quotes the helper path for a shell", () => {
     assert.equal(
-      resolvePreservedLinuxExtraCaCerts({ [PRESERVED_EXTRA_CA_CERTS_ENV]: "/etc/ssl/certs/corp-ca.pem" }),
-      "/etc/ssl/certs/corp-ca.pem",
-    );
-    assert.equal(
-      resolvePreservedLinuxExtraCaCerts({ [PRESERVED_EXTRA_CA_CERTS_ENV]: "relative/ca.pem" }),
-      undefined,
-    );
-    assert.equal(
-      resolvePreservedLinuxExtraCaCerts({ [PRESERVED_EXTRA_CA_CERTS_ENV]: "/etc/ssl/bad\ncerts.pem" }),
-      undefined,
+      chromiumSandboxFixCommand("/home/a b/it's $HOME/chrome-sandbox"),
+      "sudo chown root:root '/home/a b/it'\\''s $HOME/chrome-sandbox' && sudo chmod 4755 '/home/a b/it'\\''s $HOME/chrome-sandbox'",
     );
   });
+});
 
-  it("generates a fail-closed Linux AppImage wrapper that refuses symlinks and preserves NODE_EXTRA_CA_CERTS", () => {
-    const script = buildFailClosedLinuxAppImageWrapper("goat2-desktop");
-    assert.match(script, /\[ ! -L "\$helper" \]/u);
-    assert.match(script, /stat -c %u:%a/u);
-    assert.doesNotMatch(script, /stat -Lc/u);
-    assert.match(script, /GOAT2_PRESERVED_NODE_EXTRA_CA_CERTS/u);
-    assert.match(script, /GOAT2_ALLOW_UNSAFE_NO_SANDBOX/u);
-    assert.match(script, /exit 1/u);
+describe("saved NODE_EXTRA_CA_CERTS", () => {
+  it("reads only an absolute path without control characters", () => {
+    const read = (value: string) => resolvePreservedLinuxExtraCaCerts({ [PRESERVED_EXTRA_CA_CERTS_ENV]: value });
+    assert.equal(read("/etc/ssl/certs/corp-ca.pem"), "/etc/ssl/certs/corp-ca.pem");
+    assert.equal(read("relative/ca.pem"), undefined);
+    assert.equal(read("/etc/ssl/bad\ncerts.pem"), undefined);
   });
 });
