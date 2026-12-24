@@ -185,6 +185,39 @@ describe("Windows NSIS setup and uninstall on a computer in use", () => {
     assert.equal(run(silent, "Install", undefined, running), 4);
     assertOldInstallKept(silent);
   });
+  it("only a finished install puts its goat2 folder on the user PATH, and an uninstall that starts takes it away", () => {
+    const cli = (dir: string): string => dir + "\\resources\\cli";
+    const disk = installedDisk();
+    const swap = NEW_DIR + " -> " + DEFAULT_DIR;
+    const failures: Array<[number, Parameters<typeof run>[3]]> = [
+      [3, { unpackFailsIn: NEW_DIR }], [4, { inUse: [DEFAULT_DIR] }], [5, { renameFails: [swap] }], [11, { setupLockHeld: true }], [12, { windowsBuild: "9600" }],
+    ];
+    for (const [code, faults] of failures) {
+      assert.equal(run(disk, "Install", undefined, faults), code);
+      assert.deepEqual(disk.userPath, ["C:\\Tools"], "exit " + code);
+    }
+    for (const round of ["update", "again"]) {
+      assert.equal(run(disk, "Install"), 0, round);
+      assert.deepEqual(disk.userPath, ["C:\\Tools", cli(DEFAULT_DIR)], round);
+    }
+    assert.equal(run(disk, "Uninstall", DEFAULT_DIR, { locked: [DEFAULT_DIR + "\\" + EXE], closeOwnedProcesses: false }), 9);
+    assert.deepEqual(disk.userPath, ["C:\\Tools", cli(DEFAULT_DIR)], "nothing was removed");
+    // Exit 7: the install stays registered in its update folder, and an uninstall there takes the entry of the old place.
+    assert.equal(run(disk, "Install", undefined, { renameFails: [swap, OLD_DIR + " -> " + DEFAULT_DIR] }), 7);
+    assert.deepEqual(disk.userPath, ["C:\\Tools", cli(DEFAULT_DIR)]);
+    assert.equal(run(disk, "Uninstall"), 0);
+    assert.deepEqual(disk.userPath, ["C:\\Tools"]);
+  });
+  it("edits nothing under HKCU but the user PATH through the Windows registry functions, and never as an NSIS string", () => {
+    const calls = script().match(/advapi32::Reg\w+\([^)]*\)/gu) ?? [];
+    assert.ok(calls.length > 0);
+    for (const call of calls) assert.match(call, /RegCloseKey|w "Environment"|w "Path"/u, call);
+    assert.doesNotMatch(script(), /(?:ReadReg|WriteReg|DeleteReg)\w+ .*"Environment"/u);
+    // Setup and uninstaller each tell the open windows once, and only behind a write that worked.
+    const told = /goat2_path_written:\n {2}StrCmp \$R4 "0" 0 goat2_path_close\n {2}System::Call 'user32::SendMessageTimeoutW\(p 0xFFFF, i 0x1A, p 0, w "Environment", i 2, i 1000,/gu;
+    assert.equal(script().match(told)?.length, 2);
+    assert.equal(script().match(/SendMessageTimeoutW/gu)?.length, 2);
+  });
   it("only writes registry keys of its own: no file type, no per-machine entry", () => {
     const keys = [...script().matchAll(/Write(?:RegStr|RegDWORD) (\w+) "([^"]+)"/gu)].map((m) => m[1] + "\\" + (m[2] as string));
     const own = [

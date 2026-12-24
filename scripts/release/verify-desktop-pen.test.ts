@@ -14,6 +14,7 @@ import { GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, GOAT2_SER
 import {
   buildMinimalElfBuffer, buildMinimalPeBuffer, checkBundledPenVersion, inspectLinuxDesktopTree, inspectWindowsStagedAppDir,
 } from "./verify-binary-format.ts";
+import { windowsCliLaunchers } from "./windows-cli-launcher.ts";
 
 async function seedHelpers(resourcesDir: string): Promise<void> {
   for (const helper of GOAT2_SERVER_HELPERS) {
@@ -59,6 +60,8 @@ async function seedWindowsApp(stagedDir: string, arch: CrossArch): Promise<void>
   await writeFile(join(bin, "conpty", "x64", "OpenConsole.exe"), buildMinimalPeBuffer("x64"));
   await mkdir(join(stagedDir, "resources", "herdr-core", "THIRD-PARTY-NOTICES"), { recursive: true });
   await writeFile(join(stagedDir, "resources", "herdr-core", "LICENSE"), "Apache-2.0\n");
+  await mkdir(join(stagedDir, "resources", "cli"), { recursive: true });
+  for (const launcher of windowsCliLaunchers()) await writeFile(join(stagedDir, ...launcher.rel.split("\\")), launcher.text);
   await seedHelpers(join(stagedDir, "resources"));
 }
 
