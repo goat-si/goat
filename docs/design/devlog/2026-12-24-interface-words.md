@@ -54,9 +54,11 @@ On eff715e13f221ae03465024c3fe3eaf917500ffa, on Linux.
 - Typecheck, ratchets, i18n (9 languages, 16,222 keys, 0 missing), discipline, web-flat, oxlint, the web build and the entry
   bundle check pass.
 - Tests of the touched folders pass: 4,566 unit tests (2 skipped) and 281 browser tests.
-- A wider browser run had 1,015 passes and one failure, `src/forge/PrReview.browser.test.tsx:60`, a wait that ran out. The cause
-  is open.
-- NOT RUN to its end on this commit: the whole unit suite.
+- A wider browser run had 1,015 passes and one failure, `src/forge/PrReview.browser.test.tsx:60`. After "Expand all files" no
+  diff line was drawn in time ("expected 0 to be greater than 0"). Repeated alone, line 60 passed 10 of 10 on `eff715e13f` and
+  10 of 10 on `a8513a34b4`. Line 33 failed once in the 10 runs on `eff715e13f`, at the click on "Review pull request" (3 s limit).
+  Load is likely and not proven.
+- The whole unit suite on `eff715e13f` (lidge): 1,582 files, 11,769 passed, 3 skipped, 0 failed.
 - Pictures on a Mac, Korean, light and dark, 1440x900 and 1024x768: the changed texts read correctly.
 
 ## Open points
