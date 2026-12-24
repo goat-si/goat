@@ -105,6 +105,13 @@ pub struct PersistedState {
     pub artifact_puts: HashMap<String, PutReceipt>,
 }
 
+/// A local launch taken out of the ledger ([PersistedState::cut_local_launch]).
+pub struct CutLaunch {
+    binding: LocalLaunchBinding,
+    gate: Option<CompletionGate>,
+    settled: bool,
+}
+
 impl PersistedState {
     /// Records `entry` in the dispatch ledger. A dispatch its launcher unwatched stays unwatched
     /// when it is recorded again (a launch replayed under the same correlation).
@@ -119,6 +126,39 @@ impl PersistedState {
     pub fn forget_dispatch(&mut self, correlation_id: &str) {
         self.dispatched.remove(correlation_id);
         self.unwatched_dispatches.remove(correlation_id);
+    }
+
+    /// Ends the launch of `thread` on this machine: its binding, the run end held for its launcher
+    /// and the launcher's wait on it (settled at the launcher's log position `seq`).
+    pub fn cut_local_launch(&mut self, thread: &str, seq: u64) -> Option<CutLaunch> {
+        let binding = self.local_launches.remove(thread)?;
+        let gate = self.completion_gates.remove(thread);
+        let wait = self.awaited_results.get_mut(&binding.correlation_id);
+        let settled = wait.is_some_and(|wait| {
+            wait.settled_seq.is_none() && {
+                wait.settled_seq = Some(seq);
+                true
+            }
+        });
+        Some(CutLaunch {
+            binding,
+            gate,
+            settled,
+        })
+    }
+
+    /// Puts back what [Self::cut_local_launch] took, when the detach it belonged to failed.
+    pub fn restore_local_launch(&mut self, cut: CutLaunch) {
+        if cut.settled
+            && let Some(wait) = self.awaited_results.get_mut(&cut.binding.correlation_id)
+        {
+            wait.settled_seq = None;
+        }
+        let thread = cut.binding.thread_id.as_str().to_owned();
+        if let Some(gate) = cut.gate {
+            self.completion_gates.insert(thread.clone(), gate);
+        }
+        self.local_launches.insert(thread, cut.binding);
     }
 
     /// Drops unwatched marks whose dispatch the ledger no longer has.

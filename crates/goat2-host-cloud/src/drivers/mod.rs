@@ -193,13 +193,30 @@ pub trait CloudAgentDriver: Send + Sync + 'static {
     /// Which accounts are this provider's, and which credential its cloud takes.
     fn credential_rule(&self) -> CloudAccountRule;
 
-    /// A variable of the account that holds the credential of the provider's cloud. An account without it is never used.
-    fn credential_variable(&self) -> Option<&'static str> {
+    /// Whether the next three answers depend on the account. Preparing an account's target can touch its folders, so it is done only
+    /// for a driver that says so.
+    fn asks_account(&self) -> bool {
+        false
+    }
+
+    /// What an account that fits the rule still lacks for the provider's cloud, as the rest of a sentence that begins with the
+    /// account, and what to do about it. Such an account is never used. Reads nothing but the target.
+    fn missing(&self, _target: &ProviderTarget) -> Option<&'static str> {
         None
     }
 
     /// What the provider offers. None: this GOAT version cannot start it, and no other method is called.
     fn capabilities(&self) -> Option<CloudAgentCapabilities> {
+        None
+    }
+
+    /// What the provider offers this account, where that depends on how the account signs in.
+    fn capabilities_of(&self, _target: &ProviderTarget) -> Option<CloudAgentCapabilities> {
+        self.capabilities()
+    }
+
+    /// What to do instead of a message or a stop that this account cannot send.
+    fn instead(&self, _target: &ProviderTarget) -> Option<&'static str> {
         None
     }
 

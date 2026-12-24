@@ -266,6 +266,8 @@ impl CloudAgentDriver for CodexCloud {
             keep_awake: false,
             spending_limit: false,
             resource_samples: false,
+            send: None,
+            stop: None,
         })
     }
 

@@ -670,6 +670,11 @@ impl BoardHandle {
         Ok(())
     }
 
+    /// Writes the snapshot when something is not in it yet; false when that failed.
+    pub(super) fn settle_snapshot(&mut self) -> bool {
+        self.records_since_snapshot == 0 || self.write_snapshot().is_ok()
+    }
+
     /// Drop idempotency entries older than the window (their events may stay).
     fn prune_idempotency(&mut self, now_ms: u64) {
         self.idempotency.retain(|_, entry| {

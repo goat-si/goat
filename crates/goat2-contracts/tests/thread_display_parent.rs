@@ -48,6 +48,7 @@ fn display_parent_frame_requires_an_explicit_destination() {
         json!({"type":"set_thread_parent","reqId":"r","clientRequestId":"key","threadId":"child"});
     for fields in [
         json!({"parentThreadId":null}),
+        json!({"parentThreadId":null,"detach":true}),
         json!({"parentThreadId":"parent","machine":{"nodeId":"peer","name":"Peer"}}),
     ] {
         let mut value = base.clone();
@@ -66,6 +67,8 @@ fn display_parent_frame_requires_an_explicit_destination() {
         json!({"parentThreadId":" "}),
         json!({"parentThreadId":false}),
         json!({"parentThreadId":null,"extra":1}),
+        json!({"parentThreadId":null,"detach":null}),
+        json!({"parentThreadId":null,"detach":"yes"}),
         json!({"parentThreadId":null,"threadId":""}),
         json!({"parentThreadId":null,"clientRequestId":""}),
         json!({"parentThreadId":null,"reqId":"x".repeat(257)}),
@@ -91,6 +94,7 @@ fn display_parent_organization_is_keyed_and_action_specific() {
     for value in [
         json!({"action":"reparent","parentThreadId":"parent","clientRequestId":"key","host":"peer","threadId":"child"}),
         json!({"action":"unparent","clientRequestId":"key","host":"peer"}),
+        json!({"action":"detach","clientRequestId":"key","host":"peer","threadId":"child"}),
     ] {
         let input: ThreadOrganizeInput = serde_json::from_value(value.clone()).unwrap();
         assert!(schema.is_valid(&value));
@@ -111,6 +115,8 @@ fn display_parent_organization_is_keyed_and_action_specific() {
         json!({"action":"reparent","clientRequestId":"key","parentThreadId":null}),
         json!({"action":"reparent","clientRequestId":"key","parentThreadId":" "}),
         json!({"action":"unparent"}),
+        json!({"action":"detach"}),
+        json!({"action":"detach","clientRequestId":"key","parentThreadId":"parent"}),
         json!({"action":"unparent","clientRequestId":""}),
         json!({"action":"unparent","clientRequestId":"key","parentThreadId":null}),
         json!({"action":"unparent","clientRequestId":"key","parentThreadId":"parent"}),

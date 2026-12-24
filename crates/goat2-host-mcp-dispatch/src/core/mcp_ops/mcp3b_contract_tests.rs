@@ -3206,6 +3206,7 @@ async fn thread_list_returns_both_threads_and_children_includes_launched_and_fil
                 workspace_strategy: None,
                 message: None,
                 notify_on_completion: None,
+                linked: None,
                 report_delivery: None,
                 client_request_id: Some("launch-local-1".into()),
                 bot_work_kind: None,

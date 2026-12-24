@@ -268,6 +268,7 @@ fn lab(world: World) -> Lab {
     let dir = tempfile::tempdir().unwrap();
     let driver = GrokCloud {
         api: Arc::new(grok.clone()),
+        program: Program::default(),
     };
     Lab {
         runtime: CloudRuntimeDispatch::with_drivers(dir.path().into(), vec![Arc::new(driver)]),
@@ -615,11 +616,11 @@ async fn an_empty_list_of_repositories_says_nothing() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_account_without_a_key_sends_nothing() {
+async fn an_account_without_a_key_or_a_sign_in_sends_nothing() {
     let mut lab = lab(World::default());
     lab.accounts.key = false;
     let refused = lab.spawn(json!({})).await.unwrap_err();
     assert_eq!(refused.reason, "credential_missing");
-    assert!(refused.message.contains(KEY));
+    assert!(refused.message.contains(KEY) && refused.message.contains("Sign it in"));
     assert!(lab.grok.world().log.is_empty());
 }

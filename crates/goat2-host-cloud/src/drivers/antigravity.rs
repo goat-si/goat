@@ -455,6 +455,8 @@ impl CloudAgentDriver for AntigravityCloud {
             // The API limits tokens, not money.
             spending_limit: false,
             resource_samples: false,
+            send: None,
+            stop: None,
         })
     }
 

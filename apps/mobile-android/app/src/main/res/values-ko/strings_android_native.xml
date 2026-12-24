@@ -193,6 +193,10 @@
     <string name="rich_template_prompt_email">이 %1$s을(를) 사용해 다음 주제로 이메일 초안을 작성해 줘…</string>
     <string name="rich_template_prompt_slack">이 %1$s을(를) 사용해 다음 주제로 Slack 메시지 초안을 작성해 줘…</string>
     <string name="rich_details_expanded">펼쳐짐</string>
+    <string name="rich_mark_good">좋음</string>
+    <string name="rich_mark_warning">경고</string>
+    <string name="rich_mark_danger">위험</string>
+    <string name="rich_mark_important">중요</string>
     <string name="rich_details_collapsed">접힘</string>
     <string name="rich_details_collapse">접기</string>
     <string name="rich_details_expand">펼치기</string>

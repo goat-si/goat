@@ -37,7 +37,7 @@ A cloud agent works on its provider's machine under one of the person's accounts
 | Machine | sizes and GPU only as Devin offers them to the account | the name of a saved environment. Nested virtualization is a setting of the environment |
 | Cost limit | whole dollars, rounded down. Not for accounts that count ACUs | none |
 | Branch | asked for in the message | set for the start, not together with an environment |
-| Account | signed in to Devin | an API key from Grok's dashboard as the variable CURSOR_API_KEY |
+| Account | signed in to Devin | signed in to Grok Build, or an API key from Grok's dashboard as the variable CURSOR_API_KEY |
 
 A size, system or effort the provider does not offer is refused before anything starts. The refusal names what is offered.
 
@@ -54,6 +54,8 @@ A size, system or effort the provider does not offer is refused before anything 
 - Devin has no wake step of its own. Waking sends it a short message.
 - Raising a limit lets a session spend more. Name the new limit and wait for a clear yes.
 - Devin can sleep and be stopped. Grok can only be stopped: its machine rests by itself after a run.
+- A Grok account without CURSOR_API_KEY can only start and be read, on Linux, with one repository. Its messages and stops
+  are done on the session's page. An account that can do less than its provider lists its own capabilities.
 - Neither provider can be kept awake from here, and neither reports the load of its machine.
 - An account that this computer's provider policy forbids takes no step that adds cost. Reading, sleep and stop still work.
 - When work is done or was started by mistake, stop the session and check that it no longer runs. When the
