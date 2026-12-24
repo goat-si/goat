@@ -52,6 +52,24 @@ fn a_late_item_after_its_run_finished_is_kept_but_does_not_replace_a_newer_answe
 }
 
 #[test]
+fn the_answer_on_the_card_has_no_mark_syntax_even_when_it_is_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("marks", "/w"))
+        .unwrap();
+    store
+        .append(&t, vec![input("i1", "go"), started("r1", &["i1"])])
+        .unwrap();
+    let text = format!(":mark[{}]{{rank=1 tone=good}}", "긴 결론 ".repeat(400));
+    let out = store.append(&t, vec![answer("r1", "a1", &text)]).unwrap();
+    let excerpt = &out.card.latest_answer_excerpt;
+    assert!(excerpt.starts_with("긴 결론"), "{excerpt}");
+    assert!(!excerpt.contains([':', '[', '{']), "{excerpt}");
+}
+
+#[test]
 fn append_assigns_seq_after_the_header_epoch() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = open(dir.path());

@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use goat2_contracts::UserInputQuestion;
+use goat2_host_kit::inline_marks::{strip_inline_marks, strip_inline_marks_streaming};
 use serde_json::Value;
 
 use crate::slack::conversations::{
@@ -583,6 +584,11 @@ pub struct LiveText {
     pub record: Option<i64>,
     /// UTF-16 units of the item received: the next delta's offset.
     pub units: u64,
+    /// The item as received, with its inline marks.
+    received: String,
+    /// The item ended: nothing of it is held back any more.
+    pub ended: bool,
+    /// What Slack may show of it ([Self::settle]).
     pub text: String,
     /// Bytes of `text` already in the Slack stream.
     pub sent: usize,
@@ -605,6 +611,8 @@ impl LiveText {
             run_id: None,
             record: None,
             units: offset,
+            received: String::new(),
+            ended: false,
             text: String::new(),
             sent: 0,
             ts: None,
@@ -624,10 +632,28 @@ impl LiveText {
             self.broken = true;
             return;
         }
-        self.text.push_str(text);
+        self.received.push_str(text);
         self.units += text.encode_utf16().count() as u64;
         if self.due.is_none() && !self.skip {
             self.due = Some(tokio::time::Instant::now() + COALESCE);
+        }
+    }
+
+    /// Brings [Self::text] up to what was received, without inline mark syntax. Slack only appends, so a text that no
+    /// longer starts with what was sent breaks the stream.
+    pub fn settle(&mut self) {
+        if self.broken {
+            return;
+        }
+        let text = if self.ended {
+            strip_inline_marks(&self.received)
+        } else {
+            strip_inline_marks_streaming(&self.received)
+        };
+        if text.starts_with(&self.text[..self.sent]) {
+            self.text = text.into_owned();
+        } else {
+            self.broken = true;
         }
     }
 }
@@ -655,6 +681,39 @@ pub fn event_conversation_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_streamed_answer_never_shows_mark_syntax() {
+        let answer = "결론: :mark[캐시 문제]{rank=1 tone=warn}입니다.\n\n`:mark[x]` stays. Result:";
+        let mut item = LiveText::new(goat2_contracts::ItemId::new("itm_1"), 1, 0);
+        let mut slack = String::new();
+        let mut offset = 0;
+        for c in answer.chars() {
+            item.push(offset, &c.to_string());
+            offset += c.len_utf16() as u64;
+            item.settle();
+            assert!(!item.broken);
+            slack.push_str(&item.text[item.sent..]);
+            item.sent = item.text.len();
+            assert!(!slack.replace("`:mark[x", "").contains(":m"), "{slack}");
+        }
+        assert!(slack.ends_with("Result"));
+        item.ended = true;
+        item.settle();
+        slack.push_str(&item.text[item.sent..]);
+        assert_eq!(slack, "결론: 캐시 문제입니다.\n\n`:mark[x]` stays. Result:");
+    }
+
+    #[test]
+    fn a_stream_whose_sent_text_would_change_is_left_to_the_outbox() {
+        let mut item = LiveText::new(goat2_contracts::ItemId::new("itm_1"), 1, 0);
+        item.push(0, ":mark[a [b]");
+        item.settle();
+        item.sent = item.text.len();
+        item.push(11, "{rank=1}");
+        item.settle();
+        assert!(item.broken);
+    }
 
     /// After a restart, a closed request's posted card that this host never claimed again comes
     /// back to be settled; one this host claimed (and so settles itself) does not.

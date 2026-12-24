@@ -1,5 +1,19 @@
 use super::*;
 
+#[test]
+fn a_note_keeps_the_words_of_a_mark_and_drops_its_syntax() {
+    let line = note_line(
+        ":mark[배포는\n금요일]{rank=1} after the review",
+        "2026-12-24",
+        None,
+        None,
+    );
+    assert_eq!(
+        line.as_deref(),
+        Some("- 2026-12-24: 배포는 금요일 after the review")
+    );
+}
+
 /// A file four times the tail: list keeps only the newest whole lines, the revision covers
 /// the whole file and equals the one-shot digest, and a write checks against it.
 #[test]
