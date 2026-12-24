@@ -16,6 +16,7 @@ import { useClient, useHostContext, useHostSelector, useMachineInterest } from "
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { botRows, type BotRowData } from "../host/store.ts";
 import { useBotChatSelection } from "../bot-home/BotChatTabs.tsx";
+import { runBotTabCommand } from "../ui-state/botTabCommands.ts";
 import { rememberBotChat } from "../bot-home/botChatTabs.ts";
 import { botNavigationIds, stepBotId } from "../ui-state/botNavigation.ts";
 import { addToRail, moveRailItem, removeFromRail, resetRailPrefs, setRailItemShown, useUi, type UiState, type UiStore } from "../ui-state/uiState.ts";
@@ -619,7 +620,9 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
               onOpenTask: (id) => setUi({ panelThreadId: id }),
               onTaskMenu: openTaskMenu,
               onOpenMemory: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : {} }),
-              onShowChat: chatTabs && closeRightPanelOverlay, onEdit: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: bot.card?.machine ? { botId: bot.botId, scopeMachine: bot.card.machine.nodeId } : { botId: bot.botId } }),
+              // The chat is inert behind a sheet: its name opens one frame after the sheet closes.
+              onRenameChat: chatTabs && (() => { closeRightPanelOverlay(); requestAnimationFrame(() => runBotTabCommand("rename")); }),
+              onEdit: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: bot.card?.machine ? { botId: bot.botId, scopeMachine: bot.card.machine.nodeId } : { botId: bot.botId } }),
               onOpenMachines: () => leaveBotFor({ mode: "settings", settingsPath: BOT_HOME_MACHINES_SETTINGS_PATH, settingsSearch: {} }),
               onOpenRoutines: () => leaveBotFor({ mode: "routines", routineDraftBotId: bot.botId }),
               onOpenChannels: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: bot.card?.machine ? { channel: "slack", scopeMachine: bot.card.machine.nodeId } : { channel: "slack" } }),

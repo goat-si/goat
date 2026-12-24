@@ -79,10 +79,9 @@ Observed on a shared build Mac with a load of 35 to 90 on 16 cores, on 2026-12-2
   `boards-thread-new` 333 and 362 passed when run again. `bot-chat-activity-redesign` fails 8 of 10 runs on both versions.
 - Playwright on the final version, 39 of 39: `bot-home-narrow`, `bot-remote-tabs`, `pane-chrome`, `bot-activity-needs-you`,
   `bot-panel-links`, `bot-file-links`, `chat-rich-block-alignment`. `bot-home-narrow` closes the sheet from a control without a tooltip, because the first Escape closes an open tooltip on both versions.
-- Entry bundle against `goat2` at `96f74b5648`: raw 4,591,227 B (98 B less), gzip 1,377,875 B (27 B less). All budgets pass. The
-  start of a rename moved from the shell into the inspector's lazy chunk for this, after the code review. The narrow window
-  test of Rename chat covers it.
-- Trial merge with #7249 at `c8012053b9`: two small conflicts (`BotOverviewComputers.tsx`, `botChatPolish.css`). Keep the deletions
+- Entry bundle against `goat2` at `96f74b5648`: raw 4,591,259 B (66 B less), gzip 1,377,891 B (11 B less). All budgets pass. The
+  callback behind Rename chat was shortened for this after the code review. The narrow window test covers it.
+- Trial merge with #7249 at `c8012053b9` (its later head `def1cbf0b2` conflicts in the same two files): two small conflicts (`BotOverviewComputers.tsx`, `botChatPolish.css`). Keep the deletions
   and use its count style with "two or more". 537 of 537 unit and 81 of 81 browser tests pass on the result.
 - NOT RUN: the packaged desktop app, a physical touch device, Windows, a high contrast theme, the five other palettes and a
   theme with a picture on screen, CI.

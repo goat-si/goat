@@ -18,7 +18,7 @@ type Action =
   | { readonly op: "close"; readonly threadId: string }
   | { readonly op: "reopen" };
 
-export function BotChatTabs({ bot, activeThreadId, target, split = false }: {
+export function BotChatTabs({ bot, activeThreadId, target, split }: {
   bot: BotProfile;
   activeThreadId: string;
   /** A thread is open beside the chat: the strip is this side's header, so it stays (splitThread.css). */
@@ -104,7 +104,7 @@ function PendingHubChat({ id, machine }: { id: string; machine: MachineRef }) {
   return <div role="status">{view?.subscriptionError ?? webT("app.loading")}</div>;
 }
 
-export function useBotChatSelection(selected: BotRowData | null, localBots: Readonly<Record<string, BotProfile>>, split = false) {
+export function useBotChatSelection(selected: BotRowData | null, localBots: Readonly<Record<string, BotProfile>>, split?: boolean) {
   const client = useClient();
   const servesTabs = useHostStatusFlag(client, (c) => c.botChatTabs()) === true;
   const machine = selected?.card?.machine;
