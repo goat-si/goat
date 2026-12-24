@@ -5619,6 +5619,7 @@ async fn remote_thread_context_reads_remote_same_id_thread_and_fails_closed() {
                         run_id: RunId::new("run-seed-1"),
                         engine_locator: None,
                         blob: None,
+                        full_item: None,
                         item: goat2_contracts::TurnItem {
                             id: goat2_contracts::ItemId::new("item-ans-1"),
                             thread_id: shared_id.clone(),

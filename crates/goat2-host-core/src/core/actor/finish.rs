@@ -318,27 +318,12 @@ impl Actor {
                         } else {
                             "Not sure a message reached the agent. Resend or drop it?".to_owned()
                         };
-                        events.push(LogEvent::RequestOpened(RequestOpened {
-                            response_mode: None,
-                            restart_questions: None,
-                            resumed_after_restart: None,
-                            computer_use_app: None,
-                            opened_at: None,
-                            request_id: resend_id,
-                            run_id: Some(run.run_id.clone()),
-                            item_id: None,
-                            kind: RequestKind::Resend,
+                        events.push(LogEvent::RequestOpened(RequestOpened::new(
+                            resend_id,
+                            Some(run.run_id.clone()),
+                            RequestKind::Resend,
                             summary,
-                            context: None,
-                            options: None,
-                            recommended: None,
-                            item: None,
-                            origin: None,
-                            expires_at: None,
-                            secret: None,
-                            handoff: None,
-                            code_cell_approval: None,
-                        }));
+                        )));
                     }
                     for input_id in unconfirmed {
                         events.push(LogEvent::InputDelivered(InputDelivered {
@@ -385,12 +370,11 @@ impl Actor {
         };
         if let Some((episode, failure, retry, since, status)) = settled_row {
             let item = self.retry_item(&run, episode, failure, retry, since, status);
-            events.push(LogEvent::ItemCompleted(Box::new(ItemCompleted {
-                run_id: run.run_id.clone(),
+            events.push(LogEvent::ItemCompleted(Box::new(ItemCompleted::new(
+                run.run_id.clone(),
                 item,
-                engine_locator: None,
-                blob: None,
-            })));
+                None,
+            ))));
         }
         let kept_wait = run.wait.view().filter(|w| {
             w.state == goat2_contracts::ProviderWaitState::Exhausted
@@ -440,28 +424,12 @@ impl Actor {
             model_unavailable: None,
         }));
         if outcome == RunOutcome::KnownUnknown {
-            events.push(LogEvent::RequestOpened(RequestOpened {
-                response_mode: None,
-                restart_questions: None,
-                resumed_after_restart: None,
-                computer_use_app: None,
-                opened_at: None,
-                request_id: crate::store::resend_request_id(&run.run_id),
-                run_id: Some(run.run_id.clone()),
-                item_id: None,
-                kind: RequestKind::Resend,
-                summary: "Not sure the last message reached the agent. Resend or drop it?"
-                    .to_owned(),
-                context: None,
-                options: None,
-                recommended: None,
-                item: None,
-                origin: None,
-                expires_at: None,
-                secret: None,
-                handoff: None,
-                code_cell_approval: None,
-            }));
+            events.push(LogEvent::RequestOpened(RequestOpened::new(
+                crate::store::resend_request_id(&run.run_id),
+                Some(run.run_id.clone()),
+                RequestKind::Resend,
+                "Not sure the last message reached the agent. Resend or drop it?".to_owned(),
+            )));
         }
         // The folder as this turn's checkpoint (lane P3-D, v1 CheckpointCaptureService.ts), queued before
         // run.finished is written so a list read never sees the run ended with no capture pending. The

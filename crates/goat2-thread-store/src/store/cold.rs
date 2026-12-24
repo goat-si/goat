@@ -482,6 +482,9 @@ impl Store {
     }
 }
 
+/// The fields of an `item.completed` line that name a blob.
+const ITEM_BLOB_KEYS: [&str; 2] = ["blob", "fullItem"];
+
 /// Blob references found in a thread's lines, by file name inside `blobs/`.
 #[derive(Default)]
 pub(super) struct BlobRefs {
@@ -500,7 +503,10 @@ impl BlobRefs {
     pub(super) fn note(&mut self, raw: &[u8]) -> serde_json::Result<()> {
         let value: Value = serde_json::from_slice(raw)?;
         let item_line = value.get("type").and_then(Value::as_str) == Some("item.completed");
-        if item_line && let Some(blob) = value.get("blob") {
+        for blob in ITEM_BLOB_KEYS.iter().filter_map(|key| value.get(key)) {
+            if !item_line {
+                break;
+            }
             match blob_name(blob) {
                 Some(name) => {
                     let size = blob.get("sizeBytes").and_then(Value::as_u64);
@@ -515,7 +521,7 @@ impl BlobRefs {
         match &value {
             Value::Object(map) => {
                 for (key, v) in map {
-                    if !(item_line && key == "blob") {
+                    if !(item_line && ITEM_BLOB_KEYS.contains(&key.as_str())) {
                         self.walk(v);
                     }
                 }

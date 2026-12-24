@@ -171,6 +171,9 @@ pub(super) fn new_actor(
         settled_session_keys: std::collections::HashSet::new(),
         settle_after: None,
         last_run_end: None,
+        fence_retry_at: None,
+        fence_backoff: fence::backoff(),
+        fence_lifted_at: None,
         deleted: false,
         forgotten: false,
         continuations: Vec::new(),
@@ -322,6 +325,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
                 if let Some(wait) = actor.permit_wait.take() {
                     wait.abort();
                 }
+                actor.recover_fenced().await;
             }
             actor.answer_queued_start();
             actor.sync_runtime();
@@ -341,7 +345,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
 impl Actor {
     // A bot actor opened before the Hub is ready defers this work until its
     // first admitted message. Recovery itself can append to the thread.
-    async fn recover_mailbox(&mut self, was_held: bool) {
+    pub(super) async fn recover_mailbox(&mut self, was_held: bool) {
         if was_held && !self.held {
             self.host.set_queue_held(&self.id, false);
         }

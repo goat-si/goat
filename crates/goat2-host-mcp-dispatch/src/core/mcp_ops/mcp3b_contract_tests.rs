@@ -5430,6 +5430,7 @@ async fn p2_2_refresh_send_inbox_reattaches_local_external_mailbox_watcher_after
                 },
                 engine_locator: None,
                 blob: None,
+                full_item: None,
             })),
             LogEvent::RunFinished(RunFinished {
                 run_id: run_id.clone(),

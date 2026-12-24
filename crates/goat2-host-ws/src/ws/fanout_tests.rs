@@ -72,6 +72,7 @@ fn line(seq: u64, text_bytes: usize) -> Arc<LogLine> {
             item: serde_json::from_value(item).unwrap(),
             engine_locator: None,
             blob: None,
+            full_item: None,
         })),
     ))
 }

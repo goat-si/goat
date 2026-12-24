@@ -40,14 +40,10 @@ impl Actor {
         // Host-built lines with no caller to answer: the actor's own state has already moved on
         // (an engine event taken, a run ended), so a refused line leaves the log disagreeing with
         // it, and the fence is the safe stop for that as for a failed write.
-        match self.host.append(&self.id, events) {
-            Ok(a) => Some(a),
-            Err(err) => {
-                tracing::error!(thread = %self.id, %err, "append failed: fencing the thread");
-                self.trip_fence();
-                None
-            }
-        }
+        self.host
+            .append(&self.id, events)
+            .map_err(|err| self.write_failed(&err, OnRefused::Fence))
+            .ok()
     }
 
     /// A write a command or the run depends on: refused while the thread is fenced, and any
@@ -122,19 +118,27 @@ impl Actor {
     }
 
     /// The refusal for a failed write: the fence, unless the store refused the line before
-    /// touching the log and the caller did nothing outside the log before it.
+    /// touching the log and the caller did nothing outside the log before it. A line that is only
+    /// too large never fences (#7241): the store cuts what engines and the host write, so what is
+    /// left is one event nobody can log, and stopping the thread for it helps nobody.
     pub(super) fn write_failed(
         &self,
         err: &crate::store::StoreError,
         on_refused: OnRefused,
     ) -> Refusal {
-        if on_refused == OnRefused::Refuse && err.is_refused_write() {
+        let command = on_refused == OnRefused::Refuse;
+        let too_large = matches!(err, crate::store::StoreError::PayloadTooLarge(_));
+        if too_large || (command && err.is_refused_write()) {
             tracing::warn!(thread = %self.id, %err, "write refused by the store");
             return refused_write(err);
         }
         tracing::error!(thread = %self.id, %err, "write failed: fencing the thread");
         self.trip_fence();
-        fenced_refusal()
+        // The recovery drops the failed write: a command with no other effect may be sent again.
+        Refusal {
+            passing: command,
+            ..fenced_refusal()
+        }
     }
 
     /// Persist and update the Stop-held queue flag so queued messages stay held across restarts
@@ -151,8 +155,8 @@ impl Actor {
         self.host.set_queue_held(&self.id, held);
     }
 
-    /// Fence the thread: no further write or run until the host restarts. Shown to callers
-    /// through the runtime snapshot; the actor loop stops the engine and settles the phase.
+    /// Fence the thread: no further write or run until its log is recovered ([Self::recover_fenced]).
+    /// Shown to callers through the runtime snapshot; the actor loop stops the engine and settles the phase.
     /// Every caller is a failed log write. Tripping writes nothing, so the card is republished
     /// at the same cardSeq with `fenced` set (C5-3); the first trip's time and reason stay.
     pub(super) fn trip_fence(&self) {
@@ -172,7 +176,10 @@ impl Actor {
             rt.run_stop = None;
         });
         // Read after the fence is recorded: a card published meanwhile is served with it too.
-        if first && let Some(card) = self.host.inner.store.card(&self.id) {
+        // From the card list: the store refuses a read of a thread whose write failed.
+        if first
+            && let Some(card) = (self.host.inner.store.cards_where(&mut |c| c.id == self.id)).pop()
+        {
             let _ = self
                 .host
                 .inner
@@ -421,8 +428,7 @@ impl Actor {
 
     /// Withdraw the inputs of `starting` (the fold's startingInputIds) not in `keep`.
     pub(super) fn withdraw_from(&mut self, ids: Vec<InputId>, keep: &[InputId]) {
-        // A fenced thread's log takes no writes until the host restarts; the store's restart
-        // settlement withdraws these starts then.
+        // A fenced thread's log takes no writes; its recovery (or a restart) withdraws these.
         if self.is_fenced() {
             self.starts_admitted = false;
             return;

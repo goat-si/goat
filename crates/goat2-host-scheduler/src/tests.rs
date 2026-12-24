@@ -2170,6 +2170,7 @@ fn a_scheduled_run_reply_is_read_from_the_run_alone() {
             item,
             engine_locator: None,
             blob: None,
+            full_item: None,
         }))
     };
     let notified = |run: &str| {
