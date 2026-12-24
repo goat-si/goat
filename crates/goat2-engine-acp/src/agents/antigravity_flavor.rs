@@ -337,6 +337,10 @@ impl AcpFlavor for Antigravity {
     fn resume_method(&self) -> Option<ResumeMethod> {
         Some(ResumeMethod::Resume)
     }
+    /// 1.6.3 stops an MCP server that needs more than about 5 s and answers the setup all the same.
+    fn may_open_without_mcp_tools(&self) -> bool {
+        true
+    }
     /// v1 `antigravitySessionMeta` (:132-145), plus disabling Antigravity's native `schedule` tool
     /// so in-process timers/crons cannot hold `session/prompt` open past assistant reply end and
     /// starve GOAT's async message queue.

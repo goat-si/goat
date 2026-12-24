@@ -452,8 +452,11 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
             source.contains("LazyVStack(alignment: .leading, spacing: 0)"),
             "GoatBotChatView.liveScrollFeed must place LazyVStack directly inside ScrollView (no outer VStack wrapping LazyVStack)"
         )
+        let scrolling = try String(
+            contentsOf: root.appendingPathComponent("Sources/Features/Bots/Chat/GoatBotChatView+Scrolling.swift"), encoding: .utf8
+        )
         XCTAssertTrue(
-            source.contains(".onScrollPhaseChange") && source.contains(".id(chatID)"),
+            source.contains(".modifier(GoatBotFeedInteractionModifier(") && scrolling.contains("anchor.handleScrollPhase(") && source.contains(".id(chatID)"),
             "GoatBotChatView must guard isFollowingBottom with onScrollPhaseChange and reset ScrollView per chatID"
         )
     }
@@ -1416,7 +1419,10 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
             guard method == "read_page" else { return (false, nil, "unexpected") }
             let obj = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON)
             XCTAssertEqual(obj?["threadId"] as? String, "thr-shuffle")
-            XCTAssertEqual(obj?["before"] as? Int, 42)
+            // The phone holds no line of the chat yet, so it reads the newest ones first and leaves no hole.
+            guard obj?["before"] as? Int == 42 else {
+                return (true, #"{"page":{"hasMore":true,"lines":[{"seq":42,"type":"user_message","id":"u-new","text":"Later message","createdAt":"2026-12-20T10:00:00Z"}]}}"#, nil)
+            }
             return (
                 true,
                 #"{"page":{"hasMore":false,"nextBefore":1,"lines":[{"seq":1,"type":"user_message","id":"u-old","text":"Earlier message","createdAt":"2026-12-20T09:00:00Z"}]}}"#,
@@ -1439,7 +1445,7 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
             chatID: "thr-shuffle",
             before: 42
         )
-        XCTAssertEqual(older.rows.map(\.id), ["u-old"])
+        XCTAssertEqual(older.rows.map(\.id), ["u-old", "u-new"])
         XCTAssertFalse(older.hasMoreHistory)
         XCTAssertEqual(older.oldestSeq, 1)
     }

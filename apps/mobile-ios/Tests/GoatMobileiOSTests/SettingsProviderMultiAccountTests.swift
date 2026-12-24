@@ -174,8 +174,8 @@ struct SettingsProviderMultiAccountTests {
     }
 }
 
-/// The frames the phone sends, and what it refuses to send.
-@Suite("Provider account frames")
+/// The frames the phone sends, and what it refuses to send. In order, because all of them keep account colours for one computer in the shared store.
+@Suite("Provider account frames", .serialized)
 struct LiveProviderInstanceMutationTests {
     private static let list = """
     {"type":"providers","subId":"p","providers":[

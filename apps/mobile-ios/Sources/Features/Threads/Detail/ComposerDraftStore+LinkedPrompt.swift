@@ -58,12 +58,25 @@ extension ComposerDraftStore {
 
 /// The notice above the composer of a thread opened from a link with a prompt.
 struct ThreadLinkedPromptNoticeView: View {
-    let viewModel: ThreadDetailViewModel
+    let key: String
     let isKorean: Bool
-    var notices = ThreadLinkedPromptNotices.shared
+    let replace: @MainActor (LinkedPrompt) -> Void
+    let notices: ThreadLinkedPromptNotices
+
+    init(key: String, isKorean: Bool, notices: ThreadLinkedPromptNotices = .shared, replace: @escaping @MainActor (LinkedPrompt) -> Void) {
+        self.key = key
+        self.isKorean = isKorean
+        self.notices = notices
+        self.replace = replace
+    }
+
+    init(viewModel: ThreadDetailViewModel, isKorean: Bool, notices: ThreadLinkedPromptNotices = .shared) {
+        self.init(key: viewModel.draftKey, isKorean: isKorean, notices: notices) {
+            Self.replaceDraft(of: viewModel, with: $0, notices: notices)
+        }
+    }
 
     var body: some View {
-        let key = viewModel.draftKey
         switch notices.byDraftKey[key] {
         case .added(let hidden):
             ThreadTurnNoticeCard(
@@ -76,7 +89,7 @@ struct ThreadLinkedPromptNoticeView: View {
                 detail: Self.warning(hiddenCharacters: prompt.hiddenCharacters, isKorean: isKorean),
                 actions: [
                     .init(title: isKorean ? "내 초안 유지" : "Keep mine") { notices.clear(key) },
-                    .init(title: isKorean ? "바꾸기" : "Replace") { Self.replaceDraft(of: viewModel, with: prompt, notices: notices) },
+                    .init(title: isKorean ? "바꾸기" : "Replace") { replace(prompt) },
                 ]
             )
         case .refused(let message):

@@ -338,6 +338,14 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<CssSanitizerErrorCode>(&cfg)?;
         export::<CssSanitizerRejection>(&cfg)?;
         export::<EnvironmentThemeVariants>(&cfg)?;
+        export::<EnvironmentThemeVariant>(&cfg)?;
+        export::<InlineMarkRank>(&cfg)?;
+        export::<InlineMarkTone>(&cfg)?;
+        export::<InlineMarkShape>(&cfg)?;
+        export::<InlineMarkIntensity>(&cfg)?;
+        export::<InlineMarkRankColors>(&cfg)?;
+        export::<InlineMarkToneColors>(&cfg)?;
+        export::<InlineMarksThemeConfig>(&cfg)?;
         export::<EnvironmentThemeRecord>(&cfg)?;
         export::<MachineColorRecord>(&cfg)?;
         export::<ComposerStyle>(&cfg)?;

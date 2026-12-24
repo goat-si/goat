@@ -212,6 +212,7 @@ extension WorkspaceViewModel {
                     return
                 }
                 let thread = GoatRoute.thread(.existing(GoatThreadRef(environmentId: context.environmentId, threadId: threadId)))
+                if self.navigator.openBotChat(insteadOf: thread, .replacingTop) != nil { return }
                 if self.navigator.path.dropLast().last == thread {
                     self.navigator.path.removeLast()
                 } else {

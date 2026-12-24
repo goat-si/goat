@@ -41,8 +41,8 @@ final class LiveThreadOpenState: @unchecked Sendable {
         var replayLimit: Duration = .seconds(20)
         /// The models of another machine may delay its first page this long; they arrive as an update afterwards.
         var providerWait: Duration = .seconds(2)
-        /// New messages wait this long for the lines between them and the older ones being read.
-        var gapWait: Duration = .seconds(5)
+        /// New messages wait this long for the lines between them and the older ones. After that they show with a mark in between.
+        var gapWait: Duration = .seconds(2)
         /// An unchanged page is written again after this long, so its age stays right after a restart.
         var savedAtRefresh: TimeInterval = 300
     }
@@ -56,6 +56,8 @@ final class LiveThreadOpenState: @unchecked Sendable {
     private var persistedAt: [String: Date] = [:]
     private var replySizes: [String: Int] = [:]
     private var replaying: Set<String> = []
+    /// The reads that close a hole in a thread, by socket and thread.
+    private var gapReads: [String: Task<Bool, Never>] = [:]
     /// Loads that still wait for their first page, and the threads somebody wanted to subscribe meanwhile.
     private var holds: [String: Int] = [:]
     private var deferred: Set<String> = []
@@ -103,6 +105,26 @@ final class LiveThreadOpenState: @unchecked Sendable {
             replySizes[scoped] = count
         }
     }
+
+    // MARK: Holes
+
+    /// Reads the lines missing in a thread, one read at a time: more would only slow each other down on the link that caused the hole.
+    /// `isNew` is false when a read was under way already.
+    func closeGap(scoped: String, socketID: String, _ read: @escaping @Sendable () async -> Bool) -> (task: Task<Bool, Never>, isNew: Bool) {
+        let key = Self.slot(socketID, scoped)
+        return lock.withLock {
+            if let running = gapReads[key] { return (running, false) }
+            let task = Task {
+                let didRead = await read()
+                self.endGapRead(key)
+                return didRead
+            }
+            gapReads[key] = task
+            return (task, true)
+        }
+    }
+
+    private func endGapRead(_ key: String) { lock.withLock { gapReads[key] = nil } }
 
     // MARK: Replays and first pages
 

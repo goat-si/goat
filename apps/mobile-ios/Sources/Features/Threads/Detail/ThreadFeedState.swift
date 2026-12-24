@@ -219,6 +219,7 @@ public final class ThreadFeedState {
     public var revealedMessageID: String?
     @ObservationIgnored private var cachedInput: (ThreadFeedSourceResolver.Resolved, ThreadFeedDisclosure, SettingsToolCallVisibility, String?)?
     @ObservationIgnored private var cachedRows: [ThreadFeedRow] = []
+    @ObservationIgnored private var shownWorkGroupIDs: Set<String> = []
     @ObservationIgnored private var copyResetTask: Task<Void, Never>?
     @ObservationIgnored private var lastLatestRun: ThreadFeedRun?
     @ObservationIgnored internal var perfResolveCount: Int = 0
@@ -258,12 +259,15 @@ public final class ThreadFeedState {
         let visibility = ThreadToolVisibilityPreference.current
         if let cachedInput, cachedInput.2 == visibility, cachedInput.3 == revealedMessageID, cachedInput.0 == resolved, cachedInput.1 == disclosure { return cachedRows }
         perfRowsComputeCount &+= 1
+        var disclosure = disclosure
+        disclosure.knownWorkGroupIDs = shownWorkGroupIDs
         let rawRows = ThreadToolVisibilityPreference.rows(
             for: resolved, disclosure: disclosure, visibility: visibility, revealedMessageID: revealedMessageID
         )
         let rows = Self.deduplicatedRows(rawRows)
-        cachedInput = (resolved, disclosure, visibility, revealedMessageID)
+        cachedInput = (resolved, self.disclosure, visibility, revealedMessageID)
         cachedRows = rows
+        shownWorkGroupIDs = Set(rows.compactMap(\.workGroupID))
         return rows
     }
 

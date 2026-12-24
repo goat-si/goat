@@ -223,15 +223,6 @@ export function GeminiBrandIcon({ size = 14, className }: { readonly size?: numb
   );
 }
 
-export function SparkleIcon({ className = "size-3.5" }: IconProps) {
-  return (
-    <svg {...svgProps(className)}>
-      <path d="M8 2.25c.35 2.9 1.85 4.4 4.75 4.75C9.85 7.35 8.35 8.85 8 11.75 7.65 8.85 6.15 7.35 3.25 7 6.15 6.65 7.65 5.15 8 2.25Z" />
-      <path d="M12.5 11v2.5M11.25 12.25h2.5" />
-    </svg>
-  );
-}
-
 export function MaskBrushIcon({ className = "size-3.5" }: IconProps) {
   return (
     <svg {...svgProps(className)}>
