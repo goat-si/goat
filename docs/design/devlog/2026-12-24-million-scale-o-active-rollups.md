@@ -183,13 +183,40 @@ inherit a short stale mark after a crash.
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/0ca755dc` | Phase 2 lane 2A | this entry | in progress |
+| `goat2_2a_group_rollups` | Phase 2 lane 2A | this entry | compiled and tested, not landed |
 
 ## Verification Proofs
 
-NOT RUN: everything so far.
+Linux, Rust 1.95, debug builds, 2026-12-25. Each line names the commit it ran on.
+
+| Command | Result | Commit |
+|---|---|---|
+| `cargo test -p goat2-contracts` | 1,037 passed, 0 failed | `d56487dda3` |
+| `cargo test -p goat2-thread-store` | 533 passed, 0 failed, 2 ignored | `ecff54a68c` |
+| `cargo test -p goat2-mesh` | 248 passed, 0 failed | `d56487dda3` |
+| `cargo test` for host-store, host-search, host-ports, host-peer and host-mesh | 1,467 passed, 0 failed, 7 ignored | `7352ecfb6f` |
+| `cargo test -p goat2-host-ws` | 722 passed, 0 failed, 1 ignored | `d56487dda3` |
+| `cargo test -p goat2-host`, the seven test targets of this change | 397 passed, 0 failed | `d56487dda3` |
+| `cargo test -p goat2-client-ffi`, umask 0022 | 614 passed, 0 failed | `1b913a2803` |
+| `cargo clippy --all-targets -- -D warnings`, the 12 changed crates without client-ffi | clean | `d56487dda3` |
+| `cargo check --workspace --all-targets` | clean | `d5a7d61ee0` |
+
+- 100,000 idle children: built in 1.54 s, first answer 1.48 ms, one page 23 µs.
+- First answer for 1,044 threads: 32,716 bytes zero-idle, 685,476 bytes with every card.
+- The two-host rollup test passed 10 of 10 repeats on `d56487dda3`.
+- With umask 0002, eight `cloud_auth` tests of goat2-client-ffi fail, on `0c1534da02` too.
+
+One behaviour was wrong and is fixed. A page from another machine used the hub's held copy of a card, which could say read
+while the owner's answer and counts said unread. A copy held since before the question now takes the answer's unread
+state.
+
+NOT RUN: `pnpm -r typecheck` and `pnpm check:ratchets`, the iOS and Android builds, a live app or real Pen link, and any
+run on macOS or Windows.
 
 ## Open Gaps
 
 - The peer card link still replays every card of a linked machine when it connects without a cursor.
 - The store still loads every card into memory at start.
+- The iOS app switches over the route kinds of the bindings without a default. It needs `groupRollups` in
+  `LiveGoatCoreClientFrames+HostFrames.swift` and 90 in `Build21FfiWire3HostFramesDeliveryTests.swift` before it builds
+  against new bindings.
