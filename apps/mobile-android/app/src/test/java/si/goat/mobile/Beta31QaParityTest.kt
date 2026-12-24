@@ -1,11 +1,15 @@
 package si.goat.mobile
 
 import android.app.Application
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import java.time.ZoneOffset
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +33,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.bots.BotCreationCapabilities
 import si.goat.mobile.features.bots.BotCreationProfile
 import si.goat.mobile.features.bots.GoatBotRosterClient
@@ -43,16 +48,16 @@ import si.goat.mobile.features.bots.chat.GoatBotTranscript
 import si.goat.mobile.features.bots.chat.GoatBotTranscriptState
 import si.goat.mobile.features.bots.tab.BotsNewBotSheet
 import si.goat.mobile.features.bots.work.BotQueuedSendNow
+import si.goat.mobile.features.inbox.InboxQuestionAnswer
 import si.goat.mobile.features.inbox.InboxQueueClient
 import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.inbox.InboxQueueSnapshot
 import si.goat.mobile.features.inbox.InboxQueueViewModel
-import si.goat.mobile.features.inbox.InboxQuestionAnswer
 import si.goat.mobile.features.inbox.InboxRequestRef
 import si.goat.mobile.features.inbox.InboxSecretReply
-import si.goat.mobile.features.settings.machines.SettingsEnvironmentDetailViewModel
 import si.goat.mobile.features.settings.PreviewSettingsSuiteService
+import si.goat.mobile.features.settings.machines.SettingsEnvironmentDetailViewModel
 import si.goat.mobile.features.settings.settingsActions
 import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.OutboxStatus
@@ -155,14 +160,14 @@ class Beta31QaParityTest {
     fun aReaderOfTheBotChatGetsAButtonToTheEnd() {
         val entries = (1..40).map { GoatBotEntry.Bot("b$it", "Answer $it\n\nWith a second paragraph.", it * 600_000L) }
         val transcript = GoatBotTranscriptState(settledRows = GoatBotTimeline.build(entries, ZoneOffset.UTC, 41 * 600_000L, Locale.US))
-        shown({
-            Transcript(transcript)
+        for (dark in listOf(false, true)) shown({
+            GoatNativeTheme(darkTheme = dark) { Box(Modifier.fillMaxSize().background(GoatTheme.colors.screen)) { Transcript(transcript) } }
         }) {
             assertFalse("at the end there is nothing to jump to", has(TO_END))
             scrollBy(-3_000f)
             if (!has(TO_END)) scrollBy(6_000f)
             assertTrue("scrolled up: ${texts()}", has(TO_END))
-            save("bot-chat-scrolled-up")
+            save("bot-chat-scrolled-up-" + if (dark) "dark" else "light")
             sizeOf(TO_END).let { (width, height) -> assertTrue("$width x $height", width >= 44f && height >= 44f) }
             click(TO_END)
             assertTrue(settleUntil { !has(TO_END) })

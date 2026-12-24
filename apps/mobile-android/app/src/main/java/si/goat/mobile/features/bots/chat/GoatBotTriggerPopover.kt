@@ -171,6 +171,7 @@ internal fun GoatBotTriggerPopover(
                             Text(
                                 text = when (row.kind) {
                                     GoatBotSuggestionKind.COMMAND, GoatBotSuggestionKind.SKILL -> copy.message(row.description)
+                                    GoatBotSuggestionKind.MACHINE -> copy.phrase(row.description)
                                     else -> copy.threadLine(row.description)
                                 },
                                 color = colors.foregroundMuted,

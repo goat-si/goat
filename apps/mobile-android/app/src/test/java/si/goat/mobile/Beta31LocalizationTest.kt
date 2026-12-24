@@ -171,10 +171,13 @@ class Beta31LocalizationTest {
             GoatBotSuggestionRow(id = "command:clear", kind = GoatBotSuggestionKind.COMMAND, title = "/clear", description = "Clear context and start a fresh session"),
             GoatBotSuggestionRow(id = "bot:ada", kind = GoatBotSuggestionKind.BOT, title = "Ada", description = "Working for the design team"),
             GoatBotSuggestionRow(id = "thread:e:t", kind = GoatBotSuggestionKind.THREAD, title = "Working", description = "Thread · mini"),
+            GoatBotSuggestionRow(id = "machine:e", kind = GoatBotSuggestionKind.MACHINE, title = "Offline", description = "Machine"),
         )
         inLanguage("ko", { GoatBotTriggerPopover(listOf(GoatBotSuggestionSection("Commands", rows)), onSelect = {}, onDismiss = {}) }) {
             assertTrue(texts().toString(), has("컨텍스트를 지우고 새 세션 시작") && has("스레드 · mini"))
             assertTrue("a thread keeps its title", has("Working"))
+            assertTrue("a machine is called one in Korean: ${texts()}", has("머신") && !has("Machine"))
+            assertTrue("a machine keeps its name", has("Offline"))
             assertTrue("what a person wrote stays", has("Working for the design team"))
         }
     }
