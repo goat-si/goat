@@ -1,6 +1,7 @@
 # 2026-12-24 Rust ratchet headroom: files over 1,000 lines and production unwrap/expect
 
-Lane DEBT-RATCHET-HEADROOM, class C3 (several crates, no behavior change). Base `82df2afbc6` (planned and audited on `15405f31be2`; the three commits between change none of these files).
+Lane DEBT-RATCHET-HEADROOM, class C3 (several crates, no behavior change). Planned and audited on `15405f31be2`, built and
+reviewed on `82df2afbc6`, then rebased without a conflict on `a0ded6bad1`.
 
 ## Why
 
@@ -44,8 +45,9 @@ was removed from the candidates when another lane took it (#7114), and `usage_le
 | `goat2-parity/src/mesh30/server.rs` | 1102 | `server/control_http.rs` | the control and metrics HTTP routes |
 | `goat2-parity/src/mesh30/gate.rs` | 1156 | `gate/cpu_gates.rs` | the hidden-window CPU gate |
 
-Every public name is re-exported from its old path with the same visibility (`validate_endpoint` stays `pub(crate)`). An item the parent still calls becomes
-`pub(super)`; nothing becomes more visible than its parent module. That is 14 files, so 104 remain.
+Every public name is re-exported from its old path with the same visibility (`validate_endpoint` stays
+`pub(crate)`). An item the parent still calls becomes `pub(super)`, and nothing becomes more visible than its parent
+module. That is 14 files, so 104 remain.
 
 ### Production `expect` calls
 
@@ -81,3 +83,39 @@ No P0 or P1. Four P2 findings, all taken into the plan above:
 - Removing an indentation level makes rustfmt rewrap lines, so the moved-text check formats both sides.
 - A dropped re-export shows only in crates that use it, so the whole workspace is checked.
 - The expected call count was off by one.
+
+## Code review (2026-12-24, independent Opus 5.6 high, PASS)
+
+No P0 or P1. One P3 fixed: the `PoolDialer` comment pointed to "the module docs", which stayed in the parent module. One P3
+left as it is: the new modules use `use super::*` like their existing siblings, so some imports of a parent serve only a
+child. One P3 answered by the results below.
+
+## Results (observed 2026-12-24)
+
+| Ratchet | Limit | `82df2afbc6` before | after | `a0ded6bad1` before | after |
+|---|---|---|---|---|---|
+| `rust-file-lines-over-1000` | 118 | 118 | 104 | 118 | 104 |
+| `rust-production-unwrap-expect` | 1610 | 1609 | 1441 | 1610 | 1442 |
+
+The "before" counts come from the two Rust measurements of `scripts/lib/ratchet-source.ts` alone, both "after" counts from
+`pnpm check:ratchets` (exit 0).
+
+On `82df2afbc6`:
+
+- `cargo clippy --workspace --all-targets -- -D warnings`: exit 0, no warnings.
+- `cargo test` for the ten touched crates together: 2691 passed, 13 failed, 2 ignored.
+  - One failure, `committed_rust_vectors_are_what_the_core_emits`, comes from building the crates together: that turns on
+    `preserve_order` in `serde_json`, and the generated JSON gets another key order.
+    `cargo test -p goat2-mobile-transport` alone passes, that test included.
+  - The other 12, in `goat2-parity` (`goat2_runner`, `provider_matrix`), stop at once because no `goat2-host` binary is
+    built next to the runner.
+- Test names: none of the 2591 tests listed before the change in the eight crates measured then is missing after it. For
+  `goat2-client-cache` and `goat2-host-control-runtime` there is no list from before. No test moved there, and the
+  moved-text check accounts for every item.
+- Moved text: the seven test modules are token for token the same, comments and literals included. The production splits
+  differ only in `pub(super)`, module declarations, imports and the `WindowReport` paths. The same holds on
+  `a0ded6bad1`, apart from the comment fixed in review.
+
+NOT RUN: the 12 `goat2-parity` tests that need a `goat2-host` binary.
+NOT RUN: Clippy and tests on `a0ded6bad1`.
+NOT RUN: macOS and Windows builds.
