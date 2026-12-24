@@ -10,7 +10,7 @@ public enum SettingsDirectMode: String, CaseIterable, Equatable, Sendable, Ident
 
     public var label: String {
         switch self {
-        case .off: "Off (relay only)"
+        case .off: GoatL10n.sourceText("Off (relay only)")
         case .tailnet: "Tailnet direct"
         case .lanAndTailnet: "LAN + Tailnet"
         }
@@ -151,10 +151,10 @@ public struct SettingsMachineRecord: Identifiable, Equatable, Sendable {
     /// Degraded has no RN phase; the hub treats it as connected, so the row says Connected.
     public var statusText: String {
         switch status {
-        case .online, .degraded: "Connected"
-        case .connecting: "Connecting..."
-        case .offline: "Offline"
-        case .authExpired: "Connection failed"
+        case .online, .degraded: GoatL10n.sourceText("Connected")
+        case .connecting: GoatL10n.sourceText("Connecting...")
+        case .offline: GoatL10n.sourceText("Offline")
+        case .authExpired: GoatL10n.sourceText("Connection failed")
         }
     }
 }
@@ -180,6 +180,8 @@ public struct SettingsMachineRowModel: Identifiable, Equatable, Sendable {
     public var accessibilityLabel: String
     public var machineSymbol: String
     public var enabled: Bool
+    /// Draws the green dot. The status words follow the app's language and say nothing to the code.
+    public var isConnected: Bool
 
     public init(
         id: String,
@@ -189,8 +191,10 @@ public struct SettingsMachineRowModel: Identifiable, Equatable, Sendable {
         showsHubBadge: Bool,
         accessibilityLabel: String,
         machineSymbol: String = "desktopcomputer",
-        enabled: Bool = true
+        enabled: Bool = true,
+        isConnected: Bool = false
     ) {
+        self.isConnected = isConnected
         self.id = id
         self.label = label
         self.address = address
@@ -224,37 +228,41 @@ public enum SettingsMachineRemoval {
     public static func prompt(for machine: SettingsMachineRecord) -> SettingsMachineRemovePrompt {
         SettingsMachineRemovePrompt(
             machineID: machine.id,
-            title: "Remove from this device?",
-            message: "Forget \(machine.label) and its cached threads on this device. Switch it off instead to keep it saved.",
-            cancelTitle: "Cancel",
-            confirmTitle: "Remove"
+            title: GoatL10n.sourceText("Remove from this device?"),
+            message: GoatL10n.sourceText("Forget \(machine.label) and its cached threads on this device. Switch it off instead to keep it saved."),
+            cancelTitle: GoatL10n.sourceText("Cancel"),
+            confirmTitle: GoatL10n.sourceText("Remove")
         )
     }
 }
 
 public enum SettingsMachineCopy {
-    public static let emptyTitle = "No machine paired"
-    public static let emptyDetail = "Pair this phone with a computer running GOAT to reach its bots, threads, and approvals here."
-    public static let pair = "Pair a machine"
-    public static let change = "Change machine"
-    public static let hubBadge = "Hub"
-    public static let hubCopy = "Always-on primary machine that coordinates your fleet, mobile sync, and bots."
-    public static let noHub = "No Hub selected"
-    public static let advanced = "Advanced"
-    public static let pairAnother = "Pair another machine"
-    public static let tryAgain = "Try again"
-    public static let missing = "This environment is no longer saved on this device."
-    public static let connectBeforeHub = "Connect this machine before setting it as Hub."
-    public static let manageWhenDisconnected = "Connect this environment to manage it."
-    public static let currentHub = "Current Hub"
-    public static let secondary = "Secondary machine"
-    public static let sleepNote = "Laptops sleep when closed. Hub works best on an always-on machine like a Mac Studio, Mac mini, or Linux server."
-    public static let routingTitle = "Pull request routing"
-    public static let routingFooter = "Choose environments you trust to share PR data and use each other's source control access. Enable both environments. This applies only to this client."
-    public static let routingSaveTitle = "Could not save pull request routing permission"
-    public static let routingSaveMessage = "Try again before leaving this screen."
+    public static var emptyTitle: String { GoatL10n.sourceText("No machine paired") }
+    public static var emptyDetail: String { GoatL10n.sourceText("Pair this phone with a computer running GOAT to reach its bots, threads, and approvals here.") }
+    public static var pair: String { GoatL10n.sourceText("Pair a computer") }
+    public static var change: String { GoatL10n.sourceText("Change machine") }
+    public static var hubBadge: String { GoatL10n.sourceText("Hub") }
+    public static var hubCopy: String { GoatL10n.sourceText("Always-on primary machine that coordinates your fleet, mobile sync, and bots.") }
+    public static var noHub: String { GoatL10n.sourceText("No Hub selected") }
+    public static var advanced: String { GoatL10n.sourceText("Advanced") }
+    public static var pairAnother: String { GoatL10n.sourceText("Pair another computer") }
+    public static var tryAgain: String { GoatL10n.sourceText("Try again") }
+    public static var missing: String { GoatL10n.sourceText("This environment is no longer saved on this device.") }
+    public static var connectBeforeHub: String { GoatL10n.sourceText("Connect this machine before setting it as Hub.") }
+    public static var manageWhenDisconnected: String { GoatL10n.sourceText("Connect this environment to manage it.") }
+    public static var currentHub: String { GoatL10n.sourceText("Current Hub") }
+    public static var secondary: String { GoatL10n.sourceText("Secondary machine") }
+    public static var sleepNote: String { GoatL10n.sourceText("Laptops sleep when closed. Hub works best on an always-on machine like a Mac Studio, Mac mini, or Linux server.") }
+    public static var routingTitle: String { GoatL10n.sourceText("Pull request routing") }
+    public static var routingFooter: String { GoatL10n.sourceText("Choose environments you trust to share PR data and use each other's source control access. Enable both environments. This applies only to this client.") }
+    public static var routingSaveTitle: String { GoatL10n.sourceText("Could not save pull request routing permission") }
+    public static var routingSaveMessage: String { GoatL10n.sourceText("Try again before leaving this screen.") }
     public static var executionFailed: String { GoatL10n.string(.settingsHostSettingNotSaved) }
-    public static let resetLastUsed = "Reset to Last used"
+    /// Names the choice below it: which computer runs new work.
+    public static var defaultComputer: String { GoatL10n.sourceText("Default computer") }
+    public static var lastUsed: String { GoatL10n.sourceText("Last used") }
+    public static func thisComputer(_ name: String) -> String { GoatL10n.sourceText("\(name) (This computer)") }
+    public static var resetLastUsed: String { GoatL10n.sourceText("Reset to Last used") }
     public static let lastUsedID = "last"
 }
 
@@ -330,17 +338,17 @@ public enum SettingsPullRequestRoutingPermission: String, Equatable, Sendable, C
     /// PullRequestRoutingSettings.tsx:48-64.
     public var label: String {
         switch self {
-        case .off: "Off"
-        case .read: "Read PRs"
-        case .readWrite: "Read and act"
+        case .off: GoatL10n.string(forKey: "notifications_turn_mode_off", defaultValue: "Off")
+        case .read: GoatL10n.sourceText("Read PRs")
+        case .readWrite: GoatL10n.sourceText("Read and act")
         }
     }
 
     public var detail: String {
         switch self {
-        case .off: "Keep source control requests on this environment."
-        case .read: "Share PR data with other enabled environments."
-        case .readWrite: "Actions may use broader source control permissions than the original environment."
+        case .off: GoatL10n.sourceText("Keep source control requests on this environment.")
+        case .read: GoatL10n.sourceText("Share PR data with other enabled environments.")
+        case .readWrite: GoatL10n.sourceText("Actions may use broader source control permissions than the original environment.")
         }
     }
 }

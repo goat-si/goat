@@ -153,7 +153,7 @@ private fun ConnectAppActionPill(app: ConnectApp, label: String, pressable: Bool
         }
         return
     }
-    val attention = app.reconfirm || app.state == ConnectAppState.SIGN_IN_AGAIN || app.state == ConnectAppState.PENDING_APPROVAL || app.state == ConnectAppState.NEEDS_RECONSENT
+    val attention = app.reconfirm || app.needsReauth || app.state == ConnectAppState.SIGN_IN_AGAIN || app.state == ConnectAppState.PENDING_APPROVAL || app.state == ConnectAppState.NEEDS_RECONSENT
     val spoken = stringResource(R.string.connect_apps_row_action, app.name, label)
     Box(
         Modifier.heightIn(min = GoatLayout.MinTouchTarget).clip(CircleShape).semantics { contentDescription = spoken }

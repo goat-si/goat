@@ -263,6 +263,7 @@ pub async fn open_peer_rpc(
         supports_ui_remote_devices: has(crate::peer::MESH_CAP_UI_REMOTE_DEVICES),
         supports_ui_remote_phone_relay: has(crate::peer::MESH_CAP_UI_REMOTE_PHONE_RELAY),
         supports_ui_remote_fleet_routing: has(crate::peer::MESH_CAP_UI_REMOTE_FLEET_ROUTING),
+        supports_cloud_agents: has(crate::peer::MESH_CAP_CLOUD_AGENTS),
         supports_ui_remote_memory: has(crate::peer::MESH_CAP_UI_REMOTE_MEMORY),
         supports_ui_remote_bots: has(crate::peer::MESH_CAP_UI_REMOTE_BOTS),
         supports_ui_remote_secrets: has(crate::peer::MESH_CAP_UI_REMOTE_SECRETS),

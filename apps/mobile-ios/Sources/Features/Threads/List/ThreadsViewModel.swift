@@ -16,7 +16,7 @@ public struct ThreadsAlert: Identifiable, Equatable, Sendable {
 /// RN `thread-undo-notice.ts`: "Settled thread", "Snoozed thread" or "Unpinned thread" with Undo for 5 seconds, and
 /// Web's Undo after a delete.
 public struct ThreadsUndoNotice: Identifiable, Equatable, Sendable {
-    public enum Kind: String, Sendable { case settled = "Settled", snoozed = "Snoozed", unpinned = "Unpinned", deleted = "Deleted" }
+    public enum Kind: Sendable { case settled, snoozed, unpinned, deleted }
 
     public let id = UUID()
     public let kind: Kind
@@ -26,7 +26,14 @@ public struct ThreadsUndoNotice: Identifiable, Equatable, Sendable {
     /// The computer that keeps the deleted thread's receipt.
     var receiptEnvironmentID: String?
 
-    public var message: String { "\(kind.rawValue) thread" }
+    public var message: String {
+        switch kind {
+        case .settled: GoatL10n.sourceText("Settled thread")
+        case .snoozed: GoatL10n.sourceText("Snoozed thread")
+        case .unpinned: GoatL10n.sourceText("Unpinned thread")
+        case .deleted: GoatL10n.sourceText("Deleted thread")
+        }
+    }
 
     public static func == (lhs: ThreadsUndoNotice, rhs: ThreadsUndoNotice) -> Bool { lhs.id == rhs.id }
 }
@@ -679,8 +686,8 @@ public final class ThreadsViewModel {
                 anyVisited = true
             } catch {
                 priorityHolds[id] = released[id] ?? lifecycle.lifecycle(for: id).settled
-                let message = GoatCoreError.userFacingMessage(for: error, fallback: "Try again.")
-                alert = ThreadsAlert(title: "Mark thread as read", message: message)
+                let message = GoatCoreError.userFacingMessage(for: error, fallback: ThreadOrganizeCopy.tryAgain)
+                alert = ThreadsAlert(title: GoatL10n.sourceText("Mark thread as read"), message: message)
                 if GoatCoreError.isTransportBackpressure(error) {
                     haltedForBackpressure = true
                 }

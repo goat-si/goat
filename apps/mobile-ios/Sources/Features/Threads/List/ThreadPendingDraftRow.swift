@@ -131,14 +131,14 @@ struct ThreadPendingDraftRow: View {
                 }
                 if draft.canRetryUpload, let onRetryUpload {
                     Button(action: onRetryUpload) {
-                        Text("Retry")
+                        Text(GoatL10n.string(.actionRetry))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.primary.color)
                             .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
-                    .accessibilityLabel("Retry upload")
+                    .accessibilityLabel(GoatL10n.sourceText("Retry upload"))
                 }
             }
             .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
@@ -200,7 +200,7 @@ private struct RetryUploadAccessibilityAction: ViewModifier {
 
     func body(content: Content) -> some View {
         if enabled {
-            content.accessibilityAction(named: Text("Retry upload"), onRetry)
+            content.accessibilityAction(named: Text(GoatL10n.sourceText("Retry upload")), onRetry)
         } else {
             content
         }
@@ -246,7 +246,7 @@ struct ThreadPendingLoadErrorRow: View {
                 .foregroundStyle(palette.foregroundMuted.color)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button(action: onRetry) {
-                Text("Retry")
+                Text(GoatL10n.string(.actionRetry))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(palette.primary.color)
                     .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)

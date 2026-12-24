@@ -120,8 +120,8 @@ func (d *Daemon) checkAssertion(raw json.RawMessage, v *mesh.View) (mesh.Claim, 
 	if _, gone := v.Revoked[a.A.SignPub]; gone {
 		return mesh.Claim{}, errors.New("this key was revoked")
 	}
-	if d.pending.isDenied(a.A.SignPub, d.now()) {
-		return mesh.Claim{}, errors.New("a member denied this machine; it may ask again after 24 hours")
+	if until := d.pending.deniedUntil(a.A.SignPub, d.now()); until != 0 {
+		return mesh.Claim{}, &mesh.DeniedError{Reason: deniedReason, NoisePub: a.A.NoisePub, UntilMs: until}
 	}
 	return mesh.Claim{SignPub: a.A.SignPub, NoisePub: a.A.NoisePub, Email: a.A.Email, Sub: a.A.Sub, AccountID: a.A.AccountID, Hash: a.Hash(), Kid: b.Key.Kid, Issuer: b.LoginURL}, nil
 }
@@ -170,6 +170,10 @@ func (d *Daemon) serveAccount(ctx context.Context, sec *session.Secure, slot *ac
 			return d.queueRequestWithQR(card, c, deviceOS, observedAddr)
 		},
 		RefreshQR: d.refreshPendingQR,
+		// No acctSave here: the approvals hold it before the mesh store's lock.
+		PendingStatus: func(remoteNoisePub string) (mesh.PendingStatus, bool) {
+			return d.pending.status(remoteNoisePub, d.acctGenAtomic.Load(), d.now())
+		},
 		Refresh: func() {
 			rctx, cancel := context.WithTimeout(ctx, accountRefreshTimeout)
 			defer cancel()
@@ -285,7 +289,7 @@ func (d *Daemon) approve(ctx context.Context, arg string) (ApproveResult, error)
 	return ApproveResult{Member: m.Member, Results: d.pushAll(ctx)}, nil
 }
 
-// deny drops a queued request and refuses its key for 24 hours.
+// deny drops a queued request and refuses its key for a while, longer each time within a day (denyTTL).
 func (d *Daemon) deny(arg string) (Pending, error) {
 	p, err := d.pending.find(arg, d.now())
 	if err != nil {
@@ -440,7 +444,8 @@ var ErrNoMemberOnline = errors.New("no member online yet")
 // never admitted) is left out and the race runs again among the rest. It returns the outcome and
 // the member that served it.
 func AccountJoin(ctx context.Context, relays []string, id *ident.Identity, name string, a *login.Assertion, members []login.OfferedMember) (mesh.AccountOutcome, login.OfferedMember, error) {
-	left := slices.Clone(members)
+	// Phones and this machine's own entry admit nobody: left in, they would keep "every machine refused" from being seen.
+	left := slices.DeleteFunc(slices.Clone(members), func(m login.OfferedMember) bool { return !m.IsHost() || m.NodeID == id.NodeID() })
 	var skipped []string
 	for {
 		out, by, err := accountJoinOnce(ctx, relays, id, name, a, left)
@@ -451,7 +456,7 @@ func AccountJoin(ctx context.Context, relays []string, id *ident.Identity, name 
 		skipped = append(skipped, by.Name)
 		left = slices.DeleteFunc(left, func(m login.OfferedMember) bool { return m.NodeID == by.NodeID })
 		if len(left) == 0 {
-			return out, by, fmt.Errorf("every listed machine that answered (%s) is not a member of the mesh; sign in on a current member so the account lists it, then sign in here again", strings.Join(skipped, ", "))
+			return out, by, &joinRefusal{code: refusalNotMember, msg: fmt.Sprintf("every listed machine that answered (%s) is not a member of the mesh; sign in on a current member so the account lists it, then sign in here again", strings.Join(skipped, ", "))}
 		}
 	}
 }
@@ -476,8 +481,8 @@ func accountJoinOnce(ctx context.Context, relays []string, id *ident.Identity, n
 	n := 0
 	for _, m := range members {
 		noise, err := ident.DecodeKey(m.NoisePub)
-		if err != nil || m.NodeID == id.NodeID() || !ident.ValidNodeID(m.NodeID) {
-			continue
+		if err != nil || !m.IsHost() || m.NodeID == id.NodeID() || !ident.ValidNodeID(m.NodeID) {
+			continue // a phone admits nobody
 		}
 		n++
 		go func() {
@@ -514,7 +519,8 @@ func accountJoinOnce(ctx context.Context, relays []string, id *ident.Identity, n
 	if first == nil {
 		for _, err := range errs {
 			if relay.CodeOf(err) != wire.CodeOffline {
-				return mesh.AccountOutcome{}, login.OfferedMember{}, joinError(err)
+				// As it is: its close code says whether trying again can help (judgeJoin).
+				return mesh.AccountOutcome{}, login.OfferedMember{}, err
 			}
 		}
 		return mesh.AccountOutcome{}, login.OfferedMember{}, ErrNoMemberOnline
@@ -555,12 +561,12 @@ func SyncApproved(ctx context.Context, relays []string, id *ident.Identity, memb
 // SyncWith syncs s with every other member it lists (kind 0x01 mesh) and reports how many of the
 // others took part (contract "Account join": a joiner syncs before it serves tcp streams).
 func SyncWith(ctx context.Context, relays []string, id *ident.Identity, s *mesh.Store) (taken, others int) {
-	taken, _, others = syncWith(ctx, relays, id, s)
+	taken, _, others = syncWith(ctx, relays, id, s, nil)
 	return taken, others
 }
 
 // syncWith also counts the members that refused this node (4401).
-func syncWith(ctx context.Context, relays []string, id *ident.Identity, s *mesh.Store) (taken, refused, others int) {
+func syncWith(ctx context.Context, relays []string, id *ident.Identity, s *mesh.Store, refusers *refuserSet) (taken, refused, others int) {
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for _, m := range s.View().SortedMembers() {
@@ -617,8 +623,10 @@ func syncWith(ctx context.Context, relays []string, id *ident.Identity, s *mesh.
 			switch {
 			case err == nil:
 				taken++
+				refusers.accepted(m.NodeID)
 			case relay.CodeOf(err) == wire.CodeNotAdmitted:
 				refused++
+				refusers.add(m.NodeID, m.Name)
 			}
 		}()
 	}
@@ -631,7 +639,14 @@ func syncWith(ctx context.Context, relays []string, id *ident.Identity, s *mesh.
 // (4401: it holds a revoke the admitting member had not heard of) or the synced view no longer
 // makes it a member. as is the joiner's assertion (nil for an invite join).
 func FinishJoin(ctx context.Context, relays []string, id *ident.Identity, s *mesh.Store, listed []login.OfferedMember, as *login.Assertion) (taken, others int, err error) {
-	taken, refused, others := syncWith(ctx, relays, id, s)
+	return finishJoin(ctx, relays, id, s, listed, as, nil)
+}
+
+// finishJoin is FinishJoin for a flow that tries again: refusers carries the machines that refused an earlier attempt,
+// and the join does not finish while one of them has not taken part since. Only a synced view without this machine is a
+// *joinRefusal; a machine that refuses may just not have heard of the admission yet.
+func finishJoin(ctx context.Context, relays []string, id *ident.Identity, s *mesh.Store, listed []login.OfferedMember, as *login.Assertion, refusers *refuserSet) (taken, others int, err error) {
+	taken, refused, others := syncWith(ctx, relays, id, s, refusers)
 	if refused > 0 {
 		return taken, others, fmt.Errorf("%d member(s) refuse this machine (revoked, or they have not heard of its admission yet); nothing was changed here, run goat2-pen login again later", refused)
 	}
@@ -640,11 +655,14 @@ func FinishJoin(ctx context.Context, relays []string, id *ident.Identity, s *mes
 	// again with the assertion to check these records against its own; if it still refuses, it
 	// holds records the admitting member left out (a revoke of it, typically), so this copy cannot
 	// be trusted. One that takes them hands over its records, which may still revoke this machine.
-	if names := refusedByListed(ctx, relays, id, s, listed, as); len(names) > 0 {
+	if names := refusedByListed(ctx, relays, id, s, listed, as, refusers); len(names) > 0 {
 		return taken, others, fmt.Errorf("%s, listed for this account but not a member in the copy of the mesh this machine was given, refuse(s) this machine. Nothing was changed here. Run goat2-pen login again; if it keeps failing, the machine that admitted this one is not a member of the mesh (its own admission lost to a revoke): on a current member check goat2-pen ls, join that machine again with an invite or goat2-pen login through a current member, then sign in here again. If goat2-pen ls on a member you trust shows a machine you do not know, or the machine that admitted this one was lost or stolen, revoke it with goat2-pen revoke --compromised; the machines registered with the account then make the login service forget it", strings.Join(names, ", "))
 	}
 	if _, ok := s.View().Members[ident.B64.EncodeToString(id.SignPub)]; !ok {
-		return taken, others, errors.New("after syncing with the other members this machine is not a member (revoked); nothing was changed here")
+		return taken, others, &joinRefusal{code: refusalRevoked, msg: "after syncing with the other members this machine is not a member (revoked); nothing was changed here"}
+	}
+	if names := refusers.names(); len(names) > 0 {
+		return taken, others, fmt.Errorf("%s refused this machine and has not answered since; nothing was changed here", strings.Join(names, ", "))
 	}
 	return taken, others, nil
 }
@@ -652,7 +670,7 @@ func FinishJoin(ctx context.Context, relays []string, id *ident.Identity, s *mes
 // refusedByListed syncs with each listed machine that s does not count as a member and names those
 // that refuse this node (4401), after a check with the assertion when there is one. One that
 // accepts merges its records into s.
-func refusedByListed(ctx context.Context, relays []string, id *ident.Identity, s *mesh.Store, listed []login.OfferedMember, as *login.Assertion) []string {
+func refusedByListed(ctx context.Context, relays []string, id *ident.Identity, s *mesh.Store, listed []login.OfferedMember, as *login.Assertion, refusers *refuserSet) []string {
 	var raw json.RawMessage
 	if as != nil {
 		b, err := json.Marshal(as)
@@ -667,7 +685,7 @@ func refusedByListed(ctx context.Context, relays []string, id *ident.Identity, s
 	var names []string
 	members := s.View().Members
 	for _, m := range listed {
-		if m.NodeID == id.NodeID() {
+		if m.NodeID == id.NodeID() || !m.IsHost() {
 			continue
 		}
 		if _, ok := members[m.SignPub]; ok {
@@ -694,9 +712,12 @@ func refusedByListed(ctx context.Context, relays []string, id *ident.Identity, s
 				refused = checkListed(pctx, relays, id, m, noise, self, s, raw) != nil
 			}
 			if refused {
+				refusers.add(m.NodeID, m.Name)
 				mu.Lock()
 				names = append(names, m.Name)
 				mu.Unlock()
+			} else if err == nil || relay.CodeOf(err) == wire.CodeNotAdmitted {
+				refusers.accepted(m.NodeID) // it synced, or it refused and then the check passed
 			}
 		}()
 	}
@@ -1218,6 +1239,8 @@ type AccountStatus struct {
 	EarlyAccess *AccountEarlyAccess     `json:"earlyAccess,omitempty"`
 	MeshJoin    *AccountMeshJoinStatus  `json:"meshJoin,omitempty"`
 	MeshVouch   *MeshVouchStatus        `json:"meshVouch,omitempty"`
+	// FleetResetDisplaced is set while a fleet reset on another machine keeps this one off the account.
+	FleetResetDisplaced *FleetDisplaced `json:"fleetResetDisplaced,omitempty"`
 }
 
 func decodeEntitlementEarlyAccess(rawJWT string) *AccountEarlyAccess {
@@ -1397,6 +1420,7 @@ func (d *Daemon) AccountStatus() AccountStatus {
 	out.Uplink = d.uplinkState()
 	out.MeshJoin = d.accountJoinStatus()
 	out.MeshVouch = d.meshVouchStatus(out.AccountID, v)
+	out.FleetResetDisplaced = d.fleetDisplaced(out.AccountID, v.MeshID)
 	return out
 }
 
@@ -1416,32 +1440,39 @@ func (d *Daemon) nodeName() string {
 
 // AccountLoginResult is the reply for control ops "account.login" and "account.login.complete".
 type AccountLoginResult struct {
-	Provider        string                 `json:"provider"`
-	LoginURL        string                 `json:"loginUrl"`
-	VerificationURI string                 `json:"verificationUri,omitempty"`
-	UserCode        string                 `json:"userCode,omitempty"`
-	DeviceCode      string                 `json:"deviceCode,omitempty"`
-	Interval        int                    `json:"interval,omitempty"`
-	ExpiresIn       int                    `json:"expiresIn,omitempty"`
-	ExpiresAt       int64                  `json:"expiresAt,omitempty"`
-	NativeRequired  bool                   `json:"nativeRequired,omitempty"`
-	Message         string                 `json:"message,omitempty"`
-	Account         AccountStatus          `json:"account"`
-	EarlyAccess     *AccountEarlyAccess    `json:"earlyAccess,omitempty"`
-	MeshJoin        *AccountMeshJoinStatus `json:"meshJoin,omitempty"`
+	Provider        string `json:"provider"`
+	LoginURL        string `json:"loginUrl"`
+	VerificationURI string `json:"verificationUri,omitempty"`
+	UserCode        string `json:"userCode,omitempty"`
+	DeviceCode      string `json:"deviceCode,omitempty"`
+	Interval        int    `json:"interval,omitempty"`
+	ExpiresIn       int    `json:"expiresIn,omitempty"`
+	ExpiresAt       int64  `json:"expiresAt,omitempty"`
+	NativeRequired  bool   `json:"nativeRequired,omitempty"`
+	// Intent echoes login.IntentFleetReset, so a caller knows that this pen kept the sign-in apart; absent otherwise.
+	Intent      string                 `json:"intent,omitempty"`
+	Message     string                 `json:"message,omitempty"`
+	Account     AccountStatus          `json:"account"`
+	EarlyAccess *AccountEarlyAccess    `json:"earlyAccess,omitempty"`
+	MeshJoin    *AccountMeshJoinStatus `json:"meshJoin,omitempty"`
 }
 
 // AccountLogin validates provider/loginUrl and initiates a real device flow for Google/GitHub, or
 // returns structured native-exchange guidance for Apple Sign-In. When wait is true (or when
 // AccountLoginComplete is called), it completes Wait -> Register -> mesh bind -> local state persist.
 func (d *Daemon) AccountLogin(ctx context.Context, provider, loginURL string) (AccountLoginResult, error) {
-	return d.accountLogin(ctx, provider, loginURL, false)
+	return d.accountLogin(ctx, provider, loginURL, login.IntentLogin, false)
+}
+
+// AccountLoginFor is AccountLogin for a sign-in with intent (login.IntentFleetReset is finished by FleetResetComplete only).
+func (d *Daemon) AccountLoginFor(ctx context.Context, provider, loginURL, intent string) (AccountLoginResult, error) {
+	return d.accountLogin(ctx, provider, loginURL, intent, false)
 }
 
 // AccountLoginComplete runs the full device flow (Start -> Wait -> Register -> bindAccount) and
 // persists canonical LocalAccountState when sign-in succeeds.
 func (d *Daemon) AccountLoginComplete(ctx context.Context, provider, loginURL string) (AccountLoginResult, error) {
-	return d.accountLogin(ctx, provider, loginURL, true)
+	return d.accountLogin(ctx, provider, loginURL, login.IntentLogin, true)
 }
 
 func resolveLoginURL(override, saved string) string {
@@ -1487,7 +1518,7 @@ func (d *Daemon) AccountRedeemEarlyAccessCode(ctx context.Context, code, loginUR
 	if ent := strings.TrimSpace(res.Entitlement); ent != "" {
 		d.SetEntitlementToken(ent)
 	} else if res.RelayAllowed || res.Redeemed {
-		if ref, rerr := login.New(validatedURL).RefreshEntitlement(ctx, d.id, acctID, d.now()); rerr == nil && ref != nil && strings.TrimSpace(ref.Entitlement) != "" {
+		if ref, rerr := d.refreshAccountEntitlement(ctx, login.New(validatedURL), acctID); rerr == nil && ref != nil && strings.TrimSpace(ref.Entitlement) != "" {
 			d.cacheEntitlementCounts(acctID, ref.ActiveHosts, ref.ActivePhones)
 			d.SetEntitlementToken(ref.Entitlement)
 		} else {
@@ -1537,6 +1568,10 @@ func (d *Daemon) AccountLoginCompleteDeviceWithOptions(ctx context.Context, prov
 	st.DeviceCode = strings.TrimSpace(st.DeviceCode)
 	if st.DeviceCode == "" {
 		return AccountLoginResult{}, errors.New("deviceCode is required to complete device login")
+	}
+	if d.loginFlights.intentOf(loginStartKey(st.DeviceCode)) == login.IntentFleetReset {
+		// Refused before the code is asked for: asking redeems it.
+		return AccountLoginResult{}, coded(codeFleetResetBlocked, "this sign-in was started to reset the account's fleet and cannot sign in")
 	}
 	if st.Interval < 1 {
 		st.Interval = 2
@@ -1632,7 +1667,7 @@ func (d *Daemon) redeemDeviceCode(ctx context.Context, res AccountLoginResult, s
 				return res, true, err
 			}
 			// Assertion already registered this node: fetch the post-register relayAllowed:true JWT via PoP refresh.
-			if ref, rerr := cl.RefreshEntitlement(ctx, d.id, localState.AccountID, d.now()); rerr == nil && ref != nil && strings.TrimSpace(ref.Entitlement) != "" {
+			if ref, rerr := d.refreshAccountEntitlement(ctx, cl, localState.AccountID); rerr == nil && ref != nil && strings.TrimSpace(ref.Entitlement) != "" {
 				localState.EntitlementRaw = []byte(strings.TrimSpace(ref.Entitlement))
 			}
 		} else if reg != nil && strings.TrimSpace(reg.Entitlement) != "" {
@@ -1640,7 +1675,7 @@ func (d *Daemon) redeemDeviceCode(ctx context.Context, res AccountLoginResult, s
 			// post-register JWT (relayAllowed: true) returned by POST /v1/mesh/register.
 			localState.EntitlementRaw = []byte(strings.TrimSpace(reg.Entitlement))
 		} else if len(localState.EntitlementRaw) == 0 || !entitlementAllowsRelay(string(localState.EntitlementRaw)) {
-			if ref, rerr := cl.RefreshEntitlement(ctx, d.id, localState.AccountID, d.now()); rerr == nil && ref != nil && strings.TrimSpace(ref.Entitlement) != "" {
+			if ref, rerr := d.refreshAccountEntitlement(ctx, cl, localState.AccountID); rerr == nil && ref != nil && strings.TrimSpace(ref.Entitlement) != "" {
 				localState.EntitlementRaw = []byte(strings.TrimSpace(ref.Entitlement))
 			}
 		}
@@ -1687,6 +1722,8 @@ func (d *Daemon) redeemDeviceCode(ctx context.Context, res AccountLoginResult, s
 			return res, true, err
 		}
 	}
+	d.clearFleetDisplaced()
+	d.removeFleetResetPending()
 	d.pokeEntitlementRefresh()
 	joinState := "bound"
 	if tok.Mesh != nil && tok.Mesh.MeshID != "" && tok.Mesh.MeshID == meshID {
@@ -1706,7 +1743,10 @@ func (d *Daemon) redeemDeviceCode(ctx context.Context, res AccountLoginResult, s
 	return res, true, nil
 }
 
-func (d *Daemon) accountLogin(ctx context.Context, provider, loginURL string, wait bool) (AccountLoginResult, error) {
+func (d *Daemon) accountLogin(ctx context.Context, provider, loginURL, intent string, wait bool) (AccountLoginResult, error) {
+	if !login.ValidIntent(intent) || (wait && intent == login.IntentFleetReset) {
+		return AccountLoginResult{}, fmt.Errorf("unsupported sign-in intent %q", intent)
+	}
 	if d.isAccountDeleting() {
 		return AccountLoginResult{}, login.ErrAccountDeleting
 	}
@@ -1738,7 +1778,7 @@ func (d *Daemon) accountLogin(ctx context.Context, provider, loginURL string, wa
 	cl := login.New(loginURL)
 	// Read before the service is asked: a sign-out while it answers ends this sign-in (#5558).
 	fence := d.loginFlights.fenceNow()
-	st, err := cl.StartWithProvider(ctx, d.id, d.nodeName(), provider)
+	st, err := cl.StartWithIntent(ctx, d.id, d.nodeName(), provider, intent)
 	if err != nil {
 		return AccountLoginResult{}, err
 	}
@@ -1747,7 +1787,7 @@ func (d *Daemon) accountLogin(ctx context.Context, provider, loginURL string, wa
 	if life <= 0 {
 		life = loginStartDefaultLife
 	}
-	if err := d.loginFlights.noteStart(st.DeviceCode, fence, d.now().Add(life+loginStartGrace), d.now()); err != nil {
+	if err := d.loginFlights.noteStartFor(st.DeviceCode, intent, fence, d.now().Add(life+loginStartGrace), d.now()); err != nil {
 		if errors.Is(err, errLoginFlightForgotten) {
 			return AccountLoginResult{}, err
 		}
@@ -1764,7 +1804,11 @@ func (d *Daemon) accountLogin(ctx context.Context, provider, loginURL string, wa
 	if st.ExpiresIn > 0 {
 		expiresAt = d.now().Add(time.Duration(st.ExpiresIn) * time.Second).UnixMilli()
 	}
+	if intent != login.IntentFleetReset {
+		intent = ""
+	}
 	return AccountLoginResult{
+		Intent:          intent,
 		Provider:        prov,
 		LoginURL:        loginURL,
 		VerificationURI: st.VerificationURI,
@@ -1854,6 +1898,8 @@ func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLo
 	// Cancel any background account-join worker BEFORE releasing acctSave or closing clients so it cannot clear
 	// account-signed-out or re-bind after sign-out. Non-blocking under acctSave to prevent deadlock.
 	d.cancelAccountJoinNonBlocking(true)
+	d.clearFleetDisplaced()
+	d.removeFleetResetPending()
 	d.acctSave.Unlock()
 	d.closeAccountVerifiedClients()
 	d.closeTempWebClients(nil)
@@ -2281,6 +2327,8 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	acctFileErr := d.persistLocalAccountState(nil)
 	fenceErr2 := d.loginFlights.forget()
 	d.cancelAccountJoinNonBlocking(true)
+	d.clearFleetDisplaced()
+	d.removeFleetResetPending()
 	entFileErr := d.persistEntitlementToken(nil)
 	roomKeyErr := d.roomKeys.clear()
 	var tempWebClearErr error

@@ -369,7 +369,6 @@ pub(super) fn spawn_memory_command_task(
             host: &owned_host,
             key: &key,
             answered: Some(answered),
-            issue_write: false,
             persist_unknown_on_drop: false,
             unknown_on_drop: true,
         };
@@ -435,7 +434,6 @@ pub(super) fn spawn_change_or_send_task(
             host: &owned_host,
             key: &task_key,
             answered: Some(answered),
-            issue_write: false,
             persist_unknown_on_drop: false,
             unknown_on_drop: true,
         };
@@ -471,6 +469,7 @@ pub(super) fn is_reserved_read_command(frame: &Command) -> bool {
         // Settings > Devices reads rerun on a repeat; its setup changes are keyed writes (a late
         // repeat replays the first answer and never undoes a later change).
         || matches!(frame, Command::DeviceSettings { request, .. } if !request.changes_setup())
+        || matches!(frame, Command::CloudAgent { request, .. } if !request.is_write())
         // Settings > Bots & Channels for another machine: this machine's bots.
         || matches!(frame, Command::ListBots { .. })
 }
@@ -671,6 +670,10 @@ pub(super) async fn handle_read_command(host: &Host, key: String, frame: Command
     if matches!(frame, Command::ListBots { .. }) {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
         return Ok(super::execute_2_3::list_bots_value(host));
+    }
+    if let Command::CloudAgent { request, .. } = &frame {
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        return Box::pin(super::cloud_agent::run(host, request)).await;
     }
     if let Command::DeviceSettings { request, .. } = &frame {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;

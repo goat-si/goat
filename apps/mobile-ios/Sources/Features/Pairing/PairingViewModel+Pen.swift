@@ -119,7 +119,7 @@ extension PairingViewModel {
             guard isCurrentPen(attempt) else { return }
             penView = nil
             lastPairingCode = nil
-            penError = PairingCopy.penError(error as? PenPairingFailure ?? .message((error as? any LocalizedError)?.errorDescription ?? "Failed to pair with this machine."))
+            penError = PairingCopy.penError(error as? PenPairingFailure ?? .message((error as? any LocalizedError)?.errorDescription ?? GoatL10n.sourceText("Failed to pair with this machine.")))
             signal(.error)
             return
         }
@@ -269,10 +269,10 @@ extension PairingViewModel {
             }
         }()
         return (
-            "Cancel pairing?",
+            GoatL10n.sourceText("Cancel pairing?"),
             inCode
-                ? "Leaving now will cancel this verification code. You will need a new QR code from GOAT Desktop to pair."
-                : "Leaving now will cancel this pairing attempt."
+                ? GoatL10n.sourceText("Leaving now will cancel this verification code. You will need a new QR code from GOAT Desktop to pair.")
+                : GoatL10n.sourceText("Leaving now will cancel this pairing attempt.")
         )
     }
 
@@ -290,7 +290,7 @@ extension PairingViewModel {
             pairedMachinesLoaded = true
             if changed { await onMachinesChanged?() }
         } catch {
-            pairedMachinesError = (error as? any LocalizedError)?.errorDescription ?? "Could not load paired machines."
+            pairedMachinesError = (error as? any LocalizedError)?.errorDescription ?? GoatL10n.sourceText("Could not load paired machines.")
         }
     }
 
@@ -303,22 +303,24 @@ extension PairingViewModel {
             try await services.pen.recoverMachineIdentities()
             await refreshPairedMachines()
         } catch {
-            pairedMachinesError = (error as? any LocalizedError)?.errorDescription ?? "Could not finish machine setup."
+            pairedMachinesError = (error as? any LocalizedError)?.errorDescription ?? GoatL10n.sourceText("Could not finish machine setup.")
         }
     }
 
-    /// Inspects an OS-camera invite before anything dials (IncomingPenLinkCard.tsx:16-31).
+    /// Inspects an OS-camera invite before anything dials (IncomingPenLinkCard.tsx:16-31). The card is there since the page
+    /// opened, so the person may have cancelled it before or meanwhile.
     func inspectIncomingLink() async {
-        guard let link = route.penDeepLink else { return }
+        guard let link = route.penDeepLink, incomingLink == .loading else { return }
         incomingLinkProblem = nil
         guard let payload = incomingPenPayload(link) else {
             incomingLink = .invalid
             return
         }
-        incomingLink = .loading
         do {
-            incomingLink = .ready(machine: try await services.pen.inspectInvite(payload: payload))
+            let machine = try await services.pen.inspectInvite(payload: payload)
+            if incomingLink == .loading { incomingLink = .ready(machine: machine) }
         } catch {
+            guard incomingLink == .loading else { return }
             incomingLinkProblem = error as? PairingFailureReason
             incomingLink = .invalid
         }

@@ -141,10 +141,20 @@ final class Build28HostWireTests: XCTestCase {
         }
     }
 
-    /// The owner's words, the hub's way: the phone lost its own connection to the computer that asks.
+    /// The phone lost its own connection to the computer that asks. The hub lists the request without its question, so the phone
+    /// reads the thread through the hub and answers the same way.
     func testTheHubCarriesTheAnswerWhileTheOwnerIsAway() async throws {
+        let asked = try XCTUnwrap((question("req-1")["pending"] as? [String: Any])?["questions"])
+        let log: [[String: Any]] = [
+            ["seq": 1, "at": "2026-12-24T00:00:00Z", "type": "item.completed", "runId": "run-1",
+             "item": ["type": "user_input_request", "id": "item-1", "questions": asked] as [String: Any]],
+            ["seq": 2, "at": "2026-12-24T00:00:00Z", "type": "request.opened", "requestId": "req-1", "runId": "run-1", "itemId": "item-1",
+             "kind": "question", "summary": "Which database?"],
+        ]
+        let page = LiveGoatCoreClientProjections.encodeJSON(["page": ["threadId": Self.thread, "lines": log, "hasMore": false] as [String: Any]])
         for hubLast in [false, true] {
             let pair = try await Pair.make()
+            pair.stack.bridge.rpcResponder = { method, _ in (true, method == "read_page" ? page : "{}", nil) }
             if hubLast { await pair.list("env-owner", [question("req-1")]) }
             await pair.list("env-hub", [summary("question", "req-1")])
             if !hubLast { await pair.list("env-owner", [question("req-1")]) }
@@ -154,6 +164,8 @@ final class Build28HostWireTests: XCTestCase {
             await pair.stack.client.waitForDrainIdle()
 
             try await pair.stack.client.answerDecision(decisionID: "req-1", answer: "Postgres")
+            let read = try XCTUnwrap(pair.stack.bridge.recordedRPCs.last { $0.method == "read_page" })
+            XCTAssertEqual(read.socketID, pair.stack.sockets["env-hub"], "hub last: \(hubLast)")
             let sent = try pair.lastAnswer()
             XCTAssertEqual(sent.socket, pair.stack.sockets["env-hub"], "hub last: \(hubLast)")
             XCTAssertEqual((sent.params["machine"] as? [String: Any])?["nodeId"] as? String, "node-env-owner")
@@ -182,15 +194,28 @@ final class Build28HostWireTests: XCTestCase {
         XCTAssertNil(frames.inboxResolutionMeta(for: "req-1"))
     }
 
-    /// A request id can repeat on an unrelated thread. The owner is preferred only for the thread the newest list is about.
-    func testAnEqualRequestIdOfAnotherThreadKeepsTheNewestList() async throws {
+    /// A request id can repeat on an unrelated thread. The id alone is then no answer to which one is meant, so nothing is sent.
+    func testAnEqualRequestIdOfAnotherThreadIsNeverGuessed() async throws {
         let pair = try await Pair.make()
         await pair.list("env-owner", [question("1")])
         var other = summary("question", "1")
         other["from"] = ["threadId": "thr-other"]
         other["dock"] = ["threadId": "thr-other", "requestId": "1"]
         await pair.list("env-hub", [other])
-        XCTAssertEqual(pair.stack.client.frames.inboxResolutionMeta(for: "1")?.threadID, "thr-other")
+        XCTAssertNil(pair.stack.client.frames.inboxResolutionMeta(for: "1"))
+        do {
+            try await pair.stack.client.answerDecision(decisionID: "1", answer: "Postgres")
+            XCTFail("two threads have this request id")
+        } catch let error as InboxAnswerError {
+            XCTAssertEqual(error.refusal, .Ambiguous)
+        }
+        XCTAssertFalse(pair.stack.bridge.recordedRPCs.contains { $0.method == "resolve_request" })
+
+        let named = InboxAnswerRef(environmentID: "env-owner", threadID: Self.thread, requestID: "1").decisionID
+        try await pair.stack.client.answerDecision(decisionID: named, answer: "Postgres")
+        let sent = try pair.lastAnswer()
+        XCTAssertEqual(sent.params["threadId"] as? String, Self.thread)
+        XCTAssertEqual(sent.socket, pair.stack.sockets["env-owner"])
     }
 
     // MARK: - Titles from the feed, per machine (P2-5)

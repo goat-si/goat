@@ -427,6 +427,9 @@ pub(super) async fn execute_2(
                 ..CommandValue::default()
             })
         }
+        Command::CloudAgent { request, .. } => {
+            Ok(Box::pin(super::cloud_agent::run(host, &request)).await?)
+        }
         // Settings > Bots & Channels: this machine's bots (a reserved read; this arm only answers a
         // frame that reached the write path).
         Command::ListBots { .. } => Ok(list_bots_value(host)),

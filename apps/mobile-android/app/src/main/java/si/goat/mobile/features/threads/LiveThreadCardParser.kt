@@ -231,13 +231,16 @@ internal object LiveThreadCardParser {
         val isBotCard = obj.optNonNullString("botId").isNotEmpty()
         fun time(key: String) = if (isBotCard) LiveGoatCoreClientProjections.parseRfc3339Ms(obj.optNonNullString(key)) else null
         val hasAnswered = obj.optNonNullString("latestAnswerExcerpt").isNotEmpty() || obj.optBoolean("unread", false)
+        val outcome = obj.optNonNullString("latestRunOutcome").trim().lowercase()
         val status = when {
             isFailedCard || obj.optJSONObject("workspace")?.optNonNullString("preparation") == "failed" -> ThreadFaceFacts.FAILED
             rawStatus == "needs_you" -> ThreadFaceFacts.WAITING
             rawStatus == ThreadFaceFacts.QUEUED || rawStatus == ThreadFaceFacts.RUNNING || rawStatus == ThreadFaceFacts.FAILED -> rawStatus
-            hasAnswered -> ThreadFaceFacts.COMPLETED
+            hasAnswered && outcome == "completed" -> ThreadFaceFacts.COMPLETED
+            hasAnswered || (outcome.isNotEmpty() && outcome != "completed") -> ThreadFaceFacts.STOPPED
             else -> ThreadFaceFacts.IDLE
         }
+        val hasEnded = status == ThreadFaceFacts.FAILED || status == ThreadFaceFacts.COMPLETED || status == ThreadFaceFacts.STOPPED
         val updatedAt = time("updatedAt")
         val createdAt = time("createdAt")
         val owners = listOfNotNull(obj.optJSONObject("parent"), obj.optJSONObject("launchedBy")).mapNotNull { owner ->
@@ -247,7 +250,7 @@ internal object LiveThreadCardParser {
         }
         return ThreadFaceFacts(
             status = status,
-            runCompletedAtMs = if (status == ThreadFaceFacts.FAILED || status == ThreadFaceFacts.COMPLETED) time("latestRunCompletedAt") ?: updatedAt else null,
+            runCompletedAtMs = if (hasEnded) time("latestRunCompletedAt") ?: updatedAt else null,
             userMessageAtMs = time("latestUserMessageAt") ?: updatedAt.takeIf { createdAt == null },
             createdAtMs = createdAt ?: time("lastActivityAt") ?: updatedAt,
             ownerThreadIds = owners.distinct(),

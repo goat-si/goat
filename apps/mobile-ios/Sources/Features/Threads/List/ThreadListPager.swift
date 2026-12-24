@@ -200,10 +200,10 @@ public struct ThreadListPaging: Equatable, Sendable {
 
     public var label: String? {
         guard offersMore else { return nil }
-        if loading { return "Loading" }
-        if failed { return "Load failed · Retry" }
-        if hidden > 0 { return "Show more (\(hidden))" }
-        if hasUnknownMore { return "Show more" }
+        if loading { return GoatL10n.sourceText("Loading") }
+        if failed { return GoatL10n.sourceText("Load failed · Retry") }
+        if hidden > 0 { return GoatL10n.sourceText("Show more (\(hidden))") }
+        if hasUnknownMore { return GoatL10n.sourceText("Show more") }
         return nil
     }
 }

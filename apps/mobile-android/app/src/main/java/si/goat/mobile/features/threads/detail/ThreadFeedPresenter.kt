@@ -27,10 +27,8 @@ object ThreadFeedPresenter {
 
     fun rows(source: ThreadFeedSource, disclosure: ThreadFeedDisclosure): List<ThreadFeedRow> {
         val grouped = groupAdjacentActivities(source.entries)
-        val feedTitles by lazy(LazyThreadSafetyMode.NONE) { ThreadFeedTitleIndex.build(source.entries) }
-        val turnThreadTargetsByRun = collectTurnThreadTargetsByRun(source.entries).mapValues { (_, targets) ->
-            targets.map { if (it.title != null) it else it.copy(feedTitle = feedTitles.titleOf(it.threadId, it.host, it.nodeId)) }
-        }
+        val crossThreads = CrossThreadFeed.of(source.entries)
+        val turnThreadTargetsByRun = crossThreads.targetsByRun
         val coveredTargetIdsByRun = turnThreadTargetsByRun.mapValues { (_, list) ->
             list.mapTo(HashSet(list.size)) { it.threadId }
         }
@@ -144,7 +142,7 @@ object ThreadFeedPresenter {
                     val presentedMessage = if (checkpointOnFold) message.copy(checkpoint = null) else message
                     result.add(ThreadFeedRow.Message(
                         "message:${message.item.id}", presentedMessage, settled,
-                        sourceTitles = if (message.item.kind == ThreadMessageKind.SYSTEM) ThreadFeedTitleIndex.titlesFor(message.item, feedTitles) else emptyMap(),
+                        sourceTitles = crossThreads.titlesFor(message.item),
                         cardThreadIds = if (settled) runKey?.let { coveredTargetIdsByRun[it] }.orEmpty() else emptySet(),
                     ))
                     // Desktop attachTurnThreadCards (turnThreadTargets.ts:127-170) & RN TurnThreadCards:
@@ -166,8 +164,7 @@ object ThreadFeedPresenter {
                     val coveredIds = runKey?.let { coveredTargetIdsByRun[it] }.orEmpty()
                     val filteredActivities = entry.group.activities.filterNot { act ->
                         act.kind == ThreadFeedItemKind.THREAD_CREATED &&
-                            act.threadCardTargets.isNotEmpty() &&
-                            act.threadCardTargets.all { it.threadId in coveredIds }
+                            act.crossThreadCall?.targets?.all { it.threadId in coveredIds } == true
                     }
                     if (filteredActivities.isNotEmpty()) {
                         val filteredGroup = if (filteredActivities.size == entry.group.activities.size) {
@@ -247,7 +244,7 @@ object ThreadFeedPresenter {
         source.outbox.mapNotNull { it.delivery }.filter { it.id !in shownIds }.forEach { delivery ->
             result.add(ThreadFeedRow.Message(
                 "message:${delivery.id}", ThreadFeedMessage(delivery, delivery.runId, createdAt = delivery.createdAtEpochMs ?: 0L), false,
-                sourceTitles = ThreadFeedTitleIndex.titlesFor(delivery, feedTitles),
+                sourceTitles = crossThreads.titlesFor(delivery),
             ))
         }
         suppressEchoedOutboxItems(result, source.outbox.filterNot { it.isInternalDelivery }).forEach { item ->

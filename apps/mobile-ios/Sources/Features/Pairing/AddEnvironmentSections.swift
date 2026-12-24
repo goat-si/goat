@@ -9,14 +9,14 @@ struct PairedMachinesSection: View {
         let machines = viewModel.listedPairedMachines
         if viewModel.pairedMachinesLoading || viewModel.pairedMachinesError != nil || !machines.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Paired machines")
+                Text(GoatL10n.sourceText("Paired machines"))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .padding(.horizontal, 16)
                 if viewModel.pairedMachinesLoading && machines.isEmpty {
                     HStack(spacing: 12) {
                         ProgressView()
-                        Text("Loading paired machines…").font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
+                        Text(GoatL10n.sourceText("Loading paired machines…")).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
                     }
                     .modifier(PairingCardBackground(padding: 14))
                 }
@@ -55,7 +55,7 @@ struct PairedMachinesSection: View {
             }
             Spacer(minLength: 8)
             if needsRetry {
-                PairingPillButton(title: viewModel.retryingIdentity ? "Retrying…" : "Retry", isDisabled: viewModel.retryingIdentity) {
+                PairingPillButton(title: viewModel.retryingIdentity ? GoatL10n.sourceText("Retrying…") : GoatL10n.string(.actionRetry), isDisabled: viewModel.retryingIdentity) {
                     Task { await viewModel.retryIdentity() }
                 }
             }
@@ -77,31 +77,31 @@ struct IncomingPenLinkCard: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text(state == .invalid
                     ? PairingCopy.incomingInvalid(viewModel.incomingLinkProblem, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-                    : "Pair with this machine?")
+                    : GoatL10n.sourceText("Pair with this machine?"))
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(palette.foreground.color)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                 if case .ready(let machine) = state {
-                    Text("Unverified machine · \(machine)")
+                    Text(GoatL10n.sourceText("Unverified machine · \(machine)"))
                         .font(.system(size: 14))
                         .foregroundStyle(palette.foreground.color)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("Continue only if you expected this invitation. Confirm the code on that machine before you approve.")
+                    Text(GoatL10n.sourceText("Continue only if you expected this invitation. Confirm the code on that machine before you approve."))
                         .font(.system(size: 14))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: 8) {
                     if case .ready = state {
-                        PairingPillButton(title: "Continue pairing", tone: .primary, isDisabled: viewModel.actionsDisabled) {
+                        PairingPillButton(title: GoatL10n.sourceText("Continue pairing"), tone: .primary, isDisabled: viewModel.actionsDisabled) {
                             viewModel.confirmIncomingLink()
                         }
                     }
                     Button {
                         viewModel.cancelIncomingLink()
                     } label: {
-                        Text("Cancel")
+                        Text(GoatL10n.sourceText("Cancel"))
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(palette.foreground.color)
                             .padding(.horizontal, 16)
@@ -109,7 +109,7 @@ struct IncomingPenLinkCard: View {
                             .contentShape(Capsule())
                     }
                     .buttonStyle(GoatPlainChromeButtonStyle())
-                    .accessibilityLabel("Cancel")
+                    .accessibilityLabel(GoatL10n.sourceText("Cancel"))
                 }
             }
             .padding(16)

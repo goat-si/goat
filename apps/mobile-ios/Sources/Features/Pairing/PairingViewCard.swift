@@ -14,6 +14,8 @@ struct PairingViewCard: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
+    private func localized(_ english: GoatL10nSourceText) -> String { GoatL10n.sourceText(english, locale: effectiveLocale) }
+
     var body: some View {
         if let view = viewModel.displayedPenView {
             if view != .superseded {
@@ -39,11 +41,11 @@ struct PairingViewCard: View {
     private func content(_ view: PenPairingView) -> some View {
         switch view {
         case .dialling(let replacing):
-            progress(replacing ? "Replacing existing phone key…" : "Connecting to machine…")
+            progress(replacing ? localized("Replacing existing phone key…") : localized("Connecting to machine…"))
             notice
             PairingPillButton(title: GoatL10n.string(.actionCancel, locale: effectiveLocale)) { viewModel.penCancel() }
         case .requesting:
-            progress("Sending pairing request…")
+            progress(localized("Sending pairing request…"))
             notice
             PairingPillButton(title: GoatL10n.string(.actionCancel, locale: effectiveLocale)) { viewModel.penCancel() }
         case .code(let code):
@@ -53,7 +55,7 @@ struct PairingViewCard: View {
             if let code = viewModel.lastPairingCode {
                 codeBlock(code, font: .title2)
             }
-            Text(viewModel.networkNotice ?? "Verifying approval from GOAT Desktop. Keep your machine online while confirmation completes.")
+            Text(viewModel.networkNotice ?? localized("Verifying approval from GOAT Desktop. Keep your machine online while confirmation completes."))
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
             PairingFlowLayout(spacing: 8) {
@@ -79,20 +81,20 @@ struct PairingViewCard: View {
                 PairingPillButton(title: PairingCopy.scanAgain(locale: effectiveLocale)) { viewModel.penScanAgain() }
             }
         case .notConfirmed:
-            statusRow(symbol: "clock", tint: palette.iconMuted.color, title: "Pairing not confirmed", detail: "Pairing was not confirmed in time.")
-            PairingPillButton(title: "Discard and scan again") { viewModel.discardPendingAndScanAgain() }
+            statusRow(symbol: "clock", tint: palette.iconMuted.color, title: localized("Pairing not confirmed"), detail: localized("Pairing was not confirmed in time."))
+            PairingPillButton(title: localized("Discard and scan again")) { viewModel.discardPendingAndScanAgain() }
         case .connectOnce:
-            infoRow("Open a connection to this machine once before pairing again.")
+            infoRow(localized("Open a connection to this machine once before pairing again."))
         case .pendingUnresolved:
-            infoRow("An earlier pairing attempt is still pending for this machine.")
+            infoRow(localized("An earlier pairing attempt is still pending for this machine."))
             PairingFlowLayout(spacing: 8) {
-                PairingPillButton(title: "Resume pairing", tone: .primary) { viewModel.resumePending() }
-                PairingPillButton(title: "Discard and scan again") { viewModel.discardPendingAndScanAgain() }
+                PairingPillButton(title: localized("Resume pairing"), tone: .primary) { viewModel.resumePending() }
+                PairingPillButton(title: localized("Discard and scan again")) { viewModel.discardPendingAndScanAgain() }
             }
         case .replacementPending:
-            infoRow("Connect once with your new phone key before replacing it again.")
+            infoRow(localized("Connect once with your new phone key before replacing it again."))
         case .discarded:
-            infoRow("Pairing attempt was cancelled.")
+            infoRow(localized("Pairing attempt was cancelled."))
             PairingPillButton(title: PairingCopy.scanAgain(locale: effectiveLocale)) { viewModel.penScanAgain() }
         case .superseded:
             EmptyView()
@@ -119,7 +121,7 @@ struct PairingViewCard: View {
         VStack(alignment: .leading, spacing: 8) {
             let inputFill = RNWorkspaceSurfaces.isDark(palette) ? palette.card.color : palette.groupedCard.color
             TextField(
-                "Enter 6-digit code to verify",
+                localized("Enter 6-digit code to verify"),
                 text: Binding(get: { viewModel.codeVerificationInput }, set: { viewModel.setCodeVerification($0) })
             )
             .font(.body.monospacedDigit())
@@ -128,6 +130,7 @@ struct PairingViewCard: View {
             .keyboardType(.numberPad)
             #endif
             .textContentType(.oneTimeCode)
+            .modifier(PairingTypingField { viewModel.setTyping($0, in: .code) })
             .padding(.horizontal, 14)
             .frame(minHeight: GoatTokens.Layout.minTouchTarget)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(inputFill))
@@ -135,12 +138,12 @@ struct PairingViewCard: View {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
             )
-            .accessibilityLabel("Enter 6-digit code to verify")
+            .accessibilityLabel(localized("Enter 6-digit code to verify"))
             switch viewModel.codeCheck {
             case .match:
-                checkRow(symbol: "checkmark.circle.fill", tint: palette.foreground.color, text: "Codes match. Approve on GOAT Desktop.")
+                checkRow(symbol: "checkmark.circle.fill", tint: palette.foreground.color, text: localized("Codes match. Approve on GOAT Desktop."))
             case .mismatch:
-                checkRow(symbol: "xmark.circle.fill", tint: palette.danger.color, text: "Code does not match. Decline on GOAT Desktop.")
+                checkRow(symbol: "xmark.circle.fill", tint: palette.danger.color, text: localized("Code does not match. Decline on GOAT Desktop."))
                 PairingPillButton(title: GoatL10n.string(.pairingCancel, locale: effectiveLocale)) { viewModel.penCancel() }
             case .incomplete:
                 EmptyView()
@@ -154,7 +157,7 @@ struct PairingViewCard: View {
     private func codeBlock(_ code: String, font: Font) -> some View {
         let formatted = PairingCopy.formatCode(code)
         return VStack(alignment: .leading, spacing: 4) {
-            Text("Verification code")
+            Text(localized("Verification code"))
                 .font(.caption.weight(.medium))
                 .foregroundStyle(palette.foregroundMuted.color)
             Text(formatted)
@@ -163,7 +166,7 @@ struct PairingViewCard: View {
                 .tracking(4)
                 .foregroundStyle(palette.foreground.color)
                 .textSelection(.enabled)
-                .accessibilityLabel("Verification code \(formatted)")
+                .accessibilityLabel(localized("Verification code \(formatted)"))
         }
     }
 
@@ -173,13 +176,13 @@ struct PairingViewCard: View {
         statusRow(
             symbol: "checkmark.circle.fill",
             tint: palette.foreground.color,
-            title: "Machine paired",
+            title: localized("Machine paired"),
             detail: status,
             detailColor: viewModel.identityState == .refused ? palette.danger.color : palette.foregroundMuted.color
         )
         PairingFlowLayout(spacing: 8) {
             if viewModel.showsDone {
-                PairingPillButton(title: "Done", tone: .primary) { viewModel.done() }
+                PairingPillButton(title: localized("Done"), tone: .primary) { viewModel.done() }
             }
             if viewModel.identityState == .refused {
                 PairingPillButton(title: PairingCopy.scanAgain(locale: effectiveLocale)) { viewModel.penScanAgain() }

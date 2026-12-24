@@ -135,6 +135,7 @@ impl CuaAppEngine {
                 active_recordings:
                     crate::cua::native_recording::ActiveNativeRecordingTracker::default(),
                 silent_freeze: Default::default(),
+                shot_sweep: false,
             })),
             ready: Arc::new(std::sync::Mutex::new(None)),
             #[cfg(target_os = "linux")]
@@ -145,6 +146,8 @@ impl CuaAppEngine {
             secure_input_rises: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(test)]
             secure_input_override: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(test)]
+            window_text_override: std::sync::RwLock::new(None),
             #[cfg(test)]
             secure_input_pid_override: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             #[cfg(test)]
@@ -613,6 +616,7 @@ impl CuaAppEngine {
             return;
         }
         inner.ephemeral_frames.purge_thread(&thread);
+        inner.forget_thread_screenshots(&thread);
         inner.silent_freeze.forget_thread(&thread);
         inner.leases.release_thread(&thread);
         inner

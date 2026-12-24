@@ -31,6 +31,7 @@ import type { ChannelListBotNotesResult } from "./ChannelListBotNotesResult.ts";
 import type { CheckpointRestoreAnswer } from "./CheckpointRestoreAnswer.ts";
 import type { CheckpointRevertResult } from "./CheckpointRevertResult.ts";
 import type { ClientAppearanceSettings } from "./ClientAppearanceSettings.ts";
+import type { CloudAgentResult } from "./CloudAgentResult.ts";
 import type { CodeJoinAnswer } from "./CodeJoinAnswer.ts";
 import type { CodeJoinResult } from "./CodeJoinResult.ts";
 import type { CodeJoinStarted } from "./CodeJoinStarted.ts";
@@ -806,4 +807,8 @@ providerAccounts?: ProviderAccounts,
 /**
  * Result of `offload_thread`.
  */
-threadOffload?: ThreadOffloadResult, };
+threadOffload?: ThreadOffloadResult,
+/**
+ * Result of `cloud_agent`.
+ */
+cloudAgent?: CloudAgentResult, };

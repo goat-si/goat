@@ -1164,3 +1164,77 @@ fn a_picture_from_before_the_page_could_move_is_refused_in_every_call_shape() {
         ])
     );
 }
+
+#[test]
+fn an_unchanged_app_screenshot_names_the_earlier_picture_and_its_points_still_work() {
+    let reference = json!({"id":"app-1", "kind":"app", "environmentId":"env", "runId":"run", "turnId":"turn", "generation":1});
+    let mut p = Process::new();
+    p.cell(
+        "same",
+        "const app = await screen.app(); const first = await app.screenshot(); \
+         const shot = await app.screenshot({ skipUnchanged: true }); screen.emitImage(shot); \
+         await app.click([5, 6]); \
+         let tab; try { const t = await screen.tab(); await t.screenshot({ skipUnchanged: true }) } catch (e) { tab = e.code } \
+         return { shot, tab }",
+        false,
+        deadline(5000),
+    );
+    answer(&mut p, "bind_app", json!({"targetRef": reference}));
+    answer(
+        &mut p,
+        "screenshot",
+        json!({"imageRef": "img_1", "observationId": "o1", "regionId": "r1", "pixelWidth": 10, "pixelHeight": 10}),
+    );
+    let second = answer(
+        &mut p,
+        "screenshot",
+        json!({"unchanged": true, "unchangedFromImageRef": "img_1", "hint": "h", "observationId": "o2", "regionId": "r2", "pixelWidth": 10, "pixelHeight": 10}),
+    );
+    assert_eq!(second["args"][0]["skipUnchanged"], true, "{second}");
+    let click = answer(&mut p, "click", json!({"ok": true}));
+    assert!(click["args"].to_string().contains("\"r2\""), "{click}");
+    let target: Value = serde_json::from_str(SHEET_TARGET).unwrap();
+    answer(&mut p, "select_tab", json!({"targetRef": target}));
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(
+        out["value"],
+        json!({"shot": {"unchanged": true, "unchangedFromImageRef": "img_1", "hint": "h"}, "tab": "invalid_argument"}),
+        "a tab has dedupe instead"
+    );
+    // Showing the unchanged one attaches the picture it is the same as.
+    assert_eq!(out["emittedImageRefs"], json!(["img_1"]), "{out}");
+}
+
+#[test]
+fn a_phone_observation_takes_skip_unchanged_only_with_a_screenshot() {
+    let reference = json!({"id":"phone-1", "kind":"phone", "environmentId":"env", "runId":"run", "turnId":"turn", "generation":1});
+    let mut p = Process::new();
+    p.cell(
+        "phone",
+        "const phone = await screen.phone(); const refused = []; \
+         for (const o of [{ skipUnchanged: true }, { screenshot: true, skipUnchanged: 1 }]) { try { await phone.observe(o) } catch (e) { refused.push(e.code) } } \
+         const obs = await phone.observe({ screenshot: true, skipUnchanged: true }); screen.emitImage(obs); \
+         return { refused, unchanged: obs.unchanged, from: obs.unchangedFromImageRef, ref: typeof obs.ref(1) }",
+        false,
+        deadline(5000),
+    );
+    answer(
+        &mut p,
+        "phone_bind",
+        json!({"deviceId": "d", "targetRef": reference}),
+    );
+    let observed = answer(
+        &mut p,
+        "phone_observe",
+        json!({"snapshotId": "s1", "unchanged": true, "unchangedFromImageRef": "img_1", "imageIncluded": false, "elements": [{"elementRef": {"refId": "@e1", "snapshotId": "s1"}}]}),
+    );
+    assert_eq!(observed["args"][0]["skipUnchanged"], true, "{observed}");
+    let out = p.next();
+    assert_eq!(
+        out["value"],
+        json!({"refused": ["invalid_argument", "invalid_argument"], "unchanged": true, "from": "img_1", "ref": "object"}),
+        "{out}"
+    );
+    assert_eq!(out["emittedImageRefs"], json!(["img_1"]), "{out}");
+}

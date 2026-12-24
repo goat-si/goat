@@ -634,7 +634,7 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
             r#"return await (async () => {{
             const target = await screen.{kind}();
             const obs = await target.observe();
-            const known = new Set(('observe click hover type press scroll setValue drag waitFor verify rightClick selectText selectOption pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot setViewport clearStorage batch').split(' '));
+            const known = new Set(('observe click hover type press scroll setValue drag waitFor verify rightClick selectText selectOption findText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot setViewport clearStorage batch').split(' '));
             if (Object.keys(target).some((key) => typeof target[key] === 'function' && !known.has(key))) return false;
             for (const bad of [undefined, 0, {{mode:'bogus'}}, {{name:''}}, {{role:undefined}}, {{}}, true, false, [], '', null, Symbol('x'), () => 1, {{...obs.ref(1)}}]) {{
                 for (const call of [() => target.click(bad), () => target.setValue(bad, 'x'),
@@ -652,7 +652,7 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
                         () => target.getByRole(bad), () => target.locator(bad),
                         () => target.fillSecret(bad, 'secret'), ...(bad === undefined ? [] : [() => target.fillLogin('secret', bad),
                         () => target.fillCard('secret', bad), () => target.fillOneTimeCode('secret', bad)])]
-                        : [() => target.selectOption(bad), () => target.selectOption(bad, 'x')])]) {{
+                        : [() => target.selectOption(bad), () => target.selectOption(bad, 'x'), () => target.findText(bad)])]) {{
                     try {{ await call(); return false; }} catch (e) {{ if (!e.nothingSent) return false; }}
                 }}
             }}
@@ -2702,6 +2702,215 @@ fn select_option_sends_the_title_and_refuses_bad_options_unsent() {
         ]),
         "{result}"
     );
+}
+
+/// Binds an app, answers one observe(), then answers each later call from `replies`, and returns
+/// the cell's value with the arguments of every call.
+fn delta_cell(id: &str, code: &str, replies: Vec<Value>) -> (Value, Vec<Value>) {
+    let mut p = ChildProcess::new();
+    p.cell(id, &format!("const app = await screen.app(); {code}"));
+    let bind = p.next_work();
+    let reference = json!({"id":"one","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":id,"callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    let mut replies = replies.into_iter();
+    let mut calls = Vec::new();
+    loop {
+        let frame = p.next_work();
+        if frame["t"] != "call" {
+            assert_eq!(frame["t"], "result", "{frame}");
+            assert!(replies.next().is_none(), "every reply is used: {calls:?}");
+            return (frame["value"].clone(), calls);
+        }
+        let mut value = replies
+            .next()
+            .unwrap_or_else(|| panic!("unexpected call {frame}"));
+        if value.get("observationId").is_some() && value["basis"] != "notifications" {
+            value["targetRef"] = reference.clone();
+        }
+        calls.push(json!([frame["method"], frame["args"][0]]));
+        p.send(json!({"t":"reply","cellId":id,"callId":frame["callId"],"result":{"v":value}}));
+    }
+}
+
+fn seen(id: &str, name: &str) -> Value {
+    json!({"observationId":id,"mode":"full","indexedText":"- [1] AXButton","elements":[
+        {"index":1,"name":name,"role":"AXButton","ref":{"targetId":"one","observationId":id,"index":1}}]})
+}
+
+#[test]
+fn delta_reads_keep_the_latest_observation_when_nothing_was_read() {
+    let quiet = json!({"mode":"diff","observationId":"0b9ad3f6-5a0c-4d55-9f5b-0b8d3a1f7c11","axRevision":"a1b2c3d4.128",
+        "unchanged":true,"basis":"notifications","treeAgeMs":412,"nodeDelta":{"added":[],"changed":[],"removed":[]},"ms":2,"phases":{"driver":1}});
+    let first = seen("0b9ad3f6-5a0c-4d55-9f5b-0b8d3a1f7c11", "Apply");
+    let (value, calls) = delta_cell(
+        "delta-quiet",
+        "await app.observe(); const d = await app.observe({ mode: 'diff', deltaOnly: true }); await app.click(d.ref(1)); await app.click(1); return d;",
+        vec![first.clone(), quiet, json!({}), json!({})],
+    );
+    assert_eq!(value["unchanged"], true);
+    assert_eq!(value["axRevision"], "a1b2c3d4.128");
+    assert_eq!(
+        (&value["basis"], &value["treeAgeMs"]),
+        (&json!("notifications"), &json!(412))
+    );
+    assert_eq!(
+        (&value["added"], &value["changed"], &value["removed"]),
+        (&json!([]), &json!([]), &json!([]))
+    );
+    assert_eq!(
+        value["text"],
+        "No accessibility change reported since the tree read 412 ms ago."
+    );
+    // Four bytes to a token: under 150 tokens.
+    assert!(
+        value.to_string().len() < 600,
+        "{} bytes",
+        value.to_string().len()
+    );
+    assert_eq!(calls[1][0], "get_accessibility_tree");
+    let asked = &calls[1][1];
+    assert_eq!(
+        (
+            &asked["mode"],
+            &asked["deltaOnly"],
+            &asked["baseObservationId"]
+        ),
+        (&json!("diff"), &json!(true), &first["observationId"])
+    );
+    for click in &calls[2..] {
+        assert_eq!(
+            click[1]["elementRef"], first["elements"][0]["ref"],
+            "refs and numbers still name the same element"
+        );
+    }
+}
+
+#[test]
+fn delta_reads_after_a_change_return_only_the_nodes() {
+    let mut changed = seen("new", "Applied");
+    changed["mode"] = json!("full");
+    changed["indexedText"] = json!("the whole tree");
+    changed.as_object_mut().unwrap().extend(
+        json!({"unchanged":false,"basis":"tree","axRevision":"a.2","nodeDelta":{"added":[],"changed":[{"index":1,"role":"AXButton","name":"Applied"}],"removed":[4]},
+            "otherChanges":"+ Saved","renumbered":true,"resetReason":"full read: snapshot expired"}).as_object().unwrap().clone(),
+    );
+    let (value, calls) = delta_cell(
+        "delta-changed",
+        "await app.observe(); const d = await app.observe({ deltaOnly: true }); await app.click(1); return d;",
+        vec![seen("old", "Apply"), changed, json!({})],
+    );
+    assert_eq!(
+        value,
+        json!({"mode":"diff","observationId":"new","axRevision":"a.2","unchanged":false,"basis":"tree","added":[],
+            "changed":[{"index":1,"role":"AXButton","name":"Applied"}],"removed":[4],"renumbered":true,"text":"0 added, 1 changed, 1 removed\n+ Saved"})
+    );
+    assert_eq!(
+        calls[2][1]["elementRef"]["observationId"], "new",
+        "numbers come from the new read"
+    );
+}
+
+#[test]
+fn delta_reads_fall_back_on_hosts_without_them_and_refuse_other_options() {
+    let mut old_host = seen("new", "Apply");
+    old_host["mode"] = json!("diff");
+    old_host["indexedText"] = json!("~ [1] AXButton \"Apply\"");
+    let (value, _) = delta_cell(
+        "delta-old-host",
+        "await app.observe(); return await app.observe({ mode: 'diff', deltaOnly: true });",
+        vec![seen("old", "Apply"), old_host],
+    );
+    assert_eq!(
+        value,
+        json!({"mode":"diff","observationId":"new","unchanged":false,"added":[],"changed":[],"removed":[],
+            "resetReason":"this host has no delta reads","text":"~ [1] AXButton \"Apply\""})
+    );
+    let (value, calls) = delta_cell(
+        "delta-options",
+        r#"const codes = [];
+        for (const bad of [{deltaOnly:false},{deltaOnly:'true'},{mode:'full',deltaOnly:true},{mode:'query',deltaOnly:true},
+          {deltaOnly:true,diff:false},{deltaOnly:true,depth:2},{deltaOnly:true,query:{text:'a'}},{deltaOnly:true,baseObservationId:'x'}]) {
+          try { await app.observe(bad); codes.push('sent'); } catch (e) { codes.push(e.code + ':' + e.nothingSent); }
+        }
+        return [...new Set(codes)];"#,
+        vec![],
+    );
+    assert_eq!(value, json!(["invalid_argument:true"]));
+    assert!(calls.is_empty());
+}
+
+#[test]
+fn find_text_reads_once_first_and_returns_a_target_click_takes() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "find-text",
+        r#"return await (async () => {
+          const app = await screen.app({ bundle_id: 'com.example.editor', window_id: 7 });
+          const codes = [];
+          for (const call of [() => app.findText('a'.repeat(257)), () => app.findText('Save', { accuracy: 'best' }),
+            () => app.findText('Save', { languages: [] }), () => app.findText('Save', { languages: ['ko KR'] }),
+            () => app.findText('Save', { caseSensitive: 1 }), () => app.findText('Save', { timeoutMs: 3001 }),
+            () => app.findText('Save', { timeout: 500 })]) {
+            try { await call(); codes.push('sent'); } catch (e) { codes.push(e.code + ':' + e.nothingSent); }
+          }
+          const hit = await app.findText('Save', { languages: ['ko-KR'], timeoutMs: 900 });
+          await app.click(hit.matches[0].target);
+          const none = await app.findText('Save');
+          return { codes, ok: hit.ok, unique: hit.unique, none };
+        })()"#,
+    );
+    let bind = p.next_work();
+    let reference = json!({"id":"app-1","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"find-text","callId":bind["callId"],"result":{"v":{"targetRef":reference,"windowId":7}}}));
+    let read = p.next_work();
+    assert_eq!(read["method"], "get_accessibility_tree", "{read}");
+    p.send(json!({"t":"reply","cellId":"find-text","callId":read["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","indexedText":"- [1] AXGroup","elements":[
+        {"index":1,"role":"AXGroup","name":"","ref":{"id":"e1","targetId":"app-1","observationId":"obs","surfaceGeneration":1}}
+    ]}}}));
+    let find = p.next_work();
+    assert_eq!(find["method"], "find_text", "{find}");
+    assert_eq!(find["args"][0]["query"], "Save", "{find}");
+    assert_eq!(find["args"][0]["languages"], json!(["ko-KR"]), "{find}");
+    assert_eq!(find["args"][0]["timeoutMs"], 900, "{find}");
+    p.send(json!({"t":"reply","cellId":"find-text","callId":find["callId"],"result":{"v":{
+        "unique":true,"total":1,"truncated":false,"timedOut":false,"warming":false,
+        "matches":[{"text":"Save","line":"Save","confidence":0.5,"exact":true,"target":{"window":[220,106]}}]
+    }}}));
+    let click = p.next_work();
+    assert_eq!(click["method"], "click", "{click}");
+    assert_eq!(click["args"][0]["x"], 220, "{click}");
+    assert_eq!(click["args"][0]["y"], 106, "{click}");
+    assert_eq!(
+        click["args"][0]["coordinate_space"], "window_points",
+        "{click}"
+    );
+    p.send(json!({"t":"reply","cellId":"find-text","callId":click["callId"],"result":{"v":{},"c":"confirmed","e":[]}}));
+    let again = p.next_work();
+    assert_eq!(again["method"], "find_text", "one read is enough: {again}");
+    p.send(json!({"t":"reply","cellId":"find-text","callId":again["callId"],"result":{"v":null,"c":"refused","e":[],"r":{
+        "recoverable":true,"effectStarted":false,"nothingSent":true,"code":"unsupported",
+        "refusalCode":"find_text_unsupported","recoveryAction":"use_different_tool","reason":"r","nextStep":"n"
+    }}}));
+    let result = p.next_work();
+    assert_eq!(result["status"], "completed", "{result}");
+    let value = &result["value"];
+    assert_eq!(
+        (&value["ok"], &value["unique"]),
+        (&json!(true), &json!(true)),
+        "{result}"
+    );
+    assert_eq!(
+        value["codes"],
+        json!(vec!["invalid_argument:true"; 7]),
+        "{result}"
+    );
+    assert_eq!(value["none"]["ok"], false, "{result}");
+    assert_eq!(
+        value["none"]["refusalCode"], "find_text_unsupported",
+        "{result}"
+    );
+    assert_eq!(value["none"]["nothingSent"], true, "{result}");
+    assert!(value["none"].get("unique").is_none(), "{result}");
 }
 
 #[test]

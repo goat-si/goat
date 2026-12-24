@@ -56,6 +56,7 @@ import si.goat.mobile.features.richcontent.markdown.LocalInsideSelectionContaine
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.threads.ReportAiOutputDialog
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -144,6 +145,7 @@ internal fun GoatBotProseRow(
     val haptic = LocalHapticFeedback.current
     var actionSheetOpen by remember(entryId, text) { mutableStateOf(false) }
     var selectTextOpen by remember(entryId, text) { mutableStateOf(false) }
+    var isReporting by remember(entryId) { mutableStateOf(false) }
     val messageActions = remember(text, isStreaming, canQuote, onQuote) {
         GoatBotMessageActionsResolver.actionsForBotMessage(
             text = text,
@@ -168,6 +170,7 @@ internal fun GoatBotProseRow(
                 }
             }
             GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(text)
+            GoatBotMessageActionKind.REPORT -> isReporting = true
             else -> Unit
         }
     }
@@ -184,6 +187,8 @@ internal fun GoatBotProseRow(
             onDismiss = { selectTextOpen = false },
         )
     }
+    if (isReporting) ReportAiOutputDialog(onDismiss = { isReporting = false })
+    val spokenActions = messageActions.map { it to it.shownLabel() }
     val showsTime = !isStreaming &&
         createdAtMillis > 0L &&
         (position == GoatBotGroupPosition.LAST || position == GoatBotGroupPosition.SINGLE)
@@ -233,8 +238,8 @@ internal fun GoatBotProseRow(
                                 )
                             }
                             .semantics(mergeDescendants = false) {
-                                customActions = messageActions.map { act ->
-                                    CustomAccessibilityAction(act.label) {
+                                customActions = spokenActions.map { (act, name) ->
+                                    CustomAccessibilityAction(name) {
                                         performAction(act)
                                         true
                                     }
@@ -365,6 +370,8 @@ internal fun GoatBotUserBubble(
             GoatBotMessageActionKind.CANCEL_QUEUED,
             GoatBotMessageActionKind.DISCARD_FAILED,
             -> onDiscard?.invoke()
+            // Only for what a bot wrote.
+            GoatBotMessageActionKind.REPORT -> Unit
         }
     }
     if (actionSheetOpen) {

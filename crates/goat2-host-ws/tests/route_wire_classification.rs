@@ -53,6 +53,8 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/ws", Wire::Stream),
     ("/ws/control/media", Wire::Stream),
     ("/ws/device-stream", Wire::Stream),
+    // The Android companion app, on the local server and on the paired-phone router.
+    ("/android-bridge/v1", Wire::Stream),
     ("/api/device-hub/vendor/serve-emu/ws", Wire::Stream),
     ("/ws/speech/{session_id}", Wire::Stream),
     ("/ws/speech/live/{session_id}", Wire::Stream),
@@ -118,6 +120,8 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/api/device/physical-ios/input-ticket", Wire::NoStore),
     ("/api/account/status", Wire::NoStore),
     ("/api/account/pending", Wire::NoStore),
+    ("/api/account/denied", Wire::NoStore),
+    ("/api/account/replace-device/status", Wire::NoStore),
     ("/api/account/web-sessions", Wire::NoStore),
     ("/api/account/phone/bind-sign-key/pending", Wire::NoStore),
     ("/api/account/phone-admits", Wire::NoStore),

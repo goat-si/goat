@@ -110,13 +110,24 @@ impl Scripted {
                 Some(json!({"url": "http://127.0.0.1:4123/", "title": "Example Page"})),
             ),
             ScreenTabRequest::Click { .. } => ok(None, Some(json!({"clicked": true}))),
-            ScreenTabRequest::Close { tab_ref } => {
+            ScreenTabRequest::Close { tab_ref, .. } => {
                 self.tabs
                     .lock()
                     .unwrap()
                     .retain(|(_, id)| id != tab_ref.tab_id.as_str());
                 ok(None, None)
             }
+            ScreenTabRequest::SelectTab {
+                tab_id: Some(tab_id),
+                ..
+            } => ok(
+                Some(ScreenTabRef {
+                    thread_id: ThreadId::new(thread_key.as_str()),
+                    tab_id,
+                    generation: 1,
+                }),
+                None,
+            ),
             _ => TabSend::Answered(ScreenTabOutcome::Refused {
                 reason: ScreenTabRefusalReason::UnsupportedOp,
                 receipt: None,

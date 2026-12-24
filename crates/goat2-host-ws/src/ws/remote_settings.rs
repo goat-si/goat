@@ -219,6 +219,7 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::RevokeComputerUseApp { .. }
             | ClientFrame::ComputerUseInstallDriver { .. }
             | ClientFrame::DeviceSettings { .. }
+            | ClientFrame::CloudAgent { .. }
             | ClientFrame::FleetRouting { .. }
             | ClientFrame::SubscribeMemory { .. }
             | ClientFrame::MemoryListFiles { .. }
@@ -626,6 +627,7 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::RevokeComputerUseApp { req_id, .. }
                 | ClientFrame::ComputerUseInstallDriver { req_id, .. }
                 | ClientFrame::DeviceSettings { req_id, .. }
+                | ClientFrame::CloudAgent { req_id, .. }
                 | ClientFrame::FleetRouting { req_id, .. }
                 | ClientFrame::MemoryListFiles { req_id, .. }
                 | ClientFrame::MemoryReadFile { req_id, .. }

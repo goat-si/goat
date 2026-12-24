@@ -58,6 +58,8 @@ pub struct RemoteCommandGateFlags {
     #[serde(default)]
     pub remote_fleet_routing: bool,
     #[serde(default)]
+    pub cloud_agents: bool,
+    #[serde(default)]
     pub remote_bots: bool,
     #[serde(default)]
     pub remote_skills_mcp: bool,
@@ -85,6 +87,7 @@ impl RemoteCommandGateFlags {
             remote_secrets: false,
             remote_memory: false,
             remote_fleet_routing: false,
+            cloud_agents: false,
             remote_bots: false,
             remote_skills_mcp: false,
             remote_conversation_branching: false,
@@ -107,6 +110,7 @@ impl RemoteCommandGateFlags {
             remote_secrets: true,
             remote_memory: true,
             remote_fleet_routing: true,
+            cloud_agents: true,
             remote_bots: true,
             remote_skills_mcp: true,
             remote_conversation_branching: true,
@@ -134,6 +138,7 @@ impl RemoteCommandGateFlags {
             remote_secrets: flag("remoteSecrets"),
             remote_memory: flag("remoteMemory"),
             remote_fleet_routing: flag("remoteFleetRouting"),
+            cloud_agents: flag("cloudAgents"),
             remote_bots: flag("remoteBots"),
             remote_skills_mcp: flag("remoteSkillsMcp"),
             remote_conversation_branching: flag("remoteConversationBranching"),
@@ -554,6 +559,9 @@ pub fn remote_settings_capability_block(
     }
     if method == "fleet_routing" {
         return gate(flags.remote_fleet_routing);
+    }
+    if method == "cloud_agent" {
+        return gate(flags.cloud_agents);
     }
     if is_remote_bot_command(method) {
         return gate(flags.remote_bots);

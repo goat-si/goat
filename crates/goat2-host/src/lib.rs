@@ -20,6 +20,7 @@ pub use goat2_host_bot::bot;
 pub use goat2_host_core::channels;
 pub use goat2_host_core::checkpoint;
 pub mod cli;
+pub use goat2_host_cloud::cloud;
 pub use goat2_host_core::config;
 pub mod connect;
 pub use goat2_host_control_runtime::control;

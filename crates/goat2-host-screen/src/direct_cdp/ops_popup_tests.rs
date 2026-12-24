@@ -153,6 +153,102 @@ async fn popups_stay_guarded_and_in_their_opener_context() {
     port.shutdown().await;
 }
 
+/// The thread's tabs once one shows `path` (bounded poll, 10 s).
+async fn wait_tab_at(port: &super::DirectCdpTabPort, path: &str) -> Option<Value> {
+    let mut tick = tokio::time::interval(std::time::Duration::from_millis(50));
+    for _ in 0..200 {
+        tick.tick().await;
+        let (_, listed) = ok_parts(send(port, json!({"op": "list_tabs"})).await);
+        let found = tabs(listed)
+            .into_iter()
+            .find(|t| t["url"].as_str().is_some_and(|u| u.ends_with(path)));
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+/// Chromium gives an ordinary `target="_blank"` link no opener. Its page is still a tab the agent can use.
+#[tokio::test]
+async fn a_blank_target_link_without_an_opener_becomes_a_tab() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(Arc::new(|path: &str| {
+        let body = if path == "/links" {
+            r#"<html><body><a id="go" target="_blank" href="/linked">Open</a></body></html>"#
+        } else {
+            "<html><head><title>Linked</title></head><body>linked page</body></html>"
+        };
+        ("text/html".to_owned(), Vec::new(), body.to_owned())
+    }))
+    .await;
+    let first = open(&port, &server.url("/links")).await;
+    ok_parts(send(&port, json!({"op": "click", "tabRef": first, "target": {"kind": "selector", "selector": "#go"}})).await);
+    let linked = wait_tab_at(&port, "/linked")
+        .await
+        .unwrap_or_else(|| panic!("the linked page never became a tab"));
+    let (Some(tab), _) =
+        ok_parts(send(&port, json!({"op": "select_tab", "tabId": linked["tabId"]})).await)
+    else {
+        panic!("no tabRef")
+    };
+    assert!(read_until(&port, &tab, "linked page").await);
+    // The browser goes on opening its own tabs, and each open answers its own page.
+    let next = open(&port, &server.url("/linked?again")).await;
+    assert_ne!(next["tabId"], linked["tabId"]);
+    port.shutdown().await;
+}
+
+/// The page runs as soon as its setup is sent, so its very first request must already meet the guard.
+#[tokio::test]
+async fn a_blank_target_link_is_guarded_from_its_first_request() {
+    let Some(port) = port_or_skip() else { return };
+    let forbidden = Server::start(html("<html><body>forbidden</body></html>")).await;
+    let page = format!(
+        r#"<html><body><a id="bad" target="_blank" href="http://localhost:{}/steal">Bad</a><a id="good" target="_blank" href="/fine">Good</a></body></html>"#,
+        forbidden.port
+    );
+    let server = Server::start(Arc::new(move |path: &str| {
+        let body = if path == "/links" {
+            page.clone()
+        } else {
+            "<html><body>fine page</body></html>".to_owned()
+        };
+        ("text/html".to_owned(), Vec::new(), body)
+    }))
+    .await;
+    let tab = open(&port, &server.url("/links")).await;
+    for selector in ["#bad", "#good"] {
+        ok_parts(send(&port, json!({"op": "click", "tabRef": tab, "target": {"kind": "selector", "selector": selector}})).await);
+    }
+    // The allowed link, clicked second, has loaded: the blocked one had its chance.
+    assert!(wait_tab_at(&port, "/fine").await.is_some());
+    assert!(forbidden.hits().is_empty(), "{:?}", forbidden.hits());
+    port.shutdown().await;
+}
+
+/// A link's page that attaches while GOAT creates a tab is adopted, and the created tab stays the one opened.
+#[tokio::test]
+async fn links_opened_while_a_tab_is_being_created_are_adopted_too() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(Arc::new(|path: &str| {
+        let body = if path == "/burst" {
+            r#"<html><body>burst<script>let n = 0; const t = setInterval(() => { const a = document.createElement('a'); a.target = '_blank'; a.href = '/burst-' + n; a.click(); if (++n === 2) clearInterval(t); }, 30);</script></body></html>"#.to_owned()
+        } else {
+            format!("<html><body>page {path}</body></html>")
+        };
+        ("text/html".to_owned(), Vec::new(), body)
+    }))
+    .await;
+    open(&port, &server.url("/burst")).await;
+    let opened = open(&port, &server.url("/mine")).await;
+    assert!(read_until(&port, &opened, "page /mine").await);
+    for path in ["/burst-0", "/burst-1"] {
+        assert!(wait_tab_at(&port, path).await.is_some(), "{path} is no tab");
+    }
+    port.shutdown().await;
+}
+
 #[tokio::test]
 async fn simultaneous_popups_respect_the_tab_limit() {
     if super::process::resolve_browser(

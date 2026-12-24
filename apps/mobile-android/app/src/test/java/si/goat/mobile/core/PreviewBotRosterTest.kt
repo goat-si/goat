@@ -3,10 +3,15 @@ package si.goat.mobile.core
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.preview.PreviewGoatCoreClient
-import si.goat.mobile.features.bots.rosterSections
+import si.goat.mobile.features.bots.BotRosterCore
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class PreviewBotRosterTest {
     @Test fun selectingAMachineChangesTheRosterTarget() = runTest {
         val client = PreviewGoatCoreClient()
@@ -48,7 +53,7 @@ class PreviewBotRosterTest {
         assertEquals(11, roster.entries.size)
         assertTrue(roster.entries.any { it.waiting })
         assertTrue(roster.entries.any { it.working })
-        val rows = rosterSections(roster.entries, null, false).visibleUnpinned
+        val rows = BotRosterCore.sections(roster.entries, null, showAll = true).visibleUnpinned
         assertTrue(rows.any { it.working })
         assertTrue(rows.any { it.waiting })
         val refused = client.createBot("wrong-machine", "Example", "", "bean")

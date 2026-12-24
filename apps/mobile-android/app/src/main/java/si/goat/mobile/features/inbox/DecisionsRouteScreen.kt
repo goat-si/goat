@@ -155,7 +155,7 @@ internal fun DecisionsRouteScreen(coreClient: GoatCoreClient, target: GoatDecisi
     val queue = remember(rawQueue, workspace.hosts) {
         val liveItems = inboxLiveQueueItems(rawQueue.items, workspace.hosts)
         rawQueue.copy(
-            items = InboxFleetFanInDedup.deduplicateQueueItems(liveItems),
+            items = liveItems,
             checkingItem = rawQueue.checkingItem?.let { item -> inboxLiveQueueItems(listOf(item), workspace.hosts).firstOrNull() },
         )
     }

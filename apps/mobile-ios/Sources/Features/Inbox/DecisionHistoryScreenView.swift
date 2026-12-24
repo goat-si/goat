@@ -306,7 +306,7 @@ public struct DecisionHistoryContent: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityHint("Opens source thread")
+            .accessibilityHint(GoatL10n.sourceText("Opens source thread"))
         } else {
             label
         }

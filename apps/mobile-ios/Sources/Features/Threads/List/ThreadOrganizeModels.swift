@@ -1,9 +1,9 @@
 import Foundation
 
-/// EN/KO copy of the organize actions (`apps/web/src/i18n/translations/{en,ko}/sidebar.json` `sidebar.move.*`).
+/// Copy of the organize actions (`apps/web/src/i18n/translations/{en,ko}/sidebar.json` `sidebar.move.*`).
 enum ThreadOrganizeCopy {
-    static func text(_ english: String, _ korean: String, _ locale: Locale = GoatL10n.activeLocale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? korean : english
+    static func text(_ english: GoatL10nSourceText, _ korean: String, _ locale: Locale = GoatL10n.activeLocale) -> String {
+        GoatL10n.sourceText(english, ko: korean, locale: locale)
     }
 
     static var tryAgain: String { text("Try again.", "다시 시도하세요.") }

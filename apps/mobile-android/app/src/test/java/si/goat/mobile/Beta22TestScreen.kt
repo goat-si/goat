@@ -18,6 +18,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -74,7 +77,7 @@ internal class Beta22TestScreen(content: @Composable () -> Unit) {
         controller.pause().stop().destroy()
     }
 
-    private fun nodes(): List<SemanticsNode> {
+    private fun owners(): List<ViewRootForTest> {
         val owners = mutableListOf<ViewRootForTest>()
         fun walk(view: View) {
             if (view is ViewRootForTest) owners += view
@@ -83,10 +86,28 @@ internal class Beta22TestScreen(content: @Composable () -> Unit) {
         walk(activity.window.decorView)
         // A menu or a dialog has a window of its own.
         WindowInspector.getGlobalWindowViews().filter { it !== activity.window.decorView }.forEach(::walk)
-        return owners.flatMap { owner ->
-            owner.measureAndLayoutForTest()
-            owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
-        }
+        return owners
+    }
+
+    private fun nodes(): List<SemanticsNode> = owners().flatMap { owner ->
+        owner.measureAndLayoutForTest()
+        owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
+    }
+
+    /** A status bar of [height] pixels over every window. */
+    fun showStatusBar(height: Int) {
+        val insets = WindowInsetsCompat.Builder().setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, height, 0, 0)).build()
+        owners().forEach { ViewCompat.dispatchApplyWindowInsets(it.view, insets) }
+        settle()
+    }
+
+    /** What TalkBack offers for a row under this name. */
+    fun accessibilityAction(label: String) {
+        val offered = nodes().flatMap { it.config.getOrNull(SemanticsActions.CustomActions).orEmpty() }
+        val action = offered.firstOrNull { it.label == label }
+        assertNotNull("No action $label in ${offered.map { it.label }}", action)
+        action!!.action()
+        settle()
     }
 
     private fun SemanticsNode.shows(label: String) =
@@ -101,6 +122,10 @@ internal class Beta22TestScreen(content: @Composable () -> Unit) {
     fun boundsOf(label: String) = find(label)!!.boundsInRoot
 
     val windowHeight: Float get() = activity.window.decorView.height.toFloat()
+
+    /** Where a finger hits the control that shows [label], in pixels of the window. */
+    fun touchAreaOf(label: String) =
+        generateSequence(find(label)!!) { it.parent }.first { it.config.getOrNull(SemanticsActions.OnClick) != null }.touchBoundsInRoot
 
     fun count(label: String) = nodes().count { it.shows(label) }
 

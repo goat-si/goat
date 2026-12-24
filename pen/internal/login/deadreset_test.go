@@ -10,10 +10,12 @@ import (
 
 // Issue #6233: the login service has no page or call that resets an account's machines or fleet (`<login URL>/reset`
 // answers 404 and `/device` only takes a user code), so no message, command output or dashboard text may send a
-// person there. FleetResetHelp is the one way on until the service offers a reset.
+// person there. The service's own fleet reset call (issue #7089, fleetResetPath) is not such a page: it is a request
+// this program makes, never a link for a person.
 func TestNoMessagePointsAtAnAccountResetPageTheLoginServiceDoesNotHave(t *testing.T) {
 	dead := []string{"/reset", "machine list at", "machine list on the sign-in page", "/device (after"}
 	root := filepath.Join("..", "..")
+	const fleetResetPath = "/v1/account/fleet/reset"
 	checked := 0
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -32,7 +34,7 @@ func TestNoMessagePointsAtAnAccountResetPageTheLoginServiceDoesNotHave(t *testin
 		}
 		checked++
 		for _, s := range dead {
-			if strings.Contains(string(src), s) {
+			if strings.Contains(strings.ReplaceAll(string(src), fleetResetPath, ""), s) {
 				t.Errorf("%s still says %q", path, s)
 			}
 		}

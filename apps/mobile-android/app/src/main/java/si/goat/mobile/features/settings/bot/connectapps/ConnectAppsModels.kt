@@ -51,6 +51,10 @@ internal data class InstalledApp(
     val googleWorkspace: Boolean = false,
     val surfaceHash: String = "",
     val accounts: List<ConnectorAccount> = emptyList(),
+    /** [ConnectAppsCore.needsReauth], [ConnectAppsCore.isSignedOut] and [ConnectAppsCore.hasFailed]. */
+    val needsReauth: Boolean = false,
+    val signedOut: Boolean = false,
+    val failed: Boolean = false,
 )
 
 internal data class AppChannel(val platform: String, val name: String, val connected: Boolean)
@@ -77,6 +81,7 @@ internal data class ConnectAppsInput(
     val ownClientIds: Set<String> = emptySet(),
     val aiTransfer: HostAiTransfer? = null,
     val aiTransferPerBot: Map<String, HostAiTransfer> = emptyMap(),
+    val aiTransferUnlistedBot: HostAiTransfer? = null,
     /** By provider entry, voice and background ones included. */
     val aiTransferPerProvider: Map<String, HostAiTransfer> = emptyMap(),
     /** The computer deletes what it kept of a Google app when the person disconnects it. False on every computer that does not say so. */
@@ -147,6 +152,8 @@ internal data class ConnectApp(
     val signInMode: ConnectSignInMode = ConnectSignInMode.NONE,
     val channelPlatform: String? = null,
     val accounts: List<ConnectorAccount> = emptyList(),
+    /** Connected, and one of several accounts is signed out. Never set for an app that takes no sign-in now. */
+    val needsReauth: Boolean = false,
     /** The computer's own words, only for [ConnectAppState.FAILED]. */
     val failureDetail: String? = null,
     val approval: SettingsConnectorApproval? = null,

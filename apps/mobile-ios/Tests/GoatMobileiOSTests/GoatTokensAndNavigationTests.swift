@@ -168,7 +168,7 @@ final class GoatTokensAndNavigationTests: XCTestCase {
         let cutover = GoatAppIdentity.from(
             infoDictionary: [
                 "CFBundleIdentifier": "si.goat.goat2.mobile",
-                "CFBundleDisplayName": "GOAT 2",
+                "CFBundleDisplayName": "GOAT2",
                 "GOATURLScheme": "goat2",
                 "GOATPenChannel": "release",
                 "GOATKeychainAccessGroup": "U9ATA49N28.si.goat.goat2.mobile",

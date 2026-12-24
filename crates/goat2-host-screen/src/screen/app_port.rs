@@ -51,13 +51,14 @@ pub enum AppMethod {
     SelectText,
     InvokeMenu,
     SelectOption,
-    /// `app.waitFor`: a verify_state condition, an element gone, or a hidden window (v1
-    /// `DesktopWait.ts`). A read: nothing is sent to the app.
+    /// `app.findText`: where a text is in the window's pixels, read on this machine. A read.
+    FindText,
+    /// `app.waitFor`: a verify_state condition, an element gone, or a hidden window. A read.
     WaitFor,
 }
 
 impl AppMethod {
-    pub const ALL: [AppMethod; 25] = [
+    pub const ALL: [AppMethod; 26] = [
         AppMethod::ListApps,
         AppMethod::ListWindows,
         AppMethod::ListMenuBarExtras,
@@ -82,6 +83,7 @@ impl AppMethod {
         AppMethod::SelectText,
         AppMethod::InvokeMenu,
         AppMethod::SelectOption,
+        AppMethod::FindText,
         AppMethod::WaitFor,
     ];
 
@@ -111,6 +113,7 @@ impl AppMethod {
             AppMethod::SelectText => "select_text",
             AppMethod::InvokeMenu => "invoke_menu",
             AppMethod::SelectOption => "select_option",
+            AppMethod::FindText => "find_text",
             AppMethod::WaitFor => "wait_for",
         }
     }
@@ -170,8 +173,7 @@ pub struct AppBinding {
 }
 
 impl AppBinding {
-    /// True when bound to an actual window (`window_id > 0`); false for a macOS windowless
-    /// app handle (`window_id == 0`, C2).
+    /// True when bound to an actual window; false for a windowless macOS app (`window_id == 0`).
     pub fn has_window(&self) -> bool {
         self.window_id > 0
     }
@@ -546,8 +548,7 @@ pub enum TurnEndReason {
 
 #[async_trait]
 pub trait AppEngine: Send + Sync {
-    /// Cheap and side-effect free. Asked before a cell's first app call and for screen_run's
-    /// not-ready answer.
+    /// Cheap and side-effect free. Asked before a cell's first app call and for not-ready answers.
     async fn readiness(&self, thread: &ThreadId) -> AppReadiness;
 
     /// Returns `true` when `thread` is in read-only Plan mode.

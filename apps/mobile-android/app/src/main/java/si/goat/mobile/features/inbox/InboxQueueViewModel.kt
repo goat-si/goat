@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.ffi.InboxPhase
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.responseCapability
 
@@ -87,7 +88,7 @@ class InboxQueueViewModel(
     init {
         scope.launch {
             client.inboxQueue.collect { queue ->
-                val items = InboxFleetFanInDedup.deduplicateQueueItems(queue.items) + listOfNotNull(queue.checkingItem)
+                val items = queue.items + listOfNotNull(queue.checkingItem)
                 val live = items.map(::draftKey).toSet()
                 val liveIds = items.map { it.id }.toSet()
                 val removedHandoff = state.value.openedHandoffs.keys.any { it !in liveIds }
@@ -98,7 +99,8 @@ class InboxQueueViewModel(
                         if (id in liveIds) mergedHandoffs[id] = human
                     }
                     for (item in items) {
-                        val liveHuman = item.handoffHuman
+                        // An update from before the answer can arrive after it. What only this person may see must not come back with it.
+                        val liveHuman = item.handoffHuman?.takeIf { item.requestState == InboxPhase.READY }
                         if (liveHuman != null) {
                             mergedHandoffs[item.id] = liveHuman
                             handoffRequests[item.id] = item.requestId.orEmpty()
@@ -126,7 +128,7 @@ class InboxQueueViewModel(
 
     private fun current(item: InboxQueueItem): InboxQueueItem? {
         val ref = item.requestRef() ?: return null
-        return InboxFleetFanInDedup.deduplicateQueueItems(client.inboxQueue.value.items).find {
+        return client.inboxQueue.value.items.find {
             it.kind == item.kind && it.requestRef() == ref
         }
     }
@@ -138,7 +140,7 @@ class InboxQueueViewModel(
     fun approve(item: InboxQueueItem, decision: String, grouped: Boolean): Boolean {
         val live = current(item) ?: return false
         val options = if (grouped) live.groupedApprovalOptions else inboxFocusApprovalOptions(live)
-        val capability = InboxFleetFanInDedup.isApprovalResumable(live, grouped = grouped)
+        val capability = live.isApprovalLive(grouped)
         if (live.kind != InboxQueueKind.APPROVAL || !enabled(live, allowPending = !grouped) || !capability ||
             options.none { it.decision == decision } || live.groupedApprovalOptions.none { it.decision == decision }) return false
         if (!grouped) {
@@ -197,7 +199,7 @@ class InboxQueueViewModel(
     /** RN userInputDraft.ts:109-181; choosing an option edits a draft, never submits. */
     fun select(item: InboxQueueItem, question: InboxQuestion, value: String) {
         val live = current(item) ?: return
-        if (!enabled(live) || !InboxFleetFanInDedup.isQuestionResumable(live) ||
+        if (!enabled(live) || !live.isRequestLive() ||
             live.questions.none { it == question } || question.options.none { it.answerValue() == value }) return
         val previous = draft(item, question)
         val selected = if (!question.multiSelect) listOf(value) else if (value in previous.selected)
@@ -207,7 +209,7 @@ class InboxQueueViewModel(
 
     fun custom(item: InboxQueueItem, question: InboxQuestion, value: String) {
         val live = current(item) ?: return
-        if (!enabled(live) || !InboxFleetFanInDedup.isQuestionResumable(live) ||
+        if (!enabled(live) || !live.isRequestLive() ||
             live.questions.none { it == question } || !question.allowCustomAnswer) return
         val previous = draft(item, question)
         putDraft(item, question.id, previous.copy(selected = if (value.isNotBlank() || question.initialAnswer != null) emptyList() else previous.selected, custom = value))
@@ -250,7 +252,7 @@ class InboxQueueViewModel(
     /** Sends the answers. A "/side ..." answer opens the side chat through [onOpenThread] and leaves the question pending. */
     fun submit(item: InboxQueueItem, onOpenThread: ((threadId: String) -> Unit)? = null) {
         val live = current(item) ?: return
-        if (live.kind != InboxQueueKind.QUESTION || !enabled(live) || !InboxFleetFanInDedup.isQuestionResumable(live)) return
+        if (live.kind != InboxQueueKind.QUESTION || !enabled(live) || !live.isRequestLive()) return
         val command = if (onOpenThread == null) null else sideChatCommand(live)
         if (sideChats != null && command != null && onOpenThread != null) {
             perform(live.id) {
@@ -269,7 +271,7 @@ class InboxQueueViewModel(
         perform(live.id) {
             val latest = current(live)
             val result = if (latest == null || !latest.canOperate || latest.paused || latest.responding ||
-                !InboxFleetFanInDedup.isQuestionResumable(latest) || latest.questions != live.questions) {
+                !latest.isRequestLive() || latest.questions != live.questions) {
                 CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
             } else client.answerInboxQuestions(requireNotNull(latest.requestRef()), answers)
             if (result == CoreActionResult.Accepted) state.update { it.copy(drafts = it.drafts - draftKey(live)) }
@@ -293,12 +295,12 @@ class InboxQueueViewModel(
 
     fun answerDecision(item: InboxQueueItem, optionId: String) {
         val live = current(item) ?: return
-        if (live.kind != InboxQueueKind.DECISION || !enabled(live) || !InboxFleetFanInDedup.isDecisionResumable(live) ||
+        if (live.kind != InboxQueueKind.DECISION || !enabled(live) || !live.isRequestLive() ||
             live.decisionOptions.none { it.id == optionId }) return
         perform(live.id) {
             val latest = current(live)
             if (latest == null || !latest.canOperate || latest.paused || latest.responding ||
-                !InboxFleetFanInDedup.isDecisionResumable(latest) || latest.decisionOptions.none { it.id == optionId })
+                !latest.isRequestLive() || latest.decisionOptions.none { it.id == optionId })
                 CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
             else client.answerInboxDecision(requireNotNull(latest.requestRef()), optionId)
         }
@@ -308,7 +310,7 @@ class InboxQueueViewModel(
 
     fun chooseDecision(item: InboxQueueItem, optionId: String) {
         val live = current(item) ?: return
-        if (live.kind != InboxQueueKind.DECISION || !enabled(live) || !InboxFleetFanInDedup.isDecisionResumable(live) ||
+        if (live.kind != InboxQueueKind.DECISION || !enabled(live) || !live.isRequestLive() ||
             live.decisionOptions.none { it.id == optionId }) return
         state.update { it.copy(decisionDrafts = it.decisionDrafts + (draftKey(live) to optionId)) }
     }
@@ -455,8 +457,7 @@ class InboxQueueViewModel(
 
     private fun setError(id: String, error: String?) {
         val queue = client.inboxQueue.value
-        val deduped = InboxFleetFanInDedup.deduplicateQueueItems(queue.items)
-        val stillPresent = deduped.any { it.id == id } || queue.checkingItem?.id == id
+        val stillPresent = queue.items.any { it.id == id } || queue.checkingItem?.id == id
         state.update { it.copy(errors = if (error == null || !stillPresent) it.errors - id else it.errors + (id to error)) }
     }
 

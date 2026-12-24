@@ -13,7 +13,7 @@ data class BotFaceShell(
     val createdAtMs: Long? = null,
 )
 
-enum class BotFaceTaskOutcome { COMPLETED, FAILED }
+enum class BotFaceTaskOutcome { COMPLETED, FAILED, CANCELLED }
 
 /** The bot's worker threads, counted as apps/web/src/face/faceShell.ts counts them. */
 data class BotFaceTasks(

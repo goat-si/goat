@@ -288,6 +288,7 @@ internal object DirectWave19RoutingAndDeliveryMappers {
         hasReplayGap = v.hasReplayGap,
         requiresResync = v.requiresResync,
         rawJson = v.rawJson,
+        tabsComplete = v.tabsComplete,
     )
 
     fun toFfiDeliveryInput(v: RustInternalDeliveryInput): FfiInternalDeliveryInput = FfiInternalDeliveryInput(

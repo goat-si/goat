@@ -101,7 +101,7 @@ class Wave12FSettingsSuiteTest {
             listOf("Project grouping", "Thread behavior", "Follow-ups", "Archived threads"),
             labels(sections, SettingsHubSection.PROJECTS_AND_THREADS),
         )
-        assertEquals(listOf("About GOAT 2"), labels(sections, SettingsHubSection.APP))
+        assertEquals(listOf("About GOAT2"), labels(sections, SettingsHubSection.APP))
         assertEquals("None", row(sections, "SettingsEnvironments").value)
         assertEquals("System default", row(sections, "SettingsLanguage").value)
         val flat = sections.flatMap { it.rows }.map { it.label }

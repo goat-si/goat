@@ -59,7 +59,7 @@
     <string name="settings_suite_route_source_control">ソース管理</string>
     <string name="settings_suite_route_agent_behavior">エージェントの動作</string>
     <string name="settings_suite_route_maintenance">メンテナンス</string>
-    <string name="settings_suite_route_about">GOAT 2 について</string>
+    <string name="settings_suite_route_about">GOAT2 について</string>
     <string name="settings_suite_route_client_storage">このデバイスのストレージ</string>
     <string name="settings_suite_route_open_source_licenses">オープンソースライセンス</string>
     <string name="settings_suite_route_legal">法的情報</string>
@@ -86,7 +86,7 @@
     <string name="settings_suite_account_unbinding_mesh">メッシュ解除中…</string>
     <string name="settings_suite_account_delete_subtitle">GOAT Cloud アカウント、リレー権限、紐付けを完全に削除します。</string>
     <string name="settings_suite_account_no_machine_title">ペアリング済みマシンが未接続です</string>
-    <string name="settings_suite_account_no_machine_detail">アカウント確認、メッシュ管理、またはアカウント削除を行うには、まず GOAT 2 コンピュータをペアリングしてください。</string>
+    <string name="settings_suite_account_no_machine_detail">アカウント確認やメッシュ管理を行うには、まず GOAT 2 コンピュータをペアリングしてください。アカウントの削除はコンピュータがなくてもできます。</string>
     <string name="settings_suite_account_pair_machine">マシンをペアリング</string>
     <string name="settings_suite_account_checking">アカウント状態を確認中…</string>
     <string name="settings_suite_account_load_error">アカウント状態を読み込めませんでした。</string>

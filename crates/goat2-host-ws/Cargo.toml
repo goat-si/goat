@@ -32,6 +32,8 @@ goat2-host-assets.workspace = true
 goat2-host-checkpoint.workspace = true
 goat2-host-core.workspace = true
 goat2-host-cua.workspace = true
+# The Android companion phones paired phones serve (ws::phone::android_bridge).
+goat2-host-device.workspace = true
 goat2-host-diagnostics.workspace = true
 goat2-host-engines.workspace = true
 goat2-host-forge.workspace = true
@@ -71,6 +73,8 @@ zstd = "0.13"
 # Phones test hooks (`*_for_test`), `LaneAStore::open_unsynced` and the fake herdr-core for the moved tests.
 goat2-host-core = { workspace = true, features = ["test-support"] }
 goat2-host-mesh = { workspace = true, features = ["test-support"] }
+# The fake device host for the companion phone route: a test never reaches this machine's devices.
+goat2-host-device = { workspace = true, features = ["test-support"] }
 # The terminal stream's 300 ms restart wait (`terminal::ws::RESTART_WAIT`) the ws terminal tests ran with in goat2-host.
 goat2-host-ports = { workspace = true, features = ["test-support"] }
 goat2-host-store = { workspace = true, features = ["test-support"] }
@@ -84,4 +88,5 @@ rusqlite.workspace = true
 zip.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+tower-service.workspace = true
 tracing-subscriber.workspace = true

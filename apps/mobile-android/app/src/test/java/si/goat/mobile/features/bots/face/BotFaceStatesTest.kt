@@ -29,12 +29,49 @@ class BotFaceStatesTest {
 
     @Test fun aCardGivesTheStatusWebShows() {
         assertEquals("idle", shell(card("a", "idle")).status)
-        assertEquals("completed", shell(card("a", "idle", "latestAnswerExcerpt" to "Done")).status)
         assertEquals("failed", shell(card("a", "failed")).status)
         assertEquals("failed", shell(card("a", "running", "fenced" to JSONObject())).status)
         assertEquals("failed", shell(card("a", "queued", "workspace" to JSONObject().put("preparation", "failed"))).status)
-        // The last run failed, but the thread answered since: web shows no failure for the outcome alone.
-        assertEquals("completed", shell(card("a", "idle", "latestRunOutcome" to "failed", "latestAnswerExcerpt" to "Done")).status)
+        // The card's status says whether it failed. The outcome alone is no failure, and no reason to be happy either.
+        assertEquals("stopped", shell(card("a", "idle", "latestRunOutcome" to "failed", "latestAnswerExcerpt" to "Done")).status)
+    }
+
+    /** An answer as far as it came, and how the run ended. */
+    private fun ended(id: String, status: String, outcome: String?, vararg more: Pair<String, Any?>) =
+        card(id, status, "latestAnswerExcerpt" to "Half an answer", "latestRunOutcome" to outcome, *more)
+
+    @Test fun onlyACompletedRunMakesTheBotHappy() {
+        assertEquals("completed", shell(ended("a", "idle", "completed")).status)
+        assertEquals("failed", shell(ended("a", "failed", "failed")).status)
+        assertEquals("stopped", shell(ended("a", "idle", "stopped_by_person")).status)
+        assertEquals("stopped", shell(ended("a", "idle", "interrupted")).status)
+        assertEquals("stopped", shell(ended("a", "idle", "unknown")).status)
+        assertEquals("stopped", shell(ended("a", "idle", null)).status)
+        assertEquals("it still ended then", atMs, shell(ended("a", "idle", "stopped_by_person")).runCompletedAtMs)
+    }
+
+    @Test fun onlyACompletedWorkerMakesTheBotHappy() {
+        val parent = "parent" to JSONObject().put("threadId", "session").put("via", "delegate_task")
+        fun tasks(vararg workers: ThreadSummary) = botFaceInput(card("session", "idle"), workers.toList(), 0).tasks
+        assertEquals(BotFaceTaskOutcome.COMPLETED, tasks(ended("w", "idle", "completed", parent))?.ended)
+        assertEquals(BotFaceTaskOutcome.FAILED, tasks(ended("w", "failed", "failed", parent))?.ended)
+        assertEquals(BotFaceTaskOutcome.CANCELLED, tasks(ended("w", "idle", "stopped_by_person", parent))?.ended)
+        assertEquals(BotFaceTaskOutcome.CANCELLED, tasks(ended("w", "idle", null, parent))?.ended)
+        // Stopped before it wrote a word.
+        assertEquals(BotFaceTaskOutcome.CANCELLED, tasks(card("w", "idle", "latestRunOutcome" to "stopped_by_person", parent))?.ended)
+
+        // The stopped one is the newest end, so the older success is not celebrated in its place.
+        val before = ended("before", "idle", "completed", parent, "updatedAt" to "2026-12-23T09:59:58.000Z")
+        assertEquals(
+            BotFaceTasks(ended = BotFaceTaskOutcome.CANCELLED, endedAtMs = atMs),
+            tasks(before, ended("w", "idle", "stopped_by_person", parent)),
+        )
+    }
+
+    @Test fun aCardFromThePhonesCacheDoesNotSayHowItsRunEnded() {
+        val cached = ended("a", "idle", "completed").copy(face = null)
+        assertEquals("Half an answer", cached.lastMessagePreview)
+        assertEquals("stopped", shell(cached).status)
     }
 
     @Test fun aRunThatEndedHasItsTimeAndOneThatGoesOnHasNone() {
@@ -144,6 +181,20 @@ class BotFaceStatesTest {
         assertEquals(BotFaceState.WORKING, states.state)
         assertEquals("the last answer goes back in", BotFaceState.READING, rules.asked.last().second?.shown)
         assertEquals(5_000L, BotFaceStates(Rules(wakeAt = 5_000)).read(input, 2_000))
+    }
+
+    /** Runs where the shared library is there, which hosted unit tests are not. */
+    @Test fun theSharedFunctionCelebratesOnlyACompletedRun() {
+        assumeTrue(BotFaceLibrary.isLinked)
+        fun shown(input: BotFaceInput) = BotFaceStates().also { it.read(input, atMs + 1_000) }.state
+        fun own(status: String, outcome: String?) = shown(botFaceInput(ended("a", status, outcome), emptyList(), 0))
+        fun worker(status: String, outcome: String?) = shown(botFaceInput(card("session", "idle"), listOf(ended("w", status, outcome)), 0))
+        for (face in listOf(::own, ::worker)) {
+            assertEquals(BotFaceState.FINISHED, face("idle", "completed"))
+            assertEquals(BotFaceState.FAILED, face("failed", "failed"))
+            assertEquals(BotFaceState.IDLE, face("idle", "stopped_by_person"))
+            assertEquals(BotFaceState.IDLE, face("idle", null))
+        }
     }
 
     /** Runs where the shared library is there, which hosted unit tests are not. */

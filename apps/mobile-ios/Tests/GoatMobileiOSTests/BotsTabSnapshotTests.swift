@@ -142,9 +142,7 @@ final class BotsTabSnapshotTests: XCTestCase {
             bot("b5", name: "Bot 5", excerpt: "Merged **#6613** after CI passed."),
         ]
         let bots = pinned + lead + (6...10).map { bot("b" + String($0), name: "Bot " + String($0)) }
-        let sections = BotRosterSections.resolve(
-            entries: BotRosterEntry.entries(from: bots), customPinnedIds: nil, showAll: false
-        )
+        let sections = BotRosterLayout(bots).sections
         return BotsRosterColumn(
             botsByID: Dictionary(uniqueKeysWithValues: bots.map { ($0.id, $0) }),
             sections: sections,
@@ -162,9 +160,7 @@ final class BotsTabSnapshotTests: XCTestCase {
 
     private func onlyBot(_ palette: GoatColorPalette) -> some View {
         let bots = [bot("bot-main", name: "GOAT")]
-        let sections = BotRosterSections.resolve(
-            entries: BotRosterEntry.entries(from: bots), customPinnedIds: nil, showAll: false
-        )
+        let sections = BotRosterLayout(bots).sections
         return BotsRosterColumn(
             botsByID: ["bot-main": bots[0]],
             sections: sections,

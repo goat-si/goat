@@ -451,8 +451,20 @@ impl CuaAppEngine {
             AppMethod::GetWindowState
             | AppMethod::GetAccessibilityTree
             | AppMethod::VerifyState => {
-                let reply = self.observe(inner, &ctx, &args, false).await?;
-                self.mark_window_observed(ctx.binding.map(|binding| binding.window_id));
+                let window_id = ctx.binding.map(|binding| binding.window_id);
+                let person_inputs = self.window_yield.person_inputs();
+                let mut reply = self.observe(inner, &ctx, &args, false).await?;
+                // A person who used the window meanwhile may have changed it without a notification.
+                if answered_from_notifications(&reply.value)
+                    && (self.refuse_window_yield(window_id).is_err()
+                        || self.window_yield.person_inputs() != person_inputs)
+                {
+                    reply = self.observe(inner, &ctx, &args, false).await?;
+                }
+                // Only a read of the window counts as having looked at it.
+                if !answered_from_notifications(&reply.value) {
+                    self.mark_window_observed(window_id);
+                }
                 Ok(reply)
             }
             AppMethod::Screenshot => {
@@ -485,6 +497,7 @@ impl CuaAppEngine {
             AppMethod::LaunchApp => self.launch(inner, &ctx, &args).await,
             AppMethod::SelectText => self.select_text(inner, &ctx, &args).await,
             AppMethod::SelectOption => self.select_option(inner, &ctx, &args).await,
+            AppMethod::FindText => self.find_text(inner, &ctx, &args).await,
             AppMethod::FillSecret => self.fill_secret(inner, &ctx, &args).await,
             AppMethod::FillLogin => self.fill_login(inner, &ctx, &args).await,
             other => match input_tool(other) {

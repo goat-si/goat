@@ -199,7 +199,7 @@ internal fun accountModel(
                 ),
             ),
             emptyTitle = "No paired machine connected",
-            emptyDetail = "Pair a GOAT 2 computer first to view your account, manage mesh binding, or delete your account.",
+            emptyDetail = "Pair a GOAT 2 computer first to view your account or manage mesh binding. You can delete your account without one.",
         )
     }
     val account = snapshot.account

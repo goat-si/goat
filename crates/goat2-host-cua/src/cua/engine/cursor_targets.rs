@@ -119,8 +119,10 @@ impl CuaAppEngine {
     }
 
     /// Clears any residual native helper overlay belonging to `run_id` when a run finishes
-    /// (covering bind-only, launch-only, and post-screenshot targets without an active phase).
+    /// (covering bind-only, launch-only, and post-screenshot targets without an active phase), and
+    /// forgets the fingerprints of the screenshots it took.
     pub fn finish_cursor_run(&self, run_id: &str) {
+        self.forget_run_screenshots(run_id);
         let (cmd, forgets) = {
             let mut bridge = self
                 .overlay_bridge

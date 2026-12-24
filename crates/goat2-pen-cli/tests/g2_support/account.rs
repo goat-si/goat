@@ -63,6 +63,11 @@ pub struct LoginService {
 
 impl LoginService {
     pub fn start() -> LoginService {
+        LoginService::start_with(&format!("{SUB},{EMAIL}"), &[])
+    }
+
+    /// A service that approves every sign-in as `approve` (`sub,email[,accountId]`), started with more flags.
+    pub fn start_with(approve: &str, flags: &[&str]) -> LoginService {
         let dir = tempfile::Builder::new()
             .prefix("g2b-login-")
             .tempdir_in("/tmp")
@@ -73,7 +78,8 @@ impl LoginService {
             .env_clear()
             .env("HOME", dir.path())
             .args(["--listen", "127.0.0.1:0", "--approve"])
-            .arg(format!("{SUB},{EMAIL}"))
+            .arg(approve)
+            .args(flags)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

@@ -67,6 +67,8 @@ final class FrameCapture {
   private var targetsByKey: [String: FrameTarget] = [:]
   private var busy: Set<String> = []
   private var told: [String: String] = [:]
+  /// Read and written on `queue` only.
+  private var repeats = FrameRepeatGate()
   private var terminationObserver: NSObjectProtocol?
 
   init() {
@@ -161,6 +163,7 @@ final class FrameCapture {
     targetsByKey = [:]
     busy = []
     told = [:]
+    repeats.forgetAll()
     framesId = nil
     privateModeOverride = nil
   }
@@ -249,7 +252,6 @@ final class FrameCapture {
     let capturedAt = Int((Date().timeIntervalSince1970 * 1000).rounded(.down))
     captureImage(window, maxWidth: target.maxWidth) { [weak self] image in
       guard let self else { return }
-      let data = image.flatMap { jpeg($0) }
       self.queue.async {
         // A replaced request's capture neither clears the new one's busy flag nor says anything.
         // Also bail if termination already removed this target so captureFailed cannot overwrite windowGone.
@@ -266,9 +268,18 @@ final class FrameCapture {
         if let refusal = self.postCaptureWindowRefusal(target, bundleId: bundleId) {
           return self.unavailable(target, refusal, framesId: framesId)
         }
-        guard let image, let data else {
+        guard let image else {
           return self.unavailable(target, "captureFailed", framesId: framesId)
         }
+        // Only a picture every check above let through is hashed, and a still window costs no
+        // encoding and no message.
+        let hash = framePixelHash(image)
+        let nowMs = DispatchTime.now().uptimeNanoseconds / 1_000_000
+        if self.repeats.isRepeat(target.key, hash: hash, nowMs: nowMs) { return }
+        guard let data = jpeg(image) else {
+          return self.unavailable(target, "captureFailed", framesId: framesId)
+        }
+        self.repeats.emitted(target.key, hash: hash, nowMs: nowMs)
         self.told[target.key] = nil
         emit([
           "type": "frame", "framesId": framesId, "key": target.key,
@@ -376,19 +387,84 @@ final class FrameCapture {
   /// Captures the frame with a bounded JPEG byte limit (256 KiB default for live thumbnails;
   /// ephemeral full-window screenshots pass a larger in-memory cap).
   func captureEphemeralFrame(_ params: [String: Any]) throws -> [String: Any] {
+    let requestedMaxWidth = params["maxWidth"] as? Int ?? 1280
+    let taken = try captureGuardedWindow(
+      params, method: "captureEphemeralFrame", maxWidth: max(64, min(requestedMaxWidth, 1920)),
+      timeout: 10)
+    guard let data = jpeg(taken.image, maxBytes: 2 * 1024 * 1024) else {
+      throw HelperError(code: "captureFailed", message: "The ephemeral capture returned no image.")
+    }
+    return [
+      "ephemeral": true,
+      "pid": taken.pid,
+      "windowId": taken.windowId,
+      "width": taken.image.width,
+      "height": taken.image.height,
+      "mimeType": "image/jpeg",
+      "data": data.base64EncodedString(),
+      "capturedAt": taken.capturedAt,
+      "windowBounds": [
+        "x": taken.frame.origin.x, "y": taken.frame.origin.y,
+        "width": taken.frame.size.width, "height": taken.frame.size.height,
+      ],
+    ]
+  }
+
+  /// Finds text in one window for app.findText: the same guarded capture as above, read by Vision in
+  /// this process. The picture is never encoded, stored or sent. The caller has admitted the app.
+  func findWindowText(_ params: [String: Any]) throws -> [String: Any] {
+    do {
+      let query = try WindowTextQuery(params)
+      var found = try WindowTextFinder.shared.find(query) { [self] left in
+        let taken: GuardedCapture
+        do {
+          taken = try captureGuardedWindow(
+            params, method: "findWindowText", maxWidth: WindowTextPicture.maxPixelWidth,
+            timeout: left)
+        } catch let error as HelperError where error.code == "timeout" {
+          // The capture had the rest of the budget: the call's own answer is "timed out".
+          throw CancellationError()
+        }
+        // Points are only good while the window is where the picture was taken.
+        guard let after = taken.boundsAfter, abs(after.minX - taken.frame.minX) <= 1,
+          abs(after.minY - taken.frame.minY) <= 1, abs(after.width - taken.frame.width) <= 1,
+          abs(after.height - taken.frame.height) <= 1
+        else { throw HelperError(code: "windowMoved", message: "The window moved during capture.") }
+        return WindowTextCapture(image: taken.image, frame: taken.frame)
+      }
+      found["pid"] = params["pid"]
+      found["windowId"] = params["windowId"]
+      return found
+    } catch let error as WindowTextError {
+      throw HelperError(code: error.code, message: error.message)
+    }
+  }
+
+  struct GuardedCapture {
+    let image: CGImage
+    let pid: Int
+    let windowId: Int
+    /// The window's place when its picture was requested, and once it was back.
+    let frame: CGRect
+    let boundsAfter: CGRect?
+    let capturedAt: Int
+  }
+
+  /// One window's picture, with the privacy, host-ownership and session checks before and after it.
+  private func captureGuardedWindow(
+    _ params: [String: Any], method: String, maxWidth: Int, timeout: TimeInterval
+  ) throws -> GuardedCapture {
     guard let pid = params["pid"] as? Int, pid > 0,
       let windowId = params["windowId"] as? Int, windowId > 0
     else {
       throw HelperError(
-        code: "bad_request", message: "captureEphemeralFrame needs positive pid and windowId.")
+        code: "bad_request", message: "\(method) needs positive pid and windowId.")
     }
     if let apps = params["apps"], !(apps is [String]) {
       throw HelperError(code: "bad_request", message: "apps must be a string array.")
     }
     let approvedApps = params["apps"] as? [String]
     let privateMode = HelperSafety.isPrivateModeEnabled(override: params["privateMode"] as? Bool)
-    let requestedMaxWidth = params["maxWidth"] as? Int ?? 1280
-    let maxWidth = max(64, min(requestedMaxWidth, 1920))
 
     guard #available(macOS 14.0, *) else {
       throw HelperError(code: "unsupported", message: "This macOS cannot capture windows.")
@@ -412,7 +488,7 @@ final class FrameCapture {
       throw HelperError(code: "private", message: "A secure field is focused.")
     }
 
-    final class Answer: @unchecked Sendable { var value: Result<[String: Any], HelperError>? }
+    final class Answer: @unchecked Sendable { var value: Result<GuardedCapture, HelperError>? }
     let answer = Answer()
     let done = DispatchSemaphore(value: 0)
     let fail = { (code: String, message: String) in
@@ -444,7 +520,7 @@ final class FrameCapture {
         return fail(refusal, "Window refused for ephemeral capture.")
       }
       self.captureImage(window, maxWidth: maxWidth) { image in
-        guard let image, let data = jpeg(image, maxBytes: 2 * 1024 * 1024) else {
+        guard let image else {
           return fail("captureFailed", "The ephemeral capture returned no image.")
         }
         let sessionNow = self.currentSessionInfo()
@@ -454,6 +530,7 @@ final class FrameCapture {
         if HelperSafety.isPrivate(focusedSecureField(), targetPid: pid) {
           return fail("private", "Secure field focused during capture.")
         }
+        var boundsAfter: CGRect?
         if let wid = CGWindowID(exactly: windowId) {
           let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], wid) as? [[String: Any]]
           if let postRefusal = HelperSafety.postCaptureWindowRefusal(
@@ -467,32 +544,25 @@ final class FrameCapture {
           {
             return fail(postRefusal, "Window changed during capture.")
           }
+          boundsAfter = (list?.first?[kCGWindowBounds as String] as? NSDictionary)
+            .flatMap { CGRect(dictionaryRepresentation: $0) }
         }
-        let frame = window.frame
-        answer.value = .success([
-          "ephemeral": true,
-          "pid": pid,
-          "windowId": windowId,
-          "width": image.width,
-          "height": image.height,
-          "mimeType": "image/jpeg",
-          "data": data.base64EncodedString(),
-          "capturedAt": capturedAt,
-          "windowBounds": [
-            "x": frame.origin.x, "y": frame.origin.y,
-            "width": frame.size.width, "height": frame.size.height,
-          ],
-        ])
+        answer.value = .success(
+          GuardedCapture(
+            image: image, pid: pid, windowId: windowId, frame: window.frame,
+            boundsAfter: boundsAfter, capturedAt: capturedAt))
         done.signal()
       }
     }
-    guard done.wait(timeout: .now() + 10) == .success, let result = answer.value else {
+    guard done.wait(timeout: .now() + timeout) == .success, let result = answer.value else {
       throw HelperError(code: "timeout", message: "The ephemeral capture timed out.")
     }
     return try result.get()
   }
 
   private func unavailable(_ target: FrameTarget, _ reason: String, framesId: Int) {
+    // Every refusal, a closed window and a failed capture: the viewer no longer shows the last frame.
+    repeats.forget(target.key)
     guard told[target.key] != reason else { return }
     told[target.key] = reason
     emit(["type": "frameUnavailable", "framesId": framesId, "key": target.key, "reason": reason])

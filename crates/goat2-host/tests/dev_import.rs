@@ -99,6 +99,7 @@ fn populate_dev_source(
             environment: vec!["OPENAI_API_KEY".into()],
             sign_in_environment: vec!["OPENAI_API_KEY".into()],
             auto_enabled: None,
+            own_data_home: false,
         },
         ProviderInstance {
             instance_id: "codex-work".into(),
@@ -117,6 +118,7 @@ fn populate_dev_source(
             environment: vec![],
             sign_in_environment: vec![],
             auto_enabled: None,
+            own_data_home: false,
         },
         ProviderInstance {
             instance_id: "opencode".into(),
@@ -133,6 +135,7 @@ fn populate_dev_source(
             environment: vec![],
             sign_in_environment: vec![],
             auto_enabled: None,
+            own_data_home: false,
         },
     ];
     std::fs::write(
@@ -1184,6 +1187,7 @@ async fn credential_bearing_mcp_configs_and_launch_args_are_omitted_and_empty_de
             environment: Vec::new(),
             sign_in_environment: Vec::new(),
             auto_enabled: None,
+            own_data_home: false,
             secret_config: Vec::new(),
             acp_agent_id: None,
         },
@@ -1199,6 +1203,7 @@ async fn credential_bearing_mcp_configs_and_launch_args_are_omitted_and_empty_de
             environment: Vec::new(),
             sign_in_environment: Vec::new(),
             auto_enabled: None,
+            own_data_home: false,
             secret_config: Vec::new(),
             acp_agent_id: Some("custom-acp".into()),
         },
@@ -1214,6 +1219,7 @@ async fn credential_bearing_mcp_configs_and_launch_args_are_omitted_and_empty_de
             environment: Vec::new(),
             sign_in_environment: Vec::new(),
             auto_enabled: None,
+            own_data_home: false,
             secret_config: Vec::new(),
             acp_agent_id: Some("custom-acp-2".into()),
         },

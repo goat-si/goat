@@ -81,7 +81,7 @@ enum ForgeText: String, CaseIterable {
     case copyLink = "pr_copy_link"
     case deleteBranch = "pr_delete_branch"
     case dismissMessage = "pr_dismiss_message"
-    case statusOpen = "pr_status_open"
+    case statusOpen = "pr_state_open"
     case statusMerged = "pr_status_merged"
     case statusClosed = "pr_status_closed"
     case statusDraft = "pr_status_draft"

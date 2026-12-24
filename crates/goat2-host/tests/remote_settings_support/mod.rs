@@ -197,10 +197,20 @@ impl TestHost {
 
     /// Stops this host and opens a new one on the same data dir.
     pub async fn restart(self, device: &str, name: &str) -> TestHost {
+        self.restart_configured(device, name, |_| {}).await
+    }
+
+    /// [Self::restart] with host options, which do not carry over.
+    pub async fn restart_configured(
+        self,
+        device: &str,
+        name: &str,
+        configure: impl FnOnce(&mut HostOptions),
+    ) -> TestHost {
         let TestHost { host, fake, _dir } = self;
         host.shutdown().await;
         drop((host, fake));
-        open_test_host_in(_dir, device, name, |_| {}).await
+        open_test_host_in(_dir, device, name, configure).await
     }
 }
 

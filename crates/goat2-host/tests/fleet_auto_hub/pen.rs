@@ -65,6 +65,8 @@ pub struct Pen {
     pub wrong_noise: Arc<AtomicBool>,
     peer: Endpoint,
     raft: Endpoint,
+    /// Whether this computer's own dials get through.
+    network: watch::Sender<bool>,
     tasks: JoinSet<()>,
 }
 
@@ -73,6 +75,12 @@ impl Pen {
         if let Some(task) = self.tasks.try_join_next() {
             panic!("Pen fixture stopped: {task:?}");
         }
+    }
+
+    /// Cut or restore every stream this computer opened. Cut both ends to take one off the network.
+    #[allow(dead_code)] // Shared fixture: used by fleet_auto_hub, unused by board_* test targets.
+    pub fn online(&self, up: bool) {
+        self.network.send_replace(up);
     }
 
     async fn listen(desktop: &Desktop, mesh: &str, member: &Value) -> Self {
@@ -152,6 +160,7 @@ impl Pen {
             wrong_noise: Arc::default(),
             peer,
             raft,
+            network: watch::Sender::new(true),
             tasks,
         }
     }
@@ -194,6 +203,7 @@ impl Pen {
             peer: other.peer.clone(),
             raft: other.raft.clone(),
             wrong_noise: self.wrong_noise.clone(),
+            network: self.network.subscribe(),
         });
         let socket = UnixListener::bind(node.socket_path()).unwrap();
         self.tasks.spawn(async move {
@@ -267,6 +277,7 @@ struct Daemon {
     peer: Endpoint,
     raft: Endpoint,
     wrong_noise: Arc<AtomicBool>,
+    network: watch::Receiver<bool>,
 }
 
 impl Daemon {
@@ -276,11 +287,13 @@ impl Daemon {
         stream.read_line(&mut line).await?;
         let req: Value = serde_json::from_str(&line)?;
         let mesh = &self.ls["meshId"];
+        let mut network = self.network.clone();
         let mut delivery = None;
         let response = match req["op"].as_str() {
             Some("ls") => self.ls.clone(),
             Some("account.status") => json!({"meshId":mesh, "bound":false,
                 "signedIn":false, "acctGen":0, "deleting":false}),
+            Some("service.dial") if !*network.borrow() => json!({"error":"peer offline"}),
             Some("service.dial") => {
                 assert_eq!(req["nodeId"], self.target["nodeId"]);
                 assert_eq!(req["noisePub"], self.target["noisePub"]);
@@ -325,10 +338,16 @@ impl Daemon {
                     send.write_all(&body).await?;
                 }
             };
-            tokio::try_join!(forward, async {
-                copy(&mut remote, &mut reply).await?;
-                reply.shutdown().await
-            })?;
+            let exchange = async {
+                tokio::try_join!(forward, async {
+                    copy(&mut remote, &mut reply).await?;
+                    reply.shutdown().await
+                })
+            };
+            tokio::select! {
+                done = exchange => { done?; }
+                _ = network.wait_for(|up| !up) => {}
+            }
         }
         Ok(())
     }

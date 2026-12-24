@@ -46,6 +46,7 @@ use super::windows::{
     parse_window_list, sheet_parent_id,
 };
 use crate::cua::driver::{EnvelopeReply, SizedImage};
+pub mod delta;
 pub mod host_diff;
 mod read_steps;
 #[cfg(all(test, any(windows, target_os = "linux")))]
@@ -65,7 +66,7 @@ use within::*;
 pub const CELL_RESERVE_MS: i64 = 1_500;
 pub const MIN_CALL_MS: i64 = 250;
 /// v1 DesktopEvidence.ts SETTLE_MS: the wait after an input nothing else is known about.
-const SETTLE_MS: i64 = 60;
+pub(crate) const SETTLE_MS: i64 = 60;
 /// Quiet shown by the window's own events that stands in for that wait.
 const EVENT_QUIET_MS: u64 = 80;
 
@@ -94,6 +95,10 @@ pub trait ObserveDriver: Send + Sync {
     fn window_gone(&self, _window_id: u64) -> Option<bool> {
         None
     }
+    /// Whether a helper that watches accessibility notifications answers these reads.
+    async fn reports_ax_revision(&self) -> bool {
+        false
+    }
 }
 
 /// What the call brings to a read.
@@ -108,6 +113,11 @@ pub struct ObserveCall {
     /// The macOS driver's JPEG is under half the PNG's bytes and takes a pixel click all the same.
     pub jpeg: bool,
     pub model_fit: bool,
+    /// Whether a delta read may be answered without reading the window. False after a person used
+    /// it: only a real read shows what they did.
+    pub notifications_ok: bool,
+    /// How many inputs by a person this host had seen when the call began.
+    pub person_inputs: u64,
 }
 
 /// What a read keeps besides the bound window.
@@ -179,6 +189,8 @@ fn retire(bound: &mut BoundWindow, observations: &mut ScreenObservations) {
     bound.rows = None;
     bound.full_rows = None;
     bound.last_tree = None;
+    bound.ax_revision = None;
+    bound.delta_base = None;
 }
 
 /// Forget every read the bound window keeps (observation, pages, kept tree, element tokens),
@@ -290,6 +302,7 @@ fn commit_observed_sheet(
         bound.window_bounds = next_bounds;
         bound.screenshots.clear();
         bound.latest_screenshot = None;
+        bound.forget_last_screenshot();
     }
     bound.sheet_origin_window_id = origin.filter(|o| *o != bound.window_id);
 }
@@ -331,6 +344,8 @@ struct Reader<'a> {
     driver: &'a dyn ObserveDriver,
     call: &'a ObserveCall,
     since: Option<String>,
+    /// The revision to offer with since, or delta::NO_REVISION. None when nobody would answer.
+    ax_revision: Option<String>,
     extras: DesktopReadExtras,
     legacy_capture: bool,
     retired: bool,
@@ -382,6 +397,19 @@ impl Reader<'_> {
             effective_extras.diff_from_snapshot_id = None;
         }
         apply_desktop_read_extras(&mut args, &effective_extras);
+        if let Some(revision) = self.ax_revision.as_deref()
+            && limit == READ_BOUNDS[0]
+            && filter.is_none()
+            && effective_extras.query_role.is_none()
+            && let Some(map) = args.as_object_mut()
+        {
+            let offered = if since.is_some() {
+                revision
+            } else {
+                delta::NO_REVISION
+            };
+            map.insert(delta::AX_REVISION_PARAM.into(), json!(offered));
+        }
         if self.legacy_capture {
             super::bound::strip_screenshot_options(&mut args);
         }

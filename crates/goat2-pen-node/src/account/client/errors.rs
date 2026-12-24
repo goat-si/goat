@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use goat2_pen_proto::control::go_quote;
+use goat2_pen_proto::control::{go_quote, goquote::is_print};
 use goat2_pen_proto::strictjson::Value;
 
 use super::ctx::CtxError;
@@ -16,6 +16,8 @@ use super::godec::{Dec, GoJson, unmarshal};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sentinel {
     Expired,
+    /// [`Sentinel::Expired`] for a sign-in that was started before the account's fleet was reset.
+    FleetResetSuperseded,
     Denied,
     OtherMesh,
     AssertionUsed,
@@ -36,6 +38,9 @@ impl fmt::Display for Sentinel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Expired => "the sign-in code expired; run goat2-pen login again",
+            Self::FleetResetSuperseded => {
+                "the account's fleet was reset after this sign-in was started; sign in again (the sign-in code expired; run goat2-pen login again)"
+            }
             Self::Denied => "the sign-in was denied",
             Self::OtherMesh => "this Google account is registered with another mesh",
             Self::AssertionUsed => {
@@ -230,6 +235,141 @@ impl fmt::Display for VouchError {
 
 impl std::error::Error for VouchError {}
 
+/// The codes of a [`FleetResetError`] (`login.FleetReset...`).
+pub mod fleet_reset_code {
+    pub const INTENT_REQUIRED: &str = "reset_intent_required";
+    pub const RECOVERY_CODE_REQUIRED: &str = "recovery_code_required";
+    pub const INVALID_RECOVERY_CODE: &str = "invalid_recovery_code";
+    pub const MESH_MISMATCH: &str = "mesh_mismatch";
+    pub const RATE_LIMITED: &str = "fleet_reset_rate_limited";
+    pub const CODE_RATE_LIMITED: &str = "recovery_code_rate_limited";
+    /// The sign-in is more than five minutes old or was overtaken by another reset.
+    pub const ASSERTION_STALE: &str = "assertion_stale";
+    /// The account's fleet is the new mesh, but this machine is not registered with it yet. An ordinary sign-in does
+    /// that.
+    pub const APPLIED: &str = "reset_applied_sign_in_again";
+}
+
+/// `login.FleetResetError`: the service's refusal of a fleet reset. Nothing changed there, except with
+/// [`fleet_reset_code::APPLIED`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FleetResetError {
+    pub code: &'static str,
+}
+
+impl FleetResetError {
+    /// The refusal whose service code is `code`; `None` for a code this client does not know.
+    pub(crate) fn of(code: &str) -> Option<Self> {
+        use fleet_reset_code::*;
+        let code = match code {
+            "assertion_superseded" => ASSERTION_STALE,
+            "fleet_changed" => MESH_MISMATCH,
+            other => [
+                INTENT_REQUIRED,
+                RECOVERY_CODE_REQUIRED,
+                INVALID_RECOVERY_CODE,
+                MESH_MISMATCH,
+                RATE_LIMITED,
+                CODE_RATE_LIMITED,
+                ASSERTION_STALE,
+                APPLIED,
+            ]
+            .into_iter()
+            .find(|c| *c == other)?,
+        };
+        Some(FleetResetError { code })
+    }
+}
+
+impl fmt::Display for FleetResetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use fleet_reset_code::*;
+        f.write_str(match self.code {
+            INTENT_REQUIRED => {
+                "this sign-in may not replace the account's fleet; start the reset again"
+            }
+            RECOVERY_CODE_REQUIRED => "this account needs a recovery code to replace its fleet",
+            INVALID_RECOVERY_CODE => "the recovery code is not valid",
+            MESH_MISMATCH => "the account's fleet changed meanwhile; start the reset again",
+            RATE_LIMITED => "too many fleet resets; try again later",
+            CODE_RATE_LIMITED => "too many wrong recovery codes; try again later",
+            ASSERTION_STALE => {
+                "this sign-in is too old to replace the account's fleet; start the reset again"
+            }
+            APPLIED => {
+                "the account's fleet is this one now; sign in on this machine once more to finish"
+            }
+            _ => "the login service refused the fleet reset",
+        })
+    }
+}
+
+/// `login.DisplacedError`: the refresh answer to a machine that a fleet reset on another machine took off the account.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DisplacedError {
+    pub displaced_at_ms: i64,
+    /// The machine that did it, as text for a person: at most 64 printable characters.
+    pub actor_node_name: String,
+}
+
+impl fmt::Display for DisplacedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("this machine was removed from its account by a fleet reset on another machine")
+    }
+}
+
+#[derive(Default)]
+struct RawDisplaced {
+    error: String,
+    at: i64,
+    name: String,
+}
+
+impl GoJson for RawDisplaced {
+    const NAME: &'static str = "";
+    fn apply(&mut self, d: &mut Dec, v: &Value) {
+        let f = Dec::fields(v, &["error", "displacedAtMs", "actorNodeName"]);
+        d.string(&f, "error", &mut self.error);
+        d.int(&f, "displacedAtMs", "int64", &mut self.at);
+        d.string(&f, "actorNodeName", &mut self.name);
+    }
+}
+
+/// `parseDisplaced`.
+pub(crate) fn parse_displaced(body: &[u8]) -> Option<DisplacedError> {
+    let (raw, r) = unmarshal::<RawDisplaced>(body);
+    if r.is_err() || raw.error != "fleet_reset_displaced" {
+        return None;
+    }
+    Some(DisplacedError {
+        displaced_at_ms: raw.at.max(0),
+        actor_node_name: raw
+            .name
+            .trim()
+            .chars()
+            .filter(|c| is_print(*c))
+            .take(64)
+            .collect(),
+    })
+}
+
+/// `serviceError`: the `error` member of a refusal, "" when it has none.
+pub(crate) fn service_error(body: &[u8]) -> String {
+    #[derive(Default)]
+    struct Raw(String);
+    impl GoJson for Raw {
+        const NAME: &'static str = "";
+        fn apply(&mut self, d: &mut Dec, v: &Value) {
+            let f = Dec::fields(v, &["error"]);
+            d.string(&f, "error", &mut self.0);
+        }
+    }
+    match unmarshal::<Raw>(body) {
+        (raw, Ok(())) => raw.0,
+        _ => String::new(),
+    }
+}
+
 /// Every error a login client call returns, each with Go's text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientError {
@@ -243,6 +383,10 @@ pub enum ClientError {
     DeviceLimit(DeviceLimitError),
     /// A vouch denial.
     Vouch(VouchError),
+    /// The refusal of a fleet reset.
+    FleetReset(FleetResetError),
+    /// A fleet reset on another machine took this one off the account.
+    Displaced(DisplacedError),
     /// `ctx.Err()` returned bare (`Wait`).
     Ctx(CtxError),
     /// Go's `*url.Error`, `<Op> "<url>": <err>`: a dial, TLS, timeout or cancel of one request.
@@ -267,7 +411,8 @@ impl ClientError {
 
     /// `errors.Is(err, s)`.
     pub fn is(&self, s: Sentinel) -> bool {
-        self.sentinel() == Some(s)
+        let own = self.sentinel();
+        own == Some(s) || (s == Sentinel::Expired && own == Some(Sentinel::FleetResetSuperseded))
     }
 
     pub(crate) fn other(msg: impl Into<String>) -> Self {
@@ -295,6 +440,8 @@ impl fmt::Display for ClientError {
             ClientError::Http(h) => h.fmt(f),
             ClientError::DeviceLimit(d) => d.fmt(f),
             ClientError::Vouch(v) => v.fmt(f),
+            ClientError::FleetReset(r) => r.fmt(f),
+            ClientError::Displaced(d) => d.fmt(f),
             ClientError::Ctx(c) => c.fmt(f),
             ClientError::Transport { op, url, err } => {
                 write!(f, "{op} {}: {err}", go_quote(url.as_bytes()))

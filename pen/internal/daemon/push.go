@@ -306,6 +306,9 @@ func Join(ctx context.Context, st *state.Store, id *ident.Identity, tok mesh.Tok
 	return mesh.CheckJoined(st, id, meshID, recs)
 }
 
+// AccountJoinError is joinError for goat2-pen login: AccountJoin returns a failed dial as it is.
+func AccountJoinError(err error) error { return joinError(err) }
+
 func joinError(err error) error {
 	var refused *mesh.RefusedError
 	if errors.As(err, &refused) && refused.NotMember {
