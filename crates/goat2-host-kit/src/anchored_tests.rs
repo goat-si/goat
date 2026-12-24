@@ -60,3 +60,28 @@ fn the_levels_of_a_folder_end_at_the_top() {
     assert_eq!(levels, by_path);
     assert_eq!(hold(Path::new("/")).levels().unwrap().len(), 1);
 }
+
+/// Asked of the open folder alone, so that it also holds when the file system is mounted elsewhere.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn file_systems_of_open_files_and_processes_are_recognised_by_their_type() {
+    let temp = tempfile::tempdir().unwrap();
+    let ordinary = temp.path().canonicalize().unwrap();
+    std::fs::write(ordinary.join("a"), "a").unwrap();
+    let system: &[&str] = if cfg!(target_os = "macos") {
+        &["/dev", "/dev/fd"]
+    } else {
+        &["/proc", "/proc/sys"]
+    };
+    for path in system {
+        assert!(
+            hold(Path::new(path)).is_on_system_files().unwrap(),
+            "{path}"
+        );
+    }
+    for path in [Path::new("/"), &ordinary] {
+        assert!(!hold(path).is_on_system_files().unwrap());
+    }
+    let file = hold(&ordinary).open_file(OsStr::new("a")).unwrap();
+    assert!(!is_on_system_files(&file).unwrap());
+}

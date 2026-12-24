@@ -408,6 +408,7 @@ mod links {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+    use crate::data_folders::between::{self, Moment};
 
     #[test]
     fn a_folder_swapped_for_a_link_after_the_check_is_not_followed() {
@@ -490,7 +491,9 @@ mod links {
         let guard = home.guard();
         let (note, other) = (home.at("ws/sub/note.txt"), home.at("ws/other"));
         std::fs::write(&other, "written by a person").unwrap();
-        crate::data_folders::before_exchange::set(move || std::fs::rename(other, note).unwrap());
+        between::set(Moment::BeforeExchange, "note.txt", move || {
+            std::fs::rename(other, note).unwrap();
+        });
         refused!(
             write(&guard, &home.at("ws"), "sub/note.txt", Access::Replace),
             FolderRefusal::Changed
@@ -779,3 +782,7 @@ mod links {
         );
     }
 }
+
+#[cfg(unix)]
+#[path = "data_folders_system_tests.rs"]
+mod system;

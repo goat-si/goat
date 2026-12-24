@@ -13,11 +13,11 @@ use std::path::{Component, Path};
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-pub use unix::{HeldFolder, PlaceId, Stamp};
+pub use unix::{HeldFolder, PlaceId, Stamp, is_on_system_files, system_folders};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{HeldFolder, PlaceId, Stamp};
+pub use windows::{HeldFolder, PlaceId, Stamp, is_on_system_files, system_folders};
 
 /// What a name in a folder stands for, without following a link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

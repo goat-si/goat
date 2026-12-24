@@ -1,9 +1,10 @@
 //! Held folders on Unix.
 
+use std::collections::HashSet;
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -82,6 +83,62 @@ fn check(code: libc::c_int) -> io::Result<()> {
     } else {
         Ok(())
     }
+}
+
+/// Folders that show devices, open files and processes as files. More file systems are mounted in them.
+const SYSTEM_FOLDERS: [&str; 2] = ["/dev", "/proc"];
+
+/// The system folders of this machine as they are now.
+pub fn system_folders() -> io::Result<HashSet<PlaceId>> {
+    let mut found = HashSet::new();
+    for path in SYSTEM_FOLDERS {
+        match PlaceId::of(Path::new(path)) {
+            // macOS has no `/proc`.
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            id => {
+                found.insert(id?);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Whether the file system of an open file is one that shows devices, open files or processes, wherever it is
+/// mounted. An answer of no is not enough for `/dev` on Linux, see [system_folders].
+pub fn is_on_system_files(file: &File) -> io::Result<bool> {
+    is_system_type(file.as_fd())
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+fn is_system_type(fd: BorrowedFd<'_>) -> io::Result<bool> {
+    // SAFETY: an all-zero `statfs` is a valid value.
+    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid descriptor and a buffer to write to.
+    check(unsafe { libc::fstatfs(fd.as_raw_fd(), &mut stat) })?;
+    #[cfg(target_vendor = "apple")]
+    {
+        // SAFETY: the system ends the name with NUL within its array.
+        let name = unsafe { CStr::from_ptr(stat.f_fstypename.as_ptr()) };
+        Ok([c"devfs", c"fdesc"].contains(&name))
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        #[allow(clippy::unnecessary_cast)] // -- the widths of these fields differ between systems
+        let (found, system) = (
+            stat.f_type as i64,
+            [
+                libc::PROC_SUPER_MAGIC as i64,
+                libc::DEVPTS_SUPER_MAGIC as i64,
+            ],
+        );
+        Ok(system.contains(&found))
+    }
+}
+
+/// The Vault fence does not run on other systems. Nothing is opened there while folders are guarded.
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+fn is_system_type(_fd: BorrowedFd<'_>) -> io::Result<bool> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
 }
 
 /// How [HeldFolder::rename_with] treats the name it renames to.
@@ -192,6 +249,11 @@ impl HeldFolder {
 
     pub fn id(&self) -> io::Result<PlaceId> {
         Ok(place_id(&self.stat_at(c".")?))
+    }
+
+    /// [is_on_system_files] for this folder.
+    pub fn is_on_system_files(&self) -> io::Result<bool> {
+        is_system_type(self.0.as_fd())
     }
 
     /// This folder and all folders above it, up to the top. The folder itself is asked for them, because a

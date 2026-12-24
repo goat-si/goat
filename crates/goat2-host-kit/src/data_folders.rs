@@ -6,11 +6,16 @@
 //! the same folder is recognised. Files are opened once, relative to held folders ([crate::anchored]), and used
 //! through that handle, so swapping a folder for a link after a check changes nothing.
 //!
-//! With no folders to guard ([GuardedFolders::default]) only the second part applies.
+//! System folders such as `/dev` and `/proc` are refused whole, because names in them can stand for files the
+//! host has open and for the memory and environment of other processes.
+//!
+//! With no folders to guard ([GuardedFolders::default]) only the handling of files applies: they are opened once
+//! and no link is followed.
 //!
 //! Limits: a folder inside a data folder that is itself mounted elsewhere is not recognised there. A second
 //! name (hard link) of a file in a data folder is not either. The fence refuses to start a session when a
-//! secret has one.
+//! secret has one. A file system that a program serves, such as FUSE or a network share of this machine, can
+//! show a data folder under numbers of its own, and is not recognised.
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
@@ -19,7 +24,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::anchored::{EntryKind, HeldFolder, PlaceId, Stamp, plain_names};
+use crate::anchored::{Entry, EntryKind, HeldFolder, PlaceId, Stamp, plain_names};
+
+#[path = "data_folders_system.rs"]
+mod system;
+use system::SystemFolders;
 
 /// Subfolders of a data folder in which people and agents work, and how many levels below them that starts:
 /// `worktrees/<project>/<worktree>` and `projects/<project>`.
@@ -67,6 +76,10 @@ pub enum FolderRefusal {
     InDataFolder,
     #[error("the path belongs to GOAT's installation or runs at sign-in, so it cannot be changed")]
     ReadOnly,
+    #[error(
+        "the path is in a system folder such as /dev or /proc, which holds no files to work on"
+    )]
+    SystemFolder,
     #[error("the path leads through a link, which is not followed")]
     Link,
     #[error("the path is not a regular file")]
@@ -165,7 +178,7 @@ impl DataFolderGuard {
         known.check_folder(root, &root.folder, access)?;
         let mut folder = Arc::clone(&root.folder);
         for step in &folders {
-            let next = match child(&folder, step) {
+            let next = match known.system.step(&folder, step) {
                 Err(FolderRefusal::Missing) if access.writes() => {
                     known = self.look()?;
                     known.check_folder(root, &folder, access)?;
@@ -178,7 +191,7 @@ impl DataFolderGuard {
                     }
                     // The new folder can be one that is guarded.
                     known = self.look()?;
-                    child(&folder, step)?
+                    known.system.step(&folder, step)?
                 }
                 next => next?,
             };
@@ -203,17 +216,17 @@ impl DataFolderGuard {
             folder,
             name,
         };
-        match (access, found.is_some()) {
-            (Access::Read, false) => Err(FolderRefusal::Missing),
-            (Access::Read, true) => Ok(CheckedFile {
-                file: place.open(&known, access)?,
+        match (access, found) {
+            (Access::Read, None) => Err(FolderRefusal::Missing),
+            (Access::Read, Some(entry)) => Ok(CheckedFile {
+                file: place.open(&known, &entry, access)?,
                 pending: None,
             }),
-            (Access::Create, true) => Err(FolderRefusal::Exists),
-            (Access::Create, false) => place.stage(None, FolderRefusal::Exists),
-            (Access::Replace, false) => place.stage(None, FolderRefusal::Changed),
-            (Access::Replace, true) => {
-                let old = place.open(&known, access)?;
+            (Access::Create, Some(_)) => Err(FolderRefusal::Exists),
+            (Access::Create, None) => place.stage(None, FolderRefusal::Exists),
+            (Access::Replace, None) => place.stage(None, FolderRefusal::Changed),
+            (Access::Replace, Some(entry)) => {
+                let old = place.open(&known, &entry, access)?;
                 if old.metadata()?.permissions().readonly() {
                     return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
                 }
@@ -227,6 +240,7 @@ impl DataFolderGuard {
         if !path.is_absolute() {
             return Err(FolderRefusal::BadPath);
         }
+        let system = self.system_folders()?;
         let mut folder = HeldFolder::top_of(path)?;
         let below_top = path
             .components()
@@ -236,7 +250,8 @@ impl DataFolderGuard {
             })
             .collect::<PathBuf>();
         for step in plain_names(&below_top).ok_or(FolderRefusal::BadPath)? {
-            folder = child(&folder, &step)?;
+            // Checked at every step, because a name in a system folder can lead out of it again.
+            folder = system.step(&folder, &step)?;
         }
         let place = self.look()?.place(&folder.levels()?);
         if place == Place::Private {
@@ -249,10 +264,24 @@ impl DataFolderGuard {
         })
     }
 
+    /// The system folders as they are now. None are refused when there is nothing to guard.
+    fn system_folders(&self) -> io::Result<SystemFolders> {
+        let GuardedFolders {
+            required,
+            optional,
+            read_only,
+        } = &self.folders;
+        if required.is_empty() && optional.is_empty() && read_only.is_empty() {
+            return Ok(SystemFolders::default());
+        }
+        SystemFolders::look()
+    }
+
     /// Find the guarded folders as they are now, together with those found first.
     fn look(&self) -> Checked<Known> {
         let mut known = Known {
             free: Vec::new(),
+            system: self.system_folders()?,
             ..self.first.clone()
         };
         for path in &self.folders.required {
@@ -345,6 +374,7 @@ struct Known {
     read_only: HashSet<PlaceId>,
     /// Guarded paths that do not exist.
     free: Vec<(FreeName, Guarded)>,
+    system: SystemFolders,
 }
 
 impl Known {
@@ -423,6 +453,7 @@ impl Known {
     /// Refuse a folder below `root` by where it lies now.
     fn check_folder(&self, root: &CheckedRoot, folder: &HeldFolder, access: Access) -> Checked<()> {
         let levels = folder.levels()?;
+        self.system.check_folder(folder, &levels)?;
         match self.place(&levels) {
             Place::Outside => {}
             Place::Work if root.is_work => {}
@@ -489,12 +520,15 @@ fn find(path: &Path, links: usize) -> io::Result<Found> {
 
 /// The folder `name` in `folder`.
 fn child(folder: &HeldFolder, name: &OsStr) -> Checked<HeldFolder> {
-    folder.child(name).map_err(|err| match folder.entry(name) {
+    let next = folder.child(name).map_err(|err| match folder.entry(name) {
         Ok(None) => FolderRefusal::Missing,
         Ok(Some(entry)) if entry.kind == EntryKind::Link => FolderRefusal::Link,
         Ok(Some(entry)) if entry.kind != EntryKind::Folder => FolderRefusal::NotAFolder,
         _ => FolderRefusal::Io(err),
-    })
+    })?;
+    #[cfg(test)]
+    between::run(between::Moment::AfterFolderOpen, name);
+    Ok(next)
 }
 
 /// A name in a checked folder.
@@ -509,8 +543,10 @@ struct FilePlace<'g> {
 }
 
 impl<'g> FilePlace<'g> {
-    /// Open the file and check what was opened.
-    fn open(&self, known: &Known, access: Access) -> Checked<File> {
+    /// Open the file that was found as `entry` and check what was opened.
+    fn open(&self, known: &Known, entry: &Entry, access: Access) -> Checked<File> {
+        #[cfg(test)]
+        between::run(between::Moment::BeforeFileOpen, &self.name);
         let file = self.folder.open_file(&self.name).map_err(|err| {
             match self.folder.entry(&self.name) {
                 Ok(None) => FolderRefusal::Missing,
@@ -521,6 +557,7 @@ impl<'g> FilePlace<'g> {
         if !file.metadata()?.is_file() {
             return Err(FolderRefusal::NotAFile);
         }
+        known.system.check_file(&file, entry)?;
         known.check_step(&PlaceId::of_file(&file)?, access)?;
         Ok(file)
     }
@@ -560,10 +597,15 @@ impl<'g> FilePlace<'g> {
         // The way from the root must still lead to this folder, or the file would appear elsewhere.
         let mut now = Arc::clone(&self.root.folder);
         for step in &self.folders {
-            now = Arc::new(child(&now, step).map_err(|refusal| match refusal {
-                FolderRefusal::Io(err) => FolderRefusal::Io(err),
-                _ => FolderRefusal::Changed,
-            })?);
+            now = Arc::new(
+                known
+                    .system
+                    .step(&now, step)
+                    .map_err(|refusal| match refusal {
+                        FolderRefusal::Io(err) => FolderRefusal::Io(err),
+                        _ => FolderRefusal::Changed,
+                    })?,
+            );
         }
         if now.id()? != self.folder.id()? {
             return Err(FolderRefusal::Changed);
@@ -685,7 +727,7 @@ impl CheckedFile<'_> {
                     return Err(FolderRefusal::Changed);
                 }
                 #[cfg(test)]
-                before_exchange::run();
+                between::run(between::Moment::BeforeExchange, name);
                 match folder.exchange(&staged.name, name) {
                     Ok(()) => {
                         // Another writer can have been faster than the check above. It gets its file back.
@@ -717,21 +759,33 @@ impl CheckedFile<'_> {
     }
 }
 
-/// Lets a test act as another writer between the last check and the exchange.
+/// Lets a test act as another writer at a moment that it could not hit from outside.
 #[cfg(test)]
-mod before_exchange {
+mod between {
     use std::cell::RefCell;
+    use std::ffi::OsStr;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Moment {
+        AfterFolderOpen,
+        BeforeFileOpen,
+        BeforeExchange,
+    }
+
+    type Step = (Moment, &'static str, Box<dyn FnOnce()>);
 
     thread_local! {
-        static STEP: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        static STEP: RefCell<Option<Step>> = const { RefCell::new(None) };
     }
 
-    pub fn set(step: impl FnOnce() + 'static) {
-        STEP.with(|slot| *slot.borrow_mut() = Some(Box::new(step)));
+    /// Run `step` once, when `moment` comes for the file or folder `name`.
+    pub fn set(moment: Moment, name: &'static str, step: impl FnOnce() + 'static) {
+        STEP.with(|slot| *slot.borrow_mut() = Some((moment, name, Box::new(step))));
     }
 
-    pub fn run() {
-        if let Some(step) = STEP.with(|slot| slot.borrow_mut().take()) {
+    pub fn run(moment: Moment, name: &OsStr) {
+        let is_now = |step: &mut Step| step.0 == moment && name == step.1;
+        if let Some((_, _, step)) = STEP.with(|slot| slot.borrow_mut().take_if(is_now)) {
             step();
         }
     }

@@ -3,6 +3,7 @@
 //! A folder is held without sharing deletion, so neither it nor a folder above it can be renamed or removed.
 //! Its path therefore stays true, and names are used below that path.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io;
@@ -68,6 +69,16 @@ impl Stamp {
 
 fn is_reparse_point(meta: &Metadata) -> bool {
     meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+/// Windows shows neither open files nor processes as files in a folder.
+pub fn system_folders() -> io::Result<HashSet<PlaceId>> {
+    Ok(HashSet::new())
+}
+
+/// See [system_folders].
+pub fn is_on_system_files(_file: &File) -> io::Result<bool> {
+    Ok(false)
 }
 
 fn wide(path: &Path) -> Vec<u16> {
@@ -201,6 +212,11 @@ impl HeldFolder {
 
     pub fn id(&self) -> io::Result<PlaceId> {
         Ok(PlaceId::of_real(&self.real))
+    }
+
+    /// See [system_folders].
+    pub fn is_on_system_files(&self) -> io::Result<bool> {
+        Ok(false)
     }
 
     /// This folder and all folders above it, up to the top.
