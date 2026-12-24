@@ -1,4 +1,5 @@
 {
+  "providers.sidebar.accountCount": "{count} comptes",
   "providers.sidebar.addCustomProvider": "Ajouter un fournisseur personnalisé",
   "providers.sidebar.addPill": "+ Ajouter",
   "providers.sidebar.addQuery": "Ajouter « {query} »",

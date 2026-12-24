@@ -16,6 +16,7 @@ import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
 import { DEFAULT_UI, type UiState } from "../ui-state/uiState.ts";
+import { DEFAULT_HOST_SETTINGS } from "../settings/scopedHostSettings.ts";
 import { SettingsScopeProvider } from "../settings/settingsScope.tsx";
 import { ProvidersProvider } from "./context.tsx";
 import { hostProviderPort } from "./hostProviderPort.ts";
@@ -130,6 +131,14 @@ class MultiMachineProviderTransport implements Transport {
           }),
         );
       }
+      return;
+    }
+    if (frame.type === "subscribe_settings" && frame.machine?.nodeId === MAC_B.nodeId) {
+      queueMicrotask(() => this.emit({ type: "settings", subId: frame.subId, settings: { ...DEFAULT_HOST_SETTINGS, providerOrder: [] } } as unknown as HostFrame));
+      return;
+    }
+    if (frame.type === "update_settings") {
+      queueMicrotask(() => this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} }));
       return;
     }
     if (frame.type === "set_provider_instance") {
@@ -364,6 +373,22 @@ describe("Settings > Providers opened from a model picker", () => {
     act(() => { row.focus(); row.click(); });
     await waitForUi(() => expect(container.querySelector('[data-provider-detail="codex"]')).not.toBeNull());
     expect(document.activeElement).toBe(row);
+  });
+
+  it("marks the provider's row for a second account opened on that machine", async () => {
+    const { container } = mountProviders({ remoteSettings: true, initialSearch: { scopeMachine: MAC_B.nodeId, instanceId: "codex-2" } });
+    await waitForUi(() => expect(container.querySelector('[data-provider-detail="codex-2"]')).not.toBeNull());
+    expect(container.querySelector("h1")?.textContent).toContain("Remote B");
+    expect([...container.querySelectorAll("[data-provider-row]")].map((r) => [r.getAttribute("data-provider-row"), r.getAttribute("aria-current")])).toEqual([["codex", "page"]]);
+  });
+
+  it("saves a provider's move, with all its accounts, on that machine only", async () => {
+    const { container, transport } = mountProviders({ remoteSettings: true, remoteProviders: demoProviderEntries("2026-12-04T00:00:00.000Z").slice(0, 3), initialSearch: { scopeMachine: MAC_B.nodeId } });
+    const grip = await waitForUi(() => { const g = container.querySelector('[data-provider-grip="codex"]'); if (!g) throw new Error("no grip"); return g; });
+    act(() => { grip.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })); });
+    await waitForUi(() => expect(transport.sent.filter((frame) => frame.type === "update_settings")).toEqual([
+      expect.objectContaining({ machine: MAC_B, providerOrder: ["claudeAgent", "codex", "codex-2"] }),
+    ]));
   });
 
   it("does not move focus when the page was not opened from a picker", async () => {
