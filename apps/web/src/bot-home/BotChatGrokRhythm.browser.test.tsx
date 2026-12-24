@@ -82,7 +82,7 @@ async function mountBotChat(lines: Line[], theme: "dark" | "light" = "dark") {
 }
 
 const userRow = (host: HTMLElement, n: string) => host.querySelector<HTMLElement>('[data-timeline-row-kind="message"][data-message-role="user"][data-message-id="req:cr-' + n + '"]');
-const userBubble = (host: HTMLElement, n: string) => userRow(host, n)?.querySelector<HTMLElement>(":scope > .group > .rounded-2xl") ?? null;
+const userBubble = (host: HTMLElement, n: string) => userRow(host, n)?.querySelector<HTMLElement>(":scope > .group > [data-user-message-bubble]") ?? null;
 const botBubble = (host: HTMLElement, id: string) => host.querySelector<HTMLElement>('[data-timeline-row-kind="message"][data-message-role="assistant"][data-message-id="' + id + '"] [data-thread-find-text]');
 const composer = (host: HTMLElement) => host.querySelector<HTMLElement>("[data-goat2-composer]")!;
 const box = (el: Element) => el.getBoundingClientRect();

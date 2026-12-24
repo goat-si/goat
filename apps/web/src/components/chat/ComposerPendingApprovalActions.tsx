@@ -9,6 +9,7 @@ import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { composerFloatingLayerProps } from "./composerEventScope";
+import { QUIET_CARD_BUTTON } from "../../dock/requestCardStyles.ts";
 
 interface ComposerPendingApprovalActionsProps {
   requestId: RuntimeRequestId;
@@ -51,7 +52,8 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
           <Button
             key={option.decision}
             size="xs"
-            variant={option.decision === "accept" ? "default" : "outline"}
+            variant={option.decision === "accept" ? "default" : "secondary"}
+            className={option.decision === "accept" ? undefined : QUIET_CARD_BUTTON}
             disabled={disabled || isResponding || !canRespond}
             aria-description={option.warning}
             onClick={() => {
@@ -77,7 +79,14 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
         <Menu>
           <MenuTrigger
             disabled={disabled || isResponding}
-            render={<Button size="icon-xs" variant="outline" aria-label="More approval options" />}
+            render={
+              <Button
+                size="icon-xs"
+                variant="secondary"
+                className={QUIET_CARD_BUTTON}
+                aria-label="More approval options"
+              />
+            }
           >
             <EllipsisIcon />
           </MenuTrigger>

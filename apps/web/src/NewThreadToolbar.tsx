@@ -52,7 +52,7 @@ function NewThreadToolbarContent({ hasHostClient, hasMachinePicker, trailing, su
 
   return (
     <div data-new-thread-toolbar="" className="pointer-events-auto">
-      <ComposerSurface.ContextStrip className="flex-wrap items-center gap-1 text-xs font-normal text-foreground/75 dark:text-muted-foreground">
+      <ComposerSurface.ContextStrip className="flex-wrap items-center gap-0.75 @min-[50rem]/composer-surface:gap-1 text-xs font-normal text-foreground/75 dark:text-muted-foreground">
       {hasHostClient ? <NewThreadMachinePicker /> : null}
       {draft.machine ? remoteOffersWorktree ? <>
         <BranchToolbarEnvModeSelector

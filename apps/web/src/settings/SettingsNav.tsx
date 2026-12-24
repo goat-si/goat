@@ -692,7 +692,7 @@ export function SettingsNav({
                       all: "unset",
                       boxSizing: "border-box",
                       alignItems: "center",
-                      border: on ? "1px solid var(--border-bevel-inner, var(--goat2-border, #ECECEC))" : "1px solid transparent",
+                      border: "1px solid transparent",
                       borderRadius: 8,
                       display: "flex",
                       flexShrink: 0,
@@ -704,7 +704,6 @@ export function SettingsNav({
                       ...(on
                         ? {
                             backgroundColor: "var(--surface-row-selected, var(--goat2-row-selected, #EAEAEA))",
-                            boxShadow: "inset 0 1px 0 var(--bevel-highlight, rgba(255,255,255,0.6)), 0 1px 2px var(--bevel-contact-shadow, rgba(0,0,0,0.03))",
                           }
                         : {}),
                     }}

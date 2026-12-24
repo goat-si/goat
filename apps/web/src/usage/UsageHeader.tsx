@@ -14,7 +14,6 @@ import {
 import { RefreshIcon } from "../components/ui/refresh-icon";
 import { toggleVariants } from "../components/ui/toggle";
 import { Toggle, ToggleGroup } from "../components/ui/toggle-group";
-import { cn } from "../lib/utils";
 import { PROVIDER_PRESENTATION } from "../components/usage/usageProviders";
 
 export type UsageTab = "remaining" | "tokens";
@@ -95,15 +94,9 @@ export function UsageHeader({
   return (
     <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border/70 px-5 py-3.5 sm:px-6">
       <div className="min-w-0 space-y-0.5">
-        <div className="flex items-center gap-2">
-          <h1 className="text-base font-semibold tracking-tight text-foreground">{t("nav.usage")}</h1>
-          {scopeLabel ? (
-            <>
-              <span aria-hidden className="text-muted-foreground/60">·</span>
-              <span className="truncate text-sm font-medium text-muted-foreground">{scopeLabel}</span>
-            </>
-          ) : null}
-        </div>
+        {/* The top bar shows the page's name; the heading stays for screen readers. */}
+        <h1 className="sr-only">{t("nav.usage")}</h1>
+        {scopeLabel ? <p className="truncate text-sm font-medium text-foreground">{scopeLabel}</p> : null}
         <p className="truncate text-xs text-muted-foreground tabular-nums">
           {fleetSummary ? (
             fleetSummary
@@ -137,16 +130,13 @@ export function UsageHeader({
               <Toggle value="tokens">{t("usage.header.tokensCost")}</Toggle>
             </ToggleGroup>
 
-            <div className="flex w-fit rounded-lg bg-input/40 p-0.5" data-usage-provider-filter-tray="">
+            <div className="goat2-segmented" data-usage-provider-filter-tray="">
               <Menu>
                 <MenuTrigger
                   disabled={!canFilterProviders}
                   data-usage-provider-filter=""
                   aria-label={t("usage.header.filterProviders")}
-                  className={cn(
-                    toggleVariants({ variant: "segmented", size: "segmented" }),
-                    "gap-1.5 data-popup-open:bg-background data-popup-open:text-foreground dark:data-popup-open:bg-input/72",
-                  )}
+                  className={toggleVariants({ variant: "segmented", size: "segmented" })}
                 >
                   <span>{filterLabel}</span>
                   <ChevronDownIcon className="size-3.5 opacity-70" aria-hidden />

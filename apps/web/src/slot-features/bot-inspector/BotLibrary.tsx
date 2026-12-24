@@ -165,9 +165,9 @@ export function BotLibraryView({ botName, view, online, now, onOpenMemory, artif
           <SearchChromeIcon size={14} />
           <input type="search" className="bh-input" aria-label={copy.librarySearchLabel} placeholder={copy.librarySearch} value={query} onChange={(e) => setQuery(e.target.value)} data-library-search="" />
         </div>
-        <div role="group" aria-label={copy.libraryFilterLabel} className="bh-segmented" data-library-segmented="true">
+        <div role="group" aria-label={copy.libraryFilterLabel} className="goat2-segmented" data-fill="" data-library-segmented="true">
           {pills.map((pill) => (
-            <button key={pill.id} type="button" className="bh-pill" aria-pressed={tab === pill.id} data-library-filter={pill.id} onClick={() => setFilter(pill.id)}>{pill.label}</button>
+            <button key={pill.id} type="button" className="goat2-segment" aria-pressed={tab === pill.id} data-library-filter={pill.id} onClick={() => setFilter(pill.id)}>{pill.label}</button>
           ))}
         </div>
       </div>

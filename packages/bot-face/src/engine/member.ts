@@ -1,12 +1,15 @@
 // Parity-Pair: crates/goat2-bot-face/src/member.rs
 // A member bot's head: its flat outline puffed up to a depth. Turning narrows it to that depth and swaps the sides
 // once it shows its back.
-import { type EyeLimit, Eyes } from "./eyes.ts";
+import { type EyeLimit, Eyes, RIM } from "./eyes.ts";
 import { directions } from "./goat.ts";
 import { RAD } from "./math.ts";
 import type { FacePose } from "./motion.ts";
 import { Picture } from "./picture.ts";
 import type { FaceRig, RigArt, RigMember } from "./rig.ts";
+
+/** Outline points to each side of a direction that can be nearer to it than the rim is wide. */
+const RIM_POINTS = 6;
 
 export class MemberHead implements EyeLimit {
   x = 0;
@@ -18,7 +21,6 @@ export class MemberHead implements EyeLimit {
   /** Distance to the outline in each direction, for the picture being made. */
   private readonly reach: Float64Array;
   private readonly sector: number;
-  private readonly sectorSine: number;
   private wide = 1;
   private high = 1;
 
@@ -29,7 +31,6 @@ export class MemberHead implements EyeLimit {
     this.around = directions(member.outline.length);
     this.reach = new Float64Array(member.outline.length);
     this.sector = (2 * Math.PI) / member.outline.length;
-    this.sectorSine = Math.sin(this.sector);
   }
 
   picture(): Picture {
@@ -69,26 +70,29 @@ export class MemberHead implements EyeLimit {
 
   /**
    * Seen from the centre the outline is one distance per direction, so pulling a point straight in clips a contour to
-   * it: the part outside folds onto the outline and covers nothing.
+   * it: the part outside folds onto the rim's inner edge and covers nothing. A disc as wide as the rim around the point
+   * may touch the outline, never cross it, so the rim is as wide at a slope or a notch as anywhere.
    */
   hold(): boolean {
-    const { centre } = this.member;
-    const count = this.reach.length;
-    const x = (this.x - centre[0]) / this.wide;
-    const y = (this.y - centre[1]) / this.high;
+    const { around, member, reach } = this;
+    const { centre } = member;
+    const count = reach.length;
+    const x = this.x - centre[0];
+    const y = this.y - centre[1];
     const length = Math.sqrt(x * x + y * y);
-    if (length === 0) return true;
-    let angle = Math.atan2(y, x);
-    if (angle < 0) angle += 2 * Math.PI;
-    const from = Math.min(count - 1, Math.floor(angle / this.sector));
-    const into = angle - from * this.sector;
-    const a = this.reach[from] ?? NaN;
-    const b = this.reach[(from + 1) % count] ?? NaN;
-    // Where the ray meets the straight line between the two outline points.
-    const edge = (a * b * this.sectorSine) / (a * Math.sin(into) + b * Math.sin(this.sector - into));
-    if (length <= edge) return true;
-    this.x = centre[0] + (this.x - centre[0]) * (edge / length);
-    this.y = centre[1] + (this.y - centre[1]) * (edge / length);
+    const from = Math.floor(Math.atan2(y / this.high, x / this.wide) / this.sector) + count;
+    let edge = length;
+    for (let i = from - RIM_POINTS; i <= from + RIM_POINTS + 1; i++) {
+      const at = i % count;
+      const px = (reach[at] ?? NaN) * (around[at * 2] ?? NaN) * this.wide;
+      const py = (reach[at] ?? NaN) * (around[at * 2 + 1] ?? NaN) * this.high;
+      const across = (px * y - py * x) / length;
+      const room = RIM * RIM - across * across;
+      if (room > 0) edge = Math.min(edge, (px * x + py * y) / length - Math.sqrt(room));
+    }
+    if (edge >= length) return true;
+    this.x = centre[0] + x * (edge / length);
+    this.y = centre[1] + y * (edge / length);
     return false;
   }
 }

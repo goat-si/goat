@@ -7,7 +7,7 @@ export function NeedsYouDot() {
     <span
       aria-hidden="true"
       data-needs-you-dot
-      style={{ display: 'inline-block', width: 6, height: 6, borderRadius: '50%', backgroundColor: 'var(--goat2-accent-blue, #0169CC)', flexShrink: 0 }}
+      style={{ display: 'inline-block', width: 6, height: 6, borderRadius: '50%', backgroundColor: 'var(--signal-needs)', flexShrink: 0 }}
     />
   )
 }
@@ -50,7 +50,7 @@ export function AgentAvatar({ agent, provider = null, bot = null }: {
           aria-hidden="true"
           data-agent-avatar-status={avatarState}
           className={`pointer-events-none absolute -bottom-0.5 -right-0.5 z-40 size-2 rounded-full ring-2 ring-background ${avatarState === 'working' ? 'bg-foreground/60' : avatarState === 'failed' ? 'bg-destructive' : ''}`}
-          style={avatarState === 'waiting' ? { backgroundColor: 'var(--goat2-accent-blue, #0169CC)' } : undefined}
+          style={avatarState === 'waiting' ? { backgroundColor: 'var(--signal-needs)' } : undefined}
         />
       )}
     </span>
