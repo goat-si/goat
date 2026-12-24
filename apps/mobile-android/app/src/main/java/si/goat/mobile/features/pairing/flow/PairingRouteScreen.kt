@@ -28,7 +28,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
@@ -115,6 +117,8 @@ fun PairingRouteScreen(
     val decoder = remember { LumaQrFrameDecoder() }
     var cameraRefused by rememberSaveable { mutableStateOf(false) }
     var cameraGranted by remember { mutableStateOf(PairingPlatform.cameraGranted(context)) }
+    val linkFocus = remember { FocusRequester() }
+    var revealsLinkField by remember { mutableStateOf(false) }
 
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         cameraGranted = granted
@@ -135,7 +139,7 @@ fun PairingRouteScreen(
                 PairingEffect.RequestNotificationPermission -> Unit
                 is PairingEffect.ClearClipboardIfText -> PairingPlatform.clearClipboardIfText(context, effect.text)
                 PairingEffect.RevealTop -> scope.launch { scroll.animateScrollTo(0) }
-                PairingEffect.RevealManual -> scope.launch { scroll.animateScrollTo(scroll.maxValue) }
+                PairingEffect.RevealManual -> revealsLinkField = true
                 PairingEffect.Leave -> currentOnClose()
             }
         }
@@ -314,8 +318,17 @@ fun PairingRouteScreen(
                 onSubmitPenLink = vm::onPenLinkSubmit,
                 penSubmitDisabled = state.penLinkSubmitDisabled,
                 onFocusPenInput = { scope.launch { scroll.animateScrollTo(scroll.maxValue) } },
+                penInputFocus = linkFocus,
             ) }
         }
+    }
+    // Below the section, so its field is on the page when this runs. The end of the page is known after the next frame.
+    LaunchedEffect(revealsLinkField, state.advancedExpanded) {
+        if (!revealsLinkField || !state.advancedExpanded) return@LaunchedEffect
+        linkFocus.requestFocus()
+        withFrameNanos { }
+        scope.launch { scroll.animateScrollTo(scroll.maxValue) }
+        revealsLinkField = false
     }
     PairingDialogs(
         dialog = state.dialog,

@@ -83,7 +83,7 @@ fun resolveTurnThreadCardPresentation(
     val isAmbiguousHost = target.nodeId == null && namedHostMatches.size > 1
     val isUnknownHost = target.nodeId == null && explicitHost != null && namedHostMatches.isEmpty()
     val unresolvedRemote = isAmbiguousHost || isUnknownHost
-    val matchedHost = target.nodeId?.let { node -> hosts.firstOrNull { it.id == node } }
+    val matchedHost = target.nodeId?.let { node -> hosts.firstOrNull { it.isMachine(node) } }
         ?: namedHostMatches.singleOrNull()
     val isLocalMatchedHost = matchedHost != null && curEnv.isNotBlank() && matchedHost.id == curEnv
     val resolvedEnvId = if (unresolvedRemote) "" else (matchedHost?.id ?: target.nodeId ?: curEnv)
