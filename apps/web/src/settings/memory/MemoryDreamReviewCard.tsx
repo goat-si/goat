@@ -2,6 +2,7 @@ import type { MemoryDreamReviewState } from "./useMemoryDreamReview.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import { INK, MUTED, text } from "../../providers/ui.tsx";
 import { SettingsSkeleton } from "../SettingsPageShell.tsx";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDreamReviewState }) {
   const webT = useWebT();
@@ -39,9 +40,7 @@ export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDream
       aria-label={headingTitle}
       data-memory-dream-review=""
       style={{
-        border: "thin solid var(--border-subtle)",
-        borderRadius: 10,
-        backgroundColor: "var(--surface-well)",
+        ...CARD_SURFACE,
         display: "flex",
         flexDirection: "column",
         gap: 12,
@@ -73,7 +72,6 @@ export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDream
                 padding: 12,
                 borderRadius: 8,
                 backgroundColor: "var(--surface-code-well)",
-                border: "thin solid var(--border-subtle)",
                 whiteSpace: "pre-wrap",
                 overflowWrap: "anywhere",
               }}

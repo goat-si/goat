@@ -2,6 +2,7 @@
 // a locked Pen 2 mesh (`host_status.accountJoinApprovals` -> `account_join_answer`).
 // Zero useEffects: uses `useSyncExternalStore` over `client.watchHostStatus`.
 import { useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import type { AccountJoinApprovalRequest } from "@goat2/contracts-rs";
 import type { PhoneAccountAdmitRequest } from "../auth/cloudAccountApi.ts";
 import type { HostClient } from "../host/client";
@@ -9,6 +10,7 @@ import { useOptionalHostClient } from "../host/HostProvider";
 import { useCloudAccountStore } from "../auth/cloudAccountClient.ts";
 import { useDisplacedCornerNotice } from "../auth/FleetResetDisplacedBanner.tsx";
 import { useWebT } from "../i18n/index.ts";
+import { IN_SLOT, useApprovalSlot } from "./approvalSlot.ts";
 import { HomeAdmissionCard } from "./HomeAdmissionCard.tsx";
 import { JoinDeniedUndoBar } from "./JoinDeniedUndoBar.tsx";
 import { offerJoinUndo, useJoinUndos } from "./joinUndoStore.ts";
@@ -72,6 +74,7 @@ export function AccountJoinDock() {
   const [answered, setAnswered] = useState<Readonly<Record<string, "allow" | "deny">>>({});
   const [absentIds, setAbsentIds] = useState<ReadonlySet<string>>(() => new Set());
   const undos = useJoinUndos();
+  const slot = useApprovalSlot();
   // The sign-in gate shows the notice itself; the corner has it for a person who went on without signing in, or signed in.
   const displaced = useCloudAccountStore((s) => (s.skippedLocal === true || s.data?.authenticated === true ? (s.data?.fleetResetDisplaced ?? null) : null), client !== null);
   const displacedNotice = useDisplacedCornerNotice(displaced);
@@ -162,10 +165,10 @@ export function AccountJoinDock() {
     return null;
   }
 
-  return (
+  const dock = (
     <div
       data-account-join-dock=""
-      style={{
+      style={slot !== null ? IN_SLOT : {
         position: "fixed",
         right: 20,
         bottom: 20,
@@ -312,4 +315,5 @@ export function AccountJoinDock() {
       })}
     </div>
   );
+  return slot !== null ? createPortal(dock, slot) : dock;
 }

@@ -166,6 +166,8 @@ export class UiStore {
   subscribe = (l: Listener) => { this.listeners.add(l); return () => { this.listeners.delete(l); }; };
   set = (patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => {
     const p = typeof patch === "function" ? patch(this.state) : patch;
+    // Nothing to change: no write of the whole state, and nobody draws again.
+    if (Object.keys(p).length === 0) return;
     const leavingThread = (p.threadId !== undefined && p.threadId !== this.state.threadId) || (p.mode !== undefined && p.mode !== this.state.mode);
     const enteringSettings = p.mode === "settings" && this.state.mode !== "settings" && p.returnContext === undefined;
     const capturedReturnContext = enteringSettings ? buildReturnContext(this.state) : undefined;

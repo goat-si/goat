@@ -767,7 +767,9 @@ impl McpSurface {
             Err(crate::mcp::agent_attachments::DeliverError::Surface(refusal)) => return refusal,
         };
         match admit {
-            Ok(InputAck { input_id, run_id }) => {
+            Ok(InputAck {
+                input_id, run_id, ..
+            }) => {
                 let mut value = json!({
                     "threadId": child.id,
                     "inputId": input_id,

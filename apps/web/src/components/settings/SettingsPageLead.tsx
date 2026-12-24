@@ -36,7 +36,7 @@ export function SettingsPageLead() {
   return (
     <>
       <h1 className="sr-only">{t(lead.title)}</h1>
-      <p className="max-w-[80ch] px-3 text-sm text-pretty text-muted-foreground sm:px-4">{t(lead.text)}</p>
+      <p className="max-w-[80ch] px-1 text-sm text-pretty text-muted-foreground">{t(lead.text)}</p>
     </>
   );
 }

@@ -9,6 +9,7 @@ import { useWebT } from "../i18n/index.ts";
 import { DevicesSection } from "../settings/DevicesSection.tsx";
 import { SETTINGS_DEVICES_PATH, SETTINGS_PROVIDERS_PATH } from "../settings/SettingsMode.tsx";
 import "../motion/microMotion.css";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
 const INK = "var(--goat2-ink, #0D0D0D)";
@@ -17,9 +18,7 @@ const BORDER = "var(--goat2-border, #ECECEC)";
 const SURFACE = "var(--goat2-surface, #FFFFFF)";
 
 const PLANNED_BOX: CSSProperties = {
-  backgroundColor: SURFACE,
-  border: `1px solid ${BORDER}`,
-  borderRadius: 12,
+  ...CARD_SURFACE,
   padding: 16,
   fontFamily: FONT,
   fontSize: 13,
@@ -42,7 +41,7 @@ export function FleetDevicesTab() {
     <div data-fleet-devices-tab="" style={{ display: "flex", flexDirection: "column", gap: 20, width: "100%" }}>
       {/* Section 1: Physical iOS & Android Devices + Simulators + Agent Device Access */}
       <section aria-label={tr("fleet.devices.physicalSectionTitle")} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        <V1Boundary style={{ backgroundColor: "var(--background)", display: "flex", flexDirection: "column", width: "100%" }}>
+        <V1Boundary style={{ display: "flex", flexDirection: "column", width: "100%" }}>
           {/* Its own boundary and marker: the Fleet route's marker commits before this lazy screen (DevicesSettingsPage.tsx). */}
           <LazyRouteBoundary route="fleet-devices-screen">
             <Suspense

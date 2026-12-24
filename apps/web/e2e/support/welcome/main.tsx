@@ -23,14 +23,35 @@ const entries = demoProviderEntries("2026-01-01T00:00:00Z").filter(e => ["codex"
   const { cli: _cli, binaryPath: _binaryPath, ...probe } = e.probe;
   return { ...e, setup: { canAuthenticate: true, canInstall: false }, probe: { ...probe, installed: false, version: null, status: "error" as const, auth: { status: "unknown" as const }, models: [], message: "Antigravity ACP runtime is not installed. Install it in this environment's provider settings or set a custom ACP executable path. The Antigravity app, IDE, and CLI are separate installations." } };
 });
-world.providers = new FakeProviders(entries, undefined, { stepMs: 30_000 });
-const fake = new FakeHost(world);
 const params = new URLSearchParams(location.search);
-fake.serveMachineIdentity({ ownerName: "Alex", machineName: "test-computer", account: "anonymous", tailscale: params.has("offline") ? "stopped" : "running", machines: 1, needsConfirmation: !params.has("legacy") });
+// ?providers=<name>: one account of each named provider, in states a real host reports (welcomeSetupStep).
+type Entry = (typeof entries)[number];
+const inState = (instanceId: string, probe: Partial<Entry["probe"]>, extra: Partial<Entry> = {}): Entry => {
+  const base = entries.find((e) => e.instanceId === instanceId);
+  if (!base) throw new Error("no " + instanceId);
+  return { ...base, setup: { canAuthenticate: true, canInstall: true }, ...extra, probe: { ...base.probe, version: "1.2.0", installed: true, cli: "ok" as never, ...probe } };
+};
+const unknown = { status: "unknown" as const };
+const PROVIDER_SCENES: Readonly<Record<string, Entry[]>> = {
+  unconfirmed: [
+    inState("codex", { status: "ready", auth: unknown }),
+    inState("claudeAgent", { status: "disabled", version: null, models: [], auth: unknown }, { enabled: false }),
+    inState("antigravity", { status: "warning", models: [], auth: unknown, message: "Antigravity is installed. Account access is not checked yet." }),
+  ],
+  broken: [
+    inState("codex", { status: "error", auth: unknown, message: "codex exited with code 1 before it answered." }),
+    inState("claudeAgent", { status: "ready", auth: { status: "unauthenticated" } }, { setup: { canAuthenticate: false, canInstall: false } }),
+    inState("antigravity", { status: "error", version: null, cli: undefined as never, binaryPath: undefined as never, models: [], auth: unknown, message: "The check took too long." }),
+  ],
+};
+world.providers = new FakeProviders(PROVIDER_SCENES[params.get("providers") ?? ""] ?? entries, undefined, { stepMs: 30_000 });
+const fake = new FakeHost(world);
+fake.serveMachineIdentity({ ownerName: "Alex", machineName: "test-computer", account: "anonymous", tailscale: params.has("offline") ? "stopped" : "running", machines: params.has("joined") ? 2 : 1, needsConfirmation: !params.has("legacy") });
 fake.serveSshConnect([{ target: "test-laptop", source: "ssh_config" }], { "test-laptop": { nodeId: "test-laptop-node", name: "test-laptop" } });
 fake.enableMemoryScene("memory");
 const listeners = new Set<(frame: HostFrame) => void>();
 const fixtureCommands: string[] = [];
+(window as Window & { __welcomeFake?: FakeHost }).__welcomeFake = fake;
 (window as Window & { __welcomeCommands?: string[] }).__welcomeCommands = fixtureCommands;
 const pendingBotUpdates = new Set<unknown>();
 fake.onFrame(frame => {

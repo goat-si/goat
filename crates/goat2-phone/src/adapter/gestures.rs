@@ -204,7 +204,8 @@ impl Goat2PhoneAdapter {
                 if receipt.effect.is_tainting() {
                     self.mark_adapter_tainted(&target.device_id);
                 }
-                self.latch_sidecar_pause_receipt(&target.device_id, &receipt);
+                self.note_sidecar_pause_refusal(&target.device_id, &receipt)
+                    .await;
                 Some(receipt)
             }
             Err(PhoneError::Unimplemented(_)) => None,
@@ -215,7 +216,8 @@ impl Goat2PhoneAdapter {
                 }
                 let mut receipt = sidecar_error_receipt("phone.tapPoint", &err, true);
                 crate::refusal::normalize_policy_denied_receipt(&mut receipt);
-                self.latch_sidecar_pause_receipt(&target.device_id, &receipt);
+                self.note_sidecar_pause_refusal(&target.device_id, &receipt)
+                    .await;
                 Some(receipt)
             }
         }

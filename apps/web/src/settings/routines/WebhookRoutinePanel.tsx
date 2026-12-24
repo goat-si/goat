@@ -447,18 +447,7 @@ export function WebhookRoutinePanel({
       style={{ ...SUBTLE_BOX_STYLE, gap: 10 }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <span
-          data-webhook-preset-badge={presetId}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            padding: "2px 8px",
-            borderRadius: 6,
-            backgroundColor: "var(--surface-well)",
-            border: "var(--hairline-width, 1px) solid var(--border-subtle)",
-            ...text(12, INK, 600),
-          }}
-        >
+        <span data-webhook-preset-badge={presetId} style={text(12, INK, 600)}>
           {presetLabel}
         </span>
         <StatusPill
@@ -566,8 +555,7 @@ export function WebhookRoutinePanel({
                 gap: 8,
                 padding: "8px 10px",
                 borderRadius: 8,
-                backgroundColor: "var(--surface-well)",
-                border: "var(--hairline-width, 1px) solid var(--border-subtle)",
+                backgroundColor: "var(--surface-code-well)",
               }}
             >
               <span style={{ ...text(12, INK), maxWidth: "65ch" }}>
@@ -720,8 +708,7 @@ export function WebhookRoutinePanel({
                 gap: 8,
                 padding: "8px 10px",
                 borderRadius: 8,
-                backgroundColor: "var(--surface-well)",
-                border: "var(--hairline-width, 1px) solid var(--border-subtle)",
+                backgroundColor: "var(--surface-code-well)",
               }}
             >
               <span style={{ ...text(12, INK), maxWidth: "65ch" }}>
@@ -793,8 +780,7 @@ export function WebhookRoutinePanel({
               gap: 6,
               padding: "10px 12px",
               borderRadius: 8,
-              backgroundColor: "var(--surface-well)",
-              border: "var(--hairline-width, 1px) solid var(--border-subtle)",
+              backgroundColor: "var(--surface-code-well)",
             }}
           >
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>

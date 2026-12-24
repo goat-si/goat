@@ -85,7 +85,11 @@ pub enum PauseSource {
     Operator,
     HumanTakeover,
     EmergencyStop,
+    /// An emulator or simulator is paused and no person is known to have paused it (see
+    /// [Goat2PhoneAdapter::recover_transition_pause]).
     SidecarTransition,
+    /// The same on a physical phone. Treated like a person's pause.
+    Unknown,
 }
 
 impl PauseSource {
@@ -95,24 +99,35 @@ impl PauseSource {
             Self::HumanTakeover => "human_takeover",
             Self::EmergencyStop => "emergency_stop",
             Self::SidecarTransition => "sidecar_transition",
+            Self::Unknown => "unknown",
         }
     }
 
     pub const fn priority(self) -> u8 {
         match self {
             Self::SidecarTransition => 1,
-            Self::HumanTakeover => 2,
-            Self::Operator => 3,
-            Self::EmergencyStop => 4,
+            Self::Unknown => 2,
+            Self::HumanTakeover => 3,
+            Self::Operator => 4,
+            Self::EmergencyStop => 5,
         }
     }
 
+    /// No person is known to have paused the device.
+    pub const fn is_nobodys(self) -> bool {
+        matches!(self, Self::SidecarTransition | Self::Unknown)
+    }
+
+    /// The reason a refusal names, or [Self::Unknown].
     pub fn from_reason(code: Option<&str>, reason: Option<&str>) -> Self {
         if code.is_some_and(|c| c.eq_ignore_ascii_case("emergency_stopped")) {
             return Self::EmergencyStop;
         }
         if let Some(text) = reason {
-            let lower = text.to_ascii_lowercase();
+            // The sidecar says this about every pause, whatever its reason.
+            let lower = text
+                .to_ascii_lowercase()
+                .replace("human takeover or emergency stop", "");
             if lower.contains("emergency") || lower.contains("e-stop") {
                 return Self::EmergencyStop;
             }
@@ -123,7 +138,7 @@ impl PauseSource {
                 return Self::HumanTakeover;
             }
         }
-        Self::SidecarTransition
+        Self::Unknown
     }
 }
 
@@ -156,14 +171,12 @@ pub struct Goat2PhoneAdapter {
     /// Sidecar device IDs observed/listed/claimed through this adapter so `emergency_stop_all`
     /// followed by a per-device `resume` can demote the global curtain onto still-stopped devices.
     known_sidecar_devices: StdMutex<BTreeSet<String>>,
-    /// Sidecar device IDs currently stopped via `emergency_stop_device` or `emergency_stop_all`.
-    sidecar_stopped_devices: StdMutex<BTreeSet<String>>,
-    /// Sidecar device IDs observed or explicitly placed in `paused` state (lowercase normalized)
-    /// along with the highest-priority pause provenance so `is_device_stopped` and host UI overlays
-    /// never disagree with the sidecar control lock (#6793).
-    sidecar_paused_devices: StdMutex<BTreeMap<String, PauseSource>>,
     /// Highest-priority pause provenance recorded for local engine devices (lowercase normalized).
     engine_pause_sources: StdMutex<BTreeMap<String, PauseSource>>,
+    /// Devices whose last input the sidecar refused as paused without its lock confirming it.
+    unconfirmed_pauses: StdMutex<BTreeSet<String>>,
+    /// The pauses to keep when device support is turned on again, while it is off.
+    support_off_stop: StdMutex<Option<Vec<(String, PauseSource)>>>,
     /// Optional host listener invoked when a device's pause/stop visibility changes so SSE
     /// subscribers (such as `DeviceWorkspace`) refresh immediately without polling.
     pause_state_listener: StdMutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -244,9 +257,9 @@ impl Goat2PhoneAdapter {
             last_observed: Arc::new(StdMutex::new(BTreeMap::new())),
             known_device_platforms: StdMutex::new(BTreeMap::new()),
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
-            sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
-            sidecar_paused_devices: StdMutex::new(BTreeMap::new()),
             engine_pause_sources: StdMutex::new(BTreeMap::new()),
+            unconfirmed_pauses: StdMutex::default(),
+            support_off_stop: StdMutex::default(),
             pause_state_listener: StdMutex::new(None),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
             sidecar_caps: StdMutex::new(None),
@@ -278,18 +291,22 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    /// Monotonically latches a sidecar-observed pause onto `sidecar_paused_devices` with explicit
+    /// Monotonically latches a sidecar-observed pause onto the shared pause records with explicit
     /// provenance so UI overlays and `describe()` agree with the sidecar lock. Higher-priority
-    /// provenance (`EmergencyStop > Operator > HumanTakeover > SidecarTransition`) is never
+    /// provenance (`EmergencyStop > Operator > HumanTakeover > Unknown > SidecarTransition`) is never
     /// downgraded. Read-only observations must NEVER clear an active pause.
     pub(crate) fn latch_sidecar_paused_with_source(&self, device_id: &str, source: PauseSource) {
         let key = device_id.trim().to_ascii_lowercase();
         if key.is_empty() {
             return;
         }
+        if !source.is_nobodys() {
+            self.count_device_stop(device_id);
+        }
         let was_stopped = self.is_device_stopped(device_id);
         let mut paused = self
-            .sidecar_paused_devices
+            .pauses()
+            .paused
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         match paused.get_mut(&key) {
@@ -306,7 +323,7 @@ impl Goat2PhoneAdapter {
     }
 
     pub(crate) fn latch_sidecar_paused(&self, device_id: &str) {
-        self.latch_sidecar_paused_with_source(device_id, PauseSource::SidecarTransition);
+        self.latch_sidecar_paused_with_source(device_id, self.unexplained_source(device_id));
     }
 
     /// Records an explicit operator pause synchronously without spawning or probing any sidecar,
@@ -321,7 +338,8 @@ impl Goat2PhoneAdapter {
             return Some(PauseSource::EmergencyStop);
         }
         if self
-            .sidecar_stopped_devices
+            .pauses()
+            .stopped
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
@@ -331,7 +349,8 @@ impl Goat2PhoneAdapter {
         }
         let key = device_id.trim().to_ascii_lowercase();
         let sidecar = self
-            .sidecar_paused_devices
+            .pauses()
+            .paused
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&key)
@@ -356,23 +375,6 @@ impl Goat2PhoneAdapter {
             return Some(PauseSource::Operator);
         }
         None
-    }
-
-    pub(super) fn latch_sidecar_pause_receipt(&self, device_id: &str, receipt: &CommandReceipt) {
-        if receipt.verdict == CommandVerdict::Refused
-            && matches!(
-                receipt.error_code.as_deref(),
-                Some("control_paused" | "device_paused" | "emergency_stopped")
-            )
-        {
-            let reason = receipt
-                .detail
-                .get("reason")
-                .or_else(|| receipt.detail.get("error"))
-                .and_then(Value::as_str);
-            let source = PauseSource::from_reason(receipt.error_code.as_deref(), reason);
-            self.latch_sidecar_paused_with_source(device_id, source);
-        }
     }
 
     /// Configures the host clipboard capability scope (`None` by default, fail-closed).
@@ -464,9 +466,9 @@ impl Goat2PhoneAdapter {
             last_observed: Arc::new(StdMutex::new(BTreeMap::new())),
             known_device_platforms: StdMutex::new(BTreeMap::new()),
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
-            sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
-            sidecar_paused_devices: StdMutex::new(BTreeMap::new()),
             engine_pause_sources: StdMutex::new(BTreeMap::new()),
+            unconfirmed_pauses: StdMutex::default(),
+            support_off_stop: StdMutex::default(),
             pause_state_listener: StdMutex::new(None),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
             sidecar_caps: StdMutex::new(None),
@@ -772,8 +774,11 @@ mod live_evidence;
 mod observe_options;
 pub use observe_options::TAINT_CLEAR_REFUSED_CODE;
 mod open_app;
+mod owed_resume;
+pub(crate) use owed_resume::SharedPauses;
 mod resume;
 mod state;
+mod transition_pause;
 
 /// Wait steps a batch must run through [`Goat2PhoneAdapter::act_with_options`] rather than in one
 /// sidecar call.

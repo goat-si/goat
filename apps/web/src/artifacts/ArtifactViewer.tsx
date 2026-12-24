@@ -546,9 +546,9 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
           </span>
           {props.machineLabel ? <span className="artifact-viewer-machine" data-artifact-machine="">{props.machineLabel}</span> : null}
           <span className="artifact-header-spacer" />
-          <div className="artifact-segmented" role="tablist" aria-label={webT("artifacts.viewer.viewAria")}>
+          <div className="artifact-segmented goat2-segmented" role="tablist" aria-label={webT("artifacts.viewer.viewAria")}>
             {tabs.map((t) => (
-              <button key={t} type="button" role="tab" aria-selected={tab === t} data-artifact-tab={t} className="artifact-segment" onClick={() => setTab(t)}>
+              <button key={t} type="button" role="tab" aria-selected={tab === t} data-artifact-tab={t} className="artifact-segment goat2-segment" onClick={() => setTab(t)}>
                 {webT(t === "preview" ? "artifacts.viewer.preview" : t === "code" ? "artifacts.viewer.code" : "artifacts.viewer.diff")}
               </button>
             ))}
@@ -594,9 +594,9 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
         </div>
         {/* The view's own controls, one slim row: the HTML width, the source's language and Edit, or what Compare reads. */}
         {tab === "preview" && framed && shown !== null ? <div className="artifact-viewer-toolbar" data-artifact-toolbar="preview">
-          <div className="artifact-segmented artifact-segmented-small" role="radiogroup" aria-label={webT("artifacts.viewer.viewportAria")}>
+          <div className="artifact-segmented goat2-segmented" role="radiogroup" aria-label={webT("artifacts.viewer.viewportAria")}>
             {(["desktop", "mobile"] as const).map((option) => (
-              <button key={option} type="button" role="radio" aria-checked={viewport === option} className="artifact-segment" data-artifact-viewport-option={option} onClick={() => setViewport(option)}>
+              <button key={option} type="button" role="radio" aria-checked={viewport === option} className="artifact-segment goat2-segment" data-artifact-viewport-option={option} onClick={() => setViewport(option)}>
                 {webT(option === "desktop" ? "artifacts.viewer.viewportDesktop" : "artifacts.viewer.viewportMobile")}
               </button>
             ))}
@@ -615,9 +615,9 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
                 {older.map((v) => <option key={v} value={v}>{webT("artifacts.viewer.compareWith", { version: v })}</option>)}
               </select>
             </label>
-            {comparesVisually(kind) ? <div className="artifact-segmented artifact-segmented-small" role="radiogroup" aria-label={webT("artifacts.viewer.compareModeAria")}>
+            {comparesVisually(kind) ? <div className="artifact-segmented goat2-segmented" role="radiogroup" aria-label={webT("artifacts.viewer.compareModeAria")}>
               {(["lines", "visual"] as const).map((mode) => (
-                <button key={mode} type="button" role="radio" aria-checked={compareMode === mode} className="artifact-segment" data-artifact-compare-mode={mode} onClick={() => setCompareMode(mode)}>
+                <button key={mode} type="button" role="radio" aria-checked={compareMode === mode} className="artifact-segment goat2-segment" data-artifact-compare-mode={mode} onClick={() => setCompareMode(mode)}>
                   {webT(mode === "lines" ? "artifacts.viewer.compareLines" : "artifacts.viewer.compareVisual")}
                 </button>
               ))}

@@ -223,16 +223,16 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
     const state = stateText(r, copy);
     const meta = r.state === "needs-you" ? (
       <HintTooltip label={state ?? undefined}>
-        <span className="bh-chip bh-row-meta" data-tone="ink" data-chrome-chip="bot-needs-you">
+        <span className="bh-row-meta" data-chrome-chip="bot-needs-you">
           <span role="img" aria-label={copy.needsYouDot} className="bh-dot" data-bot-needs-you-dot="" />
-          <span className="bh-chip-label">{state}</span>
+          <span className="bh-row-state">{state}</span>
         </span>
       </HintTooltip>
     ) : r.state === "working" ? (
       <HintTooltip label={state ?? undefined}>
-        <span className="bh-chip bh-row-meta" data-tone="ink" data-chrome-chip="bot-working" data-bot-status="">
+        <span className="bh-row-meta" data-chrome-chip="bot-working" data-bot-status="">
           <WorkingPulseIcon size={12} />
-          <span className="bh-chip-label">{state}</span>
+          <span className="bh-row-state">{state}</span>
         </span>
       </HintTooltip>
     ) : (
@@ -253,10 +253,18 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
           {...(thread ? sidebarPrewarm.propsFor(thread, !selected) : {})}
           {...dragFrom(r.botId)}
         >
-          <span style={{ flexShrink: 0, height: 36, width: 36 }}><Face bot={r} size={36} /></span>
+          <span className="bh-row-face">
+            <Face bot={r} size={36} />
+            {r.state === "needs-you" || hasProactive(r) ? (
+              <span aria-hidden="true" className="bh-row-face-marks" data-bot-row-face-marks="">
+                {hasProactive(r) ? <ProactiveDot /> : null}
+                {r.state === "needs-you" ? <span className="bh-dot" data-bot-row-face-needs-you="" /> : null}
+              </span>
+            ) : null}
+          </span>
           <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
             {hasProactive(r) ? (
-              <span style={{ alignItems: "center", display: "flex", gap: 6, minWidth: 0 }}>
+              <span className="bh-row-title">
                 <span className="bh-row-name">{r.name}</span>
                 <ProactiveDot />
               </span>
@@ -357,7 +365,7 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
         </div>
       ) : null}
       <div {...dropOnRoster} data-bot-roster="" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, overflowY: "auto" }}>
-        <h2 id={rosterTitleId} style={{ color: "var(--goat2-ink, #0D0D0D)", fontSize: 12, fontWeight: 500, lineHeight: "16px", margin: 0, padding: "8px 10px 4px" }}>{copy.botsHeader}</h2>
+        <h2 id={rosterTitleId} style={{ color: "var(--fg-muted)", fontSize: 12, fontWeight: 500, lineHeight: "16px", margin: 0, padding: "8px 10px 4px" }}>{copy.botsHeader}</h2>
         {rows.length === 0 ? (
           connection === "open" || connection === "connecting" ? (
             <div role="status" aria-busy="true" data-bot-roster-state="loading" style={{ padding: "6px 10px" }}>

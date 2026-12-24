@@ -14,6 +14,8 @@ import { useWebT } from "~/forge/webI18n";
 
 import { useAssetUrlRefresh, useAssetUrlState } from "~/assets/assetUrls";
 import { cn } from "~/lib/utils";
+import { PanelThreadContext } from "~/rightPanel/panelThreadContext";
+import { rightPanelThreadRef } from "~/rightPanel/rightPanelControls";
 import { PULL_REQUESTS_PANEL_REF } from "~/rightPanelStore";
 
 import ChatMarkdown from "../ChatMarkdown";
@@ -80,6 +82,7 @@ function PullRequestBodySegmentView({
   onTaskListChange: ((input: { markerOffset: number; checked: boolean }) => void) | undefined;
 }) {
   const context = useContext(PullRequestMarkdownContext);
+  const mountedPanelId = useContext(PanelThreadContext);
   const repository = context?.repository ?? undefined;
   if (segment.kind === "table") {
     return (
@@ -121,7 +124,7 @@ function PullRequestBodySegmentView({
         text={segment.kind === "markdown" ? segment.text : `![](<${segment.url}>)`}
         cwd={cwd}
         threadRef={threadRef}
-        pullRequestPanelRef={threadRef ?? PULL_REQUESTS_PANEL_REF}
+        pullRequestPanelRef={threadRef ?? (mountedPanelId === null ? PULL_REQUESTS_PANEL_REF : rightPanelThreadRef(mountedPanelId))}
         environmentId={environmentId}
         {...(context ? { extraRemarkPlugins: context.remarkPlugins } : {})}
         lineBreaks={lineBreaks}

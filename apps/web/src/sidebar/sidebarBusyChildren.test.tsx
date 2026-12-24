@@ -127,7 +127,7 @@ function renderSidebar(cards: Record<string, Goat2SidebarCard>, overrides: Parti
     onRegenerateTitle: noop,
     onDelete: noop,
     onError: noop,
-    onMarkRead: async () => true,
+    onMarkThreadsRead: async () => new Set<string>(),
     providers: null,
     ...overrides,
   };

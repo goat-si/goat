@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MediaCapabilitiesResponse, MediaModelCapability } from "@goat2/contracts-rs";
 import {
+  classifyMediaGenerationError,
   defaultMediaModel,
   extractMediaGenCardData,
   filterMediaModels,
@@ -175,5 +176,34 @@ describe("mediaProviderCliAuth", () => {
     expect(mediaProviderCliAuth({ detected: true })).toBe("signed_in");
     expect(mediaProviderCliAuth({ detected: false })).toBe("not_signed_in");
     expect(mediaProviderCliAuth({ cliAuth: "needs_update", detected: false })).toBe("not_signed_in");
+  });
+});
+
+describe("classifyMediaGenerationError", () => {
+  it("reads the host's error code first", () => {
+    expect(classifyMediaGenerationError({ code: "auth_missing", message: "OPENAI_API_KEY is not set", status: 400 })).toBe("missing_key");
+    expect(classifyMediaGenerationError({ code: "content_policy_refused", message: "x" })).toBe("safety");
+    expect(classifyMediaGenerationError({ code: "quota_exceeded", message: "x" })).toBe("rate_limit");
+    expect(classifyMediaGenerationError({ code: "upstream_timeout", message: "x" })).toBe("timeout");
+    expect(classifyMediaGenerationError({ code: "provider_error", message: "x" })).toBe("upstream");
+  });
+
+  it("falls back to the status and the wording", () => {
+    expect(classifyMediaGenerationError({ code: "request_failed", message: "Request failed (502)", status: 502 })).toBe("upstream");
+    expect(classifyMediaGenerationError({ code: "request_failed", message: "slow down", status: 429 })).toBe("rate_limit");
+    expect(classifyMediaGenerationError("upstream returned HTTP 503 Service Unavailable")).toBe("upstream");
+    expect(classifyMediaGenerationError("GEMINI_API_KEY is missing")).toBe("missing_key");
+    expect(classifyMediaGenerationError("401 Unauthorized")).toBe("auth");
+    expect(classifyMediaGenerationError("Request blocked by safety system")).toBe("safety");
+    expect(classifyMediaGenerationError("The operation timed out")).toBe("timeout");
+    expect(classifyMediaGenerationError("Failed to fetch")).toBe("network");
+  });
+
+  it("returns null for anything else", () => {
+    // A readable provider sentence without a host code stays as the person's message.
+    expect(classifyMediaGenerationError("Quota exceeded")).toBeNull();
+    expect(classifyMediaGenerationError("Prompt too long")).toBeNull();
+    expect(classifyMediaGenerationError(null)).toBeNull();
+    expect(classifyMediaGenerationError({ code: "invalid_params", message: "Bad ratio", status: 400 })).toBeNull();
   });
 });

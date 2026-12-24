@@ -856,7 +856,7 @@ const trustedDesktopApi = Object.freeze({
   threadPopouts: Object.freeze({
     open: (request: ThreadPopoutRequest): Promise<ThreadPopoutOpenResult> => ipcRenderer.invoke("goat2:thread-popout-open", request),
     close: (ref: ThreadPopoutRef): Promise<{ closed: boolean }> => ipcRenderer.invoke("goat2:thread-popout-close", ref),
-    dock: (ref: ThreadPopoutRef): Promise<{ closed: boolean }> => ipcRenderer.invoke("goat2:thread-popout-close", { ...ref, dock: true }),
+    dock: (ref: ThreadPopoutRef & { readonly keepOpen?: true; readonly panelTab?: string }): Promise<{ closed: boolean }> => ipcRenderer.invoke("goat2:thread-popout-close", { ...ref, dock: true }),
     list: (): Promise<ThreadPopoutRef[]> => ipcRenderer.invoke("goat2:thread-popout-list"),
     onClosed: (listener: (ref: ThreadPopoutRef) => void): (() => void) => {
       const wrapped = (_event: Electron.IpcRendererEvent, ref: ThreadPopoutRef) => listener(ref); ipcRenderer.on("goat2:thread-popout-closed", wrapped);
@@ -865,8 +865,8 @@ const trustedDesktopApi = Object.freeze({
   onDeepLink: (listener: (event: DesktopRendererDeepLink) => void): (() => void) => {
     const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
-      const { kind, threadId, path, url, machineId } = payload as Record<string, unknown>;
-      if (typeof url === "string" && kind === "thread" && typeof threadId === "string" && (machineId === undefined || typeof machineId === "string")) listener({ kind, threadId, url, ...(typeof machineId === "string" ? { machineId } : {}) });
+      const { kind, threadId, path, url, machineId, panelTab } = payload as Record<string, unknown>;
+      if (typeof url === "string" && kind === "thread" && typeof threadId === "string" && (machineId === undefined || typeof machineId === "string")) listener({ kind, threadId, url, ...(typeof machineId === "string" ? { machineId } : {}), ...(typeof panelTab === "string" ? { panelTab } : {}) });
       else if (typeof url === "string" && kind === "settings" && typeof path === "string" && /^\/settings(?:\/[a-z0-9][a-z0-9-]{0,63}){0,3}$/.test(path)) listener({ kind, path, url }); // #5621: the shape deepLinks.ts parseSettingsDeepLink builds
     };
     ipcRenderer.on("goat2:deep-link", wrappedListener);

@@ -4,6 +4,12 @@ import { useWebT } from "../i18n/index.ts";
 import { closeJoinUndo, holdJoinUndo, releaseJoinUndo, undoJoinDenial, type DeniedUndo } from "./joinUndoStore.ts";
 import { disabledStyle, dockCardStyle, secondaryButtonStyle, subtitleStyle } from "./onboardingStyles.ts";
 
+/** A bar that goes away under the pointer (the dock moves into a dialog) hears no leave, so its time goes on from here. */
+function releaseOnUnmount(node: HTMLElement | null) {
+  const id = node?.dataset.joinUndo;
+  return id === undefined ? undefined : () => releaseJoinUndo(id);
+}
+
 export function JoinDeniedUndoBar({ undo }: { readonly undo: DeniedUndo }) {
   const webT = useWebT();
   const { id, name } = undo.computer;
@@ -19,6 +25,7 @@ export function JoinDeniedUndoBar({ undo }: { readonly undo: DeniedUndo }) {
           : webT("authGate.recovery.undoBar", { machine: name, time: formatRemaining(webT, undo.blockedForMs, false) });
   return (
     <section
+      ref={releaseOnUnmount}
       data-join-undo={id}
       data-state={undo.state}
       onPointerEnter={hold}

@@ -456,7 +456,7 @@ export function TlsApproval({ label }: { label: ReactNode }) {
           <path d="M3 10.417C3 7.219 3 5.62 3.378 5.082C3.755 4.545 5.258 4.03 8.265 3.001L8.838 2.805C10.405 2.268 11.189 2 12 2C12.811 2 13.595 2.268 15.162 2.805L15.735 3.001C18.742 4.03 20.245 4.545 20.622 5.082C21 5.62 21 7.219 21 10.417C21 10.9 21 11.423 21 11.991C21 17.629 16.761 20.366 14.101 21.527C13.38 21.842 13.019 22 12 22C10.981 22 10.62 21.842 9.899 21.527C7.239 20.366 3 17.629 3 11.991C3 11.423 3 10.9 3 10.417Z" fill="none" stroke="#BB4D00" strokeWidth="1.75" strokeLinecap="round" />
           <path d="M11.5 16H12.5C13.052 16 13.5 15.552 13.5 15V13.599C14.397 13.08 15 12.11 15 11C15 9.343 13.657 8 12 8C10.343 8 9 9.343 9 11C9 12.11 9.603 13.08 10.5 13.599V15C10.5 15.552 10.948 16 11.5 16Z" fill="none" stroke="#BB4D00" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
-        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-accent-blue, #0169CC)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--signal-needs)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
           {label}
         </div>
       </div>
@@ -471,11 +471,11 @@ export function TlsInput({ label }: { label: ReactNode }) {
     <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '20px', marginLeft: 'auto' }}>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'inline-flex', gap: '4px' }}>
         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0' }}>
-          <path d="M12 22C17.523 22 22 17.523 22 12C22 6.477 17.523 2 12 2C6.477 2 2 6.477 2 12C2 13.6 2.376 15.112 3.043 16.453C3.221 16.809 3.28 17.216 3.177 17.601L2.582 19.827C2.323 20.793 3.207 21.677 4.173 21.419L6.399 20.823C6.784 20.72 7.191 20.779 7.548 20.956C8.888 21.624 10.4 22 12 22Z" fill="none" stroke="var(--goat2-accent-blue, #0169CC)" strokeWidth="1.75" strokeLinecap="round" />
-          <path d="M10.125 9.375C10.125 8.339 10.964 7.5 12 7.5C13.036 7.5 13.875 8.339 13.875 9.375C13.875 10.062 13.505 10.664 12.953 10.99C12.478 11.271 12 11.698 12 12.25V13.5" fill="none" stroke="var(--goat2-accent-blue, #0169CC)" strokeWidth="1.75" strokeLinecap="round" />
-          <path d="M12 16.5H12" fill="none" stroke="var(--goat2-accent-blue, #0169CC)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M12 22C17.523 22 22 17.523 22 12C22 6.477 17.523 2 12 2C6.477 2 2 6.477 2 12C2 13.6 2.376 15.112 3.043 16.453C3.221 16.809 3.28 17.216 3.177 17.601L2.582 19.827C2.323 20.793 3.207 21.677 4.173 21.419L6.399 20.823C6.784 20.72 7.191 20.779 7.548 20.956C8.888 21.624 10.4 22 12 22Z" fill="none" stroke="var(--signal-needs)" strokeWidth="1.75" strokeLinecap="round" />
+          <path d="M10.125 9.375C10.125 8.339 10.964 7.5 12 7.5C13.036 7.5 13.875 8.339 13.875 9.375C13.875 10.062 13.505 10.664 12.953 10.99C12.478 11.271 12 11.698 12 12.25V13.5" fill="none" stroke="var(--signal-needs)" strokeWidth="1.75" strokeLinecap="round" />
+          <path d="M12 16.5H12" fill="none" stroke="var(--signal-needs)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
-        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-accent-blue, #0169CC)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--signal-needs)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
           {label}
         </div>
       </div>
@@ -489,7 +489,7 @@ export function TlsDot() {
   return (
     <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '20px', marginLeft: 'auto' }}>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'inline-flex', gap: '4px' }}>
-        <div style={{ backgroundColor: 'var(--goat2-accent-blue, #0169CC)', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', display: 'inline-block', flexShrink: 0, height: '8px', width: '8px' }} />
+        <div style={{ backgroundColor: 'var(--signal-unread)', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', display: 'inline-block', flexShrink: 0, height: '8px', width: '8px' }} />
       </div>
     </div>
   );

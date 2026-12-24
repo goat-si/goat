@@ -89,7 +89,6 @@ export function DeveloperSettingsMain({ embedded = false }: { readonly embedded?
     <V1Boundary
       data-settings-page="developer"
       style={{
-        backgroundColor: "var(--surface-well, var(--background))",
         display: "flex",
         flexDirection: "column",
         minWidth: 0,

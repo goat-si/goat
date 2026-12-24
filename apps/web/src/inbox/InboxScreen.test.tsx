@@ -637,7 +637,7 @@ describe("InboxScreen inline Decisions, Approvals, Questions, Search/Filter & Em
     expect(container.querySelector("[data-inbox-empty]")?.textContent).toContain("All caught up");
     for (const filter of ["all", "decisions", "approvals", "questions"]) {
       act(() => container.querySelector<HTMLButtonElement>(`[data-inbox-filter="${filter}"]`)!.click());
-      expect(railList?.textContent).toBe("All caught up");
+      expect(railList?.textContent).toBe("Nothing waiting on you.");
     }
 
     act(() => root.unmount());
