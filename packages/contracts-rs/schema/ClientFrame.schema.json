@@ -6074,7 +6074,7 @@
         },
         "excluded": {
           "default": [],
-          "description": "Built-in sensitive apps the person allows while `blockSensitiveApps` is on. Password\nmanagers, authenticators, wallets and sign-in prompts of the system can not be allowed. A\ndevice driven by the `agent-iphone` helper keeps the helper's own whole list.",
+          "description": "Built-in sensitive apps the person allows while `blockSensitiveApps` is on. Password\nmanagers, authenticators, wallets and sign-in prompts of the system can not be allowed. A\ndevice driven by the native iPhone helper keeps the helper's own whole list.",
           "items": {
             "type": "string"
           },

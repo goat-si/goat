@@ -265,7 +265,7 @@ pub struct PhoneProtectedApps {
     pub added: BTreeSet<String>,
     /// Built-in sensitive apps the person allows while `blockSensitiveApps` is on. Password
     /// managers, authenticators, wallets and sign-in prompts of the system can not be allowed. A
-    /// device driven by the `agent-iphone` helper keeps the helper's own whole list.
+    /// device driven by the native iPhone helper keeps the helper's own whole list.
     #[serde(default)]
     pub excluded: BTreeSet<String>,
 }

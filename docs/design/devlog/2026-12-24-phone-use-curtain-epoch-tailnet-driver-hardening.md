@@ -112,7 +112,7 @@ Closing confirmation on `515425949c`: GO, 0 P0, 0 P1. Four P3 stay open for a fo
 - The settings text for blocking sensitive apps does not say that agents lose the whole iPhone on the Python bridge.
 
 ## Final checks
-On `58f2e7a1db`, with this section as the only later change:
+On `58f2e7a1db`, with this section and the wording of one contract comment as the only later changes (generated files checked again):
 - `cargo clippy --all-targets -- -D warnings` for `goat2-contracts`, `goat2-phone`, `goat2-host-device`, `goat2-host-screen` and `goat2-host-mcp-dispatch`: clean. A first run with two jobs was killed for lack of memory, the passing run used one.
 - `goat2-host-device` 514 tests passed.
 - `check:ratchets` passed, no cap changed. `rust-production-unwrap-expect` 1610 of 1610, `host-core-src-lines` 87196 of 88000.
