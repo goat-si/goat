@@ -86,6 +86,9 @@ It covers everything below. Never send these fields to a host without it.
 - Active means running, queued, needs you, failed and unread, or pinned, and not archived. Each bot's session thread is always sent.
 - Afterwards every changed card is sent live, as today. A refresh (same `cardSeq`) arrives for every card this connection
   was sent, by the subscription or by any page or lookup, and for any card that is active.
+- Of a linked machine, a changed idle card arrives when the client was sent it before, or when it is a top-level thread that
+  is newer than everything its machine had. The hub also reads old cards again to fill its own list, and those are not
+  news. The rows of the groups always change.
 - After an overflow the host sends `cards_reset` without `machine`, then the whole answer again. Drop all cards, all rows and
   all page cursors at that reset.
 - A machine that joins late sends its active cards and rows. It gets window cards only if the budget is not used up.
@@ -117,6 +120,9 @@ type GroupRollupSummary = {
 };
 ```
 
+- `failedUnread` is part of `unread`. Never add the two.
+- Several rows can name the same owner: one per machine its threads run on, and on one machine a second one when a thread was
+  launched from another machine that recorded this one as its own. Add them.
 - A row replaces the row with the same (`nodeId`, `groupKey`). `total: 0` removes it. `cards_reset` with a
   `machine` removes that machine's rows.
 - A `reset` frame for a machine always follows that machine's `cards_reset`. A new `epoch` always comes with `reset: true`.
@@ -179,11 +185,22 @@ the thread stream with its own `ControlThreads` check, because the RPC route nee
 Pre-existing and unchanged: a mark in `ui-state.json` names no log epoch, so a thread created again under a deleted id can
 inherit a short stale mark after a crash.
 
+## Implementation notes
+
+- The feed is its own loop in `crates/goat2-host-ws/src/ws/project_pages_rollups.rs`, with `_machines.rs` (linked machines) and
+  `_reads.rs` (group pages, group reads, the rows a peer asks for). `project_pages.rs` gains one line.
+- The first `cards_caught_up` does not wait for a linked machine that has not sent its cards. That machine joins later with its
+  own reset, active cards and rows.
+- A hub is sent the rows of the 5,000 groups that changed last when its link starts, and every change after that. `totals` and
+  `groupCount` cover all groups. The rows of any other group arrive with the page that sends its owner's card.
+- The shared TypeScript client keeps the rows (`packages/goat2-client/src/groupRollups.ts`: `watchGroupRollups`,
+  `markGroupRead`). No surface asks for the zero-idle answer yet. The web, desktop and phone lanes turn it on.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_2a_group_rollups` | Phase 2 lane 2A | this entry | compiled and tested, not landed |
+| `goat2_2a_group_rollups` | Phase 2 lane 2A | host, hub, store, contracts, shared client | compiled and tested, not landed, delivered as a git bundle |
 
 ## Verification Proofs
 
@@ -216,7 +233,10 @@ run on macOS or Windows.
 ## Open Gaps
 
 - The peer card link still replays every card of a linked machine when it connects without a cursor.
-- The store still loads every card into memory at start.
+- The store still loads every card into memory at start, so start time and memory grow with the stored threads.
+- Pages have no `unread` filter. The mobile lane asked for one as a later addition.
+- A page card from another machine can be older than a change the hub took while the page was on its way. The next change of
+  that thread corrects it.
 - The iOS app switches over the route kinds of the bindings without a default. It needs `groupRollups` in
   `LiveGoatCoreClientFrames+HostFrames.swift` and 90 in `Build21FfiWire3HostFramesDeliveryTests.swift` before it builds
   against new bindings.
