@@ -35,6 +35,8 @@ import {
   type AttachmentUploadState,
   type ReadyAttachmentUpload,
 } from "./attachmentUploadState";
+import "../i18n/groups/composerView.ts";
+import { webT } from "../i18n/index.ts";
 
 const MAX_UPLOADS_PER_ENVIRONMENT = 3;
 const UPLOAD_TIMEOUT_MS = 5 * 60_000;
@@ -195,12 +197,12 @@ export function uploadBytes(input: {
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve();
       } else {
-        reject(new Error(`Upload rejected (${xhr.status})`));
+        reject(new Error(webT("composerView.uploadRejected", { status: xhr.status })));
       }
     });
-    xhr.addEventListener("error", () => reject(new Error("Upload failed")));
-    xhr.addEventListener("timeout", () => reject(new Error("Upload timed out")));
-    xhr.addEventListener("abort", () => reject(new Error("Upload cancelled")));
+    xhr.addEventListener("error", () => reject(new Error(webT("composer.uploadFailed"))));
+    xhr.addEventListener("timeout", () => reject(new Error(webT("composerView.uploadTimedOut"))));
+    xhr.addEventListener("abort", () => reject(new Error(webT("composerView.uploadCancelled"))));
     xhr.send(input.file);
   });
 
@@ -212,7 +214,7 @@ async function runUpload(job: UploadJob): Promise<void> {
     setJobUploadState(job, {
       status: "failed",
       environmentId: job.environmentId,
-      reason: "This connection cannot upload attachments.",
+      reason: webT("composerView.uploadScopeMissing"),
       ...(job.previous ? { previous: job.previous } : {}),
     });
     return;
@@ -261,8 +263,8 @@ async function runUpload(job: UploadJob): Promise<void> {
         environmentId: job.environmentId,
         reason:
           verification.status === "missing"
-            ? "Uploaded file expired. Remove it and attach it again."
-            : "Uploaded file could not be verified. Retry when the server reconnects.",
+            ? webT("composerView.uploadExpired")
+            : webT("composerView.uploadUnverified"),
         ...(job.previous ? { previous: job.previous } : {}),
       });
       return;
@@ -281,7 +283,7 @@ async function runUpload(job: UploadJob): Promise<void> {
     setJobUploadState(job, {
       status: "failed",
       environmentId: job.environmentId,
-      reason: "Unsupported image type",
+      reason: webT("composerView.uploadImageType"),
       ...(job.previous ? { previous: job.previous } : {}),
     });
     return;
@@ -291,7 +293,7 @@ async function runUpload(job: UploadJob): Promise<void> {
     setJobUploadState(job, {
       status: "failed",
       environmentId: job.environmentId,
-      reason: "Original file is no longer available",
+      reason: webT("composerView.uploadOriginalGone"),
       ...(job.previous ? { previous: job.previous } : {}),
     });
     return;
@@ -302,7 +304,7 @@ async function runUpload(job: UploadJob): Promise<void> {
     setJobUploadState(job, {
       status: "failed",
       environmentId: job.environmentId,
-      reason: "This connection cannot upload attachments.",
+      reason: webT("composerView.uploadScopeMissing"),
       ...(job.previous ? { previous: job.previous } : {}),
     });
     return;
@@ -390,14 +392,14 @@ async function runUpload(job: UploadJob): Promise<void> {
     environmentId: job.environmentId,
     reason:
       result.step === "mint"
-        ? "Upload could not start"
+        ? webT("composerView.uploadNotStarted")
         : result.step === "resolve-url"
           ? readEnvironmentScope(job.environmentId, AuthOrchestrationOperateScope)
-            ? "Not connected"
-            : "This connection cannot upload attachments."
+            ? webT("fleet.graph.connUnreachable")
+            : webT("composerView.uploadScopeMissing")
           : result.error instanceof Error
             ? result.error.message
-            : "Upload failed",
+            : webT("composer.uploadFailed"),
     ...(result.attachmentId ? { attachmentId: result.attachmentId } : {}),
     ...(job.previous ? { previous: job.previous } : {}),
   });
@@ -414,7 +416,7 @@ const registry = createAttachmentUploadRegistry<UploadJob, WebUploadError>({
     environment: (job) => job.environmentId,
   },
   error: (cause) =>
-    new WebUploadError({ message: cause instanceof Error ? cause.message : "Upload failed" }),
+    new WebUploadError({ message: cause instanceof Error ? cause.message : webT("composer.uploadFailed") }),
   onChange: () => {},
   upload: async (job, signal) => {
     const abort = () => {
@@ -427,7 +429,7 @@ const registry = createAttachmentUploadRegistry<UploadJob, WebUploadError>({
       await runUpload(job);
       const state = readAttachmentUpload(job.image.id);
       if (job.cancelled || state?.status !== "ready" || state.environmentId !== job.environmentId) {
-        throw new Error(state?.status === "failed" ? state.reason : "Upload cancelled");
+        throw new Error(state?.status === "failed" ? state.reason : webT("composerView.uploadCancelled"));
       }
       return state.attachmentId;
     } catch (error) {
@@ -439,7 +441,7 @@ const registry = createAttachmentUploadRegistry<UploadJob, WebUploadError>({
         setJobUploadState(job, {
           status: "failed",
           environmentId: job.environmentId,
-          reason: "Upload failed",
+          reason: webT("composer.uploadFailed"),
           ...(job.previous ? { previous: job.previous } : {}),
         });
       }
@@ -556,7 +558,7 @@ export function startAttachmentUpload(input: {
     job.release = registry.hold(job);
   } catch (cause) {
     const error = new WebUploadError({
-      message: cause instanceof Error ? cause.message : "Upload failed",
+      message: cause instanceof Error ? cause.message : webT("composer.uploadFailed"),
     });
     job.stopWatchingConnection();
     job.resolveSettled(error);
@@ -581,7 +583,7 @@ export function forgetOwnerUpload(imageId: string): void {
     job.stopWatchingConnection();
     job.abort?.();
     job.release();
-    job.resolveSettled(new WebUploadError({ message: "Upload cancelled" }));
+    job.resolveSettled(new WebUploadError({ message: webT("composerView.uploadCancelled") }));
   }
   clearUploadState(imageId);
 }
