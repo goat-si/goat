@@ -78,7 +78,7 @@ main executable, then the real `<App> Host` launcher source, then `zsh`, then th
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/2ac3e56d` | Install/Onboarding Audit Lane F | This entry | in progress (2026-12-24) |
+| `goat/2ac3e56d` | Install/Onboarding Audit Lane F | This entry | code `3bde866503b6`, not landed (2026-12-24) |
 
 ## Verification Proofs
 - Independent plan audit (Claude Opus 5.6, high): PASS, no P0 or P1. Its three P2 findings are in this entry: the sandbox
@@ -95,6 +95,8 @@ main executable, then the real `<App> Host` launcher source, then `zsh`, then th
   `Contents/Resources/bin/goat2-host`, signed by `sign-macos-ad-hoc.ts` with Developer ID. `codesign --verify --deep --strict`
   passed, hardened runtime on. `codesign -d --entitlements` shows Apple Events on the main executable and on none of the 15 other
   Mach-O files. `plutil` shows the usage text. The build check and the release check report no issues.
+- Independent security code review of `3bde866503b6` (Claude Opus 5.6, high): PASS, no P0, P1 or P2. Twelve single changes to
+  the code each made at least one test fail. Its P3 is the universal binary item under Open Gaps.
 
 NOT RUN: a full `scripts/build-dev-app.sh` build, notarization, the computer use helper inside the signed bundle (tests cover its
 path), the consent dialog and a real `osascript` answer (see Open Gaps), CI opt-in jobs.
@@ -106,4 +108,6 @@ path), the consent dialog and a real `osascript` answer (see Open Gaps), CI opt-
   open permission dialog.
 - Some provider CLIs contain scripts that ask Finder or System Events for an app's name (Claude Code 2.1.353 and OpenCode,
   found by the audit). When they run is unknown. Watch for unexplained dialogs, for example during provider sign-in.
+- Both checks read the entitlements of one architecture in a universal binary, for the camera too. A key in the other slice
+  would pass. The app is arm64 only today. Fix: read each architecture that `lipo -archs` lists.
 - The release check does not read entitlements in the server archive. Its binaries are copies of files checked in the app.
