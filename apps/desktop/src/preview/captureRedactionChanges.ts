@@ -89,9 +89,10 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
     const field = page.describeField(element, changed.fields.length);
     if (noteOnce(JSON.stringify({ ...field, index: 0 }))) changed.fields.push(field);
   };
-  /** A label describes the fields it belongs to. */
+  /** A label describes the fields it belongs to. Its control may also be an output, a meter or a button: those are no fields. */
   const noteLabel = (label: Element): void => {
-    for (const field of [(label as HTMLLabelElement).control, ...label.querySelectorAll(page.FIELDS)]) if (field) noteField(field);
+    for (const field of [(label as HTMLLabelElement).control, ...label.querySelectorAll(page.FIELDS)])
+      if (field && (isField(field) || isContentEditableEl(field))) noteField(field);
   };
   /** Notes the inline runs under a node, or only those of one block: with their hidden parts and as they are seen. */
   const noteRuns = (scope: Node, only: Node | null): void => {
