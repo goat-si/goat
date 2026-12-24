@@ -10,7 +10,17 @@ One host keeps 100,000 artifacts and answers filtered, sorted and searched pages
 - Observed: `ui_artifact_version_pins_publish_and_enforce_cap` (`artifacts_ws`) and
   `remote_artifact_commands_and_feed_run_on_owner` (`remote_thread_view`) fail on `4fbf382b32` without this work, both
   with `capability_denied` from `artifact.update`. Another lane fixes them (reported by the coordinator, 2026-12-25). Inferred: since #7280 a caller without a thread card may not
-  change another thread's artifact, and these tests use such a caller. Not changed here.
+  change another thread's artifact, and these tests use such a caller. Fixed on the base by `82df2afbc6` (#7310).
+- Code review by an independent Opus 5.6 (high) reviewer at `07d44806cd`: PASS, no P0 or P1, three P2 and one P3. Fixed
+  after it, each with a test that failed before, except the first part of the third:
+  1. A text deleted while the index merge ran could keep its words on disk. The dirty mark is now a count, cleared only
+     when it did not move during the merge.
+  2. A busy store or a disk error filed an HTML app as `other` for good, or indexed it as empty. Both now wait for the
+     next sweep.
+  3. The limit counts compressed text, and the setting did not say that the index comes on top. The setting and the
+     design now say it, and the backfill stops at the free-space floor.
+  4. One failed step ended its whole sweep stage, and a search of more than 16 words dropped some at random. The stage
+     goes on, and the 16 longest words count.
 
 ## Decisions
 - Lane brief: 10 GiB default limit as a person's setting, 100,000 artifacts, a copy before Schema 5, `artifact_list`
@@ -56,6 +66,9 @@ Observed on an Apple laptop under normal load, release build, 100,000 artifacts,
 - NOT RUN: Linux and Windows, the full workspace suite, a store above 337 MB of metadata.
 
 ## Open Gaps
+- The storage limit leaves the content index out: about twice the compressed size for Markdown, and in the review's
+  extreme case (one repeated letter, 100,000 times 256 KiB) about 17 GB of index for 30 MB of counted text. Counting it
+  would change what 10 GiB means, so it is a question for the owner.
 - Web and native mobile do not use the frames on this branch, so `device-action-and-frame-parity` and `check:parity`
   fail until their lanes land on top.
 - No Settings control for the storage limit yet; `update_settings` and the CLI settings file take it.

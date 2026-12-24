@@ -151,8 +151,8 @@ keepAwakeWhileAgentsWork: boolean,
  */
 keepAwakeDisplay?: boolean,
 /**
- * How much this machine's artifacts may use, in GiB (1 to 1024). A lower limit refuses new
- * writes and deletes nothing. Left out of the JSON at its default of 10. A person's setting:
+ * How much compressed text this machine's artifacts may use, in GiB (1 to 1024); the search
+ * index comes on top. A lower limit refuses new writes and deletes nothing. Left out of the JSON at its default of 10. A person's setting:
  * only the local UI's `update_settings` changes it.
  */
 artifactStorageLimitGiB?: number,

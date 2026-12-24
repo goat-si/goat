@@ -136,7 +136,7 @@
           "type": "array"
         },
         "artifactStorageLimitGiB": {
-          "description": "How much this machine's artifacts may use, in GiB (1 to 1024). A lower limit refuses new\nwrites and deletes nothing. Left out of the JSON at its default of 10. A person's setting:\nonly the local UI's `update_settings` changes it.",
+          "description": "How much compressed text this machine's artifacts may use, in GiB (1 to 1024); the search\nindex comes on top. A lower limit refuses new writes and deletes nothing. Left out of the JSON at its default of 10. A person's setting:\nonly the local UI's `update_settings` changes it.",
           "format": "uint32",
           "maximum": 1024,
           "minimum": 1,
