@@ -9,23 +9,27 @@ export type HubOwner =
   | { readonly phase: "ready"; readonly nodeId: string }
   /** Being set up or moved. */
   | { readonly phase: "preparing" }
-  /** Not answering, or a host that does not say. */
+  /** The host cannot confirm it: no answer from there, a leader still missing, a link that is down. */
+  | { readonly phase: "unavailable" }
+  /** The host says nothing about a shared Hub: there is none, or the host is older or away. */
   | { readonly phase: "unknown" };
 
 const PREPARING: HubOwner = { phase: "preparing" };
+const UNAVAILABLE: HubOwner = { phase: "unavailable" };
 const UNKNOWN: HubOwner = { phase: "unknown" };
 
 export function hubOwnerOf(status: HostStatus | null): HubOwner {
   if (status === null) return UNKNOWN;
   const owner = readyPoolOwner(status);
-  if (owner !== null && owner !== "waiting") return { phase: "ready", nodeId: owner.nodeId };
-  return status.poolOwner?.phase === "preparing" ? PREPARING : UNKNOWN;
+  if (owner === null || status.poolOwner == null) return UNKNOWN;
+  if (owner !== "waiting") return { phase: "ready", nodeId: owner.nodeId };
+  return status.poolOwner.phase === "preparing" ? PREPARING : UNAVAILABLE;
 }
 
 /** One string per state, so a status frame that changes nothing here wakes nobody. */
 const encode = (owner: HubOwner): string => (owner.phase === "ready" ? "ready:" + owner.nodeId : owner.phase);
 const decode = (key: string | null): HubOwner =>
-  key === null || key === "unknown" ? UNKNOWN : key === "preparing" ? PREPARING : { phase: "ready", nodeId: key.slice("ready:".length) };
+  key === null || key === "unknown" ? UNKNOWN : key === "preparing" ? PREPARING : key === "unavailable" ? UNAVAILABLE : { phase: "ready", nodeId: key.slice("ready:".length) };
 
 const owners = createClientWatch<"hubOwner", string>();
 const NO_SUBSCRIBE = () => () => {};

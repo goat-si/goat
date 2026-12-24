@@ -92,9 +92,9 @@ export function machine(nodeId: string, name: string, remote = true): FleetMachi
   };
 }
 
-/** host_status of a host whose Hub is up on nodeId, or on its way (null). */
-export function hubStatus(nodeId: string | null): HostStatus {
-  const owner = { v: 1, clusterId: "c1", generation: "3", rosterRevision: "1", nodeId: nodeId ?? "moving", phase: nodeId === null ? "preparing" : "ready", roster: { "old/goat": "goat" } };
+/** host_status of a host whose Hub is up on nodeId, or on its way (null), or not answering. */
+export function hubStatus(nodeId: string | null, phase: "ready" | "preparing" | "unavailable" = nodeId === null ? "preparing" : "ready"): HostStatus {
+  const owner = { v: 1, clusterId: "c1", generation: "3", rosterRevision: "1", nodeId: nodeId ?? "moving", phase, roster: { "old/goat": "goat" } };
   return { poolOwner: owner } as unknown as HostStatus;
 }
 

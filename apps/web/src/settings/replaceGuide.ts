@@ -12,74 +12,97 @@ export interface FleetView {
 }
 
 export interface SignOutRisk {
-  /** moving: the Hub is being set up or moved, and this computer may still be part of that. */
-  readonly hub: "here" | "moving" | "elsewhere" | "none";
+  /**
+   * moving: the Hub is being set up or moved, and this computer may still be part of that. unconfirmed: the record names
+   * another computer, but the Hub does not answer there.
+   */
+  readonly hub: "here" | "moving" | "unconfirmed" | "elsewhere" | "none";
   /** last: no other computer is on to approve a new one. unknown: the fleet is not here, so GOAT cannot tell. */
   readonly approver: "other" | "last" | "unknown";
+  /** The shared control record would lose its majority without this computer, or is not healthy now. */
+  readonly recordNeedsThis: boolean;
 }
 
 const idOf = (m: FleetMachine): string => m.status.machine.nodeId;
 const otherOnline = ({ fleet, localNodeId }: FleetView): FleetMachine[] =>
   (fleet?.machines ?? []).filter((m) => idOf(m) !== localNodeId && machineOnline(m.status));
 
+/** Votes of computers that are on, so this is stricter than the host's rule for removing one (account_replace_http.rs). */
+function recordNeedsThis(view: FleetView): boolean {
+  const record = view.fleet?.controlPlane;
+  if (!record) return false;
+  if (record.state !== "healthy" || record.superseded === true || record.hasQuorum === false) return true;
+  const on = new Set(otherOnline(view).map(idOf));
+  return record.voterNodeIds.filter((id) => on.has(id)).length <= Math.floor(record.voterNodeIds.length / 2);
+}
+
 export function signOutRisk(view: FleetView): SignOutRisk {
   const { fleet, localNodeId, owner } = view;
-  const hubId = owner.phase === "ready" ? owner.nodeId : (fleet?.home?.nodeId ?? null);
-  const hub = owner.phase === "preparing" ? "moving" : hubId === null ? "none" : hubId === localNodeId ? "here" : "elsewhere";
-  if (fleet === null || localNodeId === undefined) return { hub, approver: "unknown" };
-  return { hub, approver: otherOnline(view).length > 0 ? "other" : "last" };
+  const named = fleet?.home?.nodeId ?? null;
+  const hubId = owner.phase === "ready" ? owner.nodeId : named;
+  const hub =
+    owner.phase === "preparing" ? "moving"
+    : hubId !== null && hubId === localNodeId ? "here"
+    : owner.phase === "unavailable" ? "unconfirmed"
+    : hubId === null ? "none"
+    : "elsewhere";
+  const approver = fleet === null || localNodeId === undefined ? "unknown" : otherOnline(view).length > 0 ? "other" : "last";
+  return { hub, approver, recordNeedsThis: recordNeedsThis(view) };
 }
 
-export const needsSignOutWarning = (risk: SignOutRisk): boolean => risk.hub === "here" || risk.hub === "moving" || risk.approver !== "other";
+export const needsSignOutWarning = (risk: SignOutRisk): boolean =>
+  risk.approver !== "other" || risk.recordNeedsThis || risk.hub === "here" || risk.hub === "moving" || risk.hub === "unconfirmed";
 
 export const fleetNodeIds = (fleet: FleetSnapshot): ReadonlySet<string> => new Set(fleet.machines.map(idOf));
-
-/** The control record keeps a majority without this computer (the host's rule for removing one, account_replace_http.rs). */
-function recordHoldsWithout(fleet: FleetSnapshot, nodeId: string | undefined): boolean {
-  const record = fleet.controlPlane;
-  if (!record || record.state !== "healthy" || record.superseded === true || record.hasQuorum === false) return false;
-  const others = record.voterNodeIds.filter((id) => id !== nodeId).length;
-  return others > Math.floor(record.voterNodeIds.length / 2);
-}
 
 export interface ReplaceGuide {
   /** The other computers that are on. */
   readonly others: ReadonlyArray<FleetMachine>;
   /** The one the person moves to. */
   readonly target: FleetMachine | null;
-  /** It joined after the guide opened. */
-  readonly targetIsNew: boolean;
-  /** target / third: up and running there. unseen: no Hub that answers, so nothing is known to be safe. */
-  readonly hub: "here" | "moving" | "target" | "third" | "unseen";
+  /** Chosen by the person, or joined after the guide opened. Otherwise it is only the likely one. */
+  readonly confirmed: boolean;
+  readonly joinedNow: boolean;
+  /** The chosen computer while it is off. No other one takes its place by itself. */
+  readonly away: string | null;
+  /** target / third: up and running there. none: these computers share no Hub. unseen: it does not answer. */
+  readonly hub: "here" | "moving" | "target" | "third" | "none" | "unseen";
   readonly hubName: string | null;
   readonly canSignOut: boolean;
 }
 
-/** known: the computers in the fleet when the guide first saw it. picked: the person's own choice, which wins while it is on. */
+/** known: the computers in the fleet when the guide first saw it. picked: the person's own choice, which always wins. */
 export function replaceGuide(view: FleetView, known: ReadonlySet<string> | null, picked: string | null): ReplaceGuide {
   const { fleet, owner, localNodeId } = view;
   const others = otherOnline(view);
-  const joined = known === null ? [] : others.filter((m) => !known.has(idOf(m)));
-  const risk = signOutRisk(view);
+  const all = (fleet?.machines ?? []).filter((m) => idOf(m) !== localNodeId);
+  const joined = known === null ? [] : all.filter((m) => !known.has(idOf(m)));
   const hubId = owner.phase === "ready" ? owner.nodeId : null;
-  const target =
-    others.find((m) => idOf(m) === picked) ??
+  const chosen =
+    all.find((m) => idOf(m) === picked) ??
     joined.find((m) => idOf(m) === hubId) ??
+    joined.find((m) => others.includes(m)) ??
     joined[0] ??
-    others.find((m) => idOf(m) === hubId) ??
-    (others.length === 1 ? others[0] : undefined) ??
     null;
+  const likely = others.find((m) => idOf(m) === hubId) ?? (others.length === 1 ? others[0] : undefined) ?? null;
+  const target = chosen === null ? likely : others.includes(chosen) ? chosen : null;
+  const joinedNow = target !== null && joined.includes(target);
+  const risk = signOutRisk(view);
   const hub =
     risk.hub === "here" || risk.hub === "moving" ? risk.hub
+    // Right after a computer joined, a missing Hub may only not be set up yet.
+    : risk.hub === "none" && !fleet?.controlPlane && !joinedNow ? "none"
     : hubId === null || !others.some((m) => idOf(m) === hubId) ? "unseen"
     : target !== null && idOf(target) === hubId ? "target"
     : "third";
   return {
     others,
     target,
-    targetIsNew: target !== null && joined.includes(target),
+    confirmed: target !== null && target === chosen,
+    joinedNow,
+    away: chosen !== null && target === null ? chosen.status.machine.name : null,
     hub,
     hubName: others.find((m) => idOf(m) === hubId)?.status.machine.name ?? null,
-    canSignOut: target !== null && (hub === "target" || hub === "third") && fleet !== null && recordHoldsWithout(fleet, localNodeId),
+    canSignOut: target !== null && (hub === "target" || hub === "third" || hub === "none") && !risk.recordNeedsThis,
   };
 }

@@ -103,6 +103,22 @@ it("checks again from the row when the check could not tell", async () => {
   expect(row.querySelector('[role="alert"]')?.textContent).toContain("Not connected to the host.");
 });
 
+it("says when a reinstall failed, not only what was wrong before", async () => {
+  const { row } = await show(provider({ status: "error", auth: { status: "unknown" }, message: "codex exited with code 1" }, { install: { driver: "codex", operationId: "op", phase: "failed", downloadedBytes: 0, totalBytes: null, version: null, installedVersion: null, canRemove: false, message: "The download stopped." } }));
+  expect(row.textContent).toContain("The download stopped.");
+});
+
+it("keeps the details within reach where neither a command nor a guide is known", async () => {
+  const opencode = provider({ auth: { status: "unauthenticated" }, message: "Check the server URL and password." }, { instanceId: "opencode", driver: "opencode", setup: { canAuthenticate: false, canInstall: false, documentationUrl: "https://opencode.example/docs" } });
+  const { host } = await show(opencode);
+  const row = host.querySelector<HTMLElement>('[data-welcome-provider-driver="opencode"]');
+  expect(row?.dataset.welcomeStep).toBe("sign_in_manual");
+  expect(row?.textContent).toContain("Check the server URL and password.");
+  expect(row?.querySelector("a")?.getAttribute("href")).toBe("https://opencode.example/docs");
+  await act(async () => [...(row?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Set up")?.click());
+  expect(host.querySelector('[data-detail="opencode"]')).not.toBeNull();
+});
+
 it("offers both a sign-in and a recheck when the check could not tell about the account", async () => {
   const { row, press } = await show(provider({ status: "warning", models: [], auth: { status: "unknown" }, message: "Account access is not checked yet." }));
   expect(row.textContent).toContain("Account access is not checked yet.");
@@ -142,7 +158,8 @@ it("never leaves a row without a ready state, progress or something to press", a
   ];
   for (const e of states) {
     const { row } = await show(e);
-    expect(row.querySelectorAll("button, a").length, row.dataset.welcomeStep).toBeGreaterThan(0);
+    const ways = [...row.querySelectorAll("button, a")].filter((el) => el.textContent !== "Check again");
+    expect(ways.length, row.dataset.welcomeStep + " offers more than another check").toBeGreaterThan(0);
     cleanup();
   }
   cleanup = () => {};

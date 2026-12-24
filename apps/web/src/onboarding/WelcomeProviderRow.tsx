@@ -11,6 +11,7 @@ import { observeVisibleAnimation } from "../lib/visibleAnimation.ts";
 import { Logo } from "../providers/ui.tsx";
 import { iconOf, providerState, title } from "../providers/view.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
+import { safeHttpUrl } from "../lib/safeHttpUrl.ts";
 import { openSafeExternalUrl } from "../settings/safeExternalUrl.ts";
 import {
   NO_REINSTALL,
@@ -29,6 +30,10 @@ const GUIDES: Readonly<Record<string, string>> = {
   codex: "https://developers.openai.com/codex/quickstart/",
   antigravity: "https://antigravity.google/docs/getting-started?tab=cli",
 };
+
+/** Where to read on: the guide GOAT knows, else the page the provider itself names. */
+const guideOf = (driver: string, entry: ServerProviderEntry | undefined): string | null =>
+  GUIDES[driver] ?? safeHttpUrl(entry?.setup?.documentationUrl ?? "") ?? null;
 
 /** The word under the name; an install has its own words. */
 const STEP_WORD: Readonly<Record<Exclude<WelcomeSetupStep, "install" | "install_manual">, WebTranslationKey>> = {
@@ -129,7 +134,7 @@ export function WelcomeProviderRow(props: WelcomeProviderRowProps) {
   const { driver, entry, named, available, loading, busy, startingInstall, verifyingInstall, error } = props;
   const tr = useWebT();
   const label = entry ? title(entry) : NAMES[driver] ?? driver;
-  const guide = GUIDES[driver];
+  const guide = guideOf(driver, entry);
   const running = entry ? providerState(entry) : null;
   const active = available && running?.busy ? running : null;
   const step = available ? welcomeSetupStep(entry) : null;
@@ -154,24 +159,23 @@ export function WelcomeProviderRow(props: WelcomeProviderRowProps) {
               ? null // The badge next to the name already says "Not installed".
               : tr(step === null ? "welcome.providers.unknown" : STEP_WORD[step]);
 
-  const button = (text: WebTranslationKey, onClick: () => void, primary = false) => (
-    <button type="button" className={primary ? "welcome-provider-primary-btn" : undefined} disabled={primary && busy} onClick={onClick}>
-      {tr(text)}
-    </button>
+  /** Opens the details; possible while something else runs. */
+  const details = (entry: ServerProviderEntry) => <button type="button" onClick={() => props.onOpen(entry)}>{tr("welcome.providers.setupAction")}</button>;
+  const run = (text: WebTranslationKey, onClick: () => void, primary = true) => (
+    <button type="button" className={primary ? "welcome-provider-primary-btn" : undefined} disabled={busy} onClick={onClick}>{tr(text)}</button>
   );
   const action = (): ReactNode => {
     if (!available) return null;
     if (!entry) {
       return guide ? <a href={guide} target="_blank" rel="noreferrer" onClick={openExternal(guide)}>{tr("welcome.providers.installGuide")}</a> : null;
     }
-    const open = () => props.onOpen(entry);
-    if (active) return button("welcome.providers.setupAction", open);
+    if (active) return details(entry);
     if (verifyingInstall) return null;
     switch (step) {
       case "turn_on":
-        return button("welcome.providers.turnOnAction", () => props.onTurnOn(entry), true);
+        return run("welcome.providers.turnOnAction", () => props.onTurnOn(entry));
       case "install":
-        return button(failed ? "providers.action.retry" : "welcome.providers.installAction", () => props.onInstall(entry), !failed);
+        return run(failed ? "providers.action.retry" : "welcome.providers.installAction", () => props.onInstall(entry), !failed);
       case "install_manual":
         return guide ? (
           <HintTooltip label={tr("welcome.providers.installGuide")} describe>
@@ -179,18 +183,19 @@ export function WelcomeProviderRow(props: WelcomeProviderRowProps) {
           </HintTooltip>
         ) : null;
       case "repair":
-        return button("providers.action.reinstall", () => props.onInstall(entry), true);
+        return run("providers.action.reinstall", () => props.onInstall(entry));
       case "sign_in":
       case "sign_in_check":
-        return button("welcome.providers.connectAction", () => props.onSignIn(entry), true);
+        return run("welcome.providers.connectAction", () => props.onSignIn(entry));
       case "checking":
-      case "sign_in_manual":
         return null;
+      case "sign_in_manual":
+        return welcomeCliSignInCommand(driver, [entry]) === null ? details(entry) : null;
       case "ready":
         // A named provider that works needs nothing; one GOAT found has its details one press away.
-        return named ? null : button("welcome.providers.setupAction", open);
+        return named ? null : details(entry);
       default:
-        return button("welcome.providers.setupAction", open);
+        return details(entry);
     }
   };
 
@@ -273,18 +278,20 @@ function StepHelp({ driver, entry, error, step, failed, installMessage, label, o
   readonly label: string;
 }) {
   const tr = useWebT();
-  const guide = GUIDES[driver];
+  const guide = guideOf(driver, entry);
   const installCommand = welcomeCliInstallCommand(driver);
   const signInCommand = welcomeCliSignInCommand(driver, entry ? [entry] : null);
   const reason = entry?.probe.auth.action?.message ?? entry?.probe.message ?? null;
   const broken = step === "repair" || step === "repair_manual";
   // The host's reason, where the row's word alone does not say what is wrong.
-  const told = broken || step === "attention" || step === "recheck" || step === "sign_in_check" ? reason : null;
+  const byHand = step === "sign_in_manual" && signInCommand === null;
+  const reinstall = step === "repair" && entry?.install?.phase === "failed" ? entry.install.message ?? tr("providers.install.failed", { name: label }) : null;
+  const told = reinstall ?? (broken || byHand || step === "attention" || step === "recheck" || step === "sign_in_check" ? reason : null);
   const why = error ?? (failed ? installMessage : told) ?? (entry ? null : tr("welcome.providers.notListed", { name: label }));
   const command =
     step === "sign_in_manual" ? signInCommand : failed || step === "install_manual" || (step === "repair_manual" && !NO_REINSTALL.has(driver)) || !entry ? installCommand : null;
   const recheck = step === "install_manual" || step === "repair_manual" || step === "sign_in_manual" || step === "sign_in_check" || step === "recheck" || step === "no_models";
-  const showGuide = guide !== undefined && ((step === "sign_in_manual" && command === null) || failed || step === "repair_manual");
+  const showGuide = guide !== null && (byHand || failed || step === "repair_manual");
   if (step === "ready" || step === "ready_unverified") return null;
   if (why === null && command === null && !recheck && !showGuide) return null;
   const alarming = failed || broken || error !== null;
@@ -300,7 +307,7 @@ function StepHelp({ driver, entry, error, step, failed, installMessage, label, o
         <p className="welcome-provider-error-text" role="alert">{tr("providers.install.failed", { name: label })}</p>
       ) : null}
       {command !== null ? <span className="welcome-provider-fallback-hint">{tr("welcome.providers.manualInstallHint")}</span> : null}
-      {step === "sign_in_manual" && command === null ? <span className="welcome-provider-fallback-hint">{tr("welcome.providers.manualGuide")}</span> : null}
+      {byHand && guide !== null ? <span className="welcome-provider-fallback-hint">{tr("welcome.providers.manualGuide")}</span> : null}
       {command !== null ? <CommandLine command={command} /> : null}
       {recheck || showGuide ? (
         <div className="welcome-provider-help-actions">
@@ -310,7 +317,7 @@ function StepHelp({ driver, entry, error, step, failed, installMessage, label, o
               <span>{tr("welcome.providers.recheck")}</span>
             </button>
           ) : null}
-          {showGuide && guide !== undefined ? (
+          {showGuide && guide !== null ? (
             <a className="welcome-provider-inline-link" href={guide} target="_blank" rel="noreferrer" onClick={openExternal(guide)}>{tr("welcome.providers.openGuide")}</a>
           ) : null}
         </div>

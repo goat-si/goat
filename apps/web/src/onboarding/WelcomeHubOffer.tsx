@@ -23,7 +23,8 @@ export function WelcomeHubOffer({ client }: { readonly client: HostClient }) {
           <button type="button" data-welcome-move-hub="" style={secondaryButtonStyle} disabled={replacement.busy !== null} onClick={() => void takeOverHub(hub)}>
             {t("settings.account.recovery.moveHubAction")}
           </button>
-          {replacement.actionError !== null ? <p role="alert" style={{ margin: 0 }}><HostErrorText message={replacement.actionError} /></p> : null}
+          {/* The card above says it while it shows a result. */}
+          {replacement.actionError !== null && replacement.status?.phase == null ? <p role="alert" style={{ margin: 0 }}><HostErrorText message={replacement.actionError} /></p> : null}
         </div>
       ) : null}
     </>

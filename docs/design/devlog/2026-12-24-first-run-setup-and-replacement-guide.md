@@ -65,10 +65,14 @@ leaves the page without opening the ones that were added.
    in-app terminal is not added: the welcome has no project or thread to open one in.
 6. The guide on the old computer follows the fleet: connect, move the Hub, sign out. The person can name any other computer that
    is on. One that joined after the guide opened is chosen for them, and the choice outlives closing the guide.
+   A computer that was there before is only a suggestion ("already connected"), and a chosen one that goes off is never
+   replaced by another by itself.
 7. "Done" for the Hub means `host_status.poolOwner` is ready on another computer that is on. The control record already names the
    new Hub when a move is accepted, before the copy is installed; until then the guide says "moving" and offers no sign-out.
-8. Signing out is offered only when, besides that, the control record is healthy and keeps a majority of votes without this
-   computer (the host's rule for removing one). The text says that chat channels and some routines may still run here, because
+8. Signing out is offered only when, besides that, the control record is healthy and keeps a majority of votes from computers
+   that are on, without this one. The host's rule for removing a computer counts votes of computers that are off too.
+   The ordinary Sign out button reads the same facts and warns in every case where the guide would not offer it because of the
+   Hub or the record. The text says that chat channels and some routines may still run here, because
    this computer cannot check that.
 9. The approval docks stay mounted once and draw into the guide while it is open (`approvalSlot.ts`, a portal). A second dock
    would have lost an answer on its way and running Undo timers.
@@ -96,6 +100,12 @@ Plan audit (independent, on the first version of this plan): 0 P0, 6 P1, 8 P2, v
 They are decisions 2, 3, 6, 7, 8 and 9. The P2 on Antigravity repair, missing commands, the default order, a stale fleet and the
 wording are in decisions 2, 4, 5 and 10 and in the table above. One P2 is open, see Open Gaps.
 
+Code review, round 1 (independent, on `3580d49622`): 0 P0, 2 P1, 8 P2, verdict NO GO. The P1: the ordinary Sign out button
+trusted the control record while the Hub did not answer or the record would lose its majority, and a manual sign-in outside the
+three named providers lost its way to the details. Both are fixed, each with a test that failed on the reviewed commit through
+the button. Seven P2 are fixed too. One is declined: the Hub offer in the welcome asks no second question, because the sentence
+above the button already says what happens and the move can be cancelled before the copy starts.
+
 ## Active Branches/SHAs
 
 | Branch | Scope | Tip |
@@ -113,4 +123,6 @@ Pending.
 - The old computer cannot check chat channels or routines with a webhook, event or script trigger before it signs out. The guide
   says so. The new computer's removal check does look at the channels.
 - Whether the login service lets a new computer in after "Unbind mesh" was not checked. The text claims only what Pen does.
+- Two computers that share no Hub yet: the guide waits for one when the other has just joined, and says there is nothing to move
+  when both were there before. A host that sets up its first Hub very late could show the second text for a moment.
 - The phone apps show neither the guide nor the new states.

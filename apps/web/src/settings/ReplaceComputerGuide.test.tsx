@@ -121,6 +121,38 @@ it("asks which computer it is when several are on, and keeps the answer over a c
   expect(ui.find("[data-guide-target]")?.dataset.guideTarget).toBe("third");
 });
 
+it("does not switch to another computer when the chosen one goes off", async () => {
+  const off = { ...NEW, status: { ...NEW.status, state: "offline" as const } };
+  const { report } = await openGuide(fleetOf("old", ["old"], HERE, THIRD), hubStatus("old"));
+  await report(fleetOf("old", ["old"], HERE, THIRD, NEW));
+  expect(ui.find("[data-guide-target]")?.dataset.guideTarget).toBe("new");
+  await report(fleetOf("old", ["old"], HERE, THIRD, off));
+  expect(ui.find("[data-guide-target]")).toBeNull();
+  expect(ui.find("[data-guide-away]")?.textContent).toContain("New Mac");
+  expect(ui.find("[data-guide-move-hub]")).toBeNull();
+});
+
+it("does not call a computer new that was there before", async () => {
+  await openGuide(fleetOf("new", ["new"], HERE, NEW), hubStatus("new"));
+  expect(step("connect")).toBe("current");
+  expect(ui.find("[data-guide-target]")?.textContent).toContain("already connected");
+  expect(ui.find('[data-guide-step="sign-out"]')?.textContent).toContain("New Mac can go on without this computer");
+});
+
+it("ends for computers that share no Hub", async () => {
+  await openGuide({ machines: [HERE, NEW] }, {} as HostStatus);
+  expect(ui.find('[data-guide-hub="none"]')).not.toBeNull();
+  expect(signOut()).not.toBeNull();
+});
+
+it("waits for the first Hub when the new computer has only just joined", async () => {
+  const { report } = await openGuide({ machines: [HERE] }, {} as HostStatus);
+  await report({ machines: [HERE, NEW] });
+  expect(ui.find('[data-guide-step="connect"]')?.dataset.state).toBe("done");
+  expect(ui.find('[data-guide-hub="unseen"]')).not.toBeNull();
+  expect(signOut()).toBeNull();
+});
+
 it("leaves a Hub on a third computer alone", async () => {
   const { report } = await openGuide(fleetOf("third", ["third"], HERE, THIRD), hubStatus("third"));
   await report(fleetOf("third", ["third"], HERE, THIRD, NEW));
@@ -132,7 +164,8 @@ it("leaves a Hub on a third computer alone", async () => {
 
 it.each<[string, FleetSnapshot, HostStatus]>([
   ["the record would lose its majority", fleetOf("new", ["new", "old"], HERE, NEW), hubStatus("new")],
-  ["no Hub answers", fleetOf("new", ["new"], HERE, NEW), {} as HostStatus],
+  ["the Hub does not answer", fleetOf("new", ["new"], HERE, NEW), hubStatus("new", "unavailable")],
+  ["the majority counts on a computer that is off", fleetOf("new", ["new", "old", "third"], HERE, NEW), hubStatus("new")],
   ["the Hub runs on a computer that is off", fleetOf("third", ["third"], HERE, NEW), hubStatus("third")],
 ])("does not offer to sign out while %s", async (_why, fleet, status) => {
   await openGuide(fleet, status);

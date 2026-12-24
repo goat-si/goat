@@ -35,8 +35,8 @@ const nameOf = (machine: FleetMachine): string => machine.status.machine.name;
 function Guide({ wizard, view, onSignOut }: ReplaceComputerWizardModalProps) {
   const webT = useWebT();
   const guide = replaceGuide(view, wizard.known, wizard.picked);
-  const { target, others, hub } = guide;
-  const moved = hub === "target" || hub === "third";
+  const { target, others, hub, confirmed } = guide;
+  const moved = hub === "target" || hub === "third" || hub === "none";
   const selectId = useId();
   return (
     <RecoveryDialog
@@ -54,11 +54,12 @@ function Guide({ wizard, view, onSignOut }: ReplaceComputerWizardModalProps) {
         <div ref={approvalSlotRef} data-approval-slot="" />
       </div>
       <ol style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 18 }}>
-        <Step id="connect" number={1} done={target !== null} current={target === null} title={webT("settings.account.recovery.guideConnect")}>
+        <Step id="connect" number={1} done={confirmed} current={!confirmed} title={webT("settings.account.recovery.guideConnect")}>
           {target !== null ? (
-            <p role="status" data-guide-target={target.status.machine.nodeId} style={DIALOG_NOTE}>{webT("settings.account.recovery.guideConnected", { machine: nameOf(target) })}</p>
+            <p role="status" data-guide-target={target.status.machine.nodeId} style={DIALOG_NOTE}>{webT(confirmed ? "settings.account.recovery.guideConnected" : "settings.account.recovery.guideAlready", { machine: nameOf(target) })}</p>
           ) : null}
-          {others.length > 1 ? (
+          {guide.away !== null ? <p role="status" data-guide-away="" style={DIALOG_NOTE}>{webT("settings.account.recovery.guideAway", { machine: guide.away })}</p> : null}
+          {others.length > 1 || (guide.away !== null && others.length > 0) ? (
             <div style={{ ...STACK, gap: 4 }}>
               <label htmlFor={selectId} style={DIALOG_NOTE}>{webT("settings.account.recovery.guideWhich")}</label>
               <select id={selectId} className="goat2-modal-select" data-guide-which="" value={target?.status.machine.nodeId ?? ""} onChange={(event) => wizard.pick(event.target.value)}>
@@ -67,13 +68,13 @@ function Guide({ wizard, view, onSignOut }: ReplaceComputerWizardModalProps) {
               </select>
             </div>
           ) : null}
-          {guide.targetIsNew ? null : <ConnectHelp wizard={wizard} />}
+          {guide.joinedNow ? null : <ConnectHelp wizard={wizard} />}
         </Step>
-        <Step id="hub" number={2} done={moved} current={target !== null && !moved} title={webT("settings.account.recovery.guideHub")}>
+        <Step id="hub" number={2} done={moved && confirmed} current={confirmed && !moved} title={webT("settings.account.recovery.guideHub")}>
           <HubStep guide={guide} view={view} />
         </Step>
-        <Step id="sign-out" number={3} done={false} current={guide.canSignOut} title={webT("settings.account.recovery.guideSignOut")}>
-          <p style={DIALOG_NOTE}>{webT(guide.canSignOut ? "settings.account.recovery.guideSignOutReady" : "settings.account.recovery.guideSignOutWait")}</p>
+        <Step id="sign-out" number={3} done={false} current={guide.canSignOut && confirmed} title={webT("settings.account.recovery.guideSignOut")}>
+          <p style={DIALOG_NOTE}>{guide.canSignOut && target !== null ? webT("settings.account.recovery.guideSignOutReady", { machine: nameOf(target) }) : webT("settings.account.recovery.guideSignOutWait")}</p>
           {guide.canSignOut && onSignOut !== undefined ? (
             <button type="button" className="goat2-modal-btn" data-variant="danger" data-guide-sign-out="" onClick={onSignOut} style={{ alignSelf: "flex-start" }}>
               {webT("settings.account.signOutAction")}
@@ -124,6 +125,7 @@ function HubStep({ guide, view }: { readonly guide: ReplaceGuide; readonly view:
   if (target === null) {
     return <p style={DIALOG_NOTE}>{webT("settings.account.recovery.wizHub", { option: webT("authGate.recovery.makeHub") })}</p>;
   }
+  if (hub === "none") return <p data-guide-hub="none" style={DIALOG_NOTE}>{webT("settings.account.recovery.guideHubNone")}</p>;
   if (hub === "unseen") return <p role="status" data-guide-hub="unseen" style={DIALOG_NOTE}>{webT("settings.account.recovery.guideHubUnseen")}</p>;
   const move = resolveLiveFleetHubCallbacks()?.onSetHome;
   const check = evaluateWebHubCandidate({ machine: target, snapshot: view.fleet, live: view.fleet !== null, hostControlsAvailable: move !== undefined });

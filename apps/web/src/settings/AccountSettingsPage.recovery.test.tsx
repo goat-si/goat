@@ -84,6 +84,21 @@ describe("signing out", () => {
     expect(ui.find('[data-sign-out-reason="moving"]')).not.toBeNull();
   });
 
+  it("warns while the Hub is named on the other computer but does not answer there", async () => {
+    const { report } = await show(fleetOf("old", LOCAL, OLD));
+    await report(fleetOf("old", LOCAL, OLD), hubStatus("old", "unavailable"));
+    await ui.click("[data-account-sign-out]");
+    expect(ui.find('[data-sign-out-reason="unconfirmed"]')).not.toBeNull();
+  });
+
+  it("warns when the shared record would lose its majority", async () => {
+    const voters = (...ids: string[]) => ({ ...fleetOf("old", LOCAL, OLD), controlPlane: { state: "healthy", homeNodeId: "old", voterNodeIds: ids } }) as FleetSnapshot;
+    const { report } = await show(voters("new", "old"));
+    await report(voters("new", "old"), hubStatus("old"));
+    await ui.click("[data-account-sign-out]");
+    expect(ui.find('[data-sign-out-reason="record"]')).not.toBeNull();
+  });
+
   it("keeps the plain question while another computer can approve", async () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     await show(fleetOf("old", LOCAL, OLD));
