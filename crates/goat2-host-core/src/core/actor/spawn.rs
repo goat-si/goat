@@ -239,6 +239,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
             };
             let Some((msg, mutation)) = writes.enter(&mut actor, msg, deadline.is_some()).await
             else {
+                actor.keep_fence_retry();
                 continue;
             };
             if startup_pending && !mutation.read_only {
@@ -325,7 +326,12 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
                 if let Some(wait) = actor.permit_wait.take() {
                     wait.abort();
                 }
-                actor.recover_fenced().await;
+                // A message a bot thread takes without write admission recovers nothing.
+                if mutation.read_only {
+                    actor.keep_fence_retry();
+                } else {
+                    actor.recover_fenced().await;
+                }
             }
             actor.answer_queued_start();
             actor.sync_runtime();

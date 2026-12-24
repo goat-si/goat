@@ -486,7 +486,11 @@ impl Actor {
         let appended = self
             .host
             .append_with(&self.id, events, pause_selection, true)
-            .map_err(|err| self.write_failed(&err, OnRefused::Fence))
+            .map_err(|err| {
+                self.write_failed(&err, OnRefused::Fence);
+                // Also for a refused line: only the fence's recovery ends this run in the log.
+                self.trip_fence();
+            })
             .ok();
         self.host.inner.secrets.memory().end_turn_receipt(&self.id);
         if self
@@ -807,7 +811,7 @@ impl Actor {
                 &parent,
                 Msg::ChildResult {
                     outcome,
-                    delivered_in_wait: false,
+                    only_if_running: false,
                 },
             );
         } else {
@@ -830,16 +834,22 @@ impl Actor {
     pub(super) fn child_result(
         &mut self,
         outcome: ChildOutcome,
-        delivered_in_wait: bool,
+        only_if_running: bool,
     ) -> BoxFuture<'_, ()> {
-        Box::pin(self.child_result_inner(outcome, delivered_in_wait))
+        Box::pin(self.child_result_inner(outcome, only_if_running))
     }
 
     pub(super) async fn child_result_inner(
         &mut self,
         mut outcome: ChildOutcome,
-        _delivered_in_wait: bool,
+        only_if_running: bool,
     ) {
+        if only_if_running
+            && !(self.host.inner.store.fold(&self.id))
+                .is_some_and(|f| f.running_child_ids.contains(&outcome.child_thread_id))
+        {
+            return;
+        }
         self.strip_purged_child(&mut outcome);
         let child = self.host.inner.store.card(&outcome.child_thread_id);
         // A channel conversation (a Slack thread) wakes the model only for an escalation.

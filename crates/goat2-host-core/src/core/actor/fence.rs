@@ -36,12 +36,17 @@ impl Actor {
             host.runtime_update(&id, |rt| rt.fenced = None);
             if let Some(settled) = &recovered.settled {
                 host.publish(&id, settled);
+                // The settlement can change the queue: an edit made against the old one is stale.
+                if let Ok(mut queues) = host.inner.held_queues.lock() {
+                    let seq = settled.card.applied_seq;
+                    let _ = queues.bump_revision(&host.inner.opts.data_dir, &id, seq);
+                }
             }
             crate::store::StoreResult::Ok(recovered)
         });
         let (recovered, card) = match recovered.map(|r| (r, host.inner.store.card(&id))) {
             Ok((recovered, Some(card))) => (recovered, card),
-            Ok((_, None)) => return,
+            Ok((_, None)) => return self.arm_fence_retry(),
             Err(err) => {
                 tracing::warn!(thread = %id, %err, "the thread log still cannot be written");
                 return self.arm_fence_retry();
@@ -52,6 +57,7 @@ impl Actor {
             host.reset_live(&id, epoch);
         }
         host.refresh_overlay_card(&id);
+        let head = card.applied_seq;
         let (mut fresh, was_held) = new_actor(host.clone(), card, self.tx.clone());
         // Late messages of the old state must not match the new one's.
         fresh.permit_generation = self.permit_generation;
@@ -66,7 +72,11 @@ impl Actor {
             self.arm_idle_in(after);
         }
         let _ = self.tx.send(Msg::Tick);
-        let task = tokio::spawn(crate::core::settle::settle_recovered(host.clone(), id));
+        let task = tokio::spawn(crate::core::settle::settle_recovered(
+            host.clone(),
+            id,
+            head,
+        ));
         host.track(&task);
     }
 
@@ -80,6 +90,14 @@ impl Actor {
             && self.fork_holds.is_empty()
             && self.start_reply.is_none()
             && self.pending_goal_control.is_none()
+    }
+
+    /// The message that carries a due retry was not admitted (a bot thread whose writes are
+    /// frozen): wait again, so the thread never stays stopped for want of a timer.
+    pub(super) fn keep_fence_retry(&mut self) {
+        if self.is_fenced() && self.fence_retry_at.is_some_and(|at| at <= Instant::now()) {
+            self.arm_fence_retry();
+        }
     }
 
     fn arm_fence_retry(&mut self) {

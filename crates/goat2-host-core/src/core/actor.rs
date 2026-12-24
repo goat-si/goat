@@ -927,6 +927,9 @@ mod stream_retry_recovery_tests;
 mod bot_write_idle_tests;
 
 #[cfg(test)]
+mod fence_tests;
+
+#[cfg(test)]
 mod channel_priority_tests {
     use super::*;
 

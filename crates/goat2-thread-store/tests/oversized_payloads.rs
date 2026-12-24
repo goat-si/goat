@@ -329,6 +329,22 @@ fn a_cut_never_leaves_part_of_a_secret() {
     }
 }
 
+/// The same holds for an event that is not an item.
+#[test]
+fn a_cut_event_never_keeps_part_of_a_secret() {
+    let (dir, store, t) = running_thread();
+    let secret = "Authorization: Bearer abcdefgh12345678ijkl";
+    // Some of these put the first cut inside the secret.
+    for kept in (10_880..10_930).chain(16_340..16_390) {
+        let text = format!("{}{secret}\n{}", "x".repeat(kept), "y".repeat(100_000));
+        let event = json!({"type":"user.notified","runId":"r1","kind":"notice","text":text});
+        store
+            .append(&t, vec![serde_json::from_value(event).unwrap()])
+            .unwrap();
+    }
+    assert!(!log_text(dir.path(), "t").contains("abcdefgh"));
+}
+
 /// The whole copy goes into the thread's cold pack with the other text blobs and is read from it.
 #[test]
 fn a_whole_item_is_packed_and_read_back() {

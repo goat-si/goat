@@ -78,6 +78,45 @@ async fn oversized_engine_items_leave_the_thread_running_and_sendable() {
     eventually("the next run", || turns_of(&t, &id) == 2).await;
 }
 
+/// A run whose last lines the log refuses (an item whose id alone is over the limit) does not stay
+/// open in the log: the thread's own recovery ends it, and the next message runs.
+#[tokio::test]
+async fn a_run_whose_last_lines_are_refused_is_still_ended() {
+    let (t, _store) = real_store_setup().await;
+    let id = start_user_thread(&t, "big-finish", Some("go")).await;
+    eventually("the turn started", || {
+        t.fake.active_turn(&id).is_some() && first_input_delivered(&t, &id)
+    })
+    .await;
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::TextDelta {
+            turn_id: t.fake.active_turn(&id).unwrap(),
+            item_id: huge("id").as_str().into(),
+            text: "cut off".into(),
+        },
+    );
+    assert!(t.fake.finish_turn(&id, "done"));
+    eventually("the run is ended in the log", || {
+        count(&t, &id, "run.finished") == 1
+    })
+    .await;
+    eventually("the thread is back", || {
+        let card = t.host.store().card(&id).unwrap();
+        t.host.with_fence(card).fenced.is_none()
+    })
+    .await;
+    send(
+        &t,
+        &id,
+        "big-finish-next",
+        "still here?",
+        InputMode::Followup,
+    )
+    .await;
+    eventually("the next run", || turns_of(&t, &id) == 2).await;
+}
+
 /// A log that could not be synced stops its thread, and only until the disk is back: the thread
 /// then takes sends again in the same host process, while another thread never stopped.
 #[tokio::test]
@@ -132,6 +171,7 @@ async fn a_thread_fenced_by_an_io_error_recovers_without_a_host_restart() {
     assert!(running(&t, &other), "the other thread never stopped");
     assert!(!shut_down(&t, &other));
 }
+
 async fn real_store_setup() -> (T, Arc<LaneAStore>) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();

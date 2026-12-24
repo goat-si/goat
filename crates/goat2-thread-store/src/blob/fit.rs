@@ -13,8 +13,6 @@ use super::*;
 const LINE_ROOM: usize = 2048;
 /// The most an item takes on its line.
 pub(super) const ITEM_MAX: usize = BLOB_THRESHOLD_BYTES - LINE_ROOM;
-/// A tool input still over this after its strings and lists were cut is kept as cut JSON text.
-const VALUE_MAX: usize = ITEM_MAX / 2;
 
 /// How much one try keeps.
 #[derive(Clone, Copy)]
@@ -23,15 +21,27 @@ struct Keep {
     text: usize,
     /// Entries of each list.
     entries: usize,
+    /// Bytes of a tool input's JSON; one still over it once cut is kept as cut JSON text.
+    value: usize,
     /// Run the secret rules over each text instead of cutting it.
     redact: bool,
 }
+
+/// The secret rules read each text whole before any cut: a cut through a secret would leave a
+/// part no rule knows.
+const REDACT: Keep = Keep {
+    text: usize::MAX,
+    entries: usize::MAX,
+    value: usize::MAX,
+    redact: true,
+};
 
 impl Keep {
     const fn cut(text: usize, entries: usize) -> Self {
         Self {
             text,
             entries,
+            value: ITEM_MAX / 2,
             redact: false,
         }
     }
@@ -51,17 +61,9 @@ const TRIES: [Keep; 6] = [
 const FULL_ITEM_MAX: usize = 16 * 1024 * 1024;
 
 /// Cut the item so that it takes at most [ITEM_MAX] bytes on its line, and return the whole item
-/// as JSON. The secret rules read each text whole first: a cut through a secret would leave a part
-/// no rule knows. Err only when what is never cut (its ids) is already too long.
+/// as JSON. Err only when what is never cut (its ids) is already too long.
 pub(super) fn fit_item(item: &mut ItemCompleted) -> Result<String> {
-    cut_item(
-        &mut item.item,
-        Keep {
-            text: usize::MAX,
-            entries: usize::MAX,
-            redact: true,
-        },
-    );
+    cut_item(&mut item.item, REDACT);
     let mut whole = item.item.clone();
     bound_item(&mut whole, FULL_ITEM_MAX);
     let full = serde_json::to_string(&whole)?;
@@ -87,9 +89,20 @@ pub fn bound_item(item: &mut TurnItem, max: usize) {
     if encoded_len(item).is_ok_and(|size| size <= max) {
         return;
     }
-    for text in [max / 2, max / 8, max / 32] {
+    // A tool input keeps its shape unless no cut of its strings is enough.
+    let whole = usize::MAX;
+    for (text, value) in [
+        (max / 2, whole),
+        (max / 8, whole),
+        (max / 32, whole),
+        (max / 8, max / 2),
+    ] {
         let mut cut = item.clone();
-        cut_item(&mut cut, Keep::cut(text, usize::MAX));
+        let keep = Keep {
+            value,
+            ..Keep::cut(text, usize::MAX)
+        };
+        cut_item(&mut cut, keep);
         if encoded_len(&cut).is_ok_and(|size| size <= max) {
             *item = cut;
             return;
@@ -116,6 +129,7 @@ pub(crate) fn fit_event(event: &mut LogEvent) -> Result<()> {
     if size <= ITEM_MAX || matches!(event, LogEvent::Checkpoint(_)) {
         return Ok(());
     }
+    cut_event(event, REDACT);
     for keep in TRIES {
         let mut cut = event.clone();
         if !cut_event(&mut cut, keep) {
@@ -425,14 +439,14 @@ fn head_and_tail(s: &str, max: usize) -> Option<String> {
     ))
 }
 
-/// Cut a JSON value's strings and lists; one still over [VALUE_MAX] becomes cut JSON text.
+/// Cut a JSON value's strings and lists; one still too long becomes cut JSON text.
 fn value(v: &mut Value, keep: Keep) {
     if keep.redact {
         redact_value(v);
         return;
     }
     cut_value(v, keep);
-    if !json_fits(v, VALUE_MAX) {
+    if !json_fits(v, keep.value) {
         let json = v.to_string();
         *v = Value::String(head_and_tail(&json, keep.text).unwrap_or(json));
     }
@@ -498,5 +512,23 @@ mod tests {
         }
         value(&mut v, Keep::cut(512, 16));
         assert!(v.as_str().is_some_and(|s| s.contains("bytes left out")));
+    }
+
+    /// A reply has more room than a log line: a tool input too long for it is still an object.
+    #[test]
+    fn a_long_tool_input_in_a_reply_stays_an_object() {
+        let mut item: TurnItem = serde_json::from_value(serde_json::json!({
+            "id": "i", "threadId": "t", "runId": "r", "ordinal": 1, "status": "completed",
+            "updatedAt": "2026-12-24T00:00:00Z",
+            "type": "dynamic_tool", "toolName": "write",
+            "input": {"path": "a.txt", "content": "x".repeat(300_000)},
+        }))
+        .unwrap();
+        bound_item(&mut item, 200_000);
+        assert!(encoded_len(&item).unwrap() <= 200_000);
+        let item = serde_json::to_value(&item).unwrap();
+        assert_eq!(item["input"]["path"], "a.txt");
+        let content = item["input"]["content"].as_str().unwrap();
+        assert!(content.contains("bytes left out") && content.len() > ITEM_MAX);
     }
 }

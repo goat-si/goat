@@ -115,6 +115,8 @@ impl Store {
         drop(file);
         slot.hints.clear();
         slot.last_checkpoint = None;
+        // The check may finish an interrupted compaction, which swaps the file again.
+        slot.swap_uncertain = true;
         self.verify_and_refold(slot, &mut StartupReport::empty())?;
         slot.synced_len = slot.len;
         slot.swap_uncertain = false;

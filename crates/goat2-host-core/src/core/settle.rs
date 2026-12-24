@@ -67,7 +67,7 @@ pub(crate) async fn settle_interrupted_runs(host: &Host, settled: &[ThreadId]) -
             && store
                 .fold(parent)
                 .is_some_and(|fold| fold.last_run_outcome == Some(RunOutcome::Completed));
-        rewake_lost_wait_results(host, parent, completed).await;
+        rewake_lost_wait_results(host, parent, completed, u64::MAX).await;
     }
     // Parents are picked by having children at all, never by the card's running count: once the
     // store derives that from the children's cards (children with an active run), a child this
@@ -138,50 +138,31 @@ fn report_child(
                     seq: store.last_seq(child_id).unwrap_or(child.applied_seq),
                 },
             },
-            delivered_in_wait: false,
+            only_if_running: true,
         },
     );
 }
 
 /// What a restart does for one thread, for a thread whose log was out of use and is written again
-/// (#7241): results its children sent meanwhile were lost, and so was its own when its parent was
-/// stopped too.
-pub(crate) async fn settle_recovered(host: Host, id: ThreadId) {
+/// up to head (#7241): results its children sent meanwhile were lost, and so was its own when its
+/// parent was stopped too.
+pub(crate) async fn settle_recovered(host: Host, id: ThreadId, head: u64) {
     let store = host.inner.store.clone();
-    let completed = store
-        .fold(&id)
-        .is_some_and(|fold| fold.last_run_outcome == Some(RunOutcome::Completed));
-    rewake_lost_wait_results(&host, &id, completed).await;
-    let parent = store.card(&id).and_then(|card| card.parent);
-    for (parent, only) in [
-        (Some(id.clone()), None),
-        (parent.map(|p| p.thread_id), Some(&id)),
-    ] {
-        let Some((parent, fold)) = parent.and_then(|p| Some((p.clone(), store.fold(&p)?))) else {
-            continue;
-        };
-        // A child that is not busy has sent its result already. Once the parent has passed what
-        // is in its mailbox now, a child it still counts as running is one whose result was lost.
-        let quiet = |child: &&ThreadId| {
-            only.is_none_or(|only| only == *child)
-                && host.runtime_of(child).is_none_or(|rt| !rt.busy)
-        };
-        let quiet: Vec<ThreadId> = fold
-            .running_child_ids
-            .iter()
-            .filter(quiet)
-            .cloned()
-            .collect();
-        let passed = super::commands::ask(&host, &parent, |tx| Msg::CancelWatchWakes(vec![], tx));
-        if quiet.is_empty() || passed.await.is_err() {
-            continue;
+    // A child that is not busy has sent its result already, so that one is recorded before this.
+    let quiet = |child: &&ThreadId| host.runtime_of(child).is_none_or(|rt| !rt.busy);
+    if let Some(fold) = store.fold(&id) {
+        let completed = fold.last_run_outcome == Some(RunOutcome::Completed);
+        for child in fold.running_child_ids.iter().filter(quiet) {
+            report_child(&host, &id, &fold, child, false);
         }
-        let Some(fold) = store.fold(&parent) else {
-            continue;
-        };
-        for child in quiet.iter().filter(|c| fold.running_child_ids.contains(c)) {
-            report_child(&host, &parent, &fold, child, false);
-        }
+        rewake_lost_wait_results(&host, &id, completed, head + 1).await;
+    }
+    if let Some(parent) = store.card(&id).and_then(|card| card.parent)
+        && let Some(fold) = store.fold(&parent.thread_id)
+        && fold.running_child_ids.contains(&id)
+        && quiet(&&id)
+    {
+        report_child(&host, &parent.thread_id, &fold, &id, false);
     }
 }
 
@@ -230,15 +211,15 @@ pub(crate) fn resume_queued_runs(host: &Host, settled: &[ThreadId]) {
     }
 }
 
-/// Visit the durable tail newest first. None signals the end of retained history.
+/// Visit the durable lines below seq before, newest first. None signals the end of retained history.
 async fn scan_back<T: Send + 'static>(
     host: &Host,
     id: &ThreadId,
+    mut before: u64,
     mut visit: impl FnMut(Option<LogEvent>) -> Option<T> + Send + 'static,
 ) -> StoreResult<Option<T>> {
     let (store, id) = (host.inner.store.clone(), id.clone());
     tokio::task::spawn_blocking(move || {
-        let mut before = u64::MAX;
         loop {
             let (page, more, first) = store.read_page_cursor(&id, before, RECOVERY_PAGE_LINES)?;
             if let Some(found) = page
@@ -272,7 +253,7 @@ pub(super) async fn previous_run(host: &Host, id: &ThreadId) -> StoreResult<Opti
     let mut pending = HashMap::<_, (_, Option<String>)>::new();
     let mut tools = HashMap::new();
     let mut warn = false;
-    scan_back(host, id, move |event| {
+    scan_back(host, id, u64::MAX, move |event| {
         let Some(event) = event else {
             return latest.take().map(|id| (id, warn));
         };
@@ -342,9 +323,9 @@ pub(super) async fn previous_run(host: &Host, id: &ThreadId) -> StoreResult<Opti
 }
 
 /// A completed parent's live wait may have consumed results before its last finish.
-async fn rewake_lost_wait_results(host: &Host, parent: &ThreadId, completed: bool) {
+async fn rewake_lost_wait_results(host: &Host, parent: &ThreadId, completed: bool, before: u64) {
     let mut after = Vec::new();
-    let Ok(Some(mut events)) = scan_back(host, parent, move |event| {
+    let Ok(Some(mut events)) = scan_back(host, parent, before, move |event| {
         let event = event?;
         if matches!(
             (&event, completed),

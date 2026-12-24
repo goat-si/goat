@@ -4,7 +4,7 @@ mod common;
 
 use common::*;
 use goat2_thread_store::contract::*;
-use goat2_thread_store::{Faults, Store, StoreError, testing};
+use goat2_thread_store::{Faults, Store, StoreError, StoreOptions, testing};
 
 fn failing_syncs(store: &Store, fail_log_syncs: bool) {
     testing::set_faults(
@@ -33,7 +33,7 @@ fn running() -> (tempfile::TempDir, Store, ThreadId) {
 }
 
 fn seqs(store: &Store, t: &ThreadId) -> Vec<u64> {
-    let lines = store.read(t, None).unwrap().lines;
+    let lines = store.read_after(t, 0).unwrap();
     lines.iter().map(|l| l.seq).collect()
 }
 
@@ -123,4 +123,63 @@ fn a_replaced_log_is_not_recovered() {
         store.append(&t, vec![input("i2", "x")]),
         Err(StoreError::CorruptLog { .. })
     ));
+}
+
+/// A compaction that stopped between its two renames is finished by the recovery. A check that
+/// fails right after that swap does not leave the thread's own new file looking like another's.
+#[test]
+fn an_interrupted_compaction_is_finished_by_the_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = |compact_bytes, stop_compaction_before_swap| {
+        let options = StoreOptions {
+            compact_bytes,
+            faults: Faults {
+                stop_compaction_before_swap,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        Store::open(dir.path(), options).unwrap().0
+    };
+    let store = open(4 * 1024, true);
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("io", "/w"))
+        .unwrap();
+    for n in 0..12 {
+        let run = full_run(&format!("r{n}"), &format!("i{n}"), &"x".repeat(900));
+        store.append(&t, run).unwrap();
+    }
+    testing::crash(store);
+    // The sealed segment appears under a store that is running, as its own compaction leaves it.
+    let folder = dir.path().join("threads/t");
+    let segment = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_str().unwrap().ends_with(".jsonl.zst"))
+        .expect("a sealed segment");
+    let aside = dir.path().join("aside");
+    std::fs::rename(&segment, &aside).unwrap();
+    let store = open(u64::MAX, false);
+    let before = seqs(&store, &t);
+    let hot = log_text(dir.path(), "t").len();
+    failing_syncs(&store, true);
+    assert!(store.append(&t, vec![input("lost", "x")]).is_err());
+    std::fs::rename(&aside, &segment).unwrap();
+    testing::set_faults(
+        &store,
+        Faults {
+            fail_tail_check: true,
+            ..Default::default()
+        },
+    );
+    assert!(matches!(store.recover_thread(&t), Err(StoreError::Io(_))));
+    assert!(
+        log_text(dir.path(), "t").len() < hot,
+        "the swap was finished"
+    );
+    failing_syncs(&store, false);
+    assert!(store.recover_thread(&t).unwrap().settled.is_none());
+    assert_eq!(seqs(&store, &t), before);
+    store.append(&t, vec![input("next", "x")]).unwrap();
 }

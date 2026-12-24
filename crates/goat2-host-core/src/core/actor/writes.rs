@@ -40,9 +40,16 @@ impl Actor {
         // Host-built lines with no caller to answer: the actor's own state has already moved on
         // (an engine event taken, a run ended), so a refused line leaves the log disagreeing with
         // it, and the fence is the safe stop for that as for a failed write.
-        self.host
-            .append(&self.id, events)
-            .map_err(|err| self.write_failed(&err, OnRefused::Fence))
+        let ends_run = events.iter().any(|e| matches!(e, LogEvent::RunFinished(_)));
+        let written = self.host.append(&self.id, events);
+        written
+            .map_err(|err| {
+                self.write_failed(&err, OnRefused::Fence);
+                // The run is over here but open in the log: only the fence's recovery settles it.
+                if ends_run {
+                    self.trip_fence();
+                }
+            })
             .ok()
     }
 
