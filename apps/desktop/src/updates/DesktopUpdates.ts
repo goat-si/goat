@@ -11,7 +11,7 @@ import { normalizeDesktopUpdateReleaseNotes, releaseNotesOfOfferedVersion } from
 import { isDesktopVersionTransitionAllowed, isNightlyDesktopVersion, resolveDefaultDesktopUpdateChannel, type DesktopUpdateChannel } from "./updateChannels.ts";
 import {
   buildBlockedInstallationDownloadPatch, buildBundleSwapResetPatch, buildDownloadReadyPatch,
-  buildDownloadStartPatch, buildRestartSnapshot, buildUnlinkedBundlePatch,
+  buildDownloadStartPatch, buildRefreshFailedPatch, buildRestartSnapshot, buildSwappingPatch, buildUnlinkedBundlePatch,
   isDownloadBlockedNoticeId, isRetryableUpdateErrorStatus, isSameHostCore, parseDownloadProgress, parseUpdateInfo, refreshRunningWork,
   relocalizeUpdateMessage, renderInstallationNotice, resolveInstallationNoticeId,
   type DesktopUpdateInstallPolicy, type DesktopUpdatesOptions, type InstallChoice,
@@ -684,6 +684,15 @@ export class DesktopUpdates {
     return "confirm";
   }
 
+  private installsByItself(force: boolean): boolean { return this.state.installPolicy === "restart-when-idle" || (force && this.state.installPolicy !== "paused"); }
+
+  /** The person's update window is open: installs without waiting for running work. True once that was tried, also when it failed. */
+  async installInWindow(): Promise<boolean> {
+    if (this.deferredVersion && this.deferredOrigin === "explicit") return false;
+    await this.performInstall({ interactive: false, deferOrigin: "policy", force: true });
+    return this.state.status === "relaunching" || this.state.errorContext === "install";
+  }
+
   private async performInstall({
     interactive,
     deferOrigin,
@@ -703,7 +712,7 @@ export class DesktopUpdates {
     if (!this.configured || this.disposed || this.action || (!isReadyUpdateStatus(this.state.status) && !fromConfirm && !fromRetryableError) || !version) {
       return this.result(false);
     }
-    if (!interactive && deferOrigin === "policy" && this.state.installPolicy !== "restart-when-idle") return this.result(false);
+    if (!interactive && deferOrigin === "policy" && !this.installsByItself(force)) return this.result(false);
     const automatic = !interactive && deferOrigin === "policy";
     if (automatic && this.isFailedInstallVersion(version)) {
       this.options.log?.("updates: not restarting on its own for " + version + ": its last install failed");
@@ -801,13 +810,8 @@ export class DesktopUpdates {
           if (error instanceof UpdateCheckTimeout) {
             this.clearRestartStallTimer();
             this.set({
-              ...before,
-              status: this.readyStatusName(),
-              restart: null,
-              installPolicy: this.state.installPolicy,
-              message: this.failureMessage(error, () => desktopText("updateRefreshFailed", { error: describeUpdateErrorCause(error) })),
-              errorContext: "install",
-              canRetry: true,
+              ...before, status: this.readyStatusName(), installPolicy: this.state.installPolicy,
+              ...buildRefreshFailedPatch(this.failureMessage(error, () => desktopText("updateRefreshFailed", { error: describeUpdateErrorCause(error) }))),
             });
             return this.result(true);
           }
@@ -875,7 +879,7 @@ export class DesktopUpdates {
 
       if (!(await recheckWork())) return this.result(true, false);
 
-      if (this.disposed || this.restartCancelled || (!interactive && deferOrigin === "policy" && this.state.installPolicy !== "restart-when-idle")) {
+      if (this.disposed || this.restartCancelled || (automatic && !this.installsByItself(force))) {
         this.clearRestartStallTimer();
         if (!this.restartCancelled) this.set({ ...this.state, status: this.readyStatusName(), restart: null });
         return this.result(true, false);
@@ -910,15 +914,10 @@ export class DesktopUpdates {
       }
       if (!recorded) await this.options.storage.writeInstallRecord(target, this.state.releaseNotes);
 
-      this.set({
-        ...this.state,
-        status: "restarting_swapping",
-        // A stall of the stop is no license to interrupt a swap an installer helper owns.
-        restart: this.state.restart ? { ...this.state.restart, stoppingStep: "swapping", ...(this.options.swapEscapeHatch === true ? {} : { stalled: false }) } : null,
-      });
+      this.set({ ...this.state, ...buildSwappingPatch(this.state.restart, this.options.swapEscapeHatch === true) });
 
       const outcome = await this.options.updater.quitAndInstall(
-        retained ? { preserveHost: retained } : automatic ? { automatic: true } : stopWork ? { force: true } : interactive ? undefined : { waited: true },
+        retained ? { preserveHost: retained } : automatic ? { automatic: true, ...(force ? { force } : {}) } : stopWork ? { force: true } : interactive ? undefined : { waited: true },
       );
       if (this.restartCancelled && outcome === undefined) return this.result(true);
       if (outcome !== undefined) {

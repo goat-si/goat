@@ -91,6 +91,13 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ProjectUpdateInput>(&mut files, "ProjectUpdateInput");
     schema_file::<HostFrame>(&mut files, "HostFrame");
     schema_file::<MeshCache>(&mut files, "MeshCache");
+    schema_file::<AutomaticUpdateWindow>(&mut files, "AutomaticUpdateWindow");
+    schema_file::<ThreadCleanupTarget>(&mut files, "ThreadCleanupTarget");
+    schema_file::<ThreadCleanupState>(&mut files, "ThreadCleanupState");
+    schema_file::<ThreadCleanupReason>(&mut files, "ThreadCleanupReason");
+    schema_file::<ThreadCleanupFolder>(&mut files, "ThreadCleanupFolder");
+    schema_file::<ThreadCleanupItem>(&mut files, "ThreadCleanupItem");
+    schema_file::<ThreadCleanupResult>(&mut files, "ThreadCleanupResult");
     schema_file::<StorageCleanupSettings>(&mut files, "StorageCleanupSettings");
     schema_file::<StorageCleanupReport>(&mut files, "StorageCleanupReport");
     schema_file::<StorageCleanupRun>(&mut files, "StorageCleanupRun");

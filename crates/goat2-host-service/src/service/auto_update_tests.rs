@@ -53,6 +53,7 @@ async fn one_server_updater_at_a_time_whoever_starts_it() {
         "goat2-v0.1.0",
         std::path::Path::new("/nonexistent/log"),
         0,
+        false,
     );
     assert!(started.err().unwrap().contains("still running"));
     drop(first);
@@ -245,6 +246,10 @@ struct FakeHost {
     home: Mutex<Option<Switches>>,
     replaces_server: bool,
     replacements: Mutex<Vec<String>>,
+    /// The update window's end, while one is open.
+    window: Mutex<Option<u64>>,
+    /// Until when each started server update may stop running threads.
+    stops_work: Mutex<Vec<Option<u64>>>,
     now: AtomicU64,
     /// A run slips in between the plan and the admission hold.
     run_slips_in: Mutex<bool>,
@@ -283,6 +288,8 @@ impl FakeHost {
             home: Mutex::new(None),
             replaces_server,
             replacements: Mutex::new(Vec::new()),
+            window: Mutex::new(None),
+            stops_work: Mutex::new(Vec::new()),
             now: AtomicU64::new(1_000_000),
             run_slips_in: Mutex::new(false),
             remote_busy: Mutex::new(HashMap::new()),
@@ -320,7 +327,19 @@ impl AutoUpdateHost for FakeHost {
     fn replaces_own_server(&self) -> bool {
         self.replaces_server
     }
-    fn start_server_replacement(&self, version: &str) -> Result<UpdaterWatch, String> {
+    fn update_window_end(&self) -> Option<u64> {
+        (*self.window.lock().unwrap()).filter(|end| self.now_ms() < *end)
+    }
+    fn hold_new_work_now(&self) -> Option<Box<dyn Send + Sync>> {
+        self.open_holds.fetch_add(1, Ordering::SeqCst);
+        Some(Box::new(HoldGuard(Arc::clone(&self.open_holds))))
+    }
+    fn start_server_replacement(
+        &self,
+        version: &str,
+        stop_work_until: Option<u64>,
+    ) -> Result<UpdaterWatch, String> {
+        self.stops_work.lock().unwrap().push(stop_work_until);
         // The real start blocks: systemd-run's confirmation, or on Windows schtasks and PowerShell
         // through task::ProcessRunner, which drives its own runtime and so cannot run on one.
         let blocking =
@@ -1793,4 +1812,259 @@ async fn stale_failed_three_times_clears_when_probed_version_catches_up() {
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["failures"], serde_json::json!({}));
     assert_eq!(saved["last"]["outcome"], serde_json::json!("up_to_date"));
+}
+
+/// #7237: a machine whose threads never stop takes its updates only inside the window its owner chose.
+#[tokio::test(start_paused = true)]
+async fn an_always_busy_machine_updates_only_inside_its_window() {
+    let fleet = busy_fleet();
+    let host = Arc::new(FakeHost::new(true));
+    *host.busy.lock().unwrap() = Some(4);
+    let runner = runner(&fleet, &host, None);
+
+    let outside = runner.run_round().await;
+    assert_eq!(
+        outside.detail.as_deref(),
+        Some("Waiting for 4 running threads to finish")
+    );
+    assert!(fleet.applied().is_empty() && host.replacements.lock().unwrap().is_empty());
+
+    let end = host.now_ms() + 3_600_000;
+    *host.window.lock().unwrap() = Some(end);
+    next_round(&host).await;
+    let inside = runner.run_round().await;
+    assert_eq!(
+        inside.outcome,
+        FleetAutoUpdateOutcome::Updating,
+        "{inside:?}"
+    );
+    assert_eq!(fleet.applied(), ["local:codex"]);
+    assert_eq!(*host.replacements.lock().unwrap(), ["0.5.0"]);
+    assert_eq!(
+        *host.stops_work.lock().unwrap(),
+        [Some(end)],
+        "never later than the window's end"
+    );
+}
+
+/// The installs before it can outlast the window. Then the server update does not stop anything.
+#[tokio::test(start_paused = true)]
+async fn a_window_that_closed_during_the_round_stops_no_thread() {
+    let fleet = busy_fleet();
+    fleet.hang.lock().unwrap().push("local:codex".into());
+    let host = Arc::new(FakeHost::new(true));
+    *host.busy.lock().unwrap() = Some(1);
+    *host.window.lock().unwrap() = Some(host.now_ms() + 60_000);
+    let runner = Arc::new(runner(&fleet, &host, None));
+    let round = tokio::spawn({
+        let runner = Arc::clone(&runner);
+        async move { runner.run_round().await }
+    });
+    fleet.started.notified().await;
+    host.later(120_000);
+    let state = round.await.unwrap();
+    assert_eq!(state.outcome, FleetAutoUpdateOutcome::Failed, "{state:?}");
+    assert!(host.replacements.lock().unwrap().is_empty());
+}
+
+/// A version that stopped the threads once and did not take waits for idle in every later window, also after
+/// the restart. An updater that ended without stopping anything may try again.
+#[tokio::test(start_paused = true)]
+async fn a_server_version_stops_running_threads_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auto-update.json");
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true)],
+        ..FakeFleet::default()
+    });
+    fleet
+        .servers
+        .lock()
+        .unwrap()
+        .insert("local".into(), server("0.4.0", "0.5.0"));
+    let host = Arc::new(FakeHost::new(true));
+    *host.busy.lock().unwrap() = Some(2);
+    *host.window.lock().unwrap() = Some(u64::MAX);
+
+    let first = runner(&fleet, &host, Some(path.clone()));
+    first.run_round().await;
+    assert_eq!(host.replacements.lock().unwrap().len(), 1);
+    // The same process is still here after the confirm time: nothing was stopped.
+    host.later(SERVER_CONFIRM_MS);
+    next_round(&host).await;
+    assert_eq!(
+        first.run_round().await.outcome,
+        FleetAutoUpdateOutcome::Failed
+    );
+    host.later(policy::MAX_BACKOFF_MS);
+    next_round(&host).await;
+    first.run_round().await;
+    assert_eq!(host.replacements.lock().unwrap().len(), 2, "tried again");
+
+    // Now the server restarted, on its old version.
+    let second = runner(&fleet, &host, Some(path));
+    host.later(SERVER_CONFIRM_MS);
+    next_round(&host).await;
+    assert_eq!(
+        second.run_round().await.outcome,
+        FleetAutoUpdateOutcome::Failed
+    );
+    host.later(policy::MAX_BACKOFF_MS);
+    next_round(&host).await;
+    let waits = second.run_round().await;
+    assert_eq!(waits.outcome, FleetAutoUpdateOutcome::Waiting, "{waits:?}");
+    assert_eq!(host.replacements.lock().unwrap().len(), 2);
+
+    // Idle when planned, but a run begins before new work is held: it still waits, and says so.
+    *host.busy.lock().unwrap() = Some(0);
+    *host.run_slips_in.lock().unwrap() = true;
+    next_round(&host).await;
+    let waits = second.run_round().await;
+    assert_eq!(waits.outcome, FleetAutoUpdateOutcome::Waiting, "{waits:?}");
+    assert_eq!(host.replacements.lock().unwrap().len(), 2);
+    *host.run_slips_in.lock().unwrap() = false;
+
+    next_round(&host).await;
+    second.run_round().await;
+    assert_eq!(*host.stops_work.lock().unwrap().last().unwrap(), None);
+    assert_eq!(
+        host.replacements.lock().unwrap().len(),
+        3,
+        "idle: it may run"
+    );
+}
+
+/// A download that outlasts the window every night says nothing about the version: it is never given up.
+#[tokio::test(start_paused = true)]
+async fn a_window_that_ends_too_early_is_no_failed_attempt() {
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true)],
+        ..FakeFleet::default()
+    });
+    fleet
+        .servers
+        .lock()
+        .unwrap()
+        .insert("local".into(), server("0.4.0", "0.5.0"));
+    let host = Arc::new(FakeHost::new(true));
+    *host.busy.lock().unwrap() = Some(2);
+    let runner = runner(&fleet, &host, None);
+    for night in 1..=policy::MAX_ATTEMPTS_PER_TARGET as usize + 1 {
+        *host.window.lock().unwrap() = Some(host.now_ms() + 600_000);
+        next_round(&host).await;
+        runner.run_round().await;
+        assert_eq!(host.replacements.lock().unwrap().len(), night);
+        host.later(SERVER_CONFIRM_MS);
+        next_round(&host).await;
+        let state = runner.run_round().await;
+        assert_eq!(state.outcome, FleetAutoUpdateOutcome::Waiting, "{state:?}");
+    }
+}
+
+/// OpenCodex was planned for an idle machine. A run that begins before new work is held keeps it running.
+#[tokio::test(start_paused = true)]
+async fn the_window_never_restarts_opencodex_under_a_run_that_just_began() {
+    let fleet = busy_fleet();
+    fleet.set_runtimes(
+        "local",
+        vec![
+            runtime("codex", None, "0.172.0", "0.174.0"),
+            runtime(
+                "opencodex",
+                Some(OpenCodexRole::Home),
+                "2.100.12",
+                "2.100.14",
+            ),
+        ],
+    );
+    let host = Arc::new(FakeHost::new(true));
+    *host.run_slips_in.lock().unwrap() = true;
+    *host.window.lock().unwrap() = Some(u64::MAX);
+    runner(&fleet, &host, None).run_round().await;
+    assert_eq!(fleet.applied(), ["local:codex"]);
+    assert_eq!(host.replacements.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn the_window_ends_on_the_minute_in_local_time() {
+    use chrono::{Local, TimeZone};
+    let at = |h, m, s| {
+        let local = Local.with_ymd_and_hms(2026, 12, 24, h, m, s).unwrap();
+        u64::try_from(local.timestamp_millis()).unwrap()
+    };
+    let window = goat2_contracts::AutomaticUpdateWindow::parse("04:00-05:00");
+    assert_eq!(window_end(window, at(4, 20, 30)), Some(at(5, 0, 0)));
+    assert_eq!(window_end(window, at(3, 59, 59)), None);
+    assert_eq!(window_end(window, at(5, 0, 0)), None);
+    assert_eq!(window_end(None, at(4, 20, 30)), None);
+}
+
+fn busy_fleet() -> Arc<FakeFleet> {
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true)],
+        ..FakeFleet::default()
+    });
+    fleet.set_runtimes("local", vec![runtime("codex", None, "0.172.0", "0.174.0")]);
+    fleet
+        .servers
+        .lock()
+        .unwrap()
+        .insert("local".into(), server("0.4.0", "0.5.0"));
+    fleet
+}
+
+/// Every machine appears once, by its own published state, and one that published none is left out.
+#[test]
+fn each_checked_machine_reports_its_own_automatic_updates() {
+    let state = |detail: &str| {
+        state(
+            Switches {
+                runtimes: true,
+                servers: true,
+            },
+            None,
+            FleetAutoUpdateOutcome::Waiting,
+            Some(detail.into()),
+            1,
+            None,
+        )
+    };
+    let runtime = |id: &str, host: &str, runtime: &str| {
+        serde_json::json!({
+            "id": id, "host": host, "machineLabel": host, "runtime": runtime, "kind": "provider_cli",
+            "openCodexRole": null, "updateAvailable": false, "selectable": false,
+        })
+    };
+    let server = |id: &str, host: &str, kind: &str| {
+        serde_json::json!({
+            "id": id, "host": host, "machineLabel": host, "platform": "linux-x64", "isLocal": false,
+            "kind": kind, "updateAvailable": false, "selectable": false,
+        })
+    };
+    let check: goat2_contracts::FleetUpdateCheckResult = serde_json::from_value(serde_json::json!({
+        "checkedAt": "2026-12-24T00:00:00Z", "checkingMore": false,
+        "runtimes": [
+            runtime("local:codex", "local", "codex"), runtime("a:codex", "mac-a", "codex"),
+            runtime("a:claude", "mac-a", "claude"),
+        ],
+        "appAndServers": [
+            server("b:server", "mac-b", "host_server"), server("c:desktop", "mac-c", "desktop_app"),
+        ],
+    }))
+    .unwrap();
+    let states = fleet_states(&check, Some(state("own")), |id| {
+        (id != "c").then(|| state(&format!("published by {id}")))
+    });
+    let said: Vec<_> = states
+        .iter()
+        .map(|s| (s.host.as_str(), s.state.detail.as_deref().unwrap()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("local", "own"),
+            ("mac-a", "published by a"),
+            ("mac-b", "published by b")
+        ]
+    );
 }

@@ -332,6 +332,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     runningWork: runningWorkAdapterRef,
     // An automatic update quits only after this computer has been idle a while (updatePresence.ts).
     presence: { awaySeconds: () => powerMonitor.getSystemIdleTime() },
+    updateWindowDate: () => m.openWindowDate(m.readUpdateWindow(deps.dataDir), new Date()),
     ipcMain,
     isTrustedInvoke: trustedInvoke,
     getBroadcastTargets: appUpdateTargets,
@@ -378,6 +379,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
         log,
       }),
     quitApp: () => app.quit(),
+    quitLimit: m.createUpdateQuitLimit({ exitApp: () => app.exit(0), log }),
     // Windows & Unix: wait for the host this app started (or owns inside the app bundle).
     hostProcessId: () => (supervisor.state.mode === "owned" ? supervisor.state.pid : null),
     hostHandoff: {
@@ -389,7 +391,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
         return compatibleHostForStagedApp({ stagedPath, platform: process.platform, dataDir, expectedPid, targetVersion });
       },
       release: (identity: { pid: number; instance: string }) => supervisor.releaseForUpdate(identity),
-      stop: (version: string, force: boolean) => supervisor.stopForUpdate(version, force),
+      stop: (version: string, force: boolean, unattended: boolean) => supervisor.stopForUpdate(version, force, unattended),
       resume: () => supervisor.resumeAfterUpdateStop(),
     },
     hostCore: {

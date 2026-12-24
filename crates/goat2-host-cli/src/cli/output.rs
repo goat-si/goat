@@ -213,7 +213,7 @@ fn format_human(outcome: &CliOutcome, command: Option<&CliCommand>) -> CliOutput
 
 fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
     match command {
-        Some(CliCommand::ThreadWait(_)) => {
+        Some(CliCommand::ThreadWait(_) | CliCommand::ThreadDeleteFinished(_)) => {
             let thread_id = value.get("threadId").and_then(Value::as_str).unwrap_or("-");
             let outcome = value
                 .get("outcome")

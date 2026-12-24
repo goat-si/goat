@@ -1,6 +1,8 @@
 //! Planning a cleanup on this host: which managed worktrees the rules reach (v1 `cleanWorktrees`'s
 //! decision part), from the host's cards, live threads, other GOAT homes and merged pull requests.
 
+use std::collections::HashSet;
+
 use super::*;
 
 /// Plans every managed linked worktree in `facts` (v1 `cleanWorktrees`'s decision part) without
@@ -39,6 +41,11 @@ pub(crate) async fn plan_facts(
         })
         .map(|f| f.entry.path.clone())
         .collect();
+    let restorable = if ownerless_paths.is_empty() {
+        Some(Default::default())
+    } else {
+        restorable_folders(host.options().data_dir.clone(), now).await
+    };
     let ages = folder_ages(ownerless_paths, now).await;
     // v1 rankWorktrees: newest activity first; a worktree no thread uses ranks by its folder's age.
     let mut ranked: Vec<(PathBuf, i64)> = candidates
@@ -208,6 +215,10 @@ pub(crate) async fn plan_facts(
                 owner,
                 reason,
                 no_rule: no_rule(),
+                restorable: owners.is_empty()
+                    && restorable.as_ref().is_none_or(|folders| {
+                        folders.contains(&super::super::inventory::real(path))
+                    }),
             }))),
         }
     }
@@ -266,6 +277,27 @@ pub(crate) async fn plan_facts(
             Slot::Pending(_) => checked.next(),
         })
         .collect()
+}
+
+/// The folders of deleted threads that can still be restored. None: the receipts could not be read, so any
+/// folder may belong to one.
+async fn restorable_folders(data_dir: PathBuf, now: i64) -> Option<HashSet<PathBuf>> {
+    use goat2_host_ports::thread_actions::{is_receipt_expired, read_delete_receipts};
+    let read = tokio::task::spawn_blocking(move || {
+        let receipts = read_delete_receipts(&data_dir)
+            .inspect_err(|error| tracing::warn!(%error, "delete receipts not read"))
+            .ok()?;
+        let open = receipts
+            .into_iter()
+            .filter(|r| r.restored_at.is_none() && !is_receipt_expired(r, now));
+        let folders = open.filter_map(|r| r.worktree_path);
+        Some(
+            folders
+                .map(|path| super::super::inventory::real(std::path::Path::new(&path)))
+                .collect(),
+        )
+    });
+    read.await.ok().flatten()
 }
 
 /// Plans every managed linked worktree of the projects' repositories (v1 `cleanWorktrees`'s

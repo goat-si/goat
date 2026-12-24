@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "enum": [
+        "deletable",
+        "unsaved",
+        "kept",
+        "deleted",
+        "failed",
+        "not_reached"
+      ],
+      "type": "string"
+    },
+    {
+      "type": "string"
+    }
+  ],
+  "title": "ThreadCleanupState"
+}

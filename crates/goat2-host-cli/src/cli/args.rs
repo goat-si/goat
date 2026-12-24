@@ -48,8 +48,8 @@ use service::*;
 use slot::*;
 pub use storage::StorageCommand;
 use storage::*;
-pub use thread::ThreadWaitArgs;
 use thread::*;
+pub use thread::{ThreadDeleteFinishedArgs, ThreadWaitArgs};
 pub use uninstall::UninstallArgs;
 use uninstall::*;
 /// Top-level usage text printed for `-h` / `--help`.
@@ -163,6 +163,7 @@ Commands:
   dispatch <message> [--title <text>] [--cwd <dir>] [--host <machine>] [--agent <name>] [--session <id>] [--key <id>]    (starts a thread as the client whose token is in GOAT_CLIENT_TOKEN)
   wait <thread_id> [--timeout <secs>] [--after-seq <n>] [--stream]
   thread wait <thread_id> [--timeout <secs>] [--after-seq <n>] [--stream]
+  thread delete-finished <thread_id> [--include-unsaved] [--yes]    (lists the finished threads below it, deletes them with --yes)
   board status <board_id> [--machine <node_id_or_name>]
   board watch <board_id> [--machine <node_id_or_name>] [--after-seq <n>] [--timeout <secs>]
   board wake <board_id> [--member <id_or_alias>] [--urgent] [--machine <node_id_or_name>]
@@ -514,6 +515,7 @@ pub enum CliCommand {
     ThreadWait(ThreadWaitArgs),
     /// `goat2 dispatch`: a thread started by a client outside GOAT.
     Dispatch(crate::cli::domains::dispatch_cmd::DispatchCli),
+    ThreadDeleteFinished(ThreadDeleteFinishedArgs),
     Board(BoardCommand),
     Doctor(DoctorCommand),
     Storage(StorageCommand),

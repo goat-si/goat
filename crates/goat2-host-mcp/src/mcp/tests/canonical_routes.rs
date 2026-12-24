@@ -373,6 +373,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "project.clone"
                 | "project.delete"
                 | "thread.delete"
+                | "thread.delete_finished"
                 | "thread.diff"
                 | "thread.set_model"
                 | "queue.promote_to_steer" => {

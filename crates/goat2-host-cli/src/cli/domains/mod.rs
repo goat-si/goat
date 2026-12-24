@@ -23,5 +23,6 @@ mod sign_in;
 mod sign_in_page;
 pub mod ssh_cmd;
 pub mod storage_cmd;
+pub mod thread_cleanup_cmd;
 pub mod voters_cmd;
 pub mod wait_cmd;

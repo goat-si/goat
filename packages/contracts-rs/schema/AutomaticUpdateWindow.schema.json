@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Minutes of the day in the machine's own local time. The end is not part of it, and one before\nthe start is on the next day.",
+  "properties": {
+    "endMinute": {
+      "format": "uint16",
+      "maximum": 1439,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "startMinute": {
+      "format": "uint16",
+      "maximum": 1439,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "startMinute",
+    "endMinute"
+  ],
+  "title": "AutomaticUpdateWindow",
+  "type": "object"
+}

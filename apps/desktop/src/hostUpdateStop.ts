@@ -11,6 +11,8 @@ export interface UpdateStopRequest {
   /** Release tag of the version the app updates to. */
   readonly target: string;
   readonly force: boolean;
+  /** Nobody watches: the host refuses a forced stop while it installs something. */
+  readonly unattended: boolean;
   readonly attachedPid: () => number | null;
   /** A lookup for a running host is under way: not attached now does not mean that none runs. */
   readonly looking: () => boolean;
@@ -23,20 +25,20 @@ export interface UpdateStopRequest {
 }
 
 export async function stopHostForUpdate(request: UpdateStopRequest): Promise<HostStopResult> {
-  const { options: { dataDir }, owned, target, force, stillOurs } = request;
+  const { options: { dataDir }, owned, target, force, unattended, stillOurs } = request;
   for (let look = 0; look < 100 && request.looking(); look += 1) await sleep(100);
   if (request.looking()) return { kind: "refused", reason: "the host changed meanwhile." };
   if (request.attachedPid() !== null) return stopAttached(request);
   if (owned === null || dataDir === undefined) return { kind: "none" };
-  const result = await stopOwned({ dataDir, ...owned, target, force, stillOurs });
+  const result = await stopOwned({ dataDir, ...owned, target, force, unattended, stillOurs });
   if (result.kind === "stopped") request.accepted(false);
   return result;
 }
 
 async function stopAttached(request: UpdateStopRequest): Promise<HostStopResult> {
-  const { options, ownerId, target, force, attachedPid, attachedWork } = request;
+  const { options, ownerId, target, force, unattended, attachedPid, attachedWork } = request;
   const stopRequest = {
-    dataDir: options.dataDir ?? "", ownerId, force, attachedPid,
+    dataDir: options.dataDir ?? "", ownerId, force, unattended, attachedPid,
     replacementFor: (running: string) => updateReplacement(running, target),
   };
   let stop = await requestAttachedStop(stopRequest);
@@ -68,6 +70,7 @@ async function stopOwned(owned: {
   readonly token: string | null;
   readonly target: string;
   readonly force: boolean;
+  readonly unattended: boolean;
   readonly stillOurs: () => boolean;
 }): Promise<HostStopResult> {
   const refused = (reason: string): HostStopResult => ({ kind: "refused", reason });
@@ -84,5 +87,5 @@ async function stopOwned(owned: {
     if (health?.version !== record.version) return refused("the server on its port does not report the start its records name.");
   }
   if (!owned.stillOurs()) return refused("the host changed meanwhile.");
-  return sendStop(record, replacement, owned.force);
+  return sendStop(record, replacement, owned.force, owned.unattended);
 }

@@ -7,6 +7,7 @@ import type { FileUpdateStorage } from "./FileUpdateStorage.ts";
 import type { DetectedUpdateEnvironment } from "./detectUpdateEnvironment.ts";
 import type { DesktopUpdateChannel } from "./updateChannels.ts";
 import type { PresencePort } from "./updatePresence.ts";
+import type { UpdateQuitLimit } from "./updateQuitLimit.ts";
 import type { UpdateHostIdentity } from "./UpdaterPort.ts";
 import type { UpdateFetch } from "./updateFetch.ts";
 import type { HostStopResult, ReplaceOutcome } from "../hostSupervisorContract.ts";
@@ -72,6 +73,8 @@ export interface CreateDesktopUpdaterBackendOptions<
   /** Escape hatch: forces immediate quit & relaunch on stalled restart or unlinked bundle. */
   readonly forceQuitAndRelaunch?: () => Promise<void> | void;
   readonly quitApp: () => void;
+  /** Ends the app when the quit of an unattended update hangs. */
+  readonly quitLimit?: UpdateQuitLimit;
   /**
    * Programs the in-place updater runs (ditto, hdiutil, plutil, codesign, tar) and the detached swap helper.
    * Defaults to the real argv-only execFile/spawn; tests inject fakes.
@@ -91,8 +94,8 @@ export interface CreateDesktopUpdaterBackendOptions<
     currentPid(): number | null;
     compatible(stagedPath: string, targetVersion: string, expectedPid: number): Promise<UpdateHostIdentity | null>;
     release(identity: UpdateHostIdentity): Promise<boolean>;
-    /** Stops the host for a full update. Without force the host itself decides idle. */
-    stop(targetVersion: string, force: boolean): Promise<HostStopResult>;
+    /** Stops the host for a full update. Without force the host itself decides idle. Unattended: it refuses while it installs something. */
+    stop(targetVersion: string, force: boolean, unattended: boolean): Promise<HostStopResult>;
     /** The update did not go on after the stop: the app stays open and needs its host again. */
     resume(): Promise<void>;
   };
@@ -108,6 +111,8 @@ export interface CreateDesktopUpdaterBackendOptions<
    * they have been away AUTO_RESTART_AWAY_SECONDS, checked again right before the swap helper takes over.
    */
   readonly presence?: PresencePort;
+  /** The date the update window that is open now began on (updateWindow.ts), or null while there is none. */
+  readonly updateWindowDate?: () => string | null;
   readonly log?: (line: string) => void;
 }
 

@@ -8,10 +8,17 @@ use goat2_host_testkit as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goat2_contracts::{ClientFrame, ModelSelection, ThreadKind};
+use goat2_contracts::{
+    ClientFrame, FleetRuntimeUpdateEntry, FleetServerUpdateEntry, ModelSelection, OpenCodexRole,
+    ThreadKind,
+};
 use goat2_host::api::WsHost;
 use goat2_host::config::{EngineChoice, HostConfig};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
+use goat2_host::service::fleet_updater::{
+    ApplyStepOutcome, FleetBackend, FleetTarget, FleetUpdater, RuntimeProbeSnapshot,
+    ServerProbeSnapshot,
+};
 
 fn cfg(dir: &std::path::Path) -> HostConfig {
     HostConfig {
@@ -194,4 +201,129 @@ async fn stop_if_idle_needs_the_token_refuses_busy_and_detached_hosts_and_stops_
     assert_eq!(status, 200, "{body}");
     assert!(detached.lifecycle.stopping());
     detached.shutdown().await;
+}
+
+/// #7237: an install a person or an agent started from the provider list is no less an install.
+#[tokio::test]
+async fn an_unattended_stop_waits_for_a_provider_install_and_admits_no_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeEngine::new(FakeScript::default()));
+    let installing = |phase: &str| -> goat2_contracts::ProviderInstallState {
+        serde_json::from_value(serde_json::json!({
+            "driver": "codex", "operationId": "op-1", "phase": phase, "downloadedBytes": 0,
+            "totalBytes": null, "version": "0.169.0", "installedVersion": null, "canRemove": false,
+            "message": null
+        }))
+        .unwrap()
+    };
+    fake.set_provider_setup(None, Some(installing("downloading")));
+    let running = goat2_host::server::start_with_engine(cfg(dir.path()), Some(fake.clone()))
+        .await
+        .unwrap();
+    let providers = Arc::clone(running.host.providers_service());
+    let install = |key: &str| {
+        running.host.command(ClientFrame::ProviderInstallStart {
+            req_id: key.into(),
+            client_request_id: key.into(),
+            instance_id: "codex".into(),
+            machine: None,
+        })
+    };
+    install("first").await.unwrap();
+    assert!(!providers.close_installs(|| true));
+
+    fake.install_updates()
+        .unwrap()
+        .send(installing("succeeded"))
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while !providers.close_installs(|| true) {
+        // discipline-allow: test-wall-clock bounds the poll below at 10 s, no timing is asserted
+        assert!(Instant::now() < end, "the install never ended");
+        // discipline-allow: test-fixed-sleep bounded poll of host state (10 s cap), no child output read
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let refused = install("second").await.unwrap_err();
+    assert!(
+        refused.message.contains("stopping for its own update"),
+        "{refused:?}"
+    );
+    running.shutdown().await;
+}
+
+/// Installs something until told otherwise.
+#[derive(Default)]
+struct Installing(std::sync::atomic::AtomicBool);
+
+#[async_trait::async_trait]
+impl FleetBackend for Installing {
+    fn close_installs(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    async fn discover_targets(&self, _: Option<&[String]>) -> Vec<FleetTarget> {
+        Vec::new()
+    }
+    async fn probe_server(&self, _: &FleetTarget) -> Result<Vec<ServerProbeSnapshot>, String> {
+        Ok(Vec::new())
+    }
+    async fn probe_runtimes(&self, _: &FleetTarget) -> Result<Vec<RuntimeProbeSnapshot>, String> {
+        Ok(Vec::new())
+    }
+    async fn apply_server_update(
+        &self,
+        _: &FleetTarget,
+        _: &FleetServerUpdateEntry,
+    ) -> Result<ApplyStepOutcome, String> {
+        Err("unused".into())
+    }
+    async fn apply_runtime_update(
+        &self,
+        _: &FleetTarget,
+        _: &FleetRuntimeUpdateEntry,
+    ) -> Result<ApplyStepOutcome, String> {
+        Err("unused".into())
+    }
+    async fn sync_opencodex(&self, _: &FleetTarget, _: OpenCodexRole) -> Result<u32, String> {
+        Err("unused".into())
+    }
+}
+
+/// #7237: the app and this host both update themselves inside the window. The app's forced stop waits for an
+/// installer when nobody watches. A person's own stop never does.
+#[tokio::test]
+async fn an_unattended_stop_waits_for_an_installer() {
+    let dir = tempfile::tempdir().unwrap();
+    let running = goat2_host::server::start_with_engine(
+        cfg(dir.path()),
+        Some(Arc::new(FakeEngine::new(FakeScript::default()))),
+    )
+    .await
+    .unwrap();
+    let installs = Arc::new(Installing::default());
+    running
+        .host
+        .set_fleet_updater(Arc::new(FleetUpdater::new(installs.clone())));
+    let port = running.ready.port;
+    let stop = async |unattended: bool| {
+        let mut request = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/lifecycle/stop"))
+            .bearer_auth("ui-secret");
+        if unattended {
+            request = request.header("x-goat-unattended", "1");
+        }
+        let response = request.send().await.unwrap();
+        (
+            response.status().as_u16(),
+            response.json::<serde_json::Value>().await.unwrap(),
+        )
+    };
+    assert_eq!(
+        stop(true).await,
+        (409, serde_json::json!({"refused": "installing"}))
+    );
+    installs.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(stop(true).await.0, 200);
+    installs.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(stop(false).await.0, 200);
+    running.shutdown().await;
 }

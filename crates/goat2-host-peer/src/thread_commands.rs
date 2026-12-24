@@ -40,6 +40,8 @@ pub enum ThreadCommandKind {
     /// offload_thread: `ui_thread_control.offload/1`; the owner also needs ManageThreads, since a
     /// move stops and archives the thread there.
     Offload,
+    /// delete_finished_threads: `ui_thread_control.delete_finished/1`, with ManageThreads like a delete.
+    DeleteFinished,
     /// Person merge and fresh memory receipt reads.
     MergeReceipts,
     /// approve_worktree_script: `ui_thread_control.worktree_scripts/1`; the owner also needs the
@@ -53,6 +55,17 @@ pub enum ThreadCommandKind {
     Branch,
 }
 
+impl ThreadCommandKind {
+    /// The capability an owner names for a kind that has no flag of its own on the peer client.
+    pub fn capability(self) -> Option<&'static str> {
+        match self {
+            Self::Offload => Some(crate::peer::MESH_CAP_UI_OFFLOAD),
+            Self::DeleteFinished => Some(crate::peer::MESH_CAP_UI_DELETE_FINISHED),
+            _ => None,
+        }
+    }
+}
+
 /// Person controls that also require ManageThreads on the owner, before receipt lookup.
 pub fn requires_manage_threads(frame: &ClientFrame) -> bool {
     matches!(
@@ -62,6 +75,7 @@ pub fn requires_manage_threads(frame: &ClientFrame) -> bool {
             | ClientFrame::SetThreadParent { .. }
             | ClientFrame::RemoveWorktree { .. }
             | ClientFrame::OffloadThread { .. }
+            | ClientFrame::DeleteFinishedThreads { .. }
             | ClientFrame::ApproveWorktreeScript { .. }
     )
 }
@@ -127,6 +141,9 @@ macro_rules! forwarded {
                 $body(ThreadCommandKind::RemoveWorktree)
             }
             ClientFrame::OffloadThread { machine: $bind, .. } => $body(ThreadCommandKind::Offload),
+            ClientFrame::DeleteFinishedThreads { machine: $bind, .. } => {
+                $body(ThreadCommandKind::DeleteFinished)
+            }
             ClientFrame::ApproveWorktreeScript { machine: $bind, .. } => {
                 $body(ThreadCommandKind::WorktreeScript)
             }
@@ -268,6 +285,10 @@ mod tests {
             (
                 serde_json::json!({"type":"change_thread_workspace","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"workspaceStrategy":{"type":"root"}}),
                 ThreadCommandKind::Workspace,
+            ),
+            (
+                serde_json::json!({"type":"delete_finished_threads","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"threads":[{"threadId":"a","seq":3}],"includeUnsaved":true}),
+                ThreadCommandKind::DeleteFinished,
             ),
             (
                 serde_json::json!({"type":"offload_thread","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"sourceNodeId":"mbp-hub"}),

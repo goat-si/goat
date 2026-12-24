@@ -450,6 +450,7 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_thread_configure",
     "goat_thread_create_many",
     "goat_thread_delete",
+    "goat_thread_delete_finished",
     "goat_thread_diff",
     "goat_thread_force_stop",
     "goat_thread_fork",

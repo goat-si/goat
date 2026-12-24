@@ -162,6 +162,7 @@ import type { SubagentActivity } from "./SubagentActivity.ts";
 import type { TailnetPeerList } from "./TailnetPeerList.ts";
 import type { TeamRoutinesListResult } from "./TeamRoutinesListResult.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
+import type { ThreadCleanupResult } from "./ThreadCleanupResult.ts";
 import type { ThreadDeleteReceipt } from "./ThreadDeleteReceipt.ts";
 import type { ThreadForceStopResult } from "./ThreadForceStopResult.ts";
 import type { ThreadGroup } from "./ThreadGroup.ts";
@@ -834,6 +835,10 @@ boardAction?: BoardWsActionResult,
  * Result of patch_provider_accounts: the driver's account settings right after the edit.
  */
 providerAccounts?: ProviderAccounts,
+/**
+ * Result of `delete_finished_threads`.
+ */
+threadCleanup?: ThreadCleanupResult,
 /**
  * Result of `offload_thread`.
  */

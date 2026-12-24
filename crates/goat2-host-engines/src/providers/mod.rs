@@ -498,6 +498,8 @@ pub struct Providers {
     /// Installs this host runs with a vendor's installer for drivers that do not install
     /// themselves ([install_recipes]).
     recipe_installs: Arc<install_recipes::RecipeInstalls>,
+    /// Set once the host stops with nobody watching: no install starts after that. Held while one starts.
+    installs_closed: tokio::sync::Mutex<bool>,
     /// Serializes per-flow auth-barrier acquisition and release so concurrent responses cannot
     /// bypass an in-progress session stop.
     auth_barrier_gate: tokio::sync::Mutex<()>,
@@ -681,6 +683,7 @@ impl Providers {
             routes: Mutex::new(routes::RouteTable::default()),
             routes_version: watch::channel(0).0,
             recipe_installs: Arc::default(),
+            installs_closed: Default::default(),
             auth_barrier_gate: tokio::sync::Mutex::new(()),
             install_recipes_enabled: std::sync::atomic::AtomicBool::new(false),
         }

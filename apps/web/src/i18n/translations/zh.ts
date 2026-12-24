@@ -167,6 +167,7 @@ import ns_terminals from "./zh/terminals.json";
 import ns_themeGuard from "./zh/themeGuard.json";
 import ns_themeStudio from "./zh/themeStudio.json";
 import ns_thread from "./zh/thread.json";
+import ns_threadCleanup from "./zh/threadCleanup.json";
 import ns_threadDelete from "./zh/threadDelete.json";
 import ns_threadMenu from "./zh/threadMenu.json";
 import ns_threadPr from "./zh/threadPr.json";
@@ -355,6 +356,7 @@ const catalog = {
   ...ns_themeGuard,
   ...ns_themeStudio,
   ...ns_thread,
+  ...ns_threadCleanup,
   ...ns_threadDelete,
   ...ns_threadMenu,
   ...ns_threadPr,

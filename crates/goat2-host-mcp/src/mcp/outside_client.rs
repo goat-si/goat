@@ -84,6 +84,7 @@ pub(crate) fn check_outside_client_policy(
             | "thread.fork"
             | "thread.merge_back"
             | "thread.delete"
+            | "thread.delete_finished"
             | "thread.diff"
             | "thread.send_attachments"
             | "terminal.list"

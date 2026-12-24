@@ -2091,6 +2091,7 @@
   "src/sidebar/SidebarSearchResults.tsx",
   "src/sidebar/SoftDeletedThreadsShelf.test.tsx",
   "src/sidebar/SoftDeletedThreadsShelf.tsx",
+  "src/sidebar/ThreadCleanupDialog.tsx",
   "src/sidebar/ThreadParentPicker.tsx",
   "src/sidebar/ThreadSidebarGroupedViews.tsx",
   "src/sidebar/ThreadSidebarHeader.test.tsx",
