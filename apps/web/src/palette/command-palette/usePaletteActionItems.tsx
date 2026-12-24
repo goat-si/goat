@@ -258,7 +258,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
         kind: "action",
         value: "action:new-thread",
         searchTerms: ["new thread", "chat", "create", "draft"],
-        title: webRich(webT("palette.newThreadInProject"), {
+        title: webRich(tr("palette.newThreadInProject"), {
           project: <span className="font-semibold">{activeProjectTitle}</span>,
         }),
         searchTitle: tr("palette.newThreadInProject", { project: activeProjectTitle }),
