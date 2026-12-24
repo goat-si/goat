@@ -554,18 +554,15 @@ impl Actor {
                     let mut spec = spec;
                     spec.provider_catalog_epoch = provider_catalog_epoch;
                     let has_goat_tools = !spec.mcp.url.is_empty();
-                    // Runs beside the skill and memory work below; a failed check only leaves the
-                    // `- Images` rule out. Plan mode refuses `media.*`, so it is not named there.
+                    // Runs beside the skill and memory work below. A session started in Plan mode is
+                    // told too: its instructions stay when it leaves Plan, and a call before that
+                    // is refused with the reason.
                     let image_tools = host
                         .inner
                         .opts
                         .image_tools
                         .clone()
-                        .filter(|_| {
-                            let card = host.inner.store.card(&spec.thread_id);
-                            has_goat_tools
-                                && card.is_some_and(|c| !host.supplied_card_in_plan_mode(&c))
-                        })
+                        .filter(|_| has_goat_tools)
                         .map(|ready| {
                             let assets = host.inner.files.assets().clone();
                             let data_dir = host.inner.opts.data_dir.clone();
@@ -818,7 +815,10 @@ impl Actor {
                         artifacts: has_skill("artifacts"),
                         artifacts_skill_path: session_skills.artifacts_skill_path.clone(),
                         images: match image_tools {
-                            Some(ready) => ready.await.ok().flatten(),
+                            Some(ready) => ready.await.unwrap_or_else(|error| {
+                                tracing::warn!(thread = %spec.thread_id, %error, "image readiness check failed; the session gets no image rule");
+                                None
+                            }),
                             None => None,
                         },
                         memory_block,

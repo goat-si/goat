@@ -42,10 +42,9 @@ Baseline `origin/goat2` `b0c18a7b072`, 2026-12-24.
    its own 2 s limit inside the 2.4 s ceiling, so a slow CLI does not hide another one, and API key routes are always named.
    The 15 s cache means `tools/list` does not pay for the check again. There is no second "last known" state.
 4. **Wiring** (goat2-host-core `actor/permit.rs`). Spawn the port's future at the top of session preparation, beside
-   skill and memory gathering, and await it where the context is built. Skipped without GOAT tools and for a thread in Plan
-   mode, which refuses `media.*`. No new dependency, `Inner` field or lock.
+   skill and memory gathering, and await it where the context is built. Skipped without GOAT tools. No new dependency, `Inner` field or lock.
 5. **Prompt budget**. Pay for the new literals inside `instructions.rs`: merge duplicated literals (child work,
-   about GOAT, artifact and pull request path lists) and shorten two artifact sentences without dropping a rule. Merging
+   about GOAT, artifact and pull request path lists) and shorten one artifact clause without dropping a rule. Merging
    literals lowers the ratchet count and leaves the rendered prompt the same size, so the rendered prompt still grows by the
    new lines on hosts with a ready image route. `prompt_budget.json` records that growth in the antigravity profile.
    All new text stays in the measured `instructions.rs`. `scripts/ratchets.json` stays unchanged.
@@ -83,23 +82,50 @@ goat2-host-mcp-catalog, goat2-host-core; `cargo test -p goat2-host --test sessio
 - Plan audit round 2: APPROVE, 0 P0, 0 P1, 3 P2, all taken. The facade installs the port only with a real engine, a check that
   panics leaves the rule out and the session starts, and a hung CLI beside a signed-in one has a test.
 - goat2-host-mcp gains a dev-dependency on the internal goat2-host-store, for a real `AssetService` in the readiness test.
+- Code review round 1 (independent Opus 5.6 high, on `4be8730bd1`): APPROVE, 0 P0, 0 P1, 5 P2. Taken: the
+  install is one tested function (real engine only), a failed check is logged, the artifact text got "worth revising" back,
+  and the Plan mode condition is gone because a session's instructions stay when it leaves Plan mode while `media.*` already refuses
+  there with a reason. Start delay measured on one Linux host with `codex` and `agy` installed: 329 ms for a cold check, 0 ms from the
+  cache, beside the skill and memory work. `grok` was not installed there.
 
 ## Result
 Rendered lines of an Antigravity session with an OpenAI key and a signed-in Codex CLI:
 
 ```text
 - Images, when asked: `media.generate_image`/`media.edit_image` via openai:gpt-image-2.6-sunburst (also codex_cli); keep `provider` auto for `transparentBackground`, `referenceImages` (i2i), `outputPath` (workspace).
-- Antigravity: prefer these to the `image-generator` subagent (JPG only) for transparent PNGs, reference-image edits, saving to a workspace path.
+- Antigravity: prefer these to the `image-generator` subagent (JPG only) for transparent PNGs, reference-image edits or saving to a workspace path.
 ```
 
 | Measure | Before | After | Limit |
 |---|---|---|---|
-| prompt-budget ratchet (B) | 15,099 | 15,125 | 15,129 |
+| prompt-budget ratchet (B) | 15,099 | 15,123 | 15,129 |
 | codex profile, no image route (B) | 5,167 | 5,167 | |
-| antigravity profile, one image route from now on (B) | 5,375 | 5,721 | |
+| antigravity profile, one image route from now on (B) | 5,375 | 5,723 | |
 | bot profile (B) | 4,940 | 4,943 | |
 | host-core-src-lines | 87,190 | 87,232 | 88,000 |
 
 The unchanged codex profile shows that merging the literals did not change its text. Three rarely rendered variants do
 change wording without losing a rule: a surface that lists only `thread.start` says "same-provider foreground work without model
-options", a bot without `provider.list` says "check selection", and bots read "late or prefixed".
+options", a bot without `provider.list` says "check selection", and bots read "late or prefixed". The artifact section's retry clause
+reads "(same one on retry)".
+
+## Active Branches/SHAs
+| Branch | Scope | Tip |
+|---|---|---|
+| `goat/5bbf3166` | this change | see the pull request |
+
+## Verification Proofs
+Red first: 7 tests failed on the unwired code (2 Common paths, 1 readiness, 4 rule text), then the host test failed at the
+missing `- Images` line before `permit.rs` was wired. After the change:
+
+- `cargo test` goat2-host-media-gen 85, goat2-host-ports 642, goat2-host-core 728 (2 ignored), goat2-host lib 60 (2 ignored),
+  `session_instructions` 10, `mcp_schedule` 12, `artifacts_mcp` and `memory_injection`: pass.
+- goat2-host-mcp: 387 pass with an empty private `/tmp`. Three existing tests use `/tmp/x` as a path that does not exist and fail on a
+  machine where another job left that file; they failed the same way before this change.
+- A one-off run of the real check on that host named the signed-in `antigravity_cli` route, without transparency.
+
+NOT RUN: a live Antigravity model turn that picks the tool, a paid image generation, `cargo test --workspace`, the other goat2-host
+integration tests, macOS and Windows.
+
+## Open Gaps
+- Three goat2-host-mcp tests depend on `/tmp/x` being absent (`outbound_upload_guard`, `slack_tiers`). Not changed here.
