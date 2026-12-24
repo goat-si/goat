@@ -6831,6 +6831,17 @@
     "CloudAgentAccountAccess": {
       "description": "One of this machine's accounts of a cloud provider.",
       "properties": {
+        "capabilities": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudAgentCapabilities"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What this account can do, when that differs from its provider's entry."
+        },
         "displayName": {
           "type": [
             "string",
@@ -6928,6 +6939,13 @@
         "resourceSamples": {
           "type": "boolean"
         },
+        "send": {
+          "description": "Whether a session takes messages from here. Absent: yes.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "sleep": {
           "description": "The machine can sleep and wake.",
           "type": "boolean"
@@ -6938,6 +6956,13 @@
         "steer": {
           "description": "A person can send a message while the session works.",
           "type": "boolean"
+        },
+        "stop": {
+          "description": "Whether a session can be stopped from here. Absent: yes.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "vmPresets": {
           "items": {
@@ -38304,6 +38329,17 @@
         },
         "lastTitleRegeneration": {
           "$ref": "#/$defs/LastTitleRegeneration"
+        },
+        "launchedBy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LaunchLineage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null cuts the thread off its launcher (a detach); absent keeps it."
         },
         "modelSelection": {
           "anyOf": [

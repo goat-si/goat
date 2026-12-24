@@ -58,6 +58,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use goat2_contracts::mcp_app::{AssetUrl, ImageDimensions};
 use goat2_contracts::{BlobRef, ThreadId};
+use goat2_host_kit::streamed_file::StreamedFile;
 use serde::{Deserialize, Serialize};
 
 use crate::store::ThreadStore;
@@ -604,6 +605,8 @@ fn thread_folder(threads_dir: &Path, thread_id: &ThreadId) -> Option<PathBuf> {
 /// parsed range, and whether its source is content-addressed ([AssetSource::is_content_addressed]).
 struct OpenedAsset {
     file: std::fs::File,
+    /// The file, or the thread folder it is in, when deleting a thread may have to close it.
+    within: Option<PathBuf>,
     content_type: String,
     etag: Option<String>,
     total: u64,

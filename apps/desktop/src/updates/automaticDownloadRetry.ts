@@ -9,7 +9,7 @@ export async function downloadWithNetworkRetry<T extends RetryState>(
   for (const delay of [2000, 8000]) {
     const failed = attempt.state;
     if (!attempt.accepted || failed.errorContext !== "download" ||
-        !/\b(?:ERR_HTTP2_PROTOCOL_ERROR|ERR_NETWORK_CHANGED|ERR_CONNECTION_RESET|ECONNRESET|ETIMEDOUT)\b/u.test(failed.message ?? "")) break;
+        !/\b(?:ERR_HTTP2_PROTOCOL_ERROR|ERR_NETWORK_CHANGED|ERR_CONNECTION_RESET|ERR_CONNECTION_TIMED_OUT|ERR_CONTENT_LENGTH_MISMATCH|ECONNRESET|ETIMEDOUT)\b/u.test(failed.message ?? "")) break;
     await sleep(delay);
     attempt = await download(failed);
   }

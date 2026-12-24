@@ -1,3 +1,4 @@
+import { stripInlineMarks } from "@goat2/client/inline-mark-text";
 import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import { useRef, useState, type ReactNode } from "react";
 import type { TurnItemKnown } from "@goat2/contracts-rs";
@@ -107,7 +108,7 @@ export function GeneralWorkTimeline(props: {
           step.details.length ? step.details.map((detail, i) => <pre key={i}>{detail}</pre>) :
           <p>{step.label || card.title} · {step.state === "upcoming" ? copy.upcoming : step.state === "done" ? copy.completed : copy[state]}</p>
         ) : selected === "result" && result ? (
-          <div className="gw-preview"><strong>{result.files.join(", ")}</strong><div>{result.text}</div></div>
+          <div className="gw-preview"><strong>{result.files.join(", ")}</strong><div>{stripInlineMarks(result.text)}</div></div>
         ) : null}
         <button type="button" onClick={props.open}>{copy.details}</button>
       </dialog>

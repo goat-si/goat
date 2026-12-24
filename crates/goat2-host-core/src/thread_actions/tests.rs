@@ -2066,7 +2066,7 @@ mod promote_and_delete_receipt_tests {
     }
 
     #[tokio::test]
-    async fn promote_thread_detaches_child_to_top_level_and_stops_reporting_to_parent() {
+    async fn detach_thread_makes_a_child_top_level_and_stops_reporting_to_its_parent() {
         let tmp = tempfile::tempdir().unwrap();
         let data = tmp.path().join("data");
         let root = tmp.path().join("repo");
@@ -2155,17 +2155,17 @@ mod promote_and_delete_receipt_tests {
 
         // Missing thread is refused.
         let missing_err = host
-            .promote_thread(&ThreadId::new("thr-missing"))
+            .detach_thread(&ThreadId::new("thr-missing"), None)
             .await
             .unwrap_err();
         assert_eq!(missing_err.code, crate::api::Reason::ThreadNotFound);
 
         // Already top-level thread is refused.
-        let top_err = host.promote_thread(&parent_id).await.unwrap_err();
+        let top_err = host.detach_thread(&parent_id, None).await.unwrap_err();
         assert_eq!(top_err.code, crate::api::Reason::NotAllowed);
         assert!(top_err.message.contains("top-level"), "{}", top_err.message);
 
-        // Archived child thread is refused.
+        // An archived child.
         let archived_child = ThreadId::new("thr-child-archived");
         host.create(
             &archived_child,
@@ -2201,19 +2201,16 @@ mod promote_and_delete_receipt_tests {
             }))],
         )
         .unwrap();
-        let archived_err = host.promote_thread(&archived_child).await.unwrap_err();
-        assert_eq!(archived_err.code, crate::api::Reason::NotAllowed);
-        assert!(
-            archived_err.message.contains("archived"),
-            "{}",
-            archived_err.message
-        );
-
-        // Before promotion, parent has 2 total children (child_id + archived_child).
+        // Before any detach, parent has 2 total children (child_id + archived_child).
         assert_eq!(host.store().card(&parent_id).unwrap().children.total, 2);
+        // An archived child can be detached (its parent may then be deleted) and stays archived.
+        let archived = host.detach_thread(&archived_child, None).await.unwrap();
+        assert_eq!(archived.parent, None);
+        assert!(archived.archived_at.is_some());
+        assert_eq!(host.store().card(&parent_id).unwrap().children.total, 1);
 
-        // Promote idle child thread: detaches parent and upgrades Worker -> User.
-        let promoted = host.promote_thread(&child_id).await.unwrap();
+        // Detach the idle child thread: detaches parent and upgrades Worker -> User.
+        let promoted = host.detach_thread(&child_id, None).await.unwrap();
         assert_eq!(promoted.parent, None);
         assert_eq!(promoted.kind, ThreadKind::User);
         let stored_child = host.store().card(&child_id).unwrap();
@@ -2221,14 +2218,14 @@ mod promote_and_delete_receipt_tests {
         assert_eq!(stored_child.kind, ThreadKind::User);
 
         // Former parent's child count dropped immediately and child budget is free.
-        assert_eq!(host.store().card(&parent_id).unwrap().children.total, 1);
+        assert_eq!(host.store().card(&parent_id).unwrap().children.total, 0);
         assert_eq!(host.busy_children(&parent_id), 0);
         let rt = host.runtime_of(&child_id).unwrap();
         assert_eq!(rt.parent, None);
         assert_eq!(rt.kind, Some(ThreadKind::User));
 
         // Promoting again refuses because it is now top-level.
-        let repeat_err = host.promote_thread(&child_id).await.unwrap_err();
+        let repeat_err = host.detach_thread(&child_id, None).await.unwrap_err();
         assert_eq!(repeat_err.code, crate::api::Reason::NotAllowed);
 
         // Running a turn on the promoted thread must NOT report to or wake the former parent.
@@ -2286,6 +2283,51 @@ mod promote_and_delete_receipt_tests {
             "promoted thread must never report to or wake its former parent"
         );
         assert_eq!(host.busy_children(&parent_id), 0);
+
+        // A result already in the old parent's mailbox when the detach landed (or one a restart
+        // settles) is recorded and wakes nobody.
+        assert!(host.send(
+            &parent_id,
+            crate::core::actor::Msg::ChildResult {
+                outcome: crate::core::ChildOutcome {
+                    child_thread_id: child_id.clone(),
+                    child_run_id: None,
+                    status: goat2_contracts::ChildResultStatus::Failed,
+                    summary: "late".into(),
+                    cursor: goat2_contracts::ThreadCursor {
+                        epoch: goat2_contracts::Epoch::new("e"),
+                        seq: 1,
+                    },
+                },
+                delivered_in_wait: false,
+            }
+        ));
+        let late = || {
+            host.store()
+                .read_after(&parent_id, parent_seq_before)
+                .unwrap()
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !late()
+                .iter()
+                .any(|l| matches!(&l.event, LogEvent::ChildReported(r) if r.summary == "late"))
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the late result is recorded");
+        // The actor answers this after the result, so a wake would be in the log by now.
+        let _ = crate::core::commands::ask(&host, &parent_id, |tx| {
+            crate::core::actor::Msg::Detach(None, tx)
+        })
+        .await;
+        assert!(
+            !late()
+                .iter()
+                .any(|l| matches!(l.event, LogEvent::InputAccepted(_))),
+            "a detached thread's late result must not wake its former parent"
+        );
 
         host.shutdown().await;
     }

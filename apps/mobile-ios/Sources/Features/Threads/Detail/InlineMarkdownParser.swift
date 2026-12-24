@@ -33,7 +33,8 @@ private final class InlineMarkdownLRUCache: @unchecked Sendable {
                 let suffix = key[key.utf8.index(key.utf8.startIndex, offsetBy: lastKey.utf8.count)...]
                 if !suffix.isEmpty, !suffixHasTrigger(suffix) {
                     let startsWithWS = suffix.first?.isWhitespace == true
-                    var canExtend = true
+                    // The next piece can be the rest of a mark's attributes, which must not become text.
+                    var canExtend = !InlineMarkScanner.mayContain(lastKey)
                     if let last = lastSpans.last {
                         switch last {
                         case .link, .boldLink, .threadReference: canExtend = false
@@ -268,7 +269,8 @@ public enum InlineMarkdownParser {
                 }
                 plain.append(contentsOf: chars[index..<(index + ticks)]); index += ticks; continue
             }
-            if ch == "[" {
+            // The brackets of `:mark[...]` belong to the mark.
+            if ch == "[", !String(chars[max(0, index - 5)..<index]).elementsEqual(":mark") {
                 if linkMatches == nil { linkMatches = LinkMatches(chars, counter: &counter) }
                 if let matches = linkMatches, let (rawLabel, urlStr, nextIdx) = markdownLink(in: chars, from: index, matches: matches) {
                     let (label, labelBold) = stripOuterEmphasisDelimiters(from: rawLabel)

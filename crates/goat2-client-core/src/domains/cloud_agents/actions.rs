@@ -152,7 +152,7 @@ fn refusal(
         A::Wake | A::Sleep => can.sleep,
         A::KeepAwake | A::CancelKeepAwake => can.keep_awake,
         A::RaiseBudget => can.spending_limit,
-        A::Stop => true,
+        A::Stop => can.stop != Some(false),
     };
     if !supported {
         return Some(R::NotSupported);

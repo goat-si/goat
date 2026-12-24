@@ -308,6 +308,7 @@
   "composer.sourceBuiltIn": "Intégré",
   "composer.sourcePersonal": "Personnel",
   "composer.sourceRepo": "Dépôt",
+  "composer.sourceSystem": "Système",
   "composer.stash": "Mettre de côté",
   "composer.stashCloseOne": "Invites cachées : {count}. Fermez la cachette.",
   "composer.stashCloseOther": "Invites cachées : {count}. Fermez la cachette.",

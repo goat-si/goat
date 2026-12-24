@@ -380,6 +380,11 @@ private fun openLinkedThread(plan: PullRequestLinkPlan.OpenThread, targets: Prom
     val open = { targets.navigator.replace(GoatRoute.Thread(GoatThreadTarget.Existing(plan.thread))) }
     val prompt = plan.prompt ?: return run { open() }
     val notice = promptLinkNotice(prompt.hiddenCharacters)
+    // A bot's chat has its own message box, which takes the prompt beside what is already there.
+    if (targets.navigator.opensAsBotChat(plan.thread)) {
+        val openBot = { targets.navigator.replace(GoatRoute.Thread(GoatThreadTarget.Existing(plan.thread), prompt.text)) }
+        return onAlert(NewTaskAlert("Prompt from a link", notice, listOf(NewTaskAlertButton("OK") { openBot() }), onDismiss = { openBot() }))
+    }
     val draftKey = linkedThreadDraftKey(targets.coreClient, plan.thread)
     when (linkedThreadDraftAction(targets.threadDrafts.get(draftKey).draftText, prompt.text)) {
         LinkedThreadDraftAction.FILL -> {

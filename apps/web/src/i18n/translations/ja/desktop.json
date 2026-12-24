@@ -369,6 +369,8 @@
   "desktop.updateNestedCause": "{error}。原因: {cause}",
   "desktop.updateNewest": "{name} {version} は現在利用可能な最新バージョンです。",
   "desktop.updateNoTrustedKeys": "更新の署名を検証する信頼済み公開鍵が設定されていません。",
+  "desktop.updateProxyUnreachable": "プロキシ経由で更新サーバーに接続できませんでした。プロキシ設定を確認してから、もう一度お試しください。",
+  "desktop.updateProxyVariableUnreachable": "{variable} で設定されているプロキシ経由で更新サーバーに接続できませんでした。{variable} を修正してから、GOAT を再起動してください。",
   "desktop.updateReadOnly": "インストーラーは読み取り専用ファイル システムを検出しました。再試行する前に、インストール場所が書き込み可能であることを確認してください。",
   "desktop.updateReady": "アップデートの準備完了",
   "desktop.updateReadyGeneric": "{name} の新しいバージョンをインストールできます。",

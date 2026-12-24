@@ -1,6 +1,7 @@
 // W3-Chat S2g (Grok Bot hands-on RM-02/05/08): the text side of the bot chat polish. The bot's answers come from the
 // thread log (the same lines the v1 timeline renders), so Copy, Reply and the document viewer use the answer's own
 // Markdown, never text scraped back out of the rendered page.
+import { stripInlineMarks } from "@goat2/client/inline-mark-text";
 import { goatBotPreviewText, previewPrefix } from "@goat2/client/goat-bot-preview-text";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { LogLine } from "../host/wire.ts";
@@ -91,7 +92,7 @@ function quoteSource(text: string): string {
 /** The message as sent with a reply: the quoted opening as a Markdown blockquote, a blank line, then the message (the
  * shape v1's Reply puts in the composer, composerHandleContext.ts formatQuotedMarkdownBlock). */
 export function withReplyQuote(answerText: string, message: string): string {
-  const quoted = quoteSource(answerText)
+  const quoted = quoteSource(stripInlineMarks(answerText))
     .replace(/\r\n?/g, "\n")
     .split("\n")
     .map((line) => (line.length > 0 ? `> ${line}` : ">"))

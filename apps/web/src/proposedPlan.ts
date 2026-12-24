@@ -1,5 +1,6 @@
 import { stripDisplayedPlanMarkdown, proposedPlanTitle } from "@goat2/shared/proposedPlanText";
 import { DOT_LINE_TERMINATORS, parseFenceOpenerLine } from "@goat2/client/fence-opener";
+import { stripInlineMarks } from "@goat2/client/inline-mark-text";
 import { trimEdgeChars } from "@goat2/client/linear-text";
 
 export function buildCollapsedProposedPlanPreviewMarkdown(
@@ -114,7 +115,7 @@ export function buildProposedPlanMarkdownFilename(planMarkdown: string): string 
 }
 
 export function normalizePlanMarkdownForExport(planMarkdown: string): string {
-  return `${planMarkdown.trimEnd()}\n`;
+  return `${stripInlineMarks(planMarkdown).trimEnd()}\n`;
 }
 
 export function downloadPlanAsTextFile(filename: string, contents: string): void {

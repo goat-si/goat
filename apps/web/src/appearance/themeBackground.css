@@ -1,0 +1,34 @@
+/* A theme's background image (themeBackground.ts), under a veil of the canvas color so text keeps its contrast. Theme CSS
+   can use var(--theme-background-image) anywhere else. */
+html[data-theme-background] [data-main-well] {
+  --theme-background-veil: color-mix(
+    in srgb,
+    var(--surface-well) calc(100% - var(--theme-background-opacity, 0.3) * 100%),
+    transparent
+  );
+  background-image:
+    linear-gradient(var(--theme-background-veil), var(--theme-background-veil)), var(--theme-background-image);
+  background-position: center;
+  background-size: cover;
+}
+
+/* The page layers that repeat the canvas color over the whole well. Cards, messages and the composer stay opaque. */
+html[data-theme-background] [data-main-well] > div,
+html[data-theme-background]
+  [data-main-well]
+  :is(
+    [style*="background-color: var(--goat2-canvas"],
+    [data-settings-page],
+    [data-settings-tab-panel],
+    [data-goat2-timeline-root],
+    [data-bot-empty-state],
+    .bg-background.flex-1.flex-col
+  ) {
+  background-color: transparent !important;
+}
+
+@media (forced-colors: active), (prefers-reduced-transparency: reduce) {
+  html[data-theme-background] [data-main-well] {
+    background-image: none;
+  }
+}

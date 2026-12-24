@@ -70,6 +70,8 @@
   "sidebar.menu.more": "Plus",
   "sidebar.menu.move": "Déplacer",
   "sidebar.menu.newChatOnBranch": "Nouvelle discussion sur {branch}",
+  "sidebar.move.detach": "Détacher du fil parent",
+  "sidebar.move.detachFailed": "Impossible de détacher le fil",
   "sidebar.move.dropTop": "Déposez ici pour remonter au premier niveau",
   "sidebar.move.failed": "Impossible de déplacer le fil",
   "sidebar.move.nest": "Déplacer sous ce fil",

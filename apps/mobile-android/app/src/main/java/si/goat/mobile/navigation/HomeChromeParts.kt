@@ -298,7 +298,7 @@ internal fun HomeMachineFilterMenu(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = if (host.isOnline) host.endpointSummary else "Offline",
+                            text = if (host.isOnline) host.endpointSummary else stringResource(R.string.threads_status_offline),
                             style = GoatType.Caption,
                             color = colors.foregroundMuted,
                             maxLines = 1,
@@ -332,7 +332,7 @@ internal fun HomeMachineFilterMenu(
         DropdownMenuItem(
             text = {
                 Text(
-                    text = "Pair a machine",
+                    text = stringResource(R.string.account_menu_pair_machine),
                     style = GoatType.Body,
                     color = colors.foreground,
                 )

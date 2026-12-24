@@ -25,6 +25,12 @@ class GoatNavigationState {
     var stack: List<GoatStackEntry> by mutableStateOf(emptyList())
         private set
 
+    /** The bot whose own chat a thread is, from what this phone holds. The shell sets it for the running client. */
+    internal var botChatOf: (GoatThreadRef) -> BotChatTarget? = { null }
+
+    /** The chat a bot's screen still has to show. The screen takes it once. */
+    internal var botChatRequest: BotChatRequest? by mutableStateOf(null)
+
     private var nextKey = 1L
     private val viewModelStores = HashMap<Long, ViewModelStore>()
     private val pendingLinks = mutableStateListOf<String>()

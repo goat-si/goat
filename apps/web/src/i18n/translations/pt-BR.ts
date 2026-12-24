@@ -55,6 +55,7 @@ import ns_hosted from "./pt-BR/hosted.json";
 import ns_inbox from "./pt-BR/inbox.json";
 import ns_lineage from "./pt-BR/lineage.json";
 import ns_liveVoiceOrb from "./pt-BR/liveVoiceOrb.json";
+import ns_marks from "./pt-BR/marks.json";
 import ns_mcpApp from "./pt-BR/mcpApp.json";
 import ns_mediaGen from "./pt-BR/mediaGen.json";
 import ns_modelChip from "./pt-BR/modelChip.json";
@@ -149,6 +150,8 @@ import ns_status from "./pt-BR/status.json";
 import ns_terminal from "./pt-BR/terminal.json";
 import ns_terminalPaste from "./pt-BR/terminalPaste.json";
 import ns_terminals from "./pt-BR/terminals.json";
+import ns_themeGuard from "./pt-BR/themeGuard.json";
+import ns_themeStudio from "./pt-BR/themeStudio.json";
 import ns_thread from "./pt-BR/thread.json";
 import ns_threadDelete from "./pt-BR/threadDelete.json";
 import ns_threadPr from "./pt-BR/threadPr.json";
@@ -221,6 +224,7 @@ const catalog = {
   ...ns_inbox,
   ...ns_lineage,
   ...ns_liveVoiceOrb,
+  ...ns_marks,
   ...ns_mcpApp,
   ...ns_mediaGen,
   ...ns_modelChip,
@@ -315,6 +319,8 @@ const catalog = {
   ...ns_terminal,
   ...ns_terminalPaste,
   ...ns_terminals,
+  ...ns_themeGuard,
+  ...ns_themeStudio,
   ...ns_thread,
   ...ns_threadDelete,
   ...ns_threadPr,

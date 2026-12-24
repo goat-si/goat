@@ -37,6 +37,7 @@ fn routine(id: &str, thread: &ThreadId, next: Option<i64>) -> TaskRecord {
         creator_model_selection: None,
         creator_runtime_mode: None,
         creator_cwd: None,
+        creator_project_id: None,
         gate_script: None,
         gate_timeout_ms: None,
         timing: Default::default(),

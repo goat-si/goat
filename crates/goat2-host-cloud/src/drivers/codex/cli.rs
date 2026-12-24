@@ -145,6 +145,8 @@ pub(in crate::drivers) struct Output {
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
+    /// The output was longer than what is kept.
+    pub cut: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -156,20 +158,33 @@ pub(in crate::drivers) enum RunError {
 }
 
 /// Reads into kept until the end, so what came is there also when the end does not come.
-async fn read_some(from: Option<impl AsyncRead + Unpin>, kept: &mut Vec<u8>) {
-    let Some(mut from) = from else { return };
+async fn read_some(from: Option<impl AsyncRead + Unpin>, most: usize, kept: &mut Vec<u8>) -> bool {
+    let mut cut = false;
+    let Some(mut from) = from else { return cut };
     let mut buffer = [0; 8192];
     while let Ok(count @ 1..) = from.read(&mut buffer).await {
-        let room = MAX_OUTPUT.saturating_sub(kept.len()).min(count);
+        let room = most.saturating_sub(kept.len()).min(count);
         kept.extend_from_slice(&buffer[..room]);
+        cut |= room < count;
     }
+    cut
 }
 
 /// Runs a command to its end. Its whole group is killed at the limit and when the caller goes away.
 pub(in crate::drivers) async fn run(
+    command: Command,
+    input: Option<String>,
+    limit: Duration,
+) -> Result<Output, RunError> {
+    run_keeping(command, input, limit, MAX_OUTPUT).await
+}
+
+/// [run] for a program that says more than usual. Keeps at most most bytes of each of its outputs.
+pub(in crate::drivers) async fn run_keeping(
     mut command: Command,
     input: Option<String>,
     limit: Duration,
+    most: usize,
 ) -> Result<Output, RunError> {
     let stdin = if input.is_some() {
         Stdio::piped()
@@ -190,13 +205,15 @@ pub(in crate::drivers) async fn run(
         }
     };
     let (mut said, mut errors) = (Vec::new(), Vec::new());
+    let mut cut = false;
     let work = async {
         let talk = async {
-            tokio::join!(
+            let ((), a, b) = tokio::join!(
                 write,
-                read_some(stdout, &mut said),
-                read_some(stderr, &mut errors)
-            )
+                read_some(stdout, most, &mut said),
+                read_some(stderr, most, &mut errors)
+            );
+            cut = a || b;
         };
         tokio::pin!(talk);
         tokio::select! {
@@ -215,6 +232,7 @@ pub(in crate::drivers) async fn run(
         code: status.ok().and_then(|status| status.code()),
         stdout: text(&said),
         stderr: text(&errors),
+        cut,
     })
 }
 

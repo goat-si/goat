@@ -161,25 +161,15 @@ impl Host {
                     .unwrap_or_default()
                     .trim()
                     .to_owned();
-                let project = self
-                    .inner
-                    .forge
-                    .projects()
-                    .as_ref()
-                    .ok()
-                    .and_then(|p| p.get(&goat2_contracts::ProjectId::new(id.as_str()), false));
-                let Some(project) = project else {
-                    return err(
-                        ErrorCode::NotFound,
-                        "project_not_found",
-                        format!("project '{id}' not found"),
-                    );
+                let project = match self.schedule_project(&id) {
+                    Ok(project) => project,
+                    Err(refused) => return *refused,
                 };
-                let creator = (
-                    project.default_model_selection.clone(),
-                    Some(ceiling),
-                    Some(project.workspace_root.as_str().to_owned()),
-                );
+                let creator = ScheduleCreator {
+                    model_selection: project.default_model_selection,
+                    runtime_mode: Some(ceiling),
+                    ..Default::default()
+                };
                 match self.schedule_create_as(a, id, None, creator) {
                     Ok(view) => SurfaceResult::ok(view),
                     Err(e) => schedule_error_to_surface(e),
@@ -223,6 +213,22 @@ impl Host {
         }
     }
 
+    /// The project a schedule names, as registered on this machine.
+    pub fn schedule_project(
+        &self,
+        id: &str,
+    ) -> Result<goat2_contracts::Project, Box<SurfaceResult>> {
+        let projects = (self.inner.forge.projects().as_ref())
+            .map_err(|why| Box::new(crate::mcp::remote_dispatch::projects_unavailable(why)))?;
+        (projects.get(&goat2_contracts::ProjectId::new(id), false)).ok_or_else(|| {
+            Box::new(err(
+                ErrorCode::NotFound,
+                "project_not_found",
+                format!("project '{id}' not found"),
+            ))
+        })
+    }
+
     /// Stores a scheduled task of `project_id` whose runs use `creator` (model, runtime mode,
     /// folder), bound to `bound_thread_id` or a fresh thread per run: the local `schedule.create`
     /// and a full peer's ([Host::peer_schedule_write]) build the same request.
@@ -234,8 +240,7 @@ impl Host {
         creator: ScheduleCreator,
     ) -> Result<goat2_host_ports::scheduled_tasks::TaskView, crate::scheduled_tasks::ScheduleError>
     {
-        let (creator_model_selection, creator_runtime_mode, creator_cwd) = creator;
-        args.require_gate_script_mode(creator_runtime_mode.as_ref())?;
+        args.require_gate_script_mode(creator.runtime_mode.as_ref())?;
         let title = args
             .title
             .as_deref()
@@ -262,9 +267,10 @@ impl Host {
             notification_policy: policy,
             webhook_secret,
             webhook_signature_secret_ref,
-            creator_model_selection,
-            creator_runtime_mode,
-            creator_cwd,
+            creator_model_selection: creator.model_selection,
+            creator_runtime_mode: creator.runtime_mode,
+            creator_cwd: creator.cwd,
+            creator_project_id: creator.project_id,
             gate_script: args.gate_script,
             gate_timeout_ms: args.gate_timeout_ms,
             webhook_routing,
@@ -308,15 +314,13 @@ impl Host {
             }
             Err(e) => return schedule_error_to_surface(e),
         };
-        if project.as_ref().is_some_and(|p| &existing.project_id != p) {
-            return err(
-                ErrorCode::PermissionDenied,
-                "not_allowed",
-                format!(
-                    "scheduled task '{}' belongs to a different project",
-                    args.scheduled_task_id
-                ),
-            );
+        if let Err(e) = existing.check_caller(project.as_deref()) {
+            return schedule_error_to_surface(e);
+        }
+        if args.bind_to_current_thread == Some(true)
+            && project.as_ref().is_some_and(|p| &existing.project_id != p)
+        {
+            return bind_across_projects_refusal();
         }
         let caller_project_id = project.unwrap_or_else(|| existing.project_id.clone());
 
@@ -465,9 +469,21 @@ pub fn allow_event_routine(
 /// The refusal an agent gets, and where the person does it instead.
 pub const EVENT_ROUTINES_ARE_THE_PERSONS: &str = "Routines started by a webhook or an app event are set up by the person: in Settings > Scheduled Tasks, or by asking the main bot in its own chat.";
 
-/// The model, runtime mode and folder a scheduled task's runs use.
-pub type ScheduleCreator = (
-    Option<goat2_contracts::ModelSelection>,
-    Option<goat2_contracts::RuntimeMode>,
-    Option<String>,
-);
+/// A task of one project never posts into the calling thread of another, at creation or by a change.
+pub fn bind_across_projects_refusal() -> SurfaceResult {
+    err(
+        ErrorCode::InvalidRequest,
+        "invalid_params",
+        "bindToCurrentThread cannot be true when targeting another project",
+    )
+}
+
+/// What a scheduled task keeps of who makes it: the model, runtime mode and folder of its runs
+/// (no folder: the project's), and the project it is made from.
+#[derive(Default)]
+pub struct ScheduleCreator {
+    pub model_selection: Option<goat2_contracts::ModelSelection>,
+    pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
+    pub cwd: Option<String>,
+    pub project_id: Option<String>,
+}

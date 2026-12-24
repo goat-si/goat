@@ -193,6 +193,10 @@
     <string name="rich_template_prompt_email">Redija um e-mail usando este %1$s sobre…</string>
     <string name="rich_template_prompt_slack">Redija uma mensagem do Slack usando este %1$s sobre…</string>
     <string name="rich_details_expanded">Expandido</string>
+    <string name="rich_mark_good">Bom</string>
+    <string name="rich_mark_warning">Aviso</string>
+    <string name="rich_mark_danger">Perigo</string>
+    <string name="rich_mark_important">Importante</string>
     <string name="rich_details_collapsed">Recolhido</string>
     <string name="rich_details_collapse">Recolher</string>
     <string name="rich_details_expand">Expandir</string>

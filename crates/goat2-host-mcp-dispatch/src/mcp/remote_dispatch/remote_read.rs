@@ -94,7 +94,10 @@ pub async fn thread_organize_remote(
     if let Err(e) = client.stamp(stamp).await {
         return e;
     }
-    let moving = matches!(input, In::Reparent { .. } | In::Unparent { .. });
+    let moving = matches!(
+        input,
+        In::Reparent { .. } | In::Unparent { .. } | In::Detach { .. }
+    );
     let body = PeerRpcBody::OrganizeThread {
         caller_thread_id: caller.thread_id.clone(),
         caller_runtime_mode,

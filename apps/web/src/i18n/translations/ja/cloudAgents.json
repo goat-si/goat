@@ -4,6 +4,7 @@
   "cloudAgents.account.limited": "上限に達しています。それでも試すことはできます。",
   "cloudAgents.account.limitedUntil": "{time} まで上限に達しています。それでも試すことはできます。",
   "cloudAgents.account.manage": "管理",
+  "cloudAgents.account.noGrokSignIn": "Private Inference なしの Grok Build サインイン、または変数 CURSOR_API_KEY が必要です。",
   "cloudAgents.account.noKey": "API キーが必要です。",
   "cloudAgents.account.ready": "利用可能",
   "cloudAgents.advisory.antigravity": "Antigravity は個人の Gemini API キーで動作します。利用料金はそのキーに対して Google から請求されます。",
