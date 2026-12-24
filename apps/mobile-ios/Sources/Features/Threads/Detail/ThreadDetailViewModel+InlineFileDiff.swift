@@ -541,7 +541,7 @@ extension ThreadDetailViewModel {
             feedState.finishInlineFileDiffLoad(
                 for: activity.id,
                 state: .empty(
-                    message: "The diff appears when this turn finishes.",
+                    message: GoatL10n.sourceText("The diff appears when this turn finishes."),
                     awaitingTurnSettlement: true
                 )
             )
@@ -549,7 +549,8 @@ extension ThreadDetailViewModel {
         }
         if let fetchError {
             let reason = fetchError.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            let message = reason.isEmpty ? "Couldn't load diff." : "Couldn't load diff: \(reason)"
+            let message = reason.isEmpty
+                ? GoatL10n.sourceText("Couldn't load diff.") : GoatL10n.sourceText("Couldn't load diff: \(reason)")
             feedState.finishInlineFileDiffLoad(for: activity.id, state: .failed(message: message))
             return
         }
@@ -557,8 +558,8 @@ extension ThreadDetailViewModel {
             for: activity.id,
             state: .empty(
                 message: row.turnCheckpoint == nil
-                    ? "The diff appears when this turn finishes."
-                    : "No net change to this file by the end of the turn.",
+                    ? GoatL10n.sourceText("The diff appears when this turn finishes.")
+                    : GoatL10n.sourceText("No net change to this file by the end of the turn."),
                 awaitingTurnSettlement: row.turnCheckpoint == nil
             )
         )

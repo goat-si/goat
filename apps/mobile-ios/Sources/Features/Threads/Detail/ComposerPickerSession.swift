@@ -137,15 +137,15 @@ public struct ComposerRailPhrase: Sendable, Equatable {
     }
 
     public var accessibilityLabel: String {
-        var parts = ["Model \(modelLabel)"]
+        var parts = [GoatL10n.sourceText("Model \(modelLabel)")]
         if let account, accountName != nil { parts.append(account.fullLabel) }
         if isPersistent {
-            parts.append("Persistent")
+            parts.append(GoatL10n.sourceText("Persistent"))
         } else if let effortLabel {
-            parts.append("effort \(effortLabel)")
+            parts.append(GoatL10n.sourceText("effort \(ComposerPickerL10n.hostLabel(effortLabel))"))
         }
-        if boltCount == 1 { parts.append("Fast speed") }
-        if boltCount >= 2 { parts.append("Ultrafast speed") }
+        if boltCount == 1 { parts.append(GoatL10n.sourceText("Fast speed")) }
+        if boltCount >= 2 { parts.append(GoatL10n.sourceText("Ultrafast speed")) }
         return parts.joined(separator: ", ")
     }
 }

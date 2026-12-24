@@ -82,7 +82,7 @@ struct ComposerRailPhraseView: View {
                 .foregroundStyle(palette.iconMuted.color)
                 .accessibilityHidden(true)
         case .effortLabel(let effort):
-            Text(effort)
+            Text(ComposerPickerL10n.hostLabel(effort))
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .lineLimit(1)

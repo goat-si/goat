@@ -199,12 +199,13 @@ private func secondaryWeight(_ kind: ComposerTriggerRowKind) -> Double {
     switch kind { case .capability, .skill: 0.6; case .model: 0.55; default: 0.5 }
 }
 
-public let composerBareMentionCategories: [ComposerTriggerCandidate] = [
-    ComposerTriggerCandidate(id: "category:skill", kind: .category, title: "Skills", subtitle: "Browse available skills", symbol: "cube", aliases: [], action: .insertPrefix("@skill:")),
-    ComposerTriggerCandidate(id: "category:app", kind: .category, title: "Apps", subtitle: "Mention a running application", symbol: "desktopcomputer", aliases: [], action: .insertPrefix("@app:")),
-    ComposerTriggerCandidate(id: "category:file", kind: .category, title: "Files", subtitle: "Search files and folders in this workspace", symbol: "folder", aliases: [], action: .insertPrefix("@file:")),
-    ComposerTriggerCandidate(id: "category:thread", kind: .category, title: "Threads", subtitle: "Reference another conversation thread", symbol: "text.bubble", aliases: [], action: .insertPrefix("@thread:")),
-]
+/// Made on each use, so the words follow the language of the app.
+public var composerBareMentionCategories: [ComposerTriggerCandidate] { [
+    ComposerTriggerCandidate(id: "category:skill", kind: .category, title: GoatL10n.sourceText("Skills"), subtitle: GoatL10n.sourceText("Browse available skills"), symbol: "cube", aliases: [], action: .insertPrefix("@skill:")),
+    ComposerTriggerCandidate(id: "category:app", kind: .category, title: GoatL10n.sourceText("Apps"), subtitle: GoatL10n.sourceText("Mention a running application"), symbol: "desktopcomputer", aliases: [], action: .insertPrefix("@app:")),
+    ComposerTriggerCandidate(id: "category:file", kind: .category, title: GoatL10n.sourceText("Files"), subtitle: GoatL10n.sourceText("Search files and folders in this workspace"), symbol: "folder", aliases: [], action: .insertPrefix("@file:")),
+    ComposerTriggerCandidate(id: "category:thread", kind: .category, title: GoatL10n.sourceText("Threads"), subtitle: GoatL10n.sourceText("Reference another conversation thread"), symbol: "text.bubble", aliases: [], action: .insertPrefix("@thread:")),
+] }
 
 public func rankComposerTriggerRows(trigger: ComposerTrigger, candidates: [ComposerTriggerCandidate]) -> [ComposerTriggerRow] {
     switch trigger.kind {
@@ -314,14 +315,14 @@ public func rankComposerTriggerRows(trigger: ComposerTrigger, candidates: [Compo
 }
 
 public func composerTriggerEmptyMessage(kind: ComposerTriggerKind?, isLoading: Bool, query: String) -> String {
-    if isLoading { return kind == .path ? "Searching files…" : "Loading…" }
+    if isLoading { return kind == .path ? GoatL10n.sourceText("Searching files…") : GoatL10n.sourceText("Loading…") }
     let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
     switch kind {
-    case .pullRequest: return trimmed.isEmpty ? "No matching pull requests." : "No pull requests matching \"#\(trimmed)\"."
-    case .path: return trimmed.isEmpty ? "No matching mentions." : "No matching mentions for \"@\(trimmed)\"."
-    case .skill: return trimmed.isEmpty ? "No skills found." : "No skills matching \"$\(trimmed)\"."
-    case .slashCommand: return trimmed.isEmpty ? "No matching commands." : "No command or skill matching \"/\(trimmed)\"."
-    case nil: return "No results."
+    case .pullRequest: return trimmed.isEmpty ? GoatL10n.sourceText("No matching pull requests.") : GoatL10n.sourceText("No pull requests matching \"#\(trimmed)\".")
+    case .path: return trimmed.isEmpty ? GoatL10n.sourceText("No matching mentions.") : GoatL10n.sourceText("No matching mentions for \"@\(trimmed)\".")
+    case .skill: return trimmed.isEmpty ? GoatL10n.sourceText("No skills found.") : GoatL10n.sourceText("No skills matching \"$\(trimmed)\".")
+    case .slashCommand: return trimmed.isEmpty ? GoatL10n.sourceText("No matching commands.") : GoatL10n.sourceText("No command or skill matching \"/\(trimmed)\".")
+    case nil: return GoatL10n.sourceText("No results.")
     }
 }
 
@@ -351,21 +352,21 @@ public func composerSlashCommandCandidates(
     func add(_ name: String, _ description: String, provider: Bool = false) {
         entries.append((name, description, provider))
     }
-    add("model", "Switch model")
-    add("status", "Show session status")
-    if offersBoard { add("board", "Open the board") }
+    add("model", GoatL10n.sourceText("Switch model"))
+    add("status", GoatL10n.sourceText("Show session status"))
+    if offersBoard { add("board", GoatL10n.sourceText("Open the board")) }
     // RN use-composer-command-menu.ts:156-157 with providerOffersPlan (legacy-plan-mode.ts:20-21).
     if allowInteractionMode, planModeEnabled, providerShowsInteractionModeToggle {
-        add("plan", "Switch to plan mode")
-        add("default", "Switch to default mode")
+        add("plan", GoatL10n.sourceText("Switch to plan mode"))
+        add("default", GoatL10n.sourceText("Switch to default mode"))
     }
     if atMessageStart {
         if offersSideChat {
-            add("side", "Ask a side question")
-            add("btw", "Same as /side")
+            add("side", GoatL10n.sourceText("Ask a side question"))
+            add("btw", GoatL10n.sourceText("Same as /side"))
         }
-        if offersFork { add("fork", "Fork this thread") }
-        if offersClear { add("clear", "Clear context and start a fresh session") }
+        if offersFork { add("fork", GoatL10n.sourceText("Fork this thread")) }
+        if offersClear { add("clear", GoatL10n.sourceText("Clear context and start a fresh session")) }
         for command in providerCommands {
             let name = command.name
             if name == "compact", !hasCompactableConversation { continue }

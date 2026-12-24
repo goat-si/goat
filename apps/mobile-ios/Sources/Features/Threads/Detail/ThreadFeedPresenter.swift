@@ -452,7 +452,7 @@ public enum ThreadFeedPresenter {
         let summary: String
         if live {
             if (expanded || !thought.isEmpty || liveThinking), latest.kind == .reasoning {
-                summary = latest.lifecycle == .inProgress ? "Thinking" : "Thought"
+                summary = ThreadWorkLogL10n.thought(inProgress: latest.lifecycle == .inProgress)
             } else {
                 summary = liveSummary(latest, presentTense: live)
             }
@@ -533,7 +533,7 @@ public enum ThreadFeedPresenter {
         let inProgress = presentTense || activity.lifecycle == .inProgress
         if activity.kind == .reasoning {
             let detail = activity.detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return ThreadWorkLogText.compact(detail.isEmpty ? (inProgress ? "Thinking" : "Thought") : detail)
+            return ThreadWorkLogText.compact(detail.isEmpty ? ThreadWorkLogL10n.thought(inProgress: inProgress) : detail)
         }
         if activity.lifecycle == .inProgress, let liveLabel = activity.liveLabel { return liveLabel }
         return activity.displayLabel
@@ -542,9 +542,9 @@ public enum ThreadFeedPresenter {
     /// RN `singleToolCallLabel` (`lib/threadActivity.ts:609-620`).
     static func singleCallLabel(_ activity: ThreadFeedActivity, expanded: Bool) -> String {
         if activity.kind == .reasoning {
-            if expanded { return "Thought" }
+            if expanded { return ThreadWorkLogL10n.thought() }
             let compact = ThreadWorkLogText.compact(activity.detail ?? "")
-            return compact.isEmpty ? "Thought" : compact
+            return compact.isEmpty ? ThreadWorkLogL10n.thought() : compact
         }
         return activity.displayLabel
     }

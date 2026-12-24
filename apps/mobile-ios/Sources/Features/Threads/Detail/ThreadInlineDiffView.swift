@@ -5,6 +5,7 @@ import SwiftUI
 /// never freeze 120Hz scrolling, offering an "Open full diff" escape hatch and monochrome copy button.
 struct ThreadInlineDiffView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.goatHaptics) private var haptics
     @Environment(\.threadFeedStaticRendering) private var staticRendering
 
@@ -34,6 +35,10 @@ struct ThreadInlineDiffView: View {
 
     private var exceedsInlineLimit: Bool {
         effectiveLineCount > ThreadInlineFileDiffExtractor.inlineDiffMaxLines
+    }
+
+    private func localized(_ english: GoatL10nSourceText) -> String {
+        GoatL10n.sourceText(english, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
     }
 
     var body: some View {
@@ -68,7 +73,7 @@ struct ThreadInlineDiffView: View {
             if let onOpenFullDiff {
                 Button(action: onOpenFullDiff) {
                     HStack(spacing: 6) {
-                        Text(displayPath ?? "File diff")
+                        Text(displayPath ?? localized("File diff"))
                             .font(ThreadWorkLogMetrics.detailFont)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .lineLimit(1)
@@ -81,7 +86,7 @@ struct ThreadInlineDiffView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Open full diff for \(displayPath ?? "file")")
+                .accessibilityLabel(displayPath.map { localized("Open full diff for \($0)") } ?? localized("Open full diff"))
             } else if let displayPath {
                 Text(displayPath)
                     .font(ThreadWorkLogMetrics.detailFont)
@@ -105,7 +110,7 @@ struct ThreadInlineDiffView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(copiedDiff ? "Copied diff" : "Copy diff")
+            .accessibilityLabel(copiedDiff ? localized("Copied diff") : localized("Copy diff"))
         }
         .padding(.leading, 10)
         .padding(.trailing, 4)
@@ -113,13 +118,13 @@ struct ThreadInlineDiffView: View {
 
     private var oversizedNotice: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("\(effectiveLineCount.formatted()) lines is too long to show inline.")
+            Text(localized("\(effectiveLineCount.formatted()) lines is too long to show inline."))
                 .font(.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
             if let onOpenFullDiff {
                 Button(action: onOpenFullDiff) {
                     HStack(spacing: 4) {
-                        Text("Open full diff")
+                        Text(localized("Open full diff"))
                             .font(.caption.weight(.medium))
                         Image(systemName: "arrow.up.right")
                             .font(.caption.weight(.semibold))
@@ -199,28 +204,38 @@ struct ThreadInlineDiffView: View {
 /// Quiet inline loading state shown while `get_turn_item` fetches a withheld `file_change` patch.
 struct ThreadInlineDiffLoadingView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+
+    private func localized(_ english: GoatL10nSourceText) -> String {
+        GoatL10n.sourceText(english, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    }
 
     var body: some View {
         HStack(spacing: 8) {
             ProgressView()
                 .controlSize(.small)
-            Text("Loading diff…")
+            Text(localized("Loading diff…"))
                 .font(.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
         }
         .padding(.leading, ThreadWorkLogMetrics.detailIndent)
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Loading diff")
+        .accessibilityLabel(localized("Loading diff"))
     }
 }
 
 /// Concise fallback note shown when a `file_change` diff is unavailable, empty, or failed to load.
 struct ThreadInlineDiffNoteView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let message: String
     let onRetry: (() -> Void)?
     let onOpenFullDiff: (() -> Void)?
+
+    private func localized(_ english: GoatL10nSourceText) -> String {
+        GoatL10n.sourceText(english, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -231,7 +246,7 @@ struct ThreadInlineDiffNoteView: View {
             if onRetry != nil || onOpenFullDiff != nil {
                 HStack(spacing: 14) {
                     if let onRetry {
-                        Button("Retry", action: onRetry)
+                        Button(localized("Retry"), action: onRetry)
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.foreground.color)
                             .buttonStyle(.plain)
@@ -239,7 +254,7 @@ struct ThreadInlineDiffNoteView: View {
                     if let onOpenFullDiff {
                         Button(action: onOpenFullDiff) {
                             HStack(spacing: 4) {
-                                Text("Open full diff")
+                                Text(localized("Open full diff"))
                                     .font(.caption.weight(.medium))
                                 Image(systemName: "arrow.up.right")
                                     .font(.caption.weight(.semibold))

@@ -27,20 +27,20 @@ public enum ComposerRuntimeMode: String, CaseIterable, Identifiable, Sendable, E
     /// Row title. Order is `ComposerRuntimeMode.allCases`, matching `RUNTIME_MODE_CHOICES`.
     public var label: String {
         switch self {
-        case .approvalRequired: return "Supervised"
-        case .autoAcceptEdits: return "Auto-accept edits"
-        case .auto: return "Auto"
-        case .fullAccess: return "Full access"
+        case .approvalRequired: return GoatL10n.sourceText("Supervised")
+        case .autoAcceptEdits: return GoatL10n.sourceText("Auto-accept edits")
+        case .auto: return GoatL10n.sourceText("Auto")
+        case .fullAccess: return GoatL10n.sourceText("Full access")
         }
     }
 
     /// Row description (`thread-settings-options.ts:11-26`).
     public var detail: String {
         switch self {
-        case .approvalRequired: return "Ask before commands and file changes."
-        case .autoAcceptEdits: return "Auto-approve edits, ask before other actions."
-        case .auto: return "Supported providers approve routine actions; others still ask."
-        case .fullAccess: return "Allow commands and edits without prompts."
+        case .approvalRequired: return GoatL10n.sourceText("Ask before commands and file changes.")
+        case .autoAcceptEdits: return GoatL10n.sourceText("Auto-approve edits, ask before other actions.")
+        case .auto: return GoatL10n.sourceText("Supported providers approve routine actions; others still ask.")
+        case .fullAccess: return GoatL10n.sourceText("Allow commands and edits without prompts.")
         }
     }
 }
@@ -56,8 +56,8 @@ public enum ComposerInteractionMode: String, CaseIterable, Identifiable, Sendabl
 
     public var label: String {
         switch self {
-        case .build: return "Build"
-        case .plan: return "Plan"
+        case .build: return GoatL10n.sourceText("Build")
+        case .plan: return GoatL10n.sourceText("Plan")
         }
     }
 }

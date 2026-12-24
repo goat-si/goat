@@ -217,7 +217,7 @@ public final class ThreadFeedState {
     @ObservationIgnored private var cachedResolved: ThreadFeedSourceResolver.Resolved?
     /// A reply opened from a search. Zen shows it even when it would hide it.
     public var revealedMessageID: String?
-    @ObservationIgnored private var cachedInput: (ThreadFeedSourceResolver.Resolved, ThreadFeedDisclosure, SettingsToolCallVisibility, String?)?
+    @ObservationIgnored private var cachedInput: (ThreadFeedSourceResolver.Resolved, ThreadFeedDisclosure, SettingsToolCallVisibility, String?, language: String)?
     @ObservationIgnored private var cachedRows: [ThreadFeedRow] = []
     @ObservationIgnored private var copyResetTask: Task<Void, Never>?
     @ObservationIgnored private var lastLatestRun: ThreadFeedRun?
@@ -256,13 +256,15 @@ public final class ThreadFeedState {
     /// never crashes on duplicate IDs across merged history pages.
     public func rows(for resolved: ThreadFeedSourceResolver.Resolved) -> [ThreadFeedRow] {
         let visibility = ThreadToolVisibilityPreference.current
-        if let cachedInput, cachedInput.2 == visibility, cachedInput.3 == revealedMessageID, cachedInput.0 == resolved, cachedInput.1 == disclosure { return cachedRows }
+        // The rows carry translated text.
+        let language = GoatL10n.activeLocale.identifier
+        if let cachedInput, cachedInput.language == language, cachedInput.2 == visibility, cachedInput.3 == revealedMessageID, cachedInput.0 == resolved, cachedInput.1 == disclosure { return cachedRows }
         perfRowsComputeCount &+= 1
         let rawRows = ThreadToolVisibilityPreference.rows(
             for: resolved, disclosure: disclosure, visibility: visibility, revealedMessageID: revealedMessageID
         )
         let rows = Self.deduplicatedRows(rawRows)
-        cachedInput = (resolved, disclosure, visibility, revealedMessageID)
+        cachedInput = (resolved, disclosure, visibility, revealedMessageID, language: language)
         cachedRows = rows
         return rows
     }

@@ -133,7 +133,7 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
                     if let enabled = (perms["enabled"] as? Bool) ?? (perms["computerUseEnabled"] as? Bool) {
                         settings.enableCua = enabled
                     }
-                    readiness = Self.parseReadiness(perms)
+                    readiness = SettingsComputerUseReadinessInfo(permissions: perms)
                 }
 
                 // Only fall back to `rescan_global_skills` when `HostSettings` did not hydrate and the
@@ -280,49 +280,5 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
             force: true,
             hosts: ["local"]
         )
-    }
-
-    private static func parseReadiness(_ perms: [String: Any]) -> SettingsComputerUseReadinessInfo {
-        let enabled = (perms["enabled"] as? Bool) ?? (perms["computerUseEnabled"] as? Bool) ?? true
-        let state = (perms["state"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let screenRecording = (perms["screenRecording"] as? String)
-            ?? (perms["screenRecordingGranted"] as? Bool).map { $0 ? "granted" : "denied" }
-        let accessibility = (perms["accessibility"] as? String)
-            ?? (perms["accessibilityGranted"] as? Bool).map { $0 ? "granted" : "denied" }
-        let driverState = (perms["driverState"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        var steps: [String] = []
-        if let next = (perms["nextStep"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !next.isEmpty {
-            steps.append(next)
-        }
-        if let screenRecording, screenRecording.lowercased() != "granted" {
-            steps.append("Screen Recording: \(screenRecording)")
-        }
-        if let accessibility, accessibility.lowercased() != "granted" {
-            steps.append("Accessibility: \(accessibility)")
-        }
-        if driverState == "not_installed" {
-            steps.append("Install the Computer Use driver on GOAT desktop.")
-        } else if driverState == "missing" {
-            steps.append("Computer Use driver is unavailable on this computer.")
-        }
-        let summary: String
-        if !enabled {
-            summary = "Computer Use is turned off on this computer."
-        } else if state != nil && state != "ready" {
-            switch state {
-            case "driver_unavailable": summary = "Computer Use driver is unavailable on this computer."
-            case "helper_unreachable": summary = "Computer Use helper is unreachable on this computer."
-            case "identity_unverified": summary = "Computer Use helper signing identity could not be verified."
-            case "permission_missing": summary = "Computer Use needs permissions on this computer."
-            default: summary = "Computer Use is not ready on this computer."
-            }
-        } else if driverState == "missing" || driverState == "not_installed" {
-            summary = "Computer Use driver is not ready on this computer."
-        } else if steps.isEmpty {
-            summary = "Computer Use is ready on this computer."
-        } else {
-            summary = "Computer Use needs permissions on this computer."
-        }
-        return SettingsComputerUseReadinessInfo(summary: summary, steps: steps)
     }
 }

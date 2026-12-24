@@ -362,7 +362,7 @@ public struct PullRequestAssigneePickerSheet: View {
             hasSearchedRemotely = (search != nil)
         } catch {
             guard gen == loadGeneration, !Task.isCancelled else { return }
-            errorMessage = error.localizedDescription
+            errorMessage = PullRequestErrorText.message(error)
         }
     }
 
@@ -381,7 +381,7 @@ public struct PullRequestAssigneePickerSheet: View {
             await load(search: trimmed.isEmpty ? nil : trimmed)
             onUpdated()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = PullRequestErrorText.message(error)
         }
     }
 }
@@ -575,7 +575,7 @@ public struct PullRequestMilestonePickerSheet: View {
             hasSearchedRemotely = (search != nil)
         } catch {
             guard gen == loadGeneration, !Task.isCancelled else { return }
-            errorMessage = error.localizedDescription
+            errorMessage = PullRequestErrorText.message(error)
         }
     }
 
@@ -589,7 +589,7 @@ public struct PullRequestMilestonePickerSheet: View {
             onUpdated()
             dismiss()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = PullRequestErrorText.message(error)
         }
     }
 }
@@ -758,7 +758,7 @@ public struct PullRequestBaseBranchPickerSheet: View {
         do {
             result = try await client.loadPullRequestBaseCandidates(target: target)
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = PullRequestErrorText.message(error)
         }
     }
 
@@ -774,7 +774,7 @@ public struct PullRequestBaseBranchPickerSheet: View {
             dismiss()
         } catch {
             pendingBranch = nil
-            errorMessage = error.localizedDescription
+            errorMessage = PullRequestErrorText.message(error)
         }
     }
 }
