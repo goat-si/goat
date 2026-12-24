@@ -273,6 +273,10 @@ Merged with `goat2` at `6e566d5b856a2eff1b0b6cdc97b5883adae3a36e`. New here:
 
 ## Audit log
 
+- Continuation, second closure check (2026-12-24, same reviewer, at `18c86a3640`): PASS, no P0 or P1.
+  Fixed after it, from its P2 notes: the fragment and query names of an address count again, and quoted
+  logins are dropped. Left as they are: a documentation server at an address such as `/google-api/docs`
+  counts as Google Docs, and a program given a `www.googleapis.com/auth` scope counts as all six apps.
 - Continuation, closure check of round 2 (2026-12-24, same reviewer, at `9ea50c97a2`): FAIL, three P1 in
   the matcher. The email rule skipped packages installed over `git@`, a program's URL was still read as a
   plain name, and `mcp` or a version between `google` and the app hid the relay. Arguments and addresses

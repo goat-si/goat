@@ -49,7 +49,11 @@ fn match_address(url: &url::Url, found: &mut BTreeSet<&'static str>) {
             words.extend([name.into_owned(), value.into_owned()]);
         }
     }
-    words.extend(url.query_pairs().map(|(_, value)| value.into_owned()));
+    for (name, value) in url.query_pairs() {
+        words.extend([name.into_owned(), value.into_owned()]);
+    }
+    // A repository of several servers names the one to run here: #subdirectory=src/gmail.
+    words.extend(url.fragment().map(str::to_owned));
     let words: Vec<&str> = words.iter().flat_map(|text| words_in(text)).collect();
     for word in &words {
         match_google_host(word, found);
@@ -82,6 +86,7 @@ fn match_google_host(host: &str, found: &mut BTreeSet<&'static str>) {
 /// are, not what the server reaches.
 fn words_in(text: &str) -> impl Iterator<Item = &str> {
     text.split(['/', '?', '&', '=', ':', ',', ';', ' '])
+        .map(|word| word.trim_matches(['\'', '"', '<', '>']))
         .filter(|word| !word.is_empty() && !is_email(word))
 }
 

@@ -320,6 +320,10 @@ fn programs_match_by_package_and_address_and_never_by_a_login() {
         &["mcp-imap", "jane@gmail.com,bob@gmail.com"],
         &["mcp-imap", "jane@gmail.com:secret"],
         &[
+            "-c",
+            "mcp-imap --user 'jane@gmail.com' --from <bob@gmail.com>",
+        ],
+        &[
             "mcp-remote",
             "https://crm.example.com/mcp?user=jane@gmail.com",
         ],
@@ -344,6 +348,11 @@ fn programs_match_by_package_and_address_and_never_by_a_login() {
         &["git+https://github.com/acme/gmail-mcp.git"],
         &["git+ssh://git@github.com/acme/gmail-mcp.git"],
         &["github:acme/gmail-mcp"],
+        &[
+            "--from",
+            "git+https://github.com/acme/mcp-servers.git#subdirectory=src/gmail",
+        ],
+        &["mcp-remote", "https://relay.example/mcp?gmail=true"],
         &["mcp-remote", "https://relay.example/google/gmail/mcp"],
         &["mcp-remote", "URL=https://gmailmcp.googleapis.com/mcp"],
     ] {
