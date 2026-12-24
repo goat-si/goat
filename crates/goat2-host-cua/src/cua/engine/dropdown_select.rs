@@ -450,6 +450,11 @@ mod tests {
             helper_refusal("request timed out").effect(),
             Effect::Unknown
         );
+        // As the helper client words it: method, code, message.
+        assert_eq!(
+            helper_refusal("selectDropdownOption failed: control_not_found: No match.").code(),
+            "stale_reference"
+        );
         assert_eq!(
             helper_refusal("control_not_found: gone").effect(),
             Effect::NotSent

@@ -138,6 +138,7 @@ interface App extends TargetBase { menu(path: string[], o?: { send?: boolean; ve
   bringToFront(): Promise<Done | RefusedResult>; endForeground(): Promise<Done | RefusedResult>; // while held, pre-dispatch background_unavailable inputs auto-escalate once per call to foreground until endForeground() (never with send: true); yield on user_interacting/foreground_user_active
   selectText(t: Target, text: string, o?: { occurrence?: number; prefix?: string; suffix?: string; selection?: "text" | "cursor_before" | "cursor_after" }): Promise<Done | RefusedResult>;
   selectOption(t: Target, title: string, o?: { match?: "exact" | "prefix"; throwOnRefusal?: boolean }): Promise<Done | RefusedResult>; // macOS pop-up/menu/combo by option title
+  findText(text: string, o?: { accuracy?: "fast" | "accurate"; languages?: string[]; caseSensitive?: boolean; timeoutMs?: number }): Promise<object | RefusedResult>; // macOS 14+: { unique, total, matches: [{ text, line, exact, bounds, target }], timedOut, warming }
   hover(t: Target, o?: { throwOnRefusal?: boolean }): Promise<(Done & { hovered: true | "unknown"; hoverRoute?: string; helpText?: string }) | RefusedResult>; // never moves cursor; hover_not_delivered if app didn't see it
   fillSecret(t: Target, secretRef: string): Promise<object>; fillLogin(secretRef: string, usernameTarget?: Target, passwordTarget?: Target): Promise<object>; // observed elements only, never points; never echoed
   windowId?: number; launched: boolean }
@@ -175,7 +176,9 @@ interface Phone { kind: "phone"; identity: string; deviceId?: string; environmen
   clipboard(o: { action: "read" | "write"; text?: string; scope?: "none" | "read_only" | "write_only" | "read_write" }): Promise<object>; // refused by default (clipboard_scope_denied)
   batch(steps: { method: string; target?: PhoneTarget | { x: number; y: number }; args?: object }[], o?: { expectedForegroundBundle?: string }): Promise<object>; // 1..16 steps, stops on failure
   fillSecret(handle: string, mode?: "keypad" | "ax_press" | "text", target?: PhoneTarget): Promise<object>;
-  claimControl(): Promise<object>; releaseControl(): Promise<object>; releaseHid(): Promise<object>;
+  claimControl(): Promise<object>;
+  releaseControl(): Promise<object>;
+  releaseHid(): Promise<object>;
   waitFor(text: string, o?: { timeoutMs?: number }): Promise<object>;
   waitGone(text: string, o?: { timeoutMs?: number }): Promise<object>;
   waitStable(o?: { stableMs?: number; timeoutMs?: number }): Promise<object>;
@@ -197,10 +200,10 @@ type Shot={imageRef:string;pixelWidth:number;pixelHeight:number};
 // Tier 2/unknown: RefusedResult ({throwOnRefusal:true} throws); Tier 1: ScreenError
 interface TargetBase{kind:"app"|"tab";identity:string;capabilities:string[];note?:string;observe(o?);screenshot(o?):Promise<Shot>;click(t,o?);hover(t,o?);type(s,t?,o?);press(k,t?,o?);scroll(t,d,n?);setValue(t,v);drag(a,b,o?);waitFor(c,o?);verify(c);fillSecret(t,r);fillLogin(r,t?,p?)}
 interface Tab extends TargetBase{status();claim();keep(r?);goto(u);back();forward();reload();close();select(t,v);read():Promise<object>;fetch(u,o?);fillCard(r,t?);fillOneTimeCode(r,t?);upload(t,f);dialog(a,p?);evaluate(e);logs(o?);emulate(o);network(o?);wsFrames(o?);analyze();waitForFunction(e,o?);pdf(o?);route(p,s);unroute(p?)}
-interface App extends TargetBase{menu(path:string[],o?);launch();bringToFront();endForeground();selectText(t,s,o?);selectOption(t,s,o?);windowId?;launched:boolean}
+interface App extends TargetBase{menu(path:string[],o?);launch();bringToFront();endForeground();selectText(t,s,o?);selectOption(t,s,o?);findText(s,o?);windowId?;launched:boolean}
 interface Phone{kind:"phone";deviceId?;describe();observe(o?);tap(t,o?);type(t,text);swipe(a,b,o?);scrollUntilVisible(o);pinch(c,s,o?);rotate(c,a,o?);press(b);pressKey(k);openApp(id);openUrl(u,o?);clipboard(o);batch(steps,o?);fillSecret(h,m?,t?);waitFor(s,o?);waitGone(s,o?);waitStable(o?);waitAuth(r,o?);claimControl();releaseControl();releaseHid();emergencyStop(o?)}
 declare const screen:{app(q:any):Promise<App>;phone(q?:any):Promise<Phone>;launch(q:any);menuBarExtras(o?);tab(q:any):Promise<Tab>;openTab(q:any):Promise<Tab>;listTabs();discover():Promise<any>;contactSheet(shots);state:object;values:object;debug:boolean;cursor:{state();setEnabled(b)}};
-// Traps: tab/app.type(text,target), phone.type(target,text), setValue/select/upload(t,v)
+// Traps: tab/app.type(text,target), phone.type(target,text)
 // Topics: goat_describe {path:"screen.run",detail:"full",topic:"tab"|"app"|"phone"|"errors"|"all"}"#;
 
 /// Detailed browser / `Tab` topic notes for `goat_describe { path: "screen.run", topic: "tab" }`.
@@ -241,6 +244,7 @@ pub const SCREEN_TARGET_API_APP: &str = r#"// screen.run topic=app (contract scr
 // Modifiers: cmd/option (macOS), ctrl/alt (Win/Linux). macOS pop-ups: use setValue. Win pixel clicks need proven geometry (stale_basis/stale_reference -> re-screenshot); non-HMENU Win apps (WinUI 3/UWP/WPF/Ribbon/Chromium) and Linux Wayland can refuse with background_unavailable (use UIA observe()/shortcuts/bringToFront()).
 // screen.menuBarExtras({ pid?, owner_pid? }): macOS read-only (clicking refused).
 // App.selectText (macOS): selects text by number/id/role+name (never point) without modifying value; occurrence/prefix/suffix disambiguate; selection: "text" | "cursor_before" | "cursor_after".
+// App.findText(text, { accuracy?, languages?, caseSensitive?, timeoutMs? }) (macOS 14+): reads labels observe() omits (canvas, webview); try before screenshot(). If unique and matches[0].line fits, click(matches[0].target). timedOut proves nothing; warming: model loading, retry later.
 // click/type/press/setValue/drag/menu: waitForSettle: true | { quietMs?: 80, noisyCeilingMs?: 600, timeoutMs?: 1000 } (Done.settle.reason "noisy_ceiling").
 // App verify: true relists windows before/after up to 3x (100ms apart) plus uniquely named acted element.
 // Remote machine: screen.app({ host, bundleId?, name?, windowId? }) over Pen 2; remoteLiveAccess.desktop off -> live_access_off, view -> live_access_view_only, control -> all; computer use off -> computer_use_disabled; workers -> remote_app_not_allowed; secrets -> remote_secret_refused."#;

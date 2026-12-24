@@ -21,7 +21,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
 use super::Account;
-use crate::clients::{AccountLock, AccountPort, NoAccount, SignIn};
+use crate::clients::{AccountLock, AccountPort, DeniedPhone, NoAccount, SignIn};
 
 /// The late-bound account port (see the module docs).
 #[derive(Debug, Default)]
@@ -71,10 +71,10 @@ impl AccountPort for AccountClients {
         }
     }
 
-    fn deny(&self, sign_pub: &str, now_ms: i64) -> Result<(), String> {
+    fn deny(&self, who: &DeniedPhone<'_>, now_ms: i64) -> Result<(), String> {
         match self.account.get() {
-            Some(a) => a.pending_deny_key(sign_pub),
-            None => self.none.deny(sign_pub, now_ms),
+            Some(a) => a.pending_deny_key(who.sign_pub, who.fingerprint, who.name, who.noise_pub),
+            None => self.none.deny(who, now_ms),
         }
     }
 
@@ -104,7 +104,7 @@ mod tests {
         assert!(!port.deleting());
         assert_eq!(port.sign_in(), SignIn::default());
         assert!(!port.denied("k", 0));
-        assert!(port.deny("k", 0).is_err());
+        assert!(port.deny(&DeniedPhone::default(), 0).is_err());
         let held = port.lock();
         drop(held);
         port.notify_push_revoke(&["a".to_owned()]);

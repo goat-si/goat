@@ -680,6 +680,14 @@ pub fn validate_phone_client_frame(method: &str, params_json: &str) -> ContractV
                 &["orchestration:operate"]
             })
         }
+        // An owner phone only, which the host checks: every answer names accounts and repositories.
+        "cloud_agent" => {
+            let request = obj.get("request").and_then(Value::as_object);
+            match request.and_then(|request| opt_str(request, "kind")) {
+                Some("spawn" | "control" | "invalidatePreflight") => ok(&["orchestration:operate"]),
+                _ => ok(&["orchestration:read"]),
+            }
+        }
         "proactive_action" => match nested_op(obj, "action") {
             Some("get_status" | "list_briefings" | "list_audit") => ok(&["orchestration:read"]),
             Some(

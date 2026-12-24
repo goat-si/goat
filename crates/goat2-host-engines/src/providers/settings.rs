@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 
 use goat2_contracts::{ProviderConfigPatch, ProviderEnvironmentPatch};
 
+use super::ProviderInstance;
+use super::cloud_accounts::{DEVIN_DATA_HOME, runs_devin};
+
 pub const BINARY_PATH: &str = "binaryPath";
 pub const HOME_PATH: &str = "homePath";
 pub const SHADOW_HOME_PATH: &str = "shadowHomePath";
@@ -438,12 +441,15 @@ fn reserved(name: &str) -> bool {
 
 /// The instance's variables after `patch` (null removes one).
 pub fn apply_environment(
+    instance: &ProviderInstance,
     current: &BTreeMap<String, String>,
     patch: &[ProviderEnvironmentPatch],
 ) -> Result<BTreeMap<String, String>, String> {
     let mut next = current.clone();
     for change in patch {
-        if change.value.is_some() && reserved(&change.name) {
+        if change.value.is_some()
+            && (reserved(&change.name) || (change.name == DEVIN_DATA_HOME && runs_devin(instance)))
+        {
             return Err(format!(
                 "environment variable {} is set by GOAT 2 and cannot be changed",
                 change.name
@@ -951,6 +957,7 @@ mod tests {
             "GROK_AUTH_PATH",
         ] {
             let err = apply_environment(
+                &ProviderInstance::default_slot("grok"),
                 &BTreeMap::new(),
                 &[ProviderEnvironmentPatch {
                     name: name.to_owned(),
@@ -1081,6 +1088,7 @@ mod tests {
         // Reserved prefix prevents user env vars from colliding with secret config storage.
         assert!(
             apply_environment(
+                &ProviderInstance::default_slot("opencode"),
                 &BTreeMap::new(),
                 &[ProviderEnvironmentPatch {
                     name: format!("{SECRET_CONFIG_PREFIX}{SERVER_PASSWORD}"),

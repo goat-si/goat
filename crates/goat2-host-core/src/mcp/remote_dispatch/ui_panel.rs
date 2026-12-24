@@ -451,6 +451,8 @@ pub async fn ui_remote_settings(
         RemoteMachineSurface::Devices
     } else if goat2_host_peer::remote_settings::is_fleet_routing_frame(&frame) {
         RemoteMachineSurface::FleetRouting
+    } else if goat2_host_peer::remote_settings::is_cloud_agent_frame(&frame) {
+        RemoteMachineSurface::CloudAgents
     } else if goat2_host_peer::remote_settings::is_memory_frame(&frame) {
         RemoteMachineSurface::Memory
     } else if let Some(capability) = goat2_host_peer::remote_settings::hub_bot_capability(&frame) {
@@ -772,6 +774,7 @@ pub(super) enum RemoteMachineSurface {
     /// The 1Password accounts there ([goat2_host_peer::peer::MESH_CAP_UI_SECRET_PROVIDERS]).
     SecretProviders,
     ProviderFlows,
+    CloudAgents,
     /// Settings > Storage (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_STORAGE]).
     Storage,
     /// One account edit ([goat2_host_peer::peer::MESH_CAP_MULTI_ACCOUNT_SETTINGS]).
@@ -824,6 +827,9 @@ impl RemoteMachineSurface {
             Self::ProviderAccounts => format!(
                 "{label} runs an older GOAT 2; update it to change its provider accounts from this machine"
             ),
+            Self::CloudAgents => {
+                format!("{label} runs an older GOAT 2; update it to use its cloud agents")
+            }
             Self::ProviderFlows => format!(
                 "{label} runs an older GOAT 2; update it to install or sign in to providers there from this machine"
             ),
@@ -860,6 +866,7 @@ impl RemoteMachineSurface {
             Self::LiveAccess => client.supports_live_access,
             Self::ProviderFlows => client.supports_ui_remote_provider_flows,
             Self::Storage => client.supports_ui_remote_storage,
+            Self::CloudAgents => client.supports_cloud_agents,
             Self::ProviderAccounts => client.supports_multi_account_settings,
         }
     }

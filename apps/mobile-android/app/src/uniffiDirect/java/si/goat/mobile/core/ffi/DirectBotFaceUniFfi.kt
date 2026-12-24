@@ -96,6 +96,7 @@ internal object DirectBotFaceUniFfi {
             val outcome = when (tasks.ended) {
                 BotFaceTaskOutcome.COMPLETED -> FfiBotFaceTaskOutcome.COMPLETED
                 BotFaceTaskOutcome.FAILED -> FfiBotFaceTaskOutcome.FAILED
+                BotFaceTaskOutcome.CANCELLED -> FfiBotFaceTaskOutcome.CANCELLED
                 null -> null
             }
             val at = tasks.endedAtMs

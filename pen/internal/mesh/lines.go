@@ -56,6 +56,11 @@ type Msg struct {
 	QRApproverNodeID string `json:"qrApproverNodeId,omitempty"`
 	QRVerifyCode     string `json:"qrVerifyCode,omitempty"`
 	DeviceOS         string `json:"deviceOs,omitempty"`
+	// Status, DeniedUntilMs and QRStale answer a check-pending ("pending-status"). DeniedUntilMs also goes with the
+	// refusal of a denied machine that proved its assertion and session key.
+	Status        string `json:"status,omitempty"`
+	DeniedUntilMs int64  `json:"deniedUntilMs,omitempty"`
+	QRStale       bool   `json:"qrStale,omitempty"`
 }
 
 // Lines frames LF-terminated JSON lines over records.

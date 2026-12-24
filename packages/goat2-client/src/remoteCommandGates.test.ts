@@ -7,7 +7,7 @@ const machine: MachineRef = { nodeId: "n1", name: "Studio" };
 const none: RemoteCommandGateFlags = {
   remotePanels: false, remoteSettings: false, remoteStorageSupported: null, remoteProviderSetup: false, remoteProviderFlowsSupported: null,
   remoteMcpEdit: false, remoteSourceControl: false, remoteComputerUse: false, remoteDevices: false, remoteSecrets: false,
-  remoteMemory: false, remoteFleetRouting: false, remoteBots: false, remoteSkillsMcp: false,
+  remoteMemory: false, remoteFleetRouting: false, cloudAgents: false, remoteBots: false, remoteSkillsMcp: false,
   multiAccountSettingsSupported: null,
 };
 const all: RemoteCommandGateFlags = Object.fromEntries(Object.keys(none).map((key) => [key, true])) as unknown as RemoteCommandGateFlags;
@@ -44,6 +44,7 @@ describe("remoteCommandCapabilityBlock", () => {
       ["rotate_secret", "remoteSecrets", "settings"],
       ["memory_search", "remoteMemory", "settings"],
       ["fleet_routing", "remoteFleetRouting", "settings"],
+      ["cloud_agent", "cloudAgents", "settings"],
       ["bot_channel", "remoteBots", "settings"],
       ["reset_bot_memory", "remoteBots", "settings"],
       ["slack_channel", "remoteBots", "settings"],

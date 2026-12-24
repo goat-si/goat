@@ -257,6 +257,7 @@ struct NewBotSheet: View {
                     } label: {
                         BotDrawnFace(drawing: .preset(preset, colorHex: model.colorHex), size: 40)
                             .frame(width: 48, height: 48)
+                            .contentShape(Rectangle())
                             .overlay(
                                 Circle().strokeBorder(
                                     index == model.shapeIndex ? palette.foreground.color : Color.clear,

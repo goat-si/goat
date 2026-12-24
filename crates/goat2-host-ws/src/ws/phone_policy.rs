@@ -100,6 +100,18 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::DeviceSettings { .. }
         // Fleet > Routing's Remote MCP Connect for another machine is desktop-only.
         | ClientFrame::FleetRouting { .. } => PhoneFramePolicy::LocalUiOnly,
+        // Cloud agents: a phone reaches every machine itself (1-hop). Every answer names accounts and repositories,
+        // so a temporary web session gets none of them.
+        ClientFrame::CloudAgent {
+            machine: Some(_), ..
+        } => PhoneFramePolicy::LocalUiOnly,
+        ClientFrame::CloudAgent { request, .. } => {
+            PhoneFramePolicy::OwnerScopes(if request.needs_operate() {
+                &["orchestration:operate"]
+            } else {
+                &["orchestration:read"]
+            })
+        }
         // Durable artifacts (ART-UX, Build 19 Hub-pivoted alignment):
         // - Local reads stay open to orchestration:read (including read-only TemporaryWeb);
         // - Hub-pivoted (`machine: Some(_)`) reads & safe mutations require an Owner pairing holding

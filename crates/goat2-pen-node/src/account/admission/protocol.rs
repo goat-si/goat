@@ -25,6 +25,7 @@ use goat2_pen_proto::strictjson::Value;
 use goat2_pen_proto::wire::close_code;
 use tokio::time::Instant;
 
+use super::pending::{DENIED, PendingStatus};
 use super::store::{AccountStore, Lines, StoreError, is_member};
 use crate::membership::{NOT_MEMBER_REASON, SessionError};
 
@@ -100,6 +101,16 @@ pub(crate) trait AccountAdmission: Send + Sync {
     fn refresh_qr(&self, _remote_noise: &str, _v: &View) -> Result<QueuedQr, String> {
         Err("qr refresh not supported".into())
     }
+    /// `PendingStatus`: what the machine whose Noise key is `remote_noise` may learn about its own request; the outer
+    /// `None` when unset, the inner one when this member holds nothing of it.
+    fn pending_status(&self, _remote_noise: &str) -> Option<Option<PendingStatus>> {
+        None
+    }
+    /// When the denial of the key that `raw`, an assertion [`Self::check`] refused as denied, names ends; 0 unless the
+    /// assertion's Noise key is `remote_noise` (Go's `*mesh.DeniedError`).
+    fn denied_until(&self, _raw: &Value, _remote_noise: &str) -> i64 {
+        0
+    }
     /// `OnAdmit`: called with the admit record after it is stored.
     fn on_admit<'a>(&'a self, _admit: &'a Record) -> BoxFuture<'a, ()> {
         Box::pin(async {})
@@ -123,6 +134,35 @@ pub(crate) async fn refuse(c: &Lines<'_>, reason: &str) -> SessionError {
         .write(&Msg {
             t: "refused".into(),
             reason: reason.into(),
+            ..Msg::default()
+        })
+        .await;
+    c.link.close(close_code::NOT_ADMITTED).await;
+    SessionError::other(format!("join refused: {reason}"))
+}
+
+/// `refuseChecked`: refuses with `check`'s text. A denial's end time goes along only when the session holds the key the
+/// verified assertion names, so nobody learns another machine's denial with a copied assertion.
+async fn refuse_checked(
+    c: &Lines<'_>,
+    a: &dyn AccountAdmission,
+    assertion: &Value,
+    remote_b64: &str,
+    reason: &str,
+) -> SessionError {
+    let until = if reason == DENIED {
+        a.denied_until(assertion, remote_b64)
+    } else {
+        0
+    };
+    if until == 0 {
+        return refuse(c, reason).await;
+    }
+    let _ = c
+        .write(&Msg {
+            t: "refused".into(),
+            reason: reason.into(),
+            denied_until_ms: until,
             ..Msg::default()
         })
         .await;
@@ -232,6 +272,34 @@ pub(crate) async fn serve_account(
             queued_id: qr.id,
         });
     }
+    if m.t == "check-pending" {
+        // Answered from the session's authenticated key alone. It does not count as asserted, so it holds no place
+        // among the sessions that did present an assertion.
+        let Some(status) = a.pending_status(&remote_b64) else {
+            return Err(refuse(&c, "expected an assertion").await);
+        };
+        if !is_member(a.store(), a.id()) {
+            return Err(refuse_not_member(&c).await);
+        }
+        let mut answer = Msg {
+            t: "pending-status".into(),
+            ..Msg::default()
+        };
+        match status {
+            None => return Err(refuse(&c, "no pending join request for this device").await),
+            Some(PendingStatus::Queued { qr_stale }) => {
+                answer.status = "queued".into();
+                answer.qr_stale = qr_stale;
+            }
+            Some(PendingStatus::Denied { until_ms }) => {
+                answer.status = "denied".into();
+                answer.denied_until_ms = until_ms;
+            }
+        }
+        c.write(&answer).await?;
+        link.close(close_code::NORMAL).await;
+        return Ok(AccountResult::default());
+    }
     let Some(assertion) = m.assertion.clone().filter(|_| m.t == "assertion") else {
         return Err(refuse(&c, "expected an assertion").await);
     };
@@ -244,7 +312,7 @@ pub(crate) async fn serve_account(
     a.asserted();
     let claim = match a.check(&assertion, &a.store().view()) {
         Ok(cl) => cl,
-        Err(e) => return Err(refuse(&c, &e).await),
+        Err(e) => return Err(refuse_checked(&c, a, &assertion, &remote_b64, &e).await),
     };
     if claim.noise_pub != remote_b64 {
         return Err(refuse(&c, "the assertion is not for this session's key").await);
@@ -282,7 +350,7 @@ pub(crate) async fn serve_account(
     let v = a.store().view();
     let claim = match a.check(&assertion, &v) {
         Ok(cl) => cl,
-        Err(e) => return Err(refuse(&c, &e).await),
+        Err(e) => return Err(refuse_checked(&c, a, &assertion, &remote_b64, &e).await),
     };
     let taken = |v: &View| {
         v.members.values().any(|x| {
@@ -296,7 +364,7 @@ pub(crate) async fn serve_account(
         return Err(refuse(&c, "already a member").await);
     }
     if v.locked {
-        return queue(&c, a, &card, &assertion, &device_os).await;
+        return queue(&c, a, &card, &assertion, &device_os, &remote_b64).await;
     }
     // The decision is made again on the view under the store's lock, with the signature: a lock, unbind or rebind
     // merged since the look above takes effect.
@@ -324,10 +392,12 @@ pub(crate) async fn serve_account(
     let admitted = match admitted {
         Ok(x) => x,
         Err(AdmitError::Refused(e)) if e == LOCKED_NOW => {
-            return queue(&c, a, &card, &assertion, &device_os).await;
+            return queue(&c, a, &card, &assertion, &device_os, &remote_b64).await;
         }
         Err(AdmitError::NotMember) => return Err(refuse_not_member(&c).await),
-        Err(e) => return Err(refuse(&c, &e.to_string()).await),
+        Err(e) => {
+            return Err(refuse_checked(&c, a, &assertion, &remote_b64, &e.to_string()).await);
+        }
     };
     a.on_admit(&admitted.admit).await;
     c.write_records(&a.store().records()).await?;
@@ -353,6 +423,7 @@ async fn queue(
     card: &Card,
     assertion: &Value,
     device_os: &str,
+    remote_b64: &str,
 ) -> Result<AccountResult, SessionError> {
     let (mut qr, mut name) = (QueuedQr::default(), String::new());
     let res = a.store().do_as_member(a.id(), &mut |v| {
@@ -370,7 +441,7 @@ async fn queue(
     });
     match res {
         Err(StoreError::NotMember) => return Err(refuse_not_member(c).await),
-        Err(e) => return Err(refuse(c, &e.to_string()).await),
+        Err(e) => return Err(refuse_checked(c, a, assertion, remote_b64, &e.to_string()).await),
         Ok(()) => {}
     }
     c.write(&qr_line("queued", name, &qr)).await?;

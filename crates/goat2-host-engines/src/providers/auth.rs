@@ -174,7 +174,7 @@ impl Providers {
                 let existing_secrets = state.secrets.get(instance_id).cloned().unwrap_or_default();
                 let (mut config_secrets, env_secrets) =
                     partition_instance_secrets(&existing_secrets);
-                let merged_env = settings::apply_environment(&env_secrets, &patch)?;
+                let merged_env = settings::apply_environment(instance, &env_secrets, &patch)?;
                 instance.environment = merged_env.keys().cloned().collect();
                 config_secrets.extend(merged_env);
                 let previous_secrets = state.secrets.clone();
@@ -1750,6 +1750,7 @@ mod barrier_tests {
                     display_name: None,
                     enabled: true,
                     auto_enabled: None,
+                    own_data_home: false,
                     config: BTreeMap::new(),
                     secret_config: Vec::new(),
                     environment: vec!["OTHER_ENV".into()],

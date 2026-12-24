@@ -2830,6 +2830,60 @@
       "bound": false
     },
     {
+      "hex": "7b226f70223a2278222c22696e74656e74223a22765c7530303363265c75303065393c3e5c7532303238227d",
+      "ok": true,
+      "goOk": true,
+      "marshal": "{\"op\":\"x\",\"intent\":\"v\\u003c\\u0026é\\u003c\\u003e\\u2028\"}",
+      "bound": false
+    },
+    {
+      "hex": "7b226f70223a2278222c22494e54454e54223a22765c7530303363265c75303065393c3e5c7532303238227d",
+      "ok": true,
+      "goOk": true,
+      "marshal": "{\"op\":\"x\",\"intent\":\"v\\u003c\\u0026é\\u003c\\u003e\\u2028\"}",
+      "bound": false
+    },
+    {
+      "hex": "7b226f70223a2278222c22696e74656e74223a22765c7530303363265c75303065393c3e5c7532303238222c22696e74656e74223a6e756c6c7d",
+      "ok": true,
+      "goOk": true,
+      "marshal": "{\"op\":\"x\",\"intent\":\"v\\u003c\\u0026é\\u003c\\u003e\\u2028\"}",
+      "bound": false
+    },
+    {
+      "hex": "7b226f70223a2278222c22696e74656e74223a357d",
+      "ok": false,
+      "goOk": false,
+      "bound": false
+    },
+    {
+      "hex": "7b226f70223a2278222c227265636f76657279436f6465223a22765c7530303363265c75303065393c3e5c7532303238227d",
+      "ok": true,
+      "goOk": true,
+      "marshal": "{\"op\":\"x\",\"recoveryCode\":\"v\\u003c\\u0026é\\u003c\\u003e\\u2028\"}",
+      "bound": false
+    },
+    {
+      "hex": "7b226f70223a2278222c225245434f56455259434f4445223a22765c7530303363265c75303065393c3e5c7532303238227d",
+      "ok": true,
+      "goOk": true,
+      "marshal": "{\"op\":\"x\",\"recoveryCode\":\"v\\u003c\\u0026é\\u003c\\u003e\\u2028\"}",
+      "bound": false
+    },
+    {
+      "hex": "7b226f70223a2278222c227265636f76657279436f6465223a22765c7530303363265c75303065393c3e5c7532303238222c227265636f76657279436f6465223a6e756c6c7d",
+      "ok": true,
+      "goOk": true,
+      "marshal": "{\"op\":\"x\",\"recoveryCode\":\"v\\u003c\\u0026é\\u003c\\u003e\\u2028\"}",
+      "bound": false
+    },
+    {
+      "hex": "7b226f70223a2278222c227265636f76657279436f6465223a357d",
+      "ok": false,
+      "goOk": false,
+      "bound": false
+    },
+    {
       "hex": "7b226f70223a2278222c22636f6e6669726d223a747275657d",
       "ok": true,
       "goOk": true,
@@ -5232,8 +5286,10 @@
     "account-unbind",
     "account.approve",
     "account.delete",
+    "account.denied",
     "account.deny",
     "account.early_access.redeem",
+    "account.fleet.reset.complete",
     "account.join.cancel",
     "account.join.qr.refresh",
     "account.login",
@@ -5246,6 +5302,7 @@
     "account.room.key",
     "account.room.rotate",
     "account.status",
+    "account.undeny",
     "adopt",
     "approve",
     "dashboard",
@@ -7127,6 +7184,22 @@
       "line": "{\"denied\":{\"id\":\"ABCD EFGH\",\"fingerprint\":\"fp\",\"name\":\"n\\u003c\",\"nodeId\":\"a234567abcdefghijklmnopqrs\",\"email\":\"a@b.c\",\"at\":5,\"expiresAt\":6}}\n"
     },
     {
+      "name": "account_denied",
+      "line": "{\"denied\":[{\"id\":\"ABCD EFGH\",\"fingerprint\":\"fp\",\"name\":\"n\\u003c\",\"deniedUntilMs\":7,\"strikes\":2},{\"id\":\"y\",\"fingerprint\":\"\",\"name\":\"\",\"deniedUntilMs\":0,\"strikes\":0}]}\n"
+    },
+    {
+      "name": "account_denied_empty",
+      "line": "{\"denied\":[]}\n"
+    },
+    {
+      "name": "account_undeny",
+      "line": "{\"cleared\":true}\n"
+    },
+    {
+      "name": "coded_error",
+      "line": "{\"code\":\"recovery_code_required\",\"error\":\"why\\u003c\"}\n"
+    },
+    {
       "name": "pending_watch",
       "line": "{\"requests\":[{\"id\":\"ABCD EFGH\",\"fingerprint\":\"fp\",\"name\":\"n\\u003c\",\"nodeId\":\"a234567abcdefghijklmnopqrs\",\"email\":\"a@b.c\",\"at\":5,\"expiresAt\":6}],\"t\":\"account-pending\"}\n"
     },
@@ -7156,7 +7229,7 @@
     },
     {
       "name": "account_status",
-      "line": "{\"bound\":true,\"signedIn\":true,\"meshId\":\"m\",\"acctGen\":4,\"accountId\":\"a\",\"sub\":\"s\",\"loginUrl\":\"https://l\",\"provider\":\"google\",\"deleting\":true,\"account_identities\":[{\"provider\":\"google\",\"providerSub\":\"ps\",\"email\":\"e\",\"displayName\":\"D\\u003c\",\"verified\":true,\"linkedAt\":5},{\"provider\":\"github\",\"providerSub\":\"x\"}],\"pushDeviceIds\":[\"d1\",\"d2\"],\"uplink\":\"up\",\"earlyAccess\":{\"status\":\"active\",\"relayAllowed\":true,\"tier\":\"pro\",\"hostsUsed\":0,\"maxHosts\":3,\"phonesUsed\":2,\"maxPhones\":4,\"allowProxy\":true,\"monthlyCapBytes\":5},\"meshJoin\":{\"state\":\"pending_approval\",\"meshId\":\"m\",\"targetMeshId\":\"t\",\"requestId\":\"r\",\"queuedBy\":\"q\",\"fingerprint\":\"f\",\"expiresAt\":3,\"memberCount\":4,\"reason\":\"why\\u003c\",\"blocker\":\"b\",\"canRetry\":true,\"requiresSignIn\":true,\"registrationPending\":true,\"qrRequestId\":\"qr\",\"qrChallenge\":\"challenge-secret\",\"qrExpiresAt\":5,\"qrApproverNodeId\":\"abcdefghijklmnopqrstuvwxyz\",\"qrPubKeyHash\":\"h\",\"qrVerifyCode\":\"verify-secret\"},\"meshVouch\":{\"vouched\":1,\"limitReached\":2,\"pending\":3}}\n"
+      "line": "{\"bound\":true,\"signedIn\":true,\"meshId\":\"m\",\"acctGen\":4,\"accountId\":\"a\",\"sub\":\"s\",\"loginUrl\":\"https://l\",\"provider\":\"google\",\"deleting\":true,\"account_identities\":[{\"provider\":\"google\",\"providerSub\":\"ps\",\"email\":\"e\",\"displayName\":\"D\\u003c\",\"verified\":true,\"linkedAt\":5},{\"provider\":\"github\",\"providerSub\":\"x\"}],\"pushDeviceIds\":[\"d1\",\"d2\"],\"uplink\":\"up\",\"earlyAccess\":{\"status\":\"active\",\"relayAllowed\":true,\"tier\":\"pro\",\"hostsUsed\":0,\"maxHosts\":3,\"phonesUsed\":2,\"maxPhones\":4,\"allowProxy\":true,\"monthlyCapBytes\":5},\"meshJoin\":{\"state\":\"pending_approval\",\"meshId\":\"m\",\"targetMeshId\":\"t\",\"requestId\":\"r\",\"queuedBy\":\"q\",\"fingerprint\":\"f\",\"expiresAt\":3,\"memberCount\":4,\"reason\":\"why\\u003c\",\"blocker\":\"b\",\"canRetry\":true,\"requiresSignIn\":true,\"registrationPending\":true,\"listedHostCount\":0,\"refusalCode\":\"denied_by_member\",\"deniedUntilMs\":8,\"fleetResetSupported\":true,\"qrRequestId\":\"qr\",\"qrChallenge\":\"challenge-secret\",\"qrExpiresAt\":5,\"qrApproverNodeId\":\"abcdefghijklmnopqrstuvwxyz\",\"qrPubKeyHash\":\"h\",\"qrVerifyCode\":\"verify-secret\"},\"meshVouch\":{\"vouched\":1,\"limitReached\":2,\"pending\":3},\"fleetResetDisplaced\":{\"displacedAtMs\":9,\"actorNodeName\":\"new\\u003c\"}}\n"
     },
     {
       "name": "account_status_min",
@@ -7168,7 +7241,7 @@
     },
     {
       "name": "join_refresh",
-      "line": "{\"state\":\"pending_approval\",\"meshId\":\"m\",\"targetMeshId\":\"t\",\"requestId\":\"r\",\"queuedBy\":\"q\",\"fingerprint\":\"f\",\"expiresAt\":3,\"memberCount\":4,\"reason\":\"why\\u003c\",\"blocker\":\"b\",\"canRetry\":true,\"requiresSignIn\":true,\"registrationPending\":true,\"qrRequestId\":\"qr\",\"qrChallenge\":\"challenge-secret\",\"qrExpiresAt\":5,\"qrApproverNodeId\":\"abcdefghijklmnopqrstuvwxyz\",\"qrPubKeyHash\":\"h\",\"qrVerifyCode\":\"verify-secret\"}\n"
+      "line": "{\"state\":\"pending_approval\",\"meshId\":\"m\",\"targetMeshId\":\"t\",\"requestId\":\"r\",\"queuedBy\":\"q\",\"fingerprint\":\"f\",\"expiresAt\":3,\"memberCount\":4,\"reason\":\"why\\u003c\",\"blocker\":\"b\",\"canRetry\":true,\"requiresSignIn\":true,\"registrationPending\":true,\"listedHostCount\":0,\"refusalCode\":\"denied_by_member\",\"deniedUntilMs\":8,\"fleetResetSupported\":true,\"qrRequestId\":\"qr\",\"qrChallenge\":\"challenge-secret\",\"qrExpiresAt\":5,\"qrApproverNodeId\":\"abcdefghijklmnopqrstuvwxyz\",\"qrPubKeyHash\":\"h\",\"qrVerifyCode\":\"verify-secret\"}\n"
     },
     {
       "name": "join_refresh_nil",
@@ -7176,7 +7249,7 @@
     },
     {
       "name": "account_login",
-      "line": "{\"provider\":\"google\",\"loginUrl\":\"https://l\",\"verificationUri\":\"https://v?a=1\\u0026b=2\",\"userCode\":\"user-secret\",\"deviceCode\":\"device-secret\",\"interval\":5,\"expiresIn\":600,\"expiresAt\":7,\"nativeRequired\":true,\"message\":\"m\",\"account\":{\"bound\":true,\"signedIn\":true,\"meshId\":\"m\",\"acctGen\":4,\"accountId\":\"a\",\"sub\":\"s\",\"loginUrl\":\"https://l\",\"provider\":\"google\",\"deleting\":true,\"account_identities\":[{\"provider\":\"google\",\"providerSub\":\"ps\",\"email\":\"e\",\"displayName\":\"D\\u003c\",\"verified\":true,\"linkedAt\":5},{\"provider\":\"github\",\"providerSub\":\"x\"}],\"pushDeviceIds\":[\"d1\",\"d2\"],\"uplink\":\"up\",\"earlyAccess\":{\"status\":\"active\",\"relayAllowed\":true,\"tier\":\"pro\",\"hostsUsed\":0,\"maxHosts\":3,\"phonesUsed\":2,\"maxPhones\":4,\"allowProxy\":true,\"monthlyCapBytes\":5},\"meshJoin\":{\"state\":\"pending_approval\",\"meshId\":\"m\",\"targetMeshId\":\"t\",\"requestId\":\"r\",\"queuedBy\":\"q\",\"fingerprint\":\"f\",\"expiresAt\":3,\"memberCount\":4,\"reason\":\"why\\u003c\",\"blocker\":\"b\",\"canRetry\":true,\"requiresSignIn\":true,\"registrationPending\":true,\"qrRequestId\":\"qr\",\"qrChallenge\":\"challenge-secret\",\"qrExpiresAt\":5,\"qrApproverNodeId\":\"abcdefghijklmnopqrstuvwxyz\",\"qrPubKeyHash\":\"h\",\"qrVerifyCode\":\"verify-secret\"},\"meshVouch\":{\"vouched\":1,\"limitReached\":2,\"pending\":3}},\"earlyAccess\":{\"status\":\"active\",\"relayAllowed\":true,\"tier\":\"pro\",\"hostsUsed\":0,\"maxHosts\":3,\"phonesUsed\":2,\"maxPhones\":4,\"allowProxy\":true,\"monthlyCapBytes\":5},\"meshJoin\":{\"state\":\"pending_approval\",\"meshId\":\"m\",\"targetMeshId\":\"t\",\"requestId\":\"r\",\"queuedBy\":\"q\",\"fingerprint\":\"f\",\"expiresAt\":3,\"memberCount\":4,\"reason\":\"why\\u003c\",\"blocker\":\"b\",\"canRetry\":true,\"requiresSignIn\":true,\"registrationPending\":true,\"qrRequestId\":\"qr\",\"qrChallenge\":\"challenge-secret\",\"qrExpiresAt\":5,\"qrApproverNodeId\":\"abcdefghijklmnopqrstuvwxyz\",\"qrPubKeyHash\":\"h\",\"qrVerifyCode\":\"verify-secret\"}}\n"
+      "line": "{\"provider\":\"google\",\"loginUrl\":\"https://l\",\"verificationUri\":\"https://v?a=1\\u0026b=2\",\"userCode\":\"user-secret\",\"deviceCode\":\"device-secret\",\"interval\":5,\"expiresIn\":600,\"expiresAt\":7,\"nativeRequired\":true,\"intent\":\"fleet_reset\",\"message\":\"m\",\"account\":{\"bound\":true,\"signedIn\":true,\"meshId\":\"m\",\"acctGen\":4,\"accountId\":\"a\",\"sub\":\"s\",\"loginUrl\":\"https://l\",\"provider\":\"google\",\"deleting\":true,\"account_identities\":[{\"provider\":\"google\",\"providerSub\":\"ps\",\"email\":\"e\",\"displayName\":\"D\\u003c\",\"verified\":true,\"linkedAt\":5},{\"provider\":\"github\",\"providerSub\":\"x\"}],\"pushDeviceIds\":[\"d1\",\"d2\"],\"uplink\":\"up\",\"earlyAccess\":{\"status\":\"active\",\"relayAllowed\":true,\"tier\":\"pro\",\"hostsUsed\":0,\"maxHosts\":3,\"phonesUsed\":2,\"maxPhones\":4,\"allowProxy\":true,\"monthlyCapBytes\":5},\"meshJoin\":{\"state\":\"pending_approval\",\"meshId\":\"m\",\"targetMeshId\":\"t\",\"requestId\":\"r\",\"queuedBy\":\"q\",\"fingerprint\":\"f\",\"expiresAt\":3,\"memberCount\":4,\"reason\":\"why\\u003c\",\"blocker\":\"b\",\"canRetry\":true,\"requiresSignIn\":true,\"registrationPending\":true,\"listedHostCount\":0,\"refusalCode\":\"denied_by_member\",\"deniedUntilMs\":8,\"fleetResetSupported\":true,\"qrRequestId\":\"qr\",\"qrChallenge\":\"challenge-secret\",\"qrExpiresAt\":5,\"qrApproverNodeId\":\"abcdefghijklmnopqrstuvwxyz\",\"qrPubKeyHash\":\"h\",\"qrVerifyCode\":\"verify-secret\"},\"meshVouch\":{\"vouched\":1,\"limitReached\":2,\"pending\":3},\"fleetResetDisplaced\":{\"displacedAtMs\":9,\"actorNodeName\":\"new\\u003c\"}},\"earlyAccess\":{\"status\":\"active\",\"relayAllowed\":true,\"tier\":\"pro\",\"hostsUsed\":0,\"maxHosts\":3,\"phonesUsed\":2,\"maxPhones\":4,\"allowProxy\":true,\"monthlyCapBytes\":5},\"meshJoin\":{\"state\":\"pending_approval\",\"meshId\":\"m\",\"targetMeshId\":\"t\",\"requestId\":\"r\",\"queuedBy\":\"q\",\"fingerprint\":\"f\",\"expiresAt\":3,\"memberCount\":4,\"reason\":\"why\\u003c\",\"blocker\":\"b\",\"canRetry\":true,\"requiresSignIn\":true,\"registrationPending\":true,\"listedHostCount\":0,\"refusalCode\":\"denied_by_member\",\"deniedUntilMs\":8,\"fleetResetSupported\":true,\"qrRequestId\":\"qr\",\"qrChallenge\":\"challenge-secret\",\"qrExpiresAt\":5,\"qrApproverNodeId\":\"abcdefghijklmnopqrstuvwxyz\",\"qrPubKeyHash\":\"h\",\"qrVerifyCode\":\"verify-secret\"}}\n"
     },
     {
       "name": "account_login_min",

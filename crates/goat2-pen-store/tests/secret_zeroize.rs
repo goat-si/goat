@@ -269,6 +269,7 @@ fn home_identity_offers_and_pending_round_trips_and_error_paths() {
         "654-321",
     );
     home.save_pending(&PendingBook {
+        deny_meta: Default::default(),
         list: Some(vec![valid_pending, invalid_pending]),
         denied: vec![("k1".into(), 100)],
     })
@@ -311,6 +312,7 @@ fn pending_and_books_zeroize_assertions_qr_challenges_and_verify_codes() {
     assert!(p.assertion.is_empty());
 
     let mut file = PendingFile {
+        deny_meta: Default::default(),
         pending: Some(vec![make_pending(
             "p2",
             "SECRET_FILE_ASSERTION",
@@ -326,6 +328,7 @@ fn pending_and_books_zeroize_assertions_qr_challenges_and_verify_codes() {
     assert!(p2.verify_code.is_empty());
 
     let mut book = PendingBook {
+        deny_meta: Default::default(),
         list: Some(vec![make_pending(
             "p3",
             "SECRET_BOOK_ASSERTION",
@@ -388,10 +391,12 @@ fn debug_display_and_errors_never_leak_secret_bytes_or_malformed_keys() {
     };
     let pending = make_pending("pend-dbg", assertion_sentinel, qr_sentinel, verify_sentinel);
     let pending_file = PendingFile {
+        deny_meta: Default::default(),
         pending: Some(vec![pending.clone()]),
         denied: None,
     };
     let pending_book = PendingBook {
+        deny_meta: Default::default(),
         list: Some(vec![pending.clone()]),
         denied: Vec::new(),
     };

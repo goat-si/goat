@@ -170,13 +170,18 @@ extension GoatBotFullViewModel {
             .touchable(face.cues)
     }
 
-    /// The end of the last turn and the last messages. Not read while a turn runs: its rows change with every word.
+    /// The end of the last turn and the last messages. Not read while a turn runs: its rows change with every word. How the
+    /// turn ended comes from its run, as in the bot list: half an answer looks like a whole one.
     private var faceConversation: BotFaceFacts.Conversation {
         func milliseconds(_ date: Date?) -> Int64? { date.map { Int64($0.timeIntervalSince1970 * 1000) } }
         var conversation = BotFaceFacts.Conversation()
         let lastOfBot = rows.last { $0.kind != .user && $0.kind != .sessionCleared }
-        conversation.status = lastOfBot == nil ? "idle" : lastOfBot?.isFailure == true ? "failed" : "completed"
-        conversation.completedAt = lastOfBot == nil ? nil : milliseconds([face.turnEndedAt, lastOfBot?.createdAt].compactMap { $0 }.max())
+        conversation.status = if let lastRunEnd {
+            BotFaceFacts.Conversation.status(afterRunThat: lastRunEnd.outcome)
+        } else {
+            lastOfBot?.isFailure == true ? "failed" : "idle"
+        }
+        conversation.completedAt = milliseconds([face.turnEndedAt, lastRunEnd?.at, lastOfBot?.createdAt].compactMap { $0 }.max())
         conversation.userMessageAt = milliseconds(rows.last { $0.kind == .user }?.createdAt)
         conversation.messageAt = milliseconds(rows.last?.createdAt)
         return conversation

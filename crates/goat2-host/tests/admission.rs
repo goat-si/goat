@@ -1345,6 +1345,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         machine_identity: false,
         thread_find: false,
         multi_account_settings: false,
+        cloud_agents: false,
         conversation_branching: false,
         dev_import: None,
         pull_request_methods: Vec::new(),

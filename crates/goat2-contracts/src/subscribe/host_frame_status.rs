@@ -791,6 +791,12 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 multi_account_settings: bool,
+                /// This host answers `cloud_agent` for its own accounts and for those of another machine, and this
+                /// build can start at least one provider's cloud agents. It says nothing about accounts. Omitted
+                /// when false, as a host before this field sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                cloud_agents: bool,
                 /// Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
                 /// importable state. Absent on Dev hosts or when no Dev data dir exists.
                 #[serde(

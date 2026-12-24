@@ -214,6 +214,10 @@ See references/playbooks/chat-messaging.md for composer `{ id }`, no-auto-send s
         HostOsProfile::MacOs => COMPUTER_USE_FINDER_RECIPES_MACOS,
         HostOsProfile::Windows | HostOsProfile::LinuxX11 | HostOsProfile::LinuxWayland => "",
     };
+    let grounding_ladder = match profile {
+        HostOsProfile::MacOs => COMPUTER_USE_GROUNDING_LADDER_MACOS,
+        HostOsProfile::Windows | HostOsProfile::LinuxX11 | HostOsProfile::LinuxWayland => "",
+    };
     format!(
         "---\n\
 name: computer-use\n\
@@ -248,6 +252,7 @@ See references/workflows.md for large windows, sheets, handles, batching, and cu
 - Batch, adapt, and verify: group already-decided steps on one window with `Promise.all(...)`; inspect `verdict` (`confirmed`, `unverifiable`, `suspected_noop`, `refused`), follow `res.nextStep`, `res.nextCall`, and `references/playbooks/<res.playbook>.md` on Tier 2 `RefusedResult` without stopping (opt in with `{{ throwOnRefusal: true }}` only when desired), yield cooperatively on `user_interacting` / `foreground_user_active` (`await sleep(3000)` or `retryAfterMs` until physical input is idle + re-observe, preserving user edits), use `await app.waitFor(...)` over sleep loops, pass `{{ verify: true }}` only when one input must prove its effect, and toggle GOAT's agent cursor via `screen.cursor.state()` / `screen.cursor.setEnabled(bool)`.\n\
 - Background delivery, foreground, and confirmation: keep default background delivery unless input does not land, a Tier 2 refusal (`background_unavailable`, `window_not_key`) occurs, or a covered Chromium/Electron window stops painting its webview — then call `await app.bringToFront()` -> act -> `await app.endForeground()`. Plain inputs that succeed in background stay in background even under a lease, while supported single-window inputs (`click`, `rightClick`, `drag`, `scroll`, `type`, `press`, and non-macOS `setValue`; excluding `moveCursor`, macOS `setValue`, `send: true`, and batched steps) that return pre-dispatch `background_unavailable` under an active `bringToFront()` lease automatically escalate once per call to foreground delivery until `endForeground()` (NEVER pass `foreground: true` or `delivery_mode` to `click`/`type`/`setValue`/`drag`/`menu`; ONLY `app.press()` accepts `delivery_mode: \"foreground\"`, never with `send: true`; use `computer_use.request` with `foreground: true` only when strict input guards require approval). Pass `{{ send: true }}` only on the final chat send after the person confirms. Never read or paste the person's system clipboard unless this cell copied it. Close windows you opened, and call an action done only after a later observation proves it.\n\n\
 {COMPUTER_USE_EXACT_SHAPES}\n\n\
+{grounding_ladder}\
 {finder_recipes}\
 {platform_notes}\n"
     )
@@ -267,6 +272,24 @@ pub const COMPUTER_USE_EXACT_SHAPES: &str = "## Exact shapes and option rules\n\
 - State marks end an element's line in the read: `[on]` or `[off]` on a switch, checkbox or toggle button, and `[selected]` on a selected row, tab or radio button. Read them before you click, and click only when the state is not the one you want. A toggle without a mark is mixed or did not report its state.\n\
 - A Close, Done, OK or Cancel button that closes its own window, and typed text a control reshapes (a rename field, a tag token field), come back `confirmed` once GOAT's own read shows the window gone or the driver reports the edit committed (`committed: \"committed\"`); a tree that merely shows the value proves nothing. Without that proof they stay `unknown_outcome` and the cell's later inputs come back `not_run` until a full `observe()` or `observe({ depth })` of the window (a query or a page does not count).\n\
 - A refusal's `detail` names the rule that fired when the host knows it, as `save_panel_restricted` does with `dotfile_or_traversal`, `unreadable_panel_folder` or `executable_extension` (references/playbooks/xpc-sheets-dialogs.md).";
+
+/// How to find a click target cheaply, for labels the accessibility tree leaves out (macOS only:
+/// the helper reads the window's text there).
+pub const COMPUTER_USE_GROUNDING_LADDER_MACOS: &str = "## Fast Grounding Ladder (macOS)\n\
+Find a click target with the cheapest step that shows it:\n\
+1. `await app.observe()` (or `app.observe({ query: { text } })`). An element ref is the surest target.\n\
+2. `await app.findText(\"Publish\")` when the label is on screen but not in the tree (canvas, Electron, webviews). The Mac reads the window's pixels itself, so no picture comes to you.\n\
+3. `await app.screenshot()` last: for layout, color or icons, or when step 2 found nothing usable.\n\
+```js\n\
+const hit = await app.findText(\"Publish\");\n\
+if (hit.unique === true && hit.matches[0].exact) await app.click(hit.matches[0].target);   // { window: [x, y] }\n\
+else return hit;   // read total, matches[].line, timedOut, warming\n\
+```\n\
+- `unique: true` means the read finished with exactly one match, and `exact: true` that the text is the whole line. With `exact: false` it is part of a longer line, as \"Save\" is in \"Don't Save\": read `matches[0].line` and click only when that line is the control you mean. With several matches pick by `line` and `bounds` (window points), or search for a longer text.\n\
+- `timedOut: true` carries no matches and proves nothing. With `warming: true` the Mac is still loading the recognition model, which can take about a minute after GOAT was updated: go on with `observe()` or a screenshot and try findText later, never in a loop. Otherwise try once more with a larger `timeoutMs` (200 to 3000, default 1500).\n\
+- `app.findText(text, { accuracy, languages, caseSensitive, timeoutMs })`: the default is the `fast` level, which reads Western European text. Korean, Japanese, Chinese and other scripts select `accurate` and their language on their own; pass `languages: [\"ko-KR\"]` only to override. Matching ignores case and finds whole words. Fast can misread very small text, so zero matches is no proof that a label is absent.\n\
+- Pixels do not say whether a control is enabled: verify after the click with `observe()`, `waitFor()` or another findText. After an input or a move, search again instead of reusing an old target.\n\
+- Private windows, focused password fields and excluded apps are refused. `stale_reference` asks for a fresh `app.observe()` first, without a query: password fields are painted over from that read. A `RefusedResult` with `find_text_unsupported` means this Mac cannot do it: use a screenshot.\n\n";
 
 /// Finder recipes from the live field retro 20261211.1 (macOS only).
 pub const COMPUTER_USE_FINDER_RECIPES_MACOS: &str = "## Finder recipes (macOS)\n\

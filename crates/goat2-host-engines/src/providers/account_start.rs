@@ -6,7 +6,7 @@ use goat2_engine_api::AccountSignal;
 
 #[cfg(test)]
 use super::account_health::classify;
-use super::account_health::is_limit;
+use super::account_health::{AccountSelectionDecision, is_limit};
 use super::*;
 
 /// Why new work cannot start on an account.
@@ -132,6 +132,30 @@ impl Providers {
         let cut_id = uuid::Uuid::new_v4().to_string();
         let decision = self.resolve_driver_account(selector, model, &cut_id);
         self.end_account_walk(&cut_id);
+        self.selected_account(&selector.driver, model, decision)
+    }
+
+    /// [Self::select_omitted_account] for the instances of driver that among names
+    /// ([Self::resolve_account_among]).
+    pub(super) fn select_among(
+        &self,
+        driver: &str,
+        model: Option<&str>,
+        keys_only: bool,
+        among: &dyn Fn(&ProviderInstance) -> bool,
+    ) -> Result<String, AccountRefusal> {
+        let cut_id = uuid::Uuid::new_v4().to_string();
+        let decision = self.resolve_account_among(driver, model, &cut_id, keys_only, among);
+        self.end_account_walk(&cut_id);
+        self.selected_account(driver, model, decision)
+    }
+
+    fn selected_account(
+        &self,
+        driver: &str,
+        model: Option<&str>,
+        decision: AccountSelectionDecision,
+    ) -> Result<String, AccountRefusal> {
         if let Some(id) = decision.chosen_instance_id {
             if !decision.skipped.is_empty() {
                 tracing::info!(
@@ -144,7 +168,7 @@ impl Providers {
         }
         let retry_at =
             self.first_reopening(decision.skipped.iter().map(|(id, _)| id.as_str()), model);
-        let mut message = format!("No {} account can take new work now.", selector.driver);
+        let mut message = format!("No {driver} account can take new work now.");
         for (id, reason) in &decision.skipped {
             message.push_str(&format!(" {id}: {}.", reason.as_str()));
         }

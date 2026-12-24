@@ -26,7 +26,7 @@ use futures_util::future::BoxFuture;
 use goat2_pen_net::conn::{BoxConn, Conn, Inbox, Link, LinkError, pipe};
 use goat2_pen_node::clients::{
     AccountLock, AccountPort, Bound, Clients, ClientsConfig, ClientsLane, CommitFn, Delivered,
-    Goat2Reg, Holder, Registrations, SignIn,
+    DeniedPhone, Goat2Reg, Holder, Registrations, SignIn,
 };
 use goat2_pen_node::runtime::Core;
 use goat2_pen_node::services::DeliveryError;
@@ -149,8 +149,8 @@ impl AccountPort for FakeAccount {
     fn denied(&self, sign_pub: &str, _now_ms: i64) -> bool {
         self.denied.lock().unwrap().contains(sign_pub)
     }
-    fn deny(&self, sign_pub: &str, _now_ms: i64) -> Result<(), String> {
-        self.denied.lock().unwrap().insert(sign_pub.to_owned());
+    fn deny(&self, who: &DeniedPhone<'_>, _now_ms: i64) -> Result<(), String> {
+        self.denied.lock().unwrap().insert(who.sign_pub.to_owned());
         Ok(())
     }
     fn lock(&self) -> Box<dyn AccountLock + '_> {
