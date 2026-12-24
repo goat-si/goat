@@ -1823,6 +1823,28 @@ async fn a_failing_second_version_run_is_never_read_as_the_version() {
     assert_eq!(row.current_version.as_deref(), Some("1.5.22"), "{row:?}");
 }
 
+/// Stopping a local command (its timeout drops it the same way) ends what the program has started.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_local_command_leaves_nothing_running() {
+    let held = Arc::new(goat2_host_testkit::held_git::HeldGit::waiting());
+    let command = tokio::spawn({
+        let held = Arc::clone(&held);
+        async move {
+            let live = LiveFleetBackend::new("This machine", "0.0.0", None, Arc::new(Vec::new));
+            let dir = held.dir().to_str().unwrap().to_owned();
+            let mut args = vec!["-C", dir.as_str()];
+            args.extend(held.args());
+            live.run_local_command(std::ffi::OsStr::new("git"), &args, Duration::from_secs(60))
+                .await
+        }
+    });
+    let pid = held.started();
+    command.abort();
+    let _ = command.await;
+    assert!(held.ends(pid), "a process outlived the stopped command");
+}
+
 /// Decommission (OpenCodex cleanup): every runtime program GOAT starts on this machine, the probe's `sh` and a native
 /// program alike, leaves the host's runtime environment (identity, ports, tokens) behind.
 #[test]

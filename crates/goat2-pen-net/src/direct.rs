@@ -38,6 +38,10 @@ use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 /// The path label of a session that came in on the direct listener (where a relay session names its relay URL).
 pub const DIRECT_LABEL: &str = "direct";
 
+/// The waits after a failed accept: the first, doubling to the last (the relay's own listener waits the same).
+const ACCEPT_BACKOFF_MIN: Duration = Duration::from_millis(5);
+const ACCEPT_BACKOFF_MAX: Duration = Duration::from_secs(1);
+
 /// A token bucket refilling `rate` tokens per second up to `burst`.
 #[derive(Debug, Clone, Copy)]
 struct TokenBucket {
@@ -361,13 +365,38 @@ impl DirectServer {
     /// [`DIRECT_MAX_PER_ADDR`] per address, counted until the connection closes, upgraded sockets included), one
     /// bounded HTTP/1.1 request per connection, no keep-alive.
     pub async fn serve(self: &Arc<Self>, listener: tokio::net::TcpListener) {
+        let listener = &listener;
+        self.serve_from(move || listener.accept()).await;
+    }
+
+    /// [Self::serve] on whatever `accept` gives. A failed accept waits before the next one: out of file descriptors,
+    /// the listener stays readable and every accept fails at once, which kept one core busy until one was freed.
+    async fn serve_from<F, A>(self: &Arc<Self>, accept: F)
+    where
+        F: Fn() -> A,
+        A: Future<Output = std::io::Result<(tokio::net::TcpStream, SocketAddr)>>,
+    {
+        let mut backoff = Duration::ZERO;
         loop {
             let accepted = tokio::select! {
-                a = listener.accept() => a,
+                a = accept() => a,
                 () = self.opts.life.cancelled() => return,
             };
-            let Ok((tcp, remote)) = accepted else {
-                continue;
+            let (tcp, remote) = match accepted {
+                Ok(accepted) => {
+                    backoff = Duration::ZERO;
+                    accepted
+                }
+                Err(e) => {
+                    if backoff.is_zero() {
+                        self.logf(&format!("direct: accept failed: {}", e.kind()));
+                    }
+                    backoff = (backoff * 2).clamp(ACCEPT_BACKOFF_MIN, ACCEPT_BACKOFF_MAX);
+                    tokio::select! {
+                        () = self.env.clock.sleep(backoff) => continue,
+                        () = self.opts.life.cancelled() => return,
+                    }
+                }
             };
             if self.opts.private_peers_only && !private_ip(remote.ip()) {
                 continue;
@@ -679,7 +708,62 @@ impl AsyncWrite for CountedTcp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::ManualClock;
+    use std::sync::atomic::AtomicUsize;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    /// Out of file descriptors every accept fails at once. Each failure waits, longer each time up to a second, so a
+    /// minute of it costs tens of accepts where it used to cost millions; the end of life cuts the wait short.
+    #[tokio::test]
+    async fn failing_accepts_back_off_to_one_a_second() {
+        let clock = ManualClock::new();
+        let life = Cancel::new();
+        let ds = DirectServer::new(
+            NetEnv::system().with_clock(clock.clone()),
+            DirectOptions {
+                node_id: "n".into(),
+                noise_pub: "k".into(),
+                accept: AcceptQueue::new(),
+                life: life.clone(),
+                logf: None,
+                private_peers_only: false,
+                ping_interval: Duration::ZERO,
+                pong_timeout: Duration::ZERO,
+            },
+        );
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let serving = tokio::spawn({
+            let (ds, accepts) = (ds.clone(), accepts.clone());
+            async move {
+                ds.serve_from(|| {
+                    // A loop that never waits must fail this test, not hang it.
+                    let n = accepts.fetch_add(1, Ordering::SeqCst);
+                    assert!(n < 1_000, "accept is called in a busy loop");
+                    std::future::ready(Err(std::io::Error::from(
+                        std::io::ErrorKind::ConnectionAborted,
+                    )))
+                })
+                .await
+            }
+        });
+        for (n, ms) in [5u64, 10, 20, 40, 80, 160, 320, 640, 1000, 1000, 1000]
+            .into_iter()
+            .enumerate()
+        {
+            let waits = Duration::from_millis(ms);
+            tokio::time::timeout(Duration::from_secs(10), clock.wait_for_next_sleep(waits))
+                .await
+                .expect("a failed accept waits");
+            assert_eq!(accepts.load(Ordering::SeqCst), n + 1, "one accept per wait");
+            clock.advance(waits);
+        }
+        clock.wait_for_sleepers(1).await;
+        life.cancel();
+        tokio::time::timeout(Duration::from_secs(10), serving)
+            .await
+            .expect("the end of life cuts the wait short")
+            .unwrap();
+    }
 
     /// A connection still in HTTP (half a request) is closed by the end of the server's life, and `wait` returns only
     /// after it (Go's `srv.Close`); it never keeps answering until the pending timeout.

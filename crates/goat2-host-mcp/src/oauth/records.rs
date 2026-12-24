@@ -193,6 +193,15 @@ impl McpOAuthBroker {
             if !force_all && pending.next_retry_at_ms > now {
                 continue;
             }
+            if let Some(unsaved) = self.unsaved_revocation(&pending.id) {
+                if unsaved.until_ms > now && (unsaved.done || !force_all) {
+                    continue;
+                }
+                if unsaved.done {
+                    self.finish_pending_revocation(&pending.id);
+                    continue;
+                }
+            }
             if self.attempt_pending_revocation(&mut pending).await {
                 completed += 1;
             }
@@ -205,7 +214,13 @@ impl McpOAuthBroker {
 
     fn next_pending_revocation_delay(&self) -> Option<std::time::Duration> {
         let entries = self.store.list_pending_revocations().ok()?;
-        let earliest = entries.iter().map(|e| e.next_retry_at_ms).min()?;
+        let due = |e: &goat2_host_secrets::mcp_oauth_store::PendingMcpRevocation| {
+            let unsaved = self.unsaved_revocation(&e.id);
+            unsaved.map_or(e.next_retry_at_ms, |unsaved| {
+                unsaved.until_ms.max(e.next_retry_at_ms)
+            })
+        };
+        let earliest = entries.iter().map(due).min()?;
         let wait_ms = earliest.saturating_sub(super::now_ms()).max(100) as u64;
         Some(std::time::Duration::from_millis(wait_ms))
     }

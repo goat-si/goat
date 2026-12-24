@@ -33,7 +33,7 @@ export function ComposerSuggestionGhost(props: {
       aria-live="off"
       aria-description={t("composer.promptSuggestionHint")}
       data-composer-suggestion="true"
-      className="pointer-events-none absolute top-0 left-0 right-0 flex min-w-0 select-none items-center gap-2 text-[14px] leading-[22px] text-muted-foreground opacity-70 motion-safe:animate-[goat2-popup-fade_120ms_ease-out]"
+      className="pointer-events-none absolute top-0 left-0 right-0 flex min-w-0 select-none items-center gap-2 text-[14px] leading-[22px] text-muted-foreground motion-safe:animate-[goat2-popup-fade_120ms_ease-out]"
     >
       <span className="min-w-0 truncate">{props.suggestion.text}</span>
       <button
@@ -41,7 +41,7 @@ export function ComposerSuggestionGhost(props: {
         tabIndex={-1}
         aria-label={t("composer.promptSuggestionAccept")}
         data-composer-suggestion-accept="true"
-        className="pointer-events-auto inline-flex h-[18px] shrink-0 items-center rounded-sm border border-border px-1.5 font-sans text-xs leading-none text-muted-foreground"
+        className="pointer-events-auto inline-flex h-[18px] shrink-0 items-center rounded-md border border-border px-1.5 font-sans text-xs leading-none text-muted-foreground"
         onMouseDown={(event) => event.preventDefault()}
         onClick={props.onAccept}
       >

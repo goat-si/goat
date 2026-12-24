@@ -101,6 +101,17 @@ struct Staging {
     fences: Fences,
 }
 
+/// Why a machine's cards must be replayed from the start ([MachineCards::replay_reason]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReplayReason {
+    /// The stream did not match what began it.
+    Rejected,
+    /// A person opened a thread whose card was left out.
+    Opened,
+    /// A place may be better filled by a card left out.
+    Refill,
+}
+
 /// The machine's last seq per thread in one epoch: held and left-out threads, and removed threads up to
 /// [MAX_REMOVALS] records; dropping the oldest record raises `floor`, at or below which an unknown thread's event
 /// is refused.
@@ -186,6 +197,8 @@ pub struct MachineCards {
     rejected: bool,
     /// A place may be better filled by a card left out: a replay would refill the projection.
     refill: bool,
+    /// The refill is for a card a person opened: it does not wait for its turn.
+    refill_now: bool,
     /// Replays committed for this machine since the projection began (owner 2026-11-30, perf.md #14: a machine that
     /// replays more than a few times an hour means the cap needs a bounded keep-list of the best left-out cards).
     replays: u64,
@@ -335,6 +348,7 @@ impl MachineCards {
             staging: None,
             rejected: false,
             refill: false,
+            refill_now: false,
             replays: 0,
             mirror_enabled: false,
             mirror_seq: 0,
@@ -427,6 +441,17 @@ impl MachineCards {
         (self.refill || self.rejected) && self.staging.is_none()
     }
 
+    /// Why the cards must be replayed ([Self::needs_replay]), when they must.
+    pub(crate) fn replay_reason(&self) -> Option<ReplayReason> {
+        self.needs_replay().then_some(if self.rejected {
+            ReplayReason::Rejected
+        } else if self.refill_now {
+            ReplayReason::Opened
+        } else {
+            ReplayReason::Refill
+        })
+    }
+
     /// Keep a requested card in addition to the hot-card budget.
     pub fn pin(&mut self, id: ThreadId) {
         if self.pins.contains(&id) {
@@ -440,6 +465,7 @@ impl MachineCards {
         if self.omitted.contains(&id) || (self.hydrated_omitted > 0 && !self.held.contains_key(&id))
         {
             self.refill = true;
+            self.refill_now = true;
         }
         self.pins.push_back(id);
         if expired.is_some() && self.nonpinned_held() > self.protected_cap.get() {
@@ -491,6 +517,7 @@ impl MachineCards {
         });
         self.rejected = false;
         self.refill = false;
+        self.refill_now = false;
         self.remote = None;
     }
 
@@ -670,6 +697,7 @@ impl MachineCards {
         self.replays += 1;
         // the replay picked the best set: nothing is left to refill (review of 9a996bac840, P2 3)
         self.refill = false;
+        self.refill_now = false;
         out
     }
 

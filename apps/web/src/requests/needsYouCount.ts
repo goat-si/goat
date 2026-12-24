@@ -8,7 +8,8 @@
 // then): the card's openAsks still holds such an ask, so the card sum alone over-counts. The host's person inbox
 // (SubscribeInbox) marks each item `counted` (host bot/decisions.rs: open, routed to the person, not a usage limit) and
 // its push badge counts exactly those (push/doorbell.rs). Once that feed has loaded it decides this machine's threads
-// (N-0): every surface that shows the total (rail bell, dock badge, tray) counts its counted local items. Threads it
+// (N-0): every surface that shows the total (rail bell, dock badge, tray) counts its counted local items. The dock badge
+// alone narrows that to the person's own threads with "Only my agents" (notifications/needsYouBadge.ts). Threads it
 // could not read (feed.unreadable; all unlisted ones when that list was cut short) keep their card count, and so does
 // every remote card: the host turns a reachable remote card into one item whatever its openAsks
 // (decisions.rs remote_inbox_items) and knows no routing for it. Before the feed loads, or on a host without it, the

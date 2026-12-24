@@ -123,6 +123,27 @@ fn redact_with(
     replacement: &[u8],
     preserve_auth_scheme: bool,
 ) -> String {
+    redact_buffer(
+        text,
+        first,
+        replacement,
+        preserve_auth_scheme,
+        cards::TextEdges::WHOLE,
+    )
+}
+
+/// [redact_text] for a buffer of a stream: `edges` says which of its ends are the stream's own.
+pub(crate) fn redact_stream_buffer(text: &str, edges: cards::TextEdges) -> String {
+    redact_buffer(text, &[], RULES.replacement.as_bytes(), false, edges)
+}
+
+fn redact_buffer(
+    text: &str,
+    first: &[CompiledRule],
+    replacement: &[u8],
+    preserve_auth_scheme: bool,
+    edges: cards::TextEdges,
+) -> String {
     // Registered live values first: they may have no shape a rule recognises.
     let live = live::redact_live(text, replacement);
     let snapshot = live.as_deref().unwrap_or(text);
@@ -132,6 +153,7 @@ fn redact_with(
         &RULES.text,
         replacement,
         preserve_auth_scheme,
+        edges,
     );
     // Only ASCII spans are replaced and kept spans are copied whole, so the text stays UTF-8.
     String::from_utf8(out)
