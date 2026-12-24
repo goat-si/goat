@@ -51,7 +51,9 @@ import si.goat.mobile.navigation.placeThread
 class BotThreadRoutingTest {
     private var workspace = workspace()
     private var metadata = mapOf(
+        meta("env-hub", "thr_new", isBotSession = true),
         meta("env-hub", "thr_channel", isBotSession = true),
+        meta("env-hub", "thr_closed", isBotSession = true),
         meta("env-hub", "thr_worker"),
         meta("env-hub", "thr_side", sideChatOf = "thr_goat"),
     )
@@ -62,7 +64,7 @@ class BotThreadRoutingTest {
     fun aBotsSessionItsTabsAndItsCardsAreItsChat() {
         assertEquals("main", botOf("thr_goat"))
         assertEquals("main", botOf("thr_tab"))
-        assertEquals("A conversation only its card names", "main", botOf("thr_channel"))
+        assertEquals("A chat the bot's list does not have yet", "main", botOf("thr_new"))
         assertEquals("ops", botOf("thr_ops"))
         assertEquals(BotChatTarget("main", "env-hub", "thr_tab", isMain = true), botChatOf(GoatThreadRef("env-hub", "thr_tab"), workspace, metadata))
     }
@@ -74,6 +76,20 @@ class BotThreadRoutingTest {
         assertNull("A side chat is a thread of its own", botOf("thr_side"))
         assertNull(botOf("thr_plain"))
         assertNull(botOf("thr_unknown"))
+    }
+
+    @Test
+    fun aConversationBotChatCannotShowStaysAThread() {
+        assertNull("A channel's conversation hangs under the bot's session", botOf("thr_channel"))
+        assertNull("A chat that was closed", botOf("thr_closed"))
+        for (id in listOf("thr_channel", "thr_closed")) {
+            val shown = card(id)
+            assertEquals("It is still named after its bot", "main", shown.bot?.botId)
+            val nav = navigator(thread("thr_plain"))
+            requireNotNull(crossThreadOpen(shown.bot!!, shown.openTargetId, botChatOpener(nav), null)).invoke()
+            assertEquals(listOf(thread("thr_plain"), thread(id)), nav.routes())
+            assertNull(nav.state.botChatRequest)
+        }
     }
 
     @Test
@@ -93,10 +109,11 @@ class BotThreadRoutingTest {
     @Test
     fun aComputerThatIsAwayStillOpensItsBotsChatFromTheCard() {
         workspace = workspace.copy(bots = emptyList(), hosts = workspace.hosts.map { it.copy(isOnline = false) })
-        assertEquals("main", botOf("thr_channel"))
+        assertEquals("main", botOf("thr_new"))
+        assertNull(botOf("thr_channel"))
         assertNull(botOf("thr_worker"))
         workspace = workspace.copy(hosts = workspace.hosts.map { it.copy(isOnline = true) })
-        assertNull("Its bots are still on the way", botOf("thr_channel"))
+        assertNull("Its bots are still on the way", botOf("thr_new"))
     }
 
     @Test
@@ -107,7 +124,7 @@ class BotThreadRoutingTest {
         assertNull(placeThread("thr_goat", two, nearEnvironmentId = "env-third"))
         assertEquals(GoatThreadRef("env-far", "thr_goat"), placeThread("env-far::thr_goat", two))
         assertEquals(GoatThreadRef("env-hub", "thr_plain"), placeThread("thr_plain", two))
-        assertEquals("An id nobody holds belongs to the page that names it", GoatThreadRef("env-hub", "thr_new"), placeThread("thr_new", two, "env-hub"))
+        assertEquals("An id nobody holds belongs to the page that names it", GoatThreadRef("env-hub", "thr_nowhere"), placeThread("thr_nowhere", two, "env-hub"))
     }
 
     // ---- From a list, a link or a notification ----
@@ -220,9 +237,12 @@ class BotThreadRoutingTest {
         assertEquals(listOf(goat), nav.routes())
         assertEquals("thr_tab", nav.state.botChatRequest?.target?.threadId)
 
-        val main = navigator(GoatRoute.GoatBot(), thread("thr_worker"))
+        val main = navigator(GoatRoute.GoatBot(null, "env-hub"), thread("thr_worker"))
         main.push(thread("thr_goat"))
-        assertEquals("GOAT's chat opened without its id", listOf<GoatRoute>(GoatRoute.GoatBot()), main.routes())
+        assertEquals("GOAT's chat opened without its id", listOf<GoatRoute>(GoatRoute.GoatBot(null, "env-hub")), main.routes())
+        val bare = navigator(GoatRoute.GoatBot())
+        bare.push(thread("thr_goat"))
+        assertEquals("It may be the GOAT of another computer", listOf(GoatRoute.GoatBot(), goat), bare.routes())
 
         val other = navigator(GoatRoute.GoatBot("ops", "env-hub"), thread("thr_worker"))
         other.push(thread("thr_goat"))
@@ -282,7 +302,7 @@ class BotThreadRoutingTest {
 
     @Test
     fun aCardWithOnlyTheComputersRecordOpensTheBotsChatFromItsThread() {
-        val recorded = TurnThreadCardTarget("thr_channel", via = TurnThreadCardVia.SEND, nodeId = "pen-hub", targetBotId = "main", targetBotName = "GOAT", targetIsBot = true)
+        val recorded = TurnThreadCardTarget("thr_new", via = TurnThreadCardVia.SEND, nodeId = "pen-hub", targetBotId = "main", targetBotName = "GOAT", targetIsBot = true)
         val shown = resolveTurnThreadCardPresentation(recorded, workspace, emptyMap(), "env-far")
         assertNull("The record names no computer this phone can open", shown.bot?.environmentId)
         val nav = navigator(thread("thr_x", "env-far"))
@@ -331,10 +351,12 @@ class BotThreadRoutingTest {
 
     private fun workspace() = WorkspaceSnapshot(
         connectionState = CoreConnectionState.Disconnected, activeEnvironmentName = null, accountInitial = "J", needsYouCount = 0,
-        bots = listOf(bot("main", "GOAT", "thr_goat", tabs = listOf("thr_tab"), isMain = true), bot("ops", "Ops", "thr_ops")),
+        bots = listOf(bot("main", "GOAT", "thr_goat", tabs = listOf("thr_tab"), isMain = true).copy(closedChatThreadIds = listOf("thr_closed")), bot("ops", "Ops", "thr_ops")),
         threads = listOf(
             summary("thr_goat", botId = "main"),
-            summary("thr_channel", botId = "main"),
+            summary("thr_new", botId = "main"),
+            summary("thr_channel", botId = "main", parent = "env-hub::thr_goat"),
+            summary("thr_closed", botId = "main"),
             summary("thr_old", botId = "gone"),
             summary("thr_worker", parent = "thr_goat"),
             summary("thr_tagged", botId = "main", parent = "thr_goat"),

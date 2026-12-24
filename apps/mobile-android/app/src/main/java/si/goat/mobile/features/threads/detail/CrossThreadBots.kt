@@ -35,8 +35,10 @@ data class CrossThreadBot(
     /** What the avatar is drawn from. */
     val entry: BotRosterEntry,
     val environmentId: String? = null,
-    /** Which of the bot's chats the thread is. */
+    /** The thread this bot was found by. */
     val chatThreadId: String? = null,
+    /** False for a conversation of the bot that Bot Chat cannot show, such as a channel's. It opens as a thread. */
+    val opensInBotChat: Boolean = true,
 )
 
 /** Which bot a thread belongs to, from the bots and cards this phone already holds. It never asks the computer. */
@@ -82,12 +84,14 @@ internal object CrossThreadBots {
         if (workspace == null || workspace.bots.isEmpty()) return null
         val place = placeOf(threadId, machine, workspace, currentEnvironmentId) ?: return null
         val (environmentId, rawId) = place
-        botWithChat(workspace.bots.filter { livesOn(it, environmentId) }, rawId)?.let { return of(it).copy(chatThreadId = rawId) }
-        // A channel conversation or a chat from before: only its card says that it is a bot's own chat.
+        val bots = workspace.bots.filter { livesOn(it, environmentId) }
+        botWithChat(bots, rawId)?.let { return of(it).copy(chatThreadId = rawId) }
+        bots.firstOrNull { rawId in it.closedChatThreadIds }?.let { return of(it).copy(chatThreadId = rawId, opensInBotChat = false) }
+        // A channel's conversation or a new chat: only its card says that it is a bot's own.
         val key = HostScopedThreadId.format(environmentId, rawId)
         if (metadata[key]?.isBotSession != true) return null
-        val botId = workspace.threads.firstOrNull { it.id == key }?.botId ?: return null
-        return workspace.bots.firstOrNull { it.id == botId && livesOn(it, environmentId) }?.let(::of)?.copy(chatThreadId = rawId)
+        val card = workspace.threads.firstOrNull { it.id == key } ?: return null
+        return bots.firstOrNull { it.id == card.botId }?.let(::of)?.copy(chatThreadId = rawId, opensInBotChat = card.parentThreadId == null)
     }
 
     private fun placeOf(

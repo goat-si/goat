@@ -65,6 +65,9 @@ class BotThreadRoutingLiveTest {
     private lateinit var socketId: String
     private var ui: Ui? = null
 
+    /** What the computer answers, by method. */
+    private val answers = HashMap<String, (JSONObject) -> String>()
+
     @After
     fun tearDown() {
         ThreadPendingJumps.requests.value.forEach { (thread, message) -> ThreadPendingJumps.finish(thread, message) }
@@ -78,7 +81,8 @@ class BotThreadRoutingLiveTest {
         emitBot()
         val workspace = client.workspace.value
         assertTrue("${workspace.hosts}", workspace.hosts.single().isMachine("node-$ENV"))
-        assertEquals(listOf("thr-second", "thr-closed"), workspace.bots.single().chatThreadIds)
+        assertEquals(listOf("thr-second"), workspace.bots.single().chatThreadIds)
+        assertEquals(listOf("thr-closed"), workspace.bots.single().closedChatThreadIds)
     }
 
     // ---- Which chat the bot shows ----
@@ -104,6 +108,38 @@ class BotThreadRoutingLiveTest {
         assertEquals("thr-second", chat.refreshFromLocalState().shown().activeThreadId)
         chat.selectChatTab("thr-main", "thr-main")
         assertEquals("The person's own choice wins from then on", "thr-main", chat.refreshFromLocalState().shown().activeThreadId)
+    }
+
+    @Test
+    fun aChatNewerThanWhatThisPhoneKnowsOfAHubIsShown() = appTest {
+        attach()
+        val hub = JSONObject().put("clusterId", "cls-1").put("generation", "2").put("rosterRevision", "4").put("nodeId", "hub-far").put("phase", "ready")
+            .put("roster", JSONObject().put("goat", "goat"))
+        emit(
+            JSONObject().put("type", "host_status").put("poolOwner", hub)
+                .put("poolMain", JSONObject().put("nodeId", "hub-far").put("botId", "goat")).toString(),
+        )
+        val tabs = JSONArray()
+        val bot = JSONObject().put("botId", "goat").put("role", "main").put("name", "GOAT").put("sessionThreadId", "thr-hub").put("chatTabs", tabs)
+        answers["list_bots"] = { JSONObject().put("bots", JSONArray().put(bot)).toString() }
+        val chat = client.goatBotFull("goat", "hub-far")
+        assertEquals("thr-hub", chat.loadSnapshot().shown().activeThreadId)
+        tabs.put(JSONObject().put("threadId", "thr-new"))
+        assertEquals("Opened on the desktop meanwhile", "thr-new", chat.openChat("thr-new").shown().activeThreadId)
+        assertEquals("thr-new", chat.loadSnapshot().shown().activeThreadId)
+        assertEquals("The Hub does not have it open", "thr-new", chat.openChat("thr-gone").shown().activeThreadId)
+    }
+
+    @Test
+    fun aMessageGoesToTheChatOnScreen() = appTest {
+        attach()
+        val chat = client.goatBotFull("goat", ENV)
+        assertEquals("thr-other", chat.openChat("thr-other").shown().activeThreadId)
+        // The bot arrives, and the screen has not caught up yet.
+        emitBot()
+        assertTrue(chat.sendMessage("Hello") is M4CResult.Success)
+        val sent = bridge.sentRpcs.filter { it.method == "send_input" }.map { JSONObject(it.paramsJson).optString("threadId") }
+        assertEquals(listOf("thr-other"), sent)
     }
 
     // ---- The whole app ----
@@ -138,11 +174,14 @@ class BotThreadRoutingLiveTest {
         emitBot()
         render()
         ThreadPendingJumps.request("thr-second", "i1")
+        // The message is on the second page of two.
+        answers["read_page"] = { params ->
+            if (params.getString("threadId") != "thr-second") "{}"
+            else if (params.getLong("before") > 200L) page(101..200, hasMore = true) else page(1..100, hasMore = false)
+        }
         navigation.deliverLink("goat2://threads/$ENV/thr-second")
-        await("the tab") { shownChat() == "thr-second" }
-        assertEquals("It waits for the chat to load", mapOf("thr-second" to "i1"), ThreadPendingJumps.requests.value)
-        emitLine("thr-second", 1, "i1", "Line one")
-        await("the jump") { ThreadPendingJumps.requests.value.isEmpty() }
+        await("the message, far above the newest one") { has("Needle") }
+        await("the end of the jump") { ThreadPendingJumps.requests.value.isEmpty() }
     }
 
     // ---- Harness ----
@@ -177,10 +216,15 @@ class BotThreadRoutingLiveTest {
         emit("""{"type":"cards_caught_up","subId":"sub-cards"}""")
     }
 
-    private fun emitLine(threadId: String, seq: Long, itemId: String, text: String) = emit(
-        """{"type":"thread_event_batch","threadId":"$threadId","lines":[{"seq":$seq,"type":"item.completed","at":"2026-12-23T08:00:00Z",
-            "item":{"id":"$itemId","type":"assistant_message","text":"$text"}}]}""",
-    )
+    /** Answers with the ids i1, i2 and so on. The first one says "Needle". */
+    private fun page(seqs: IntRange, hasMore: Boolean): String {
+        val lines = JSONArray()
+        for (seq in seqs) {
+            val item = JSONObject().put("id", "i$seq").put("type", "assistant_message").put("text", if (seq == 1) "Needle" else "Line $seq")
+            lines.put(JSONObject().put("seq", seq).put("type", "item.completed").put("at", "2026-12-23T08:00:00Z").put("item", item))
+        }
+        return JSONObject().put("lines", lines).put("hasMore", hasMore).toString()
+    }
 
     private fun TestScope.attach() {
         val store = object : SecureSecretStore {
@@ -201,7 +245,7 @@ class BotThreadRoutingLiveTest {
                     .put("relays", JSONArray().put("wss://relay.example")).put("direct", JSONArray()),
             ).toString(),
         )
-        bridge.rpcResponder = { true to "{}" }
+        bridge.rpcResponder = { rpc -> true to (answers[rpc.method]?.invoke(JSONObject(rpc.paramsJson)) ?: "{}") }
         client = LiveGoatCoreClient(
             penChannel = PenChannel.DEV, bridge = bridge, secretStore = store,
             ioDispatcher = UnconfinedTestDispatcher(testScheduler), applicationContext = RuntimeEnvironment.getApplication(),

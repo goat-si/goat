@@ -36,6 +36,8 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRouteParams
+import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.features.bots.proactive.BotBriefingHiddenItems
 
@@ -142,10 +144,17 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
     }
 }
 
-/** Opens a bot's own chat over the screen that names it, so Back returns there. Null when this app has no bot chat. */
+/** Opens a bot's own chat, or its conversation elsewhere, over the screen that names it, so Back returns there. Null when this app has no bot chat. */
 internal fun botChatOpener(navigator: GoatNavigator): ((CrossThreadBot) -> Unit)? =
     if (navigator.canOpen(GoatRouteName.GoatBot)) {
-        { bot -> navigator.openBotChat(BotChatTarget(bot.botId, bot.environmentId, bot.chatThreadId, bot.entry.isMain)) }
+        { bot ->
+            val thread = bot.chatThreadId?.takeIf { !bot.opensInBotChat }
+            if (thread != null && bot.environmentId != null) {
+                navigator.push(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(bot.environmentId, thread))))
+            } else {
+                navigator.openBotChat(BotChatTarget(bot.botId, bot.environmentId, bot.chatThreadId, bot.entry.isMain))
+            }
+        }
     } else {
         null
     }

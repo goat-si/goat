@@ -58,6 +58,9 @@ internal fun LiveBotProfile?.chatThreadIds(open: String?): Set<String> = buildSe
     this@chatThreadIds?.chatTabs?.forEach { add(LiveGoatBotFullSupport.stripRawThreadId(it.threadId)) }
 }
 
+private fun LiveBotProfile.chatThreadIdsWhere(open: Boolean): List<String> =
+    chatTabs.filter { it.closedAt.isNullOrBlank() == open }.map { LiveGoatBotFullSupport.stripRawThreadId(it.threadId) }
+
 internal fun parseBotModelSelectionJson(raw: String?): ParsedBotModelSelection? =
     LiveGoatBotModelSelection.parseModelSelectionWithDescriptors(raw, descriptors = null)
 
@@ -435,7 +438,8 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
                     defaultModelId = parsedModel?.modelId,
                     defaultProviderInstanceId = parsedModel?.instanceId,
                     defaultReasoningEffort = parsedModel?.reasoningEffort.orEmpty(),
-                    chatThreadIds = profile.chatTabs.map { LiveGoatBotFullSupport.stripRawThreadId(it.threadId) },
+                    chatThreadIds = profile.chatThreadIdsWhere(open = true),
+                    closedChatThreadIds = profile.chatThreadIdsWhere(open = false),
                 )
             }
 

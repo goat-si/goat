@@ -320,10 +320,9 @@ class GoatNavigator(
 
 private val BotChatTarget.route get() = GoatRoute.GoatBot(botId, environmentId)
 
-/** GOAT's own chat can be open without its id (`goat2://bot`). */
+/** A route without a bot id shows the GOAT of its computer. Without a computer either, it could be any computer's. */
 private fun GoatRoute.shows(chat: BotChatTarget): Boolean = this is GoatRoute.GoatBot &&
-    (botId == chat.botId || (botId == null && chat.isMain)) &&
-    (rosterEnvironmentId == chat.environmentId || (botId == null && rosterEnvironmentId == null))
+    rosterEnvironmentId == chat.environmentId && (botId == chat.botId || (botId == null && rosterEnvironmentId != null && chat.isMain))
 
 private val GoatRoute.linkedPrompt: String? get() = (this as? GoatRoute.Thread)?.prompt
 
