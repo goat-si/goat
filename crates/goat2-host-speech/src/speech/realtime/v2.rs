@@ -169,6 +169,7 @@ pub(super) async fn start(
         Some(port) => Some(resolve(port, &principal, 1, &req.target_ref, kind).await?),
         None => None,
     };
+    let page = startup::page_call(kind, lease.port.as_ref())?;
     let items = startup::history(kind, lease.port.as_ref(), binding.as_mut()).await?;
     let mut features = binding
         .as_ref()
@@ -239,7 +240,7 @@ pub(super) async fn start(
         );
     }
     tokio::spawn(async move {
-        let reason = call.drive(rx, window, cancel, Some(stop_rx.clone())).await;
+        let reason = (call.drive(rx, window, cancel, Some(stop_rx.clone()), page)).await;
         lock(&manager.v2.entries).remove(session.as_str());
         stop.send_replace(true);
         // Invalidate queued output before waiting for any task to unwind.
@@ -309,6 +310,7 @@ impl Call {
         window: Duration,
         mut revoke: Cancel,
         mut shutdown: Cancel,
+        mut page: Cancel,
     ) -> Code {
         let deadline = tokio::time::sleep(window);
         tokio::pin!(deadline);
@@ -326,6 +328,7 @@ impl Call {
                 _ = cancelled(&mut revoke) => return Code::Revoked,
                 _ = cancelled(&mut ws_revoke) => return Code::Revoked,
                 _ = cancelled(&mut shutdown) => return Code::HostOffline,
+                _ = cancelled(&mut page) => return Code::NotAllowed,
                 Ok(a) = &mut attach, if self.wire.is_none() => {
                     ws_revoke = a.cancel;
                     if ws_revoke.as_ref().is_some_and(|v| *v.borrow() || v.has_changed().is_err()) {

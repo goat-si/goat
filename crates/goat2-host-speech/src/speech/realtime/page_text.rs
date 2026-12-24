@@ -1,0 +1,106 @@
+//! Text a page writes to a voice vendor, itself or through this host. It can quote any chat the page
+//! shows, and the host cannot tell which, so every chat has to be allowed.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use goat2_contracts::{GOOGLE_AI_TRANSFER_BLOCKED, LiveVoiceServerEvent};
+use tokio::sync::{broadcast, watch};
+
+use super::{LiveVoiceError, LiveVoiceManager, LiveVoiceSession};
+use crate::speech::{SpeechService, live_action::LiveActionPort};
+
+/// A page holds its own connection to OpenAI and answers the model's questions about chats on it.
+pub(super) const OPENAI: &str = "live-voice:openai";
+/// How often a call looks for a newly saved answer or newly arrived data.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+/// A call whose page talks to the vendor itself.
+pub(super) struct PageCall {
+    port: Arc<dyn LiveActionPort>,
+    receiver: &'static str,
+    seen: u64,
+}
+
+impl PageCall {
+    /// None when the vendor may not get every chat. The count is read first, so a change during the
+    /// check is looked at again.
+    pub(super) fn admit(port: Arc<dyn LiveActionPort>, receiver: &'static str) -> Option<Self> {
+        let seen = port.transfer_changes();
+        port.may_send_page_text(receiver, false).then_some(Self {
+            port,
+            receiver,
+            seen,
+        })
+    }
+
+    /// Ends when the vendor may no longer get every chat.
+    async fn refused(mut self) {
+        loop {
+            tokio::time::sleep(LOOK_EVERY).await;
+            let now = self.port.transfer_changes();
+            if now != self.seen && !self.port.may_send_page_text(self.receiver, false) {
+                return;
+            }
+            self.seen = now;
+        }
+    }
+
+    /// Turns true when the call has to end. Dropping the receiver ends the watch.
+    pub(super) fn watch(self) -> watch::Receiver<bool> {
+        let (refused, seen) = watch::channel(false);
+        tokio::spawn(async move {
+            tokio::select! {
+                () = self.refused() => {
+                    refused.send_replace(true);
+                }
+                () = refused.closed() => {}
+            }
+        });
+        seen
+    }
+}
+
+impl SpeechService {
+    /// Whether text a page wrote for Codex may go there. Other machines' chats count as refused
+    /// unless every app is allowed: their marks are not known here.
+    pub(super) fn may_send_page_context(&self, thread: Option<&str>, bot: Option<&str>) -> bool {
+        self.may_voice(thread, bot, "codex")
+            && (self.live_action_port()).is_none_or(|port| port.may_send_page_text("codex", true))
+    }
+
+    /// Admits a call whose page talks to OpenAI itself. A service without a host knows no chats.
+    pub(super) fn admit_page_call(&self) -> Result<Option<PageCall>, LiveVoiceError> {
+        self.live_action_port()
+            .map(|port| PageCall::admit(port, OPENAI).ok_or(LiveVoiceError::TransferBlocked))
+            .transpose()
+    }
+}
+
+impl LiveVoiceManager {
+    /// Ends the call once its vendor may no longer get every chat.
+    pub(super) fn end_when_refused(&self, call: PageCall, session: &Arc<LiveVoiceSession>) {
+        let sessions = self.sessions.clone();
+        let mut events = session.subscribe();
+        let id = session.session_id.clone();
+        tokio::spawn(async move {
+            let ended = async {
+                loop {
+                    match events.recv().await {
+                        Ok(LiveVoiceServerEvent::Closed { .. })
+                        | Err(broadcast::error::RecvError::Closed) => return,
+                        _ => {}
+                    }
+                }
+            };
+            tokio::select! {
+                () = ended => return,
+                () = call.refused() => {}
+            }
+            let removed = (sessions.lock().unwrap_or_else(|p| p.into_inner())).remove(&id);
+            if let Some(session) = removed {
+                session.stop(GOOGLE_AI_TRANSFER_BLOCKED).await;
+            }
+        });
+    }
+}

@@ -22,6 +22,7 @@ pub mod grok_realtime;
 pub mod http;
 pub mod modular_stt;
 pub mod modular_tts;
+mod page_text;
 mod playout;
 pub mod turn_gate;
 pub mod v2;
@@ -242,6 +243,10 @@ pub enum LiveVoiceError {
     NotFound,
     #[error("consumer OAuth token proxying is forbidden: {0}")]
     AuthForbidden(String),
+    #[error(
+        "A chat here holds Google Workspace data that this voice provider may not receive. Allow it in Settings > Connectors, or use another voice provider."
+    )]
+    TransferBlocked,
     #[error("transport unavailable: {0}")]
     Unavailable(String),
     #[error("upstream live voice error: {0}")]
@@ -636,6 +641,7 @@ impl LiveVoiceManager {
             .collect();
         let mut codex_bridge: Option<CodexRealtimeBridge> = None;
         let mut codex_events: Option<mpsc::Receiver<RealtimeNotification>> = None;
+        let mut page_call = None;
 
         let auth_policy = match req.transport {
             LiveVoiceTransportKind::CodexWebrtcV3Byos => {
@@ -656,12 +662,13 @@ impl LiveVoiceManager {
                 let mut remaining_bytes = MAX_INITIAL_ITEMS_TOTAL_BYTES;
                 let mut initial_items = Vec::new();
                 let quoted = req.initial_items.unwrap_or_default();
-                let quoted =
-                    if speech.may_voice(req.thread_id.as_deref(), req.bot_id.as_deref(), "codex") {
-                        quoted
-                    } else {
-                        Vec::new()
-                    };
+                let quoted = if speech
+                    .may_send_page_context(req.thread_id.as_deref(), req.bot_id.as_deref())
+                {
+                    quoted
+                } else {
+                    Vec::new()
+                };
                 for item in quoted.into_iter().take(MAX_INITIAL_ITEMS_COUNT) {
                     if remaining_bytes == 0 {
                         break;
@@ -704,6 +711,7 @@ impl LiveVoiceManager {
             }
             LiveVoiceTransportKind::ByokRealtime => {
                 let provider = req.byok_provider.unwrap_or(LiveVoiceByokProvider::Openai);
+                page_call = speech.admit_page_call()?;
                 let broker = self
                     .byok_broker
                     .read()
@@ -877,6 +885,9 @@ impl LiveVoiceManager {
             return Err(LiveVoiceError::ShuttingDown);
         }
         self.spawn_attach_reaper(&session);
+        if let Some(call) = page_call {
+            self.end_when_refused(call, &session);
+        }
 
         Ok(LiveVoiceSessionStartResponse {
             session_id,

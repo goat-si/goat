@@ -116,7 +116,7 @@ impl PurgeHost for Host {
                     .map_err(|_| McpOAuthErrorCode::Store)?;
                 oauth.revoke(server).await
             }
-            None => Ok(()),
+            None => (self.forget_server_consent(server)).map_err(|_| McpOAuthErrorCode::Store),
         }
     }
 

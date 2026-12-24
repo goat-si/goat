@@ -166,6 +166,15 @@ pub trait LiveActionPort: Send + Sync {
     fn may_send_to_vendor(&self, _target: &str, _receiver: &str) -> bool {
         false
     }
+    /// Whether text a page writes may go to the vendor. It can quote any chat of this host, and of
+    /// other machines when `linked`. A port that does not answer refuses.
+    fn may_send_page_text(&self, _receiver: &str, _linked: bool) -> bool {
+        false
+    }
+    /// Counts what can change the answer of [Self::may_send_page_text] during a call.
+    fn transfer_changes(&self) -> u64 {
+        0
+    }
     async fn save_summary(
         &self,
         _scope: &LiveScope,

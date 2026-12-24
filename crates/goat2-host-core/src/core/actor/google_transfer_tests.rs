@@ -159,6 +159,28 @@ async fn an_ordinary_chat_runs_and_a_workspace_chat_waits_for_consent() {
     r.host.shutdown().await;
 }
 
+/// Text a page writes to a voice vendor can quote any chat, so one that may not go there decides.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vendor_gets_page_text_only_when_every_chat_may_go_there() {
+    let r = rig(None).await;
+    let may = || r.host.may_send_any_thread_to_id("codex", true);
+    let plain = thread(&r.host, "thr_plain", &[], None);
+    assert!(may());
+    let before = r.host.workspace_data_changes();
+    (r.host)
+        .note_workspace_data(&plain, &["gmail".to_owned()].into())
+        .unwrap();
+    assert!(!may());
+    let marked = r.host.workspace_data_changes();
+    assert!(marked > before, "a call that was admitted looks again");
+    consent(&r.host, "gmail", true);
+    assert!(may());
+    assert!(r.host.workspace_data_changes() > marked);
+    thread(&r.host, "thr_drive", &["google-drive"], None);
+    assert!(!may(), "consent for one app is not consent for another");
+    r.host.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn consent_withdrawn_after_the_last_check_still_stops_the_turn() {
     let slot: Arc<std::sync::Mutex<Option<Host>>> = Arc::default();

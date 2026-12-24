@@ -3,6 +3,7 @@
 
 use goat2_contracts::{GoogleAiTransferPolicyState, ModelSelection, ThreadId};
 use goat2_host_ports::api::{TransferCommandError, TransferStates};
+use goat2_host_ports::connectors::google_ai_transfer::WORKSPACE_CONNECTORS;
 use goat2_host_ports::core::google_ai_transfer::TransferPolicy;
 pub use goat2_host_ports::core::google_ai_transfer::{TransferReceiver, TransferRefusal};
 use goat2_host_speech::realtime::byok_vault::{parse_provider_slug, resolve_byok_api_key};
@@ -13,6 +14,14 @@ use super::workspace_taint::WorkspaceSet;
 
 /// The reason of a turn the policy stopped at the provider write.
 pub(crate) const REFUSED_AT_SEND: &str = "Google Workspace data is no longer allowed for this AI account. Review it in Settings > Connectors, then try again.";
+
+fn unnamed_model(receiver: &str) -> ModelSelection {
+    ModelSelection {
+        instance_id: receiver.into(),
+        model: String::new(),
+        options: None,
+    }
+}
 
 impl Host {
     /// None when the host has no connector records to check against.
@@ -55,12 +64,52 @@ impl Host {
 
     /// [Self::may_send_thread_to] for a receiver without a model name.
     pub fn may_send_thread_to_id(&self, id: &ThreadId, receiver: &str) -> bool {
-        let receiver = ModelSelection {
-            instance_id: receiver.into(),
-            model: String::new(),
-            options: None,
+        self.may_send_thread_to(id, &unnamed_model(receiver))
+    }
+
+    /// Whether what any chat here holds may go to a receiver, for text that can quote each of them.
+    /// `linked` also counts the chats of other machines, whose marks are not known here.
+    pub fn may_send_any_thread_to_id(&self, receiver: &str, linked: bool) -> bool {
+        let receiver = unnamed_model(receiver);
+        let allowed = |data: &WorkspaceSet| self.transfer_refusal_for(data, &receiver).is_none();
+        goat2_thread_store::off_async_workers(|| {
+            if allowed(&WORKSPACE_CONNECTORS.map(str::to_owned).into()) {
+                return true;
+            }
+            if linked && !crate::mcp::remote_dispatch::all_hosts_peers(self).is_empty() {
+                return false;
+            }
+            let mut held = WorkspaceSet::new();
+            self.inner.store.cards().iter().all(|card| {
+                if card.machine.is_some() {
+                    return true;
+                }
+                let Ok(data) = self.workspace_data_of(&card.id) else {
+                    return false;
+                };
+                if data.is_subset(&held) {
+                    return true;
+                }
+                held.extend(data);
+                allowed(&held)
+            })
+        })
+    }
+
+    /// Counts what can change the answer of [Self::may_send_any_thread_to_id].
+    pub fn workspace_data_changes(&self) -> u64 {
+        (self.inner.mcp.connectors()).map_or(0, |svc| svc.transfer_consents.changes())
+    }
+
+    /// Forgets the consent for the apps of a server on a host whose sign-in store did not open.
+    pub(crate) fn forget_server_consent(&self, server: &str) -> Result<(), String> {
+        let Some(svc) = self.inner.mcp.connectors() else {
+            return Ok(());
         };
-        self.may_send_thread_to(id, &receiver)
+        let apps = self.connectors_of_server(server).into_iter().collect();
+        (svc.transfer_consents.forget_consents(&apps)).map_err(|e| e.to_string())?;
+        self.stop_refused_runs();
+        Ok(())
     }
 
     /// Whether a connector call's arguments may go to the background model that reviews it.

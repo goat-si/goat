@@ -638,10 +638,9 @@ async fn drive_live_ws(
                                 // Soft non-blocking context update: never stalls the select loop
                                 // and never emits a fatal session Error when ignored or capped.
                                 // Only the Codex bridge takes context.
-                                if service.may_voice(
+                                if service.may_send_page_context(
                                     session.thread_id.as_deref(),
                                     session.bot_id.as_deref(),
-                                    "codex",
                                 ) {
                                     let _ = session.enqueue_context_update(&text);
                                 }

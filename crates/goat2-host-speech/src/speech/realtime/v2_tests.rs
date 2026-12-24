@@ -195,6 +195,10 @@ struct TestPort {
     refused: bool,
     may_read: bool,
     asked: Mutex<Vec<String>>,
+    /// The vendor may not get some chat.
+    page_refused: std::sync::atomic::AtomicBool,
+    pages: Mutex<Vec<(String, bool)>>,
+    changes: std::sync::atomic::AtomicU64,
 }
 #[async_trait]
 impl LiveActionPort for TestPort {
@@ -204,6 +208,13 @@ impl LiveActionPort for TestPort {
             .unwrap()
             .push(format!("{target} {receiver}"));
         !self.refused
+    }
+    fn may_send_page_text(&self, receiver: &str, linked: bool) -> bool {
+        (self.pages.lock().unwrap()).push((receiver.to_owned(), linked));
+        !self.page_refused.load(Ordering::SeqCst)
+    }
+    fn transfer_changes(&self) -> u64 {
+        self.changes.load(Ordering::SeqCst)
     }
     async fn resolve(
         &self,
@@ -679,7 +690,7 @@ async fn provider_stream_loss_after_warning_ends_the_call() {
     let (_attach, rx) = tokio::sync::oneshot::channel();
     let reason = timeout(
         Duration::from_secs(3),
-        call.drive(rx, Duration::from_secs(30), None, None),
+        call.drive(rx, Duration::from_secs(30), None, None, None),
     )
     .await
     .unwrap();
@@ -813,7 +824,7 @@ async fn review_losing_pcm_ends_the_epoch_instead_of_splicing_utterances() {
     ws.close(None).await.unwrap();
     let reason = timeout(
         Duration::from_secs(3),
-        call.drive(rx, Duration::from_secs(3), None, None),
+        call.drive(rx, Duration::from_secs(3), None, None, None),
     )
     .await
     .unwrap();
@@ -1058,3 +1069,6 @@ async fn a_refused_voice_vendor_hears_nothing_of_the_chat() {
         ]
     );
 }
+
+#[path = "page_text_tests.rs"]
+mod page_text;

@@ -43,8 +43,11 @@ impl Host {
             return Ok(());
         }
         self.append(id, vec![workspace_data_event(incoming, false)])
-            .map(|_| ())
-            .map_err(|_| TaintUnavailable)
+            .map_err(|_| TaintUnavailable)?;
+        if let Some(svc) = self.inner.mcp.connectors() {
+            svc.transfer_consents.note_change();
+        }
+        Ok(())
     }
 
     /// Marks the thread when an engine reports a Google Workspace tool of a server it loaded itself.

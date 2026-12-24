@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -59,13 +60,29 @@ struct Records {
 pub struct TransferConsentStore {
     path: PathBuf,
     state: Mutex<Records>,
+    changes: AtomicU64,
 }
 
 impl TransferConsentStore {
     pub fn open(data_dir: &Path) -> Result<Self, TransferStoreError> {
         let path = data_dir.join(FILE);
         let state = Mutex::new(read_json(&path)?);
-        Ok(Self { path, state })
+        let changes = AtomicU64::new(0);
+        Ok(Self {
+            path,
+            state,
+            changes,
+        })
+    }
+
+    /// Counts saved answers and chats that got new data, for whoever checked before and has to look
+    /// again.
+    pub fn changes(&self) -> u64 {
+        self.changes.load(Ordering::SeqCst)
+    }
+
+    pub fn note_change(&self) {
+        self.changes.fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn has_consent(&self, connector_id: &str, fingerprint: &str) -> bool {
@@ -203,6 +220,7 @@ impl TransferConsentStore {
         change(&mut next);
         atomic_write(&self.path, &next)?;
         *state = next;
+        self.note_change();
         Ok(())
     }
 

@@ -59,6 +59,11 @@ pub fn map_live_error(err: LiveVoiceError) -> Response {
         LiveVoiceError::AuthForbidden(msg) => {
             json_error(StatusCode::FORBIDDEN, "consumer_oauth_forbidden", msg)
         }
+        blocked @ LiveVoiceError::TransferBlocked => json_error(
+            StatusCode::FORBIDDEN,
+            goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED,
+            blocked.to_string(),
+        ),
         LiveVoiceError::Unavailable(msg) => json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "transport_unavailable",

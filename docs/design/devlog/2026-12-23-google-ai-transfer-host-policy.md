@@ -1,9 +1,8 @@
 # Google Workspace AI-transfer policy, enforced by the host
 
-Status: CHECK. All eight slices are built. Two reviews of the finished diff failed, with ten
-and then five P1 findings, and all are fixed. The work moved to branch
-`feat/google-ai-transfer-host-policy` on 2026-12-24, which closes the gaps listed under
-"Continuation". Work class C4.
+Status: CHECK. All eight slices are built, and every P0 and P1 finding listed in the audit log is fixed.
+The work moved to branch `feat/google-ai-transfer-host-policy` on 2026-12-24, which closes the gaps
+listed under "Continuation". Work class C4.
 Base: `bd137fffd7ce9f511e8278e1b5246780856409d6` (`goat2`).
 
 ## Goal
@@ -218,6 +217,10 @@ so the marker would change nothing for them and was not built.
 - `decision.answer` marks the asking chat before the answer is checked for validity.
 - `bot.create`, `bot.update` and `connector.set_instructions` can carry text a person approved into other
   chats. They are not screened.
+- On an OpenAI Live Voice call the page itself answers the model's questions, also about chats of other
+  linked machines. This host does not know their marks, so it cannot refuse for them. Closing this needs a
+  change in `apps/web/src/voice`. Text for Codex is dropped in that case unless every app is allowed.
+- A message proposed in a voice call and approved by the person does not mark the chat it goes to.
 - A cloud session's own account is not covered by consent. An agent in a chat with Google data cannot
   start one (`cloud.start` is refused). What a person types into a cloud session is not checked.
 - OpenCode 2 stays blocked until its real provider response is captured.
@@ -276,9 +279,18 @@ Merged with `goat2` at `6e566d5b856a2eff1b0b6cdc97b5883adae3a36e`. New here:
   answer, and an answer after a restart repeats the agent's question, so both would carry Google content.
 - Looking through an old thread no longer changes its `updatedAt`. It moved old chats to the top of
   every list, and a list from another machine skipped a thread between two pages.
+- Live Voice: a page can quote any chat it shows. Text it writes for Codex is dropped, and an OpenAI
+  call is refused or ended, when some chat here holds data that vendor may not get. The first such
+  check looks through every older chat once.
+- One marked chat in a batch `thread.status` costs only its own row.
+- Consent is also deleted on disconnect when the sign-in store did not open.
 
 ## Audit log
 
+- Continuation, closure check of the final diff (2026-12-25, same reviewer, at `40ae78d985`): FAIL, no P0.
+  Both earlier P1 are closed. Two P1 in Live Voice, which no review had covered: text a page writes for
+  Codex, and OpenAI calls that the page holds itself, could quote chats the host did not check. Both are
+  fixed, and the new tests failed without the check.
 - Continuation, final diff (2026-12-25, another new reviewer, read only, at `843e3d0f3a`): FAIL, no P0 and
   two P1, both from a change made after the last pass that let memory keep the person's words from a chat
   with Google data. That change is taken back, and a test replies with a quoted answer.

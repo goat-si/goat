@@ -678,6 +678,9 @@ pub(super) async fn execute_9(
                     .note_unpurged(&name)
                     .and_then(|()| oauth.forget_transfer_consent(&name))
                     .map_err(|e| command_error(Reason::Internal, e))?;
+            } else {
+                (host.forget_server_consent(&name))
+                    .map_err(|e| command_error(Reason::Internal, e))?;
             }
             tokio::task::spawn_blocking(move || mcp_servers.remove(&inner.settings, &name))
                 .await
