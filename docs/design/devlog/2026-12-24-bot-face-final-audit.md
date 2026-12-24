@@ -45,3 +45,6 @@ once. The same cases take 0.4 to 0.8 s instead of 2.5 to 4.3 s.
 
 The card for a locked device is no longer called modal, because it covers nothing. The code join overlay is a named modal
 dialog that takes the focus, keeps it through its steps and gives it back.
+
+The tests for dents and corners are in `packages/bot-face/test/ears.test.ts`. The worker chunk is 24,395 bytes gzip,
+24,676 before this round, and its limit is unchanged.
