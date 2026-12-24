@@ -167,7 +167,8 @@ type GroupRollupSummary = {
 
 ## Test plan
 
-Tests are written first and shown failing before the code that satisfies them.
+The plan was to show each test failing before the code that satisfies it. That did not happen: the tests were written
+beside the code and first ran against finished code. Verification Proofs lists what was done to check that they can fail.
 
 - Rollups after a random sequence of create, run, finish, fail, read, archive, delete and reparent equal a full scan.
 - 100,000 rows: bootstrap returns at most budget + active cards, and its counts equal a full scan.
