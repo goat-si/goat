@@ -71,7 +71,8 @@ pub(crate) use circuit_guard::circuit_key_for_call;
 #[cfg(test)]
 use circuit_guard::should_trip_circuit;
 use circuit_guard::{
-    CircuitGuardedService, circuit_open_result, run_guarded_call, settle_circuit_permit,
+    CircuitGuardedService, check_input_loop, circuit_open_result, run_guarded_call,
+    settle_circuit_permit,
 };
 use handlers::{PLAN_MODE_ASK_REPORT_PATHS, compact_signature, dispatch};
 pub use handlers::{brain_fenced_path, plan_mode_allows_path};

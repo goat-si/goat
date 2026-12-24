@@ -232,6 +232,8 @@ fn sqlite_ledger_matches_the_in_memory_ledger_through_appends_deletions_and_evic
                 ..TokenCounts::default()
             },
             reported_cost_usd: Some(0.25),
+            accepted: true,
+            credential_header_id: None,
         });
     }
     assert_same(&mem, &db, "direct events");
@@ -260,6 +262,8 @@ fn event(
             reasoning_tokens: 0,
         },
         reported_cost_usd: out.is_multiple_of(3).then_some(out as f64 / 7.0),
+        accepted: true,
+        credential_header_id: None,
     }
 }
 
@@ -920,6 +924,8 @@ fn persisted_direct_events_survive_legacy_checkpoint_reimport() {
             ..TokenCounts::default()
         },
         reported_cost_usd: Some(0.12),
+        accepted: true,
+        credential_header_id: None,
     });
     let before = ledger.snapshot_at(now());
     assert!(

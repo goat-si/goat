@@ -189,6 +189,8 @@ fn fold_into_rollup(buckets: &mut BTreeMap<RollupKey, UsageEvent>, ev: UsageEven
                     timestamp: slot_ts,
                     tokens: ev.tokens,
                     reported_cost_usd: ev.reported_cost_usd,
+                    accepted: true,
+                    credential_header_id: None,
                 },
             );
         }

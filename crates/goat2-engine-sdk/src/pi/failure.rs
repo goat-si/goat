@@ -10,6 +10,8 @@ pub(super) enum Category {
     UsageLimit,
     Billing,
     ModelNotFound,
+    /// The answer could not satisfy its output schema.
+    SchemaEnforcement,
 }
 
 const AUTH: &[&str] = &[
@@ -114,6 +116,8 @@ pub(super) fn category(text: &str) -> Option<Category> {
         Some(Category::Billing)
     } else if any(USAGE) || (text.starts_with("you've hit your") && text.contains("limit")) {
         Some(Category::UsageLimit)
+    } else if goat2_engine_api::names_schema_enforcement_failure(&text) {
+        Some(Category::SchemaEnforcement)
     } else if any(MODEL)
         || (alone(&text, "model") && (alone(&text, "does not exist") || alone(&text, "not found")))
     {
@@ -130,11 +134,19 @@ const MODEL_TEXT: &str = "Pi stopped: the selected model was not found.";
 
 /// A fixed sentence for Pi's error text: its category's, or `fallback`.
 pub(super) fn safe(text: Option<&str>, fallback: &str) -> String {
+    safe_answer(text, fallback, false)
+}
+
+/// [safe] for an answer that failed, `partial` when some of its text is already shown.
+pub(super) fn safe_answer(text: Option<&str>, fallback: &str, partial: bool) -> String {
     match text.and_then(category) {
         Some(Category::Auth) => AUTH_TEXT,
         Some(Category::UsageLimit) => USAGE_TEXT,
         Some(Category::Billing) => BILLING_TEXT,
         Some(Category::ModelNotFound) => MODEL_TEXT,
+        Some(Category::SchemaEnforcement) => {
+            return goat2_engine_api::schema_failure_message("Pi", partial);
+        }
         None if text.is_some_and(crate::inline_image::too_large) => {
             return crate::inline_image::SizeError::Payload.to_string();
         }
@@ -143,11 +155,20 @@ pub(super) fn safe(text: Option<&str>, fallback: &str) -> String {
     .to_owned()
 }
 
+/// The typed code of a fixed sentence.
+pub(super) fn code_of(message: &str) -> Option<&'static str> {
+    [true, false]
+        .into_iter()
+        .any(|partial| message == goat2_engine_api::schema_failure_message("Pi", partial))
+        .then_some(goat2_engine_api::SCHEMA_ENFORCEMENT_FAILED)
+}
+
 /// The failure class of a fixed sentence, and whether it asks the person to sign in.
 pub(super) fn class_of(message: &str) -> (ProviderFailureClass, bool) {
     match message {
         USAGE_TEXT => (ProviderFailureClass::UsageLimit, false),
         AUTH_TEXT => (ProviderFailureClass::ProviderError, true),
+        _ if code_of(message).is_some() => (ProviderFailureClass::ValidationError, false),
         _ => (ProviderFailureClass::ProviderError, false),
     }
 }

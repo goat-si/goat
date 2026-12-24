@@ -26,7 +26,8 @@ fn cancelled_sql_error() -> rusqlite::Error {
 /// Event columns in storage order (after `cursor_id, seq`).
 pub(super) const EVENT_COLUMNS: &str = "provider, model, session_id, dedup_key, ts_secs, ts_nanos, \
      input_tokens, cache_read_tokens, cache_write_tokens, cache_write_5m_tokens, \
-     cache_write_1h_tokens, output_tokens, reasoning_tokens, reported_cost_usd";
+     cache_write_1h_tokens, output_tokens, reasoning_tokens, reported_cost_usd, \
+     credential_header_id";
 
 /// Which events count as duplicates of each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +99,8 @@ pub(super) fn read_event(row: &Row<'_>, at: usize) -> rusqlite::Result<UsageEven
             reasoning_tokens: to_u64(row.get(at + 12)?),
         },
         reported_cost_usd: row.get(at + 13)?,
+        accepted: true,
+        credential_header_id: row.get(at + 14)?,
     })
 }
 
@@ -117,7 +120,7 @@ fn insert_merged(conn: &Connection, pos: i64, ev: &UsageEvent) -> rusqlite::Resu
     let as_i64 = |v: u64| i64::from_ne_bytes(v.to_ne_bytes());
     conn.prepare_cached(&format!(
         "INSERT INTO temp.usage_dedup (pos, {EVENT_COLUMNS}) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
     ))?
     .execute(params![
         pos,
@@ -136,6 +139,7 @@ fn insert_merged(conn: &Connection, pos: i64, ev: &UsageEvent) -> rusqlite::Resu
         as_i64(t.output_tokens),
         as_i64(t.reasoning_tokens),
         ev.reported_cost_usd,
+        ev.credential_header_id,
     ])?;
     Ok(())
 }

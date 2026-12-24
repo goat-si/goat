@@ -147,23 +147,11 @@ pub(crate) async fn settle_interrupted_runs(host: &Host, settled: &[ThreadId]) -
                             .as_ref()
                             .map(|report| report.run_id.clone()),
                         status,
-                        summary: goat2_contracts::text::clamp_bytes(
-                            &if let Some(report) = &child_fold.report {
-                                match &report.outcome {
-                                    goat2_contracts::ThreadReportOutcome::Blocked => {
-                                        format!("blocked: {}", report.summary)
-                                    }
-                                    goat2_contracts::ThreadReportOutcome::Cancelled => {
-                                        format!("cancelled: {}", report.summary)
-                                    }
-                                    _ => report.summary.clone(),
-                                }
-                            } else if never_started {
-                                "Child did not start: no input was accepted.".into()
-                            } else {
-                                child.latest_answer_excerpt.clone()
-                            },
-                            goat2_contracts::limits::CHILD_SUMMARY_MAX_BYTES,
+                        summary: goat2_host_kit::harness::restart_note::child_summary(
+                            child_fold.report.as_ref(),
+                            never_started,
+                            settled_now,
+                            &child.latest_answer_excerpt,
                         ),
                         cursor: ThreadCursor {
                             epoch: child.epoch.clone(),

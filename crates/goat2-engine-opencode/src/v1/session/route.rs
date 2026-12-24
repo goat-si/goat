@@ -21,11 +21,13 @@ use super::{
 };
 use crate::{
     common::{
+        billing_retry::billing_retry,
         failures::{
             FailureCategory, FailureSignal, account_signal, extract_reset_at_from_text,
             extract_reset_at_from_value, failure_category, safe_failure,
         },
         items::error_item_with_reset_at,
+        step_end::error_names_schema_failure,
     },
     v1::{
         permissions::{child_permission_rules, parse_rules, permission_rules, rules_json},
@@ -525,6 +527,9 @@ impl Inner {
         let id = text(&part, "id").unwrap_or("").to_owned();
         let message = text(&part, "messageID").unwrap_or("").to_owned();
         let part_kind = text(&part, "type").unwrap_or("").to_owned();
+        if matches!(part_kind.as_str(), "step-start" | "step-finish") {
+            turn.record_step(&id, &message, &part);
+        }
         if part_kind == "step-finish" {
             if let Some(usage) = context_usage(&part)
                 && !turn.usage_part_ids.contains(&id)
@@ -652,12 +657,18 @@ impl Inner {
             }
             turn.parts.insert(part_id, updated.clone());
             self.emit_text(turn, &updated);
+            if delta.is_empty() && text(properties, "delta").is_some() {
+                self.empty_reasoning_delta(turn, &updated);
+            }
         }
     }
 
     /// Classify `session.status` retry frames for usage limits and retain any explicit reset time.
     fn record_status_retry(&self, turn: &mut super::state::Turn, properties: &Value) {
         let status = properties.get("status").unwrap_or(&Value::Null);
+        if let Some((failure, retry)) = billing_retry(status) {
+            self.sink.provider_retry(&turn.id, failure, retry);
+        }
         let status_code = status
             .get("statusCode")
             .or_else(|| status.get("status"))
@@ -737,6 +748,11 @@ impl Inner {
         .flatten()
         .collect::<Vec<_>>()
         .join("\n");
+        if error_names_schema_failure(error) {
+            let message = self.schema_failure(turn);
+            self.finish(st, serial, TurnOutcome::Failed { reason: message });
+            return;
+        }
         let category = failure_category(&FailureSignal {
             status,
             name,

@@ -12,7 +12,9 @@ use ts_rs::TS;
 use crate::card::RequestKind;
 use crate::ids::{BotId, RequestId, ThreadId};
 use crate::log::DecisionOption;
-use crate::turn_item::{ApprovalOption, ProviderRequestKind, UserInputQuestion};
+use crate::turn_item::{
+    ApprovalOption, ProviderRequestKind, TurnItem, TurnItemBody, UserInputQuestion,
+};
 
 /// v1 `DecisionStatus`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
@@ -112,6 +114,71 @@ pub struct DecisionPending {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub approval: Option<DecisionPendingApproval>,
+    /// The engine's id of the tool call that asks, when the engine names one ([Self::new]). Absent for
+    /// other requests and from hosts that predate the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tool_call_id: Option<String>,
+    /// The tool call that started the agent whose call asks (a subagent's request), when named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub parent_tool_call_id: Option<String>,
+}
+
+impl DecisionPending {
+    /// The pending part of a request, with the tool call its engine `item` names.
+    pub fn new(
+        thread_id: ThreadId,
+        request_id: RequestId,
+        questions: Vec<UserInputQuestion>,
+        approval: Option<DecisionPendingApproval>,
+        item: Option<&TurnItem>,
+    ) -> Self {
+        let tool_call_id = item.and_then(tool_call_of);
+        Self {
+            thread_id,
+            request_id,
+            questions,
+            approval,
+            parent_tool_call_id: tool_call_id
+                .is_some()
+                .then(|| item?.parent_item_id.as_ref().map(ToString::to_string))
+                .flatten(),
+            tool_call_id,
+        }
+    }
+}
+
+/// The tool call id in a request item's native reference. That reference has no kind, and some engines
+/// keep their own request id there, so only the drivers and requests known to name a call are read.
+fn tool_call_of(item: &TurnItem) -> Option<String> {
+    let native = item.native_item_ref.as_ref()?;
+    let id = native.native_id.as_deref().filter(|id| !id.is_empty())?;
+    let request_id = match &item.body {
+        TurnItemBody::ApprovalRequest {
+            request_id,
+            request_kind:
+                ProviderRequestKind::Command
+                | ProviderRequestKind::FileRead
+                | ProviderRequestKind::FileChange
+                | ProviderRequestKind::Permission,
+            ..
+        } => request_id,
+        TurnItemBody::UserInputRequest { request_id, .. } => request_id,
+        _ => return None,
+    };
+    let names_a_call = match native.driver.as_str() {
+        "claudeAgent" => true,
+        // OpenCode names its own request when the call is unknown.
+        "opencode" => id != request_id.as_str(),
+        _ => false,
+    };
+    (names_a_call
+        && id
+            .chars()
+            .nth(crate::limits::DECISION_ID_MAX_CHARS)
+            .is_none())
+    .then(|| id.to_owned())
 }
 
 /// Destination of an inbox item in the thread's needs-you dock.
@@ -305,6 +372,10 @@ impl DecisionItem {
             cut = true;
         }
         if let Some(pending) = &mut self.pending {
+            // A cut id would name another call: it is left out.
+            for id in [&mut pending.tool_call_id, &mut pending.parent_tool_call_id] {
+                cut |= id.take_if(|id| long_id(id)).is_some();
+            }
             let before = pending.questions.len();
             pending.questions.retain(|q| !long_id(&q.id));
             pending.questions.truncate(DECISION_QUESTIONS_MAX);

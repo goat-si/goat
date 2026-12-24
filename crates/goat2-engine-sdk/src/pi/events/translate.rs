@@ -74,7 +74,8 @@ impl Translator {
                     if kind.ends_with("_delta") && !item.done {
                         let delta = s(d, "delta").unwrap_or("");
                         item.text.push_str(delta);
-                        if !delta.is_empty() {
+                        // An empty thinking delta says nothing, but the model is still thinking.
+                        if !delta.is_empty() || (item.reasoning && s(d, "delta").is_some()) {
                             let item_id = Self::item_id(turn_id, &item.id);
                             out.push(if item.reasoning {
                                 EngineEvent::ContentDelta {
@@ -104,12 +105,17 @@ impl Translator {
                 }
             }
             "message_end" if s(&record["message"], "role") == Some("assistant") => {
+                self.partial_answer = self
+                    .streams
+                    .values()
+                    .any(|item| !item.reasoning && !item.text.trim().is_empty());
                 out.extend(self.finish_streams(turn_id));
                 let m = &record["message"];
                 if s(m, "stopReason") == Some("error") {
-                    self.failure = Some(super::super::failure::safe(
+                    self.failure = Some(super::super::failure::safe_answer(
                         s(m, "errorMessage"),
                         "Pi reported a model error.",
+                        self.partial_answer,
                     ));
                 }
                 if s(m, "stopReason") == Some("aborted") {
@@ -417,9 +423,10 @@ impl Translator {
                     }
                     self.failure = None;
                 } else {
-                    let message = super::super::failure::safe(
+                    let message = super::super::failure::safe_answer(
                         s(record, "finalError"),
                         "Pi auto-retry failed.",
+                        self.partial_answer,
                     );
                     let attempt = record
                         .get("attempt")

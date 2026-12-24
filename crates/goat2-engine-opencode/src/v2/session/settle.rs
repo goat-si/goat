@@ -243,6 +243,7 @@ impl Inner {
                 set_detached(st, id, child);
             }
         }
+        let (outcome, failed_step) = turn.projection.settle_step_end(outcome);
         let finish_outcome = match &outcome {
             TurnOutcome::Done => FinishOutcome::Done,
             TurnOutcome::Failed { .. } => FinishOutcome::Failed,
@@ -253,6 +254,14 @@ impl Inner {
                 crate::seam::LogLevel::Warn,
                 "OpenCode 2 turn output could not be completed",
             );
+        }
+        if let Some(failure) = failed_step
+            && let TurnOutcome::Failed { reason } = &outcome
+        {
+            let id = format!("{}:failure:step", turn.id);
+            let item = failure.item(&base(&id, &id, &turn.id, &self.now()), reason);
+            self.sink
+                .item_completed(&turn.id, item, Some((turn.id.clone(), id.clone())));
         }
         self.sink.turn_finished(&turn.id, outcome);
         turn.finished.abort();

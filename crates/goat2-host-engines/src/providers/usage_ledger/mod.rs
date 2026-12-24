@@ -20,6 +20,7 @@ mod ledger_db_rollup;
 pub mod pricing;
 pub mod pricing_catalog;
 mod provider_scanners;
+mod refused;
 pub mod scanner;
 pub mod service;
 pub mod types;
@@ -255,7 +256,7 @@ impl UsageLedger {
     /// the event is persisted in SQLite (`active = -1` cursor slot) and incrementally merged into
     /// materialized rollups so it survives host restarts and idle releases.
     pub fn record_event(&mut self, event: UsageEvent) {
-        if !event.tokens.is_zero() || event.reported_cost_usd.is_some() {
+        if event.accepted && (!event.tokens.is_zero() || event.reported_cost_usd.is_some()) {
             self.raw_cache = OnceLock::new();
             if let Backend::Database(db) = &mut self.backend {
                 if let Err(err) = db.append_direct_event(&event, &self.pricing) {

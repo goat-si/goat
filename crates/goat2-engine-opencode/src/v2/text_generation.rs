@@ -26,7 +26,8 @@ use super::{
 };
 use crate::{
     common::{
-        failures::{FailureSignal, failure_category, safe_failure},
+        failures::{FailureCategory, FailureSignal, failure_category, safe_failure},
+        step_end::{StepFailure, error_names_schema_failure},
         text_generation::parse_json_reply,
     },
     runtime::http::{Http, Request},
@@ -104,6 +105,9 @@ fn classify(record: Option<&Value>, fallback: &str) -> EngineError {
     let Some(record) = record.filter(|record| record.is_object()) else {
         return transport(fallback);
     };
+    if error_names_schema_failure(record) {
+        return schema_failed();
+    }
     fn text_of(value: Option<&Value>) -> Option<&str> {
         value.and_then(Value::as_str)
     }
@@ -129,13 +133,21 @@ fn classify(record: Option<&Value>, fallback: &str) -> EngineError {
     match category {
         Some(category) => {
             let (message, kind, auth) = safe_failure("OpenCode", category);
-            if auth || kind == "usage_limit" {
+            if category == FailureCategory::SchemaEnforcement {
+                schema_failed()
+            } else if auth || kind == "usage_limit" {
                 refused(message)
             } else {
                 EngineError::Transport(message)
             }
         }
         None => transport(fallback),
+    }
+}
+
+fn schema_failed() -> EngineError {
+    EngineError::SchemaEnforcement {
+        message: goat2_engine_api::schema_generation_message("OpenCode"),
     }
 }
 
@@ -162,18 +174,26 @@ fn key_part(value: Option<&Value>, fallback: impl FnOnce() -> String) -> String 
 
 /// The finished texts in arrival order; a repeated key replaces its text in place (a `Map`).
 #[derive(Default)]
-struct Texts(Vec<(String, String)>);
+struct Texts {
+    entries: Vec<(String, String)>,
+    /// How the last step failed, if it did.
+    step: Option<StepFailure>,
+}
 
 impl Texts {
     fn set(&mut self, key: String, text: String) {
-        match self.0.iter_mut().find(|(existing, _)| *existing == key) {
+        match self
+            .entries
+            .iter_mut()
+            .find(|(existing, _)| *existing == key)
+        {
             Some(entry) => entry.1 = text,
-            None => self.0.push((key, text)),
+            None => self.entries.push((key, text)),
         }
     }
 
     fn joined(&self) -> String {
-        self.0
+        self.entries
             .iter()
             .map(|(_, text)| text.as_str())
             .collect::<Vec<_>>()
@@ -226,7 +246,19 @@ pub(super) const SCRATCH_PREFIX: &str = "goat2-opencode2-text-";
 
 /// textGeneration.ts:277-313 `generateOpenCode2Text`.
 pub(super) async fn generate(params: TextParams) -> Result<Value, EngineError> {
-    generate_with(params, Startup::default()).await
+    let timeout = if params.timeout.is_zero() {
+        DEFAULT_TIMEOUT
+    } else {
+        params.timeout
+    };
+    goat2_engine_api::retry_schema_failures(timeout, |timeout| {
+        let params = TextParams {
+            timeout,
+            ..params.clone()
+        };
+        generate_with(params, Startup::default())
+    })
+    .await
 }
 
 /// [generate] with the startup's seams (tests inject a launcher, the helper's fake module); the
@@ -474,7 +506,7 @@ async fn on_event(turn: &Turn<'_>, event: &Value, texts: &mut Texts) -> Option<O
     match event.get("type").and_then(Value::as_str) {
         Some("session.text.ended") => {
             if let Some(text) = data.get("text").and_then(Value::as_str) {
-                let count = texts.0.len();
+                let count = texts.entries.len();
                 let key = format!(
                     "{}:{}",
                     key_part(data.get("assistantMessageID"), String::new),
@@ -522,7 +554,16 @@ async fn on_event(turn: &Turn<'_>, event: &Value, texts: &mut Texts) -> Option<O
             }
             Some(Err(transport(INTERACTIVE)))
         }
-        Some("session.execution.succeeded") => Some(Ok(texts.joined())),
+        Some("session.step.ended") => {
+            let field = |key: &str| data.get(key).and_then(Value::as_str);
+            texts.step = StepFailure::of(field("finish"), field("rawFinish"));
+            None
+        }
+        Some("session.execution.succeeded") => Some(match texts.step {
+            Some(StepFailure::Schema) => Err(schema_failed()),
+            Some(StepFailure::Error) => Err(transport(NO_TEXT)),
+            None => Ok(texts.joined()),
+        }),
         Some("session.execution.failed") => Some(Err(classify(data.get("error"), NO_TEXT))),
         Some("session.execution.interrupted") => Some(Err(transport(STOPPED))),
         _ => None,

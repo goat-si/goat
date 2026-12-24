@@ -4309,6 +4309,7 @@ async fn persisted_review_ledger_bounds_applied_requests_and_migrates_legacy_jso
         entries: Vec::new(),
         applied_requests: legacy_map,
         applied_request_order: VecDeque::new(),
+        proofs: BTreeMap::new(),
     };
     atomic_write_json(&ledger_path, &seeded).unwrap();
 
@@ -5190,4 +5191,84 @@ async fn pr_create_is_dispatched_and_refuses_plan_before_git() {
         matches!(&res, SurfaceResult::Error { error } if error.reason == "plan_mode_read_only"),
         "{res:?}"
     );
+}
+
+#[test]
+fn masked_command_evidence_is_refused_and_doubtful_evidence_is_only_recorded() {
+    use super::review_findings::command_proof;
+    use goat2_contracts::ReviewEvidence;
+    use goat2_host_kit::harness::{ReceiptRefusal, WorkspaceStamp};
+    let evidence = |kind: &str, command: &str, exit: Option<i64>| -> ReviewEvidence {
+        let mut value = json!({"kind": kind, "ref": command});
+        if let Some(exit) = exit {
+            value["exitCode"] = json!(exit);
+        }
+        serde_json::from_value(value).unwrap()
+    };
+    let quiet = WorkspaceStamp::of_folder("/w", None, 0);
+    for command in ["cargo test || true", "cargo test | tail -5"] {
+        let why = command_proof(Some(&evidence("command", command, Some(0))), &quiet).unwrap_err();
+        assert!(why.contains("proves nothing"), "{why}");
+        // A reported failure hides nothing.
+        assert!(command_proof(Some(&evidence("command", command, Some(1))), &quiet).is_ok());
+    }
+    let shared = WorkspaceStamp::of_folder("/w", None, 1);
+    for (command, workspace, refusal) in [
+        ("cargo test", &quiet, None),
+        ("cargo test", &shared, Some(ReceiptRefusal::SharedWorkspace)),
+        (
+            "git diff --stat; cargo test",
+            &quiet,
+            Some(ReceiptRefusal::UnprovenExit { index: 0 }),
+        ),
+    ] {
+        let proof = command_proof(Some(&evidence("command", command, Some(0))), workspace)
+            .unwrap()
+            .unwrap();
+        assert_eq!(proof.refusal, refusal, "{command}");
+    }
+    for other in [
+        None,
+        Some(evidence("location", "src/lib.rs:1", None)),
+        Some(evidence("command", "cargo test || true", None)),
+    ] {
+        assert!(command_proof(other.as_ref(), &quiet).unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_masked_command_refuses_the_whole_record_and_stores_nothing() {
+    let (host, codex, dir) = make_host().await;
+    let cwd = dir.path().display().to_string();
+    let (parent, caller) = start_thread(&host, &codex, "proof-parent", &cwd).await;
+    let (review, _) = start_thread_with_text(
+        &host,
+        &codex,
+        "proof-child",
+        &cwd,
+        Some(parent),
+        "Act as the review sub-agent for this task. Review changes.",
+    )
+    .await;
+    let record = |command: &str, request: &str| {
+        json!({
+            "taskId": review,
+            "entries": [{
+                "kind": "decision", "findingId": "f-1", "severity": "high", "cites": "src/lib.rs:10",
+                "summary": "A bug.", "decision": "rebutted",
+                "evidence": {"kind": "command", "ref": command, "exitCode": 0}
+            }],
+            "clientRequestId": request
+        })
+    };
+    let run = |args: Value| handle_host(&host, &caller, "review_findings.record", args);
+    let refused = run(record("cargo test || true", "req-1")).await.unwrap();
+    assert!(
+        matches!(&refused, SurfaceResult::Error { error }
+            if error.reason == "invalid_params" && error.message.contains("proves nothing")),
+        "{refused:?}"
+    );
+    // The request id is still free, so the honest record goes through with it.
+    let accepted = run(record("cargo test", "req-1")).await.unwrap();
+    assert!(matches!(accepted, SurfaceResult::Ok { .. }), "{accepted:?}");
 }

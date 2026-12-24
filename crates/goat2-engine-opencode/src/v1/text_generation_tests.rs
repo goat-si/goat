@@ -131,3 +131,85 @@ async fn timeout_aborts_and_deletes_remote_session() {
         .await
         .unwrap();
 }
+
+/// A server whose first `failures` answers end with a schema failure, and its counts of answers and
+/// removed sessions.
+async fn schema_server(
+    failures: usize,
+    reply: Value,
+) -> (String, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    let (asked, removed) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (answers, deletes) = (asked.clone(), removed.clone());
+    let app = Router::new()
+        .route(
+            "/global/health",
+            get(|| async { Json(json!({"healthy":true,"version":"1.2.3"})) }),
+        )
+        .route("/session", post(|| async { Json(json!({"id":"s1"})) }))
+        .route(
+            "/session/s1/message",
+            post(move || {
+                let (answers, reply) = (answers.clone(), reply.clone());
+                async move {
+                    if answers.fetch_add(1, Ordering::SeqCst) < failures {
+                        Json(reply)
+                    } else {
+                        Json(json!({"parts":[{"type":"text","text":"{\"ok\":true}"}]}))
+                    }
+                }
+            }),
+        )
+        .route("/session/s1/abort", post(|| async { Json(json!(true)) }))
+        .route(
+            "/session/s1",
+            delete(move || {
+                let deletes = deletes.clone();
+                async move {
+                    deletes.fetch_add(1, Ordering::SeqCst);
+                    Json(json!(true))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, asked, removed)
+}
+
+#[tokio::test]
+async fn a_schema_failure_is_tried_again_at_most_three_times() {
+    let as_error = json!({"info":{"error":{"name":"APIError","data":{"message":"SECRET (schema_enforcement_failed)"}}}});
+    let as_step = json!({"parts":[{"type":"text","text":"{\"half\":"},{"type":"step-finish","reason":"schema_enforcement_failed"}]});
+    for (failures, reply, runs) in [(2, as_error.clone(), 3), (9, as_error, 4), (9, as_step, 4)] {
+        let (url, asked, removed) = schema_server(failures, reply).await;
+        let result = generate(TextParams {
+            model: "example/model".into(),
+            reasoning_effort: None,
+            prompt: "test".into(),
+            timeout: Duration::from_secs(30),
+            launch: None,
+            instance_id: "opencode".into(),
+            external: Some(crate::seam::ExternalServer {
+                url,
+                password: String::new(),
+            }),
+        })
+        .await;
+        if runs < 4 {
+            assert_eq!(result.unwrap(), json!({"ok":true}));
+        } else {
+            let error = result.unwrap_err();
+            assert!(
+                matches!(error, EngineError::SchemaEnforcement { .. }),
+                "{error:?}"
+            );
+            assert!(!error.to_string().contains("SECRET"));
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), runs);
+        assert_eq!(
+            removed.load(Ordering::SeqCst),
+            runs,
+            "every attempt removes its session"
+        );
+    }
+}

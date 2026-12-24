@@ -46,6 +46,8 @@ pub(super) struct Translator {
     session_pending: HashSet<String>,
     compaction: Option<String>,
     interrupted: bool,
+    /// The answer that ended last already showed text.
+    partial_answer: bool,
     failure: Option<String>,
     finished: bool,
     retry: Option<(ProviderRetry, String)>,
@@ -311,6 +313,7 @@ impl Translator {
             session_pending: HashSet::new(),
             compaction: None,
             interrupted: false,
+            partial_answer: false,
             failure: None,
             finished: false,
             retry: None,
@@ -539,5 +542,7 @@ mod redact;
 mod requests;
 #[cfg(test)]
 mod retry_tests;
+#[cfg(test)]
+mod schema_failure_tests;
 pub(super) use requests::{MHC_ALLOW_ONCE, MHC_DENY};
 mod translate;

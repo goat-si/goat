@@ -2,7 +2,69 @@
 //!
 //! Split out of `extra_dispatch.rs` (PART_HOT W3 slice 5); items keep their `extra_dispatch::` paths.
 
+use goat2_contracts::{ReviewEvidence, ReviewEvidenceKind};
+use goat2_host_kit::harness::{
+    CheckRun, ProofReceipt, ReceiptRefusal, WorkspaceStamp, verify_receipt,
+};
+
 use super::*;
+
+/// The receipt of one entry's command evidence and why it proves nothing, if so.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ReviewProof {
+    receipt: ProofReceipt,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) refusal: Option<ReceiptRefusal>,
+}
+
+/// The folder the caller works in, and how many other threads run in it right now.
+fn workspace_of(host: &Host, caller: &Caller) -> WorkspaceStamp {
+    let store = host.store();
+    let folder = store
+        .card(&caller.thread_id)
+        .map(|card| card.resolved_cwd().to_owned())
+        .unwrap_or_default();
+    let others = store
+        .cards()
+        .iter()
+        .filter(|card| {
+            card.id != caller.thread_id
+                && card.active_run_id.is_some()
+                && card.resolved_cwd() == folder
+        })
+        .count();
+    WorkspaceStamp::of_folder(&folder, None, u32::try_from(others).unwrap_or(u32::MAX))
+}
+
+/// The proof of a passing command. A command that ends with 0 whatever its check did is refused; any
+/// other doubt is only recorded, because honest evidence is often written as several commands.
+pub(super) fn command_proof(
+    evidence: Option<&ReviewEvidence>,
+    workspace: &WorkspaceStamp,
+) -> Result<Option<ReviewProof>, String> {
+    let Some(evidence) = evidence.filter(|e| e.kind == ReviewEvidenceKind::Command) else {
+        return Ok(None);
+    };
+    let Some(exit_code) = evidence.exit_code.map(|code| code.0) else {
+        return Ok(None);
+    };
+    let check = CheckRun {
+        command: evidence.reference.0.clone(),
+        exit_code,
+    };
+    let receipt = ProofReceipt::new(vec![check], workspace.clone());
+    if exit_code == 0
+        && let Some((_, mask)) = receipt.masked_check()
+    {
+        return Err(format!(
+            "The evidence command proves nothing: {}. Record the entry again with the real exit code.",
+            mask.advice()
+        ));
+    }
+    let refusal = verify_receipt(&receipt, workspace).err();
+    Ok(Some(ReviewProof { receipt, refusal }))
+}
 
 impl PersistedReviewLedger {
     pub(super) fn record_applied_request(
@@ -180,6 +242,7 @@ pub(super) fn load_review_ledger(
             entries: Vec::new(),
             applied_requests: BTreeMap::new(),
             applied_request_order: VecDeque::new(),
+            proofs: BTreeMap::new(),
         }),
         Err(err) => Err(err),
     }
@@ -213,6 +276,7 @@ pub(super) async fn handle_review_findings_record(
         task_card.id.as_str(),
     ));
     let run_id = caller.run_id.to_string();
+    let workspace = workspace_of(host, caller);
 
     let result = tokio::task::spawn_blocking(
         move || -> Result<(ReviewFindingsRecordMcpResult, Vec<ReviewRecordedEntry>), Box<SurfaceResult>> {
@@ -271,6 +335,11 @@ pub(super) async fn handle_review_findings_record(
                 let entry_id = ReviewId(crate::util::new_id("rev"));
                 match item {
                     ReviewEntryInput::Decision(d) => {
+                        let proof = command_proof(d.evidence.as_ref(), &workspace)
+                            .map_err(|why| Box::new(invalid_params(why)))?;
+                        if let Some(proof) = proof {
+                            ledger.proofs.insert(entry_id.0.clone(), proof);
+                        }
                         decisions_by_finding.insert(d.finding_id.0.clone(), d.decision);
                         appended.push(ReviewRecordedEntry::Decision(ReviewRecordedDecision {
                             kind: d.kind,
