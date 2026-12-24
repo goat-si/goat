@@ -23,9 +23,9 @@ export function chromiumSandbox(log: (line: string) => void): ChromiumSandboxMon
 
 const AGENT_NOTICE = {
   waiting:
-    "[GOAT] This page is waiting for the person: GOAT runs without Chromium's sandbox, and a dialog on this computer asks whether external pages may open.",
+    "[GOAT] An external page in this tab is waiting for the person: GOAT runs without Chromium's sandbox, and a dialog on this computer asks whether external pages may open.",
   refused:
-    "[GOAT] This page was not opened: GOAT runs without Chromium's sandbox and the person did not allow external pages. Settings > Security & System shows how to turn the sandbox on.",
+    "[GOAT] An external page in this tab was not opened: GOAT runs without Chromium's sandbox and the person did not allow external pages. Settings > Security & System shows how to turn the sandbox on.",
 } as const;
 
 export function createChromiumSandboxPageGate(deps: {

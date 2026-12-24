@@ -95,6 +95,7 @@ describe("external pages without Chromium's sandbox", () => {
     assert.equal(stored(), false);
     assert.deepEqual(failures, [], "the failure must follow the end of the load");
     guest.emit("did-stop-loading");
+    await settle();
     assert.deepEqual(failures, [[-20, SANDBOX_OFF_ERROR, "https://example.com/a", true]]);
     // The page itself, or an agent, tries again: refused without another dialog, until the person asks for a page.
     assert.equal(await request("https://example.com/a"), false);
@@ -119,23 +120,62 @@ describe("external pages without Chromium's sandbox", () => {
     questions[0]!.resolve(false);
     assert.equal(await page, false);
     guest.emit("did-stop-loading");
+    await settle();
     assert.equal(failures, 0);
   });
 
-  it("asks before an external iframe on a local page, and leaves that page alone on Cancel", async () => {
-    const { gate, questions, guest } = setup();
+  // Electron calls a document in <object> or <embed> "object", and keeps that name for later navigation inside it.
+  for (const resourceType of ["subFrame", "object"]) it("asks before an external " + resourceType + " on a local page, and leaves that page alone on Cancel", async () => {
+    const { gate, questions, guest, notices } = setup();
     const { session, request } = fakeSession();
     let failures = 0;
     guest.on("did-fail-load", () => { failures += 1; });
     await gate.guardSession(session);
     assert.equal(await request("http://localhost:5173/"), true);
-    const frame = request("https://ads.example/frame", { resourceType: "subFrame" });
+    const frame = request("https://ads.example/frame", { resourceType });
     await settle();
     assert.equal(questions.length, 1);
     questions[0]!.resolve(false);
     assert.equal(await frame, false);
     guest.emit("did-stop-loading");
+    await settle();
     assert.equal(failures, 0);
+    assert.deepEqual(notices, [[7, "waiting"], [7, "refused"]]);
+  });
+
+  it("does not mark the page that stayed when the held load was stopped before the answer", async () => {
+    const { gate, questions, guest, notices } = setup();
+    const { session, request } = fakeSession();
+    let failures = 0;
+    guest.on("did-fail-load", () => { failures += 1; });
+    await gate.guardSession(session);
+    const page = request("https://example.com/");
+    await settle();
+    guest.emit("did-stop-loading");
+    questions[0]!.resolve(false);
+    assert.equal(await page, false);
+    // Something else on the page that stayed finishes loading.
+    guest.emit("did-stop-loading");
+    await settle();
+    assert.equal(failures, 0);
+    assert.deepEqual(notices, [[7, "waiting"]]);
+    assert.equal(guest.listenerCount("did-stop-loading"), 0);
+  });
+
+  it("reports the failure after the tab's own listeners saw the load end", async () => {
+    const { gate, questions, guest } = setup();
+    const { session, request } = fakeSession();
+    await gate.guardSession(session);
+    const page = request("https://example.com/");
+    await settle();
+    const order: string[] = [];
+    guest.on("did-stop-loading", () => order.push("tab"));
+    guest.on("did-fail-load", () => order.push("failed"));
+    questions[0]!.resolve(false);
+    await page;
+    guest.emit("did-stop-loading");
+    await settle();
+    assert.deepEqual(order, ["tab", "failed"]);
   });
 
   it("refuses when the question cannot be shown", async () => {

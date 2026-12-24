@@ -31,14 +31,15 @@ export function relaunchCaArgs(env: Readonly<Record<string, string | undefined>>
 
 /**
  * sh function: exports $RELAUNCH_DATA_DIR / $RELAUNCH_HOST_PORT / $RELAUNCH_CA_CERTS as GOAT2_DATA_DIR / GOAT2_HOST_PORT /
- * NODE_EXTRA_CA_CERTS when set.
+ * NODE_EXTRA_CA_CERTS when set. The saved name goes along for a fallback that starts the app without its launcher.
  * Called right before the app is started, so no other helper step sees them.
  */
 export const RELAUNCH_IDENTITY_SH = [
   "export_relaunch_identity() {",
   '  case "$RELAUNCH_DATA_DIR" in /*) GOAT2_DATA_DIR=$RELAUNCH_DATA_DIR; export GOAT2_DATA_DIR ;; esac',
   '  case "$RELAUNCH_HOST_PORT" in ""|*[!0-9]*) ;; *) GOAT2_HOST_PORT=$RELAUNCH_HOST_PORT; export GOAT2_HOST_PORT ;; esac',
-  '  case "$RELAUNCH_CA_CERTS" in /*) NODE_EXTRA_CA_CERTS=$RELAUNCH_CA_CERTS; export NODE_EXTRA_CA_CERTS ;; esac',
+  '  case "$RELAUNCH_CA_CERTS" in /*) NODE_EXTRA_CA_CERTS=$RELAUNCH_CA_CERTS; export NODE_EXTRA_CA_CERTS',
+  `    ${PRESERVED_EXTRA_CA_CERTS_ENV}=$RELAUNCH_CA_CERTS; export ${PRESERVED_EXTRA_CA_CERTS_ENV} ;; esac`,
   "}",
 ].join("\n");
 

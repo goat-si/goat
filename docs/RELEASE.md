@@ -115,7 +115,7 @@ sudo chown root:root '<app folder>/chrome-sandbox' && sudo chmod 4755 '<app fold
 
 Quit GOAT and open it again afterwards. An in-place update replaces the helper with the copy from the archive, because the updater does not run as root. Run the command again when Settings says an update replaced it.
 
-The built-in browser asks once before it opens pages from other computers without the sandbox, for people and for agents. Until someone at that computer answers, those pages wait. After Cancel they are refused until the person opens an address in the browser or reloads the refused page. Pages on this computer (loopback addresses) never ask. The answer is kept until the app starts with a sandbox.
+The built-in browser asks once before it opens pages from other computers without the sandbox, for people and for agents. Until someone at that computer answers, those pages wait. After Cancel they are refused until the person presses Reload on a refused page, which asks again. Pages on this computer (loopback addresses) never ask. The answer is kept until the app starts with a sandbox.
 
 The launcher saves `NODE_EXTRA_CA_CERTS` as `GOAT2_PRESERVED_NODE_EXTRA_CA_CERTS`, because Electron removes the variable before the app runs. The app gives the path to the host and to agents, and an in-place update passes it on to the restarted launcher.
 

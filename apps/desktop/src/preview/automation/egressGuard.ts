@@ -531,7 +531,10 @@ interface SessionEgressDispatcher {
   pageGate?: SessionPageGate;
 }
 
-/** Decides whether a document (main frame or iframe) that passed the agent checks may load. */
+/** Electron's names for requests that load a document: "object" is one inside <object> or <embed>. */
+const DOCUMENT_REQUESTS: ReadonlySet<string> = new Set(["mainFrame", "subFrame", "object"]);
+
+/** Decides whether a document (main frame or any frame in it) that passed the agent checks may load. */
 export type SessionPageGate = (details: {
   readonly id: number;
   readonly url: string;
@@ -684,7 +687,7 @@ function ensureSessionDispatcher(session: GuardableSession, webRequest: Guardabl
       if (settled) return;
       settled = true;
       const mainFrame = details.resourceType === "mainFrame";
-      const gate = response.cancel !== true && (mainFrame || details.resourceType === "subFrame") ? dispatcher.pageGate : undefined;
+      const gate = response.cancel !== true && DOCUMENT_REQUESTS.has(details.resourceType) ? dispatcher.pageGate : undefined;
       const admitted = gate?.({ id: details.id, url: details.url, mainFrame, ...(wcId !== undefined ? { webContentsId: wcId } : {}) }) ?? true;
       if (admitted === true) answer(response);
       // The wait can be long: an agent may have taken the tab, or the address may resolve elsewhere now. Check again.

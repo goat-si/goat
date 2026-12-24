@@ -46,15 +46,16 @@ Observed in Electron 45.7.0 on Linux x64 under Xvfb with a probe app:
    helper counts as lost when it is not configured now and the recorded version differs from the running one.
 5. **The updater does not restore the helper.** It runs without root. Moving the old root-owned file into the new version
    would keep an old setuid binary next to a newer Chromium. The app reports the loss and gives the command.
-6. **One confirmation, enforced in the main process.** A page gate on each browser partition holds main-frame and iframe
+6. **One confirmation, enforced in the main process.** A page gate on each browser partition holds main-frame and frame
    requests to non-loopback `http(s)` addresses until a native dialog is answered (the certificate prompt is the precedent).
-   It covers the first load, links, redirects, popups, history, iframes on local pages (audit P1) and agent tabs. It runs inside the existing per-session dispatcher in
+   It covers the first load, links, redirects, popups, history, iframes on local pages (audit P1),
+   `<object>` and `<embed>` documents (review P1, Electron calls them `object`) and agent tabs. It runs inside the existing per-session dispatcher in
    `egressGuard.ts`, after the agent egress check, because Electron keeps one `onBeforeRequest` listener per session.
    Requests that arrive while the dialog is open share its answer. Cancel is the default button. After Allow the agent
    egress check runs again, because the dialog can stay open for a long time.
 7. **"One time".** The answer is stored in the same state file and forgotten once the app starts with a sandbox. A later loss
-   asks again. Cancel holds for this run until the person opens an address with the browser's own controls, so a page or an
-   agent that tries again cannot raise the dialog in a loop.
+   asks again. Cancel holds for this run until the person presses Reload on a refused page or sends a tab that shows a page to
+   another address, so a page or an agent that tries again cannot raise the dialog in a loop.
 8. **Service workers.** While the answer is missing, a partition's service worker registrations are cleared before its first
    guest attaches. Sites register them again.
 9. **After Cancel** the tab shows the existing load-failure page with its own text. Its Reload button opens the refused
@@ -81,17 +82,46 @@ When the app has a sandbox, no gate is installed and no session behaviour change
 | Web | new `settings/ChromiumSandboxCard.tsx`, `SecuritySystemSettingsPage.tsx`, `browser/PreviewUnreachable.tsx`, `V1BrowserTab.tsx`, `desktop/useDesktopStrings.ts`, i18n |
 | Docs | `docs/RELEASE.md` |
 
-## Verification plan
+## Audits
 
-Tests first, each seen failing before its fix:
+- **Plan audit** (independent, Claude Opus 5.6 high): NO-GO with two P1s, both taken. The CA path was lost under
+  `systemd-run --user`, and an external iframe on a local page passed the gate. Its P2s are in decisions 3, 6, 7, 9 and 10.
+- **Code review** (independent, Claude Opus 5.6 high) of `007ba2879c`: NO-GO with one P1. Electron reports documents in
+  `<object>` and `<embed>` as `object`, so they passed the gate. Fixed with its P2 (a load stopped before the answer marked the page
+  that stayed) and its P3s.
 
-- launcher: runs the real script with a CA path (spaces, unset, empty), the sandbox matrix, and quoted arguments
-- relaunch: the real `sh` helper with an empty environment gives the saved path back, bad paths are dropped
-- status: sandboxed, not set up, lost after an update, still lost on the second start, helper ready, helper missing, corrupt file
-- gate: loopback passes, external waits, one dialog for many requests, cancel, allow is stored, asks again after a sandboxed run,
-  blocked agent URLs never open a dialog, a failed dialog refuses
-- bridge: untrusted sender gets nothing; preload exposes the method only on trusted pages
-- web: card states, copy success and failure, hidden when sandboxed or remote; load-failure text; native strings in nine languages
+## Verification Proofs
 
-Then real Electron under Xvfb with the production modules: first load held, cancel, allow, second start. Desktop and web suites,
-typecheck, lint, i18n, ratchets, discipline, entry bundle before and after, Light and Dark screenshots.
+Each new test was seen failing first, or failed to import before its module existed. Node 26.12.1, Linux x64.
+
+Real Electron 45.7.0 under Xvfb, with the production modules and local servers standing in for external hosts:
+
+| Step | Result |
+|---|---|
+| First external page, Cancel | one dialog, nothing served, tab shows the refusal |
+| The page tries again, or a local page redirects out | refused, no second dialog |
+| External iframe, `<object>` and `<embed>` on a local page after Cancel | not served, the local page stays |
+| Person opens an address, Allow | dialog, page served, later external pages and frames served |
+| Second start | no dialog |
+
+The generated launcher with the same Electron, a real root-owned helper and a stub `unshare` that fails:
+
+| Case | Result |
+|---|---|
+| Fresh archive | starts with `--no-sandbox`, `not_set_up`, command offered |
+| After running that command | sandbox on |
+| Helper replaced and version raised, as an update does | `lostInUpdate`, command offered |
+| Root-owned helper on a `nosuid` mount | starts with `--no-sandbox`, `blocked`, no command (Chromium alone aborts there) |
+
+`NODE_EXTRA_CA_CERTS` with a space in its path reached the app in all four.
+
+Web entry closure (`check-entry-bundle.mjs`): 4,642,612 B to 4,642,579 B raw, 1,387,161 B to 1,387,194 B gzip. No budget changed.
+
+Failing on the baseline too: three prepared-compile-cache tests and `split cross-build` in `scripts/release`.
+
+## Open Gaps
+
+- NOT RUN: a packaged GOAT build, a real update through the updater under a systemd user session, Wayland, arm64.
+- A person who uses GOAT only from another device cannot answer the dialog there. Pages wait until someone answers at the computer.
+- An address typed into an empty tab after Cancel is refused without a new question. Its Reload button asks again.
+- The updater cannot keep the root-owned helper, so the command is needed after each update on systems without user namespaces.

@@ -1,7 +1,7 @@
 // One question before the built-in browser opens external pages while the app runs without Chromium's sandbox
 // (docs/design/devlog/2026-12-24-linux-desktop-sandbox.md). Installed only in such a run. It holds document requests in the
 // partition's request listener, so it covers every way a page loads: the first <webview src>, links, redirects, popups,
-// history, iframes and agent tabs. Pages on this computer (loopback addresses) never ask.
+// history, frames (iframe, object, embed) and agent tabs. Pages on this computer (loopback addresses) never ask.
 import type { ChromiumSandboxMonitor } from "../app/chromiumSandbox.ts";
 import { canonicalLoopbackOrigin, setSessionPageGate, type GuardableSession, type SessionPageGate } from "./automation/egressGuard.ts";
 
@@ -48,9 +48,8 @@ export function createUnsandboxedPageGate(deps: UnsandboxedPageGateDeps): Unsand
   /** Cancel holds until personNavigated(), so a page or an agent that tries again cannot raise the dialog in a loop. */
   let declined = false;
   let question: Promise<boolean> | undefined;
-  /** Each guest's newest page request, so a refusal never marks a page the guest has already left. */
-  const newest = new Map<number, number>();
-  const waiting = new Set<number>();
+  /** The page request each guest is held on, until its load ends or a newer page replaces it. */
+  const held = new Map<number, number>();
 
   const ask = (): Promise<boolean> =>
     (question ??= (async () => {
@@ -69,34 +68,46 @@ export function createUnsandboxedPageGate(deps: UnsandboxedPageGateDeps): Unsand
       }
     })());
 
-  const refuse = (webContentsId: number, requestId: number, url: string): void => {
-    if (newest.get(webContentsId) !== requestId) return;
-    deps.notice(webContentsId, "refused");
+  /**
+   * Follows a held page to the end of its load, which is all Chromium reports for a cancelled request: without a reason the
+   * tab would only be blank. A load that ends before the answer (stopped, or past an agent's deadline) is not marked, nor is
+   * one the guest already left.
+   */
+  const hold = (webContentsId: number, requestId: number, url: string): { refuse(): void } => {
+    let refused = false;
     const guest = deps.guest(webContentsId);
-    if (!guest || guest.isDestroyed()) return;
-    // Chromium ends a cancelled request with did-stop-loading alone, which would leave the tab blank without a reason.
-    guest.once("did-stop-loading", () => {
-      if (newest.get(webContentsId) !== requestId || guest.isDestroyed()) return;
-      guest.emit("did-fail-load", {}, BLOCKED_BY_CLIENT, SANDBOX_OFF_ERROR, url, true);
+    held.set(webContentsId, requestId);
+    guest?.once("did-stop-loading", () => {
+      if (held.get(webContentsId) !== requestId) return;
+      held.delete(webContentsId);
+      if (!refused) return;
+      // After the tab's own listeners for the same event, which would otherwise show the page before this one.
+      queueMicrotask(() => {
+        if (!guest.isDestroyed()) guest.emit("did-fail-load", {}, BLOCKED_BY_CLIENT, SANDBOX_OFF_ERROR, url, true);
+      });
     });
+    return {
+      refuse: () => {
+        if (held.get(webContentsId) !== requestId) return;
+        refused = true;
+        deps.notice(webContentsId, "refused");
+        if (!guest || guest.isDestroyed()) held.delete(webContentsId);
+      },
+    };
   };
 
   const admit: SessionPageGate = ({ id, url, mainFrame, webContentsId }) => {
-    if (webContentsId !== undefined && mainFrame) {
-      newest.set(webContentsId, id);
-      waiting.delete(webContentsId);
-    }
+    // Any newer page takes the place of one that was held.
+    if (webContentsId !== undefined && mainFrame) held.delete(webContentsId);
     if (allowed || !isExternalPage(url)) return true;
-    if (webContentsId !== undefined && !declined) {
-      if (mainFrame) waiting.add(webContentsId);
-      deps.notice(webContentsId, "waiting");
-    }
+    const page = webContentsId !== undefined && mainFrame ? hold(webContentsId, id, url) : undefined;
+    if (webContentsId !== undefined && !declined) deps.notice(webContentsId, "waiting");
     return (declined ? Promise.resolve(false) : ask()).then((ok) => {
-      // A refused iframe stays blank in a page that did load.
-      if (webContentsId === undefined || !mainFrame) return ok;
-      if (newest.get(webContentsId) === id) waiting.delete(webContentsId);
-      if (!ok) refuse(webContentsId, id, url);
-      return ok;
+      if (ok) return true;
+      if (page) page.refuse();
+      // A refused frame stays blank in a page that did load.
+      else if (webContentsId !== undefined) deps.notice(webContentsId, "refused");
+      return false;
     });
   };
 
@@ -111,7 +122,7 @@ export function createUnsandboxedPageGate(deps: UnsandboxedPageGateDeps): Unsand
       await session.clearStorageData({ storages: ["serviceworkers"] });
     },
     guestRegistered(webContentsId) {
-      if (waiting.has(webContentsId)) deps.notice(webContentsId, "waiting");
+      if (question && held.has(webContentsId)) deps.notice(webContentsId, "waiting");
     },
     personNavigated() {
       declined = false;
