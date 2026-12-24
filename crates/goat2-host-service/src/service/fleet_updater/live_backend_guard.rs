@@ -1,9 +1,10 @@
 //! The live backend's guards around one runtime apply or Home sync (#4769): one time budget that
-//! every step shares and that ends before the caller's own limit, the machine's npm install lock
-//! around npm updates, and the check that an update moved the install forward.
+//! every step shares and that ends before the caller's own limit, the machine's install locks
+//! around npm updates and around a CLI's own updater, and the check that an update moved the install forward.
 
 use std::cmp::Ordering;
 use std::future::Future;
+use std::path::{Path, PathBuf};
 
 use goat2_engine_api::install_lock::{self, InstallLock, InstallLockError, NPM_GLOBAL_LOCK};
 use tokio::time::Instant;
@@ -120,6 +121,42 @@ pub(super) fn pinned(kind: &runtime_install::InstallKind) -> bool {
 /// up with exit 75 after the given seconds.
 const PERL_LOCK: &str = r#"use Fcntl qw(:flock); $^F = 255; my ($l, $w, @c) = @ARGV; open(my $fh, ">>", $l) or die "goat2: cannot open the npm install lock: $!\n"; my $t = time + $w; until (flock($fh, LOCK_EX | LOCK_NB)) { if (time >= $t) { print STDERR "another npm install is still running on this machine; check again when it ends\n"; exit 75 } select(undef, undef, undef, 0.2) } exec { $c[0] } @c or die "goat2: $!\n";"#;
 
+/// The program whose own installer or updater `kind` runs, for its lock
+/// (goat2_engine_api::install_lock::cli_path): another GOAT's install of the same CLI on that machine takes it too.
+/// None for npm, which has its own, for OpenCodex, whose updater restarts long-lived programs, and for what GOAT
+/// does not update.
+pub(super) fn locked_program(install: &runtime_install::RuntimeInstall) -> Option<&'static str> {
+    if uses_npm(&install.kind)
+        || install.runtime == runtime_install::OPENCODEX
+        || install.runtime == runtime_install::OPENCODEX_DESKTOP
+    {
+        return None;
+    }
+    runtime_install::program_of(&install.runtime)
+}
+
+/// As [PERL_LOCK], but the lock is perl's alone and ends with the updater it waits for: a helper an updater leaves
+/// running never keeps it.
+const PERL_CLI_LOCK: &str = r#"use Fcntl qw(:flock); my ($l, $w, @c) = @ARGV; if (open(my $fh, ">>", $l)) { my $t = time + $w; until (flock($fh, LOCK_EX | LOCK_NB)) { if (time >= $t) { print STDERR "another install of this CLI is still running on this machine; check again when it ends\n"; exit 75 } select(undef, undef, undef, 0.2) } my $r = system { $c[0] } @c; exit($r == -1 ? 127 : $r & 127 ? 128 + ($r & 127) : $r >> 8) } exec { $c[0] } @c or die "goat2: $!\n";"#;
+
+/// `script` run under `program`'s own install lock, waiting at most `wait` for it. An updater of one CLI is safe
+/// against itself more often than npm is, so without perl to hold the lock it runs as it did.
+pub(super) fn under_cli_lock(script: &str, program: &str, wait: Duration) -> String {
+    let secs = wait.as_secs().max(1);
+    let inner = runtime_install::sh_quote(script);
+    let perl = runtime_install::sh_quote(PERL_CLI_LOCK);
+    let (dir, file) = (
+        install_lock::LOCKS_DIR,
+        install_lock::cli_lock_name(program),
+    );
+    format!(
+        "lock=\"$HOME/{dir}/{file}\"\n\
+         if command -v perl >/dev/null 2>&1 && mkdir -p \"${{lock%/*}}\" 2>/dev/null; then\n  exec perl -e {perl} \"$lock\" {secs} /bin/sh -c {inner}\n\
+         fi\n\
+         exec /bin/sh -c {inner}\n"
+    )
+}
+
 /// `script` run under the machine's npm lock (`$HOME/.cache/goat2/locks/npm-global.lock`, the file
 /// every GOAT on that machine locks for npm), waiting at most `wait` for it. Refused (exit 75)
 /// where neither perl nor flock(1) can hold it.
@@ -142,19 +179,39 @@ impl LiveFleetBackend {
     /// This machine's npm lock for a native (Windows) npm update, taken here and held until the
     /// installer ends.
     pub(super) async fn local_npm_lock(&self, wait: Duration) -> Result<InstallLock, String> {
+        self.local_lock("npm install", install_lock::npm_global_path, wait)
+            .await
+    }
+
+    /// This machine's lock of `program`'s own updater, for a native (Windows) update.
+    pub(super) async fn local_cli_lock(
+        &self,
+        program: &str,
+        wait: Duration,
+    ) -> Result<InstallLock, String> {
+        let path = |home: &Path| install_lock::cli_path(home, program);
+        self.local_lock(&format!("install of {program}"), path, wait)
+            .await
+    }
+
+    async fn local_lock(
+        &self,
+        what: &str,
+        path: impl Fn(&Path) -> PathBuf,
+        wait: Duration,
+    ) -> Result<InstallLock, String> {
         let home = self
             .runtime_home
             .clone()
             .or_else(install_lock::user_home)
-            .ok_or_else(|| "this machine has no home folder for its npm install lock".to_owned())?;
-        install_lock::acquire(&install_lock::npm_global_path(&home), wait)
+            .ok_or_else(|| "this machine has no home folder for its install locks".to_owned())?;
+        install_lock::acquire(&path(&home), wait)
             .await
             .map_err(|e| match e {
-                InstallLockError::TimedOut(_) => {
-                    "another npm install is still running on this machine; check again when it ends"
-                        .to_owned()
-                }
-                InstallLockError::Io { .. } => format!("could not take the npm install lock: {e}"),
+                InstallLockError::TimedOut(_) => format!(
+                    "another {what} is still running on this machine; check again when it ends"
+                ),
+                InstallLockError::Io { .. } => format!("could not take the install lock: {e}"),
             })
     }
 }
@@ -271,5 +328,35 @@ mod tests {
             "{script}"
         );
         assert!(script.ends_with("exit 75\n"));
+    }
+
+    /// The updater of one CLI waits for another install of it, keeps its exit code, and never leaves the lock with
+    /// something it started.
+    #[cfg(unix)]
+    #[test]
+    fn a_clis_own_updater_runs_under_that_clis_lock() {
+        let home = tempfile::tempdir().unwrap();
+        let run = |script: &str, wait: u64| {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.arg("-c")
+                .arg(under_cli_lock(script, "claude", Duration::from_secs(wait)))
+                .env("HOME", home.path())
+                .stdin(std::process::Stdio::null());
+            goat2_engine_api::spawn_guard::spawn_locked(|| cmd.output()).unwrap()
+        };
+        let path = install_lock::cli_path(home.path(), "claude");
+        let out = run(
+            "(sleep 30 >/dev/null 2>&1 &); echo 'it'\\''s done'; exit 7",
+            5,
+        );
+        assert_eq!(out.status.code(), Some(7));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "it's done\n");
+        let held = std::fs::File::create(&path).unwrap();
+        held.try_lock().expect("the updater's lock ended with it");
+        let out = run("echo ran", 1);
+        assert_eq!(out.status.code(), Some(75));
+        assert!(out.stdout.is_empty(), "{out:?}");
+        held.unlock().unwrap();
+        assert_eq!(run("echo ran", 5).status.code(), Some(0));
     }
 }

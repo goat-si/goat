@@ -159,6 +159,7 @@ pub mod binary_identity;
 pub mod bot_api_confined;
 pub mod capability_manifest;
 pub mod catalog_cache;
+pub mod cli_scan;
 pub mod cloud_accounts;
 pub mod codex_hooks;
 mod entries;

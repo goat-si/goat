@@ -1,0 +1,306 @@
+use goat2_contracts::ServerProviderEntry;
+use serde_json::json;
+
+use super::*;
+use crate::cli::args::{CliCommand, DoctorCommand};
+use crate::cli::output::format_outcome;
+use crate::providers::cli_scan::{Cli, Copy};
+
+fn record(pid: u32, started_at_ms: u64) -> HostJson {
+    HostJson {
+        pid,
+        port: 4100,
+        started_at_ms,
+        version: "1.0.0".into(),
+        token: Some("host-token-3f9a".into()),
+        ..HostJson::default()
+    }
+}
+
+fn state(lock: bool, record: Option<HostJson>, answering: bool, gone: bool) -> HostState {
+    HostState {
+        lock: Ok(lock),
+        record,
+        unreadable: false,
+        answering,
+        gone,
+        now_ms: 1_000_000,
+    }
+}
+
+#[test]
+fn the_lock_the_record_and_the_answer_are_read_together() {
+    let old = || Some(record(41, 0));
+    for (host, status, says) in [
+        (
+            state(true, old(), true, false),
+            Status::Ok,
+            "is running (process 41",
+        ),
+        (
+            state(true, old(), false, false),
+            Status::Fail,
+            "does not answer",
+        ),
+        (
+            state(true, Some(record(41, 990_000)), false, false),
+            Status::Warn,
+            "a moment ago",
+        ),
+        (
+            state(true, old(), false, true),
+            Status::Fail,
+            "not the GOAT recorded",
+        ),
+        (
+            state(true, None, false, false),
+            Status::Fail,
+            "not the GOAT recorded",
+        ),
+        (
+            state(false, None, false, false),
+            Status::Ok,
+            "is not running.",
+        ),
+        (
+            state(false, old(), false, true),
+            Status::Ok,
+            "without cleaning up",
+        ),
+        (
+            state(false, old(), false, false),
+            Status::Warn,
+            "process 41",
+        ),
+    ] {
+        let checks = process(&host);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].status, status, "{checks:?}");
+        assert!(checks[0].summary.contains(says), "{checks:?}");
+        assert_eq!(checks[0].fix.is_some(), status > Status::Ok, "{checks:?}");
+    }
+    let mut broken = state(false, None, false, false);
+    broken.unreadable = true;
+    assert_eq!(process(&broken)[0].status, Status::Fail);
+}
+
+#[test]
+fn a_full_disk_and_another_version_are_said() {
+    assert_eq!(space(Some(1_000)).unwrap().status, Status::Fail);
+    assert_eq!(space(Some(1_000_000_000)).unwrap().status, Status::Warn);
+    assert_eq!(space(Some(90_000_000_000)).unwrap().status, Status::Ok);
+    assert_eq!(space(None), None);
+    assert_eq!(versions("1.0.0", "1.0.0"), None);
+    assert_eq!(versions("1.0.0", "2.0.0").unwrap().status, Status::Warn);
+}
+
+fn copy(path: &str, on_path: bool, version: Option<&str>) -> Copy {
+    Copy {
+        path: path.into(),
+        on_path,
+        version: version.map(str::to_owned),
+    }
+}
+
+fn codex(copies: Vec<Copy>) -> Cli {
+    Cli {
+        driver: "codex",
+        display_name: "Codex",
+        npm_package: Some("@openai/codex"),
+        copies,
+    }
+}
+
+fn entry(probe: serde_json::Value) -> ServerProviderEntry {
+    let mut all = json!({
+        "installed": true, "version": "0.180.0", "status": "ready",
+        "auth": {"status": "authenticated"}, "models": [], "checkedAt": "2026-12-24T00:00:00Z",
+    });
+    for (name, value) in probe.as_object().unwrap() {
+        all[name] = value.clone();
+    }
+    serde_json::from_value(json!({
+        "instanceId": "codex", "driver": "codex", "enabled": true,
+        "capabilities": goat2_host_engines::engine::codex::codex_capabilities(),
+        "probe": all,
+    }))
+    .unwrap()
+}
+
+/// The checks of one Codex, as (id, status, summary, fix).
+fn codex_checks(copies: Vec<Copy>, host: Option<ServerProviderEntry>) -> Vec<Check> {
+    let entries: Vec<ServerProviderEntry> = host.into_iter().collect();
+    providers::checks(&[codex(copies)], Ok(&entries))
+}
+
+#[test]
+fn copies_of_a_cli_are_told_apart() {
+    let good = || copy("/a/codex", true, Some("0.180.0"));
+    for (copies, status, says) in [
+        (vec![good()], Status::Ok, "Codex 0.180.0 at /a/codex."),
+        (
+            vec![good(), copy("/b/codex", true, Some("0.180.0"))],
+            Status::Ok,
+            "Codex 0.180.0",
+        ),
+        (
+            vec![good(), copy("/b/codex", true, Some("0.170.0"))],
+            Status::Warn,
+            "another copy after it, 0.170.0, at /b/codex",
+        ),
+        (
+            vec![copy("/b/codex", true, None), good()],
+            Status::Warn,
+            "at /b/codex, does not start. GOAT uses 0.180.0 at /a/codex",
+        ),
+        (
+            vec![copy("/b/codex", true, None)],
+            Status::Warn,
+            "does not start or say its version",
+        ),
+        (
+            vec![copy("/c/codex", false, Some("0.180.0"))],
+            Status::Warn,
+            "not on this terminal's PATH",
+        ),
+    ] {
+        let checks = codex_checks(copies, None);
+        assert_eq!(checks[0].id, "providers.codex.cli");
+        assert_eq!(checks[0].status, status, "{checks:?}");
+        assert!(checks[0].summary.contains(says), "{checks:?}");
+        assert_eq!(checks[0].fix.is_some(), status > Status::Ok, "{checks:?}");
+    }
+    let absent = codex_checks(Vec::new(), None);
+    assert_eq!(absent.len(), 1);
+    assert_eq!(absent[0].status, Status::Skipped);
+    assert_eq!(absent[0].summary, "Not installed: Codex.");
+}
+
+#[test]
+fn the_running_host_and_this_terminal_are_compared() {
+    let here = || vec![copy("/a/codex", true, Some("0.180.0"))];
+    let missing = json!({"installed": false, "version": null, "status": "error"});
+    let signed_out = json!({"status": "error", "auth": {"status": "unauthenticated"}});
+    for (copies, probe, status, says, fix) in [
+        (here(), json!({}), Status::Ok, "", ""),
+        (
+            here(),
+            missing.clone(),
+            Status::Fail,
+            "GOAT does not find Codex",
+            "/a/codex",
+        ),
+        (
+            Vec::new(),
+            missing,
+            Status::Fail,
+            "turned on in GOAT and not installed",
+            "npm install -g @openai/codex@latest",
+        ),
+        (
+            here(),
+            signed_out,
+            Status::Warn,
+            "not signed in",
+            "goat2 provider login codex",
+        ),
+        (
+            here(),
+            json!({"status": "error", "message": "bad config OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz123456"}),
+            Status::Fail,
+            "bad config",
+            "goat2 provider check codex",
+        ),
+        (
+            here(),
+            json!({"version": "0.170.0", "binaryPath": "/old/codex"}),
+            Status::Warn,
+            "GOAT runs Codex 0.170.0 from /old/codex, and this terminal 0.180.0",
+            "Restart GOAT",
+        ),
+    ] {
+        let checks = codex_checks(copies, Some(entry(probe)));
+        let worst = checks.iter().max_by_key(|check| check.status).unwrap();
+        assert_eq!(worst.status, status, "{checks:?}");
+        assert!(worst.summary.contains(says), "{checks:?}");
+        assert!(
+            worst.fix.as_deref().unwrap_or("").contains(fix),
+            "{checks:?}"
+        );
+        assert!(
+            !format!("{checks:?}").contains("sk-proj-abcdef"),
+            "{checks:?}"
+        );
+    }
+    let why = "GOAT is not running.".to_owned();
+    let checks = providers::checks(&[codex(here())], Err(&why));
+    let last = checks.last().unwrap();
+    assert_eq!((last.status, &last.summary), (Status::Skipped, &why));
+}
+
+#[test]
+fn json_and_text_carry_the_same_report_and_exit_code() {
+    let command = CliCommand::Doctor(DoctorCommand::Check);
+    let report = |status| {
+        let check = Check::new(Area::Host, "host.process", status, "GOAT does not answer.");
+        Report::new(
+            "1.0.0".into(),
+            "~/.goat2".into(),
+            vec![check.fix("Quit GOAT.")],
+        )
+    };
+    for (status, exit, said) in [(Status::Fail, 1, "error"), (Status::Warn, 0, "ok")] {
+        let outcome = outcome(report(status));
+        let out = format_outcome(&outcome, Some(&command), true);
+        assert_eq!(out.exit_code, exit);
+        let json: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+        assert_eq!(json["status"], said);
+        assert_eq!(json["checks"][0]["fix"], "Quit GOAT.");
+        assert_eq!(json["health"], serde_json::to_value(status).unwrap());
+        let out = format_outcome(&outcome, Some(&command), false);
+        assert_eq!(out.exit_code, exit);
+        assert!(out.stdout.contains("Fix: Quit GOAT."), "{}", out.stdout);
+    }
+    let failed = format_outcome(&outcome(report(Status::Fail)), Some(&command), true);
+    assert!(failed.stdout.contains("\"problems_found\""));
+}
+
+/// The whole command on a data folder of its own: it leaves every file as it was.
+#[tokio::test]
+async fn a_stopped_goats_data_folder_is_checked_without_changing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let (store, _) = Store::open(dir.path(), Default::default()).unwrap();
+        store.close().unwrap();
+    }
+    let stale = serde_json::to_vec(&record(u32::MAX - 7, 0)).unwrap();
+    std::fs::write(dir.path().join("host.json"), stale).unwrap();
+    let files = || {
+        let mut files: Vec<(String, u64)> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| {
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    e.metadata().unwrap().len(),
+                )
+            })
+            .collect();
+        files.sort();
+        files
+    };
+    let before = files();
+    let host = HostState::read(dir.path());
+    let checks = host_checks(dir.path(), &host);
+    let read_through = |path: &Path| {
+        goat2_thread_store::sqlite_space::quick_check_at_rest(path).map_err(|e| e.to_string())
+    };
+    let databases = data_dir::database_checks(dir.path(), true, &read_through);
+    assert_eq!(databases[0].status, Status::Ok, "{databases:?}");
+    assert!(
+        databases[0].summary.contains("1 read through"),
+        "{databases:?}"
+    );
+    assert!(!format!("{checks:?}").contains("host-token-3f9a"));
+    assert_eq!(files(), before);
+}

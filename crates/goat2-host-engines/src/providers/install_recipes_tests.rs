@@ -22,7 +22,7 @@ fn every_recipe_runs_as_this_user_with_an_official_source() {
                 assert!(text.contains(&format!("'{package}@latest'")), "{text}");
                 assert!(text.contains("missing npm"), "{text}");
                 // npm's own prefix only when this user can write it, else ~/.local.
-                assert!(text.contains("[ -w \"$prefix\" ]"), "{text}");
+                assert!(text.contains("[ -w \"$prefix/$dir\" ]"), "{text}");
                 assert!(text.contains("--prefix \"$HOME/.local\""), "{text}");
             }
             Method::VendorScript { url } => {
@@ -653,7 +653,7 @@ async fn npm_repairs_into_the_given_prefix_and_installs_as_before_without_one() 
     assert_eq!(
         lines[0],
         format!(
-            "[install][-g][--prefix][{}][@openai/codex@latest]",
+            "[install][-g][--prefix][{}][--include=optional][--allow-scripts=@openai/codex][@openai/codex@latest]",
             odd.display()
         )
     );
@@ -832,3 +832,7 @@ fn cli_path_discovery_skips_broken_shadows_without_claiming_a_fresh_install() {
     );
     assert_eq!(find_installed(recipe, &dirs), Some(dirs[2].join("pi")));
 }
+
+#[cfg(unix)]
+#[path = "install_resilience_tests.rs"]
+mod resilience;

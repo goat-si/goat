@@ -809,23 +809,35 @@ impl Providers {
         let state = match self.install_recipe(&instance, factory.as_ref()) {
             Some(recipe) => {
                 // A repair goes into the npm install the check found, when it is provably one.
-                let known = (self.state.lock().expect("providers").probes)
+                let last = (self.state.lock().expect("providers").probes)
                     .get(instance_id)
-                    .filter(|p| install_known(p) == Some(true))
                     .cloned();
+                let missing = last.as_ref().and_then(install_known) == Some(false);
+                let seems_here = missing && install_recipes::is_on_host_path(recipe);
+                if (self.is_installed_after_all(host, instance_id, seems_here)).await {
+                    let state = Self::already_installed(recipe);
+                    self.record_install(host, &instance.driver, state.clone())?;
+                    return Ok(state);
+                }
+                let known = last.filter(|p| install_known(p) == Some(true));
                 let found = known.as_ref().and_then(|p| p.binary_path.clone());
                 // A self-updating CLI's installer would end at once over an installed copy and
                 // change nothing: say so instead of reporting a reinstall that never happened.
                 if let Some(why) = install_recipes::reinstall_refusal(recipe, known.is_some()) {
                     return Err(ProviderRefusal::Invalid(why));
                 }
-                install_recipes::start_for_host(
-                    &self.recipe_installs,
-                    recipe,
-                    install_recipes::repair_prefix(recipe, found.as_deref()),
-                    tx,
-                )
-                .map_err(ProviderRefusal::Internal)?
+                let prefix = install_recipes::repair_prefix(recipe, found.as_deref());
+                let other = (found.as_deref().zip(install_recipes::npm_package(recipe)))
+                    .filter(|_| prefix.is_none())
+                    .and_then(|(at, npm)| install_recipes::manager_command(Path::new(at), npm));
+                if let Some(command) = other {
+                    return Err(ProviderRefusal::Invalid(format!(
+                        "{} was not installed with npm here, so GOAT does not change it. Run this in a terminal: {command}",
+                        recipe.display_name
+                    )));
+                }
+                install_recipes::start_for_host(&self.recipe_installs, recipe, prefix, tx)
+                    .map_err(ProviderRefusal::Internal)?
             }
             None => bounded(factory.install_start(None, tx)).await?,
         };

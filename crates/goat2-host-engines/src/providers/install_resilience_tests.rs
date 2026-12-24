@@ -1,0 +1,228 @@
+//! Installs that fail although the same command works in a terminal: what an earlier npm left behind, a prefix
+//! with folders of root's, an npm GOAT stops half way, and another GOAT installing the same CLI.
+
+use std::path::Path;
+
+use super::*;
+
+fn executable(path: &Path, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A machine with a fake npm that keeps npm's own rule: it moves the present copy to
+/// `.codex-Ab12Cd34` and fails with ENOTEMPTY (217) while something is there.
+struct Machine {
+    dir: tempfile::TempDir,
+}
+
+const LEFTOVER: &str = ".codex-Ab12Cd34";
+
+impl Machine {
+    fn new() -> Self {
+        let machine = Self {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        let root = machine.dir.path().display().to_string();
+        executable(
+            &machine.path("bin/npm"),
+            &r#"#!/bin/sh
+if [ "$1" = prefix ]; then echo 'ROOT/global'; exit 0; fi
+printf '%s\n' "$*" >> 'ROOT/calls'
+prefix='ROOT/global'; last=
+for a in "$@"; do [ "$last" = --prefix ] && prefix=$a; last=$a; done
+scope=$prefix/lib/node_modules/@openai
+[ ! -e 'ROOT/offline' ] || { echo 'npm error code ENOTFOUND' >&2; exit 1; }
+if [ -e "$scope/codex" ] && [ -e "$scope/.codex-Ab12Cd34" ]; then
+  echo 'npm error code ENOTEMPTY' >&2; exit 217
+fi
+mkdir -p "$scope/codex" || { echo 'npm error code EACCES' >&2; exit 243; }
+echo new > "$scope/codex/package.json"
+"#
+            .replace("ROOT", &root),
+        );
+        machine
+    }
+
+    fn path(&self, below: &str) -> PathBuf {
+        self.dir.path().join(below)
+    }
+
+    fn scope(&self) -> PathBuf {
+        self.path("global/lib/node_modules/@openai")
+    }
+
+    fn package(&self, name: &str, text: &str) {
+        let folder = self.scope().join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("package.json"), text).unwrap();
+    }
+
+    fn installed(&self) -> String {
+        std::fs::read_to_string(self.scope().join("codex/package.json")).unwrap_or_default()
+    }
+
+    fn calls(&self) -> Vec<String> {
+        let calls = std::fs::read_to_string(self.path("calls")).unwrap_or_default();
+        calls.lines().map(str::to_owned).collect()
+    }
+
+    /// Runs the Codex recipe: its exit code. `stopped`: GOAT ended the last install before npm did.
+    fn install(&self, repair: Option<&Path>, stopped: bool) -> Option<i32> {
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg(script(recipe_for("codex").unwrap()))
+            .arg("goat2-install")
+            .arg(self.path("work"))
+            .arg(repair.unwrap_or(Path::new("")))
+            .arg(if stopped { "stopped" } else { "" })
+            .env("HOME", self.path("home"))
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.path("bin").display()),
+            );
+        let out = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.output()).unwrap();
+        out.status.code()
+    }
+}
+
+#[test]
+fn a_stopped_installs_leftover_is_cleared_and_the_install_tried_again() {
+    for repair in [true, false] {
+        let machine = Machine::new();
+        machine.package("codex", "old");
+        machine.package(LEFTOVER, "older");
+        // Folders of other packages and names npm does not make stay.
+        machine.package(".codex-notes", "mine");
+        machine.package(".other-Ab12Cd34", "other");
+        let global = machine.path("global");
+        assert_eq!(machine.install(repair.then_some(&global), true), Some(0));
+        assert_eq!(machine.installed().trim(), "new");
+        assert!(!machine.scope().join(LEFTOVER).exists());
+        assert!(machine.scope().join(".codex-notes").exists());
+        assert!(machine.scope().join(".other-Ab12Cd34").exists());
+        assert_eq!(machine.calls().len(), 2, "{:?}", machine.calls());
+    }
+}
+
+/// A leftover this young may belong to an npm a person runs in a terminal right now.
+#[test]
+fn a_leftover_npm_may_still_be_using_stays() {
+    let machine = Machine::new();
+    machine.package("codex", "old");
+    machine.package(LEFTOVER, "older");
+    assert_eq!(machine.install(None, false), Some(217));
+    assert!(machine.scope().join(LEFTOVER).exists());
+    assert_eq!(machine.installed(), "old");
+    assert_eq!(machine.calls().len(), 1);
+}
+
+/// npm was stopped after it moved the old copy away: that copy is the only one that works.
+#[test]
+fn the_only_working_copy_is_put_back_when_the_install_cannot_finish() {
+    let machine = Machine::new();
+    std::fs::create_dir_all(machine.scope().join("codex")).unwrap();
+    machine.package(LEFTOVER, "old");
+    std::fs::write(machine.path("offline"), "").unwrap();
+    assert_eq!(machine.install(None, true), Some(1));
+    assert_eq!(machine.installed(), "old");
+    assert!(!machine.scope().join(LEFTOVER).exists());
+}
+
+/// One `sudo npm install -g` leaves folders of root's in a prefix the person otherwise owns.
+#[test]
+fn a_prefix_with_a_folder_this_user_cannot_change_is_not_used() {
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: geteuid has no preconditions. Root may write everywhere, so there is nothing to test.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    for locked in ["lib/node_modules", "lib/node_modules/@openai", "bin"] {
+        let machine = Machine::new();
+        let folder = machine.path("global").join(locked);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mode = |m| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(m));
+        mode(0o555).unwrap();
+        let code = machine.install(None, false);
+        mode(0o755).unwrap();
+        assert_eq!(code, Some(0), "{locked}");
+        let package = "home/.local/lib/node_modules/@openai/codex/package.json";
+        assert!(machine.path(package).is_file(), "{locked}");
+    }
+}
+
+/// npm answers SIGTERM by putting the old copy back; only one that does not end is killed.
+#[tokio::test]
+async fn a_cancelled_install_may_put_the_old_copy_back_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().display();
+    let body = format!(
+        "trap 'sleep 0.3; touch \"{d}/rolled-back\"; exit 1' TERM\necho $$ > '{d}/pid'\nwhile :; do sleep 0.05; done"
+    );
+    let installs = Arc::new(RecipeInstalls::default().with_npm_lock(None));
+    let (first, mut rx) = run_recipe(&installs, &NPM_RECIPE, &body, None);
+    pid_in(&dir.path().join("pid")).await;
+    assert!(installs.cancel(first.operation_id.as_deref().unwrap()));
+    assert_eq!(end(&mut rx).await.phase, ProviderInstallPhase::Cancelled);
+    assert!(dir.path().join("rolled-back").exists());
+}
+
+/// Two GOATs on one machine (or its fleet updater) never run one vendor's installer at once.
+#[tokio::test]
+async fn a_vendor_install_waits_for_the_machines_lock_of_that_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let locks = dir.path().join("locks");
+    std::fs::create_dir_all(&locks).unwrap();
+    let held = |name: &str| {
+        let file = std::fs::File::create(locks.join(name)).unwrap();
+        file.lock().unwrap();
+        file
+    };
+    // Another CLI's installer and npm do not hold this one up.
+    let _others = [held("cli-other.lock"), held("npm-global.lock")];
+    let npm = Some(locks.join("npm-global.lock"));
+    let installs = Arc::new(RecipeInstalls::default().with_npm_lock(npm));
+    let (_, mut rx) = run(&installs, "exit 0", Duration::from_secs(60));
+    assert_eq!(end(&mut rx).await.phase, ProviderInstallPhase::Succeeded);
+
+    let same = held("cli-sh.lock");
+    let ran = dir.path().join("ran");
+    let body = format!("touch '{}'", ran.display());
+    let (_, mut rx) = run(&installs, &body, Duration::from_secs(60));
+    let waiting = next_phase(&mut rx).await;
+    assert_eq!(waiting.message.as_deref(), Some(WAITING), "{waiting:?}");
+    assert!(!ran.exists());
+    same.unlock().unwrap();
+    assert_eq!(end(&mut rx).await.phase, ProviderInstallPhase::Succeeded);
+    assert!(ran.exists());
+}
+
+#[test]
+fn a_failure_with_a_fix_says_what_the_fix_is() {
+    let codex = recipe_for("codex").unwrap();
+    for (code, output, expected) in [
+        (
+            -4082,
+            "npm error code EBUSY\nnpm error syscall rename",
+            "in use",
+        ),
+        (1, "/bin/sh: cannot create codex: Text file busy", "in use"),
+        (217, "npm error code ENOTEMPTY", "in use"),
+        (127, "env: node: No such file or directory", "Node.js"),
+        (
+            1,
+            "    + CategoryInfo          : SecurityError: (:) [], ParentContainsErrorRecordException\n    + FullyQualifiedErrorId : UnauthorizedAccess\n",
+            "policy",
+        ),
+    ] {
+        let message = describe_failure(codex, Some(code), output);
+        assert!(message.contains(expected), "{output}: {message}");
+        assert!(!message.contains("npm error"), "{message}");
+    }
+    // Not the policy: a file the installer could not open.
+    let other = "+ FullyQualifiedErrorId : UnauthorizedAccessException,Microsoft.PowerShell";
+    let message = describe_failure(codex, Some(1), other);
+    assert!(!message.contains("policy"), "{message}");
+}

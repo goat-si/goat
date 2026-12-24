@@ -35,12 +35,30 @@ pub(super) fn select(driver: &str, paths: impl Iterator<Item = PathBuf>) -> Opti
     // Preserve presence-only detection for a single unambiguous install.
     let competing = !matches!(driver, "cursor" | "codex") && paths.peek().is_some();
     std::iter::once(first).chain(paths).find(|path| {
-        matches_driver_identity(driver, path) && (!competing || probe_version_line(path).is_some())
+        matches_driver_identity(driver, path)
+            && (!competing || probe_version_line(path, VERSION_PROBE_TIMEOUT).is_some())
     })
+}
+
+/// The version the CLI at `path` answers with when it is `driver`'s, asked for at most `within` (twice for a driver
+/// whose name other programs use too).
+pub(super) fn version_of(driver: &str, path: &Path, within: Duration) -> Option<String> {
+    if !matches_identity(driver, path, within) {
+        return None;
+    }
+    let banner = probe_version_line(path, within)?;
+    if driver == "codex" {
+        return goat2_engine_codex::probe::version_from_cli_output(&banner);
+    }
+    goat2_engine_acp::probe::support::parse_generic_cli_version(&banner)
 }
 
 /// Verify that `path` actually belongs to `driver` before accepting it as an installed binary.
 pub fn matches_driver_identity(driver: &str, path: &Path) -> bool {
+    matches_identity(driver, path, VERSION_PROBE_TIMEOUT)
+}
+
+fn matches_identity(driver: &str, path: &Path, within: Duration) -> bool {
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let norm = canonical.to_string_lossy().replace('\\', "/");
     let lower_path = norm.to_ascii_lowercase();
@@ -57,7 +75,7 @@ pub fn matches_driver_identity(driver: &str, path: &Path) -> bool {
             }
             // Both aliases can be links or standalone copies of the unified
             // Grok binary. Neither a basename nor exit status proves identity.
-            probe_version_line(path).is_some_and(|banner| {
+            probe_version_line(path, within).is_some_and(|banner| {
                 !looks_like_grok_version(&banner)
                     && goat2_engine_api::cli::is_cursor_version(&banner)
             })
@@ -68,7 +86,7 @@ pub fn matches_driver_identity(driver: &str, path: &Path) -> bool {
             {
                 return false;
             }
-            probe_version_line(path).is_some_and(|banner| {
+            probe_version_line(path, within).is_some_and(|banner| {
                 goat2_engine_codex::probe::version_from_cli_output(&banner).is_some()
             })
         }
@@ -139,6 +157,8 @@ fn version_command(path: &Path, lead: &[std::ffi::OsString]) -> Command {
     // A PATH binary of unknown origin: it never sees the host's identity or bridge tokens, and runs
     // in its own process group so a timed-out probe takes anything it started down with it.
     goat2_engine_api::process::scrub_inherited_env_for_child_tool(&mut cmd);
+    // A version manager's shim must answer or fail, never download a tool to answer with.
+    cmd.envs(goat2_engine_acp::probe::support::PROVIDER_PROBE_ENVIRONMENT);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -147,7 +167,7 @@ fn version_command(path: &Path, lead: &[std::ffi::OsString]) -> Command {
     cmd
 }
 
-fn probe_version_line(path: &Path) -> Option<String> {
+fn probe_version_line(path: &Path, within: Duration) -> Option<String> {
     #[cfg(windows)]
     let mut cmd = if path
         .extension()
@@ -169,7 +189,7 @@ fn probe_version_line(path: &Path) -> Option<String> {
     let mut child = spawn_locked(|| cmd.spawn()).ok()?;
     let stdout_rx = child.stdout.take().map(spawn_bounded_reader);
     let stderr_rx = child.stderr.take().map(spawn_bounded_reader);
-    let deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
+    let deadline = Instant::now() + within;
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,
