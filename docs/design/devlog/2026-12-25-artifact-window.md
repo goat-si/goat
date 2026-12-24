@@ -79,7 +79,7 @@ Review, on the commits after `62de9d3da3d`:
 NOT RUN: a real host, a packaged app, and the browser test project. No committed spec opens the Library's Artifacts tab.
 
 ## Open Gaps
-- `ArtifactsMode.tsx`, the thread sidebar (`ThreadSidebarList.tsx`, `SidebarProjectArtifacts.tsx`) and
-  `MarkdownArtifactLink.tsx` still list whole machines, with the 2,000 limit.
+- `ArtifactsMode.tsx` and the thread sidebar (`ThreadSidebarList.tsx`, `SidebarProjectArtifacts.tsx`) still list whole
+  machines, with the 2,000 limit.
 - After a resync the window has only its first page again, so a long Library list gets shorter until the next pages arrive.
 - The unjustified React effect ratchet is at its limit (126 of 126) with the Library's new effect.
