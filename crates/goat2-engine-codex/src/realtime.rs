@@ -676,6 +676,10 @@ impl CodexRealtimeBridge {
                             RealtimeNotification::Error { message, .. } => {
                                 return Err(CodexRealtimeError::RealtimeError(message));
                             }
+                            // The side channel that failed is closed next. The answer may still come.
+                            closed @ RealtimeNotification::Closed { .. } if sideband_error.is_some() => {
+                                let _ = events_tx.try_send(closed);
+                            }
                             RealtimeNotification::Closed { reason, .. } => {
                                 return Err(CodexRealtimeError::ClosedBeforeSdp(
                                     reason.unwrap_or_else(|| "realtime closed".into()),

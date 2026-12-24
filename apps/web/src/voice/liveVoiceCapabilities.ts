@@ -278,6 +278,7 @@ export async function fetchLiveVoiceWsAuthQuery(httpBase: string): Promise<strin
   const response = await fetch(`${httpBase}/auth/ws-ticket`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(10_000),
   });
   if (response.ok) {
     const payload = (await response.json().catch(() => null)) as { ticket?: unknown } | null;

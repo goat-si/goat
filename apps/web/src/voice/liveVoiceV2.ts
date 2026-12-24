@@ -802,29 +802,32 @@ export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2
     });
     // PCM runs through the socket and ends with it. WebRTC media goes on, and so does the call.
     const outlivesSocket = started.media.kind === "codex_webrtc" || started.media.kind === "openai_webrtc";
+    // A call with no traffic (nobody speaking, or its socket is away) still ends soon after the switch turns it off.
+    const watch = setInterval(() => {
+      if (deps.isCurrent()) live();
+      else clearInterval(watch);
+    }, LIVE_V2_SWITCH_WATCH_MS);
+    const gone = () => {
+      clearInterval(watch);
+      deps.onSocketClosed();
+    };
     const listen = (next: WebSocket) => {
       socket = next;
-      // A call with no traffic (nobody speaking) still ends soon after the switch turns it off.
-      const watch = setInterval(() => {
-        if (!deps.isCurrent() || next.readyState !== WebSocket.OPEN) clearInterval(watch);
-        else live();
-      }, LIVE_V2_SWITCH_WATCH_MS);
       next.onmessage = (msg: MessageEvent) => {
         if (!deps.isCurrent() || !live()) return;
         if (typeof msg.data === "string") channel.receive(msg.data);
         else if (msg.data instanceof ArrayBuffer) deps.onAudio(msg.data);
       };
       next.onclose = () => {
-        clearInterval(watch);
         if (deps.isCurrent()) void lost();
       };
     };
     const lost = async () => {
-      if (!outlivesSocket || channel.terminal) return deps.onSocketClosed();
+      if (!outlivesSocket || channel.terminal) return gone();
       deps.onReattach(null);
       const next = await reattachLiveV2Socket({ ...deps, sessionId: started.sessionId, wanted: () => deps.isCurrent() && allowed() });
       if (!deps.isCurrent() || !live()) return next?.close();
-      if (!next) return deps.onSocketClosed();
+      if (!next) return gone();
       listen(next);
       deps.onReattach(next);
     };

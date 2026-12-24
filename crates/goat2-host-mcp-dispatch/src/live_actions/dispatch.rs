@@ -77,12 +77,15 @@ impl Proposal {
     }
 }
 
-/// Characters that make shown text differ from sent text: controls, direction overrides and
-/// invisible separators. Joiners stay, because emoji and several scripts need them.
+/// Characters that make shown text differ from sent text: controls, direction overrides, invisible
+/// separators and blank letters. Joiners stay, because emoji and several scripts need them. The web
+/// refuses the same set (liveVoiceByokChannel.ts), so the model hears of a refusal at once.
 fn deceptive(c: char) -> bool {
     (c.is_control() && c != '\n' && c != '\t')
-        || matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+        || matches!(c, '\u{ad}' | '\u{034f}' | '\u{061c}' | '\u{115f}' | '\u{1160}' | '\u{180e}'
+            | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
+            | '\u{e0000}'..='\u{e007f}')
 }
 
 impl Call {

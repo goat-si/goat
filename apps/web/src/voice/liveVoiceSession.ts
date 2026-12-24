@@ -636,6 +636,11 @@ async function openWebRtc(gen: number): Promise<string | undefined> {
   // The person may have muted while the microphone was opening: the tracks follow the current choice at once.
   applyMicMute();
   activePeer = created.peer;
+  created.peer.onconnectionstatechange = () => {
+    // While the event socket is away the host may be out of reach too: onReattach looks at the peer again.
+    const attached = activeSocket === null || activeSocket.readyState === WebSocket.OPEN;
+    if (attached && created.peer.connectionState === "failed") handleSocketClosed(gen);
+  };
   activeDataChannel = created.dataChannel;
   return created.sdpOffer;
 }
@@ -746,6 +751,8 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
     onSocketClosed: () => handleSocketClosed(gen),
     onReattach: (socket) => {
       if (socket) activeSocket = socket;
+      // The host kept the session, but its audio path did not survive: only a new session can be heard.
+      if (socket && activePeer?.connectionState === "failed") return handleSocketClosed(gen);
       hostJobs.reset();
       patchLiveVoiceSnapshot({ reconnecting: socket === null });
       if (socket && activeV2) providerQueue.flush(activeV2);

@@ -37,7 +37,7 @@ const KIND_LABEL: Readonly<Record<LiveActivity["activity"], WebTranslationKey>> 
 
 type T = ReturnType<typeof useWebT>;
 
-/** When an approved text reaches its thread. An action this build does not know is shown as the host names it. */
+/** When an approved text reaches its thread. Another action is left out, never shown as a raw code. */
 const APPROVAL_ACTION: Readonly<Record<string, WebTranslationKey>> = {
   "thread.send:queue": "liveVoiceOrb.approveQueue",
   "thread.send:steer": "liveVoiceOrb.approveSteer",
@@ -143,9 +143,8 @@ export const LiveActivityCard = memo(function LiveActivityCard({ id, spin, onPre
   const rows = item.rows ?? [];
   const threadId = item.target?.threadId ?? threadIdOf(item.links?.find((link) => link.kind === "thread")?.targetRef);
   const seconds = item.endedAtMs !== undefined ? Math.round((item.endedAtMs - item.startedAtMs) / 1_000) : 0;
-  const action = waiting ? item.approval?.action : undefined;
-  const actionKey = action ? APPROVAL_ACTION[action] : undefined;
-  const meta = [actionKey ? t(actionKey) : action, item.meta?.machineName, item.meta?.model, seconds >= 3 ? t("liveVoiceOrb.durationSeconds", { n: seconds }) : null].filter(Boolean);
+  const actionKey = waiting ? APPROVAL_ACTION[item.approval?.action ?? ""] : undefined;
+  const meta = [actionKey ? t(actionKey) : null, item.meta?.machineName, item.meta?.model, seconds >= 3 ? t("liveVoiceOrb.durationSeconds", { n: seconds }) : null].filter(Boolean);
   const hasBody = waiting || rows.length > 0 || Boolean(item.detail) || meta.length > 0 || threadId !== null || item.state === "unknown";
   const open = hasBody && (toggled ?? waiting);
   const title = liveActivityTitle(item, t);

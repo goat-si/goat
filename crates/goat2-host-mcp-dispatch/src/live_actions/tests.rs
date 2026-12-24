@@ -977,7 +977,14 @@ async fn text_that_can_look_different_from_what_is_sent_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let (b, p, t) = bridge(dir.path()).await;
     let s = b.resolve(&p, 1, &t).await.unwrap();
-    for text in ["run \u{202e}gnp.exe", "a\u{200b}b", "a\u{0007}b", "a\rb"] {
+    for text in [
+        "run \u{202e}gnp.exe",
+        "a\u{200b}b",
+        "a\u{0007}b",
+        "a\rb",
+        "a\u{ad}b",
+        "a\u{3164}b",
+    ] {
         assert_eq!(
             b.propose(&s, &fresh(), &input(text)).await,
             Err(Code::InvalidFrame)

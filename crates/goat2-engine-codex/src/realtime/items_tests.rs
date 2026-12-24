@@ -340,9 +340,28 @@ async fn sideband_failure_before_the_answer_is_an_event_and_the_call_starts() {
 
 #[tokio::test]
 async fn another_error_before_the_answer_still_fails_the_start() {
+    // A plain close without a sideband failure is final too.
+    let closed =
+        json!({"method":"thread/realtime/closed","params":{"threadId":"t","reason":"error"}});
+    let (result, _server) = start(vec![closed]).await;
+    assert!(matches!(
+        result,
+        Err(CodexRealtimeError::ClosedBeforeSdp(_))
+    ));
     let (result, _server) = start(vec![provider_error("invalid session voice")]).await;
     assert!(
         matches!(result, Err(CodexRealtimeError::RealtimeError(message)) if message == "invalid session voice")
+    );
+}
+
+#[tokio::test]
+async fn a_close_after_the_sideband_failure_does_not_cut_the_wait_for_the_answer() {
+    let closed =
+        json!({"method":"thread/realtime/closed","params":{"threadId":"t","reason":"error"}});
+    let (result, _server) = start(vec![provider_error(SIDEBAND_404), closed]).await;
+    assert_eq!(
+        result.expect("the answer may still come").sdp_answer,
+        "answer"
     );
 }
 

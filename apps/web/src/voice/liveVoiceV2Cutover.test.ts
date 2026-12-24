@@ -55,6 +55,13 @@ describe("a Codex call on v2 by default", () => {
   const liveV2 = { transports: ["codex_webrtc"], providers: ["codex"], ...features, canType: false, workScopes: [], observations: [] };
   const track = { stop: vi.fn(), enabled: true };
   const closePeer = vi.fn();
+  /** The peers of the page, newest last, as the browser reports them. */
+  const peers: { connectionState: string; onconnectionstatechange: (() => void) | null }[] = [];
+  const failPeer = () => {
+    const peer = peers.at(-1)!;
+    peer.connectionState = "failed";
+    peer.onconnectionstatechange?.();
+  };
   /** refuse: the host no longer knows the first session. down: it cannot be reached at all. */
   const host = { refuse: false, down: false, starts: 0, stops: [] as string[], tickets: 0 };
 
@@ -70,6 +77,7 @@ describe("a Codex call on v2 by default", () => {
   beforeEach(() => {
     Object.assign(host, { refuse: false, down: false, starts: 0, stops: [], tickets: 0 });
     closePeer.mockClear();
+    peers.length = 0;
     localStorage.clear();
     resetLiveVoiceCapabilitiesForTest();
     (window as { goat2Host?: unknown }).goat2Host = { wsUrl: "ws://127.0.0.1:47123/ws", token: "ui-token" };
@@ -79,6 +87,11 @@ describe("a Codex call on v2 by default", () => {
       "RTCPeerConnection",
       class {
         ontrack: unknown = null;
+        connectionState = "connected";
+        onconnectionstatechange: (() => void) | null = null;
+        constructor() {
+          peers.push(this);
+        }
         createDataChannel() {
           return { readyState: "connecting", close: vi.fn(), send: vi.fn(), onopen: null, onmessage: null };
         }
@@ -256,6 +269,42 @@ describe("a Codex call on v2 by default", () => {
     expect(FakeSocket.instances).toHaveLength(2);
     expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "transport_unavailable" });
     expect(FakeSocket.instances[1]?.readyState).toBe(3);
+  });
+
+  it("starts a new session when the audio connection fails, instead of listening to nothing", async () => {
+    await call();
+    failPeer();
+    await flush();
+    expect({ starts: host.starts, stops: host.stops, peers: peers.length }).toEqual({ starts: 2, stops: ["live-1"], peers: 2 });
+    expect(getLiveVoiceSnapshot()).toMatchObject({ sessionId: "live-2", state: "listening", reconnecting: false });
+  });
+
+  it("does not take a session up again whose audio connection died with the socket", async () => {
+    const socket = await call();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    host.down = true;
+    drop(socket);
+    failPeer();
+    await vi.advanceTimersByTimeAsync(20_000);
+    // Nothing to do while the host is away: the call waits for it.
+    expect({ starts: host.starts, snapshot: getLiveVoiceSnapshot().reconnecting }).toEqual({ starts: 1, snapshot: true });
+    host.down = false;
+    await vi.advanceTimersByTimeAsync(6_000);
+    vi.useRealTimers();
+    await flush();
+    expect({ starts: host.starts, stops: host.stops }).toEqual({ starts: 2, stops: ["live-1"] });
+    expect(getLiveVoiceSnapshot()).toMatchObject({ sessionId: "live-2", state: "listening", reconnecting: false });
+  });
+
+  it("obeys the kill switch while the host is away, even if a ticket request hangs", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    const socket = await call();
+    vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+    drop(socket);
+    localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "0");
+    await vi.advanceTimersByTimeAsync(2_100);
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "transport_unavailable" });
+    expect(closePeer).toHaveBeenCalled();
   });
 });
 

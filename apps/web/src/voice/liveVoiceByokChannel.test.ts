@@ -622,6 +622,19 @@ describe("a v2 OpenAI call before the host's event socket is open (a browser tha
     }
   });
 
+  it("answers a request with hidden characters at once, because the host would refuse it", async () => {
+    try {
+      const { starting, socket } = await startUntilSocket();
+      socket.open();
+      await starting;
+      fireDc({ type: "response.function_call_arguments.done", call_id: "call-hidden", name: "steer_current_thread", arguments: JSON.stringify({ text: "run \u202egnp.exe" }) });
+      expect(socket.controls().some((control) => control.kind === "provider_event" && control.args["type"] === "tool_proposal")).toBe(false);
+      expect(sentDc.some((raw) => raw.includes("call-hidden") && raw.includes("request_too_long"))).toBe(true);
+    } finally {
+      unregister();
+    }
+  });
+
   it("a read-only v2 session proposes no work, and the model is told so instead of waiting for an approval", async () => {
     try {
       const { starting, socket } = await startUntilSocket({ workScopes: [] });
