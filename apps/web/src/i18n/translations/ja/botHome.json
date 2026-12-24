@@ -2,6 +2,8 @@
   "botHome.activity.channelsTitle": "Slack とチャンネル",
   "botHome.activity.slack": "Slack",
   "botHome.activity.summaryLabel": "アクティビティの概要",
+  "botHome.avatar.noHost": "接続中のホストがありません。",
+  "botHome.avatar.requestFailed": "リクエストに失敗しました ({status})",
   "botHome.cancelReply": "返信をキャンセル",
   "botHome.computerBlocked": "要確認",
   "botHome.computerGoatOff": "GOAT はオフです",

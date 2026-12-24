@@ -7,6 +7,7 @@ import { useClient, useHostSelector, useThread, useThreadView } from "../host/Ho
 import { useHostStatusFlag } from "../host/hostStatusFlag.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { useWebT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import { shortcutLabelForCommand } from "../keybindings.ts";
 import { useResolvedKeybindings } from "../keybindingsStore.ts";
 import { poolMainReaderFor } from "./poolMainBot.ts";
@@ -42,7 +43,7 @@ export function BotChatTabs({ bot, activeThreadId, target }: {
       .then(() => client.command({ type: "bot_chat_tab", botId: bot.botId, action, ...target }))
       .finally(() => setBusy(false));
     if (!r.ok) {
-      setError(r.error?.message ?? webT("app.hostRefused"));
+      setError(r.error?.message ? localizeHostError(r.error.message) : webT("app.hostRefused"));
       return;
     }
     if (machine) poolMainReaderFor(client).refresh();
@@ -67,7 +68,7 @@ export function BotChatTabs({ bot, activeThreadId, target }: {
   };
   const rename = async (threadId: string, title: string) => {
     const r = await client.command({ type: "rename_thread", threadId, title, ...(machine ? { machine } : {}) });
-    if (!r.ok) setError(r.error?.message ?? webT("app.hostRefused"));
+    if (!r.ok) setError(r.error?.message ? localizeHostError(r.error.message) : webT("app.hostRefused"));
   };
   return (
     <>

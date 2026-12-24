@@ -444,6 +444,7 @@
   "desktop.updates.installFailedDescription": "Could not install update{version}. {message}",
   "desktop.updates.installInstallerAction": "Install & restart…",
   "desktop.updates.lastInstallBlocked": "Update v{version} did not install because {process} was still running from the GOAT folder. Quit it, or end it in Task Manager, then install the update again.",
+  "desktop.updates.lastInstallBusy": "Update v{version} did not install because another GOAT setup or uninstall was running or had just finished. Check for updates again.",
   "desktop.updates.lastInstallCustomFolder": "Update v{version} did not install because GOAT is in a custom folder that an update cannot replace: {folder}. Uninstall GOAT, then run the new installer.",
   "desktop.updates.lastInstallFailed": "Update v{version} did not install (installer exit code {code}). Your installed version was not changed.",
   "desktop.updates.lastInstallHelperError": "Update v{version} did not install: {detail}. Your installed version was not changed.",

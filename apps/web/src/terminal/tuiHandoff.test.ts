@@ -10,6 +10,7 @@ import { installTerminalHost } from "../state/terminal";
 import { threadTerminals } from "../state/threadTerminals";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { runProjectScriptInDrawer } from "./projectScriptRun";
+import { webT } from "../i18n/index.ts";
 import { TUI_BUSY, TUI_NO_SESSION, TUI_OFFLINE, TUI_UNSUPPORTED, openThreadTuiInDrawer, tuiHandoffBlocker } from "./tuiHandoff";
 
 // P3-T TUI hand-off: when the entry is offered, one terminal_open_tui per click placed as a new drawer terminal, and the
@@ -185,8 +186,8 @@ describe("openThreadTuiInDrawer", () => {
     const threadId = "t-tui-offline";
     const drawer = threadTerminals(client, threadId).acquire();
     try {
-      expect(await openThreadTuiInDrawer(client, threadId)).toBe(TUI_OFFLINE);
-      expect(threadTerminals(client, threadId).getState().errors.drawer).toBe(TUI_OFFLINE);
+      expect(await openThreadTuiInDrawer(client, threadId)).toBe(webT(TUI_OFFLINE));
+      expect(threadTerminals(client, threadId).getState().errors.drawer).toBe(webT(TUI_OFFLINE));
       expect(sent.some((frame) => frame.type === "terminal_open_tui")).toBe(false);
     } finally {
       drawer();

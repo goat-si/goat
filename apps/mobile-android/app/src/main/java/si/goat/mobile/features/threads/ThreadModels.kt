@@ -269,7 +269,12 @@ data class OutboxMessageItem(
     /** The other bot a bot-chat message was written to; it is not a message to the chat it waits in. */
     val routedBotId: String? = null,
     val routedBotName: String? = null,
-)
+    /** Waits for a turn of its own model, so it cannot join the turn that runs now. */
+    val hasModelOverride: Boolean = false,
+) {
+    /** Whether this message could join a running turn. The turn has to take it too. */
+    val canSteerNow: Boolean get() = !intent.isSteer && !hasModelOverride
+}
 
 data class ThreadRunBoundary(
     val runId: String,

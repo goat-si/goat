@@ -20,7 +20,7 @@
   align-items: flex-start;
   background-color: var(--goat2-surface-subtle, #FAFAFA);
   border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   box-sizing: border-box;
   cursor: pointer;
   display: flex;
@@ -52,7 +52,7 @@
 .rt-sb-search {
   align-items: center;
   background: transparent;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   box-sizing: border-box;
   color: var(--goat2-muted, #595D66);
   display: flex;
@@ -127,7 +127,7 @@
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 4px;
+  border-radius: max(1px, calc(var(--radius-mark) - 2px));
   box-sizing: border-box;
   color: var(--goat2-muted, #595D66);
   cursor: pointer;
@@ -151,7 +151,7 @@
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   box-sizing: border-box;
   color: var(--goat2-muted, #595D66);
   cursor: pointer;
@@ -201,7 +201,7 @@
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 4px;
+  border-radius: max(1px, calc(var(--radius-mark) - 2px));
   color: var(--goat2-muted, #595D66);
   cursor: pointer;
   font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
@@ -231,7 +231,7 @@
   appearance: none;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: max(1px, calc(var(--radius-control) - 2px));
   box-sizing: border-box;
   color: var(--goat2-ink-secondary, #3C3C3C);
   cursor: pointer;
@@ -315,7 +315,7 @@
   appearance: none;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: max(1px, calc(var(--radius-control) - 2px));
   box-sizing: border-box;
   color: var(--goat2-ink-secondary, #3C3C3C);
   cursor: pointer;
@@ -441,7 +441,7 @@
   appearance: none;
   background: transparent;
   border: 1px solid var(--goat2-border-strong, #DADADA);
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   color: var(--goat2-ink, #111215);
   cursor: pointer;
   font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
@@ -459,7 +459,7 @@
 
 .rt-sb-skeleton-row {
   background: var(--goat2-surface-muted, #F3F3F4);
-  border-radius: 8px;
+  border-radius: max(1px, calc(var(--radius-control) - 2px));
   height: 44px;
   opacity: 0.7;
 }
@@ -499,7 +499,7 @@
   min-width: 0;
   padding: .125em .75em;
   border: thin solid var(--border-subtle);
-  border-radius: 1em;
+  border-radius: max(1px, calc(var(--radius-row) - 12px + 1em));
   background: var(--surface-code-well);
 }
 
@@ -508,7 +508,7 @@
   appearance: none;
   background-color: var(--surface-well);
   border: var(--hairline-width, 1px) solid var(--border-subtle);
-  border-radius: 8px;
+  border-radius: max(1px, calc(var(--radius-control) - 2px));
   box-sizing: border-box;
   cursor: pointer;
   display: flex;

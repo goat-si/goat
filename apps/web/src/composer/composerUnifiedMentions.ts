@@ -295,7 +295,7 @@ function appItemFromCuApp(app: CuApp, category: "Apps" | "Recent", locale: WebLo
   if (app.localizedName?.trim() && app.localizedName.trim() !== app.name) {
     secondaryParts.push(app.name);
   }
-  secondaryParts.push(webT(app.running ? "settings.machines.card.running" : "providers.badge.installed", undefined, locale));
+  secondaryParts.push(webT(app.running ? "common.machinesCardRunning" : "providers.badge.installed", undefined, locale));
   return {
     id: `app:${app.bundleId}`,
     kind: "app",

@@ -9,7 +9,7 @@ import { setWelcomeOpen } from "./identityEditorStore.ts";
 import { OnboardingIdentity, type OnboardingIdentitySaveResult } from "./OnboardingIdentity.tsx";
 import { WelcomeMachines } from "./WelcomeMachines.tsx";
 import { WelcomeProviders } from "./WelcomeProviders.tsx";
-import { welcomeStatus } from "./welcomeProviders.logic.ts";
+import { isWelcomeReady } from "./welcomeProviders.logic.ts";
 import { useProviderEntries } from "../providers/context.tsx";
 import { WelcomePreferences } from "./WelcomePreferences.tsx";
 import { WelcomeShell } from "./WelcomeShell.tsx";
@@ -108,7 +108,7 @@ export function WelcomePopup({ client, identity, save, replay, onClose, onHome }
   // For the guide face only: the name card shows its own progress and error, and the machines card its new machine.
   const [name, setName] = useState<"saving" | "failed" | null>(null);
   const [joined, setJoined] = useState(false);
-  const agents = useProviderEntries()?.filter((entry) => welcomeStatus(entry) === "connected").length ?? null;
+  const agents = useProviderEntries()?.filter(isWelcomeReady).length ?? null;
   const [error, setError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState("");
   // oxlint-disable-next-line goat/react-effect-budget -- Track welcome modal visibility for CodeJoinGate and load persisted progress on mount/retry.

@@ -40,7 +40,7 @@ const buttonVariants = cva(
         default:
           "border-(--control-border) bg-primary text-primary-foreground [:hover,[data-pressed]]:bg-primary/90",
         destructive:
-          "border-(--control-border) bg-destructive text-white [:hover,[data-pressed]]:bg-destructive/90",
+          "border-(--control-border) bg-(--danger-fill) text-(--fg-on-danger) [:hover,[data-pressed]]:bg-(--danger-fill-hover)",
         "destructive-outline":
           "border-(--control-border) bg-(--control-fill-danger) text-destructive-foreground [:hover,[data-pressed]]:bg-(--control-fill-danger-hover)",
         ghost:

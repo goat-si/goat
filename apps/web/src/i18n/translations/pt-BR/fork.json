@@ -1,13 +1,13 @@
 {
-  "fork.checkList": "Verifique a lista de threads do garfo. Esta bifurcação permanece bloqueada enquanto seu resultado é desconhecido.",
-  "fork.created": "Garfo criado",
-  "fork.failed": "Não foi possível bifurcar o tópico",
-  "fork.forking": "Fio bifurcado…",
-  "fork.newWorktree": "Thread de bifurcação na nova árvore de trabalho",
-  "fork.noResult": "O anfitrião não retornou um garfo.",
-  "fork.open": "Garfo aberto",
-  "fork.outcomeUnknown": "Resultado do garfo desconhecido",
-  "fork.sameWorktree": "Thread de bifurcação na mesma árvore de trabalho",
+  "fork.checkList": "Procure a bifurcação na lista de conversas. Ela continua bloqueada enquanto o resultado for desconhecido.",
+  "fork.created": "Conversa bifurcada",
+  "fork.failed": "Não foi possível bifurcar a conversa",
+  "fork.forking": "Bifurcando a conversa…",
+  "fork.newWorktree": "Bifurcar conversa em um worktree novo",
+  "fork.noResult": "O host não retornou nenhuma bifurcação.",
+  "fork.open": "Abrir a bifurcação",
+  "fork.outcomeUnknown": "Não se sabe se a conversa foi bifurcada",
+  "fork.sameWorktree": "Bifurcar conversa no mesmo worktree",
   "fork.stillForking": "Ainda bifurcando…",
-  "fork.thread": "Fio de garfo"
+  "fork.thread": "Bifurcar conversa"
 }

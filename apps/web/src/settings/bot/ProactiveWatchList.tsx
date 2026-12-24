@@ -3,9 +3,10 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
 import type { ProactiveAction, ProactiveBotSettings, ProactiveWatchRule } from "@goat2/contracts-rs";
 import { HintTooltip } from "../../HintTooltip.tsx";
-import { useWebT } from "../../i18n/index.ts";
+import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import { Button } from "../../providers/ui.tsx";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
+import { uiDateTimeFormat } from "../../uiDateTime.ts";
 
 type AddWatch = Extract<ProactiveAction, { action: "add_watch" }>;
 
@@ -51,6 +52,7 @@ export function ProactiveWatchList({ settings, disabled, now, inputStyle, onActi
   readonly onAction: (action: ProactiveAction) => Promise<boolean>;
 }): ReactNode {
   const tr = useWebT();
+  const locale = useWebLocale();
   const imeForm = useImeSafeFormProps();
   const [draft, setDraft] = useState("");
   const [end, setEnd] = useState("");
@@ -71,7 +73,7 @@ export function ProactiveWatchList({ settings, disabled, now, inputStyle, onActi
     const notes: string[] = [];
     if (rule.muted) notes.push(tr("settings.bot.proactive.channels.muted"));
     if (rule.expiresAtMs !== undefined) {
-      const date = new Date(rule.expiresAtMs).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+      const date = uiDateTimeFormat({ day: "numeric", month: "short", year: "numeric" }, locale).format(rule.expiresAtMs);
       notes.push(tr(rule.expiresAtMs <= now.getTime() ? "settings.bot.proactive.watches.ended" : "settings.bot.proactive.watches.ends", { date }));
     }
     return notes.join(" · ");

@@ -35,6 +35,7 @@ import { toastManager } from "~/components/ui/toast";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useClientSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
+import { useWebLocale } from "~/i18n/index.ts";
 import { useWebT, webT } from "~/timeline/webI18n";
 
 import { BinaryFilePreview } from "./BinaryFilePreview";
@@ -48,6 +49,7 @@ import {
   FileSurfaceLoading,
   FileSurfaceNotice,
 } from "./fileSurfaceChrome";
+import { renderedToggleLabel } from "./filePreviewMode";
 
 const LargeTextViewer = lazy(() => import("./LargeTextViewer"));
 
@@ -86,17 +88,6 @@ export function ReadOnlySourcePreview(props: { name: string; text: string; wordW
   );
 }
 
-function renderedToggleLabel(
-  t: ReturnType<typeof useWebT>,
-  mode: "markdown" | "mermaid" | "html" | "table",
-  rendered: boolean,
-): string {
-  if (mode === "mermaid") return t(rendered ? "files.preview.mermaidSource" : "files.preview.mermaidRendered");
-  if (mode === "markdown") return t(rendered ? "files.preview.markdownSource" : "files.preview.markdownRendered");
-  if (mode === "table") return t(rendered ? "files.preview.tableSource" : "files.preview.table");
-  return t(rendered ? "files.preview.htmlSource" : "files.preview.htmlRendered");
-}
-
 export function AttachmentFilePreview(props: {
   name: string;
   mimeType: string;
@@ -116,6 +107,7 @@ export function AttachmentFilePreview(props: {
   onClose?: () => void;
 }) {
   const t = useWebT();
+  const locale = useWebLocale();
   const kind = filePreviewKind(props);
   const officeKind = officePreviewKind(props);
   const delimiter = filePreviewDelimiter(props);
@@ -503,7 +495,7 @@ export function AttachmentFilePreview(props: {
       {content?.truncated ? (
         <FileSurfaceNotice>
           {props.sizeBytes > 0
-            ? t("files.preview.truncatedSized", { size: props.sizeBytes.toLocaleString() })
+            ? t("files.preview.truncatedSized", { size: props.sizeBytes.toLocaleString(locale) })
             : t("files.preview.truncated")}
         </FileSurfaceNotice>
       ) : null}

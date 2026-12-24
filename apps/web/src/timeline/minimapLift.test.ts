@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
+import { withEnglishInCode } from "./testing/interfaceWords.ts";
 
 it("reconstructs the original lifted minimap", () => {
-  let source = readFileSync(fileURLToPath(new URL("../components/chat/TimelineMinimap.tsx", import.meta.url)), "utf8");
+  let source = withEnglishInCode("TimelineMinimap.tsx", readFileSync(fileURLToPath(new URL("../components/chat/TimelineMinimap.tsx", import.meta.url)), "utf8"));
   // Inline the stable callbacks again so the existing reconstruction checks their full bodies.
   source = source.replace('import { useStableCallback } from "~/hooks/useStableCallback";\n', "");
   for (const name of ["selectPrevious", "selectNext"]) {

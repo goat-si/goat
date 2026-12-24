@@ -7,6 +7,7 @@ import { useLocalNodeId } from "../../fleet/fleetSnapshot.ts";
 import { usePersistentComposerStop } from "../usePersistentComposerStop.ts";
 import type { ThreadCard } from "../../host/wire.ts";
 import type { ThreadColumnRun } from "./threadColumnHelpers.ts";
+import { webT } from "../../i18n/index.ts";
 
 /** The composer's Stop (persistent while the host stops the run), a held Codex turn's stop, Stop background work and goal control. */
 export function useThreadRunControls({ card, viewId, activeRunId, running, fenced, run, mounted, setError, effectiveCards, remoteMoreCommands }: {
@@ -43,8 +44,8 @@ export function useThreadRunControls({ card, viewId, activeRunId, running, fence
     try {
       const r = await run({ type: "stop_held_turn", threadId: card.id, nativeTurnId, ...(card.machine ? { machine: card.machine } : {}) });
       if (mounted.current) {
-        if (!r.ok) setError(r.error?.message || "Could not stop the Codex turn.");
-        else if (r.value?.stopHeldTurnOutcome === "none") setError("That Codex turn no longer holds this thread.");
+        if (!r.ok) setError(r.error?.message || webT("botChat.stopTurnFailed"));
+        else if (r.value?.stopHeldTurnOutcome === "none") setError(webT("botChat.turnLostThread"));
       }
     } catch (error) {
       if (mounted.current) setStoppingHeldTurn(false);

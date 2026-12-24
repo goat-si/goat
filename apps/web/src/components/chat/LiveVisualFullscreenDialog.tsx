@@ -273,7 +273,7 @@ export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProp
           >
             <XIcon aria-hidden="true" />
           </Button>
-          <div className="max-h-[min(86vh,calc(100vh-160px))] overflow-y-auto overscroll-contain rounded-[14px] border border-[var(--goat2-overlay-border-dialog)] bg-[var(--goat2-overlay-dialog-surface)] p-4 shadow-[var(--goat2-overlay-shadow-dialog)]">
+          <div className="max-h-[min(86vh,calc(100vh-160px))] overflow-y-auto overscroll-contain rounded-(--radius-menu) border border-[var(--goat2-overlay-border-dialog)] bg-[var(--goat2-overlay-dialog-surface)] p-4 shadow-[var(--goat2-overlay-shadow-dialog)]">
             <div ref={measureBox}>
               <div style={{ zoom, height }}>
                 <iframe
@@ -330,7 +330,7 @@ export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProp
               <div
                 role="alert"
                 data-visual-error-banner="true"
-                className="mt-2 flex items-center justify-between gap-2 rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-2.5 py-1.5 text-xs text-foreground"
+                className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-2.5 py-1.5 text-xs text-foreground"
               >
                 <div className="flex min-w-0 items-center gap-1.5">
                   <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--goat2-danger-text)]" />
@@ -359,7 +359,7 @@ export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProp
             ) : null}
           </div>
           <div className="mt-2 flex min-w-0 items-center justify-center">
-            <div className="inline-flex min-w-0 max-w-full items-center gap-3 rounded-[10px] border border-[var(--goat2-overlay-border)] bg-[var(--goat2-overlay-surface-solid)] px-3 py-1 text-xs text-popover-foreground shadow-[var(--goat2-overlay-shadow)]">
+            <div className="inline-flex min-w-0 max-w-full items-center gap-3 rounded-lg border border-[var(--goat2-overlay-border)] bg-[var(--goat2-overlay-surface-solid)] px-3 py-1 text-xs text-popover-foreground shadow-[var(--goat2-overlay-shadow)]">
               <span className="truncate">{props.htmlRender.title}</span>
               <div className="flex shrink-0 items-center gap-1">
                 <Button

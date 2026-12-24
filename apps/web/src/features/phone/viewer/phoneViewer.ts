@@ -4,6 +4,7 @@
 // Web only: GPU snapshot upload through the web frame renderer (frame.ts presentCanvasRgbaSnapshot, passed in by the shell as
 // presentRgbaSnapshot since Part 13 P13-2 made this an L3 feature).
 // Lifted files load it through the phone feature barrel (~/features/phone, loadPhoneViewer).
+import { prefersReducedMotion } from "../../../lib/reducedMotion.ts";
 import {
   AmbientLight,
   Box3,
@@ -198,8 +199,7 @@ export function createPhoneViewer(options: {
   });
   motion.setPose(rest, performance.now(), true);
   const framing = createDeviceFraming();
-  const reducedMotion = () =>
-    globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  const reducedMotion = prefersReducedMotion;
   let viewport = { width: 0, height: 0, pixelRatio: 1 };
   let drawingBuffer = { width: 0, height: 0, pixelRatio: 0 };
   let lastScreenRect: ProjectedScreenRect | null | undefined;

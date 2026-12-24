@@ -20,6 +20,7 @@ import { openArtifactRender, type ArtifactRef } from "./api.ts";
 import "./artifacts.css";
 import { ArtifactMachineOffline, isMachineOfflineReason } from "./ArtifactMachineOffline.tsx";
 import { hostedHttp, isHostedWeb, type HostedHttp } from "../hosted/hostedHttp.ts";
+import { webT } from "../i18n/index.ts";
 
 const STORAGE_OPS = new Set(["get", "set", "delete", "keys"]);
 /** How long a replaced frame stays under the new one while that one fades in. */
@@ -93,7 +94,7 @@ export const ARTIFACT_SHELL_PATH = "/artifact-shell.html";
 export async function readHostedRender(http: HostedHttp, render: ArtifactRender): Promise<string> {
   const response = await http.fetch(http.base + render.renderUrl, { method: "GET", cache: "no-store", credentials: "omit" });
   const type = response.headers.get("content-type") ?? "";
-  if (!response.ok || !/^text\/html\b/i.test(type)) throw new Error("The artifact could not be opened (" + String(response.status) + ").");
+  if (!response.ok || !/^text\/html\b/i.test(type)) throw new Error(webT("appError.artifactOpenStatus", { status: response.status }));
   return await response.text();
 }
 
@@ -282,9 +283,9 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
       // The hosted web reads the document through its Pen session into its own frame page; elsewhere the frame loads the
       // host's render route.
       const hosted = isHostedWeb() ? hostedHttp() : null;
-      if (isHostedWeb() && hosted === null) { setError({ message: "Not connected to this machine.", offline: true }); return; }
+      if (isHostedWeb() && hosted === null) { setError({ message: webT("appError.machineDisconnected"), offline: true }); return; }
       const src = hosted ? ARTIFACT_SHELL_PATH : resolveRenderUrl(answer.value.renderUrl, hostHttpBase());
-      if (!src) { setError({ message: "The artifact could not be opened.", offline: false }); return; }
+      if (!src) { setError({ message: webT("appError.artifactOpen"), offline: false }); return; }
       keyRef.current += 1;
       const slot: FrameSlot = { key: keyRef.current, render: answer.value, src, hosted };
       // At most the shown frame and the one fading in: an older pending frame is dropped (its port closes with it).

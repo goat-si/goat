@@ -28,11 +28,11 @@ import { MessagesSquareIcon } from "../solar";
 import { toastManager } from "../ui/toast.tsx";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip.tsx";
 import {
-  CONVERSATION_UNLINKED_TOAST_TITLE,
   resolveConversationLink,
 } from "../../timeline/conversationLinks.ts";
 import { useTimelineConversationLink } from "../../timeline/threadContext.ts";
 import { useThreadShell } from "../../state/entities.ts";
+import "../../i18n/groups/threadView.ts";
 
 const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = {};
 const NO_SUBSCRIBE = () => () => {};
@@ -251,7 +251,7 @@ function MarkdownConversationLink(props: {
     }
     toastManager.add({
       type: "info",
-      title: CONVERSATION_UNLINKED_TOAST_TITLE,
+      title: webT("threadView.conversationUnlinked"),
     });
   };
 

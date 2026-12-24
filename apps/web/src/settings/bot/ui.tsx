@@ -50,7 +50,7 @@ export function FieldLabel({ htmlFor, children }: { htmlFor: string; children: R
 export const fieldStyle = (readOnly: boolean, multiline = false): CSSProperties => ({
   backgroundColor: readOnly ? SUBTLE : SURFACE,
   border: "1px solid var(--goat2-border-strong, #DFDFDF)",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   boxSizing: "border-box",
   color: INK,
   fontFamily: FONT,

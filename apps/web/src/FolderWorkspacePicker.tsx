@@ -8,6 +8,7 @@ import { Button } from "./components/ui/button";
 import { Dialog, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "./components/ui/dialog";
 import { Input } from "./components/ui/input";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "./components/ui/popover";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "./components/ui/tooltip";
 import { useImeSafeFormProps } from "./ui-state/imeForm";
 import { forgetFolderWorkspace, isAbsolutePath, storeFolderWorkspace, uniqueWorkspaceFolders, useFolderWorkspaces, type FolderWorkspace } from "./folderWorkspaces";
 import { additionalNewThreadRoots, newThreadPrimaryFolder, selectFolderWorkspace, useNewThreadDraft } from "./newThreadDraft";
@@ -31,10 +32,13 @@ export function FolderWorkspacePicker({ supported }: { readonly supported: boole
   }
   return <>
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger render={<ComposerControl size="xs" />} data-workspace-picker="" data-composer-context-control
-        aria-label={active ? t("newThread.groups.selected", { name: active.name }) : t("newThread.groups.title")}>
-        <LayersIcon aria-hidden /><span className="max-w-44 truncate">{active?.name ?? t("newThread.groups.title")}</span><ComposerControlChevron size="xs" />
-      </PopoverTrigger>
+      <Tooltip>
+        <TooltipTrigger render={<PopoverTrigger render={<ComposerControl size="xs" />} data-workspace-picker="" data-composer-context-control
+          aria-label={active ? t("newThread.groups.selected", { name: active.name }) : t("newThread.groups.title")} />}>
+          <LayersIcon aria-hidden /><span className="min-w-0 max-w-44 truncate">{active?.name ?? t("newThread.groups.title")}</span><ComposerControlChevron size="xs" />
+        </TooltipTrigger>
+        <TooltipPopup side="top">{active?.name ?? t("newThread.groups.title")}</TooltipPopup>
+      </Tooltip>
       <PopoverPopup side="top" align="start" width="md" padding="compact" {...composerFloatingLayerProps}>
         <PopoverTitle className="px-1.5 pb-1">{t("newThread.groups.title")}</PopoverTitle>
         <div className="flex max-h-60 flex-col overflow-y-auto">

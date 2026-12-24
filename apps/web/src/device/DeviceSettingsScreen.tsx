@@ -36,7 +36,7 @@ import {
   type DeviceConfigureRequest,
   type PhysicalIosDeviceInfo,
 } from "../state/device";
-import { formatEnvironmentQueryError } from "../state/query";
+import { deviceErrorText, formatDeviceError } from "./deviceErrorText.ts";
 import {
   type PhysicalIosRecovery,
   physicalIosRecoveryFromDetails,
@@ -201,6 +201,7 @@ interface DeviceSettingsSource {
 function LocalDeviceSettingsControls({ projectTitles }: { readonly projectTitles: Props["projectTitles"] }) {
   const environmentId = GOAT2_ENVIRONMENT_ID;
   const canConfigure = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const t = useWebT();
   const { state, loaded, error } = useDeviceState(environmentId);
   const configure = useAtomCommand(deviceEnvironment.configure, { reportFailure: false });
   const list = useAtomCommand(deviceEnvironment.list, { reportFailure: false });
@@ -209,20 +210,20 @@ function LocalDeviceSettingsControls({ projectTitles }: { readonly projectTitles
   const androidControlMode = useAtomCommand(deviceEnvironment.androidControlMode, { reportFailure: false });
   type Exit<T> = { readonly _tag: "Success"; readonly value: T } | { readonly _tag: "Failure"; readonly cause: unknown };
   const wrap = <T,>(result: Exit<T>): SourceResult<T> =>
-    result._tag === "Success" ? { ok: true, value: result.value } : { ok: false, error: formatEnvironmentQueryError(result.cause as never) };
+    result._tag === "Success" ? { ok: true, value: result.value } : { ok: false, error: formatDeviceError(result.cause as never) };
   const source: DeviceSettingsSource = {
     remote: false,
     canConfigure,
     state,
     loaded,
-    loadError: error,
+    loadError: error === null ? null : deviceErrorText(error, t),
     configure: async (input) => wrap(await configure({ environmentId, input }) as Exit<unknown>),
     list: async () => wrap(await list({ environmentId, input: {} }) as Exit<unknown>),
     physicalList: async () => {
       const result = await physicalList({ environmentId, input: {} }) as Exit<readonly PhysicalIosDeviceInfo[]>;
       return result._tag === "Success"
         ? { ok: true, value: result.value }
-        : { ok: false, error: formatEnvironmentQueryError(result.cause as never), recovery: physicalIosRecoveryOf(result.cause as never) };
+        : { ok: false, error: formatDeviceError(result.cause as never), recovery: physicalIosRecoveryOf(result.cause as never) };
     },
     physicalControlMode: async (input) => wrap(await physicalControlMode({ environmentId, input }) as Exit<unknown>),
     androidControlMode: async (input) => wrap(await androidControlMode({ environmentId, input }) as Exit<unknown>),
@@ -314,7 +315,7 @@ function RemoteDeviceSettingsControls({ client, machine, label, projectTitles }:
       try {
         return { ok: true, value: parsePhysicalIosList(result.value) };
       } catch (error) {
-        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+        return { ok: false, error: deviceErrorText(error instanceof Error ? error.message : String(error)) };
       }
     },
     physicalControlMode: async (input) => send({ kind: "physicalIosControlMode", udid: input.udid, allowControl: input.allowControl }),

@@ -8,6 +8,7 @@ import { visibleInterval } from "../../lib/visibleInterval.ts";
 import { useEffect, useId, useState } from "react";
 import { useHostSelector, useOptionalHostClient, useOptionalHostNow } from "../../host/HostProvider.tsx";
 import { useWebLocale } from "../../i18n/index.ts";
+import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { shortTime } from "../../lib/format.ts";
 import * as P from "../../paper/parts.tsx";
 import { createHostRoutinesStore } from "../../settings/routines/hostAdapter.ts";
@@ -41,8 +42,8 @@ function RoutinesSkeleton({ label }: { readonly label: string }) {
         <div key={i} aria-hidden="true" className="bh-group-row" data-divider={i > 0 ? "true" : undefined}>
           <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 999, flexShrink: 0, height: 14, width: 14 }} />
           <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4 }}>
-            <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 4, display: "block", height: 12, width: i === 0 ? "64%" : "52%" }} />
-            <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 4, display: "block", height: 10, width: "34%" }} />
+            <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: "max(0px, calc(var(--radius-mark) - 2px))", display: "block", height: 12, width: i === 0 ? "64%" : "52%" }} />
+            <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: "max(0px, calc(var(--radius-mark) - 2px))", display: "block", height: 10, width: "34%" }} />
           </span>
           <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 99, flexShrink: 0, height: 18, width: 32 }} />
         </div>
@@ -361,7 +362,7 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
         <div data-routines-error="" role="alert" className="bh-group-empty">
           <span style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
             <span style={{ color: INK }}>{copy.routinesError}</span>
-            {load.message ? <span data-routines-error-reason="" style={{ overflowWrap: "anywhere" }}>{load.message}</span> : null}
+            {load.message ? <span data-routines-error-reason="" style={{ overflowWrap: "anywhere" }}><HostErrorText message={load.message} /></span> : null}
           </span>
           <button type="button" className="bh-button" data-variant="outline" data-routines-retry="" onClick={() => setReloadNonce((n) => n + 1)}>
             {copy.routinesRetry}

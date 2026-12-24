@@ -9,7 +9,7 @@ import type {
   ConnectorApprovalPreview,
 } from "@goat2/contracts-rs";
 import type { ReactNode } from "react";
-import { Badge } from "../../components/ui/badge.tsx";
+import { StatusPill } from "../projects/styles.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import { useWebT } from "../../i18n/index.ts";
 import { ConnectorBrandChip } from "./ConnectorBrandChip.tsx";
@@ -57,13 +57,7 @@ function OriginBadge({ origin }: { readonly origin: ApprovalOrigin }) {
       })
     : t("settings.connectors.approval.originThread", { thread: origin.threadId });
   return (
-    <Badge
-      variant="outline"
-      data-connector-approval-origin=""
-      className="h-5 max-w-[200px] shrink-0 overflow-hidden whitespace-nowrap"
-    >
-      <span className="truncate">{label}</span>
-    </Badge>
+    <StatusPill data-connector-approval-origin="" label={<span className="max-w-60 truncate">{label}</span>} />
   );
 }
 
@@ -91,9 +85,7 @@ export function ConnectorApprovalCard({
               <span className="min-w-0 break-words font-mono text-sm font-semibold">
                 {preview.toolName}
               </span>
-              <Badge variant="outline" className="h-5 shrink-0 whitespace-nowrap">
-                {actionClassLabel(t, preview.actionClass)}
-              </Badge>
+              <StatusPill label={actionClassLabel(t, preview.actionClass)} />
               {preview.origin ? <OriginBadge origin={preview.origin} /> : null}
             </div>
           </div>
@@ -210,14 +202,7 @@ export function ConnectorApprovalCard({
               <span className="max-w-[240px] truncate text-sm font-semibold">
                 {t("settings.connectors.approval.draftSendTitle")}
               </span>
-              <Badge
-                variant="warning"
-                className="h-5 max-w-[172px] shrink-0 overflow-hidden whitespace-nowrap"
-              >
-                <span className="truncate">
-                  {t("settings.connectors.approval.fullAccessGuardBadge")}
-                </span>
-              </Badge>
+              <StatusPill dot tone="warn" label={t("settings.connectors.approval.fullAccessGuardBadge")} />
               {preview.origin ? <OriginBadge origin={preview.origin} /> : null}
             </div>
           </div>
@@ -322,12 +307,7 @@ export function ConnectorApprovalCard({
             <span className="max-w-[240px] truncate text-sm font-semibold">
               {t("settings.connectors.approval.installTitle", { name: preview.displayName })}
             </span>
-            <Badge
-              variant="outline"
-              className="h-5 max-w-[160px] shrink-0 overflow-hidden whitespace-nowrap"
-            >
-              <span className="truncate">{t("settings.connectors.approval.humanOnlyBadge")}</span>
-            </Badge>
+            <StatusPill label={t("settings.connectors.approval.humanOnlyBadge")} />
             {preview.origin ? <OriginBadge origin={preview.origin} /> : null}
           </div>
         </div>

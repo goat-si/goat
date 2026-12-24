@@ -23,7 +23,6 @@
   "settings.about.licenses.sourceTitle": "Project source",
   "settings.about.licenses.title": "Third-party notices",
   "settings.about.licenses.unavailableTitle": "Open-source notices are unavailable",
-  "settings.about.manualDownload": "Download v{version} from GitHub",
   "settings.about.noBuildStamp": "Build details are unavailable outside the desktop app.",
   "settings.about.openSourceDescription": "Notices for dependencies, assets, and optional tools used by GOAT.",
   "settings.about.openSourceTitle": "Open source licenses",

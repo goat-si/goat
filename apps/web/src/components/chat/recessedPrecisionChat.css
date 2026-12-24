@@ -7,7 +7,7 @@
 [data-v1] .chat-markdown blockquote,
 [data-v1] .composer-tiptap blockquote {
   border: var(--hairline-width, 1px) solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background-color: var(--surface-code-well);
   padding: 0.625rem 0.875rem;
   color: inherit;
@@ -35,7 +35,7 @@
 /* Phase 11: Unify inline code & code block surfaces onto --surface-code-well with hairline ring. */
 [data-v1] .chat-markdown :not(pre) > code {
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   background-color: var(--surface-code-well);
   box-shadow: inset 0 0 0 var(--hairline-width, 1px) var(--border-subtle);
   padding: 0.0625rem 0.35rem;
@@ -52,14 +52,14 @@
 
 [data-v1] .chat-markdown .chat-markdown-codeblock {
   border: var(--hairline-width, 1px) solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background-color: var(--surface-code-well);
 }
 
 [data-v1] .chat-markdown > pre,
 [data-v1] .chat-markdown :not(.chat-markdown-codeblock) > pre {
   border: var(--hairline-width, 1px) solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background-color: var(--surface-code-well);
 }
 
@@ -80,6 +80,33 @@
   letter-spacing: 0;
 }
 
+/* Read-only checklist boxes. The browser draws a disabled box in pale grey, so a finished step was the faintest one. */
+@media (forced-colors: none) {
+  .chat-markdown li.task-list-item input[type="checkbox"]:disabled {
+    appearance: none;
+    display: inline-grid;
+    place-content: center;
+    width: 0.875rem;
+    height: 0.875rem;
+    border: 1px solid color-mix(in srgb, var(--fg-primary, currentColor) 48%, transparent);
+    border-radius: 3.5px;
+    background-color: transparent;
+  }
+
+  .chat-markdown li.task-list-item input[type="checkbox"]:disabled:checked {
+    border-color: transparent;
+    background-color: var(--fg-muted, currentColor);
+  }
+
+  .chat-markdown li.task-list-item input[type="checkbox"]:disabled:checked::before {
+    content: "";
+    width: 0.625rem;
+    height: 0.625rem;
+    background-color: var(--surface-well, Canvas);
+    clip-path: polygon(14% 47%, 5% 57%, 38% 88%, 95% 24%, 85% 14%, 38% 68%);
+  }
+}
+
 /* In-progress `- [~]` plan checklist marker aligned with GFM `[ ]`/`[x]` checkboxes. */
 .chat-markdown li.task-list-item[data-task-state="in-progress"] {
   list-style-type: none;
@@ -94,7 +121,7 @@
   margin-block: 0 0.15em;
   margin-inline: calc(-1 * var(--list-gutter, 1.25rem)) 0.35em;
   vertical-align: middle;
-  border-radius: 3.5px;
+  border-radius: max(0px, calc(var(--radius-mark) - 2.5px));
   border: 1px solid color-mix(in srgb, var(--fg-primary, currentColor) 48%, transparent);
   background-color: var(--surface-code-well, color-mix(in srgb, currentColor 7%, transparent));
   color: var(--fg-primary, currentColor);

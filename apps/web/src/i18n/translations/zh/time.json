@@ -1,3 +1,15 @@
 {
-  "time.yesterday": "昨天"
+  "time.ago": "{duration}前",
+  "time.expired": "已过期",
+  "time.expiresIn": "{time}后过期",
+  "time.expiresInAMoment": "即将过期",
+  "time.justNow": "刚刚",
+  "time.tomorrowAt": "明天 {time}",
+  "time.unit.d": "{count} 天",
+  "time.unit.h": "{count} 小时",
+  "time.unit.m": "{count} 分钟",
+  "time.unit.ms": "{count} 毫秒",
+  "time.unit.s": "{count} 秒",
+  "time.yesterday": "昨天",
+  "time.yesterdayAt": "昨天 {time}"
 }

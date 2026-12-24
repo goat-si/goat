@@ -60,7 +60,7 @@ export function GeneralWorkTimeline(props: {
   return (
     <section className="gw-track" data-worker-panel={props.threadId}>
       <h2 data-panel-title="" tabIndex={-1}>{card.title}</h2>
-      <div className="gw-meta" data-worker-meta="">
+      <div className="gw-meta" data-worker-meta="" data-work-state={state}>
         <span className="gw-dot" aria-hidden="true" />
         {copy[state]}{props.elapsed && <span>· {props.elapsed}</span>}
       </div>

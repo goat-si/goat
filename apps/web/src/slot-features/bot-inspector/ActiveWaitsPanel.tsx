@@ -3,6 +3,7 @@ import { HintTooltip } from "../../HintTooltip.tsx";
 import "../../bot-home/botHome.css";
 import { useHostSelector, useOptionalHostClient, useOptionalHostNow } from "../../host/HostProvider.tsx";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../i18n/index.ts";
+import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { shortTime } from "../../lib/format.ts";
 import { useLatestRef } from "../../lib/useLatest.ts";
 import { visibleInterval } from "../../lib/visibleInterval.ts";
@@ -224,8 +225,8 @@ function WaitsSkeleton({ label }: { readonly label: string }) {
     <div className="bh-group-card" data-waits-loading="" role="status" aria-label={label} aria-busy="true">
       {[0, 1].map((row) => (
         <div key={row} aria-hidden="true" className="bh-group-item" data-divider={row > 0 ? "true" : undefined} style={{ gap: 6 }}>
-          <span style={{ backgroundColor: "var(--border-subtle)", borderRadius: 4, display: "block", height: 12, width: row === 0 ? "64%" : "48%" }} />
-          <span style={{ backgroundColor: "var(--border-subtle)", borderRadius: 4, display: "block", height: 12, width: "34%" }} />
+          <span style={{ backgroundColor: "var(--border-subtle)", borderRadius: "max(0px, calc(var(--radius-mark) - 2px))", display: "block", height: 12, width: row === 0 ? "64%" : "48%" }} />
+          <span style={{ backgroundColor: "var(--border-subtle)", borderRadius: "max(0px, calc(var(--radius-mark) - 2px))", display: "block", height: 12, width: "34%" }} />
         </div>
       ))}
     </div>
@@ -618,7 +619,7 @@ export function ActiveWaitsPanel({
           </span>
           {load.message ? (
             <span data-waits-error-reason="" style={{ overflowWrap: "anywhere" }}>
-              {load.message}
+              <HostErrorText message={load.message} />
             </span>
           ) : null}
         </span>

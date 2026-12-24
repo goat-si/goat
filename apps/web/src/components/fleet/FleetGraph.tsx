@@ -13,13 +13,12 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  useSyncExternalStore,
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
 } from "react";
 
-import { useMediaQuery } from "../../hooks/useMediaQuery";
+import { usePrefersReducedMotion } from "../../hooks/usePrefersReducedMotion.ts";
 import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
@@ -51,6 +50,18 @@ import {
   type FleetLayoutMachine,
   type FleetPoint,
 } from "@goat2/client/fleet-layout";
+import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
+
+/** The states GOAT 2 added (fleet/fleetAdapter.ts), which GOAT 1's catalog lacks. */
+const GOAT2_CONNECTION_LABEL_KEYS: Readonly<Record<string, WebTranslationKey>> = {
+  "Last known": "fleet.status.lastKnown",
+  "Switched off": "fleet.status.switchedOff",
+};
+
+export function connectionLabel(label: string, gt: (source: string) => string, t: ReturnType<typeof useWebT>): string {
+  const key = GOAT2_CONNECTION_LABEL_KEYS[label];
+  return key === undefined ? gt(label) : t(key);
+}
 
 /** Animated particles are capped; further running work still shows in the counts. */
 const MAX_PARTICLES = 24;
@@ -255,23 +266,6 @@ function useElementSize(trackHeight: boolean) {
     });
   }, [trackHeight]);
   return [ref, size] as const;
-}
-
-function subscribeDocumentReducedMotion(callback: () => void): () => void {
-  if (typeof document === "undefined" || !document.documentElement || typeof MutationObserver === "undefined") {
-    return () => {};
-  }
-  const observer = new MutationObserver(callback);
-  observer.observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ["data-reduced-motion"],
-  });
-  return () => observer.disconnect();
-}
-
-function getDocumentReducedMotion(): boolean {
-  if (typeof document === "undefined") return false;
-  return document.documentElement?.getAttribute("data-reduced-motion") === "true";
 }
 
 /** Pauses SMIL and CSS animations while offscreen, hidden, reduced-motion, or idle-rest (INV-10). */
@@ -480,6 +474,7 @@ export const FleetGraph = memo(function FleetGraph(props: {
   readonly fillHeight?: boolean;
 }) {
   const gt = useGT();
+  const t = useWebT();
   const {
     snapshot,
     connections,
@@ -500,13 +495,7 @@ export const FleetGraph = memo(function FleetGraph(props: {
   const [hovered, setHovered] = useState<
     { readonly kind: "machine"; readonly id: string } | { readonly kind: "hub" } | null
   >(null);
-  const mediaReduced = useMediaQuery("(prefers-reduced-motion: reduce)");
-  const docReduced = useSyncExternalStore(
-    subscribeDocumentReducedMotion,
-    getDocumentReducedMotion,
-    () => false,
-  );
-  const reduced = mediaReduced || docReduced;
+  const reduced = usePrefersReducedMotion();
   const paint = useHeatPaint();
   const haloBase = "fleet-halo-" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const infoHalo = haloBase + "-info";
@@ -602,7 +591,7 @@ export const FleetGraph = memo(function FleetGraph(props: {
     const statusLine =
       connection.state === "unknown"
         ? null
-        : (isSlow ? gt("Still connecting") : gt(connection.label)) +
+        : (isSlow ? gt("Still connecting") : connectionLabel(connection.label, gt, t)) +
           (connection.reason === null
             ? ""
             : ": " +
@@ -1032,6 +1021,7 @@ function MachineNode(props: {
   readonly handlers: NodeHandlers;
 }) {
   const gt = useGT();
+  const t = useWebT();
   const {
     at,
     machine,
@@ -1063,7 +1053,7 @@ function MachineNode(props: {
     connection.state === "unknown"
       ? []
       : [
-          (props.slow ? gt("Still connecting") : gt(connection.label)) +
+          (props.slow ? gt("Still connecting") : connectionLabel(connection.label, gt, t)) +
             (connection.reason === null
               ? ""
               : ": " +
@@ -1143,7 +1133,7 @@ function MachineNode(props: {
           y={-8}
           width={16}
           height={16}
-          className={quiet ? "text-muted-foreground/70" : "text-foreground"}
+          className={quiet ? "text-secondary-label" : "text-foreground"}
         />
       )}
       <g transform={"translate(" + STATUS_OFFSET + " " + STATUS_OFFSET + ")"}>

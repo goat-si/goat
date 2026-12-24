@@ -1,3 +1,15 @@
 {
-  "time.yesterday": "Yesterday"
+  "time.ago": "{duration} ago",
+  "time.expired": "Expired",
+  "time.expiresIn": "Expires in {time}",
+  "time.expiresInAMoment": "Expires in a moment",
+  "time.justNow": "just now",
+  "time.tomorrowAt": "tomorrow at {time}",
+  "time.unit.d": "{count}d",
+  "time.unit.h": "{count}h",
+  "time.unit.m": "{count}m",
+  "time.unit.ms": "{count}ms",
+  "time.unit.s": "{count}s",
+  "time.yesterday": "Yesterday",
+  "time.yesterdayAt": "yesterday at {time}"
 }

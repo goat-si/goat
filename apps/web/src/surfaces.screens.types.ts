@@ -47,6 +47,7 @@ export declare function setGoat2InboxSource(source: {
   readonly waiting: ReadonlyArray<string>;
   readonly unwatched?: ReadonlyArray<string>;
   readonly outdated?: ReadonlyArray<string>;
+  readonly loading?: boolean;
   readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
   readonly threads: Readonly<Record<string, {
     readonly open: ReadonlyArray<import("@goat2/contracts-rs").RequestOpened & { readonly at?: string }>;

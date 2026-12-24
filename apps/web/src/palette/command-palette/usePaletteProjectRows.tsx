@@ -23,6 +23,8 @@ import { threadRecentUse } from "@goat2/shared/paletteSearch";
 import type { PaletteSessionBag } from "./usePaletteSession";
 import type { PaletteAddProjectStateBag } from "./usePaletteAddProjectState";
 import type { PaletteBrowseBag } from "./usePaletteBrowse";
+import "../../i18n/groups/palette.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 /** Project, new-thread and recent-thread rows. */
 type PaletteProjectRowsInput = Pick<
@@ -48,6 +50,7 @@ type PaletteProjectRowsInput = Pick<
 >;
 
 export function usePaletteProjectRows(ctx: PaletteProjectRowsInput) {
+  const t = useWebT();
   const {
     activeThread,
     allThreads,
@@ -155,7 +158,7 @@ export function usePaletteProjectRows(ctx: PaletteProjectRowsInput) {
           kind: "action" as const,
           value: NEW_THREAD_NO_PROJECT_VALUE,
           searchTerms: ["no project", "without project", "none"],
-          title: "No project",
+          title: t("palette.noProject"),
           icon: <MessageSquareDashedIcon className={ITEM_ICON_CLASS} />,
           shortcutCommand: "chat.newWithoutProject" as const,
           run: () => startScratchThread(scratchTargetEnvironmentId),

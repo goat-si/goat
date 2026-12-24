@@ -12,6 +12,13 @@ function PlanGlyph({ status }: { readonly status: StagePlanStatus }) {
   );
 }
 
+/** The same three inks as the to-do strip above the composer. */
+const PLAN_INK: Readonly<Record<StagePlanStatus, string>> = {
+  completed: "text-(--fg-faint)",
+  running: "font-medium text-(--fg-primary)",
+  pending: "text-(--fg-muted)",
+};
+
 export function StageRail({
   copy,
   plan,
@@ -32,9 +39,12 @@ export function StageRail({
           <h3 className="mb-1.5 font-medium text-muted-foreground">{copy.plan}</h3>
           <ol className="flex flex-col gap-1">
             {plan.map((step) => (
-              <li key={step.id} data-stage-plan-step={step.status} className="flex min-w-0 items-start gap-2">
+              <li key={step.id} data-stage-plan-step={step.status} className={"flex min-w-0 items-start gap-2 " + PLAN_INK[step.status]}>
                 <PlanGlyph status={step.status} />
-                <span className={step.status === "completed" ? "min-w-0 text-muted-foreground" : "min-w-0 text-foreground"}>{step.text}</span>
+                <span className="min-w-0">
+                  <span className="sr-only">{copy.planStatus[step.status]}: </span>
+                  {step.text}
+                </span>
               </li>
             ))}
           </ol>
@@ -53,7 +63,7 @@ export function StageRail({
                 </span>
                 {row.subject ? <span className="min-w-0 truncate text-muted-foreground">{row.subject}</span> : null}
                 {row.shortcut ? (
-                  <kbd className="shrink-0 rounded border border-border px-1 font-mono text-muted-foreground text-xs">{formatStageShortcut(row.shortcut)}</kbd>
+                  <kbd className="shrink-0 rounded-(--radius-mark) border border-border px-1 font-mono text-muted-foreground text-xs">{formatStageShortcut(row.shortcut)}</kbd>
                 ) : null}
               </li>
             ))}

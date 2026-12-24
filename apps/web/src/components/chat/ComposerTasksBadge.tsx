@@ -1,9 +1,11 @@
-import { CheckIcon, CircleDotIcon, CircleIcon, ListTodoIcon } from "~/components/solar";
+import { CheckIcon, CircleIcon, ListTodoIcon } from "~/components/solar";
 import { memo, type ComponentProps } from "react";
 
 import { formatDuration } from "../../session-logic";
+import { useWebLocale, useWebT, type WebTranslationKey } from "~/i18n/index.ts";
 import { cn } from "~/lib/utils";
 import { ComposerBanner } from "./ComposerBanner";
+import { localizeDurationText } from "../../durationText.ts";
 
 export interface ComposerTasksProgress {
   readonly step: string;
@@ -21,10 +23,29 @@ export interface ComposerTaskStep {
 const MAX_TASK_SEGMENTS = 10;
 
 const taskStatusLabels = {
-  pending: "Pending",
-  inProgress: "Running",
-  completed: "Completed",
-} satisfies Record<ComposerTaskStep["status"], string>;
+  pending: "composerTasks.status.pending",
+  inProgress: "composerTasks.status.in_progress",
+  completed: "composerTasks.status.completed",
+} satisfies Record<ComposerTaskStep["status"], WebTranslationKey>;
+
+/** "2/5 tasks" for a screen reader. */
+function useTaskCount(progress: ComposerTasksProgress): string {
+  const t = useWebT();
+  return t(progress.totalSteps === 1 ? "composerTasks.countOne" : "composerTasks.countOther", {
+    completed: progress.completedSteps,
+    total: progress.totalSteps,
+  });
+}
+
+/** Half filled, as in the stage's plan: at 12px a ring with a dot looks like the empty ring of a waiting step. */
+function RunningMark() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+      <circle cx="8" cy="8" r="6.5" />
+      <path d="M8 1.5a6.5 6.5 0 0 1 0 13Z" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
 
 function keyedTaskSteps(steps: readonly ComposerTaskStep[]) {
   const occurrences = new Map<string, number>();
@@ -82,15 +103,16 @@ function TaskSummary({
   readonly progress: ComposerTasksProgress;
   readonly steps: readonly ComposerTaskStep[];
 }) {
+  const t = useWebT();
   return (
     <>
       <ComposerBanner.Icon>
         <ListTodoIcon />
       </ComposerBanner.Icon>
-      <ComposerBanner.Content>
-        <span className="shrink-0 text-muted-foreground">Tasks</span>
+      <ComposerBanner.Content className="gap-2">
+        <span className="shrink-0 text-(--fg-muted)">{t("botHome.tasks.title")}</span>
         <span
-          className="min-w-0 flex-1 truncate text-left font-medium text-foreground/80"
+          className="min-w-0 flex-1 truncate text-start font-medium text-(--fg-primary)"
           data-composer-task-current="true"
         >
           {progress.step}
@@ -122,13 +144,16 @@ export const ComposerTasksBadge = memo(function ComposerTasksBadge({
   readonly progress: ComposerTasksProgress;
   readonly steps: readonly ComposerTaskStep[];
 }) {
+  const t = useWebT();
+  const count = useTaskCount(progress);
   if (progress.totalSteps <= 0) return null;
 
   const row = (
     <ComposerBanner.Row
       render={<button type="button" />}
       aria-expanded={expanded}
-      aria-label={`${expanded ? "Collapse tasks" : "Tasks"}: ${progress.completedSteps} of ${progress.totalSteps} complete. Current task: ${progress.step}`}
+      aria-label={t(expanded ? "composerTasks.hideAria" : "composerTasks.showAria", { count, current: progress.step })}
+      className="rounded-(--radius-control)"
       data-composer-tasks-badge="true"
       onClick={onToggle}
       onPointerDown={(event) => event.preventDefault()}
@@ -156,6 +181,9 @@ export const ComposerTasksContent = memo(function ComposerTasksContent({
   readonly progress: ComposerTasksProgress;
   readonly steps: readonly ComposerTaskStep[];
 }) {
+  const t = useWebT();
+  const locale = useWebLocale();
+  const count = useTaskCount(progress);
   return (
     <div
       data-chat-composer-collapsed-controls="true"
@@ -172,7 +200,7 @@ export const ComposerTasksContent = memo(function ComposerTasksContent({
         <ComposerBanner.Scroll data-composer-tasks-scroll="true">
           <ComposerBanner.Children
             render={<ul role="list" />}
-            aria-label={`Task list. ${progress.completedSteps} of ${progress.totalSteps} complete.`}
+            aria-label={t("composerTasks.panelAria", { count })}
             data-composer-tasks-list="true"
           >
             {keyedTaskSteps(steps).map(({ key, step }) => (
@@ -180,17 +208,13 @@ export const ComposerTasksContent = memo(function ComposerTasksContent({
                 <ComposerBanner.Icon
                   className={cn(
                     "h-4",
-                    step.status === "completed"
-                      ? "text-muted-foreground"
-                      : step.status === "inProgress"
-                        ? "text-primary"
-                        : "text-muted-foreground/40 dark:text-muted-foreground/60",
+                    step.status === "inProgress" ? "text-(--fg-primary)" : "text-(--fg-faint)",
                   )}
                 >
                   {step.status === "completed" ? (
                     <CheckIcon />
                   ) : step.status === "inProgress" ? (
-                    <CircleDotIcon />
+                    <RunningMark />
                   ) : (
                     <CircleIcon />
                   )}
@@ -199,24 +223,24 @@ export const ComposerTasksContent = memo(function ComposerTasksContent({
                   className={cn(
                     "block wrap-anywhere",
                     step.status === "completed"
-                      ? "text-muted-foreground/55 dark:text-muted-foreground/60"
+                      ? "text-(--fg-faint)"
                       : step.status === "inProgress"
-                        ? "text-foreground/90"
-                        : "text-muted-foreground/70",
+                        ? "font-medium text-(--fg-primary)"
+                        : "text-(--fg-muted)",
                   )}
                 >
-                  <span className="sr-only">{taskStatusLabels[step.status]}: </span>
+                  <span className="sr-only">{t(taskStatusLabels[step.status])}: </span>
                   {step.step}
                 </ComposerBanner.Content>
                 <ComposerBanner.Actions>
                   <span
-                    className="min-w-12 text-right text-3xs/4 whitespace-nowrap text-muted-foreground/45 dark:text-muted-foreground/60 tabular-nums"
+                    className="min-w-12 text-end text-3xs/4 whitespace-nowrap text-(--fg-faint) tabular-nums"
                     data-composer-task-duration="true"
                   >
                     {step.durationMs !== undefined
-                      ? formatDuration(step.durationMs)
+                      ? localizeDurationText(formatDuration(step.durationMs), locale)
                       : step.status === "inProgress" && progress.live
-                        ? "now"
+                        ? t("botHome.nowLabel").toLocaleLowerCase(locale)
                         : null}
                   </span>
                 </ComposerBanner.Actions>

@@ -57,12 +57,13 @@ internal class Beta26Computer private constructor(val bridge: FakeNativeClientBr
     val posts = ArrayList<Pair<String, JSONObject>>()
     val answers = HashMap<String, () -> String>()
     private val held = HashSet<String>()
-    private val refused = HashSet<String>()
+    private val refused = HashMap<String, String?>()
     private val answered = HashSet<String>()
 
     fun hold(method: String) { held += method }
     fun release(method: String) { held -= method; pump() }
-    fun refuse(method: String) { refused += method }
+    /** With a [code], as a computer that names the reason. */
+    fun refuse(method: String, code: String? = null) { refused[method] = code }
     fun accept(method: String) { refused -= method }
 
     fun emit(frame: JSONObject, env: String = ENV) {
@@ -108,7 +109,7 @@ internal class Beta26Computer private constructor(val bridge: FakeNativeClientBr
             bridge.emitChange(
                 NativeClientChange(
                     kind = NativeChangeKind.RPC_RESPONSE_RECEIVED, environmentId = next.environmentId, requestId = next.requestId, method = next.method,
-                    ok = ok, resultJson = if (ok) result else "refused by the computer", revision = 1_000L + answered.size,
+                    ok = ok, resultJson = if (ok) result else "refused by the computer", errorCodeText = refused[next.method], revision = 1_000L + answered.size,
                 ),
             )
             scope.runCurrent()
