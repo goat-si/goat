@@ -108,6 +108,7 @@ export function describeLastInstallFailure(state: DesktopUpdateState | null, loc
       : webT("desktop.updates.lastInstallNotApplied", { version }, locale);
   }
   if (code === 4) return webT("desktop.updates.lastInstallInUse", { version }, locale);
+  if (code === 11) return webT("desktop.updates.lastInstallBusy", { version }, locale);
   if (folder !== null) {
     if (code === 6) return webT("desktop.updates.lastInstallLeftover", { version, folder }, locale);
     if (code === 7) return webT("desktop.updates.lastInstallMovedAside", { version, folder }, locale);

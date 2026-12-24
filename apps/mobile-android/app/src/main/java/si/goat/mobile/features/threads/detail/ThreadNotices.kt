@@ -2,10 +2,7 @@ package si.goat.mobile.features.threads.detail
 
 import androidx.annotation.StringRes
 import java.util.Locale
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
 import si.goat.mobile.R
-import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.attach.ComposerAttachText
 
@@ -59,12 +56,5 @@ internal object ThreadNoticeText {
     }
 }
 
-/**
- * Returns once the message no longer waits: the computer accepted it, the person took it back, or the computer refused it.
- * A refused message keeps its own row with the reason and Retry.
- */
-internal suspend fun StateFlow<ThreadDetailSnapshot?>.awaitOutboxSettled(outboxId: String) {
-    first { thread ->
-        thread != null && thread.outbox.none { it.id == outboxId && it.status != OutboxStatus.FAILED }
-    }
-}
+/** Whether the message [outboxId] has its own row, which says how it stands. */
+internal fun ThreadDetailSnapshot?.showsOutboxItem(outboxId: String): Boolean = this?.outbox.orEmpty().any { it.id == outboxId }

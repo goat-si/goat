@@ -1,5 +1,6 @@
 {
   "providers.firstRun.addAll": "{count} 件をすべて追加",
+  "providers.firstRun.addFailed": "{name}を追加できませんでした",
   "providers.firstRun.browse": "すべてのプロバイダーを見る",
   "providers.firstRun.introFound": "プロバイダーは、GOAT があなたの代わりに実行するコーディングエージェントです（Codex や Claude など）。この{machineMid}で次のものが見つかりました。",
   "providers.firstRun.introNone": "プロバイダーは、GOAT があなたの代わりに実行するコーディングエージェントです（Codex や Claude など）。この{machineMid}ではまだ見つかっていません。",

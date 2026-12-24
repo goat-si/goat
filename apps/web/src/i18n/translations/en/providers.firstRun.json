@@ -1,5 +1,6 @@
 {
   "providers.firstRun.addAll": "Add all {count}",
+  "providers.firstRun.addFailed": "Couldn't add {name}",
   "providers.firstRun.browse": "Browse all providers",
   "providers.firstRun.introFound": "A provider is a coding agent GOAT runs for you, like Codex or Claude. We found these on this {machineNoun}.",
   "providers.firstRun.introNone": "A provider is a coding agent GOAT runs for you, like Codex or Claude. We didn’t find one on this {machineNoun} yet.",

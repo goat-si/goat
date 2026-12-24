@@ -27,7 +27,7 @@ fun formatThreadWorkDuration(milliseconds: Double): String {
     }.joinToString(" ")
 }
 
-data class ThreadWorkLogSummary(val summary: String, val hasFailure: Boolean)
+data class ThreadWorkLogSummary(val summary: String, val hasFailure: Boolean, val parts: List<ThreadWorkPart> = emptyList())
 
 /** RN `packages/client-runtime/src/work-log/presentation.ts:634-930`. */
 fun summarizeThreadWork(activities: List<ThreadFeedActivity>): ThreadWorkLogSummary {
@@ -51,7 +51,7 @@ fun summarizeThreadWork(activities: List<ThreadFeedActivity>): ThreadWorkLogSumm
     }
     val explore = setOf(ThreadFeedToolAction.READ, ThreadFeedToolAction.LIST, ThreadFeedToolAction.CODE_SEARCH)
     val mergeExplore = groups.keys.count { it in explore } > 1
-    data class Phrase(val index: Int, val priority: Int, val text: String, val entries: List<ThreadFeedActivity>)
+    data class Phrase(val index: Int, val priority: Int, val text: String, val entries: List<ThreadFeedActivity>, val parts: List<ThreadWorkPart>)
     fun count(action: ThreadFeedToolAction, entries: List<ThreadFeedActivity>): Int {
         if (action == ThreadFeedToolAction.LIST || action == ThreadFeedToolAction.CODE_SEARCH) {
             val type = if (action == ThreadFeedToolAction.LIST) ThreadFeedCommandActionType.LIST
@@ -102,21 +102,22 @@ fun summarizeThreadWork(activities: List<ThreadFeedActivity>): ThreadWorkLogSumm
             exploredAdded = true
             val parts = listOf(
                 ThreadFeedToolAction.READ, ThreadFeedToolAction.CODE_SEARCH, ThreadFeedToolAction.LIST,
-            ).mapNotNull { kind ->
-                groups[kind]?.let { list ->
-                    val n = count(kind, list)
-                    when (kind) {
-                        ThreadFeedToolAction.READ -> noun(n, "file", "files")
-                        ThreadFeedToolAction.LIST -> noun(n, "list", "lists")
-                        else -> noun(n, "search", "searches")
-                    }
+            ).mapNotNull { kind -> groups[kind]?.let { ThreadWorkPart(kind, count(kind, it)) } }
+            val nouns = parts.map { (kind, n) ->
+                when (kind) {
+                    ThreadFeedToolAction.READ -> noun(n, "file", "files")
+                    ThreadFeedToolAction.LIST -> noun(n, "list", "lists")
+                    else -> noun(n, "search", "searches")
                 }
             }
             val members = groups.filterKeys { it in explore }.values.flatten().map { it.id }.toSet()
             phrases.add(Phrase(
-                index, priority(action), "Explored ${parts.joinToString(", ")}", tools.filter { it.id in members },
+                index, priority(action), "Explored ${nouns.joinToString(", ")}", tools.filter { it.id in members }, parts,
             ))
-        } else phrases.add(Phrase(index, priority(action), label(action, count(action, entries)), entries))
+        } else {
+            val n = count(action, entries)
+            phrases.add(Phrase(index, priority(action), label(action, n), entries, listOf(ThreadWorkPart(action, n))))
+        }
     }
     val chosen = phrases.sortedWith(compareBy<Phrase> { it.priority }.thenBy { it.index }).take(3).sortedBy { it.index }
     val selected = chosen.flatMap { it.entries }.map { it.id }.toSet()
@@ -126,5 +127,6 @@ fun summarizeThreadWork(activities: List<ThreadFeedActivity>): ThreadWorkLogSumm
     val normalized = labels.mapIndexed { index, s -> if (index == 0) s else s.replaceFirstChar { it.lowercase() } }
     val summary = if (normalized.size < 3) normalized.joinToString(" and ")
     else normalized.dropLast(1).joinToString(", ") + ", and " + normalized.last()
-    return ThreadWorkLogSummary(summary, tools.any { it.indicatesFailure })
+    val parts = chosen.flatMap { it.parts } + listOfNotNull(ThreadWorkPart(null, remaining).takeIf { remaining > 0 })
+    return ThreadWorkLogSummary(summary, tools.any { it.indicatesFailure }, parts)
 }

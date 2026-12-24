@@ -210,8 +210,10 @@ fun ThreadDetailScreen(
             onFeedback = viewModel::showFeedback,
         )
     }
+    val canSteerNowFlow = remember(viewModel) { viewModel.uiState.map { it.isStreaming && it.canSteerActiveTurn }.distinctUntilChanged() }
+    val canSteerNow by canSteerNowFlow.collectAsStateWithLifecycle(initialValue = viewModel.uiState.value.let { it.isStreaming && it.canSteerActiveTurn })
     val feedActions = remember(
-        feedController, viewModel, controlCoordinator, branchDispatcher, clipboard, resolvedOnOpenThread, wave11f, coreClient,
+        canSteerNow, feedController, viewModel, controlCoordinator, branchDispatcher, clipboard, resolvedOnOpenThread, wave11f, coreClient,
         environmentId, rawId, navigator, workspaceRoot, actionSlice, pendingMessages,
     ) {
         ThreadFeedActions(
@@ -223,7 +225,7 @@ fun ThreadDetailScreen(
             onRetryPending = viewModel::retryOutbox,
             onCancelPending = viewModel::cancelOutbox,
             onEditPending = viewModel::editPending,
-            onPromoteToSteer = if (controlCoordinator.isAvailable) {
+            onPromoteToSteer = if (controlCoordinator.isAvailable && canSteerNow) {
                 { inputId ->
                     if (ThreadControlCoordinator.isServerQueuedInputId(inputId)) {
                         controlCoordinator.promoteQueuedToSteer(inputId)

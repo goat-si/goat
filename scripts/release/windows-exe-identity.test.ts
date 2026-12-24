@@ -139,7 +139,7 @@ describe("Windows desktop exe identity (#7235)", () => {
   });
 
   it("the uninstaller of one channel leaves the other channel's activator registration alone", () => {
-    const params = { version: "0.2.0", stageDir: "C:\\s", outputExePath: "C:\\o.exe", uninstallInventory: { files: [], dirs: [] } };
+    const params = { version: "0.2.0", arch: "x64" as const, stageDir: "C:\\s", outputExePath: "C:\\o.exe", uninstallInventory: { files: [], dirs: [] } };
     const stable = buildWindowsNsisScript({ ...params, channel: "stable", appName: "GOAT 2", exeName: "GOAT 2.exe" });
     assert.ok(stable.includes(desktopToastActivatorClsid(desktopChannelIdentity("stable"))));
     assert.ok(!stable.includes(desktopToastActivatorClsid(desktopChannelIdentity("nightly"))));
