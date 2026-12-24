@@ -72,6 +72,11 @@ export function servesArtifactLibrary(feed: ArtifactsFeed, machine: MachineRef |
   return feed.available && (machine === null ? feed.library : feed.remote && feed.remoteLibrary);
 }
 
+/** The machine is too old for the library: its artifacts can only be listed. */
+export function isOutdated(view: { readonly reason?: string | undefined }): boolean {
+  return view.reason === "remote_outdated" || view.reason === "remote_unsupported";
+}
+
 export function hasPinnedVersions(artifact: ArtifactRecord): boolean {
   return (artifact.pinnedCount ?? 0) > 0;
 }

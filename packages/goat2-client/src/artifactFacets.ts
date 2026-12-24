@@ -11,6 +11,8 @@ export interface ArtifactFacetsView {
   /** The last known counts; they stay while they are read again or cannot be read. */
   readonly facets: ArtifactFacetsValue | null;
   readonly message: string | null;
+  /** The reason code the last read failed with. */
+  readonly reason?: string | undefined;
 }
 
 export const EMPTY_ARTIFACT_FACETS: ArtifactFacetsView = { status: "loading", facets: null, message: null };
@@ -85,7 +87,7 @@ export class ArtifactFacetHolds {
 
   unavailable(message: string | null): void {
     this.stop();
-    for (const entry of this.held.values()) this.show(entry, { ...entry.view, status: "unavailable", message });
+    for (const entry of this.held.values()) this.show(entry, { ...entry.view, status: "unavailable", message, reason: undefined });
   }
 
   onUpdated(): void {
@@ -112,12 +114,12 @@ export class ArtifactFacetHolds {
     entry.read = null;
     const facets = result.ok ? (result.value as { readonly artifactFacets?: ArtifactFacetsValue } | undefined)?.artifactFacets : undefined;
     if (facets) this.show(entry, { status: "ready", facets, message: null });
-    else this.show(entry, { ...entry.view, status: "unavailable", message: result.error?.message ?? null });
+    else this.show(entry, { ...entry.view, status: "unavailable", message: result.error?.message ?? null, reason: result.error?.reason });
   }
 
   private show(entry: HeldFacets, next: ArtifactFacetsView): void {
     const { view } = entry;
-    if (view.status === next.status && view.facets === next.facets && view.message === next.message) return;
+    if (view.status === next.status && view.facets === next.facets && view.message === next.message && view.reason === next.reason) return;
     entry.view = next;
     for (const watcher of entry.watchers) watcher.changed();
   }

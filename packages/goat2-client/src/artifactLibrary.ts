@@ -84,7 +84,7 @@ function byCodePoint(a: string, b: string): number {
     const x = left.next();
     const y = right.next();
     if (x.done || y.done) return x.done ? (y.done ? 0 : -1) : 1;
-    if (x.value !== y.value) return x.value.codePointAt(0)! - y.value.codePointAt(0)!;
+    if (x.value !== y.value) return (x.value.codePointAt(0) ?? 0) - (y.value.codePointAt(0) ?? 0);
   }
 }
 

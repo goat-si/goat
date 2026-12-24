@@ -31,6 +31,7 @@ export {
 export {
   ArtifactsFeedController,
   EMPTY_ARTIFACTS_FEED,
+  isOutdated as isArtifactLibraryOutdated,
   servesArtifactLibrary,
   artifactsScopeKey,
   type ArtifactListRequest,
