@@ -143,7 +143,7 @@ impl LiveActionPort for Bridge {
     fn may_send_page_text(&self, receiver: &str, linked: bool) -> bool {
         self.host.may_send_any_thread_to_id(receiver, linked)
     }
-    fn transfer_changes(&self) -> u64 {
+    fn transfer_changes(&self) -> (u64, usize) {
         self.host.workspace_data_changes()
     }
     async fn resolve(

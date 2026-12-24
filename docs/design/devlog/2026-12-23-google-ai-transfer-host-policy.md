@@ -217,9 +217,13 @@ so the marker would change nothing for them and was not built.
 - `decision.answer` marks the asking chat before the answer is checked for validity.
 - `bot.create`, `bot.update` and `connector.set_instructions` can carry text a person approved into other
   chats. They are not screened.
-- On an OpenAI Live Voice call the page itself answers the model's questions, also about chats of other
-  linked machines. This host does not know their marks, so it cannot refuse for them. Closing this needs a
-  change in `apps/web/src/voice`. Text for Codex is dropped in that case unless every app is allowed.
+- On an OpenAI Live Voice call the page itself sends titles, excerpts and recent messages, at the start, on
+  updates and as answers to the model. They can come from chats of other linked machines. This host does not
+  know their marks, so it cannot refuse for them. Closing this needs a change in `apps/web/src/voice`.
+- With another machine linked, a Codex voice call on the older protocol gets no text about chats unless
+  every app is allowed for Codex, also on hosts that never used Google.
+- A chat whose log cannot be read counts as holding data, so it blocks OpenAI voice calls too.
+- The host ends an OpenAI call by telling the page. It cannot cut the page's own connection.
 - A message proposed in a voice call and approved by the person does not mark the chat it goes to.
 - A cloud session's own account is not covered by consent. An agent in a chat with Google data cannot
   start one (`cloud.start` is refused). What a person types into a cloud session is not checked.
@@ -290,7 +294,8 @@ Merged with `goat2` at `6e566d5b856a2eff1b0b6cdc97b5883adae3a36e`. New here:
 - Continuation, closure check of the final diff (2026-12-25, same reviewer, at `40ae78d985`): FAIL, no P0.
   Both earlier P1 are closed. Two P1 in Live Voice, which no review had covered: text a page writes for
   Codex, and OpenAI calls that the page holds itself, could quote chats the host did not check. Both are
-  fixed, and the new tests failed without the check.
+  fixed, and the new tests failed without the check. Second check at `2bb0c1a61f`: PASS, no P0 or P1.
+  Fixed after it, from its P2 notes: a chat restored from a Hub during a call is looked at too.
 - Continuation, final diff (2026-12-25, another new reviewer, read only, at `843e3d0f3a`): FAIL, no P0 and
   two P1, both from a change made after the last pass that let memory keep the person's words from a chat
   with Google data. That change is taken back, and a test replies with a quoted answer.

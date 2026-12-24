@@ -213,8 +213,8 @@ impl LiveActionPort for TestPort {
         (self.pages.lock().unwrap()).push((receiver.to_owned(), linked));
         !self.page_refused.load(Ordering::SeqCst)
     }
-    fn transfer_changes(&self) -> u64 {
-        self.changes.load(Ordering::SeqCst)
+    fn transfer_changes(&self) -> (u64, usize) {
+        (self.changes.load(Ordering::SeqCst), 0)
     }
     async fn resolve(
         &self,

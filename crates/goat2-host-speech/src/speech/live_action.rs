@@ -171,9 +171,9 @@ pub trait LiveActionPort: Send + Sync {
     fn may_send_page_text(&self, _receiver: &str, _linked: bool) -> bool {
         false
     }
-    /// Counts what can change the answer of [Self::may_send_page_text] during a call.
-    fn transfer_changes(&self) -> u64 {
-        0
+    /// Differs once the answer of [Self::may_send_page_text] can have changed during a call.
+    fn transfer_changes(&self) -> (u64, usize) {
+        (0, 0)
     }
     async fn save_summary(
         &self,

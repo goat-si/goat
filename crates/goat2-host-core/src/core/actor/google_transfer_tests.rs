@@ -175,8 +175,14 @@ async fn a_vendor_gets_page_text_only_when_every_chat_may_go_there() {
     assert!(marked > before, "a call that was admitted looks again");
     consent(&r.host, "gmail", true);
     assert!(may());
-    assert!(r.host.workspace_data_changes() > marked);
+    let agreed = r.host.workspace_data_changes();
+    assert!(agreed > marked);
     thread(&r.host, "thr_drive", &["google-drive"], None);
+    assert_ne!(
+        r.host.workspace_data_changes(),
+        agreed,
+        "a chat can arrive with data"
+    );
     assert!(!may(), "consent for one app is not consent for another");
     r.host.shutdown().await;
 }

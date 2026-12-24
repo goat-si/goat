@@ -125,7 +125,7 @@ impl LiveActionPort for PhoneLivePort {
     fn may_send_page_text(&self, receiver: &str, linked: bool) -> bool {
         self.port.may_send_page_text(receiver, linked)
     }
-    fn transfer_changes(&self) -> u64 {
+    fn transfer_changes(&self) -> (u64, usize) {
         self.port.transfer_changes()
     }
     async fn resolve(

@@ -19,11 +19,11 @@ const LOOK_EVERY: Duration = Duration::from_secs(1);
 pub(super) struct PageCall {
     port: Arc<dyn LiveActionPort>,
     receiver: &'static str,
-    seen: u64,
+    seen: (u64, usize),
 }
 
 impl PageCall {
-    /// None when the vendor may not get every chat. The count is read first, so a change during the
+    /// None when the vendor may not get every chat. The counts are read first, so a change during the
     /// check is looked at again.
     pub(super) fn admit(port: Arc<dyn LiveActionPort>, receiver: &'static str) -> Option<Self> {
         let seen = port.transfer_changes();

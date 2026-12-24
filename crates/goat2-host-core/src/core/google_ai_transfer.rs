@@ -96,9 +96,11 @@ impl Host {
         })
     }
 
-    /// Counts what can change the answer of [Self::may_send_any_thread_to_id].
-    pub fn workspace_data_changes(&self) -> u64 {
-        (self.inner.mcp.connectors()).map_or(0, |svc| svc.transfer_consents.changes())
+    /// Differs once the answer of [Self::may_send_any_thread_to_id] can have changed. A chat restored
+    /// from a Hub brings its data without a change to note, so the number of chats counts too.
+    pub fn workspace_data_changes(&self) -> (u64, usize) {
+        let noted = (self.inner.mcp.connectors()).map_or(0, |svc| svc.transfer_consents.changes());
+        (noted, self.inner.store.card_count())
     }
 
     /// Forgets the consent for the apps of a server on a host whose sign-in store did not open.
