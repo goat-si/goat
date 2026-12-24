@@ -7,6 +7,16 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+mod sources;
+mod watches;
+pub use sources::{
+    ProactiveChannelAddedBy, ProactiveSourceKind, ProactiveSourcesSettings, ProactiveWatchedChannel,
+};
+pub use watches::{
+    MAX_PROACTIVE_WATCH_TERM_CHARS, MAX_PROACTIVE_WATCH_TERMS, MAX_PROACTIVE_WATCHES,
+    MAX_PROACTIVE_WEB_WATCHES, ProactiveItemWatch, ProactiveWatchKind, ProactiveWatchRule,
+};
+
 /// Default local wall-clock time for the Morning Briefing (`"08:30"`).
 pub const DEFAULT_MORNING_BRIEFING_TIME: &str = "08:30";
 /// Default daily proactive token/work budget.
@@ -23,6 +33,8 @@ pub const MIN_PROACTIVE_NUDGE_COOLDOWN_MINUTES: u16 = 5;
 pub const MAX_PROACTIVE_NUDGE_COOLDOWN_MINUTES: u16 = 1_440;
 /// Maximum opt-in channel IDs per messenger platform.
 pub const MAX_PROACTIVE_CHANNEL_IDS: usize = 50;
+/// Maximum remembered removals across both messenger platforms.
+pub const MAX_PROACTIVE_REMOVED_CHANNELS: usize = 200;
 /// Maximum muted repo, project, or channel entries per list.
 pub const MAX_PROACTIVE_MUTED_ENTRIES: usize = 200;
 
@@ -41,52 +53,20 @@ pub enum ProactiveLevel {
     Proactive,
 }
 
-/// Supported incremental activity sources.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+/// Where a proactive briefing appears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum ProactiveSourceKind {
-    Threads,
-    Github,
-    Slack,
-    Discord,
+pub enum ProactiveDeliveryMode {
+    /// A message in the main bot chat, with the structured card for its sources.
+    #[default]
+    ChatAndCard,
+    /// The structured card alone.
+    CardOnly,
 }
 
-/// Per-source opt-in toggles and explicit channel allowlists.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ProactiveSourcesSettings {
-    /// Harvest incremental thread completions, failures, and needs-you deltas per project.
-    #[serde(default = "default_true")]
-    pub threads_enabled: bool,
-    /// Harvest incremental GitHub PR, CI check, review, and assigned issue momentum per active project.
-    #[serde(default = "default_true")]
-    pub github_enabled: bool,
-    /// Opt-in passive read-only context sweep for listed Slack channels (default false).
-    #[serde(default)]
-    pub slack_enabled: bool,
-    /// Explicitly opted-in Slack channel IDs for passive read-only sweep (never auto-replies).
-    #[serde(default)]
-    #[schemars(length(max = 50))]
-    pub slack_channel_ids: Vec<String>,
-    /// Opt-in passive read-only context sweep for listed Discord channels (default false).
-    #[serde(default)]
-    pub discord_enabled: bool,
-    /// Explicitly opted-in Discord channel snowflake IDs for passive read-only sweep (never auto-replies).
-    #[serde(default)]
-    #[schemars(length(max = 50))]
-    pub discord_channel_ids: Vec<String>,
-}
-
-impl Default for ProactiveSourcesSettings {
-    fn default() -> Self {
-        Self {
-            threads_enabled: true,
-            github_enabled: true,
-            slack_enabled: false,
-            slack_channel_ids: Vec::new(),
-            discord_enabled: false,
-            discord_channel_ids: Vec::new(),
-        }
+impl ProactiveDeliveryMode {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -95,9 +75,13 @@ impl Default for ProactiveSourcesSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProactiveBotSettings {
-    /// Master opt-in switch (default false: zero background work until the person opts in).
-    #[serde(default)]
+    /// Master switch (default true). Off means no background work, no database and no model call.
+    #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Where a briefing appears. Left off the wire at its default.
+    #[serde(default, skip_serializing_if = "ProactiveDeliveryMode::is_default")]
+    #[ts(optional, as = "Option<ProactiveDeliveryMode>")]
+    pub delivery_mode: ProactiveDeliveryMode,
     /// Proactivity dial (`off` | `briefings_only` | `balanced` | `proactive`).
     #[serde(default)]
     pub proactivity_level: ProactiveLevel,
@@ -151,7 +135,8 @@ pub struct ProactiveBotSettings {
 impl Default for ProactiveBotSettings {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
+            delivery_mode: ProactiveDeliveryMode::ChatAndCard,
             proactivity_level: ProactiveLevel::Balanced,
             morning_briefing_enabled: true,
             morning_briefing_time: default_morning_briefing_time(),
@@ -192,6 +177,7 @@ impl ProactiveBotSettings {
             dedup_trimmed(self.sources.slack_channel_ids, MAX_PROACTIVE_CHANNEL_IDS);
         self.sources.discord_channel_ids =
             dedup_trimmed(self.sources.discord_channel_ids, MAX_PROACTIVE_CHANNEL_IDS);
+        self.sources.settle_channels();
         self.muted_repos = dedup_trimmed(self.muted_repos, MAX_PROACTIVE_MUTED_ENTRIES);
         self.muted_channels = dedup_trimmed(self.muted_channels, MAX_PROACTIVE_MUTED_ENTRIES);
         self.muted_projects = dedup_trimmed(self.muted_projects, MAX_PROACTIVE_MUTED_ENTRIES);
@@ -204,6 +190,57 @@ impl ProactiveBotSettings {
             MAX_PROACTIVE_NUDGE_COOLDOWN_MINUTES,
         );
         self
+    }
+
+    /// These settings as the next state after `before`. A client sends the whole object and may not
+    /// know every field, so details it left out stay, a channel that left a list is remembered as
+    /// removed, and a changed list or a source switched off counts as a choice. The watch rules always stay
+    /// as they were: they change one by one, never with a whole, possibly old, object.
+    pub fn following(self, before: &Self) -> Self {
+        let mut next = self.normalized();
+        let was = &before.sources;
+        let mut removed = was.removed_channels.clone();
+        removed.append(&mut next.sources.removed_channels);
+        let mut chosen = was.channels_chosen.clone();
+        chosen.append(&mut next.sources.channels_chosen);
+        for source in ProactiveSourceKind::CHANNEL_SOURCES {
+            let gone: Vec<String> = was
+                .channel_ids(source)
+                .iter()
+                .filter(|id| !next.sources.lists(source, id))
+                .filter_map(|id| source.channel_key(id))
+                .collect();
+            let came = next
+                .sources
+                .channel_ids(source)
+                .iter()
+                .any(|id| !was.lists(source, id));
+            let stopped = was.is_on(source) && !next.sources.is_on(source);
+            if came || !gone.is_empty() || stopped {
+                chosen.push(source);
+            }
+            if stopped {
+                removed.extend(source.channel_key(""));
+            }
+            // Removed again counts as the newest removal.
+            removed.retain(|key| !gone.contains(key));
+            removed.extend(gone);
+        }
+        next.sources.removed_channels = removed;
+        next.sources.channels_chosen = chosen;
+        next.sources.channels.extend(was.channels.iter().cloned());
+        next.sources.settle_channels();
+        next.sources.watches = was.watches.clone();
+        next
+    }
+
+    /// Whether a Slack or Discord channel is read now: listed, its source on, and not muted.
+    pub fn reads_channel(&self, source: ProactiveSourceKind, id: &str) -> bool {
+        self.sources.is_on(source)
+            && self.sources.lists(source, id)
+            && source
+                .channel_key(id)
+                .is_some_and(|key| !self.muted_channels.contains(&key))
     }
 
     /// Strict validation for explicit user updates.
@@ -400,6 +437,10 @@ pub struct ProactiveBriefingItem {
     pub draft_id: Option<String>,
     /// Short explanation shown in the Provenance Drawer ("Why this surfaced").
     pub why_surfaced: String,
+    /// The watch rule that found it, when only a rule did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub watch: Option<ProactiveItemWatch>,
 }
 
 /// Transparent receipt explaining why a briefing fired and what it covered.
@@ -582,6 +623,27 @@ pub enum ProactiveAction {
         source_id: String,
         muted: bool,
     },
+    /// Starts to look out for words in the watched channels, or for news at a web address.
+    AddWatch {
+        #[serde(default)]
+        terms: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        url: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(optional, as = "Option<Vec<String>>")]
+        channels: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional, type = "number")]
+        expires_at_ms: Option<i64>,
+    },
+    SetWatchMuted {
+        watch_id: String,
+        muted: bool,
+    },
+    RemoveWatch {
+        watch_id: String,
+    },
     PrepareDraftSend {
         draft_id: String,
     },
@@ -651,6 +713,21 @@ impl fmt::Debug for ProactiveAction {
                 .field("source_id", source_id)
                 .field("muted", muted)
                 .finish(),
+            // What a person watches is theirs: no words or address in a log.
+            Self::AddWatch { terms, url, .. } => f
+                .debug_struct("AddWatch")
+                .field("terms", &terms.len())
+                .field("web", &url.is_some())
+                .finish_non_exhaustive(),
+            Self::SetWatchMuted { watch_id, muted } => f
+                .debug_struct("SetWatchMuted")
+                .field("watch_id", watch_id)
+                .field("muted", muted)
+                .finish(),
+            Self::RemoveWatch { watch_id } => f
+                .debug_struct("RemoveWatch")
+                .field("watch_id", watch_id)
+                .finish(),
             Self::PrepareDraftSend { draft_id } => f
                 .debug_struct("PrepareDraftSend")
                 .field("draft_id", draft_id)
@@ -717,9 +794,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_settings_are_quiet_and_opt_in() {
+    fn default_settings_are_on_with_channels_opt_in() {
         let cfg = ProactiveBotSettings::default();
-        assert!(!cfg.enabled);
+        assert!(cfg.enabled);
+        assert_eq!(cfg.proactivity_level, ProactiveLevel::Balanced);
+        let wire = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(wire["enabled"], true);
+        assert!(wire.get("deliveryMode").is_none());
+        let absent: ProactiveBotSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(absent, cfg);
+        let off: ProactiveBotSettings = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
+        assert!(!off.enabled);
         assert!(!cfg.sources.slack_enabled);
         assert!(!cfg.sources.discord_enabled);
         assert!(cfg.sources.slack_channel_ids.is_empty());

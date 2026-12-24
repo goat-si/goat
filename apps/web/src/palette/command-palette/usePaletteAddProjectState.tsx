@@ -1,5 +1,5 @@
 // GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
-import { getCloneDirectoryLeafName, getAddProjectInitialQuery } from "@goat2/client-runtime/operations/projects";
+import { getCloneDirectoryLeafName, getAddProjectInitialQuery } from "@goat2/client/runtime/operations/projects";
 import { canCreateProjectInEnvironment } from "@goat2/client/connection-phase";
 import { connectionStatusText } from "../../lib/environmentConnection.ts";
 import { getFilesystemBrowsePath } from "../../lib/filesystemBrowse.ts";
@@ -19,7 +19,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { sourceControlEnvironment } from "../../state/sourceControl";
 import { useNewProject } from "../../hooks/useNewProject";
-import { useProjectPin } from "../../hooks/useProjectGroupUpdate";
+import { useProjectPin } from "../useProjectGroupUpdate";
 import { resolveThreadActionProjectRef } from "../../lib/chatThreadActions";
 import {
   type CommandPaletteActionItem,
@@ -34,7 +34,7 @@ import {
   useEnvironmentLookups,
   useSortedProjectGroups,
 } from "../../components/CommandPaletteLookups";
-import { pickableProjectGroups } from "@goat2/client-runtime/state/project-grouping";
+import { pickableProjectGroups } from "@goat2/client/runtime/state/projectGrouping";
 import { buildSidebarProjectPickerEntries } from "../../sidebarProjectGrouping";
 import type { PaletteSessionBag } from "./usePaletteSession";
 

@@ -431,11 +431,11 @@ pub struct HostSettings {
     #[schemars(with = "DirectMode")]
     pub direct_mode: Option<DirectMode>,
     /// Labs: which Pen implementation this host runs (Phase 4a-1, docs/design/devlog/
-    /// 2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Go goat2-pen (the default, not written) or the opt-in
-    /// Rust goat2-pen-rust. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a
+    /// 2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Rust goat2-pen-rust (the default since Phase 4b, not
+    /// written) or, opted out, Go goat2-pen. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a
     /// change takes effect at the next start (`host_status.penImpl` says what runs). A person's setting, changed only
     /// by the local UI's `update_settings`; no agent surface and no phone sets it.
-    #[serde(default, skip_serializing_if = "crate::PenImplChoice::is_go")]
+    #[serde(default, skip_serializing_if = "crate::PenImplChoice::is_rust")]
     #[ts(as = "Option<crate::PenImplChoice>", optional)]
     pub pen_impl: crate::PenImplChoice,
     /// Provider CLIs and OpenCodex update on their own while this machine is idle (S2; GOAT 1
@@ -644,6 +644,67 @@ pub struct HostSettings {
     #[ts(as = "Option<Vec<String>>", optional)]
     #[schemars(length(max = 128))]
     pub allowed_model_providers: Vec<String>,
+    /// The account (provider instance id) each driver uses when a new session names none. A person's setting.
+    /// This and the account settings below are left out of the JSON at their defaults.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::account_settings::defaults_file"
+    )]
+    #[ts(as = "Option<BTreeMap<String, String>>", optional)]
+    pub driver_default_accounts: BTreeMap<String, String>,
+    /// Per driver, the order its other accounts are tried in when the default cannot take work.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::account_settings::lists_file"
+    )]
+    #[ts(as = "Option<BTreeMap<String, Vec<String>>>", optional)]
+    pub provider_account_order: BTreeMap<String, Vec<String>>,
+    /// Per driver, the accounts a person paused: never chosen for a session that names no account.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::account_settings::lists_file"
+    )]
+    #[ts(as = "Option<BTreeMap<String, Vec<String>>>", optional)]
+    pub paused_accounts: BTreeMap<String, Vec<String>>,
+    /// Let new work that names no account pass over accounts whose limits are used up. Off, it stops at the first
+    /// of them and is refused until the limit ends; signed-out and paused accounts are passed over either way.
+    /// Default true (owner 2026-12-23).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub automatic_account_switching: bool,
+    /// Never choose an account that signs in with an API key in place of a closed one, since it bills per
+    /// use. Default true.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub exclude_api_keys_from_auto_switch: bool,
+    /// Let Codex go on with paid credits after the plan's own limits are used up. Default false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub codex_allow_extra_credits: bool,
+    /// What running sessions do when a person switches their driver's account; absent while not chosen.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::account_settings::policy_file"
+    )]
+    #[ts(optional)]
+    pub running_session_switch_policy: Option<crate::RunningSessionSwitchPolicy>,
+    /// Let GOAT read Claude usage with the account's own sign-in when a person asks for it. Default false.
+    #[serde(
+        default,
+        rename = "claudeOAuthUsageChecks",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    #[ts(as = "Option<bool>", optional)]
+    pub claude_oauth_usage_checks: bool,
+    /// The https address senders on the internet use to reach this host's webhooks, shown in webhook addresses
+    /// ([crate::public_webhook_base_url]). None: not set. A person's setting; the host never connects to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub public_webhook_base_url: Option<String>,
 }
 
 fn default_goat_bot_alerts() -> GoatBotAlerts {
@@ -771,8 +832,9 @@ impl Default for HostSettings {
             hub_standby_replication: false,
             hub_standby_machines: Vec::new(),
             lan_connections: None,
+            public_webhook_base_url: None,
             direct_mode: None,
-            pen_impl: crate::PenImplChoice::Go,
+            pen_impl: crate::PenImplChoice::Rust,
             automatic_runtime_updates: true,
             automatic_server_updates: true,
             computer_use_enabled: true,
@@ -806,6 +868,14 @@ impl Default for HostSettings {
             notifications: crate::HostNotificationSettings::default(),
             proactive_bot: crate::ProactiveBotSettings::default(),
             allowed_model_providers: Vec::new(),
+            driver_default_accounts: BTreeMap::new(),
+            provider_account_order: BTreeMap::new(),
+            paused_accounts: BTreeMap::new(),
+            automatic_account_switching: true,
+            exclude_api_keys_from_auto_switch: true,
+            codex_allow_extra_credits: false,
+            running_session_switch_policy: None,
+            claude_oauth_usage_checks: false,
         }
     }
 }
@@ -970,6 +1040,27 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
             deserialize_with = "crate::allowed_model_providers::deserialize"
         )]
         allowed_model_providers: Vec<String>,
+        #[serde(default, deserialize_with = "crate::account_settings::defaults_file")]
+        driver_default_accounts: BTreeMap<String, String>,
+        #[serde(default, deserialize_with = "crate::account_settings::lists_file")]
+        provider_account_order: BTreeMap<String, Vec<String>>,
+        #[serde(default, deserialize_with = "crate::account_settings::lists_file")]
+        paused_accounts: BTreeMap<String, Vec<String>>,
+        #[serde(default = "default_true")]
+        automatic_account_switching: bool,
+        #[serde(default = "default_true")]
+        exclude_api_keys_from_auto_switch: bool,
+        #[serde(default)]
+        codex_allow_extra_credits: bool,
+        #[serde(default, deserialize_with = "crate::account_settings::policy_file")]
+        running_session_switch_policy: Option<crate::RunningSessionSwitchPolicy>,
+        #[serde(default, rename = "claudeOAuthUsageChecks")]
+        claude_oauth_usage_checks: bool,
+        #[serde(
+            default,
+            deserialize_with = "crate::public_webhook_base_url::deserialize_file"
+        )]
+        public_webhook_base_url: Option<String>,
     }
     let f = FileSettings::deserialize(d)?;
     Ok(HostSettings {
@@ -1035,6 +1126,15 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         notifications: f.notifications.normalized(),
         proactive_bot: f.proactive_bot.normalized(),
         allowed_model_providers: f.allowed_model_providers,
+        driver_default_accounts: f.driver_default_accounts,
+        provider_account_order: f.provider_account_order,
+        paused_accounts: f.paused_accounts,
+        automatic_account_switching: f.automatic_account_switching,
+        exclude_api_keys_from_auto_switch: f.exclude_api_keys_from_auto_switch,
+        codex_allow_extra_credits: f.codex_allow_extra_credits,
+        running_session_switch_policy: f.running_session_switch_policy,
+        claude_oauth_usage_checks: f.claude_oauth_usage_checks,
+        public_webhook_base_url: f.public_webhook_base_url,
     })
 }
 

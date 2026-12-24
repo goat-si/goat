@@ -125,7 +125,8 @@ func (d *Daemon) queueRequestWithQR(card *mesh.Card, c mesh.Claim, deviceOS, obs
 		ApproverNodeID:     d.nodeID,
 		AcctGen:            d.acctGenAtomic.Load(),
 	}
-	if err := d.pending.addWithQR(p, now, true); err != nil {
+	p, err = d.pending.addWithQR(p, now, true)
+	if err != nil {
 		return mesh.QueuedQR{}, err
 	}
 	d.opt.Logf("queued %s (%s, %s); approve with: goat2-pen approve '%s'", p.Name, p.Email, fp, fp)
@@ -219,7 +220,7 @@ func (d *Daemon) inspectAccountQR(req Request) (AccountQRInspectResult, error) {
 		b.mu.Unlock()
 		return AccountQRInspectResult{}, errors.New("qr_challenge_not_found")
 	}
-	if until, denied := b.denied[p.SignPub]; denied && nowMs < until {
+	if b.deniedUntilLocked(p.SignPub, now) != 0 {
 		b.mu.Unlock()
 		return AccountQRInspectResult{}, errors.New("device_denied")
 	}
@@ -382,7 +383,7 @@ func (d *Daemon) approveAccountQR(ctx context.Context, req Request) (ApproveResu
 		return ApproveResult{}, errors.New("qr_challenge_not_found")
 	}
 	p := b.list[idx]
-	if until, denied := b.denied[p.SignPub]; denied && nowMs < until {
+	if b.deniedUntilLocked(p.SignPub, now) != 0 {
 		b.mu.Unlock()
 		d.acctSave.Unlock()
 		return ApproveResult{}, errors.New("device_denied")

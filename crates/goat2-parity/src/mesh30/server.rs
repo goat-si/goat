@@ -775,7 +775,9 @@ fn handle_text(
                 old.abort();
             }
         }
-        ClientFrame::Pong { .. } | ClientFrame::ResyncItem { .. } => {}
+        ClientFrame::Pong { .. }
+        | ClientFrame::ClientPing { .. }
+        | ClientFrame::ResyncItem { .. } => {}
         _ => {
             // Every other stream subscription is counted (PRD perf.md #14: no unneeded stream
             // re-subscription of any kind), then refused like the rest.

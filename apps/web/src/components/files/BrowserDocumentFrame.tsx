@@ -57,7 +57,7 @@ import {
 } from "~/browser/openEnvironmentUrl";
 import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
 import { shortcutConflictKey } from "~/keybindings";
-import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
+import { useOpenChangeRequestLink } from "~/forge/openPullRequestLink";
 import { useLatestRef } from "~/lib/useLatest";
 import { readLocalApi } from "~/localApi";
 import { useWebT } from "~/timeline/webI18n";

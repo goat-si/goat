@@ -63,6 +63,10 @@ public struct NewTaskBranchScreen: View {
                     checkoutProgressRow
                 }
 
+                if let name = model.creatableBranchName {
+                    NewTaskCreateBranchRow(name: name, isBusy: model.isCheckingOut) { create() }
+                }
+
                 if let emptyState = model.emptyState {
                     emptyStateView(emptyState)
                 } else {
@@ -77,7 +81,7 @@ public struct NewTaskBranchScreen: View {
                                 .font(GoatTokens.Typography.caption)
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .multilineTextAlignment(.center)
-                            GoatSecondaryButton("Try again") {
+                            GoatSecondaryButton(GoatL10n.sourceText("Try again")) {
                                 Task { await model.loadNextPage() }
                             }
                         }
@@ -125,16 +129,16 @@ public struct NewTaskBranchScreen: View {
             guard isScreenVisible, let newError, !newError.isEmpty else { return }
             checkoutErrorAlert = newError
         }
-        .alert("Could not switch branch", isPresented: checkoutAlertPresented) {
-            Button("OK", role: .cancel) {
+        .alert(GoatL10n.sourceText("Could not switch branch"), isPresented: checkoutAlertPresented) {
+            Button(GoatL10n.sourceText("OK"), role: .cancel) {
                 checkoutErrorAlert = nil
             }
         } message: {
-            Text(checkoutErrorAlert ?? "The branch could not be checked out.")
+            Text(checkoutErrorAlert ?? GoatL10n.sourceText("The branch could not be checked out."))
         }
         // RN "{machine} stays on its branch" (NewTaskContextPickerScreens.tsx:402-418) and other flow alerts.
         .alert(flow.alert?.title ?? "", isPresented: Binding(get: { flow.alert != nil }, set: { if !$0 { flow.alert = nil } })) {
-            Button("OK", role: .cancel) { flow.alert = nil }
+            Button(GoatL10n.sourceText("OK"), role: .cancel) { flow.alert = nil }
         } message: {
             if let message = flow.alert?.message { Text(message) }
         }
@@ -152,9 +156,9 @@ public struct NewTaskBranchScreen: View {
                 .accessibilityHidden(true)
 
             TextField(
-                "Find a branch",
+                GoatL10n.sourceText("Find a branch"),
                 text: queryBinding,
-                prompt: Text("Find a branch")
+                prompt: Text(GoatL10n.sourceText("Find a branch"))
                     .foregroundStyle(style.placeholder.color)
             )
             .font(GoatTokens.Typography.body)
@@ -167,7 +171,7 @@ public struct NewTaskBranchScreen: View {
             .tint(palette.focus.color)
             .focused($isSearchFocused)
             .disabled(model.isCheckingOut)
-            .accessibilityLabel("Find a branch")
+            .accessibilityLabel(GoatL10n.sourceText("Find a branch"))
             .frame(maxWidth: .infinity, minHeight: GoatChromeMetrics.minimumTouchTarget, alignment: .leading)
 
             if showsClear && !model.isCheckingOut {
@@ -181,7 +185,7 @@ public struct NewTaskBranchScreen: View {
                         .goatMinTouchTarget()
                 }
                 .buttonStyle(GoatPlainChromeButtonStyle())
-                .accessibilityLabel("Clear branch search")
+                .accessibilityLabel(GoatL10n.sourceText("Clear branch search"))
             }
         }
         .padding(.leading, 14)
@@ -208,7 +212,7 @@ public struct NewTaskBranchScreen: View {
 
     private var startFromRemoteCard: some View {
         Toggle(isOn: startFromOriginBinding) {
-            Text("Start from remote")
+            Text(GoatL10n.sourceText("Start from remote"))
                 .font(GoatTokens.Typography.rowTitle)
                 .foregroundStyle(palette.foreground.color)
         }
@@ -223,9 +227,9 @@ public struct NewTaskBranchScreen: View {
 
     private var checkoutProgressRow: some View {
         let label: String = if let branchName = model.checkingOutBranchName, !branchName.isEmpty {
-            "Switching to \(branchName)…"
+            GoatL10n.sourceText("Switching to \(branchName)…")
         } else {
-            "Switching branch…"
+            GoatL10n.sourceText("Switching branch…")
         }
         return HStack(spacing: 12) {
             ProgressView()
@@ -330,7 +334,7 @@ public struct NewTaskBranchScreen: View {
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)
             if state.showsRetryButton {
-                GoatSecondaryButton("Try again") {
+                GoatSecondaryButton(GoatL10n.sourceText("Try again")) {
                     Task { await model.retry() }
                 }
             }
@@ -342,6 +346,14 @@ public struct NewTaskBranchScreen: View {
 
     // MARK: - Selection
 
+    private func create() {
+        guard !model.isCheckingOut else { return }
+        haptics?.selectionTick()
+        Task {
+            if await model.createBranch(), isScreenVisible { onBack() }
+        }
+    }
+
     private func select(_ branch: NewTaskBranchRef) {
         guard !model.isCheckingOut else { return }
         haptics?.selectionTick()
@@ -352,7 +364,7 @@ public struct NewTaskBranchScreen: View {
                 onBack()
             } else if let draftId = model.resolvedDraftId,
                       let error = flow.checkoutErrors[draftId] {
-                checkoutErrorAlert = error.isEmpty ? "The branch could not be checked out." : error
+                checkoutErrorAlert = error.isEmpty ? GoatL10n.sourceText("The branch could not be checked out.") : error
             }
         }
     }

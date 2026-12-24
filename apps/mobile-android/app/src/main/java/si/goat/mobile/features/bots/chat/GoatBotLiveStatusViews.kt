@@ -96,6 +96,12 @@ object GoatBotLiveStatusResolver {
         return byKey.values.toList()
     }
 
+    fun waitsOnPerson(snapshot: GoatBotFullSnapshot, closedApprovalIds: Set<String>): Boolean =
+        snapshot.turnsWaitingInChatCount > 0 || snapshot.entries.any { entry ->
+            (entry is GoatBotEntry.Approval && entry.request.requestId !in closedApprovalIds) ||
+                (entry is GoatBotEntry.Bot && entry.isQuestionOpen)
+        }
+
     fun deriveStatus(state: GoatBotFullUiState): GoatBotLiveStatus? {
         val snap = state.snapshot ?: return null
         if (!snap.isOnline ||
@@ -105,12 +111,7 @@ object GoatBotLiveStatusResolver {
         ) {
             return null
         }
-        val waitingOnPerson = snap.turnsWaitingInChatCount > 0 ||
-            snap.entries.any { entry ->
-                (entry is GoatBotEntry.Approval && entry.request.requestId !in state.closedApprovalIds) ||
-                    (entry is GoatBotEntry.Bot && entry.isQuestionOpen)
-            }
-        if (waitingOnPerson) return null
+        if (waitsOnPerson(snap, state.closedApprovalIds)) return null
 
         val hasStreaming = state.extractStreamingEntry() != null
         val hasActiveRun = !snap.activeRunId.isNullOrBlank() || hasStreaming

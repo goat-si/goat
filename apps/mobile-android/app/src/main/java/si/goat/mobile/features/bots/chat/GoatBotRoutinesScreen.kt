@@ -303,7 +303,8 @@ private fun GoatBotRoutineCardBlock(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         RoutineManagement(snapshot, edits)
-        if (total == 0) Text(GoatBotEmptyCopy.ROUTINES_EMPTY, color = colors.foregroundMuted)
+        snapshot.routinesError?.let { RoutineListError(it, viewModel::load) }
+        if (total == 0 && snapshot.routinesKnown) Text(GoatBotEmptyCopy.ROUTINES_EMPTY, color = colors.foregroundMuted)
         // Inside the open Home sheet the error alerts over the sheet (homeSheetAlert), so it is not drawn twice.
         state.actionErrorMessage?.takeIf { state.homeSheetAlert() == null }?.let { actionError ->
             Text(
@@ -367,6 +368,21 @@ private fun GoatBotRoutineCardBlock(
                     style = MaterialTheme.typography.labelLarge,
                 )
             }
+        }
+    }
+}
+
+/** The list could not be read. Routines shown under it are the last ones that were. */
+@Composable
+private fun RoutineListError(detail: String, onRetry: () -> Unit) {
+    val colors = GoatTheme.colors
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.b22_bot_routines_failed), style = MaterialTheme.typography.bodyMedium, color = colors.danger)
+            if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+        }
+        TextButton(onClick = onRetry, modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget)) {
+            Text(stringResource(R.string.bot_roster_retry), style = MaterialTheme.typography.labelLarge, color = colors.foreground)
         }
     }
 }

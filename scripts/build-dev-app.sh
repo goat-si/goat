@@ -842,7 +842,7 @@ else
   echo "==> checks: test suites skipped (fast Dev build; --with-tests runs typecheck, cargo test --workspace and FSEvents)"
 fi
 
-echo "==> goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell (cargo build --release)"
+echo "==> goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell, goat2-sandbox-exec (cargo build --release)"
 # GOAT2_BUILD_VERSION stamps release builds to the exact release tag (matching `latest` for
 # `goat2-host update` remote staging). Local Dev builds leave it empty so `server::version()`
 # keeps `0.0.0+<sha12>` via GOAT2_BUILD_COMMIT (lane R-L, PRD /lifecycle).
@@ -855,7 +855,7 @@ export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
 # Keep strip explicit here. With just the opt-level override, Cargo 1.95
 # left the full symbol table in both executables on the release Mac.
 GOAT2_BUILD_VERSION="$BUILD_VERSION_ENV" GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked \
-  -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell \
+  -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell -p goat2-sandbox \
   --config 'profile.release.package.goat2-host.opt-level="s"' \
   --config 'profile.release.package.goat2-host.strip="symbols"'
 HOST_BIN="$REPO/target/release/goat2-host"
@@ -867,6 +867,9 @@ BRIDGE_BIN="$REPO/target/release/goat2-acp-mcp-bridge"
 # Lane P3-S: the per-thread screen-cell child (goat_screen_run); the host resolves it beside goat2-host
 # and answers "screen runtime unavailable" without it. Same cargo profile as the host.
 SCREEN_CELL_BIN="$REPO/target/release/goat2-screen-cell"
+# The sandbox launcher that starts agents behind the Vault fence; the host looks for it in its own folder.
+SANDBOX_BIN="$REPO/target/release/goat2-sandbox-exec"
+[[ -f "$SANDBOX_BIN" && ! -L "$SANDBOX_BIN" ]] || { echo "goat2-sandbox-exec is missing at $SANDBOX_BIN: not building $APP_NAME" >&2; exit 1; }
 # Pen 2: Nightly and Stable ship the Release Pen node goat2-pen beside goat2-host (Contents/Resources/bin), where
 # goat2-host looks for it first (crates/goat2-host-mesh/src/pen_links.rs). The release workflow builds it with
 # scripts/release/build-pen.sh and passes its path in GOAT2_PEN_BIN; otherwise this build makes it the same way,
@@ -884,8 +887,8 @@ if [[ "$CHANNEL" != "dev" ]]; then
   fi
   [[ -f "$PEN_BIN" && ! -L "$PEN_BIN" ]] || { echo "goat2-pen is missing at $PEN_BIN: not building $APP_NAME" >&2; exit 1; }
 fi
-# Pen 2, Rust (Phase 4a-2): Nightly and Stable also ship goat2-pen-rust beside goat2-pen. goat2-host runs it only when
-# GOAT_PEN_IMPL=rust or the Labs switch selects Rust; Go stays the default. The release workflow builds it with
+# Pen 2, Rust (Phase 4a-2): Nightly and Stable also ship goat2-pen-rust beside goat2-pen. goat2-host runs it by
+# default (Phase 4b); Go is the opt-out and the automatic fallback. The release workflow builds it with
 # scripts/release/build-pen-rust.sh and passes its path in GOAT2_PEN_RUST_BIN; otherwise this build makes it the same way,
 # stamped with the app version (an unstamped build says `pen dev` and is refused below). Dev bundles neither.
 PEN_RUST_BIN=""
@@ -1049,9 +1052,9 @@ plist_set NSCalendarsFullAccessUsageDescription "Commands you run in GOAT 2 may 
 plist_set NSCalendarsWriteOnlyAccessUsageDescription "Commands you run in GOAT 2 may need to add events to your calendars." "$INFO"
 plist_set NSMicrophoneUsageDescription "GOAT 2 uses this Mac's microphone for commands run by terminals and coding agents. After you allow access, those commands can record without asking again." "$INFO"
 plist_set LSMinimumSystemVersion "13.5" "$INFO"
-# Lifted from v1 scripts/mac-after-pack.ts:27-32: Electron's default Info.plist declares camera usage,
-# which GOAT never claims (verified by scripts/release/verify-release-artifacts.ts).
-plist "Delete :NSCameraUsageDescription" "$INFO" 2>/dev/null || true
+# macOS shows an iPhone or iPad on USB (iOS and iPadOS 17 to 26) as a camera, and charges the capture tool the host
+# starts to this app. The last sentence is as true here as for the microphone: the grant covers those commands too.
+plist_set NSCameraUsageDescription "GOAT 2 uses camera access to show the screen of an iPhone or iPad connected by USB (iOS or iPadOS 17 to 26). After you allow access, commands run by terminals and coding agents can also use the camera without asking again." "$INFO"
 # Links to the app's own origin (goat2-dev://app/..., goat2-nightly://app/..., or goat2://app/...) open in this app (apps/desktop/src/main.ts).
 plist "Delete :CFBundleURLTypes" "$INFO" 2>/dev/null || true
 plist "Add :CFBundleURLTypes array" "$INFO"
@@ -1114,6 +1117,7 @@ cp "$HOST_BIN" "$RES/bin/goat2-host"
 cp "$CLI_BIN" "$RES/bin/goat2"
 cp "$BRIDGE_BIN" "$RES/bin/goat2-acp-mcp-bridge"
 cp "$SCREEN_CELL_BIN" "$RES/bin/goat2-screen-cell"
+install -m 755 "$SANDBOX_BIN" "$RES/bin/goat2-sandbox-exec"
 if [[ -n "$PEN_BIN" ]]; then
   # Before signing: sign-macos-ad-hoc.ts signs every Contents/Resources/bin file with the app's identity, hardened
   # runtime and a timestamp, and the app's seal (then notarization) covers it.
@@ -1173,7 +1177,7 @@ elif [[ $RELEASE_KEY_REQUIRED == 1 ]]; then
   exit 1
 fi
 
-echo "==> Stage 1: macOS pre-signing (@electron/osx-sign + goat2-host, ${SIGN_IDENTITY_ARG:-release Developer ID auto}, 4-plist minimal entitlements)"
+echo "==> Stage 1: macOS pre-signing (@electron/osx-sign + goat2-host, ${SIGN_IDENTITY_ARG:-release Developer ID auto}, 5-plist minimal entitlements)"
 SIGN_APP_ARGS=("$APP")
 if [[ "$SIGN_IDENTITY_ARG" == "-" ]]; then
   SIGN_APP_ARGS+=(--ad-hoc)
@@ -1268,8 +1272,8 @@ if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$CLI_TEAM" != "$APP_TEAM" ]
   echo "goat2 TeamIdentifier '$CLI_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2
   exit 1
 fi
-# Both Pen 2 nodes: signed by the app's team, with hardened runtime on Nightly and Stable.
-for PEN_NAME in ${PEN_BIN:+goat2-pen} ${PEN_RUST_BIN:+goat2-pen-rust}; do
+# Both Pen 2 nodes and the sandbox launcher: signed by the app's team, with hardened runtime on Nightly and Stable.
+for PEN_NAME in ${PEN_BIN:+goat2-pen} ${PEN_RUST_BIN:+goat2-pen-rust} goat2-sandbox-exec; do
   codesign --verify --strict "$RES/bin/$PEN_NAME"
   PEN_SIG="$(codesign -dvvv "$RES/bin/$PEN_NAME" 2>&1)"
   PEN_TEAM="$(printf '%s\n' "$PEN_SIG" | sed -n 's/^TeamIdentifier=//p')"
@@ -1283,7 +1287,7 @@ for PEN_NAME in ${PEN_BIN:+goat2-pen} ${PEN_RUST_BIN:+goat2-pen-rust}; do
   fi
 done
 
-echo "==> verifying Electron fuses, ASAR integrity, and 4-plist minimal entitlements"
+echo "==> verifying Electron fuses, ASAR integrity, and 5-plist minimal entitlements"
 VERIFY_FUSES_ARGS=(--app "$APP")
 [[ "$GOAT2_DEV_INSPECT" == "1" ]] && VERIFY_FUSES_ARGS+=(--allow-dev-inspect)
 node scripts/verify-electron-fuses.ts "${VERIFY_FUSES_ARGS[@]}"
@@ -1341,6 +1345,10 @@ node -e '
 BRIDGE_CHECK="$(env -i "$RES/bin/goat2-acp-mcp-bridge" </dev/null 2>&1 || true)"
 [[ "$BRIDGE_CHECK" == *"requires GOAT_ACP_MCP_ENDPOINT"* ]] \
   || { echo "the bundled goat2-acp-mcp-bridge does not run: not installing $APP_NAME" >&2; exit 1; }
+# Without a policy the sandbox launcher refuses with its own name in front: proof the signed copy runs.
+SANDBOX_CHECK="$(env -i "$RES/bin/goat2-sandbox-exec" 2>&1 || true)"
+[[ "$SANDBOX_CHECK" == "goat2-sandbox-exec: "* ]] \
+  || { echo "the bundled goat2-sandbox-exec does not run: not installing $APP_NAME" >&2; exit 1; }
 # The signed bundle's hc must run and be exactly the pinned version.
 HC_CHECK="$(env -i "$RES/bin/hc" --version 2>&1 || true)"
 [[ "$HC_CHECK" == "hc $HC_VERSION" ]] \

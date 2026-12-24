@@ -115,7 +115,7 @@ type ThreadTargetCommands = {
   readonly [K in keyof TargetSpecs]: (input: HostCommandInput<TargetSpecs[K]["type"]>, clientRequestId?: string) => Promise<CommandResult>;
 };
 
-/** Commands sent as the caller built them, with no thread resolution. */
+/** Commands sent as the caller built them. The dispatcher's preflight (planCommand) turns a thread key into the raw id. */
 const UNSCOPED_COMMANDS = {
   mcpAppRequest: "mcp_app_request",
   answerSecretRequest: "answer_secret_request",

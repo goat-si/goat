@@ -29,7 +29,7 @@ final class ThreadFeedRegexSweepTests: XCTestCase {
             let regex = try! NSRegularExpression(pattern: pattern)
             return regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
         }
-        var output = LiveHtmlSecurityPolicy.truncateToUTF8Budget(raw)
+        var output = raw
         for pattern in [#"(?is)<base\b[^>]*>"#, #"(?is)<meta\b[^>]*\bhttp-equiv\b[^>]*>"#, #"(?is)<iframe\b[^>]*>.*?</iframe>"#,
                         #"(?is)<iframe\b[^>]*/>"#, #"(?is)<object\b[^>]*>.*?</object>"#, #"(?is)<object\b[^>]*/>"#,
                         #"(?is)<embed\b[^>]*>"#, #"(?is)<link\b[^>]*>"#] { output = replace(output, pattern) }

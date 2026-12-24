@@ -133,6 +133,17 @@ impl CommandEngine {
             );
         }
 
+        if target_bundle_id
+            .as_deref()
+            .is_some_and(|b| !b.trim().is_empty() && !crate::guards::is_exact_bundle_id(b))
+        {
+            return refused(
+                active_snapshot,
+                "invalid_argument",
+                json!({ "method": method, "reason": crate::guards::BUNDLE_ID_REQUIRED }),
+            );
+        }
+
         // Check explicit target bundle if supplied.
         if let Some(bundle) = target_bundle_id
             .as_deref()

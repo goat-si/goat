@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/composerContext.ts
 //! R-20D (Part 3): Canonical `ComposerContextRecord` wire serializer & `<goat_context version="1">`
 //! capability/context envelope expander, display extractor, and draft collapser.
 //!
@@ -160,6 +161,12 @@ pub struct ComposerContextRecordInput {
     pub machine_node_id: Option<String>,
     /// Remote origin machine display name (`machine.name` for remote `Thread`).
     pub machine_name: Option<String>,
+    /// The bot whose own chat this `Thread` is, when it was picked as a bot. Display identity only.
+    #[serde(default)]
+    pub bot_id: Option<String>,
+    /// That bot's name when it was picked.
+    #[serde(default)]
+    pub bot_name: Option<String>,
     /// When true, keep this record even if no inline `goat-context://` chip references its
     /// `mention_id` in `text` (e.g. pill-only `"To <bot>"` chip or detached attachment pill).
     pub always_attach: bool,
@@ -447,6 +454,8 @@ fn to_wire_context_record(
                 thread_id,
                 title: sanitize_context_label(input.label.as_deref()),
                 machine,
+                bot_id: sanitize_context_field(input.bot_id.as_deref()),
+                bot_name: sanitize_context_label(input.bot_name.as_deref()),
             }))
         }
         ComposerContextRecordKind::Bot => {
@@ -462,7 +471,7 @@ fn to_wire_context_record(
     }
 }
 
-fn derived_input(
+pub(super) fn derived_input(
     kind: ComposerContextRecordKind,
     primary_id: String,
     mention_id: String,
@@ -478,6 +487,8 @@ fn derived_input(
         browser_instance_id: None,
         machine_node_id: None,
         machine_name: None,
+        bot_id: None,
+        bot_name: None,
         always_attach: false,
     }
 }
@@ -507,8 +518,10 @@ fn render_readable_wire_reference(record: &WireContextRecord) -> String {
             thread_id,
             title,
             machine,
+            bot_id,
             ..
         } => {
+            let noun = if bot_id.is_some() { "Bot" } else { "Thread" };
             let display = escape_readable_markdown_label(
                 title
                     .as_deref()
@@ -518,10 +531,10 @@ fn render_readable_wire_reference(record: &WireContextRecord) -> String {
             let safe_id = encode_link_part(thread_id.trim());
             match machine {
                 Some(m) => format!(
-                    "[Thread: {display}](thread:{}:{safe_id})",
+                    "[{noun}: {display}](thread:{}:{safe_id})",
                     encode_link_part(m.node_id.trim())
                 ),
-                None => format!("[Thread: {display}](thread:{safe_id})"),
+                None => format!("[{noun}: {display}](thread:{safe_id})"),
             }
         }
         WireContextRecord::App {
@@ -597,6 +610,7 @@ fn format_inline_fallback_xml_entry(record: &WireContextRecord) -> String {
             thread_id,
             title,
             machine,
+            ..
         } => {
             let mut lines = vec![
                 format!("title: {}", title.as_deref().unwrap_or(thread_id)),

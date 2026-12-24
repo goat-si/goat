@@ -4,7 +4,7 @@
 // same command, get_turn_item (goat2-contracts subscribe.rs:199 -> CommandValue.turnItem), answered by the host from the
 // log line, its blob, or the engine's read_item. One request per (thread, item, revision) while the row is open.
 import { OrchestrationV2TurnItem, type OrchestrationV2GetTurnItemResult } from "@goat2/contracts";
-import { readToolOutputImage, toolOutputImageBlocks } from "@goat2/shared/toolOutput";
+import { readToolOutputImage, toolOutputImageBlocks } from "@goat2/client/runtime/shared/toolOutput";
 import { hostItemRef } from "./itemKeys.ts";
 import type { HistoryAddress } from "./projectThread.ts";
 import { OUTPUT_EMPTY, OUTPUT_NOT_KEPT, OUTPUT_OMITTED_DISK_PRESSURE, OUTPUT_OMITTED_TOO_LARGE } from "../components/chat/OutputLoadError.tsx";
@@ -14,17 +14,29 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import type { HostClient } from "../host/client.ts";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { thisMachineEn } from "../i18n/machine.ts";
+import { trimOldest } from "../lib/boundedMap.ts";
+import { registerIdleReclaimer } from "../lib/idleMemoryReclaim.ts";
 
 export type ToolOutputImageSource =
   | { readonly kind: "attachment"; readonly threadId: string; readonly attachmentId: string }
   | { readonly kind: "data-url"; readonly url: string };
 
 const MAX_CACHED_TOOL_IMAGE_ITEMS = 256;
+/** Inline images are held as data URLs; an item past this is read from the host again when its row is opened. */
+export const MAX_CACHED_TOOL_IMAGE_CHARS = 16 * 1024 * 1024;
 interface CachedToolImages {
   readonly revision: string | null;
   readonly sources: ReadonlyArray<ToolOutputImageSource | null>;
 }
-const toolImageSourcesByClient = new WeakMap<HostClient, Map<string, CachedToolImages>>();
+let toolImageSourcesByClient = new WeakMap<HostClient, Map<string, CachedToolImages>>();
+
+registerIdleReclaimer(({ reason }) => {
+  if (reason !== "memory-watchdog" && reason !== "window-hidden" && globalThis.document?.visibilityState !== "hidden") return;
+  toolImageSourcesByClient = new WeakMap();
+});
+
+const inlineImageChars = ({ sources }: CachedToolImages): number =>
+  sources.reduce((sum, source) => sum + (source?.kind === "data-url" ? source.url.length : 0), 0);
 
 function toolImageCacheKey(threadId: string, itemId: string): string {
   return JSON.stringify([threadId, itemId]);
@@ -48,10 +60,7 @@ function writeToolImageCache(
   const cache = getClientToolImageCache(client);
   cache.delete(key);
   cache.set(key, { revision, sources });
-  if (cache.size > MAX_CACHED_TOOL_IMAGE_ITEMS) {
-    const oldest = cache.keys().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
-  }
+  trimOldest(cache, { max: MAX_CACHED_TOOL_IMAGE_ITEMS, maxWeight: MAX_CACHED_TOOL_IMAGE_CHARS, weigh: inlineImageChars });
 }
 
 function extractToolOutputImageSources(
@@ -81,10 +90,9 @@ export async function resolveToolOutputImageSource(
   options?: { readonly forceRefresh?: boolean; readonly revision?: string | null },
 ): Promise<ToolOutputImageSource | null> {
   if (!Number.isInteger(index) || index < 0) return null;
-  const cache = getClientToolImageCache(client);
   const requestedRevision = options?.revision ?? null;
   if (!options?.forceRefresh) {
-    const direct = cache.get(toolImageCacheKey(threadId, itemId));
+    const direct = getClientToolImageCache(client).get(toolImageCacheKey(threadId, itemId));
     if (direct !== undefined && (requestedRevision === null || direct.revision === requestedRevision)) {
       return direct.sources[index] ?? null;
     }
@@ -94,7 +102,8 @@ export async function resolveToolOutputImageSource(
   } catch {
     return null;
   }
-  return cache.get(toolImageCacheKey(threadId, itemId))?.sources[index] ?? null;
+  // The read wrote into the cache of now: a reclaim pass may have replaced it while the host answered.
+  return getClientToolImageCache(client).get(toolImageCacheKey(threadId, itemId))?.sources[index] ?? null;
 }
 
 export const timelineHostAtom = Atom.make<HostClient | null>(null).pipe(Atom.keepAlive);

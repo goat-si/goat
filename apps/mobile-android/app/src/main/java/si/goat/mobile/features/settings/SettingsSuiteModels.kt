@@ -36,7 +36,7 @@ enum class SettingsRoute(val title: String) {
     SOURCE_CONTROL("Source control"),
     AGENT_BEHAVIOR("Agent behavior"),
     MAINTENANCE("Maintenance"),
-    ABOUT("About GOAT 2"),
+    ABOUT("About GOAT2"),
     CLIENT_STORAGE("Storage on this device"),
     OPEN_SOURCE_LICENSES("Open source licenses"),
     LEGAL("Legal"),
@@ -239,7 +239,7 @@ object SettingsHub {
                 add(
                     SettingsHubRow(
                         id = "goat-connect",
-                        label = "GOAT Connect · Unavailable",
+                        label = "Remote connection unavailable",
                         route = null,
                         value = "Connect with Tailscale for now.",
                         externalUrl = "https://tailscale.com/kb/1017/install",
@@ -250,6 +250,7 @@ object SettingsHub {
         }
         val interfaceRows = buildList {
             add(link("SettingsAppearance", "Appearance", SettingsRoute.APPEARANCE))
+            add(link("SettingsKeyboard", "Keyboard", SettingsRoute.KEYBOARD))
             add(link("SettingsLanguage", "Language", SettingsRoute.LANGUAGE, value = hubInputs.languageValue))
             if (hubInputs.registeredTabs.size > 4) {
                 add(link("SettingsNavigation", "Navigation tabs", SettingsRoute.NAVIGATION_TABS))
@@ -304,7 +305,7 @@ object SettingsHub {
             add(
                 SettingsHubSectionRows(
                     SettingsHubSection.APP,
-                    listOf(link("SettingsAbout", "About GOAT 2", SettingsRoute.ABOUT)),
+                    listOf(link("SettingsAbout", "About GOAT2", SettingsRoute.ABOUT)),
                 ),
             )
         }
@@ -437,8 +438,11 @@ sealed interface SettingsConfirmation {
     data class ClearEnvironmentCache(val environmentId: String, val label: String) : SettingsConfirmation {
         override val title: String = "Clear cache for $label?"
         override val confirmLabel: String = "Clear Cache"
-        override val message: String =
+        override val message: String = if (environmentId == SettingsAppCaches.SHARED_ID) {
+            "This removes copies of images, videos, and shared files. Drafts and everything on your computers stay intact."
+        } else {
             "This removes offline threads, server metadata, and cached branches for this environment. The saved connection and credentials stay intact."
+        }
     }
 
     data object ClearAllCaches : SettingsConfirmation {
@@ -448,10 +452,23 @@ sealed interface SettingsConfirmation {
             "This removes offline data for every environment. Connections, credentials, account data, and app preferences stay intact."
     }
 
-    data class ForgetMemory(val memoryId: String, val imported: Boolean = false) : SettingsConfirmation {
-        override val title: String = "Forget this memory?"
-        override val confirmLabel: String = "Confirm forget"
-        override val message: String = SettingsMemoryPresentation.forgetConfirmMessage(imported)
+    /**
+     * Removes a memory file with an undo, or with [permanent] for good (RN MemoryV2Screen.tsx:1582-1598): the computer
+     * then never brings the file back. [environmentId] names the computer that holds the file.
+     */
+    data class ForgetMemory(
+        val memoryId: String,
+        val imported: Boolean = false,
+        val permanent: Boolean = false,
+        val environmentId: String? = null,
+    ) : SettingsConfirmation {
+        override val title: String = if (permanent) "Permanently forget this memory file?" else "Forget this memory?"
+        override val confirmLabel: String = if (permanent) "Permanent Forget" else "Confirm forget"
+        override val message: String = if (permanent) {
+            "Removes the file, scrubs its history versions, clears it from search, and prevents it from returning."
+        } else {
+            SettingsMemoryPresentation.forgetConfirmMessage(imported)
+        }
     }
 
     data class AllowBackupModel(

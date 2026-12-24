@@ -52,13 +52,14 @@ extension ThreadDetailViewModel {
         }
 
         do {
-            _ = try await client.dispatchMessage(
-                threadID: threadID,
+            let result = try await client.dispatchMessage(
+                threadID: actionThreadID,
                 text: "Proceed with the proposed plan.",
                 attachments: [],
                 configuration: nextConfig,
                 dispatchMode: .auto
             )
+            holdPlanAnswer(result.message, planID: plan.planID, status: .approved)
             settledProposedPlanStatusByID[plan.planID] = .approved
             patchProposedPlanStatus(planID: plan.planID, status: .approved)
             syncActionableProposedPlanBridge()
@@ -85,19 +86,21 @@ extension ThreadDetailViewModel {
             )
             return false
         }
+        guard ComposerSecretState.shared.allowsText(trimmed, in: SecretAnswerText.scope(plan.planID, in: "plan")) else { return false }
         requestKeyboardDismissal()
         sendErrorMessage = nil
         inFlightDecisionIDs.insert(plan.planID)
         defer { inFlightDecisionIDs.remove(plan.planID) }
 
         do {
-            _ = try await client.dispatchMessage(
-                threadID: threadID,
+            let result = try await client.dispatchMessage(
+                threadID: actionThreadID,
                 text: "Please revise the proposed plan:\n\n\(trimmed)",
                 attachments: [],
                 configuration: composerConfig,
                 dispatchMode: .auto
             )
+            holdPlanAnswer(result.message, planID: plan.planID, status: .revised)
             settledProposedPlanStatusByID[plan.planID] = .revised
             patchProposedPlanStatus(planID: plan.planID, status: .revised)
             syncActionableProposedPlanBridge()

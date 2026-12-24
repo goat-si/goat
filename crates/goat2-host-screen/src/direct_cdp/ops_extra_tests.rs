@@ -1,4 +1,5 @@
 use super::{parse_storage_kinds, protected_storage_origin};
+use crate::direct_cdp::dynamic_secrets::DynamicSecrets;
 use crate::direct_cdp::tab::{redact_dialog_location_field, sanitize_dialog_location};
 use serde_json::json;
 
@@ -157,12 +158,7 @@ fn dialog_location_sanitizes_query_fragment_credentials_and_omits_unparseable() 
     // P1-1: lowercase percent-encoding, prefix collisions, whitespace secrets, Luhn cards, max_chars=0.
     let redacted_pct = redact_dialog_location_field(
         "https://app.example/a%2fb%3ac/4111111111111111/abcdef",
-        &[
-            "   ".to_owned(),
-            "abc".to_owned(),
-            "abcdef".to_owned(),
-            "a/b:c".to_owned(),
-        ],
+        &DynamicSecrets::of_values(&["   ", "abc", "abcdef", "a/b:c"]),
         8192,
         false,
     );
@@ -174,11 +170,21 @@ fn dialog_location_sanitizes_query_fragment_credentials_and_omits_unparseable() 
         "prefix collision leaked tail: {redacted_pct}"
     );
     assert_eq!(
-        redact_dialog_location_field("https://app.example", &[], 8192, true),
+        redact_dialog_location_field(
+            "https://app.example",
+            &DynamicSecrets::default(),
+            8192,
+            true
+        ),
         "https://app.example"
     );
     assert_eq!(
-        redact_dialog_location_field("https://app.example/x", &[], 0, false),
+        redact_dialog_location_field(
+            "https://app.example/x",
+            &DynamicSecrets::default(),
+            0,
+            false
+        ),
         ""
     );
 }
@@ -321,7 +327,7 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
         thread_key: "thr-dlg".to_owned(),
         ephemeral: false,
         grants: LoopbackGrants::default(),
-        _proxy: proxy,
+        _proxy: Some(proxy),
     });
     {
         let mut st = browser.state.lock().expect("lock");
@@ -361,6 +367,9 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
                 controller: Controller::Agent,
                 live: Default::default(),
                 logs: Default::default(),
+                network: Default::default(),
+                routes: Default::default(),
+                downloads: Default::default(),
                 uploads: Default::default(),
                 popup: None,
                 seen_secrets: vec!["SeenFieldSecret88".to_owned()],
@@ -380,6 +389,7 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
                 pierced_closed_nodes: HashSet::new(),
                 pending_file_chooser: None,
                 screenshot_scale: None,
+                oopif: Default::default(),
             },
         );
     }
@@ -391,6 +401,7 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
         external_tab_id: Some(77),
         request_id: "req-dlg-1".to_owned(),
         deadline: Instant::now() + Duration::from_secs(10),
+        frame: None,
     };
 
     // 1. P0-1 & P1-2: Same-origin dialog with unswept password in path + query/fragment/cookie/seen secrets.
@@ -569,6 +580,7 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
     let handle = TabHandle {
         request_id: "req-dlg-2".to_owned(),
         deadline: Instant::now() + Duration::from_secs(30),
+        frame: None,
         ..handle
     };
     let answered_seq = browser

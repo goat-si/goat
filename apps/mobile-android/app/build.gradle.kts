@@ -1,3 +1,4 @@
+import groovy.json.JsonSlurper
 import java.io.File
 import java.util.zip.ZipFile
 
@@ -32,16 +33,58 @@ val includeSharedNativeLibs = providers
     .orElse(false)
     .get()
 
-val useDirectFirebaseMessaging = providers
-    .gradleProperty("goatEnableFirebaseMessaging")
-    .map(String::toBoolean)
-    .orElse(false)
-    .get()
+// ---- Push notifications (AS-01) ----
+// Firebase needs the google-services.json of our Firebase project. It is never committed. Give Gradle its path the way the
+// React Native app takes it: GOAT_ANDROID_GOOGLE_SERVICES_FILE (or -PgoatAndroidGoogleServicesFile). With the file, the
+// build links the Firebase SDK and writes the same string resources the google-services plugin would. Without it, the
+// build has no push and its manifest does not claim any. -PgoatEnableFirebaseMessaging=false turns push off with a file,
+// and =true without one is an error. A release build without push stops; :app:firebasePushReport shows the state.
+class FirebaseAppConfig(val appId: String, val apiKey: String, val projectId: String, val senderId: String, val storageBucket: String?)
+
+/** The Firebase apps in google-services.json by package name. Messages name fields and packages, never values. */
+fun readFirebaseApps(file: File): Map<String, FirebaseAppConfig> {
+    if (!file.isFile) throw GradleException("Push: the google-services.json given to the build does not exist: $file")
+    val root = runCatching { JsonSlurper().parse(file) as Map<*, *> }.getOrNull()
+        ?: throw GradleException("Push: the google-services.json given to the build is not a JSON object: $file")
+    fun Any?.child(key: String): Any? = (this as? Map<*, *>)?.get(key)
+    fun Any?.text(key: String): String? = child(key)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+    val project = root.child("project_info")
+    fun required(name: String, value: String?): String = value ?: throw GradleException("Push: google-services.json has no $name.")
+    return (root["client"] as? List<*>).orEmpty().mapNotNull { client ->
+        val packageName = client.child("client_info").child("android_client_info").text("package_name") ?: return@mapNotNull null
+        packageName to FirebaseAppConfig(
+            appId = required("mobilesdk_app_id for $packageName", client.child("client_info").text("mobilesdk_app_id")),
+            apiKey = required("api_key for $packageName", (client.child("api_key") as? List<*>).orEmpty().firstNotNullOfOrNull { it.text("current_key") }),
+            projectId = required("project_id", project.text("project_id")),
+            senderId = required("project_number", project.text("project_number")),
+            storageBucket = project.text("storage_bucket"),
+        )
+    }.toMap()
+}
+
+val googleServicesPath = readConfigValue("goatAndroidGoogleServicesFile", "GOAT_ANDROID_GOOGLE_SERVICES_FILE")
+val useDirectFirebaseMessaging = providers.gradleProperty("goatEnableFirebaseMessaging").orNull?.trim()
+    ?.takeIf { it.isNotEmpty() }?.toBoolean() ?: (googleServicesPath != null)
+val firebaseApps: Map<String, FirebaseAppConfig> = when {
+    !useDirectFirebaseMessaging -> emptyMap()
+    googleServicesPath != null -> readFirebaseApps(rootProject.file(googleServicesPath))
+    else -> throw GradleException(
+        "Push: goatEnableFirebaseMessaging=true needs our google-services.json. Set GOAT_ANDROID_GOOGLE_SERVICES_FILE to its path.",
+    )
+}
+
+/** Why [packageName] cannot receive pushes in this build, or null when it can. */
+fun firebaseProblem(packageName: String): String? = when {
+    packageName in firebaseApps -> null
+    useDirectFirebaseMessaging -> "google-services.json has no Android app $packageName (it has: ${firebaseApps.keys.sorted().joinToString()}). Add it to the Firebase project and download the file again."
+    googleServicesPath != null -> "goatEnableFirebaseMessaging=false turns push off."
+    else -> "no google-services.json was given. Set GOAT_ANDROID_GOOGLE_SERVICES_FILE to its path."
+}
 
 // Native UniFFI Kotlin bindings & .so locations (used directly when standalone, or via
 // `:goat-pen-core` when `-PgoatIncludeSharedNativeLibs=true` to avoid duplicate classes).
 val repoRootDir = rootDir.parentFile?.parentFile
-val goatPenRsModuleDir = repoRootDir?.let { File(it, "apps/mobile/modules/goat-pen-rs") }
+val goatPenRsModuleDir = repoRootDir?.let { File(it, "native/goat-pen-rs") }
 val configuredBindingsDir = readConfigValue("goatPenRsBindingsDir", "GOAT_PEN_RS_BINDINGS_DIR")
     ?.let { File(it) }
     ?: listOfNotNull(
@@ -222,7 +265,88 @@ val wave21RequiredUniFfiExports = listOf(
     "method_notesstorehandle_clear_in_flight",
     "method_usageandqueueopshandle_widget_summary_in_zone_json",
 )
-val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports
+// The Wave 22-R exports (#7043) the adapters call: the cache clear, and holding a message nobody confirmed.
+val wave22RequiredUniFfiExports = listOf(
+    "method_nativeclienthandle_machine_cache_sizes",
+    "method_nativeclienthandle_clear_machine_cache",
+    "method_nativeclienthandle_clear_all_caches",
+    "method_nativeclienthandle_card_sync_restarted",
+    "method_composeroutboxhandle_set_hold_uncertain_outbox_messages",
+    "method_composeroutboxhandle_resend_uncertain_outbox_entry",
+    "method_pentransportmanager_clear_direct_addrs",
+)
+// #7061 added this export together with a field of FfiRemoteCommandGateFlags that the adapters pass on.
+val remoteBranchingRequiredUniFfiExports = listOf("func_wire_method_supports_remote_machine_with_gates")
+// The 3D bot face (#7149, bot_face_ffi).
+val botFaceRequiredUniFfiExports = listOf(
+    "constructor_botfaceengine_new",
+    "method_botfaceengine_advance",
+    "method_botfaceengine_drag_by",
+    "method_botfaceengine_drag_end",
+    "method_botfaceengine_drag_start",
+    "method_botfaceengine_frame",
+    "method_botfaceengine_look_at",
+    "method_botfaceengine_play",
+    "method_botfaceengine_set_size",
+    "method_botfaceengine_set_state",
+    "method_botfaceengine_step",
+    "method_botfaceengine_tap",
+    "func_bot_face_advance_state",
+    "func_bot_face_reading_until",
+    "func_bot_face_rest",
+    "func_bot_face_size_rule",
+)
+// Bot colors, the Bots tab and Connect apps (#7168, #7170).
+val botRosterRequiredUniFfiExports = listOf(
+    "func_bot_color_palette",
+    "func_resolve_bot_color",
+    "func_project_connect_apps_json",
+    "method_botsessionstorehandle_change_roster_pin",
+    "method_botsessionstorehandle_list_bot_rooms",
+    "method_botsessionstorehandle_project_roster_view",
+)
+// Messages between threads and typed bot addresses (#7173, cross_thread_ffi).
+val crossThreadRequiredUniFfiExports = listOf(
+    "constructor_feedthreadtitleindexhandle_new",
+    "method_feedthreadtitleindexhandle_title_of",
+    "func_collect_cross_thread_targets",
+    "func_read_typed_bot_address",
+    "func_find_addressed_bot",
+    "func_korean_address",
+    "func_format_bot_handle",
+    "func_bot_mention_aliases",
+    "func_bot_chat_context_record",
+    "func_bot_recipient_context_record",
+)
+// The Inbox of every paired computer (#7169, inbox_requests_ffi).
+val inboxRequiredUniFfiExports = listOf(
+    "constructor_inboxfleethandle_new",
+    "method_inboxfleethandle_answer_target",
+    "method_inboxfleethandle_apply_list",
+    "method_inboxfleethandle_find",
+    "method_inboxfleethandle_remove_computer",
+    "method_inboxfleethandle_rows",
+    "method_inboxfleethandle_set_computers",
+    "func_inbox_action_command",
+    "func_inbox_answer_failure",
+    "func_inbox_available_actions",
+    "func_inbox_match_request",
+    "func_inbox_open_requests",
+    "func_inbox_request_state_new",
+    "func_inbox_request_transition",
+)
+// Cloud agents of a paired computer (cloud_agents ffi).
+val cloudAgentsRequiredUniFfiExports = listOf(
+    "func_cloud_agent_request_json",
+    "func_cloud_agents_available_json",
+    "func_cloud_agents_cost_limit_cents",
+    "func_cloud_agents_refresh_settles",
+    "func_cloud_agents_step_outcome",
+    "func_project_cloud_agents_json",
+)
+val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
+    remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports +
+    inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 fun missingWave20UniFfiExports(file: File?): List<String> {
     if (file == null || !file.isFile) return requiredUniFfiExports
@@ -250,7 +374,7 @@ val defaultRequiredNativeAbis = listOf("arm64-v8a", "x86_64")
 val requiredNativeAbis = configuredNativeAbis?.takeIf { it.isNotEmpty() }
     ?: defaultRequiredNativeAbis
 
-// RN Dev client (`apps/mobile`, expo-template-bare-minimum@58.0.40) signs debug APKs with its own
+// The retired RN Dev client (tag archive-rn-mobile-legacy-20261223, expo-template-bare-minimum@58.0.40) signed debug APKs with its own
 // `android/app/debug.keystore` (alias `androiddebugkey`, SHA-1 5E:8F:16:06:2E:A3:CD:2C:4A:0D:54:78:76:BA:A6:F3:8C:AB:F6:25`),
 // NOT the machine-local `~/.android/debug.keystore` used by AGP's default debug signingConfig.
 // Installing `devCutoverDebug` over RN Dev (`si.goat.goat2.mobile.dev`) via `adb install -r` requires
@@ -259,12 +383,7 @@ val explicitDevCutoverKeystorePath = readConfigValue(
     "goatAndroidDevCutoverKeystoreFile",
     "GOAT_ANDROID_DEV_CUTOVER_KEYSTORE_FILE",
 )
-val rnPrebuildDebugKeystore = rootProject.file("../mobile/android/app/debug.keystore")
-val devCutoverDebugKeystoreFile: File? = when {
-    explicitDevCutoverKeystorePath != null -> File(explicitDevCutoverKeystorePath)
-    rnPrebuildDebugKeystore.isFile -> rnPrebuildDebugKeystore
-    else -> null
-}
+val devCutoverDebugKeystoreFile: File? = explicitDevCutoverKeystorePath?.let { File(it) }
 val devCutoverDebugKeystorePassword = readConfigValue(
     "goatAndroidDevCutoverKeystorePassword",
     "GOAT_ANDROID_DEV_CUTOVER_KEYSTORE_PASSWORD",
@@ -378,7 +497,7 @@ android {
             dimension = "channel"
             isDefault = true
             applicationId = "si.goat.goat2.native"
-            manifestPlaceholders["appName"] = "GOAT 2 Native"
+            manifestPlaceholders["appName"] = "GOAT2"
             manifestPlaceholders["appScheme"] = "goat2-native"
             manifestPlaceholders["rnAppScheme"] = "goat2-preview"
             // The same schemes for code: link parsing and the pairing helper text read them.
@@ -422,7 +541,7 @@ android {
         create("production") {
             dimension = "channel"
             applicationId = "si.goat.goat2.mobile"
-            manifestPlaceholders["appName"] = "GOAT 2"
+            manifestPlaceholders["appName"] = "GOAT2"
             manifestPlaceholders["appScheme"] = "goat2"
             manifestPlaceholders["rnAppScheme"] = "goat2"
             // The same schemes for code: link parsing and the pairing helper text read them.
@@ -430,6 +549,19 @@ android {
             buildConfigField("String", "RN_APP_SCHEME", "\"goat2\"")
             buildConfigField("String", "GOAT_PEN_CHANNEL", "\"release\"")
             buildConfigField("String", "GOAT_APP_CHANNEL", "\"production\"")
+        }
+    }
+
+    // The string resources Firebase reads at launch, and the messaging service, only where the app exists in Firebase.
+    productFlavors.forEach { flavor ->
+        val firebase = firebaseApps[flavor.applicationId]
+        flavor.manifestPlaceholders["firebaseMessagingEnabled"] = (firebase != null).toString()
+        if (firebase != null) {
+            flavor.resValue("string", "google_app_id", firebase.appId)
+            flavor.resValue("string", "google_api_key", firebase.apiKey)
+            flavor.resValue("string", "gcm_defaultSenderId", firebase.senderId)
+            flavor.resValue("string", "project_id", firebase.projectId)
+            firebase.storageBucket?.let { flavor.resValue("string", "google_storage_bucket", it) }
         }
     }
 
@@ -546,6 +678,9 @@ dependencies {
         implementation(libs.firebase.messaging)
     }
 
+    // Terminal emulation: libghostty-vt with its canvas view (native/android/libs/goat-terminal-core).
+    implementation(project(":goat-terminal-core"))
+
     if (includeSharedNativeLibs) {
         if (findProject(":goat-platform-core") != null) {
             implementation(project(":goat-platform-core"))
@@ -607,7 +742,7 @@ val verifyGoatNativeFfiArtifacts = tasks.register("verifyGoatNativeFfiArtifacts"
             throw GradleException(
                 "app: missing native FFI artifacts: ${missing.joinToString(", ")}. " +
                     "Build them with GOAT_PEN_RS_ANDROID_ABIS=${requiredNativeAbis.joinToString(",")} " +
-                    "apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh android.",
+                    "native/goat-pen-rs/scripts/build-goat-pen-rs.sh android.",
             )
         }
     }
@@ -616,6 +751,34 @@ val verifyGoatNativeFfiArtifacts = tasks.register("verifyGoatNativeFfiArtifacts"
 if (requireNativeFfi && rootProject.findProject(":goat-pen-core") == null) {
     tasks.matching { it.name.startsWith("assemble") || it.name.startsWith("bundle") }
         .configureEach { dependsOn(verifyGoatNativeFfiArtifacts) }
+}
+
+// A release without push looks fine until someone waits for an alert (Beta .22 shipped like that), so it stops here before
+// anything is compiled. -PgoatAllowReleaseWithoutPush=true builds one without push on purpose and prints a warning.
+val allowReleaseWithoutPush = providers.gradleProperty("goatAllowReleaseWithoutPush").map(String::toBoolean).orElse(false).get()
+android.productFlavors.forEach { flavor ->
+    val variant = flavor.name.replaceFirstChar(Char::uppercase) + "Release"
+    val packageName = checkNotNull(flavor.applicationId)
+    val verifyPush = tasks.register("verify${variant}Push") {
+        group = "verification"
+        description = "Fails when the ${flavor.name} release could not receive push notifications."
+        doLast {
+            val problem = firebaseProblem(packageName) ?: return@doLast
+            val message = "Push: the ${flavor.name} release ($packageName) could not receive notifications: $problem"
+            if (!allowReleaseWithoutPush) throw GradleException("$message To build it without push on purpose: -PgoatAllowReleaseWithoutPush=true.")
+            logger.warn(message)
+        }
+    }
+    val packaging = setOf("assemble$variant", "bundle$variant", "package$variant", "package${variant}Bundle")
+    tasks.matching { it.name in packaging }.configureEach { dependsOn(verifyPush) }
+    tasks.matching { it.name == "pre${variant}Build" }.configureEach { mustRunAfter(verifyPush) }
+}
+
+tasks.register("firebasePushReport") {
+    group = "help"
+    description = "Prints for each flavor whether this build configuration can receive push notifications."
+    val lines = android.productFlavors.map { "${it.name} (${it.applicationId}): " + (firebaseProblem(checkNotNull(it.applicationId))?.let { why -> "OFF, $why" } ?: "ON") }
+    doLast { lines.forEach { println(it) } }
 }
 
 // Attach the RN Dev debug keystore ONLY to the `devCutoverDebug` variant (never release, never preview/dev/production).
@@ -636,7 +799,7 @@ tasks.matching { it.name == "assembleDevCutoverDebug" }.configureEach {
         } else if (devCutoverDebugKeystoreFile == null) {
             logger.warn(
                 "devCutoverDebug is falling back to machine-local ~/.android/debug.keystore because " +
-                    "apps/mobile/android/app/debug.keystore was not found and goatAndroidDevCutoverKeystoreFile is unset. " +
+                    "goatAndroidDevCutoverKeystoreFile is unset. " +
                     "Upgrading in-place over RN Dev (si.goat.goat2.mobile.dev) requires matching RN's debug.keystore " +
                     "(SHA-1 5E:8F:16:06:2E:A3:CD:2C:4A:0D:54:78:76:BA:A6:F3:8C:AB:F6:25) or adb install -r will fail " +
                     "with INSTALL_FAILED_UPDATE_INCOMPATIBLE.",
@@ -699,6 +862,19 @@ val isolatedComposeRobolectricPatterns = listOf(
     "si.goat.mobile.Beta21DarkChromeTest",
     "si.goat.mobile.Beta21PullRequestsParityTest",
     "si.goat.mobile.Beta21ThreadDetailWiringTest",
+    "si.goat.mobile.Beta22BotsAndNotesTest",
+    "si.goat.mobile.Beta22GhosttyTerminalTest",
+    "si.goat.mobile.Beta23BotsVoiceTest",
+    "si.goat.mobile.Beta23MarkdownMathMermaidTest",
+    "si.goat.mobile.Beta23MarkdownRenderTest",
+    "si.goat.mobile.Beta23NewTaskPushTerminalChromeTest",
+    "si.goat.mobile.Beta23Perf20HostAndCoreTest",
+    "si.goat.mobile.Beta23PrPerfSettingsTest",
+    "si.goat.mobile.Beta23ThreadsTopCollapseParityTest",
+    "si.goat.mobile.Beta24PushNotesPairingRemoteBranchTest",
+    "si.goat.mobile.Beta25IntegrationWiringTest",
+    "si.goat.mobile.Beta25LiveVoiceWebRTCTest",
+    "si.goat.mobile.features.bots.face.BotFaceComposeTest",
     "si.goat.mobile.features.devtools.diff.Beta18DiffLiveSubsWidgetVisTest",
     "si.goat.mobile.features.liveview.Beta18DevicePreviewTest",
     "si.goat.mobile.features.voiceinput.Beta18LiveVoiceV2Test",
@@ -708,6 +884,7 @@ val isolatedComposeRobolectricPatterns = listOf(
     "si.goat.mobile.Wave12GFinalReviewUiTest",
     "si.goat.mobile.Wave12GQrApprovalLauncherUiTest",
     "si.goat.mobile.Wave12GRoundTwoCardTest",
+    "si.goat.mobile.features.pairing.FirstConnectionFaceTest",
     "si.goat.mobile.features.richcontent.genui.card.GenUiCardInteractionsRobolectricTest",
     "si.goat.mobile.features.richcontent.genui.card.GenUiCardSurfaceRobolectricTest",
     "si.goat.mobile.features.usage.UsageAccountScreenTest",
@@ -760,6 +937,8 @@ afterEvaluate {
             testClassesDirs = baseTask.testClassesDirs
             classpath = baseTask.classpath
             systemProperties(baseTask.systemProperties)
+            // AGP opens the java.base packages Robolectric needs here, for example to close a file from a content provider.
+            jvmArgs(baseTask.jvmArgs.orEmpty())
             maxHeapSize = "1g"
             maxParallelForks = 2
             forkEvery = 1
@@ -784,39 +963,60 @@ tasks.matching { it.name == "assembleProductionRelease" || it.name == "bundlePro
     }
 
 // The debug-only demo launch (src/debug/java/si/goat/mobile/DemoLaunch.kt) must leave no trace in
-// release: neither the launch extra nor the preview fixtures it boots on may reach the minified APK.
+// release: neither the launch extra nor the preview fixtures it boots on may reach a minified APK or bundle.
 val demoOnlyReleaseStrings = listOf(
     "si.goat.mobile.DEMO",
     "@android-builder",
     "Android Compose build & verification bot",
 )
 
-tasks.register("verifyPreviewReleaseExcludesDemoLaunch") {
-    group = "verification"
-    description = "Fails when the preview release APK carries the debug demo launch or its fixtures."
-    dependsOn("assemblePreviewRelease")
-    val apkDir = layout.buildDirectory.dir("outputs/apk/preview/release")
-    doLast {
-        val apks = apkDir.get().asFile.listFiles { file -> file.extension == "apk" }.orEmpty()
-        require(apks.isNotEmpty()) { "No preview release APK in ${apkDir.get().asFile}" }
-        apks.forEach { apk ->
-            ZipFile(apk).use { zip ->
-                val dexEntries = zip.entries().asSequence()
-                    .filter { Regex("classes\\d*\\.dex").matches(it.name) }
-                    .toList()
-                require(dexEntries.isNotEmpty()) { "${apk.name} has no classes.dex" }
-                dexEntries.forEach { entry ->
-                    val dexText = String(zip.getInputStream(entry).readBytes(), Charsets.ISO_8859_1)
-                    demoOnlyReleaseStrings.forEach { needle ->
-                        require(!dexText.contains(needle)) {
-                            "${apk.name}/${entry.name} contains the demo-only string '$needle'"
-                        }
+/** Fails when the code in an .apk (classes.dex) or .aab (base/dex/classes.dex) under [dir] names the demo launch. */
+fun requireNoDemoLaunch(dir: File, extension: String) {
+    val archives = dir.listFiles { file -> file.extension == extension }.orEmpty()
+    require(archives.isNotEmpty()) { "No .$extension in $dir" }
+    archives.forEach { archive ->
+        ZipFile(archive).use { zip ->
+            val dexEntries = zip.entries().asSequence()
+                .filter { Regex("(.+/dex/)?classes\\d*\\.dex").matches(it.name) }
+                .toList()
+            require(dexEntries.isNotEmpty()) { "${archive.name} has no classes.dex" }
+            dexEntries.forEach { entry ->
+                val dexText = String(zip.getInputStream(entry).readBytes(), Charsets.ISO_8859_1)
+                demoOnlyReleaseStrings.forEach { needle ->
+                    require(!dexText.contains(needle)) {
+                        "${archive.name}/${entry.name} contains the demo-only string '$needle'"
                     }
                 }
             }
         }
     }
 }
+
+tasks.register("verifyPreviewReleaseExcludesDemoLaunch") {
+    group = "verification"
+    description = "Fails when the preview release APK carries the debug demo launch or its fixtures."
+    dependsOn("assemblePreviewRelease")
+    val apkDir = layout.buildDirectory.dir("outputs/apk/preview/release")
+    doLast { requireNoDemoLaunch(apkDir.get().asFile, "apk") }
+}
+
+tasks.register("verifyProductionReleaseExcludesDemoLaunch") {
+    group = "verification"
+    description = "Fails when the Google Play bundle carries the debug demo launch or its fixtures."
+    dependsOn("bundleProductionRelease")
+    val bundleDir = layout.buildDirectory.dir("outputs/bundle/productionRelease")
+    doLast { requireNoDemoLaunch(bundleDir.get().asFile, "aab") }
+}
+tasks.register("verifyProductionApkExcludesDemoLaunch") {
+    group = "verification"
+    description = "Fails when the production release APK carries the debug demo launch or its fixtures."
+    dependsOn("assembleProductionRelease")
+    val apkDir = layout.buildDirectory.dir("outputs/apk/production/release")
+    doLast { requireNoDemoLaunch(apkDir.get().asFile, "apk") }
+}
+// Nobody has to remember it: building the bundle or the APK runs the check, and one that fails it fails the build.
+tasks.matching { it.name == "bundleProductionRelease" }.configureEach { finalizedBy("verifyProductionReleaseExcludesDemoLaunch") }
+tasks.matching { it.name == "assembleProductionRelease" }.configureEach { finalizedBy("verifyProductionApkExcludesDemoLaunch") }
 
 // Hosted CI only (GitHub Actions sets CI=true). The hosted Native Android job builds the three flavors from scratch
 // in one run, and all Kotlin compile tasks share one Kotlin daemon: with three large compilations at once that

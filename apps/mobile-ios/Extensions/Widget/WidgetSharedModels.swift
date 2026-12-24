@@ -149,7 +149,8 @@ struct WidgetAppGroupSnapshot: Codable, Hashable, Sendable {
         guard var snapshot = try? decoder.decode(WidgetAppGroupSnapshot.self, from: data) else {
             return nil
         }
-        if now >= snapshot.expiresAt, let activity = snapshot.activity {
+        // Date <= and >= can be missing from the Foundation of an iOS 27.2 beta, and < is safe.
+        if !(now < snapshot.expiresAt), let activity = snapshot.activity {
             snapshot.activity = activity.staleProjection()
         }
         return snapshot

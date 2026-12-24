@@ -44,6 +44,16 @@ sealed interface MathDrawOp {
         val strokeWidth: Float,
     ) : MathDrawOp
 
+    /** The curly brace of `\overbrace` ([over], pointing up) or `\underbrace`. */
+    data class HorizontalBrace(
+        val x: Float,
+        val y: Float,
+        val width: Float,
+        val height: Float,
+        val strokeWidth: Float,
+        val over: Boolean,
+    ) : MathDrawOp
+
     data class Delimiter(
         val delimiter: MathDelimiter,
         val x: Float,
@@ -57,6 +67,7 @@ sealed interface MathDrawOp {
         is Text -> copy(x = x + dx, y = y + dy, baselineY = baselineY + dy)
         is Line -> copy(startX = startX + dx, startY = startY + dy, endX = endX + dx, endY = endY + dy)
         is Radical -> copy(x = x + dx, y = y + dy)
+        is HorizontalBrace -> copy(x = x + dx, y = y + dy)
         is Delimiter -> copy(x = x + dx, y = y + dy)
     }
 }
@@ -107,11 +118,13 @@ private class MathLayoutEngine(
         is MathNode.Script -> layoutScript(node, fontSize, nestedDepth)
         is MathNode.Delimited -> layoutDelimited(node, fontSize, nestedDepth)
         is MathNode.Accent -> layoutAccent(node, fontSize, nestedDepth)
+        is MathNode.Boxed -> layoutBoxed(node, fontSize, nestedDepth)
+        is MathNode.Brace -> layoutBrace(node, fontSize, nestedDepth)
         is MathNode.Matrix -> layoutMatrix(node, fontSize, nestedDepth)
     }
 
     private fun layoutRun(node: MathNode.Run, fontSize: Float): MathLayoutBox {
-        val scaledSize = if (node.isBigOperator && node.text.length == 1) fontSize * 1.35f else fontSize
+        val scaledSize = fontSize * node.glyphScale
         val measured = measurer.measure(node.text, scaledSize, node.style)
         val op = MathDrawOp.Text(
             text = node.text,
@@ -126,7 +139,8 @@ private class MathLayoutEngine(
         return MathLayoutBox(
             width = measured.width,
             height = measured.height,
-            baseline = measured.baseline,
+            // An enlarged operator is centred on the axis the fraction bars sit on, instead of growing upwards only.
+            baseline = if (node.glyphScale > 1f) measured.height * 0.5f + axisOffset(fontSize) else measured.baseline,
             ops = listOf(op),
         )
     }
@@ -143,12 +157,13 @@ private class MathLayoutEngine(
         var cursorX = 0f
         val opGap = fontSize * 0.22f
         val commaGap = fontSize * 0.14f
+        val afterOperatorGap = fontSize * 0.17f
 
         for (i in items.indices) {
             val item = items[i]
             val box = boxes[i]
-            val isOp = item is MathNode.Run && item.isOperator
-            val prevIsOp = i > 0 && items[i - 1] is MathNode.Run && (items[i - 1] as MathNode.Run).isOperator
+            val isOp = isOperator(item)
+            val prevIsOp = i > 0 && isOperator(items[i - 1])
             val prevIsOpen = i > 0 && items[i - 1] is MathNode.Run && (items[i - 1] as MathNode.Run).text in setOf("(", "[")
             val isBinaryOp = isOp && i > 0 && !prevIsOp && !prevIsOpen
             if (isBinaryOp) {
@@ -163,12 +178,65 @@ private class MathLayoutEngine(
                 cursorX += opGap
             } else if (item is MathNode.Run && (item.text == "," || item.text == ";") && i < items.lastIndex) {
                 cursorX += commaGap
+            } else if (isLargeOperator(item) && i < items.lastIndex) {
+                cursorX += afterOperatorGap
             }
         }
         return MathLayoutBox(
             width = cursorX,
             height = totalHeight,
             baseline = maxAscent,
+            ops = ops,
+        )
+    }
+
+    /** An operator, also under a mark (`\overset{!}{=}`), is spaced on both sides. */
+    private fun isOperator(node: MathNode): Boolean = when (node) {
+        is MathNode.Run -> node.isOperator
+        is MathNode.Script -> node.stackLimits && isOperator(node.base)
+        else -> false
+    }
+
+    /** A sum, limit or integral, with or without its limits. A thin space keeps them off the operand. */
+    private fun isLargeOperator(node: MathNode): Boolean = when (node) {
+        is MathNode.Run -> node.isBigOperator || node.text in MathSymbols.INTEGRAL_GLYPHS
+        is MathNode.Script -> isLargeOperator(node.base)
+        else -> false
+    }
+
+    private fun layoutBoxed(node: MathNode.Boxed, fontSize: Float, nestedDepth: Int): MathLayoutBox {
+        val body = layout(node.body, fontSize, nestedDepth + 1)
+        val stroke = ruleThickness(fontSize)
+        val pad = fontSize * 0.26f + stroke
+        val width = body.width + pad * 2f
+        val height = body.height + pad * 2f
+        val near = stroke * 0.5f
+        val ops = body.ops.mapTo(mutableListOf()) { it.offset(pad, pad) }
+        ops += MathDrawOp.Line(near, near, width - near, near, stroke)
+        ops += MathDrawOp.Line(near, height - near, width - near, height - near, stroke)
+        ops += MathDrawOp.Line(near, near, near, height - near, stroke)
+        ops += MathDrawOp.Line(width - near, near, width - near, height - near, stroke)
+        return MathLayoutBox(width = width, height = height, baseline = pad + body.baseline, ops = ops)
+    }
+
+    private fun layoutBrace(node: MathNode.Brace, fontSize: Float, nestedDepth: Int): MathLayoutBox {
+        val body = layout(node.body, fontSize, nestedDepth + 1)
+        val braceHeight = fontSize * 0.32f
+        val gap = fontSize * 0.06f
+        val bodyY = if (node.over) braceHeight + gap else 0f
+        val ops = body.ops.mapTo(mutableListOf()) { it.offset(0f, bodyY) }
+        ops += MathDrawOp.HorizontalBrace(
+            x = 0f,
+            y = if (node.over) 0f else body.height + gap,
+            width = body.width,
+            height = braceHeight,
+            strokeWidth = ruleThickness(fontSize),
+            over = node.over,
+        )
+        return MathLayoutBox(
+            width = body.width,
+            height = body.height + gap + braceHeight,
+            baseline = bodyY + body.baseline,
             ops = ops,
         )
     }
@@ -192,13 +260,15 @@ private class MathLayoutEngine(
         val denX = (totalWidth - denBox.width) * 0.5f
         val ops = mutableListOf<MathDrawOp>()
         numBox.ops.forEach { ops += it.offset(numX, 0f) }
-        ops += MathDrawOp.Line(
-            startX = hPad * 0.35f,
-            startY = barY,
-            endX = totalWidth - hPad * 0.35f,
-            endY = barY,
-            strokeWidth = stroke,
-        )
+        if (node.rule) {
+            ops += MathDrawOp.Line(
+                startX = hPad * 0.35f,
+                startY = barY,
+                endX = totalWidth - hPad * 0.35f,
+                endY = barY,
+                strokeWidth = stroke,
+            )
+        }
         denBox.ops.forEach { ops += it.offset(denX, denY) }
 
         return MathLayoutBox(
@@ -273,8 +343,10 @@ private class MathLayoutEngine(
         val supTopUnshifted = supBox?.let { baseBox.baseline - fontSize * 0.42f - it.baseline } ?: 0f
         val subTopUnshifted = subBox?.let { baseBox.baseline + fontSize * 0.24f - (it.baseline - it.height * 0.35f) } ?: 0f
 
-        var adjustedSupTop = supTopUnshifted
-        var adjustedSubTop = subTopUnshifted
+        // Beside a tall base (a display integral, a bracketed fraction) the scripts sit at its corners.
+        val tallBase = baseBox.height > fontSize * 1.6f
+        var adjustedSupTop = if (tallBase) minOf(supTopUnshifted, 0f) else supTopUnshifted
+        var adjustedSubTop = if (tallBase && subBox != null) max(subTopUnshifted, baseBox.height - subBox.height) else subTopUnshifted
         if (supBox != null && subBox != null) {
             val minGap = fontSize * 0.08f
             val overlap = (adjustedSupTop + supBox.height + minGap) - adjustedSubTop

@@ -34,6 +34,8 @@ import si.goat.mobile.designsystem.theme.sheet
 internal data class ResolvedThreadReviewArgs(
     val environmentId: String,
     val scopedThreadId: String,
+    /** The turn whose changes to open, or null for the working tree. */
+    val turnRunId: String?,
 )
 
 internal data class ResolvedThreadTerminalArgs(
@@ -77,6 +79,7 @@ internal fun resolveThreadReviewArgs(
 ): ResolvedThreadReviewArgs = ResolvedThreadReviewArgs(
     environmentId = route.ref.environmentId,
     scopedThreadId = coreClient.threadKey(route.ref.environmentId, route.ref.threadId),
+    turnRunId = route.turnRunId,
 )
 
 internal fun resolveThreadTerminalArgs(
@@ -122,6 +125,8 @@ internal fun resolveThreadFileArgs(
         .map { it.trim() }
         .filter { it.isNotEmpty() }
         .joinToString("/")
+        // A full path starts with an empty segment (fileRoutePathSegments) and stays full: it can name a file outside the workspace.
+        .let { if (route.path.firstOrNull()?.let { first -> first.isEmpty() || first.startsWith("/") } == true) "/" + it.trimStart('/') else it }
     return ResolvedThreadFileArgs(
         environmentId = scope.environmentId,
         scopedThreadId = scopedThreadId,
@@ -169,6 +174,7 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
                 null
             },
             draftStore = draftStore,
+            turnRunId = args.turnRunId,
         )
     }
 
@@ -178,7 +184,7 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
         val context = LocalContext.current
         val activeSelection = remember { ReviewCommentSelectionStore.get() }
         var draft by remember { mutableStateOf("") }
-        val images = rememberReviewCommentImages()
+        val images = rememberReviewCommentImages(coreClient, draftStore)
         Column(
             modifier = Modifier
                 .fillMaxSize()

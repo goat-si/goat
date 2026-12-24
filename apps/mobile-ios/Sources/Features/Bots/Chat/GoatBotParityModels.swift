@@ -25,19 +25,22 @@ public struct GoatBotPoolBrain: Sendable, Equatable {
     public let primary: String?
     public let answering: String?
     public let failover: GoatBotPoolFailover?
+    /// The host reports a Pool owner, so the Hub moves by itself and pool_primary_set is refused (pool_brain.rs).
+    public let isAutomaticHub: Bool
 
     public init(
         machine: String, primarySet: String? = nil, primary: String? = nil, answering: String? = nil,
-        failover: GoatBotPoolFailover? = nil
+        failover: GoatBotPoolFailover? = nil, isAutomaticHub: Bool = false
     ) {
         self.machine = machine
         self.primarySet = primarySet
         self.primary = primary
         self.answering = answering
         self.failover = failover
+        self.isAutomaticHub = isAutomaticHub
     }
 
-    init?(wire: Any?) {
+    init?(wire: Any?, isAutomaticHub: Bool = false) {
         guard let brain = wire as? [String: Any] else { return nil }
         let node = LiveGoatCoreClientBotSettingsStore.parseNodeID
         guard let machine = node(brain["machine"]) else { return nil }
@@ -49,7 +52,7 @@ public struct GoatBotPoolBrain: Sendable, Equatable {
         }
         self.init(
             machine: machine, primarySet: node(brain["primarySet"]), primary: node(brain["primary"]),
-            answering: node(brain["answering"]), failover: failover
+            answering: node(brain["answering"]), failover: failover, isAutomaticHub: isAutomaticHub
         )
     }
 
@@ -143,10 +146,19 @@ public struct GoatBotChildApproval: Identifiable, Sendable, Equatable {
     public let threadID: String
     public let approval: GoatBotApproval
 
+    /// The inbox carries at most this many characters of a request (REQUEST_CONTEXT_MAX_CHARS, goat2-contracts limits.rs).
+    static let inboxDetailLimit = 4_000
+
     public init(id: String, threadID: String, approval: GoatBotApproval) {
         self.id = id
         self.threadID = threadID
         self.approval = approval
+    }
+
+    /// The host refuses an answer to a cut request from the inbox. Trimming can take a few characters off the cut text.
+    static func isCut(_ detail: String, canOperate: Bool) -> Bool {
+        let length = detail.unicodeScalars.count
+        return length >= inboxDetailLimit || (!canOperate && length >= inboxDetailLimit - 64)
     }
 
     init?(item: InboxDecisionItem, title: String) {
@@ -156,6 +168,7 @@ public struct GoatBotChildApproval: Identifiable, Sendable, Equatable {
         let choices = request.options == InboxApprovalRequest.defaultOptions
             ? request.options.filter { $0.decision != .acceptForSession } : request.options
         let detail = request.detail ?? item.summary
+        let isCut = Self.isCut(detail, canOperate: item.canOperate)
         let reasons = [request.reason ?? (item.summary == detail ? nil : item.summary), request.externalSendWarning].compactMap { $0 }
         self.init(id: item.id, threadID: item.threadID, approval: GoatBotApproval(
             requestID: item.id,
@@ -167,8 +180,9 @@ public struct GoatBotChildApproval: Identifiable, Sendable, Equatable {
             options: choices.compactMap { option in
                 GoatBotApprovalDecision(rawValue: option.decision.rawValue).map { GoatBotApprovalOption(decision: $0, label: option.label) }
             },
-            responseCapability: request.isLive ? .live : .notResumable,
-            canOperate: item.canOperate && !item.isPaused
+            responseCapability: request.isLive || isCut ? .live : .notResumable,
+            canOperate: item.canOperate && !item.isPaused && !isCut,
+            isCut: isCut
         ))
     }
 }
@@ -226,13 +240,23 @@ public struct GoatBotParityState: Sendable, Equatable {
     public var childApprovals: [GoatBotChildApproval] = []
     /// Messages are queued on the host and no run is reading them.
     public var isQueueHeld = false
+    /// A Stop the computer is waiting on, from any device.
+    var runStop: GoatBotStopState = .idle
+    /// The chat gathers follow-ups instead of steering or queueing them (ThreadCard.followUpMode "collect").
+    var collectsFollowUps = false
     /// The bot's model when its computer no longer offers it.
     public var unavailableModel: String?
     public var isHomeOffline = false
+    /// It is offline and being reached.
+    var isHomeConnecting = false
     public var homeMove: GoatBotHomeMove?
     public var canEditMember = false
     /// This phone may approve and send draft replies.
     public var canSendDrafts = false
+    /// The bot has a conversation of its own on a computer with boards.
+    var offersBoard = false
+    /// The main bot's briefing as its computer last pushed it, for its own conversation only.
+    var briefing: GoatBotBriefingPush?
 
     public init() {}
 }
@@ -340,11 +364,14 @@ public struct GoatBotMemberProfile: Sendable, Equatable {
     public var finalConfirm: Bool
     /// The machine new work starts on; nil leaves it to the app's default.
     public var workMachineID: String?
+    /// Quick messages may run on a faster model (`fastRouting.enabled`).
+    public var fastReplies: Bool
 
     public init(
         name: String, shape: String = "round", color: String = GoatBotMemberProfile.defaultColor, imagePath: String? = nil,
         imageCrop: String = "circle", purpose: String = "", instructions: String = "",
-        runtimeMode: String = GoatBotMemberProfile.defaultRuntimeMode, finalConfirm: Bool = false, workMachineID: String? = nil
+        runtimeMode: String = GoatBotMemberProfile.defaultRuntimeMode, finalConfirm: Bool = false, workMachineID: String? = nil,
+        fastReplies: Bool = false
     ) {
         self.name = name
         self.shape = shape
@@ -356,6 +383,7 @@ public struct GoatBotMemberProfile: Sendable, Equatable {
         self.runtimeMode = runtimeMode
         self.finalConfirm = finalConfirm
         self.workMachineID = workMachineID
+        self.fastReplies = fastReplies
     }
 
     init(wire profile: [String: Any]) {
@@ -366,7 +394,8 @@ public struct GoatBotMemberProfile: Sendable, Equatable {
             color: text(face?["color"]) ?? Self.defaultColor, imagePath: text(face?["imageUrl"]),
             imageCrop: text(face?["imageCrop"]) ?? "circle", purpose: text(profile["purpose"]) ?? "",
             instructions: text(profile["instructions"]) ?? "", runtimeMode: text(profile["runtimeMode"]) ?? Self.defaultRuntimeMode,
-            finalConfirm: (profile["finalConfirm"] as? Bool) ?? false, workMachineID: text(profile["defaultWorkMachineId"])
+            finalConfirm: (profile["finalConfirm"] as? Bool) ?? false, workMachineID: text(profile["defaultWorkMachineId"]),
+            fastReplies: LiveGoatCoreClient.fastRepliesOn(profile["fastRouting"])
         )
     }
 
@@ -400,12 +429,18 @@ public struct GoatBotMemberEditorSource: Sendable, Equatable {
     public let machines: [GoatBotPoolMachine]
     /// The host keeps a work machine per bot (`host_status.executionMachineDefaults`).
     public let canChooseMachine: Bool
+    /// The host keeps fast replies (`host_status.botTurnEconomy`).
+    public let canSetFastReplies: Bool
 
-    public init(profile: GoatBotMemberProfile, environmentID: String, machines: [GoatBotPoolMachine], canChooseMachine: Bool) {
+    public init(
+        profile: GoatBotMemberProfile, environmentID: String, machines: [GoatBotPoolMachine], canChooseMachine: Bool,
+        canSetFastReplies: Bool = false
+    ) {
         self.profile = profile
         self.environmentID = environmentID
         self.machines = machines
         self.canChooseMachine = canChooseMachine
+        self.canSetFastReplies = canSetFastReplies
     }
 }
 

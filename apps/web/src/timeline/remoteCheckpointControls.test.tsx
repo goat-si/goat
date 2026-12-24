@@ -85,6 +85,20 @@ function twoTurnLines(threadId: string): LogLine[] {
   ];
 }
 
+/** The second message was edited once: r-2 and r-3 are its two versions, r-3 is shown. */
+function branchedLines(threadId: string): LogLine[] {
+  const t4 = "2026-12-01T00:00:20.000Z";
+  const t5 = "2026-12-01T00:00:25.000Z";
+  return [
+    ...twoTurnLines(threadId),
+    makeLine(9, t4, { type: "branch.switched", activeHeadRunId: "r-1", previousHeadRunId: "r-2", rewoundBeforeRunId: "r-2", executionMode: "context_carryover" } as unknown as Parameters<typeof makeLine>[2]),
+    makeLine(10, t4, { type: "input.accepted", inputId: "in-3", text: "Second question, edited", from: { kind: "user" }, mode: "followup" } as unknown as Parameters<typeof makeLine>[2]),
+    makeLine(11, t4, { type: "run.started", runId: "r-3", inputIds: ["in-3"], generation: 1, engineRef: null }),
+    makeLine(12, t5, { type: "item.completed", runId: "r-3", engineLocator: null, item: makeItem(threadId, "r-3", "asst-3", t5, { type: "assistant_message", messageId: "asst-3", text: "Edited answer", streaming: false }) }),
+    makeLine(13, t5, { type: "run.finished", runId: "r-3", outcome: "completed" }),
+  ];
+}
+
 const CHECKPOINTS = {
   scope: "turn" as const,
   state: "ready" as const,
@@ -127,12 +141,20 @@ describe("checkpoint controls on a thread on another machine", () => {
     useCheckpointRollbackStore.getState().resetForTests();
   });
 
-  async function mount(flags: { readonly panels: boolean; readonly commands: boolean; readonly fork: boolean }) {
+  const statusListeners = new Set<(status: null, event: "status") => void>();
+
+  async function mount(flags: { readonly panels: boolean; readonly commands: boolean; readonly fork: boolean; readonly lines?: LogLine[]; readonly kind?: "bot" }) {
     const world = demoWorld();
-    const card = remoteCard("t-remote-ckpt");
-    world.threads[card.id] = { card, lines: twoTurnLines(card.id) };
+    const lines = flags.lines ?? twoTurnLines("t-remote-ckpt");
+    const card = { ...remoteCard("t-remote-ckpt"), ...(flags.kind ? { kind: flags.kind } : {}) } as ThreadCard;
+    statusListeners.clear();
+    world.threads[card.id] = { card, lines };
     const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
     vi.spyOn(client, "conversationBranching").mockReturnValue(true);
+    vi.spyOn(client, "watchHostStatus").mockImplementation((cb) => {
+      statusListeners.add(cb as (status: null, event: "status") => void);
+      return () => { statusListeners.delete(cb as (status: null, event: "status") => void); };
+    });
     vi.spyOn(client, "hasRemotePanelsCapability").mockReturnValue(flags.panels);
     vi.spyOn(client, "remoteThreadCommands").mockReturnValue(flags.commands);
     vi.spyOn(client, "remoteSideChatFork").mockReturnValue(flags.fork);
@@ -145,14 +167,14 @@ describe("checkpoint controls on a thread on another machine", () => {
         createElement(HostProvider, {
           value: { client, now: () => new Date(), desktop: false, build: null },
           children: createElement(V1I18n, {
-            children: createElement(V1ThreadTimeline, { threadId: key, lines: twoTurnLines(card.id), streaming: {}, cwd: "/remote/repo", onOpenThread: vi.fn() }),
+            children: createElement(V1ThreadTimeline, { threadId: key, lines, streaming: {}, cwd: "/remote/repo", onOpenThread: vi.fn() }),
           }),
         } as Parameters<typeof HostProvider>[0]),
       );
     });
     // The thread's card has arrived once its responses offer Fork (every connected user thread does).
-    await vi.waitFor(() => expect(forkButton()).not.toBeNull());
-    return { card, key, vcsDiff, command };
+    if (flags.kind !== "bot") await vi.waitFor(() => expect(forkButton()).not.toBeNull());
+    return { card, key, vcsDiff, command, client };
   }
 
   const forkButton = () => container.querySelector<HTMLButtonElement>('button[aria-label="Fork from this response"]');
@@ -161,10 +183,56 @@ describe("checkpoint controls on a thread on another machine", () => {
   const checkpointListReads = (spy: { readonly mock: { readonly calls: ReadonlyArray<ReadonlyArray<unknown>> } }) =>
     spy.mock.calls.filter(([input]) => (input as { runId?: string }).runId === undefined);
 
-  it("reads the turn list on the thread's machine but keeps in-thread Edit hidden when the host forwards checkpoints", async () => {
+  it("reads the turn list on the thread's machine but keeps in-thread Edit hidden on a host that does not forward branching", async () => {
     const { key, vcsDiff } = await mount({ panels: true, commands: true, fork: false });
     expect(checkpointListReads(vcsDiff).map(([input]) => input)).toContainEqual(expect.objectContaining({ threadId: key, scope: "turn" }));
     expect(container.querySelectorAll("[data-user-message-meta]")).toHaveLength(2);
+    expect(editCount()).toBe(0);
+  });
+
+  it("offers Edit and the version switcher once the host says it forwards branching, and sends the thread's machine", async () => {
+    const { card, key, command, client } = await mount({ panels: true, commands: true, fork: false, lines: branchedLines("t-remote-ckpt") });
+    expect(editCount()).toBe(0);
+    expect(container.querySelector("[data-branch-switcher]")).toBeNull();
+    // The status arrives after the timeline mounted: only the host status feed announces it.
+    vi.spyOn(client, "remoteConversationBranching").mockReturnValue(true);
+    await act(async () => statusListeners.forEach((notify) => notify(null, "status")));
+    expect(editCount()).toBeGreaterThan(0);
+    const previous = container.querySelector<HTMLButtonElement>('[data-branch-switcher] button');
+    expect(previous).not.toBeNull();
+    await act(async () => previous?.click());
+    const switches = () => command.mock.calls.map(([body]) => body as Record<string, unknown>).filter((body) => body.type === "switch_branch");
+    await vi.waitFor(() => expect(switches()).toHaveLength(1));
+    expect(switches()[0]).toMatchObject({ threadId: card.id, targetRunId: "r-2", machine: { nodeId: MACHINE.nodeId } });
+    expect(key).not.toBe(card.id);
+  });
+
+  it("keeps an open edit and its file restore through a reconnect, and closes it when the host no longer forwards", async () => {
+    const { client } = await mount({ panels: true, commands: true, fork: false });
+    // Only the forwarding flag counts here: this host's own restore flag is about its own threads.
+    vi.spyOn(client, "checkpointRestorePlan").mockReturnValue(false);
+    const forwards = vi.spyOn(client, "remoteConversationBranching");
+    const status = async (value: boolean | null) => {
+      forwards.mockReturnValue(value);
+      await act(async () => statusListeners.forEach((notify) => notify(null, "status")));
+    };
+    const editor = () => container.querySelector("[data-user-message-editor]");
+    await status(true);
+    await act(async () => [...container.querySelectorAll<HTMLButtonElement>("[data-user-message-edit]")].at(-1)?.click());
+    await vi.waitFor(() => expect(editor()?.querySelector("[data-restore-files-toggle]")).toBeTruthy());
+    await status(null);
+    expect(editor()?.querySelector("[data-restore-files-toggle]")).toBeTruthy();
+    await status(true);
+    expect(editor()).not.toBeNull();
+    await status(false);
+    expect(editor()).toBeNull();
+    expect(editCount()).toBe(0);
+  });
+
+  it("keeps the branch controls hidden on a remote bot chat, whose Hub owner the frame cannot name", async () => {
+    const { client } = await mount({ panels: true, commands: true, fork: false, kind: "bot" });
+    vi.spyOn(client, "remoteConversationBranching").mockReturnValue(true);
+    await act(async () => statusListeners.forEach((notify) => notify(null, "status")));
     expect(editCount()).toBe(0);
   });
 

@@ -318,13 +318,20 @@ pub(super) async fn restore_folder(
         None
     };
 
-    let lenient = saved.as_ref().is_some_and(|s| {
-        loaded.worktree_path.join(".git").exists()
-            && (s.applied == Some(true) || (s.applied.is_none() && s.snapshot_sha.is_none()))
-    });
+    // An earlier restore that only has its checks left is resumed; any other saved state is redone.
+    let (resumed, saved) = match saved {
+        Some(s)
+            if loaded.worktree_path.join(".git").exists()
+                && (s.applied == Some(true)
+                    || (s.applied.is_none() && s.snapshot_sha.is_none())) =>
+        {
+            (Some(s), None)
+        }
+        other => (None, other),
+    };
+    let lenient = resumed.is_some();
 
-    if lenient {
-        let state = saved.as_ref().expect("lenient implies saved");
+    if let Some(state) = resumed.as_ref() {
         verify_interrupted_restore(
             git,
             &loaded.project_root,
@@ -337,8 +344,8 @@ pub(super) async fn restore_folder(
     }
 
     let mut recovered_from_trash = false;
-    let state: RestorePendingState = if lenient {
-        saved.expect("lenient implies saved")
+    let state: RestorePendingState = if let Some(state) = resumed {
+        state
     } else {
         if let Some(prev) = saved.as_ref() {
             match archive_incomplete(

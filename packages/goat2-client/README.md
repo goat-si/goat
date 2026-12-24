@@ -1,7 +1,7 @@
 # @goat2/client
 
-Platform-neutral GOAT 2 client core shared by the Web/Desktop UI (`apps/web`) and the phone
-(`packages/client-runtime`, used by `apps/mobile`). Its core (`src/`) depends only on `@goat2/contracts-rs`, and its
+Platform-neutral GOAT 2 client core of the Web/Desktop UI (`apps/web`); the native apps use
+`crates/goat2-client-core`. Its core (`src/`) depends only on `@goat2/contracts-rs`, and its
 runtime zone (`runtime/`) also on `@goat2/contracts` (see Zones below): no DOM, Electron, React or React Native. Each
 client plugs its own socket into the ports in `src/ports.ts`.
 
@@ -72,11 +72,18 @@ Slice 8 (devlog `docs/design/devlog/2026-12-08-goat2-client-s8-ws-core.md`):
 Part 3 closing gate (devlog `docs/design/devlog/2026-12-10-p3-close-3-web-mobile-parity-gate.md`):
 
 - Live visual fences (`src/liveVisualFence.ts`): `parseLiveVisualFenceMeta`, the one reader of a `live-html` fence's
-  info string (wide, compact, quoted or bare title) for the web's ChatMarkdown and the phone's Markdown splitter.
+  info string (wide, compact, quoted or bare title) for the web's ChatMarkdown.
 - Core parity scenarios (`@goat2/client/testing/coreParity`, `src/testing/coreParityScenario.ts`): send, stream and
   settle; needs-you open, answer and badge clear; reconnect replay without repeats; artifact capabilities and live
-  visual fences. `src/coreParity.test.ts`, `apps/web/src/coreParity.test.ts` and
-  `apps/mobile/src/lib/coreParity.test.ts` run them through each surface's own folds in the fast PR gate.
+  visual fences. `src/coreParity.test.ts`, `apps/web/src/coreParity.test.ts`
+  run them through each surface's own folds in the fast PR gate.
+
+Messages between threads (devlog `docs/design/devlog/2026-12-23-shared-core-cross-thread-titles-ko-address.md`):
+
+- `collectCrossThreadTargets` and `FeedThreadTitleIndex` (`runtime/shared/turnThreadTargets.ts`): the threads a turn
+  reached, with titles from the loaded feed.
+- `botMentionAliases` (`src/shared/botAddress.ts`): finds a bot by its name with a Korean particle.
+- `redactSecretText` (`src/shared/secretText.ts`): takes secrets out of text before it is shortened.
 
 Zones (Part 13 P13-M1/M2, devlog `docs/design/devlog/2026-12-13-p13-m1m2-goat2-client-runtime-zone.md`):
 
@@ -86,10 +93,10 @@ Zones (Part 13 P13-M1/M2, devlog `docs/design/devlog/2026-12-13-p13-m1m2-goat2-c
   `goat2-client-impure-imports` = 0.
 - **Zone B, `runtime/`** (`@goat2/client/runtime/<path>`, one module per subpath through the `./runtime/*` export, no
   barrel): may also import `effect`, `@goat2/contracts` and `@goat2/client/<subpath>`, never DOM, React, React Native,
-  Electron, `@goat2/shared` or `@goat2/client-runtime`. It builds with its own `runtime/tsconfig.json` (`lib:
+  Electron or `@goat2/shared`. It builds with its own `runtime/tsconfig.json` (`lib:
   ["ESNext"]`, `types: []`); `runtime/webGlobals.d.ts` declares the WHATWG globals `@goat2/contracts` reads, with a
   pinned member list. Ratchet `goat2-client-runtime-zone-impure-imports` = 0.
-- Pure `packages/client-runtime` files move here in batches; each old path keeps a one-line
-  `export * from "@goat2/client/..."` forwarder so callers keep their imports, and `client-runtime-nonshim-prod-files`
-  counts down. An `@goat2/shared` module a moving file needs moves the same way, to `src/shared/` or
+- `packages/client-runtime`, where much of `runtime/` came from, is deleted (devlog
+  `docs/design/devlog/2026-12-23-client-runtime-wave-b-delete.md`); ratchet `client-runtime-nonshim-prod-files` = 0 keeps
+  it that way. An `@goat2/shared` module that code here needs moves to `src/shared/` or
   `runtime/shared/` (P13-M3, devlog `docs/design/devlog/2026-12-13-p13-m3-goat2-client-wave2.md`).

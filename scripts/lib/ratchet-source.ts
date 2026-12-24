@@ -73,7 +73,7 @@ export const LIFT_SPLIT_SEAM_FOLDERS: ReadonlySet<string> = new Set([
 /**
  * The lifted GOAT 1 workspace package files (formerly packages/v1/<pkg>), outside the code budget like the rest of the
  * lift: the list frozen in scripts/lifted-v1-package-files.json, not the folders, so a new or split file in
- * packages/(contracts|shared|client-runtime|pen-protocol) is budgeted (Part 13 P13-0).
+ * packages/(contracts|shared|pen-protocol) is budgeted (Part 13 P13-0).
  */
 export const LIFTED_V1_PACKAGE_FILES_JSON = "scripts/lifted-v1-package-files.json";
 export const LIFTED_V1_PACKAGE_FILES: ReadonlySet<string> = new Set(
@@ -317,14 +317,6 @@ export function rustTestSourceModules(repoRoot: string): Map<string, RustModuleD
   return modules;
 }
 
-/** Production TS/JS under apps/mobile/src over 1000 lines; tests, .d.ts and generated files are left out (isProductionApp). */
-export function analyzeMobileSource(filePath: string, text: string): RatchetFinding[] {
-  const file = normalizeRepoPath(filePath);
-  if (!file.startsWith("apps/mobile/src/") || !isProductionApp(file)) return [];
-  const lines = countLines(text);
-  return lines > MAX_FILE_LINES ? [{ ratchet: "mobile-file-lines-over-1000", file, line: lines, detail: `${lines} lines (> ${MAX_FILE_LINES})` }] : [];
-}
-
 // "Not available yet" placeholders, contractions included ("Device view ... isn't available yet" in V1DeviceTab.tsx
 // slipped past the first pattern), with a straight or a curly apostrophe.
 export const PLACEHOLDER = /\b(?:(?:not|isn['\u2019]t|aren['\u2019]t) available yet|coming soon)\b/giu;
@@ -354,21 +346,13 @@ function addMatches(findings: RatchetFinding[], file: string, text: string, patt
 
 /**
  * Runtime wait states the placeholder phrase matches although nothing is unwired: each names a value that arrives later
- * in a live flow (an OS push token, a window's bounds, a child thread the parent has not created yet). An entry exempts
+ * in a live flow (a window's bounds). An entry exempts
  * one finding, in its own file, on the line that holds its exact sentence; a second copy or any other refusal in the
  * file still counts. The list is exact: an entry whose file or sentence is gone is a finding
  * (`stalePlaceholderWaitStateFindings`, asserted by ratchets.test.ts). Refusals of options that have not shipped never go
  * here (docs/design/devlog/2026-12-09-unwired-stub-placeholders.md).
  */
 export const PLACEHOLDER_WAIT_STATES: Readonly<Record<string, readonly { readonly sentence: string; readonly reason: string }[]>> = {
-  "apps/mobile/src/features/agent-awareness/remoteRegistration.ts": [{
-    sentence: "live activity push token not available yet; waiting for token event",
-    reason: "debug log while registration waits for iOS to deliver the Live Activity push token; the token event retries",
-  }],
-  "apps/mobile/src/features/threads/ThreadWorkflowGroup.tsx": [{
-    sentence: "Its thread is not available yet",
-    reason: "accessibility hint while a workflow member's child thread has no id or loaded shell yet; the row opens once it has",
-  }],
   "crates/goat2-host-cua/src/cua/live_control/plan.rs": [{
     sentence: "Window bounds are not available yet for pointer input.",
     reason: "stale_reference refusal while the admitted window has not reported usable bounds; the next observe supplies them",

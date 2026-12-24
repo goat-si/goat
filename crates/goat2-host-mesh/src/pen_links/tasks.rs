@@ -257,6 +257,8 @@ impl Drop for ProbeReservations {
 /// 3. Reboot recheck wakeups from `sync()` run through this same bounded concurrency-4 worker and
 ///    coalesce per node across repeated flaps.
 ///
+/// A machine that answers no probe is probed less often ([super::probe_wait]).
+///
 /// Holds only a [Weak] reference across sleeps so it never prevents [PenLinks] from dropping.
 pub(super) async fn unlinked_probe_loop(
     links: Weak<PenLinks>,
@@ -269,6 +271,7 @@ pub(super) async fn unlinked_probe_loop(
         return;
     };
     let mut sweep_at: Option<tokio::time::Instant> = None;
+    let mut arrivals_seen = 0;
     loop {
         // Client-Gated Star (P0-2) with no timer (Perf-R7): periodic sweeps are armed only while
         // someone observes; an observer, a subscriber or a state change (a host hold) re-checks at once.
@@ -281,6 +284,8 @@ pub(super) async fn unlinked_probe_loop(
             sweep_at =
                 armed.then(|| sweep_at.unwrap_or_else(|| tokio::time::Instant::now() + interval));
         }
+        let was_observed = sweep_at.is_some();
+        let mut new_observer = false;
         let full_sweep = tokio::select! {
             () = sleep_until_armed(sweep_at), if sweep_at.is_some() => {
                 sweep_at = None;
@@ -295,6 +300,7 @@ pub(super) async fn unlinked_probe_loop(
                 if res.is_err() {
                     return;
                 }
+                new_observer = true;
                 true
             }
             res = observer_rx.changed() => {
@@ -322,10 +328,18 @@ pub(super) async fn unlinked_probe_loop(
         if full_sweep && !links.has_active_observer() {
             continue;
         }
+        // Someone new is looking: probe every machine now, also one that was waiting after failed probes.
+        let arrivals = links.observer_arrivals.load(Ordering::Relaxed);
+        new_observer |= !was_observed || arrivals != arrivals_seen;
+        if full_sweep && new_observer {
+            arrivals_seen = arrivals;
+            links.probe_waits().clear_all();
+        }
         #[cfg(test)]
         if full_sweep {
             links.probe_sweeps.fetch_add(1, Ordering::Relaxed);
         }
+        let now = tokio::time::Instant::now();
         let reservation_gen = links.next_gen();
         let targets: Vec<(String, String)> = {
             let mut active = links
@@ -347,7 +361,9 @@ pub(super) async fn unlinked_probe_loop(
                     let Some(device_id) = links.bindings.device_of(node_id) else {
                         continue;
                     };
-                    if links.links.has_link(&device_id) {
+                    if links.links.has_link(&device_id)
+                        || !links.probe_waits().due(node_id, m.member_gen, now)
+                    {
                         continue;
                     }
                     pending.insert(node_id.clone(), device_id);
@@ -393,7 +409,15 @@ pub(super) async fn unlinked_probe_loop(
                         tokio::pin!(probe);
                         loop {
                             tokio::select! {
-                                _ = &mut probe => break,
+                                answered = &mut probe => {
+                                    let mut waits = links.probe_waits();
+                                    match answered {
+                                        Some(true) => waits.clear(&nid),
+                                        Some(false) => waits.failed(&nid, generation, interval, tokio::time::Instant::now()),
+                                        None => {}
+                                    }
+                                    break;
+                                }
                                 result = changed.changed() => if result.is_err() || !links.is_valid_rpc_incarnation(&nid, &did, generation) { break; },
                             }
                         }

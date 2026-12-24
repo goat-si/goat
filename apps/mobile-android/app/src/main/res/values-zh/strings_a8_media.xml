@@ -105,57 +105,56 @@
     <string name="a8_media_err_network">无法连接到主机。请检查网络后重试。</string>
     <string name="a8_media_err_safety">请求被安全过滤器拦截。请尝试调整提示词。</string>
     <string name="a8_media_err_timeout">请求超时。请重试。</string>
-    <!-- Copy RN does not wrap in gt(); stays English in every locale. -->
     <!-- RN untranslated (Dialog.alert default) -->
-    <string name="a8_media_ok">OK</string>
+    <string name="a8_media_ok">确定</string>
     <!-- RN untranslated (Android modal sheet scrim TalkBack label (not in RN en.json)) -->
-    <string name="a8_media_close_sheet">Close sheet</string>
+    <string name="a8_media_close_sheet">关闭面板</string>
     <!-- RN untranslated (Android viewer dialog scrim TalkBack label (not in RN en.json)) -->
-    <string name="a8_media_dismiss_dialog">Dismiss dialog</string>
+    <string name="a8_media_dismiss_dialog">关闭对话框</string>
     <!-- RN untranslated (useMobileMediaStudio.ts) -->
-    <string name="a8_media_err_load_library">Could not load the library.</string>
+    <string name="a8_media_err_load_library">无法加载资料库。</string>
     <!-- RN untranslated (useMobileMediaStudio.ts) -->
-    <string name="a8_media_err_load_more">Could not load more.</string>
+    <string name="a8_media_err_load_more">无法加载更多。</string>
     <!-- RN untranslated (capabilitiesStore.ts) -->
-    <string name="a8_media_err_load_capabilities">Failed to load media capabilities.</string>
+    <string name="a8_media_err_load_capabilities">无法加载媒体功能。</string>
     <!-- RN untranslated (useMobileMediaStudio.ts) -->
-    <string name="a8_media_err_update_item">Could not update the item.</string>
+    <string name="a8_media_err_update_item">无法更新此项目。</string>
     <!-- RN untranslated (useMobileMediaStudio.ts) -->
-    <string name="a8_media_err_delete_item">Could not delete the item.</string>
+    <string name="a8_media_err_delete_item">无法删除此项目。</string>
     <!-- RN untranslated (useMobileMediaStudio.ts) -->
-    <string name="a8_media_err_generation_failed_period">Generation failed.</string>
+    <string name="a8_media_err_generation_failed_period">生成失败。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_output_control_chars">Output path cannot contain control characters.</string>
+    <string name="a8_media_val_output_control_chars">输出路径不能包含控制字符。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_output_parent_dir">Output path cannot traverse parent directories (\'..\').</string>
+    <string name="a8_media_val_output_parent_dir">输出路径不能跳转到上级目录（\'..\'）。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_empty_image_prompt">Enter a prompt to generate an image.</string>
+    <string name="a8_media_val_empty_image_prompt">请输入提示词以生成图片。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_sunset_model">That model has been retired by its provider.</string>
+    <string name="a8_media_val_sunset_model">该模型已被提供方停用。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_transparent_jpeg">Transparent backgrounds require PNG or WebP output.</string>
+    <string name="a8_media_val_transparent_jpeg">透明背景需要输出为 PNG 或 WebP。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_too_many_refs">This model accepts at most %1$d reference images.</string>
+    <string name="a8_media_val_too_many_refs">此模型最多接受 %1$d 张参考图片。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_empty_video_prompt">Enter a prompt to generate a video.</string>
+    <string name="a8_media_val_empty_video_prompt">请输入提示词以生成视频。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_sora_retired">OpenAI Sora video API is retired. Choose xAI Grok Imagine Video or Google Veo / Gemini Omni.</string>
+    <string name="a8_media_val_sora_retired">OpenAI Sora 视频 API 已停用。请选择 xAI Grok Imagine Video 或 Google Veo / Gemini Omni。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_r2v_cap">Reference-to-video on this model is capped at 720p.</string>
+    <string name="a8_media_val_r2v_cap">此模型的参考生视频最高支持 720p。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_keyframe_range">Keyframe at %1$ss is outside 0-%2$ds.</string>
+    <string name="a8_media_val_keyframe_range">%1$s 秒处的关键帧超出了 0-%2$d 秒范围。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
-    <string name="a8_media_val_keyframe_collision">Keyframes must be separated by at least 1/3 second.</string>
+    <string name="a8_media_val_keyframe_collision">关键帧之间至少需要间隔 1/3 秒。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaStudioDraft.ts) -->
-    <string name="a8_media_val_no_model">No model is available.</string>
+    <string name="a8_media_val_no_model">没有可用的模型。</string>
     <!-- RN untranslated (packages/goat2-client/src/mediaStudioDraft.ts) -->
-    <string name="a8_media_val_pick_edit_image">Pick an image to edit.</string>
+    <string name="a8_media_val_pick_edit_image">请选择要编辑的图片。</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts) -->
-    <string name="a8_media_pick_unsupported_type">Unsupported file type for \'%1$s\'.</string>
+    <string name="a8_media_pick_unsupported_type">不支持“%1$s”的文件类型。</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts) -->
-    <string name="a8_media_pick_too_large">\'%1$s\' exceeds the 10 MB attachment limit.</string>
+    <string name="a8_media_pick_too_large">“%1$s”超过了 10 MB 的附件大小上限。</string>
     <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts) -->
-    <string name="a8_media_pick_unreadable">Failed to read \'%1$s\'.</string>
+    <string name="a8_media_pick_unreadable">无法读取“%1$s”。</string>
     <!-- RN untranslated (MediaAndroidShare.kt) -->
-    <string name="a8_media_err_share_prepare">Unable to prepare media for sharing</string>
+    <string name="a8_media_err_share_prepare">无法准备要分享的媒体</string>
 </resources>

@@ -1,9 +1,9 @@
 // GOAT 2 (owner 2026-12-08, lane ART-UX): the artifacts a turn created or updated, one chip each after its answer, drawn
 // like the launched-thread cards (TurnThreadCards.tsx: icon tile, title, a one-line subtitle, a status at the right).
-// A click opens that artifact at that version in the thread's right panel (the Artifacts page's panel when no thread
-// view holds the timeline). An artifact lives on the machine that runs the thread: this host's own store, or the other
+// A click opens that artifact at that version in the right panel around the timeline (a Side Chat's is its main
+// thread's; the Artifacts page's panel when no thread view holds the timeline). An artifact lives on the machine that runs the thread: this host's own store, or the other
 // machine's through the connected host's Pen 2 forwarding (P1-D), whose text the host checks against its SHA-256.
-import { turnItemDetailRevision } from "@goat2/client-runtime/work-log/item-detail";
+import { turnItemDetailRevision } from "@goat2/client/runtime/work-log/itemDetail";
 import { use, useEffect, useId, useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 
@@ -25,6 +25,7 @@ import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 import { TimelineRowCtx } from "./timelineRowContext";
 import { useTurnItemDetail } from "../../state/queries.ts";
 import { openArtifactInThreadPanel } from "../../rightPanel/artifactPanel.ts";
+import { usePanelThreadId } from "../../rightPanel/panelThreadContext.ts";
 import { artifactOfResult, type TurnArtifactTarget } from "./turnArtifactTargets.ts";
 
 const VISIBLE_CARDS = 3;
@@ -73,7 +74,9 @@ export function TurnArtifactCardsRow({ row }: { readonly row: Extract<MessagesTi
   const [resolved, setResolved] = useState<Readonly<Record<string, { readonly artifactId: string; readonly version: number }>>>({});
   const client = useOptionalHostClient();
   const threadId = ctx.threadRef ? String(ctx.threadRef.threadId) : null;
+  // The thread names the machine that holds the artifact; the panel thread only says where its tab opens.
   const machine = useThreadMachine(client, threadId);
+  const panelThreadId = usePanelThreadId(threadId);
   const winners = artifactChipWinners(row.targets, resolved);
   const onResolved = (key: string, artifactId: string, version: number) => {
     setResolved((current) => (current[key]?.artifactId === artifactId && current[key]?.version === version ? current : { ...current, [key]: { artifactId, version } }));
@@ -89,7 +92,7 @@ export function TurnArtifactCardsRow({ row }: { readonly row: Extract<MessagesTi
   return (
     <div className="chat-content-lane flex flex-col gap-1.5" data-turn-artifact-cards="">
       {shown.map((target) => (
-        <TurnArtifactCard key={target.key} target={target} machine={machine} threadId={threadId} winners={winners} onResolved={onResolved} />
+        <TurnArtifactCard key={target.key} target={target} machine={machine} panelThreadId={panelThreadId} winners={winners} onResolved={onResolved} />
       ))}
       {hidden > 0 ? (
         <div>
@@ -105,7 +108,7 @@ export function TurnArtifactCardsRow({ row }: { readonly row: Extract<MessagesTi
 function TurnArtifactCard(props: {
   readonly target: TurnArtifactTarget;
   readonly machine: MachineRef | null;
-  readonly threadId: string | null;
+  readonly panelThreadId: string | null;
   /** Which chip shows each artifact (artifactChipWinners). */
   readonly winners: ReadonlyMap<string, string>;
   readonly onResolved: (key: string, artifactId: string, version: number) => void;
@@ -144,7 +147,7 @@ function TurnArtifactCard(props: {
       kind={target.kind ?? fromKept?.kind ?? null}
       change={target.change}
       machine={machine}
-      threadId={props.threadId}
+      panelThreadId={props.panelThreadId}
       pending={result !== null && kept.isPending}
     />
   );
@@ -162,7 +165,8 @@ export function ArtifactChip(props: {
   readonly kind: string | null;
   readonly change: "created" | "updated" | "saved";
   readonly machine: MachineRef | null;
-  readonly threadId: string | null;
+  /** The thread whose right panel shows the artifact; null opens it on the Artifacts page. */
+  readonly panelThreadId: string | null;
   readonly pending?: boolean;
 }) {
   const { artifactId, version, machine } = props;
@@ -214,7 +218,7 @@ export function ArtifactChip(props: {
   if (artifactId === null) {
     return <div className={className} data-artifact-chip="" data-artifact-chip-pending="">{content}</div>;
   }
-  const open = () => openArtifactWhereThePersonIs({ artifactId, machine, title, version }, props.threadId);
+  const open = () => openArtifactWhereThePersonIs({ artifactId, machine, title, version }, props.panelThreadId);
   return (
     <div className="artifact-list-select-row">
     <button
@@ -233,18 +237,19 @@ export function ArtifactChip(props: {
   );
 }
 
-/** The thread's right panel (that version) when a thread view holds it, else the Artifacts page's panel. */
+/** The panel thread's right panel (that version) when a thread view holds it, else the Artifacts page's panel. */
 export function openArtifactWhereThePersonIs(
   tab: { readonly artifactId: string; readonly machine: MachineRef | null; readonly title: string; readonly version: number | null },
-  threadId: string | null,
+  panelThreadId: string | null,
 ) {
-  if (threadId !== null) openArtifactInThreadPanel(threadId, tab);
+  if (panelThreadId !== null) openArtifactInThreadPanel(panelThreadId, tab);
   else openInArtifacts(tab);
 }
 
 /** The chip under a live visual or page the person saved as an artifact (artifacts/savedArtifacts.ts). */
 export function SavedArtifactChip(props: { readonly threadId: string | null; readonly sourceKey: string }) {
   const saved = useSavedArtifact(props.threadId, props.sourceKey);
+  const panelThreadId = usePanelThreadId(props.threadId);
   if (saved === null) return null;
   return (
     <div className="mt-1.5 flex flex-col" data-saved-artifact-chip="">
@@ -255,7 +260,7 @@ export function SavedArtifactChip(props: { readonly threadId: string | null; rea
         kind={saved.kind}
         change="saved"
         machine={saved.machine}
-        threadId={props.threadId}
+        panelThreadId={panelThreadId}
       />
     </div>
   );

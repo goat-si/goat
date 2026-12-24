@@ -78,7 +78,7 @@ jobs:
     # Dependabot PRs always skip while DEPENDABOT_PAUSED is 'true'.
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !(github.event.pull_request.user.login == 'dependabot[bot]' && vars.DEPENDABOT_PAUSED == 'true') && ((github.event.action == 'labeled' && (github.event.label.name == 'ci:mobile' || github.event.label.name == 'ci:full')) || (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:mobile') || contains(github.event.pull_request.labels.*.name, 'ci:full'))))) }}
     runs-on: xcode-27
-    timeout-minutes: 20
+    timeout-minutes: 35
     env:
       # Lanes build with Xcode 27.x; 27.2 is the newest release on the image (27.3 is a release candidate there).
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer

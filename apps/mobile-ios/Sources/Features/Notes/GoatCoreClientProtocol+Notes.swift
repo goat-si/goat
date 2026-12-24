@@ -275,6 +275,10 @@ public struct GoatNoteWorkTargetsSnapshot: Sendable, Equatable {
 // MARK: - Protocol Contract
 
 public protocol GoatCoreNotesCalling: Sendable {
+    /// Whether any computer has a Notes service. Every way into Notes follows this. GOAT 2 hosts have none today.
+    var offersNotes: Bool { get }
+    /// Whether this computer has one. Start work on a note needs it.
+    func offersNotes(environmentID: String) -> Bool
     /// Whether this client can author/save notes on a connected hub (never resolves deferred clients synchronously).
     var canEditNotes: Bool { get }
     /// Per-hub note writability check (`P0-2`: prevents a writable hub from leaking edit controls onto a read-only hub).
@@ -311,6 +315,11 @@ public protocol GoatCoreNotesCalling: Sendable {
 }
 
 public extension GoatCoreNotesCalling {
+    var offersNotes: Bool { false }
+    func offersNotes(environmentID: String) -> Bool {
+        _ = environmentID
+        return offersNotes
+    }
     var canEditNotes: Bool { false }
     func canEditNotes(environmentID: String) -> Bool {
         _ = environmentID
@@ -379,6 +388,12 @@ public extension GoatCoreNotesCalling {
 // MARK: - Unified Cutover & Deferred Client Forwarding
 
 extension GoatCoreClientForwarding {
+    public var offersNotes: Bool { readyForwardingTarget?.offersNotes ?? false }
+
+    public func offersNotes(environmentID: String) -> Bool {
+        readyForwardingTarget?.offersNotes(environmentID: environmentID) ?? false
+    }
+
     public var canEditNotes: Bool { readyForwardingTarget?.canEditNotes ?? false }
 
     public func canEditNotes(environmentID: String) -> Bool {

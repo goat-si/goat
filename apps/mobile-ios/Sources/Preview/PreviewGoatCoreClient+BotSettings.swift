@@ -43,7 +43,7 @@ extension PreviewGoatCoreClient {
     }
     public func loadBotSettingsConnectors() async throws -> SettingsBotConnectorsSnapshot {
         try checkForcedError()
-        return lock.withLock { .detailed(connectors: previewConnectors, bots: previewConnectorBots, grants: previewConnectorGrants, approvals: previewConnectorApprovals, builtIns: []) }
+        return lock.withLock { .detailed(connectors: previewConnectors, bots: previewConnectorBots, grants: previewConnectorGrants, approvals: previewConnectorApprovals, builtIns: previewConnectorBuiltIns, catalog: previewConnectorCatalog) }
     }
     public func setBotSettingsConnectorEnabled(id: String, enabled: Bool) async throws {
         try checkForcedError()
@@ -139,7 +139,7 @@ extension PreviewGoatCoreClient {
             case let .revokeGrant(id):
                 guard previewConnectorGrants.contains(where: { $0.id == id }) else { throw GoatCoreError.rpcFailure(message: "Grant not found") }
                 previewConnectorGrants.removeAll { $0.id == id }
-            case let .decideApproval(id, hash, _):
+            case let .decideApproval(id, hash, _), let .approveAction(id, hash, _):
                 guard previewConnectorApprovals.contains(where: { $0.id == id && $0.hash == hash }) else { throw GoatCoreError.rpcFailure(message: "Approval not found") }
                 previewConnectorApprovals.removeAll { $0.id == id }
             case let .saveSecret(connectorID, slotName, value):
@@ -164,7 +164,9 @@ extension PreviewGoatCoreClient {
                 previewConnectors[index] = .init(id: current.id, displayName: current.displayName, enabled: current.enabled,
                     onboardingState: "needs_auth", health: "needs_auth", healthDetail: nil, oauthSupported: current.oauthSupported,
                     surfaceHash: current.surfaceHash, catalogPresetID: current.catalogPresetID)
-            case .startOAuth, .completeOAuth:
+            case .recordGoogleConsent:
+                break
+            case .startOAuth, .completeOAuth, .install, .attestPaidGeminiKey:
                 throw GoatCoreError.rpcFailure(message: "OAuth is unavailable in Preview")
             }
             return nil

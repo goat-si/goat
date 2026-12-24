@@ -1085,6 +1085,16 @@ fn windows_preflight_surfaces_non_interactive_missing_uia_and_uipi_mismatch() {
     );
 
     // Missing sibling cua-driver-uia.exe + UIPI elevation mismatch.
+    let foreign = evaluate_windows_preflight(&WindowsPreflightSnapshot {
+        state_dir_foreign_control: true,
+        ..Default::default()
+    });
+    assert_eq!(
+        foreign.blocking_code,
+        Some("windows_token_parent_foreign_control")
+    );
+    assert!(foreign.next_step.is_some());
+
     let missing_uia_and_uipi = evaluate_windows_preflight(&WindowsPreflightSnapshot {
         interactive_session: Some(true),
         session_name: Some("Console".into()),

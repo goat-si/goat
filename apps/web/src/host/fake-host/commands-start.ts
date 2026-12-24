@@ -12,16 +12,18 @@ import { type FakeThread,type RunFrame } from "./types.ts";
 import { fakeHostCounters,blankCard,demoWorkspace,updatedFakeBot } from "./helpers.ts";
 import { FakeHostFeeds } from "./feeds.ts";
 import { runFakeBotApiOp } from "./botApi.ts";
+import { fakeAccountPolicy, fakePatchProviderAccounts } from "./accounts.ts";
 
 /** The frame types runStartCommands answers. */
 export type StartCommandType =
-  | "start_thread" | "create_bot" | "update_bot" | "archive_bot" | "restore_bot" | "bot_chat_tab" | "delete_bot" | "reset_bot_memory" | "get_turn_item"
+  | "start_thread" | "offload_thread" | "create_bot" | "update_bot" | "archive_bot" | "restore_bot" | "bot_chat_tab" | "delete_bot" | "reset_bot_memory" | "get_turn_item"
   | "refresh_providers" | "provider_install_start" | "provider_install_cancel" | "provider_auth_respond"
   | "update_provider" | "provider_install_remove" | "provider_auth_complete" | "uninstall_acp_registry_managed_binary"
   | "provider_auth_start" | "provider_auth_cancel" | "provider_auth_logout" | "accept_acp_registry_url_auth"
   | "search_acp_registry" | "prepare_acp_registry_agent" | "list_acp_registry_sessions" | "set_provider_instance" | "delete_provider_instance"
+  | "patch_provider_accounts"
   | "update_settings" | "upsert_mcp_server" | "remove_mcp_server" | "patch_mcp_server" | "rescan_global_skills"
-  | "remove_global_skill" | "answer_secret_request" | "get_machine_new_thread_options" | "retry_thread"
+  | "remove_global_skill" | "answer_secret_request" | "answer_secret_envelope" | "open_secret_intake" | "remote_vault" | "machine_check" | "secret_providers" | "get_machine_new_thread_options" | "retry_thread"
   | "approve_worktree_script" | "change_thread_workspace" | "handoff_worktree" | "create_asset_url"
   | "native_app_icon_url" | "surface_icon_url" | "mcp_app_request" | "handoff_take_over" | "mark_read" | "list_bot_notes"
   | "write_bot_notes" | "work_stall_wait" | "work_stall_stop" | "list_bot_work" | "stop_computer_use"
@@ -38,6 +40,8 @@ export type StartCommandType =
   | "dismiss_dev_import_offer" | "import_goat1_threads";
 
 export abstract class FakeHostStartCommands extends FakeHostFeeds {
+  /** Moves asked for and not yet done, by thread. */
+  private readonly offloads = new Set<string>();
 
   protected runStartCommands(frame: Extract<RunFrame, { type: StartCommandType }>, now: string): Omit<CommandResult, "reqId"> {
     switch (frame.type) {
@@ -87,6 +91,21 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
           this.startDemoRun(t, [inputId]);
         } else this.touch(t, {});
         return this.ok({ threadId: id });
+      }
+      case "offload_thread": {
+        // Answers with the phase, as goat2-host does: the first request starts the move, the next one finds it done.
+        const source = this.world.threads[frame.threadId];
+        if (!source) return this.fail("thread_not_found", "No such thread.");
+        const targetNodeId = frame.targetNodeId ?? "";
+        const answer = (phase: "checking" | "moved" | "abandoned") => this.ok({ threadId: frame.threadId, threadOffload: { threadId: frame.threadId, targetNodeId, phase } });
+        if (frame.abandon) return this.offloads.delete(frame.threadId) ? answer("abandoned") : this.fail("not_allowed", "This thread has no unfinished move.");
+        if (!this.offloads.delete(frame.threadId)) {
+          this.offloads.add(frame.threadId);
+          return answer("checking");
+        }
+        this.stopRun(source);
+        this.touch(source, { archivedAt: now });
+        return answer("moved");
       }
       case "create_bot": {
         const botId = `bot-${frame.clientRequestId}`;
@@ -272,6 +291,14 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         if (!outcome) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
         return outcome.ok ? this.ok(outcome.value) : { type: "command_result", ok: false, error: outcome.error };
       }
+      case "patch_provider_accounts": {
+        if (!this.world.providers) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
+        const patched = fakePatchProviderAccounts(this.settings, this.world.providers, frame.driver, frame.edit);
+        if (!patched.ok) return { type: "command_result", ok: false, error: { code: "failed_precondition", reason: patched.reason, message: patched.message, retryable: false } };
+        this.settings = patched.settings;
+        for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
+        return this.ok({ providerAccounts: patched.value });
+      }
       case "delete_provider_instance": {
         if (!this.world.providers) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
         if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(frame.instanceId)) {
@@ -320,6 +347,10 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         if (frame.hubStandbyMachines !== undefined) this.settings = { ...this.settings, hubStandbyMachines: frame.hubStandbyMachines };
         if (frame.defaultExecutionMachine !== undefined) this.settings = { ...this.settings, defaultExecutionMachine: frame.defaultExecutionMachine };
         if (frame.promptSuggestions !== undefined) this.settings = { ...this.settings, promptSuggestions: frame.promptSuggestions };
+        if (frame.publicWebhookBaseUrl !== undefined) {
+          const { publicWebhookBaseUrl: _previous, ...rest } = this.settings;
+          this.settings = frame.publicWebhookBaseUrl === "" ? rest : { ...rest, publicWebhookBaseUrl: frame.publicWebhookBaseUrl };
+        }
         if (frame.lanConnections !== undefined) {
           // An older UI's switch: the mode it stored goes (HostSettings.direct_mode doc, TS-1).
           const { directMode: _cleared, ...rest } = this.settings;
@@ -368,6 +399,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         if (frame.sidebarAutoSettleOnMerge !== undefined) this.settings = { ...this.settings, sidebarAutoSettleOnMerge: frame.sidebarAutoSettleOnMerge };
         if (frame.sidebarAutoSettleKeepPullRequests !== undefined) this.settings = { ...this.settings, sidebarAutoSettleKeepPullRequests: frame.sidebarAutoSettleKeepPullRequests };
         if (frame.keepAwakeWhileAgentsWork !== undefined) this.settings = { ...this.settings, keepAwakeWhileAgentsWork: frame.keepAwakeWhileAgentsWork };
+        this.settings = { ...this.settings, ...fakeAccountPolicy(frame) };
         if (frame.providerOrder !== undefined) this.settings = { ...this.settings, providerOrder: [...frame.providerOrder] };
         if (frame.computerUseEnabled !== undefined) {
           this.settings = { ...this.settings, computerUseEnabled: frame.computerUseEnabled };
@@ -566,8 +598,21 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         return this.ok({ globalSkills: { globalSkillsDir: this.globalSkillsDir, skills } });
       }
       case "answer_secret_request":
+      case "answer_secret_envelope":
         // Refused in command() before the dedupe cache; never reached.
-        return this.unavailable("not_available", "unavailable", "answer_secret_request is not available in the demo host.");
+        return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
+      case "machine_check":
+        if (frame.request.op !== "end") return this.unavailable("not_allowed", "unavailable", "Only a paired phone starts a check.");
+        this.endMachineCheck();
+        return this.ok({ machineCheck: { step: "ended" } });
+      case "secret_providers": {
+        if (this.onePassword === null) return this.unavailable("not_available", "unavailable", "1Password accounts are not available in the demo host.");
+        const answer = this.onePassword.answer(frame.request);
+        return "reply" in answer ? this.ok({ secretProviders: answer.reply }) : this.unavailable(answer.reason, "unavailable", answer.message);
+      }
+      case "open_secret_intake":
+      case "remote_vault":
+        return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
       case "get_machine_new_thread_options": {
         const options = this.world.machineOptions?.[frame.machine.nodeId];
         if (options) return this.ok({ machineNewThreadOptions: options });

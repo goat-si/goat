@@ -12,7 +12,7 @@ import { localizeHostError } from "../i18n/hostErrors";
 import type { ScopedThreadRef } from "@goat2/contracts";
 import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import { buildCreateSideChatCommand } from "@goat2/client/side-chat-rpc";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { matchesKeybindingShortcut } from "@goat2/shared/keybindings";
 import { parseKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
 import type { ComposerContextRecord, ThreadCard } from "@goat2/contracts-rs";
@@ -471,9 +471,8 @@ export function askWaitingQuestions(
 export function useSideChats(parentId: string | null, cards: Cards) {
   const client = useClient();
   useEffect(() => {
+    // Bound before the first ask: v1 callers outside React (openSideChat) reach the side chats through it.
     boundClient = client;
-  }, [client]);
-  useEffect(() => {
     const ask = () => askWaitingQuestions(client);
     ask();
     const offClient = client.subscribe(ask);

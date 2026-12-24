@@ -23,62 +23,11 @@ public struct BotRosterEntry: Sendable, Equatable, Identifiable {
         self.kind = kind
         self.machineID = machineID
     }
-
-    /// True when this roster entry refers to `bot` on its owning machine.
-    public func matches(_ bot: BotRosterItem) -> Bool {
-        if !machineID.isEmpty && bot.machineID != machineID {
-            return false
-        }
-        if id == bot.id {
-            return true
-        }
-        if let scoped = HostScopedThreadID.parse(id) {
-            return scoped.environmentID == bot.machineID && scoped.threadID == bot.id
-        }
-        return false
-    }
-
-    /// Deduplicates by `(machineID, bot.id)` so distinct machines sharing raw bot IDs (e.g. `"goat"` or
-    /// `"reviewer"`) never overwrite or drop each other. Single-occurrence raw IDs stay unscoped for
-    /// pin-store compatibility; colliding raw IDs across machines use canonical `machineID::botID` keys.
-    public static func entries(from bots: [BotRosterItem]) -> [BotRosterEntry] {
-        var seenCanonical: Set<String> = []
-        let unique = bots.filter { bot in
-            let key = "\(bot.machineID)::\(bot.id)"
-            return seenCanonical.insert(key).inserted
-        }
-        guard let mainBot = unique.first(where: { $0.id == "bot-main" }) ?? unique.first else {
-            return []
-        }
-        let mainCanonicalKey = "\(mainBot.machineID)::\(mainBot.id)"
-        var rawIDCounts: [String: Int] = [:]
-        rawIDCounts.reserveCapacity(unique.count)
-        for bot in unique {
-            rawIDCounts[bot.id, default: 0] += 1
-        }
-        return unique.map { bot in
-            let canonicalKey = "\(bot.machineID)::\(bot.id)"
-            let entryID: String
-            if (rawIDCounts[bot.id] ?? 0) > 1,
-               !bot.machineID.isEmpty,
-               HostScopedThreadID.parse(bot.id) == nil {
-                entryID = HostScopedThreadID.format(environmentID: bot.machineID, threadID: bot.id)
-            } else {
-                entryID = bot.id
-            }
-            return BotRosterEntry(
-                id: entryID,
-                kind: canonicalKey == mainCanonicalKey ? .main : .member,
-                machineID: bot.machineID
-            )
-        }
-    }
 }
 
 public struct BotRosterSections: Sendable, Equatable {
-    public static let maxPinnedBots = 6
+    /// The faces of the loading skeleton: the bots pinned before the person chose any.
     public static let defaultPinnedBots = 3
-    public static let collapsedUnpinnedBots = 6
 
     public let defaultPinnedIds: [String]
     public let pinned: [BotRosterEntry]
@@ -108,37 +57,6 @@ public struct BotRosterSections: Sendable, Equatable {
         self.canPinMore = canPinMore
         self.collapsible = collapsible
         self.hidden = hidden
-    }
-
-    public static func resolve(
-        entries: [BotRosterEntry],
-        customPinnedIds: [String]?,
-        showAll: Bool,
-        hiddenIDs: Set<String> = []
-    ) -> BotRosterSections {
-        let hidden = entries.filter { $0.kind == .member && hiddenIDs.contains($0.id) }
-        let hiddenSet = Set(hidden.map(\.id))
-        let visibleEntries = entries.filter { !hiddenSet.contains($0.id) }
-        let defaultPinnedIds = visibleEntries.prefix(min(defaultPinnedBots, visibleEntries.count)).map(\.id)
-        let active = Set(customPinnedIds ?? defaultPinnedIds)
-        let matched = visibleEntries.filter { $0.kind == .main || active.contains($0.id) }
-        let pinned = Array(
-            (matched.filter { $0.kind == .main } + matched.filter { $0.kind != .main })
-                .prefix(maxPinnedBots)
-        )
-        let pinnedIDs = Set(pinned.map(\.id))
-        let unpinned = visibleEntries.filter { !pinnedIDs.contains($0.id) }
-        let visibleUnpinned = showAll ? unpinned : Array(unpinned.prefix(collapsedUnpinnedBots))
-        return BotRosterSections(
-            defaultPinnedIds: defaultPinnedIds,
-            pinned: pinned,
-            unpinned: unpinned,
-            visibleUnpinned: visibleUnpinned,
-            hiddenCount: max(0, unpinned.count - visibleUnpinned.count),
-            canPinMore: pinned.count < maxPinnedBots,
-            collapsible: unpinned.count > collapsedUnpinnedBots,
-            hidden: hidden
-        )
     }
 }
 
@@ -246,40 +164,44 @@ public enum BotsBodyState: Sendable, Equatable {
     public static let offlineBody = "Check that GOAT Desktop is awake and reachable, or open Machines to inspect connection status."
 
     public static func localizedSyncingLine(locale: Locale = GoatL10n.activeLocale) -> String {
-        MobileFeatureL10n.string(.botsSyncingActivity, locale: locale)
+        BotL10n.syncingBots(locale)
     }
 
     public static func localizedRecoveryLabel(_ recovery: BotsRecoveryControl, locale: Locale = GoatL10n.activeLocale) -> String {
         switch recovery.kind {
         case .retry:
-            return MobileFeatureL10n.string(.actionTryAgain, locale: locale)
+            return BotL10n.tryAgain(locale)
         case .manageMachines:
-            return MobileFeatureL10n.string(.botsManageMachines, locale: locale)
+            return BotL10n.manageMachines(locale)
         }
     }
 
-    public static func resolve(_ input: BotsBodyInput) -> BotsBodyState {
+    public static func localizedOfflineBody(locale: Locale = GoatL10n.activeLocale) -> String {
+        BotL10n.offlineBody(locale)
+    }
+
+    public static func resolve(_ input: BotsBodyInput, locale: Locale = GoatL10n.activeLocale) -> BotsBodyState {
         let waiting = !input.hasSnapshot && (input.phase == .idle || input.phase == .loading)
         if waiting {
-            return .pending(pendingBody(for: input))
+            return .pending(pendingBody(for: input, locale: locale))
         }
         if input.machineCount == 0 {
             return .pairCard
         }
-        let strip = connectionStrip(for: input)
+        let strip = connectionStrip(for: input, locale: locale)
         if input.botsCount == 0 && input.isBotsSyncing && strip == nil && input.onlineCount > 0 {
-            return .pending(pendingBody(for: input))
+            return .pending(pendingBody(for: input, locale: locale))
         }
         return .roster(strip: strip)
     }
 
-    private static func pendingBody(for input: BotsBodyInput) -> BotsPendingBody {
+    private static func pendingBody(for input: BotsBodyInput, locale: Locale) -> BotsPendingBody {
         let recovery: BotsRecoveryControl?
         if input.machineCount > 0 {
             let retry = input.retryPossible
             let immediate = retry || input.activeMachineName == nil
             recovery = BotsRecoveryControl(
-                label: retry ? "Try again" : "Manage machines",
+                label: retry ? BotL10n.tryAgain(locale) : BotL10n.manageMachines(locale),
                 kind: retry ? .retry : .manageMachines,
                 delaySeconds: immediate ? 0 : 8
             )
@@ -295,7 +217,7 @@ public enum BotsBodyState: Sendable, Equatable {
         )
     }
 
-    private static func connectionStrip(for input: BotsBodyInput) -> BotsConnectionStrip? {
+    private static func connectionStrip(for input: BotsBodyInput, locale: Locale) -> BotsConnectionStrip? {
         let failed: String?
         if case .failed(let message) = input.phase {
             failed = message
@@ -309,22 +231,22 @@ public enum BotsBodyState: Sendable, Equatable {
                 title: input.activeMachineName ?? "GOAT Bot",
                 message: failed,
                 symbolName: "bolt.horizontal.circle",
-                recovery: BotsRecoveryControl(label: "Try again", kind: .retry, delaySeconds: 0)
+                recovery: BotsRecoveryControl(label: BotL10n.tryAgain(locale), kind: .retry, delaySeconds: 0)
             )
         }
         if activeOffline, let name = input.activeMachineName {
             return BotsConnectionStrip(
-                title: "Unavailable while \(name) is offline",
-                message: offlineBody,
+                title: BotL10n.unavailableWhileOffline(name, locale),
+                message: localizedOfflineBody(locale: locale),
                 symbolName: "bolt.horizontal.circle",
-                recovery: BotsRecoveryControl(label: "Manage machines", kind: .manageMachines, delaySeconds: 0)
+                recovery: BotsRecoveryControl(label: BotL10n.manageMachines(locale), kind: .manageMachines, delaySeconds: 0)
             )
         }
         return BotsConnectionStrip(
-            title: "Paired machine is offline",
-            message: offlineBody,
+            title: BotL10n.pairedMachineOffline(locale),
+            message: localizedOfflineBody(locale: locale),
             symbolName: "bolt.horizontal.circle",
-            recovery: BotsRecoveryControl(label: "Manage machines", kind: .manageMachines, delaySeconds: 0)
+            recovery: BotsRecoveryControl(label: BotL10n.manageMachines(locale), kind: .manageMachines, delaySeconds: 0)
         )
     }
 }
@@ -363,7 +285,8 @@ public enum BotsNewBotOutcome: Sendable, Equatable {
 
 /// Plus gate (BotsTabScreen.tsx:624-649).
 public enum BotsNewBotGate {
-    public static func evaluate(_ context: BotsNewBotContext) -> BotsNewBotOutcome {
+    public static func evaluate(_ context: BotsNewBotContext, locale: Locale = GoatL10n.activeLocale) -> BotsNewBotOutcome {
+        let title = GoatL10n.string(.botsNew, locale: locale)
         if context.loadingCatalog {
             return .ignore
         }
@@ -371,14 +294,14 @@ public enum BotsNewBotGate {
             return .openAddEnvironment
         }
         if context.syncing {
-            return .alert(title: "New bot", message: "Syncing your bots and recent activity.")
+            return .alert(title: title, message: BotL10n.syncingBots(locale))
         }
         guard let machineID = context.activeMachineID else {
-            return .alert(title: "New bot", message: "Unavailable until a computer with GOAT Bot connects")
+            return .alert(title: title, message: BotL10n.unavailableUntilConnects(locale))
         }
         if !context.activeMachineOnline {
-            let computer = context.activeMachineName?.isEmpty == false ? context.activeMachineName! : "its computer"
-            return .alert(title: "New bot", message: "Unavailable while \(computer) is offline")
+            let computer = context.activeMachineName.flatMap { $0.isEmpty ? nil : $0 } ?? BotL10n.itsComputer(locale)
+            return .alert(title: title, message: BotL10n.unavailableWhileOffline(computer, locale))
         }
         return .present(machineID: machineID)
     }

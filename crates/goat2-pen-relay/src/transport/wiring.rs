@@ -24,6 +24,7 @@ use crate::policy::entitlement::{
     DEFAULT_ENTITLEMENT_SKEW, Entitlement, EntitlementError, extract_entitlement_token,
 };
 use crate::policy::proxy::client_source_key;
+use crate::policy::revocation::RevocationError;
 use crate::policy::sockets::{EntitlementMatch, SocketKicks, SocketMatch, SocketView};
 use crate::policy::verifier::{EntitlementVerifier, KeyLookup};
 use crate::serve::meter::MeterState;
@@ -63,7 +64,9 @@ impl RelayFactory for CoreRelayFactory {
         )?;
         let admission = Arc::new(relay.admission());
         let meter = Arc::new(relay.meter_state());
+        let webhooks = relay.webhook_listener()?;
         Ok(BuiltRelay {
+            webhooks,
             service: Arc::new(relay),
             admission,
             meter: Some(meter),
@@ -204,6 +207,19 @@ impl SocketKicks for Core {
 
     fn has_competing_owner_socket(&self, account_id: &str, lineage_id: &str) -> bool {
         self.has_competing_owner(account_id, lineage_id)
+    }
+
+    fn erase_push_account(&self, account_id: &str) -> Result<(), RevocationError> {
+        let Some(push) = &self.push else {
+            return Ok(());
+        };
+        let erase = || push.erase_account(account_id);
+        // It waits for the disk: leave the async worker first where the runtime has others to run its tasks.
+        let erased = match tokio::runtime::Handle::try_current().map(|h| h.runtime_flavor()) {
+            Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(erase),
+            _ => erase(),
+        };
+        erased.map_err(|_| RevocationError::PushErase)
     }
 }
 

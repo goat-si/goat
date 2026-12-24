@@ -27,12 +27,15 @@ goat2-control.workspace = true
 goat2-engine-api.workspace = true
 goat2-fleet.workspace = true
 goat2-memory.workspace = true
+goat2-mesh.workspace = true
 goat2-secret-redaction.workspace = true
 goat2-host-channels.workspace = true
 goat2-host-core.workspace = true
 goat2-host-forge.workspace = true
+goat2-host-gateway.workspace = true
 goat2-host-kit.workspace = true
 goat2-host-memory.workspace = true
+goat2-host-mesh.workspace = true
 goat2-host-peer.workspace = true
 goat2-host-ports.workspace = true
 goat2-pen-proto.workspace = true
@@ -57,11 +60,13 @@ tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 goat2-host-channels.workspace = true
 goat2-host-api.workspace = true
 goat2-host-core = { workspace = true, features = ["test-support"] }
+goat2-host-gateway = { workspace = true, features = ["test-support"] }
 goat2-host-ports = { workspace = true, features = ["test-support"] }
 goat2-host-scheduler.workspace = true
 goat2-host-slack = { workspace = true, features = ["test-support"] }

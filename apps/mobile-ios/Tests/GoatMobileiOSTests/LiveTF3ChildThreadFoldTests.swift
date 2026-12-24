@@ -459,6 +459,8 @@ final class LiveTF3ChildThreadFoldTests: XCTestCase {
             relays: [], direct: [], hostAddress: "", routeKindRaw: "tailscale_direct"
         )])
         let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        // Post each change at once: the 250 ms burst window has its own tests, and this one checks what a change updates.
+        client.workspaceBurstCoalesceNanoseconds = 0
         let workspace = WorkspaceViewModel(client: client, identity: .preview)
         let suiteName = "LiveTF3LiveStatus.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
@@ -854,6 +856,8 @@ final class LiveTF3ChildThreadFoldTests: XCTestCase {
         let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
         _ = try await client.loadWorkspaceSnapshot()
         let socket = try XCTUnwrap(bridge.openedSockets.first?.socketID)
+        // The connect drain holds terminal notices back until it ends, so let it finish before counting.
+        await client.waitForDrainIdle()
 
         final class Counter: @unchecked Sendable {
             private let lock = NSLock()

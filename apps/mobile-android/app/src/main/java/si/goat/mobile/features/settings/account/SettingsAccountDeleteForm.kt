@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settings.account
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,7 +25,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,10 +33,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.designsystem.theme.GoatLayout
@@ -45,6 +47,11 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.SettingsAccountDeletion
 import si.goat.mobile.features.settings.SettingsAccountState
+import si.goat.mobile.features.settings.SettingsActions
+import si.goat.mobile.features.settings.target
+import si.goat.mobile.features.settings.pages.SettingsActionEffect
+import si.goat.mobile.features.settings.pages.SettingsControlIds
+import si.goat.mobile.features.settings.localizedSettingsText
 import si.goat.mobile.features.settings.pages.SettingsControl
 import si.goat.mobile.features.settings.SettingsDeletionForm
 import si.goat.mobile.features.settings.SettingsDeletionStep
@@ -56,13 +63,14 @@ import si.goat.mobile.features.settings.SettingsSuiteUiState
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
 import si.goat.mobile.features.settings.pages.page
 import si.goat.mobile.features.settings.pages.section
+import si.goat.mobile.features.settings.pages.SettingsSwitch
 
 /**
  * Typed account deletion (RN SettingsAccountDeleteRouteScreen.tsx:212-390). The typed form is the confirmation:
  * RN shows no second dialog. Blocks come from [SettingsPages] so the copy stays in the tested model.
  */
 @Composable
-internal fun SettingsAccountDeleteForm(viewModel: SettingsSuiteViewModel, state: SettingsSuiteUiState) {
+internal fun SettingsAccountDeleteForm(viewModel: SettingsSuiteViewModel, state: SettingsSuiteUiState, actions: SettingsActions) {
     val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return
     val account = snapshot.account
     val form = state.deletionForm
@@ -90,7 +98,9 @@ internal fun SettingsAccountDeleteForm(viewModel: SettingsSuiteViewModel, state:
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        page.sections.filter { it.title != DELETION_STEPS_TITLE }.forEachIndexed { index, section ->
+        val (onWebsite, blocks) = page.sections.filter { it.title != DELETION_STEPS_TITLE }.partition { section -> section.controls.any { it.id == SettingsControlIds.ACCOUNT_DELETE_WEBSITE } }
+        if (onWebsite.isNotEmpty()) AccountDeletionWebsiteCard(actions)
+        blocks.forEachIndexed { index, section ->
             val isActiveRunsWarning = section.controls.isEmpty() && section.footer != null && index > 0
             val isBeforeDelete = index == 0
             DeletionBlock(
@@ -107,11 +117,12 @@ internal fun SettingsAccountDeleteForm(viewModel: SettingsSuiteViewModel, state:
                 .border(GoatLayout.BorderWidth, colors.border, RoundedCornerShape(GoatRadius.Card)),
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                val acknowledgeLabel = localizedSettingsText(ACKNOWLEDGE_LABEL)
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(min = GoatTokens.MinTouchTarget)
-                        .semantics(mergeDescendants = true) { contentDescription = ACKNOWLEDGE_LABEL }
+                        .semantics(mergeDescendants = true) { contentDescription = acknowledgeLabel }
                         .toggleable(
                             value = form.acknowledged,
                             enabled = inputsEnabled,
@@ -120,20 +131,21 @@ internal fun SettingsAccountDeleteForm(viewModel: SettingsSuiteViewModel, state:
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        SettingsAccountDeletion.CHECKBOX,
+                        localizedSettingsText(SettingsAccountDeletion.CHECKBOX),
                         modifier = Modifier.weight(1f).padding(end = 12.dp),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foreground,
                     )
-                    Switch(checked = form.acknowledged, onCheckedChange = null, enabled = inputsEnabled)
+                    SettingsSwitch(checked = form.acknowledged, onCheckedChange = null, enabled = inputsEnabled)
                 }
                 if (!account.deletionPending && account.email.trim().isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = SettingsAccountDeletion.emailLabel(account.email),
+                            text = localizedSettingsText(SettingsAccountDeletion.emailLabel(account.email)),
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
                             color = colors.foreground,
                         )
+                        val emailConfirmLabel = localizedSettingsText(EMAIL_CONFIRM_LABEL)
                         OutlinedTextField(
                             value = form.email,
                             onValueChange = { viewModel.updateDeletionForm(form.copy(email = it)) },
@@ -148,16 +160,17 @@ internal fun SettingsAccountDeleteForm(viewModel: SettingsSuiteViewModel, state:
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .semantics { contentDescription = EMAIL_CONFIRM_LABEL },
+                                .semantics { contentDescription = emailConfirmLabel },
                         )
                     }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = SettingsAccountDeletion.PHRASE_LABEL,
+                        text = localizedSettingsText(SettingsAccountDeletion.PHRASE_LABEL),
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
                         color = colors.foreground,
                     )
+                    val phraseConfirmLabel = localizedSettingsText(PHRASE_CONFIRM_LABEL)
                     OutlinedTextField(
                         value = form.phrase,
                         onValueChange = { viewModel.updateDeletionForm(form.copy(phrase = it)) },
@@ -171,7 +184,7 @@ internal fun SettingsAccountDeleteForm(viewModel: SettingsSuiteViewModel, state:
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .semantics { contentDescription = PHRASE_CONFIRM_LABEL },
+                            .semantics { contentDescription = phraseConfirmLabel },
                     )
                 }
             }
@@ -188,7 +201,7 @@ internal fun SettingsAccountDeleteForm(viewModel: SettingsSuiteViewModel, state:
                     .border(GoatLayout.BorderWidth, colors.dangerBorder, RoundedCornerShape(GoatRadius.Card)),
             ) {
                 Text(
-                    text = err,
+                    text = localizedSettingsText(err),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.danger,
                     modifier = Modifier.padding(14.dp),
@@ -225,10 +238,12 @@ internal fun SettingsAccountDeleteForm(viewModel: SettingsSuiteViewModel, state:
                     Spacer(Modifier.width(8.dp))
                 }
                 Text(
-                    text = SettingsAccountDeletion.buttonLabel(
-                        pending = account.deletionPending,
-                        submitting = form.submitting,
-                        checking = account.deletionInFlight,
+                    text = localizedSettingsText(
+                        SettingsAccountDeletion.buttonLabel(
+                            pending = account.deletionPending,
+                            submitting = form.submitting,
+                            checking = account.deletionInFlight,
+                        ),
                     ),
                     style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
                     color = if (canSubmit || showProgress) colors.danger else colors.foregroundMuted,
@@ -251,6 +266,40 @@ internal fun deletionShowsProgress(
     form: SettingsDeletionForm,
 ): Boolean = form.submitting || account.deletionInFlight
 
+/** The way to delete the account that works without a computer. */
+@Composable
+internal fun AccountDeletionWebsiteCard(actions: SettingsActions) {
+    val action = deletionOnWebsite().controls.filterIsInstance<SettingsControl.Action>().single()
+    val target = (action.effect as SettingsActionEffect.External).target()?.takeIf(actions.canOpen) ?: return
+    val colors = GoatTheme.colors
+    Surface(
+        color = colors.card,
+        shape = RoundedCornerShape(GoatRadius.Card),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(GoatLayout.BorderWidth, colors.border, RoundedCornerShape(GoatRadius.Card)),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(localizedSettingsText(action.subtitle.orEmpty()), style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
+            Surface(
+                onClick = { actions.open(target) },
+                color = colors.dangerSurface,
+                shape = RoundedCornerShape(GoatRadius.Card),
+                border = BorderStroke(GoatLayout.BorderWidth, colors.dangerBorder),
+                modifier = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget).semantics { role = Role.Button },
+            ) {
+                Text(
+                    localizedSettingsText(action.label),
+                    Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                    color = colors.danger,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun DeletionStepsCard(steps: List<SettingsDeletionStep>) {
     val colors = GoatTheme.colors
@@ -263,7 +312,7 @@ private fun DeletionStepsCard(steps: List<SettingsDeletionStep>) {
     ) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                DELETION_STEPS_TITLE,
+                localizedSettingsText(DELETION_STEPS_TITLE),
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                 color = colors.foreground,
             )
@@ -275,12 +324,12 @@ private fun DeletionStepsCard(steps: List<SettingsDeletionStep>) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        SettingsAccountDeletion.stepLabel(step.step),
+                        localizedSettingsText(SettingsAccountDeletion.stepLabel(step.step)),
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                         color = colors.foreground,
                     )
                     Text(
-                        SettingsAccountDeletion.stepDetailText(step),
+                        localizedSettingsText(SettingsAccountDeletion.stepDetailText(step)),
                         style = MaterialTheme.typography.bodySmall.copy(
                             fontSize = 13.sp,
                             fontWeight = if (failed) FontWeight.SemiBold else FontWeight.Normal,
@@ -315,7 +364,7 @@ private fun DeletionBlock(section: SettingsPageSection, warning: Boolean, showWa
                         )
                     }
                     Text(
-                        title,
+                        localizedSettingsText(title),
                         style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                         color = if (warning) colors.danger else colors.foreground,
                     )
@@ -323,13 +372,13 @@ private fun DeletionBlock(section: SettingsPageSection, warning: Boolean, showWa
             }
             section.controls.filterIsInstance<SettingsControl.Info>().forEach { line ->
                 Text(
-                    "\u2022 " + line.label,
+                    "\u2022 " + localizedSettingsText(line.label),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                     color = colors.foregroundMuted,
                 )
             }
             section.footer?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), color = colors.foregroundMuted)
+                Text(localizedSettingsText(it), style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), color = colors.foregroundMuted)
             }
         }
     }

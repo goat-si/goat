@@ -238,6 +238,11 @@ impl FakeEngine {
         self.shared.lock().expect("fake").text_panic = panic;
     }
 
+    /// The sessions [crate::engine::EngineFactory::remove_session] was called for.
+    pub fn removed_sessions(&self) -> Vec<crate::engine::SessionRemoval> {
+        self.shared.lock().expect("fake").removed_sessions.clone()
+    }
+
     pub fn calls(&self) -> Vec<FakeCall> {
         self.shared.lock().expect("fake").calls.clone()
     }
@@ -476,6 +481,14 @@ impl FakeEngine {
         let (open, held) = tokio::sync::watch::channel(false);
         self.shared.lock().expect("fake").logout_hold = Some(held);
         ProbeHold(open)
+    }
+
+    /// From now on auth_logout signs the account out.
+    pub fn set_logout_succeeds(&self) {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .logout_succeeds = true;
     }
 
     /// From now on auth_start counts the call, then waits until the returned hold is released.

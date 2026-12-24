@@ -344,6 +344,9 @@ const KNOWN_OPS: &[&str] = &[
     "route",
     "unroute",
     "clear_storage",
+    "claim_external_tab",
+    "release_claimed_tabs",
+    "dom_settle",
 ];
 
 /// An unrecognised op and its uninterpreted fields.
@@ -425,6 +428,8 @@ crate::open_enum! {
         TabDiscarded => "tab_discarded",
         /// Closing a user-owned claimed tab is refused without explicit authorization.
         UserOwnedTab => "user_owned_tab",
+        /// The person opened this tab and the agent has not claimed it.
+        UnclaimedTab => "unclaimed_tab",
         /// Claimed user tab navigated away from expected origin or URL since listing.
         StaleTabMention => "stale_tab_mention",
         /// Chrome extension lacks "Allow access to file URLs" for file upload.

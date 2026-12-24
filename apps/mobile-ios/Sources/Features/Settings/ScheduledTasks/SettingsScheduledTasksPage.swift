@@ -22,8 +22,8 @@ public struct SettingsScheduledTasksPage: View {
         List {
             if model.targets.isEmpty {
                 Text(model.hasAvailableTargets
-                     ? "No environments match these filters. Change the filter above."
-                     : "Connect an environment to view and create scheduled tasks.")
+                     ? GoatL10n.sourceText("No environments match these filters. Change the filter above.")
+                     : GoatL10n.sourceText("Connect an environment to view and create scheduled tasks."))
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             ForEach(model.targets) { target in
@@ -52,7 +52,7 @@ public struct SettingsScheduledTasksPage: View {
                     } label: {
                         Image(systemName: "plus")
                     }
-                    .accessibilityLabel("New task")
+                    .accessibilityLabel(GoatL10n.sourceText("New task"))
                 }
             }
         }
@@ -75,7 +75,7 @@ public struct SettingsScheduledTasksPage: View {
         .alert(model.alertError?.title ?? "", isPresented: Binding(
             get: { model.alertError != nil }, set: { if !$0 { model.alertError = nil } }
         ), presenting: model.alertError) { _ in
-            Button("OK", role: .cancel) { model.alertError = nil }
+            Button(GoatL10n.sourceText("OK"), role: .cancel) { model.alertError = nil }
         } message: { error in Text(error.message) }
     }
 
@@ -96,7 +96,7 @@ public struct SettingsScheduledTasksPage: View {
             let tasks = model.visibleTasks(target)
             if model.isCrudMode(target) {
                 if tasks.isEmpty {
-                    Text(target.projectIDs == nil ? "No scheduled tasks yet." : "No tasks in this project.")
+                    Text(target.projectIDs == nil ? GoatL10n.sourceText("No scheduled tasks yet.") : GoatL10n.sourceText("No tasks in this project."))
                         .foregroundStyle(palette.foregroundMuted.color)
                 } else {
                     ForEach(tasks) { task in
@@ -111,8 +111,8 @@ public struct SettingsScheduledTasksPage: View {
                 }
             } else {
                 if tasks.isEmpty {
-                    Text(target.projectIDs == nil ? "No routines on \(target.label) yet."
-                         : "No routines in this project on \(target.label).")
+                    Text(target.projectIDs == nil ? GoatL10n.sourceText("No routines on \(target.label) yet.")
+                         : GoatL10n.sourceText("No routines in this project on \(target.label)."))
                         .foregroundStyle(palette.foregroundMuted.color)
                 } else {
                     ForEach(tasks) { task in operationalRow(task, target: target, result: result) }
@@ -131,37 +131,56 @@ public struct SettingsScheduledTasksPage: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text(task.title).font(.headline)
-                        Text(task.enabled ? "Active" : "Paused")
+                        Text(task.enabled ? GoatL10n.sourceText("Active") : GoatL10n.sourceText("Paused"))
                             .font(.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
                     Text(ScheduledTaskPresentation.summary(task: task, timeZone: result.timeZone, now: now))
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
-                    Text("Runs on \(target.label)")
+                    Text(GoatL10n.sourceText("Runs on \(target.label)"))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                     if let error = ScheduledTaskPresentation.run(task).error {
-                        Text("Run failed: \(error)")
+                        Text(GoatL10n.sourceText("Run failed: \(error)"))
                             .font(.footnote)
                             .foregroundStyle(palette.danger.color)
                     }
                 }
                 Spacer()
-                Toggle(task.enabled ? "Pause \(task.title)" : "Resume \(task.title)", isOn: Binding(
+                Toggle(task.enabled ? GoatL10n.sourceText("Pause \(task.title)") : GoatL10n.sourceText("Resume \(task.title)"), isOn: Binding(
                     get: { task.enabled }, set: { value in Task { await model.setEnabled(value, target: target, task: task) } }
                 )).labelsHidden().disabled(!result.canToggle || model.isToggling(target, task))
             }
-            if task.schedule != .webhook {
-                Button(model.isRunning(target, task) ? "Starting…" : "Run now") {
-                    confirmation = PendingRun(target: target, task: task)
-                }.accessibilityLabel("Run now \(task.title)")
-                    .disabled(!result.canRunNow || model.isRunning(target, task))
+            HStack(spacing: 20) {
+                if task.canStartNow {
+                    Button(model.isRunning(target, task) ? GoatL10n.sourceText("Starting…") : GoatL10n.sourceText("Run now")) {
+                        confirmation = PendingRun(target: target, task: task)
+                    }.accessibilityLabel(GoatL10n.sourceText("Run now \(task.title)"))
+                        .disabled(!result.canRunNow || model.isRunning(target, task))
+                }
+                if let thread = model.lastRunThread(target: target, task: task) {
+                    SettingsScheduledTaskLastRunButton(thread: thread)
+                }
             }
             if let error = model.actionError(target, task) {
                 Text(error).font(.footnote).foregroundStyle(palette.danger.color)
             }
         }.buttonStyle(.settingsRowAction)
+    }
+}
+
+/// Opens the thread of the last run in the app navigator. Without one there is nowhere to go, so the action stays out.
+private struct SettingsScheduledTaskLastRunButton: View {
+    @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
+    let thread: GoatThreadRef
+
+    var body: some View {
+        if let navigator {
+            Button(SettingsScheduledTaskL10n.openLastRun) {
+                navigator.openThreadPreservingBotOrigin(.thread(.existing(thread)))
+            }
+        }
     }
 }
 
@@ -191,9 +210,11 @@ struct SettingsScheduledTaskCrudRow: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
+    private var canEdit: Bool { model.canEdit(target, task) }
+    private var canDelete: Bool { model.canDelete(target, task) }
+    private var isAppEvent: Bool { task.appEvent != nil }
+
     var body: some View {
-        let canEdit = model.canEditRow(target)
-        let canDelete = model.canDeleteRow(target)
         HStack(alignment: .top, spacing: 8) {
             Button {
                 model.startEditTask(target: target, task: task)
@@ -208,40 +229,26 @@ struct SettingsScheduledTaskCrudRow: View {
                         .foregroundStyle(palette.foregroundMuted.color)
                         .lineLimit(2)
                     if let error = ScheduledTaskPresentation.run(task).error {
-                        Text("Run: \(error)")
+                        Text(GoatL10n.sourceText("Run: \(error)"))
                             .font(.subheadline)
                             .foregroundStyle(palette.danger.color)
                             .lineLimit(2)
+                    }
+                    if isAppEvent {
+                        Text(SettingsScheduledTaskL10n.appEventReadOnly)
+                            .font(.footnote)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .multilineTextAlignment(.leading)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.settingsRowAction)
             .disabled(!canEdit)
-            .accessibilityLabel("Edit \(task.title)")
+            .accessibilityLabel(isAppEvent ? task.title : GoatL10n.sourceText("Edit \(task.title)"))
 
             Menu {
-                Button(GoatL10n.string(.actionEdit, locale: effectiveLocale)) {
-                    model.startEditTask(target: target, task: task)
-                }
-                .disabled(!canEdit)
-
-                Button(task.enabled ? GoatL10n.string(.fleetPause, locale: effectiveLocale) : GoatL10n.string(.fleetResume, locale: effectiveLocale)) {
-                    Task { await model.setEnabled(!task.enabled, target: target, task: task) }
-                }
-                .disabled(!result.canToggle || model.isToggling(target, task))
-
-                if task.schedule != .webhook {
-                    Button(GoatL10n.string(.fleetRunNow, locale: effectiveLocale)) {
-                        Task { await model.runNow(target: target, task: task) }
-                    }
-                    .disabled(!result.canRunNow || model.isRunning(target, task))
-                }
-
-                Button(GoatL10n.string(.actionDelete, locale: effectiveLocale), role: .destructive) {
-                    model.requestDelete(target: target, task: task)
-                }
-                .disabled(!canDelete || model.isDeleting(target, task))
+                menuItems
             } label: {
                 Image(systemName: "ellipsis")
                     .foregroundStyle(palette.icon.color)
@@ -250,7 +257,39 @@ struct SettingsScheduledTaskCrudRow: View {
             }
             .menuStyle(.button)
             .buttonStyle(.borderless)
-            .accessibilityLabel("Actions for \(task.title)")
+            .accessibilityLabel(GoatL10n.sourceText("Actions for \(task.title)"))
+        }
+    }
+
+    @ViewBuilder private var menuItems: some View {
+        if !isAppEvent {
+            Button(GoatL10n.string(.actionEdit, locale: effectiveLocale)) {
+                model.startEditTask(target: target, task: task)
+            }
+            .disabled(!canEdit)
+        }
+
+        Button(task.enabled ? GoatL10n.string(.fleetPause, locale: effectiveLocale) : GoatL10n.string(.fleetResume, locale: effectiveLocale)) {
+            Task { await model.setEnabled(!task.enabled, target: target, task: task) }
+        }
+        .disabled(!result.canToggle || model.isToggling(target, task))
+
+        if task.canStartNow {
+            Button(GoatL10n.string(.fleetRunNow, locale: effectiveLocale)) {
+                Task { await model.runNow(target: target, task: task) }
+            }
+            .disabled(!result.canRunNow || model.isRunning(target, task))
+        }
+
+        if let thread = model.lastRunThread(target: target, task: task) {
+            SettingsScheduledTaskLastRunButton(thread: thread)
+        }
+
+        if !isAppEvent {
+            Button(GoatL10n.string(.actionDelete, locale: effectiveLocale), role: .destructive) {
+                model.requestDelete(target: target, task: task)
+            }
+            .disabled(!canDelete || model.isDeleting(target, task))
         }
     }
 }

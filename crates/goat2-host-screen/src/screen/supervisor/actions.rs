@@ -29,7 +29,7 @@ impl CellActions {
             }
             Close | Observe | Logs | Screenshot | VerifyState | WaitFor | ListTabs | SelectTab
             | Claim | ClaimExternalTab | Keep | Status | ReadPage | Fetch | ReadSiteNote
-            | Network | WsFrames | Analyze | WaitForFunction | Pdf | ExportHar => {}
+            | Network | WsFrames | Analyze | WaitForFunction | DomSettle | Pdf | ExportHar => {}
         }
         let verb = match method {
             Open => "openTab",
@@ -69,6 +69,7 @@ impl CellActions {
             WsFrames => "wsFrames",
             Analyze => "analyze",
             WaitForFunction => "waitForFunction",
+            DomSettle => "domSettle",
             Pdf => "pdf",
             ExportHar => "exportHar",
             Route => "route",
@@ -93,9 +94,10 @@ impl CellActions {
         match method {
             LaunchApp => self.launch = true,
             Click | RightClick | Hover | Drag | Scroll | TypeText | FillSecret | FillLogin
-            | PressKey | SetValue | SelectText | InvokeMenu => self.input = true,
+            | PressKey | SetValue | SelectText | InvokeMenu | SelectOption => self.input = true,
             ListApps | ListWindows | ListMenuBarExtras | BindApp | BringToFront | EndForeground
-            | GetWindowState | GetAccessibilityTree | VerifyState | Screenshot | WaitFor => {}
+            | GetWindowState | GetAccessibilityTree | VerifyState | Screenshot | FindText
+            | WaitFor => {}
         }
         let verb = match method {
             ListApps => "listApps",
@@ -121,6 +123,8 @@ impl CellActions {
             SetValue => "setValue",
             SelectText => "selectText",
             InvokeMenu => "invokeMenu",
+            SelectOption => "selectOption",
+            FindText => "findText",
             WaitFor => "waitFor",
         };
         self.push_step(verb);
@@ -147,7 +151,7 @@ impl CellActions {
             | PhoneBatch => self.input = true,
             PhoneBind | PhoneDescribe | PhoneObserve | PhoneClaimControl | PhoneReleaseControl
             | PhoneEmergencyStop | PhoneWaitFor | PhoneWaitGone | PhoneWaitStable
-            | PhoneReleaseHid | PhoneWaitAuth => {}
+            | PhoneReleaseHid | PhoneWaitAuth | PhoneListApps | PhoneAssert => {}
         }
         let verb = match method {
             PhoneBind => "phoneBind",
@@ -175,6 +179,8 @@ impl CellActions {
             PhoneReleaseHid => "phoneReleaseHid",
             PhoneWaitAuth => "phoneWaitAuth",
             PhoneBatch => "phoneBatch",
+            PhoneListApps => "phoneListApps",
+            PhoneAssert => "phoneAssert",
         };
         self.push_step(verb);
     }

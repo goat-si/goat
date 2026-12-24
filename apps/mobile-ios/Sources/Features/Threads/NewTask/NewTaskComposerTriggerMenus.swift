@@ -107,6 +107,7 @@ public enum NewTaskComposerTriggerLogic {
             guard !bundle.isEmpty else { return nil }
             let label = app.name.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? bundle
             let safeLabel = label.replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")")
+                .replacingOccurrences(of: "`", with: "'")
             let encoded = bundle.addingPercentEncoding(withAllowedCharacters: allowed) ?? bundle
             var aliases = [bundle]
             for alias in app.aliases {
@@ -141,10 +142,11 @@ public enum NewTaskComposerTriggerLogic {
         apps: [NewTaskMentionApp],
         files: [FileSearchMatchItem],
         threads: [ThreadSummary],
-        computerUnavailableReason: String?
+        computerUnavailableReason: String?,
+        bots: [ComposerTriggerCandidate] = []
     ) -> [ComposerTriggerRow] {
         guard trigger.kind == .path else { return [] }
-        var candidates: [ComposerTriggerCandidate] = []
+        var candidates = bots
         candidates.append(contentsOf: capabilityCandidates(computerUnavailableReason: computerUnavailableReason))
         candidates.append(contentsOf: skillCandidates(skills))
         candidates.append(contentsOf: appCandidates(apps))
@@ -338,7 +340,7 @@ extension NewTaskComposerTriggerLogic {
             in: models, modelID: configuration.modelID, providerInstanceID: configuration.providerInstanceID
         )
         let instance = (model?.providerInstanceID ?? configuration.providerInstanceID)?.nilIfEmpty
-        let driver = model?.providerLabel.lowercased().nilIfEmpty
+        let driver = (model?.providerDriver ?? model?.providerLabel)?.lowercased().nilIfEmpty
         guard instance != nil || driver != nil else { return ([], nil) }
         let commands = catalog.cachedProviderSlashCommands(
             environmentID: environmentID, providerInstanceID: instance, driver: driver, cwd: cwd
@@ -354,6 +356,7 @@ struct NewTaskComposerFloatingMenus: View {
     let onNavigate: (GoatRoute) -> Void
     let onApplyText: (_ text: String, _ cursorUTF16: Int) -> Void
 
+    @Environment(WorkspaceViewModel.self) private var workspace: WorkspaceViewModel?
     @State private var dismissedKey: String?
     @State private var retryNonce: UInt64 = 0
     @State private var handledRetryNonce: UInt64 = 0
@@ -368,7 +371,7 @@ struct NewTaskComposerFloatingMenus: View {
 
     private var trigger: ComposerTrigger? {
         guard !viewModel.isInteractionLocked else { return nil }
-        return detectComposerTrigger(text: viewModel.text, cursorUTF16: cursorUTF16)
+        return detectComposerTrigger(text: viewModel.composerTriggerText, cursorUTF16: cursorUTF16)
     }
 
     private var triggerKey: String? {
@@ -387,7 +390,10 @@ struct NewTaskComposerFloatingMenus: View {
                 apps: apps,
                 files: files,
                 threads: threads,
-                computerUnavailableReason: computerUnavailableReason
+                computerUnavailableReason: computerUnavailableReason,
+                bots: ComposerMentionSource.botCandidates(
+                    workspace?.bots ?? [], environmentID: viewModel.project?.environmentId ?? viewModel.environment?.id ?? ""
+                )
             )
         case .slashCommand:
             let provider = NewTaskComposerTriggerLogic.providerCommands(
@@ -433,6 +439,7 @@ struct NewTaskComposerFloatingMenus: View {
                     onDismiss: { dismissedKey = triggerKey },
                     onRetry: errorMessage != nil ? { retryNonce &+= 1 } : nil
                 )
+                .environment(\.crossThreadBotAvatar, workspace?.botAvatarLoader)
                 .task(id: loadKey) {
                     let isRetry = retryNonce != handledRetryNonce
                     handledRetryNonce = retryNonce
@@ -448,7 +455,7 @@ struct NewTaskComposerFloatingMenus: View {
     }
 
     private func handleSelect(_ row: ComposerTriggerRow, trigger: ComposerTrigger) {
-        let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: viewModel.text)
+        let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: viewModel.composerText)
         onApplyText(applied.text, applied.cursorUTF16)
         if case .clearToken(let command) = row.action {
             switch command {

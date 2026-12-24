@@ -883,54 +883,60 @@ button.bh-group-row:focus-visible,
 
 /* Worker Activity Drawer (Work Peek) ------------------------------------------------------------------------ */
 .bh-worker-frame {
-  border-left: 1px solid var(--goat2-border, #ECECEC);
+  border-left: 1px solid var(--border-subtle);
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
-  gap: 14px;
   height: 100%;
   min-height: 0;
   min-width: 0;
   overflow: clip;
-  padding: 16px;
   width: var(--goat2-bot-panel-width, 320px);
 }
+/* Flush 36px bar on the same line as the bot chat's tab bar across the seam. */
 .bh-worker-header {
   align-items: center;
+  border-bottom: 1px solid var(--border-subtle);
   box-sizing: border-box;
   display: flex;
   flex-shrink: 0;
-  justify-content: space-between;
   gap: 8px;
+  height: var(--chrome-tabbar-h);
+  justify-content: space-between;
+  padding: 0 8px;
 }
-.bh-worker-header-actions {
-  align-items: center;
+.bh-worker-content {
+  box-sizing: border-box;
   display: flex;
-  gap: 4px;
+  flex: 1;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  min-width: 0;
+  overflow: clip;
+  padding: 14px 16px 16px;
 }
-.bh-worker-icon-btn {
+.bh-worker-open {
   align-items: center;
   appearance: none;
   background: transparent;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  box-sizing: border-box;
-  color: var(--goat2-muted, #5D5D5D);
+  border: 0;
+  border-radius: var(--chrome-radius-btn);
+  color: var(--fg-muted);
   cursor: pointer;
   display: inline-flex;
-  flex-shrink: 0;
-  height: 28px;
-  justify-content: center;
-  padding: 0;
-  transition: background-color 120ms ease, color 120ms ease;
-  width: 28px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  gap: 6px;
+  height: var(--chrome-btn-pane);
+  padding: 0 8px 0 6px;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+  white-space: nowrap;
 }
-.bh-worker-icon-btn:hover {
-  background: var(--goat2-surface-muted, #F3F3F3);
-  color: var(--goat2-ink, #0D0D0D);
-}
-.bh-worker-icon-btn:focus-visible,
+.bh-worker-open:hover { background: var(--surface-row-hover); color: var(--fg-primary); transition-duration: 0ms; }
+.bh-worker-open:focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: -2px; }
 .bh-worker-fold-btn:focus-visible {
   outline: 2px solid var(--goat2-focus-ring, #0169CC);
   outline-offset: 2px;
@@ -968,6 +974,30 @@ button.bh-group-row:focus-visible,
   flex-shrink: 0;
   gap: 4px;
   min-width: 0;
+}
+/* The answer section gives way before it is cut off: in a short window it scrolls and Activity keeps a strip. */
+.bh-worker-section[data-worker-answer] { flex-shrink: 1; min-height: 0; }
+.bh-worker-answer {
+  --goat2-chat-gutter: 0px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.bh-worker-answer > * { flex-shrink: 0; }
+.bh-worker-section[data-worker-answer] ~ .bh-worker-activity-wrap { min-height: 72px; }
+.gw-track > .bh-worker-section[data-worker-answer] { flex-shrink: 0; }
+/* Takes focus only from the script, after the answer controls leave. */
+[data-worker-frame] [data-panel-title]:focus { outline: none; }
+/* The options' 1-9 keys belong to the chat beside the panel, so their hints do not show here. */
+.bh-worker-answer [data-slot="kbd"] { display: none; }
+/* The dock's drawer is drawn open at the bottom, to sit on a composer. Without one it closes into a card. */
+[data-worker-answer-card] [data-slot="composer-banner"][data-composer-banner-surface="attached"] { --chat-composer-attachment-overlap: 0px; }
+[data-worker-answer-card] [data-slot="composer-banner"][data-composer-banner-surface="attached"]::before {
+  border-bottom: 1px solid var(--chat-composer-attached-outline);
+  border-radius: var(--goat2-composer-radius, var(--well-radius, 14px));
+  bottom: 0;
 }
 .bh-worker-label {
   color: var(--goat2-muted, #5D5D5D);
@@ -1203,7 +1233,7 @@ button.bh-group-row:focus-visible,
 @media (prefers-reduced-motion: reduce) {
   .bh-button, .bh-pin-action, .bh-tile-main, .bh-row, .bh-hub-row, .bh-tab, .bh-pill, .bh-list-row, .bh-file-row,
   .bh-section-action, .bh-section-icon-btn, .bh-group-row, .bh-group-footer, .bh-inline-link, .bh-row-chevron, .bh-icon-dismiss,
-  .bh-worker-icon-btn, .bh-worker-fold-btn, .bh-worker-fold-chevron { transition: none; }
+  .bh-worker-open, .bh-worker-fold-btn, .bh-worker-fold-chevron { transition: none; }
 }
 /* Activity at a glance (BotActivityBuckets): four quiet counts above the bot's lists. */
 .bh-activity-buckets {
@@ -1214,19 +1244,32 @@ button.bh-group-row:focus-visible,
   margin: 0;
   padding: 0;
 }
+.bh-activity-buckets > li { display: inline-flex; }
+/* A toggle: pressing a count filters the lists to it (#7221). */
 .bh-activity-bucket {
   align-items: center;
+  appearance: none;
+  background: transparent;
   border: 1px solid var(--goat2-border, #ECECEC);
   border-radius: 999px;
+  box-sizing: border-box;
   color: var(--goat2-ink, #0D0D0D);
+  cursor: pointer;
   display: inline-flex;
+  font: inherit;
   font-size: 12px;
   gap: 5px;
   line-height: 16px;
+  min-height: 24px;
   padding: 2px 9px;
+  transition: background-color 90ms ease-out;
 }
-.bh-activity-bucket[data-empty="true"] { color: var(--goat2-faint, #8F8F8F); }
+.bh-activity-bucket:hover { background: var(--surface-row-hover); transition-duration: 0ms; }
+.bh-activity-bucket:focus-visible { outline: 2px solid var(--goat2-focus-ring, #0169CC); outline-offset: 2px; }
 .bh-activity-bucket[data-attention="true"] { border-color: var(--goat2-accent-blue, #0169CC); color: var(--goat2-accent-blue, #0169CC); }
+.bh-activity-bucket[aria-pressed="true"] { background: var(--surface-row-selected); border-color: currentColor; }
+/* Nothing to filter to: plain muted text without the pill's edge. */
+.bh-activity-bucket:disabled { background: transparent; border-color: transparent; color: var(--goat2-faint, #555E6B); cursor: default; }
 .bh-activity-bucket [data-bot-activity-count] { font-weight: 600; }
 
 /* Right-sidebar Activity live count badge ------------------------------------------------------------------- */

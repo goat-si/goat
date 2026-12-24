@@ -9,7 +9,7 @@ import { localizeHostError } from "../i18n/hostErrors.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
 import { readEnvironmentScope } from "../state/session.ts";
 import { cardEnvironmentId, type Goat2SidebarCard as Card } from "./cardShell.ts";
-import { canNestThread, hasDisplayParent, isParentRow } from "./threadParent.ts";
+import { canDetachThread, canNestThread, detachThreadFrame, hasDisplayParent, isParentRow } from "./threadParent.ts";
 
 const ThreadParentPicker = lazy(() => import("./ThreadParentPicker.tsx"));
 
@@ -62,6 +62,20 @@ export function useThreadParent(
     }
   });
 
+  const detach = useStableCallback(async (key: string) => {
+    const source = rows.get(key);
+    if (!client || !source || !allowed(source)) {
+      onError(webT("sidebar.move.detachFailed"));
+      return;
+    }
+    try {
+      const result = await client.command(detachThreadFrame(source));
+      if (!result.ok) onError(result.error?.message ? localizeHostError(result.error.message) : webT("sidebar.move.detachFailed"));
+    } catch (error) {
+      onError(error instanceof Error && error.message ? localizeHostError(error.message) : webT("sidebar.move.detachFailed"));
+    }
+  });
+
   // The document sensor can outlive the row. Resolve both ends again on release, including
   // after scrolling, a card update, or an access change while the pointer was down.
   const drag = useStableCallback((key: string, parentKey: string | null, drop: boolean) => {
@@ -82,6 +96,7 @@ export function useThreadParent(
     menu: (key: string, card: Card) => allowed(card) ? {
       choose: () => setPicking(key),
       top: () => void move(key, null),
+      ...(canDetachThread(card) ? { detach: () => void detach(key) } : {}),
     } : undefined,
     picker: picking !== null && source && allowed(source) ? (
       <Suspense fallback={null}>

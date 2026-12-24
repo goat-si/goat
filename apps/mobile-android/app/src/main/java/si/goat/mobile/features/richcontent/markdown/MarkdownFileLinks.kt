@@ -120,19 +120,21 @@ fun fileRoutePathSegments(path: String): List<String> {
 /**
  * Resolves a Markdown link to a [GoatRoute.ThreadFile] when [href] is a valid file link and both
  * [environmentId] and [threadId] are present, matching RN `goatBotMarkdownLinkTarget` (kind `'file'`)
- * and `goatBotFileRouteParams` (`goatBotMarkdownLinks.ts:27-72`).
+ * and `goatBotFileRouteParams` (`goatBotMarkdownLinks.ts:27-72`). An absolute path inside [workspaceRoot] becomes relative
+ * to it, because the file screen reads its path below the thread's folder ([MarkdownFileTargets.forWorkspace]).
  */
 fun resolveMarkdownFileLinkRoute(
     href: String,
     environmentId: String?,
     threadId: String?,
+    workspaceRoot: String? = null,
 ): GoatRoute.ThreadFile? {
     if (environmentId.isNullOrBlank() || threadId.isNullOrBlank()) return null
     val parsed = parseMarkdownFileLink(href) ?: return null
     val resolvedPath = resolveFileLinkPath(parsed.path) ?: return null
     return GoatRoute.ThreadFile(
         scope = GoatFilesScope(environmentId = environmentId, threadId = threadId),
-        path = fileRoutePathSegments(resolvedPath),
+        path = fileRoutePathSegments(MarkdownFileTargets.forWorkspace(resolvedPath, workspaceRoot)),
         line = parsed.line,
     )
 }

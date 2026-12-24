@@ -142,11 +142,13 @@ import { filesystemEnvironment } from "../state/filesystem";
 import {
   claimWorkspaceBasenameLookup,
   workspaceLinkLookupQuery,
-} from "@goat2/client-runtime/workspace-basename-lookup";
+} from "@goat2/client/workspace-basename-lookup";
 import { findChatFileLinkMatch, resolveCrossProjectLocalMediaCwd } from "./chatMarkdownFileLinks";
-import { resolvePullRequestPreviewTarget } from "@goat2/client-runtime/change-request-links";
-import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
-import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
+import { openFileAfterLookup } from "../rightPanel/openFileAfterLookup";
+import { usePanelThreadRef } from "../rightPanel/panelThreadContext";
+import { resolvePullRequestPreviewTarget } from "@goat2/client/runtime/changeRequestLinks";
+import { sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
+import { useOpenChangeRequestLink } from "~/forge/openPullRequestLink";
 import { useOpenLink } from "../browser/useOpenLink";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
 import { isPreviewAvailableFor } from "../browser/previewRuntime";
@@ -217,6 +219,9 @@ import { MarkdownExternalLinkContent } from "./chat/MarkdownExternalLink";
 import { MarkdownFileLink } from "./chat/MarkdownFileLink";
 import { canUseMarkdownFileShellActions } from "./chat/MarkdownFileLink.logic";
 import { handleMarkdownFragmentClick, rehypeHeadingIds } from "./chat/markdownFragments";
+import { startMarkTheme } from "../appearance/markTheme.ts";
+import { rehypeMarkBlocks } from "../appearance/markBlocks.ts";
+import { holdBackIncompleteMark } from "@goat2/shared/inlineMarks";
 import { rehypeInProgressTaskList, rehypeTextDirection } from "./chat/markdownTextDirection";
 import {
   hastHasImage,
@@ -329,18 +334,22 @@ function rehypeLiveHtmlOrdinals() {
   };
 }
 
+startMarkTheme();
+
 const CHAT_MARKDOWN_RENDER_REHYPE_PLUGINS = [
   ...CHAT_MARKDOWN_REHYPE_PLUGINS,
   rehypeInProgressTaskList,
   rehypeHeadingIds,
   rehypeTextDirection,
   rehypeLiveHtmlOrdinals,
+  rehypeMarkBlocks,
 ] satisfies NonNullable<ReactMarkdownOptions["rehypePlugins"]>;
 const CHAT_MARKDOWN_LITERAL_HTML_REHYPE_PLUGINS = [
   rehypeInProgressTaskList,
   rehypeHeadingIds,
   rehypeTextDirection,
   rehypeLiveHtmlOrdinals,
+  rehypeMarkBlocks,
 ] satisfies NonNullable<ReactMarkdownOptions["rehypePlugins"]>;
 
 function markdownUrlTransform(href: string) {
@@ -459,7 +468,10 @@ function useChatMarkdownState({
   const openPreview = useAtomCommand(previewEnvironment.open, {
     reportFailure: false,
   });
-  const rightPanelRef = panelThreadRef ?? threadRef;
+  const mountedPanelRef = usePanelThreadRef(threadRef);
+  const rightPanelRef = panelThreadRef ?? mountedPanelRef;
+  // Beside a Side Chat the panel is on screen, so its media links open as tabs there; elsewhere they open the lightbox.
+  const chatIsInPanel = threadRef !== undefined && rightPanelRef !== undefined && rightPanelRef.threadId !== threadRef.threadId;
   const pullRequestLinking = usePullRequestLinking(threadRef?.environmentId);
   const environmentId = threadRef?.environmentId ?? explicitEnvironmentId ?? null;
   const canOperateHost = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
@@ -642,7 +654,7 @@ function useChatMarkdownState({
     );
   };
   const openChangeRequestLink = useOpenChangeRequestLink(threadRef, pullRequestPanelRef ?? rightPanelRef);
-  const openDeferredMarkdownLink = useOpenLink(threadRef);
+  const openDeferredMarkdownLink = useOpenLink(rightPanelRef);
   // Subscribe so hydrated settings apply before the anchor synchronously decides whether to intercept _blank.
   const linkTargetPreference = useClientSettings((settings) => settings.browserLinkTarget);
   const mathEnabled = useClientSettings((settings) => settings.mathRenderingEnabled);
@@ -759,29 +771,23 @@ function useChatMarkdownState({
       projects.find(
         (project) => project.environmentId === environmentId && project.id === shell?.projectId,
       )?.workspaceRoot;
-    const openAt = (path: string) =>
-      useRightPanelStore
-        .getState()
-        .openFile(
-          rightPanelRef,
-          cwd && panelRoot !== undefined && cwd !== panelRoot
-            ? resolveWorkspaceFilePath(path, cwd)
-            : path,
-          fileLinkMeta.line,
-        );
+    const inPanel = (path: string) =>
+      cwd && panelRoot !== undefined && cwd !== panelRoot ? resolveWorkspaceFilePath(path, cwd) : path;
     if (
       fileLinkMeta.workspaceLookupPath === null ||
       !cwd ||
       workspaceLinkLookupQuery(panelPath, cwd) === null
     ) {
-      openAt(panelPath);
+      useRightPanelStore.getState().openFile(rightPanelRef, inPanel(panelPath), fileLinkMeta.line);
       return;
     }
-    void (async () => {
-      const match = await findWorkspaceFileMatch(fileLinkMeta);
-      if (!isLatestLookup()) return;
-      openAt(match ?? panelPath);
-    })();
+    void openFileAfterLookup({
+      panelRef: rightPanelRef,
+      written: inPanel(panelPath),
+      line: fileLinkMeta.line,
+      lookup: findWorkspaceFileMatch(fileLinkMeta).then((match) => (match === null ? null : inPanel(match))),
+      isLatest: isLatestLookup,
+    });
   };
   const fileLinkChip = (
     fileLinkMeta: MarkdownFileLinkMeta,
@@ -855,7 +861,7 @@ function useChatMarkdownState({
         }}
         onOpenInPanel={(path) => openFileInPanel(fileLinkMeta, path)}
         onOpenMedia={
-          threadRef && canPreviewMedia
+          threadRef && canPreviewMedia && !(chatIsInPanel && panelPath !== null)
             ? () => openMarkdownMedia(mediaPath, fileLinkMeta.filePath)
             : undefined
         }
@@ -1884,7 +1890,7 @@ const MarkdownSource = memo(function MarkdownSource({
   return <ChatMarkdownTextContext value={text}>{element}</ChatMarkdownTextContext>;
 }, sameMarkdownSource);
 function ChatMarkdown({
-  text,
+  text: sourceText,
   className,
   inline = false,
   lineBreaks = false,
@@ -1895,6 +1901,8 @@ function ChatMarkdown({
   visualScopeKey,
   ...props
 }: ChatMarkdownProps) {
+  // A mark still being written shows its label; its syntax never flickers through.
+  const text = props.isStreaming === true ? holdBackIncompleteMark(sourceText) : sourceText;
   const { componentState, handleCopy, markdownRef, localMediaPreview, closeLocalMediaPreview } =
     useChatMarkdownState({ text, inline, ...props });
   const hasInsights = renderInsights && text.includes("★ Insight");

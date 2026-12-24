@@ -1,0 +1,10 @@
+{
+  "type": "machine_check",
+  "reqId": "r1",
+  "clientRequestId": "c1",
+  "request": {
+    "op": "reveal",
+    "runId": "run_1",
+    "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  }
+}

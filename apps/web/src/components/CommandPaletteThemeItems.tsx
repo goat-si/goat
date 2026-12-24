@@ -1,8 +1,8 @@
 import { BUILT_IN_THEMES } from "~/lib/themePalettes.ts";
 import { MonitorIcon, PaletteIcon } from "~/components/solar";
 
-import { useCustomThemes } from "../hooks/useCustomThemes";
-import { useEnvironmentThemeDefinitions } from "../hooks/useEnvironmentTheme";
+import { useCustomThemes } from "../palette/useCustomThemes";
+import { useEnvironmentThemeDefinitions } from "../palette/useEnvironmentTheme";
 import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
 import {
   COLOR_PALETTES_SUPPORTED,

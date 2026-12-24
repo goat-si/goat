@@ -12,6 +12,8 @@ public final class SettingsScheduledTaskEditorModel {
     public private(set) var environmentLabel: String
     public private(set) var availableEnvironments: [SettingsScheduledTaskEditorEnvironment]
     public private(set) var projects: [GoatScheduledTaskProject]
+    public private(set) var bots: [GoatScheduledTaskBot]
+    public private(set) var conversations: [GoatScheduledTaskConversation]
     public private(set) var timeZone: String?
     public private(set) var mobileRoutineCrud: Bool?
     public private(set) var canWrite: Bool
@@ -98,6 +100,8 @@ public final class SettingsScheduledTaskEditorModel {
         self.environmentLabel = session.environmentLabel
         self.availableEnvironments = session.availableEnvironments
         self.projects = session.projects
+        self.bots = session.bots
+        self.conversations = session.conversations
         self.timeZone = session.timeZone
         self.mobileRoutineCrud = session.mobileRoutineCrud
         self.canWrite = session.canWrite
@@ -123,8 +127,8 @@ public final class SettingsScheduledTaskEditorModel {
         isEditing ? SettingsRouteName.settingsScheduledTaskEdit.title : SettingsRouteName.settingsScheduledTaskNew.title
     }
     public var primaryButtonTitle: String {
-        if isSaving { return "Saving…" }
-        return isEditing ? "Save changes" : "Create task"
+        if isSaving { return GoatL10n.sourceText("Saving…") }
+        return isEditing ? GoatL10n.sourceText("Save changes") : GoatL10n.sourceText("Create task")
     }
     public var canManage: Bool { mobileRoutineCrud == true && canWrite }
     public var isWebhookReadOnly: Bool { baselineTask?.schedule == .webhook }
@@ -137,10 +141,10 @@ public final class SettingsScheduledTaskEditorModel {
     public var webhookAddressDisplay: (label: String, address: String, copyable: Bool)? {
         guard let webhook = baselineTask?.webhook else { return nil }
         if let url = webhook.url, !url.isEmpty {
-            return ("Webhook URL", url, true)
+            return (GoatL10n.sourceText("Webhook URL"), url, true)
         }
         if let path = webhook.path, !path.isEmpty {
-            return ("Webhook path", path, false)
+            return (GoatL10n.sourceText("Webhook path"), path, false)
         }
         return nil
     }
@@ -150,7 +154,7 @@ public final class SettingsScheduledTaskEditorModel {
         showsRotateSigningSecret && canManage && !isSaving && !environmentUnavailable && !isRotatingSecret
     }
     public var rotateSigningSecretLabel: String {
-        isRotatingSecret ? "Rotating…" : GoatL10n.string(.scheduledTasksRotateSigningSecret)
+        isRotatingSecret ? GoatL10n.sourceText("Rotating…") : GoatL10n.string(.scheduledTasksRotateSigningSecret)
     }
     public var rotateConfirmationTitle: String { GoatL10n.string(.scheduledTasksRotateSigningSecretTitle) }
     public var rotateConfirmationMessage: String { GoatL10n.string(.scheduledTasksRotateSigningSecretDetail) }
@@ -168,7 +172,7 @@ public final class SettingsScheduledTaskEditorModel {
 
     public var availableNotificationPolicies: [GoatScheduledTaskNotificationPolicy] {
         var list: [GoatScheduledTaskNotificationPolicy] = [.allRuns, .failedRunsOnly]
-        if baselineTask?.threadID != nil || draft.notificationPolicy == GoatScheduledTaskNotificationPolicy.importantUpdates.rawValue {
+        if draft.threadMode != .newThread || draft.notificationPolicy == GoatScheduledTaskNotificationPolicy.importantUpdates.rawValue {
             list.append(.importantUpdates)
         }
         return list
@@ -180,10 +184,10 @@ public final class SettingsScheduledTaskEditorModel {
 
     public var notificationPolicyLabel: String {
         switch GoatScheduledTaskNotificationPolicy(rawValue: draft.notificationPolicy) {
-        case .allRuns: "All runs"
-        case .failedRunsOnly: "Failed runs only"
-        case .importantUpdates: "Important updates"
-        case nil: "Unsupported policy (kept)"
+        case .allRuns: GoatL10n.sourceText("All runs")
+        case .failedRunsOnly: GoatL10n.sourceText("Failed runs only")
+        case .importantUpdates: GoatL10n.sourceText("Important updates")
+        case nil: GoatL10n.sourceText("Unsupported policy (kept)")
         }
     }
 
@@ -194,7 +198,7 @@ public final class SettingsScheduledTaskEditorModel {
         if isEditing, let id = draft.projectID, !id.isEmpty {
             return id
         }
-        return projects.isEmpty ? "No projects available" : "Choose project"
+        return projects.isEmpty ? GoatL10n.sourceText("No projects available") : GoatL10n.sourceText("Choose project")
     }
 
     public var hasScheduleChanges: Bool {
@@ -283,6 +287,10 @@ public final class SettingsScheduledTaskEditorModel {
         environmentLabel = target.label
         projects = target.projects
         timeZone = target.timeZone
+        bots = target.bots
+        conversations = target.conversations
+        selectBot(nil)
+        selectThreadMode(.newThread)
         draft.projectID = target.projects.first?.id
     }
 
@@ -360,6 +368,8 @@ public final class SettingsScheduledTaskEditorModel {
                     projects = loaded.projects
                 }
                 timeZone = loaded.timeZone
+                if !loaded.bots.isEmpty { bots = loaded.bots }
+                if !loaded.conversations.isEmpty { conversations = loaded.conversations }
             }
             needsAccessRecovery = false
             lastAccessErrorAt = nil
@@ -510,6 +520,8 @@ public final class SettingsScheduledTaskEditorModel {
     public func selectProject(_ id: String) {
         guard !isProjectLocked else { return }
         draft.projectID = id
+        // A conversation belongs to its project.
+        if !projectConversations.contains(where: { $0.id == draft.conversationID }) { draft.conversationID = nil }
     }
 
     public func selectEveryDay() {
@@ -626,34 +638,6 @@ public final class SettingsScheduledTaskEditorModel {
         }
     }
 
-    /// Formats a webhook secret rotation error without leaking raw Swift/NSError dumps, internal bridge text,
-    /// stack frames, or secret material (RN `settingsErrorCopy.ts` + `scheduled_tasks_rotate_signing_secret_failed`).
-    public static func formatRotationError(_ error: any Error) -> String {
-        let fallback = GoatL10n.string(.scheduledTasksRotateSigningSecretFailed)
-        let candidateRaw: String?
-        if let coreError = error as? GoatCoreError {
-            switch coreError {
-            case let .rpcFailure(message):
-                candidateRaw = message
-            case .environmentOffline, .authExpired, .remoteOutdated, .transportBackpressure:
-                candidateRaw = coreError.errorDescription
-            case .coreBindingNotAttached, .invalidPairingInput, .mcpAppRefused:
-                return fallback
-            }
-        } else {
-            // Never read raw `error.localizedDescription` for arbitrary Error/NSError types.
-            candidateRaw = (error as? any LocalizedError)?.errorDescription
-        }
-        guard let raw = candidateRaw else { return fallback }
-        let sanitized = ReviewAndDecisionsFormatting.settingsErrorMessage(raw: raw, fallback: fallback)
-        guard sanitized != fallback else { return fallback }
-        let rawRuntimeOrSecret = #"(?i)(The\s+operation\s+couldn[’']t\s+be\s+completed|Error\s+Domain=|NSURLError|NSCocoaError|POSIXError|CFNetwork|whsec_|Bearer\s+\S|secret\s*=|token\s*=)"#
-        if sanitized.range(of: rawRuntimeOrSecret, options: .regularExpression) != nil {
-            return fallback
-        }
-        return sanitized
-    }
-
     public func copyWebhookSecret() {
         guard let secret = webhookSecretOnce else { return }
         _ = copyText(secret)
@@ -694,16 +678,23 @@ public final class SettingsScheduledTaskEditorModel {
               let schedule = resolvedSchedule,
               isGoatBotRoutine || (draft.projectID?.isEmpty == false) else {
             alertError = SettingsScheduledTaskAlertError(
-                title: "Incomplete task",
-                message: "Add a name, prompt, project, and valid schedule."
+                title: GoatL10n.sourceText("Incomplete task"),
+                message: GoatL10n.sourceText("Add a name, prompt, project, and valid schedule.")
             )
             return
         }
         let projectID = isGoatBotRoutine ? (baselineTask?.projectID ?? draft.projectID ?? "") : (draft.projectID ?? "")
         if !isEditing, !isGoatBotRoutine, !projects.isEmpty, !projects.contains(where: { $0.id == projectID }) {
             alertError = SettingsScheduledTaskAlertError(
-                title: "Project unavailable",
-                message: "Choose a project in this environment."
+                title: GoatL10n.sourceText("Project unavailable"),
+                message: GoatL10n.sourceText("Choose a project in this environment.")
+            )
+            return
+        }
+
+        if needsConversation {
+            alertError = SettingsScheduledTaskAlertError(
+                title: SettingsScheduledTaskL10n.chooseConversation, message: SettingsScheduledTaskL10n.chooseConversationDetail
             )
             return
         }
@@ -720,7 +711,8 @@ public final class SettingsScheduledTaskEditorModel {
                     prompt: trimmedPrompt,
                     schedule: schedule,
                     enabled: draft.enabled,
-                    notificationPolicy: sentPolicy
+                    notificationPolicy: sentPolicy,
+                    freshSession: draft.threadMode == .freshSession
                 )
                 savedTask = try await updateTask(draft.environmentID, updateInput)
             } else {
@@ -730,7 +722,9 @@ public final class SettingsScheduledTaskEditorModel {
                     prompt: trimmedPrompt,
                     schedule: schedule,
                     enabled: draft.enabled,
-                    notificationPolicy: sentPolicy
+                    notificationPolicy: sentPolicy,
+                    boundThreadID: boundThreadID,
+                    freshSession: draft.threadMode == .freshSession
                 )
                 savedTask = try await createTask(draft.environmentID, createInput)
             }
@@ -740,8 +734,8 @@ public final class SettingsScheduledTaskEditorModel {
                 initialDraft = .edit(environmentID: draft.environmentID, task: savedTask)
                 await onDidMutate?(draft.environmentID)
                 alertError = SettingsScheduledTaskAlertError(
-                    title: "Unsupported environment",
-                    message: "This environment did not save the notification policy. Update it and try again."
+                    title: GoatL10n.sourceText("Unsupported environment"),
+                    message: GoatL10n.sourceText("This environment did not save the notification policy. Update it and try again.")
                 )
                 return
             }
@@ -750,7 +744,7 @@ public final class SettingsScheduledTaskEditorModel {
             onSaved()
         } catch {
             alertError = SettingsScheduledTaskAlertError(
-                title: "Could not save task",
+                title: GoatL10n.sourceText("Could not save task"),
                 message: error.localizedDescription
             )
         }

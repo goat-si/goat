@@ -443,6 +443,8 @@ impl Account {
             let acct_file_err = seams.persist_local_account_state_none(self).err();
             let fence_err2 = self.joiner.flights.forget().err();
             self.cancel_account_join_non_blocking(true);
+            self.clear_fleet_displaced();
+            self.remove_fleet_reset_pending();
             let ent_file_err = seams.persist_entitlement_token_none(self).err();
             let room_key_err = self.hooks.clients().and_then(|c| c.clear_room_keys().err());
             let temp_web_err = self.revoke_temp_web();

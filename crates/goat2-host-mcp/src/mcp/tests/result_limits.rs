@@ -224,6 +224,7 @@ async fn control_plane_paths_are_discoverable_via_describe() {
         "environment.usage",
         "provider.set_enabled",
         "provider.set_default",
+        "provider.use",
         "provider.check",
         "machine.status",
         "machine.connect",
@@ -294,6 +295,7 @@ async fn control_plane_paths_are_discoverable_via_describe() {
                 "bot.cancel_wait",
                 "bot.notes_read",
                 "bot.notes_change",
+                "bot.proactive_update",
                 "bot.list",
                 "bot.read",
                 "bot.create",
@@ -302,7 +304,7 @@ async fn control_plane_paths_are_discoverable_via_describe() {
         ),
         ("mcp_server", vec!["mcp_server.list", "mcp_server.status"]),
         ("skill", vec!["skill.list", "skill.set_enabled"]),
-        ("secret", vec!["secret.list"]),
+        ("secret", vec!["secret.list", "secret.fetch", "secret.locate_peer_vault"]),
         ("channel", vec!["channel.list", "channel.status"]),
     ] {
         let grouped = call(&url, "good", "goat_describe", json!({"path": resource})).await;
@@ -440,6 +442,15 @@ async fn control_plane_pre_validation_refuses_invalid_inputs_before_caller() {
             "provider.set_default",
             json!({"instanceId": "codex", "model": "   ", "clientRequestId": "k2"}),
         ),
+        (
+            "provider.use",
+            json!({"driver": "codex", "instanceId": " ", "clientRequestId": "k2u"}),
+        ),
+        (
+            "provider.use",
+            json!({"driver": "no driver", "instanceId": "codex", "clientRequestId": "k2d"}),
+        ),
+        ("provider.list", json!({"allHosts": true, "host": "device-b"})),
         (
             "provider.check",
             json!({"instanceId": " ", "clientRequestId": "k3"}),

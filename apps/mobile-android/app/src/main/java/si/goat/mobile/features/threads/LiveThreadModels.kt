@@ -90,6 +90,7 @@ internal class LiveThreadModels(
 
     @Synchronized
     fun card(key: String, card: JSONObject) {
+        ThreadCardStateStore.recordCard(key, card)
         val queueState = ServerQueueAndHoldStore.recordCard(key, card)
         if (queueState.queuedInputs.isNotEmpty() || card.has("queuedInputs")) {
             syncServerQueueToThreadFlow(key, queueState.queuedInputs)
@@ -113,6 +114,7 @@ internal class LiveThreadModels(
     }
 
     fun remove(key: String) {
+        ThreadCardStateStore.remove(key)
         ServerQueueAndHoldStore.remove(key)
         versions.remove(key)
         pendingSwitches.remove(key)
@@ -182,6 +184,7 @@ internal class LiveThreadModels(
 
     @Synchronized
     fun line(key: String, line: JSONObject) {
+        ThreadCardStateStore.recordLine(key, line)
         if (ServerQueueAndHoldStore.applyLiveLine(key, line)) {
             syncServerQueueToThreadFlow(key, ServerQueueAndHoldStore.serverQueuedFor(key))
         }

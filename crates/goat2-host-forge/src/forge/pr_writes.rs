@@ -58,7 +58,10 @@ struct WriteCredentialGuard {
 impl Drop for WriteCredentialGuard {
     fn drop(&mut self) {
         if let Some(identity) = &self.identity {
-            let mut state = self.state.lock().expect("forge state poisoned");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(entry) = state.admitted_values.get_mut(identity) {
                 entry.waiters -= 1;
                 if entry.waiters == 0 {
@@ -88,7 +91,10 @@ impl ForgeService {
             return Err(ForgeError::Unavailable);
         };
         let identity = snapshot.value().map(|value| {
-            let mut state = self.state.lock().expect("forge state poisoned");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let identity = snapshot.identity().clone();
             let entry = state
                 .admitted_values
@@ -117,7 +123,7 @@ impl ForgeService {
         if self
             .state
             .lock()
-            .expect("forge state poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .admitted_values
             .values()
             .any(|entry| contains_secret(&result, entry.value.expose()))
@@ -213,7 +219,10 @@ impl Drop for InvalidateAfterDispatch<'_> {
                     && repository.eq_ignore_ascii_case(&self.request.repository)
             };
             {
-                let mut state = service.state.lock().expect("forge state poisoned");
+                let mut state = service
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let references = state
                     .surfaces
                     .values()
@@ -545,6 +554,23 @@ impl ForgeHost {
         ),
         ForgeHostError,
     > {
+        self.pr_write_context_in(cwd, pr, None).await
+    }
+
+    async fn pr_write_context_in(
+        &self,
+        cwd: PathBuf,
+        pr: goat2_contracts::PullRequestRef,
+        sweep: Option<&super::ForgeCredentialSweep>,
+    ) -> Result<
+        (
+            &ForgeService,
+            PullRequestRef,
+            Arc<dyn super::super::credentials::CredentialSource>,
+            CredentialSnapshot,
+        ),
+        ForgeHostError,
+    > {
         if !cwd.is_absolute() {
             return Err(ForgeHostError::InvalidRequest(
                 "cwd must be an absolute path.".into(),
@@ -559,13 +585,24 @@ impl ForgeHost {
             repository: pr.repository,
             number: pr.number,
         };
-        let (source, _) = self
-            .resolve_credential_source(Some(&request.host), Some(request.repository.as_str()))
-            .await?;
-        let snapshot = source
-            .snapshot()
-            .await
-            .map_err(|_| ForgeHostError::Unavailable("forge credential unavailable".into()))?;
+        let (source, snapshot) = match sweep {
+            Some(sweep) => {
+                self.resolve_credential_snapshot(&request.host, &request.repository, Some(sweep))
+                    .await?
+            }
+            None => {
+                let (source, _) = self
+                    .resolve_credential_source(
+                        Some(&request.host),
+                        Some(request.repository.as_str()),
+                    )
+                    .await?;
+                let snapshot = source.snapshot().await.map_err(|_| {
+                    ForgeHostError::Unavailable("forge credential unavailable".into())
+                })?;
+                (source, snapshot)
+            }
+        };
         Ok((service, request, source, snapshot))
     }
 

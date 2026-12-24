@@ -22,7 +22,8 @@ func makeHardenedConfiguration(
     coordinator: LiveHtmlWebViewCoordinator,
     bridgeSecret: String,
     mode: LiveHtmlRenderMode,
-    sourceURL: URL?
+    sourceURL: URL?,
+    isDocument: Bool = false
 ) -> WKWebViewConfiguration {
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
@@ -45,6 +46,17 @@ func makeHardenedConfiguration(
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: true,
                 in: .page
+            )
+        )
+    }
+
+    if isDocument {
+        controller.addUserScript(
+            WKUserScript(
+                source: LiveHtmlDocumentBuilder.buildEarlyErrorScript(bridgeSecret: bridgeSecret),
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true,
+                in: .defaultClient
             )
         )
     }

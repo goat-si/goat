@@ -3,6 +3,7 @@
 import { ownerStores } from "../host/secureSnapshot.ts";
 import type { HostClient } from "../host/client.ts";
 import type { LargePasteChip } from "./largePaste.ts";
+import { getLocalStorageSafe } from "~/lib/browserStorage.ts";
 
 export const COMPOSER_HISTORY_STORAGE_KEY = "goat2:composer-history:v1";
 export const MAX_HISTORY_ENTRIES_PER_THREAD = 50;
@@ -33,16 +34,6 @@ interface PersistedHistoryPayload {
   readonly global: string[];
   readonly byThread: Record<string, string[]>;
   readonly threadOrder: string[];
-}
-
-function getLocalStorageSafe(): Storage | null {
-  try {
-    if (typeof window !== "undefined" && window.localStorage) return window.localStorage;
-    if (typeof localStorage !== "undefined") return localStorage;
-  } catch {
-    // Restricted storage environment
-  }
-  return null;
 }
 
 function pushBoundedUnique(list: ReadonlyArray<string>, value: string, limit: number): string[] {

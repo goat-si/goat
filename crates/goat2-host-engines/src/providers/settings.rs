@@ -3,12 +3,16 @@
 //! checks, the launch-argument tokenizer (v1 cliArgs.ts), and private files.
 //!
 //! Paths and environment values never reach the providers frame, goat.jsonl or tracing: the
-//! frame lists key and variable names only, and errors name keys, never values.
+//! frame lists key and variable names only, and errors name keys, never values. Two settings that
+//! hold no path or secret are also sent by value: `codeMode` and Claude's `autoCompactWindow`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use goat2_contracts::{ProviderConfigPatch, ProviderEnvironmentPatch};
+
+use super::ProviderInstance;
+use super::cloud_accounts::{DEVIN_DATA_HOME, runs_devin};
 
 pub const BINARY_PATH: &str = "binaryPath";
 pub const HOME_PATH: &str = "homePath";
@@ -55,6 +59,12 @@ pub const GROK_OCX_PASSTHROUGH: &str =
 pub const SECRET_CONFIG_PREFIX: &str = "__config__:";
 /// Environment variables per instance.
 const MAX_VARIABLES: usize = 32;
+
+/// Whether another value of a config key can mean another sign-in, or other limits than the ones held. A key nobody
+/// listed here can.
+pub fn may_change_sign_in(key: &str) -> bool {
+    !matches!(key, CODE_MODE | AUTO_COMPACT_WINDOW)
+}
 
 /// Whether a provider config patch touches an Antigravity authentication key (mode, storage, or
 /// credentials), requiring live Antigravity sessions to recycle onto the updated configuration.
@@ -148,6 +158,18 @@ pub fn code_mode_of(config: &BTreeMap<String, String>) -> goat2_contracts::Provi
     } else {
         goat2_contracts::ProviderCodeMode::Auto
     }
+}
+
+/// The saved Claude `autoCompactWindow` in tokens; None when unset, invalid or for another driver.
+pub fn auto_compact_window_of(driver: &str, config: &BTreeMap<String, String>) -> Option<u32> {
+    if driver != "claudeAgent" {
+        return None;
+    }
+    config
+        .get(AUTO_COMPACT_WINDOW)
+        .map(|value| value.trim())
+        .filter(|value| is_valid_auto_compact_window(value))
+        .and_then(|value| value.parse().ok())
 }
 
 fn is_path_key(key: &str) -> bool {
@@ -432,12 +454,15 @@ fn reserved(name: &str) -> bool {
 
 /// The instance's variables after `patch` (null removes one).
 pub fn apply_environment(
+    instance: &ProviderInstance,
     current: &BTreeMap<String, String>,
     patch: &[ProviderEnvironmentPatch],
 ) -> Result<BTreeMap<String, String>, String> {
     let mut next = current.clone();
     for change in patch {
-        if change.value.is_some() && reserved(&change.name) {
+        if change.value.is_some()
+            && (reserved(&change.name) || (change.name == DEVIN_DATA_HOME && runs_devin(instance)))
+        {
             return Err(format!(
                 "environment variable {} is set by GOAT 2 and cannot be changed",
                 change.name
@@ -867,6 +892,22 @@ mod tests {
     }
 
     #[test]
+    fn saved_auto_compact_window_is_read_for_claude_only() {
+        let saved = |value: &str| BTreeMap::from([(AUTO_COMPACT_WINDOW.to_owned(), value.into())]);
+        assert_eq!(
+            auto_compact_window_of("claudeAgent", &saved("300000")),
+            Some(300_000)
+        );
+        assert_eq!(
+            auto_compact_window_of("claudeAgent", &BTreeMap::new()),
+            None
+        );
+        // A value edited into the settings file by hand that the launch would ignore is not shown as set.
+        assert_eq!(auto_compact_window_of("claudeAgent", &saved("300k")), None);
+        assert_eq!(auto_compact_window_of("codex", &saved("300000")), None);
+    }
+
+    #[test]
     fn grok_dual_slot_and_private_inference_settings_validate_and_reserve_grok_home() {
         let patch = |pairs: &[(&str, Option<&str>)]| {
             ProviderConfigPatch(
@@ -945,6 +986,7 @@ mod tests {
             "GROK_AUTH_PATH",
         ] {
             let err = apply_environment(
+                &ProviderInstance::default_slot("grok"),
                 &BTreeMap::new(),
                 &[ProviderEnvironmentPatch {
                     name: name.to_owned(),
@@ -1075,6 +1117,7 @@ mod tests {
         // Reserved prefix prevents user env vars from colliding with secret config storage.
         assert!(
             apply_environment(
+                &ProviderInstance::default_slot("opencode"),
                 &BTreeMap::new(),
                 &[ProviderEnvironmentPatch {
                     name: format!("{SECRET_CONFIG_PREFIX}{SERVER_PASSWORD}"),

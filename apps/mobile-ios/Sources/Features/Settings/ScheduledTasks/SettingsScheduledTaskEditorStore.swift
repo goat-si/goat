@@ -12,6 +12,8 @@ public struct SettingsScheduledTaskEditorSession: Equatable {
     public var mobileRoutineCrud: Bool?
     public var canWrite: Bool
     public var availableEnvironments: [SettingsScheduledTaskEditorEnvironment]
+    public var bots: [GoatScheduledTaskBot]
+    public var conversations: [GoatScheduledTaskConversation]
 
     public init(
         environmentID: String,
@@ -21,7 +23,9 @@ public struct SettingsScheduledTaskEditorSession: Equatable {
         timeZone: String? = nil,
         mobileRoutineCrud: Bool? = true,
         canWrite: Bool = true,
-        availableEnvironments: [SettingsScheduledTaskEditorEnvironment] = []
+        availableEnvironments: [SettingsScheduledTaskEditorEnvironment] = [],
+        bots: [GoatScheduledTaskBot] = [],
+        conversations: [GoatScheduledTaskConversation] = []
     ) {
         self.environmentID = environmentID
         self.environmentLabel = environmentLabel
@@ -31,6 +35,8 @@ public struct SettingsScheduledTaskEditorSession: Equatable {
         self.mobileRoutineCrud = mobileRoutineCrud
         self.canWrite = canWrite
         self.availableEnvironments = availableEnvironments
+        self.bots = bots
+        self.conversations = conversations
     }
 }
 
@@ -39,12 +45,19 @@ public struct SettingsScheduledTaskEditorEnvironment: Identifiable, Equatable, S
     public var label: String
     public var projects: [GoatScheduledTaskProject]
     public var timeZone: String?
+    public var bots: [GoatScheduledTaskBot]
+    public var conversations: [GoatScheduledTaskConversation]
 
-    public init(id: String, label: String, projects: [GoatScheduledTaskProject] = [], timeZone: String? = nil) {
+    public init(
+        id: String, label: String, projects: [GoatScheduledTaskProject] = [], timeZone: String? = nil,
+        bots: [GoatScheduledTaskBot] = [], conversations: [GoatScheduledTaskConversation] = []
+    ) {
         self.id = id
         self.label = label
         self.projects = projects
         self.timeZone = timeZone
+        self.bots = bots
+        self.conversations = conversations
     }
 }
 

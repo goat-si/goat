@@ -17,6 +17,7 @@ import si.goat.mobile.core.ffi.RustRemoteReportsMessage
 import si.goat.mobile.core.ffi.RustStrippedInternalEnvelope
 import si.goat.mobile.core.rpc.Beta18NoReplySuppression
 import si.goat.mobile.core.rpc.MobileWireFfi
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import java.util.Locale
@@ -84,6 +85,7 @@ object ThreadRemoteReportsParser {
 
     @Volatile internal var parseRemoteReportsOverride: ((String) -> RustRemoteReportsMessage?)? = null
     @Volatile internal var sanitizeAssistantTextOverride: ((String, Boolean) -> String?)? = null
+    @Volatile internal var sanitizeAssistantReplyOverride: ((String, Boolean) -> String?)? = null
 
     private val HEADER_WITH_THREAD_REGEX = Regex(
         """^Report(?: (\d+))? from thread ("(?:[^"\\]|\\.)*") on ("(?:[^"\\]|\\.)*") \[("(?:[^"\\]|\\.)*")\]: ([A-Za-z_-]+)( \(observed by GOAT\))?\s*$""",
@@ -147,7 +149,9 @@ object ThreadRemoteReportsParser {
 
     /** The text of a reply a person sees: without a silent marker and leaked echo before the answer, and without leaked tags. */
     fun visibleAssistantReply(text: String, streaming: Boolean): String =
-        sanitizeLeakedProtocolTags(DirectWave19RoutingAndDeliveryUniFfi.sanitizeAssistantReply(text, streaming) ?: text)
+        sanitizeAssistantReplyOverride?.invoke(text, streaming)
+            ?: DirectWave19RoutingAndDeliveryUniFfi.sanitizeAssistantReply(text, streaming)
+            ?: Beta18NoReplySuppression.visibleWithoutRust(text, streaming)
 
     /** Strips leaked `<remote_reports>`, `<USER_REQUEST>`, and `<ADDITIONAL_METADATA>` blocks outside code fences. */
     fun sanitizeLeakedProtocolTags(text: String): String {
@@ -263,7 +267,7 @@ object ThreadRemoteReportsParser {
         if (threadId.length <= 14) threadId else "${threadId.take(8)}…${threadId.takeLast(4)}"
 
     fun previewText(body: String, maxChars: Int = 160): String {
-        val plain = body.replace("\r\n", "\n").lineSequence()
+        val plain = InlineMarkScanner.strip(body).replace("\r\n", "\n").lineSequence()
             .map { it.replace(MARKDOWN_MARKER_REGEX, "").replace(MARKDOWN_LINK_REGEX, "$1").replace("**", "").replace("__", "").replace("`", "").trim() }
             .filter { it.isNotEmpty() }.joinToString(" ")
         return if (plain.length <= maxChars) plain else plain.take(maxChars - 1).trimEnd() + "…"
@@ -359,6 +363,9 @@ data class ThreadInternalDeliveryPresentation(
     val senderMachine: String? = null,
     val summary: String,
     val body: String,
+    val senderBotId: String? = null,
+    val senderBotName: String? = null,
+    val senderIsBot: Boolean = false,
 )
 
 data class StrippedDeliveryEnvelope(
@@ -742,7 +749,7 @@ object ThreadInternalDeliveryClassifier {
         return StrippedDeliveryEnvelope(firstNonEmptyLine(effectiveBody), effectiveBody, senderLabel, senderThreadId, senderMachine)
     }
 
-    private fun mapRustClassification(rust: RustInternalDeliveryClassification): ThreadInternalDeliveryPresentation =
+    internal fun mapRustClassification(rust: RustInternalDeliveryClassification): ThreadInternalDeliveryPresentation =
         ThreadInternalDeliveryPresentation(
             kind = when (rust.kind) {
                 RustInternalDeliveryKind.REMOTE_REPORTS -> ThreadInternalDeliveryKind.REMOTE_REPORTS
@@ -760,6 +767,9 @@ object ThreadInternalDeliveryClassifier {
             senderMachine = rust.senderMachine,
             summary = rust.summary,
             body = rust.body,
+            senderBotId = rust.senderBotId,
+            senderBotName = rust.senderBotName,
+            senderIsBot = rust.senderIsBot,
         )
 
     private fun extractBotRouteSender(text: String): String? =

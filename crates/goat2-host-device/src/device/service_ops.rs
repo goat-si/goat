@@ -119,17 +119,23 @@ impl DeviceService {
         let (ready, device) = self
             .prepare_shutdown_device(host_id, device_id, policy)
             .await?;
-        if device.platform == DevicePlatform::Android {
-            self.android_keep_awake.restore_now(&device.id).await;
+        let running = device.platform != DevicePlatform::Android
+            || self
+                .confirm_emulator_before_shutdown(&ready, &device)
+                .await?;
+        if running {
+            if device.platform == DevicePlatform::Android {
+                self.android_keep_awake.restore_now(&device.id).await;
+            }
+            operations::shutdown_device(
+                self.host.http(),
+                &ready.origin,
+                &device.host_id,
+                &device.id,
+                device.platform,
+            )
+            .await?;
         }
-        operations::shutdown_device(
-            self.host.http(),
-            &ready.origin,
-            &device.host_id,
-            &device.id,
-            device.platform,
-        )
-        .await?;
         self.mark_device_stopped(&device.host_id, &device.id);
         if !device.physical && device.host_id == LOCAL_DEVICE_HOST_ID {
             let operator_paused = self
@@ -196,6 +202,14 @@ impl DeviceService {
     ) -> Result<(LocalHostReady, DeviceSummary), DeviceError> {
         let host = Self::ensure_local_host_id(host_id)?;
         operations::validate_udid(device_id)?;
+        // The hub and adb never see a companion phone, so nothing here may start them for one.
+        if is_companion_phone(device_id) {
+            return Err(DeviceError::action_unavailable(
+                "action",
+                DevicePlatform::Android,
+                "companion_phone",
+            ));
+        }
         let ready = self.readiness(Some(host)).await?;
         let state = self.state().await;
         let resolved = self.resolve_device_alias(host, device_id);
@@ -594,6 +608,9 @@ impl DeviceService {
     /// Computer Use Emergency Stop fires: physical iOS and Android, iOS Simulators, Android
     /// Emulators, and devices on another host. Returns the halted threads.
     pub async fn emergency_stop_physical_sessions(&self) -> Vec<String> {
+        // First, so a resume that still waits for a companion phone's answer comes to nothing.
+        #[cfg(feature = "native-rust-ios")]
+        self.raise_all_android_bridge_pauses();
         let (phys, ios_udids, halted_threads) = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let had_tokens = !guard.physical_ios_agent_tokens.is_empty();
@@ -646,6 +663,9 @@ impl DeviceService {
                 .filter(|d| d.physical && d.platform == DevicePlatform::Android)
                 .map(|d| (d.host_id.clone(), d.id.clone()))
                 .collect();
+            // Counted again where it is recorded: a resume begins before both or after both.
+            #[cfg(feature = "native-rust-ios")]
+            self.raise_all_android_bridge_pauses();
             guard.paused_devices.extend(halted_android.iter().cloned());
             let phys = if had_tokens || !udids.is_empty() || guard.physical_ios.is_some() {
                 guard.physical_ios.clone()

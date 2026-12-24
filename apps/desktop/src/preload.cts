@@ -26,7 +26,7 @@ import type {
   DesktopPreviewRecordingInputEvent, DesktopPreviewRecordingPrivateEvent, DesktopPreviewTabState,
   DesktopRendererDeepLink, DesktopSnapShotEvent, DesktopSnapShotSettingsPatch, DesktopSnapShotState,
   DesktopUpdateChannel, DesktopUpdateInstallRequest, DesktopUpdateState, MacSnapShotIpcResult, MacSnapShotOptions,
-  OpenInEditorInput, PowerSaveBlockMode, StageModeTilingPreset, StageModeTilingState, StealthClipboardWriteRequest,
+  OpenInEditorInput, PowerSaveBlockMode, RestartHostResult, StageModeTilingPreset, StageModeTilingState, StealthClipboardWriteRequest,
   StealthClipboardWriteResult, ThreadPopoutOpenResult, ThreadPopoutRef, ThreadPopoutRequest, UpdateActionResult,
 } from "./preloadTypes.ts";
 
@@ -135,6 +135,7 @@ const PREVIEW_CHANNELS = {
   PREVIEW_STATE_CHANGE_CHANNEL: "desktop:preview-state-change",
   PREVIEW_OPEN_LINK_CHANNEL: "desktop:preview-open-link",
   PREVIEW_AGENT_TAB_CHANNEL: "desktop:preview-agent-tab",
+  PREVIEW_AGENT_TAB_READY_CHANNEL: "desktop:preview-agent-tab-ready",
   PREVIEW_CAPTURE_SCREENSHOT_CHANNEL: "desktop:preview-capture-screenshot",
   PREVIEW_REVEAL_ARTIFACT_CHANNEL: "desktop:preview-reveal-artifact",
   PREVIEW_COPY_ARTIFACT_CHANNEL: "desktop:preview-copy-artifact",
@@ -175,6 +176,7 @@ const PREVIEW_CHANNELS = {
 } as const;
 const C = PREVIEW_CHANNELS;
 
+let agentTabListenerCount = 0;
 let permissionRequestListenerCount = 0;
 let promptRequestListenerCount = 0;
 
@@ -300,7 +302,20 @@ const preview: DesktopPreviewBridge = Object.freeze({
       } else if (action === "close" || action === "wake") listener({ action, threadKey, tabId });
     };
     ipcRenderer.on(C.PREVIEW_AGENT_TAB_CHANNEL, wrappedListener);
-    return () => ipcRenderer.removeListener(C.PREVIEW_AGENT_TAB_CHANNEL, wrappedListener);
+    agentTabListenerCount += 1;
+    if (agentTabListenerCount === 1) {
+      ipcRenderer.send(C.PREVIEW_AGENT_TAB_READY_CHANNEL, { active: true });
+    }
+    let unsubscribed = false;
+    return () => {
+      if (unsubscribed) return;
+      unsubscribed = true;
+      ipcRenderer.removeListener(C.PREVIEW_AGENT_TAB_CHANNEL, wrappedListener);
+      agentTabListenerCount = Math.max(0, agentTabListenerCount - 1);
+      if (agentTabListenerCount === 0) {
+        ipcRenderer.send(C.PREVIEW_AGENT_TAB_READY_CHANNEL, { active: false });
+      }
+    };
   },
   captureScreenshot: (tabId) => ipcRenderer.invoke(C.PREVIEW_CAPTURE_SCREENSHOT_CHANNEL, { tabId }),
   revealArtifact: (path) => ipcRenderer.invoke(C.PREVIEW_REVEAL_ARTIFACT_CHANNEL, { path }),
@@ -611,8 +626,10 @@ function isDesktopUpdateStatePayload(value: unknown): value is DesktopUpdateStat
   if (rs !== undefined && rs !== null) {
     if (typeof rs !== "object" || Array.isArray(rs)) return false;
     const r = rs as Record<string, unknown>;
-    if (typeof r["attemptId"] !== "string" || typeof r["startedAtMs"] !== "number" || !Number.isFinite(r["startedAtMs"]) || typeof r["deadlineMs"] !== "number" || !Number.isFinite(r["deadlineMs"]) || typeof r["preStaged"] !== "boolean" || (r["activeWorkCount"] !== null && (typeof r["activeWorkCount"] !== "number" || !Number.isSafeInteger(r["activeWorkCount"]) || r["activeWorkCount"] < 0)) || (r["activeWorkLabel"] !== undefined && typeof r["activeWorkLabel"] !== "string") || (r["stoppingStep"] !== undefined && (typeof r["stoppingStep"] !== "string" || !UPDATE_STOPPING_STEPS.has(r["stoppingStep"]))) || (r["stalled"] !== undefined && typeof r["stalled"] !== "boolean")) return false;
+    if (typeof r["attemptId"] !== "string" || typeof r["startedAtMs"] !== "number" || !Number.isFinite(r["startedAtMs"]) || typeof r["deadlineMs"] !== "number" || !Number.isFinite(r["deadlineMs"]) || typeof r["preStaged"] !== "boolean" || (r["activeWorkCount"] !== null && (typeof r["activeWorkCount"] !== "number" || !Number.isSafeInteger(r["activeWorkCount"]) || r["activeWorkCount"] < 0)) || (r["activeWorkLabel"] !== undefined && typeof r["activeWorkLabel"] !== "string") || (r["stoppingStep"] !== undefined && (typeof r["stoppingStep"] !== "string" || !UPDATE_STOPPING_STEPS.has(r["stoppingStep"]))) || (r["stalled"] !== undefined && typeof r["stalled"] !== "boolean") || (r["uiOnlyAvailable"] !== undefined && typeof r["uiOnlyAvailable"] !== "boolean")) return false;
   }
+  const hc = s["hostCore"];
+  if (hc != null && (!isObj(hc) || typeof hc["runningVersion"] !== "string" || typeof hc["shippedVersion"] !== "string" || typeof hc["replaceQueued"] !== "boolean" || (hc["busyThreads"] !== null && !isNonNegOpt(hc["busyThreads"])))) return false;
   const ed = s["errorDetail"];
   if (ed !== undefined && ed !== null) {
     if (typeof ed !== "object" || Array.isArray(ed)) return false;
@@ -683,19 +700,25 @@ function isDesktopPasskeyStatePayload(value: unknown): value is DesktopPasskeySt
 
 // Perf-R1 idle memory reclaim (window/idleMemoryReclaimWindow.ts), trusted top frame only (never guestPreload.cts):
 // main asks for this page's memory numbers, after clearing Blink's WebCache when told to; the page reports view changes.
+// Before a GC main asks the page to drop its caches ("flush-caches"), answered once the page's listeners are done.
+// "private-bytes" answers this process's private memory for the low-memory log (runtime/lowMemoryWatchdog.ts).
+const memoryFlushListeners = new Set<() => void | Promise<void>>();
 if (hostTrusted) {
   ipcRenderer.on("goat2:renderer-memory-probe", (_event: unknown, request: unknown) => {
     const { id, op } = (typeof request === "object" && request !== null ? request : {}) as { id?: unknown; op?: unknown };
     if (typeof id !== "number") return;
+    const answer = (values: object): void => ipcRenderer.send("goat2:renderer-memory-sample", { id, ...values });
+    if (op === "flush-caches") return void Promise.allSettled([...memoryFlushListeners].map(async (listener) => listener())).then(() => answer({}));
+    if (op === "private-bytes") return void process.getProcessMemoryInfo().then((memory) => answer({ privateBytes: memory.private * 1024 }), () => answer({}));
     try {
       if (op === "clear-web-cache") webFrame.clearCache();
       const heap = process.getHeapStatistics();
       let webCacheReclaimableBytes = 0;
       for (const kind of Object.values(webFrame.getResourceUsage())) webCacheReclaimableBytes += Math.max(0, kind.size - kind.liveSize);
-      ipcRenderer.send("goat2:renderer-memory-sample", { id, heapUsedBytes: heap.usedHeapSize * 1024, heapTotalBytes: heap.totalHeapSize * 1024,
+      answer({ heapUsedBytes: heap.usedHeapSize * 1024, heapTotalBytes: heap.totalHeapSize * 1024,
         blinkAllocatedBytes: process.getBlinkMemoryInfo().allocated * 1024, webCacheReclaimableBytes });
     } catch {
-      ipcRenderer.send("goat2:renderer-memory-sample", { id });
+      answer({});
     }
   });
 }
@@ -730,6 +753,11 @@ if (hostTrusted) {
 }
 const trustedDesktopApi = Object.freeze({
   noteRendererActivity: (kind: string): void => ipcRenderer.send("goat2:renderer-activity", kind),
+  onMemoryFlushRequest: (listener: () => void | Promise<void>): (() => void) => {
+    if (typeof listener !== "function") return () => undefined;
+    memoryFlushListeners.add(listener);
+    return () => void memoryFlushListeners.delete(listener);
+  },
   openPermissionGuide: (pane: string, target?: PermissionGuideTargetInput): Promise<boolean> => {
     if (pane !== "accessibility" && pane !== "screen-recording") return Promise.resolve(false);
     const normalized = normalizePermissionGuideTarget(target);
@@ -744,6 +772,7 @@ const trustedDesktopApi = Object.freeze({
   setCuaMiniHudEnabled: (enabled: boolean): Promise<boolean> =>
     ipcRenderer.invoke("goat2:cua-mini-hud-set-enabled", enabled === true),
   getLoginItemState: (): Promise<DesktopLoginItemState> => ipcRenderer.invoke("goat2:login-item-get-state"),
+  getChromiumSandboxStatus: (): Promise<unknown> => ipcRenderer.invoke("goat2:chromium-sandbox-get-status"),
   setLoginItemEnabled: (enabled: boolean): Promise<DesktopLoginItemState> =>
     typeof enabled === "boolean"
       ? ipcRenderer.invoke("goat2:login-item-set-enabled", enabled)
@@ -862,6 +891,7 @@ const trustedDesktopApi = Object.freeze({
     request === undefined ? ipcRenderer.invoke("goat2:update-install") : ipcRenderer.invoke("goat2:update-install", request),
   forceQuitAndRelaunchUpdate: (): Promise<UpdateActionResult> => ipcRenderer.invoke("goat2:update-force-quit-and-relaunch"),
   openUpdateLog: (): Promise<boolean> => ipcRenderer.invoke("goat2:update-open-log"),
+  restartHostCore: (force: boolean): Promise<RestartHostResult> => ipcRenderer.invoke("goat2:update-restart-host", { force }),
   dismissPostUpdateNotice: (): Promise<DesktopUpdateState> => ipcRenderer.invoke("goat2:update-dismiss-post-update"),
   // GOAT 1 #3992: the workspace window mounted after an update applied; clears the awaiting-workspace install record.
   confirmUpdateWorkspace: (): Promise<ConfirmUpdateWorkspaceResult> =>

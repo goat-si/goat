@@ -1,7 +1,9 @@
 // Pure diagnostics derivation and strict allowlist redaction for Settings › Developer (#6D).
 // Built exclusively from safe scalars, enums, and aggregate counts — NEVER accepts or forwards
 // prompts, messages, credentials, auth tokens, emails, file paths, or raw error messages.
+import type { WebTranslationKey } from "./i18n/index.ts";
 import { readSendTrace, type SendTraceEvent } from "./host/sendTrace.ts";
+import { readTransportTrace, type TransportTraceEvent } from "./host/transportTrace.ts";
 
 export type DeveloperConnectionStatus = "connected" | "connecting" | "disconnected" | "demo";
 export type DeveloperTransportState = "open" | "connecting" | "closed";
@@ -72,6 +74,8 @@ export interface DeveloperDiagnosticsData {
   readonly store: DeveloperStoreCounts;
   readonly providers: ReadonlyArray<DeveloperProviderHealthItem> | null;
   readonly providersUnavailable: boolean;
+  /** This machine's Pen, on screen only (its detail can name file paths, so the copied snapshot leaves it out). */
+  readonly pen?: { readonly program: string; readonly noteKey: WebTranslationKey | null; readonly detail: string | null } | null | undefined;
   readonly sessionUptimeMs?: number | undefined;
   readonly capturedAt?: string | undefined;
 }
@@ -110,6 +114,7 @@ export interface RedactedDiagnosticSnapshot {
   };
   readonly providers: DeveloperProviderSummary;
   readonly sendTrace: readonly SendTraceEvent[];
+  readonly transportTrace: readonly TransportTraceEvent[];
   readonly telemetryScope: {
     readonly clientLive: true;
     readonly hostProcessTelemetry: "planned_p6_h";
@@ -360,6 +365,7 @@ export function buildRedactedDiagnosticSnapshot(
     },
     providers,
     sendTrace: readSendTrace(),
+    transportTrace: readTransportTrace(),
     telemetryScope: {
       clientLive: true,
       hostProcessTelemetry: "planned_p6_h",

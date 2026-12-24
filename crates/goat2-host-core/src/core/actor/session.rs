@@ -31,6 +31,7 @@ impl Actor {
             };
             // Dropping the permit (Running, Starting) or abandoning the wait releases the slot.
             self.phase = Phase::Idle;
+            self.forget_from_other_vaults();
             self.workspace_hold = None;
             self.fail_pending_goal_control(
                 Reason::RestartRequired,

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b24_voice_needs_webrtc">这台电脑的实时语音使用 ChatGPT 登录或 OpenAI 密钥。这类通话需要 WebRTC，而此应用尚不支持。要用这部手机通话，请在电脑上设置 Gemini、Grok 或本地语音。</string>
+    <string name="b24_notes_unavailable_title">笔记不可用</string>
+    <string name="b24_notes_unavailable_message">你的电脑都不提供笔记。你保存在这部手机上的笔记会保留。</string>
+</resources>

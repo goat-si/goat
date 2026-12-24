@@ -2,7 +2,7 @@ import type { DraftId } from "~/composerDraftStore";
 import { composerDraftHasUserContent, useComposerDraftStore } from "~/composerDraftStore";
 import { resolveEnvironmentMachineKind, type ScopedProjectRef } from "@goat2/contracts";
 import { scopedProjectKey, scopeProjectRef } from "@goat2/client/scoped-refs";
-import { isScratchProject } from "@goat2/client-runtime/state/project-paths";
+import { isScratchProject } from "@goat2/client/project-paths";
 import { ChevronDownIcon, FolderPlusIcon, MessageSquareDashedIcon } from "~/components/solar";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
@@ -11,17 +11,17 @@ import { useRef, useState } from "react";
 import { openCommandPalette } from "~/commandPaletteBus";
 import { shortcutLabelForCommand } from "~/keybindings";
 import { primaryServerKeybindingsAtom } from "~/state/server";
-import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
+import { useNewThreadHandler } from "~/palette/useHandleNewThread";
 import { useOrderWhileOpen } from "~/hooks/useOrderWhileOpen";
-import { useProjectPin } from "~/hooks/useProjectGroupUpdate";
-import { useScratchProject } from "~/hooks/useScratchProject";
+import { useProjectPin } from "~/palette/useProjectGroupUpdate";
+import { useScratchProject } from "~/palette/useScratchProject";
 import { useClientSettings } from "~/hooks/useSettings";
 import { hasExplicitComposerModelSelection } from "~/lib/chatThreadActions";
 import {
   deriveLogicalProjectKeyFromSettings,
   selectProjectGroupingSettings,
 } from "~/logicalProject";
-import { pickableProjectGroups } from "@goat2/client-runtime/state/project-grouping";
+import { pickableProjectGroups } from "@goat2/client/runtime/state/projectGrouping";
 import {
   buildSidebarProjectPickerEntries,
   projectGroupsSpanEnvironments,

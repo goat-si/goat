@@ -167,6 +167,15 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "runSetupScript",
             "continuationPrompt",
         ],
+        Some("offload_thread") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "sourceNodeId",
+            "targetNodeId",
+            "abandon",
+        ],
         Some("remove_worktree") => &[
             "type",
             "reqId",
@@ -288,6 +297,7 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "clientRequestId",
             "threadId",
             "parentThreadId",
+            "detach",
         ],
         Some("pin_thread") => &["type", "reqId", "clientRequestId", "threadId", "orderKey"],
         Some("unpin_thread") => &["type", "reqId", "clientRequestId", "threadId"],
@@ -320,6 +330,27 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "requestId",
             "answer",
         ],
+        // ui_thread_control.secret_envelopes/1.
+        Some("open_secret_intake") => {
+            &["type", "reqId", "clientRequestId", "threadId", "requestId"]
+        }
+        Some("answer_secret_envelope") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "requestId",
+            "envelope",
+        ],
+        // remote_vault/1: never `machine` (no second hop).
+        Some("remote_vault") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "requestId",
+            "action",
+        ],
         // ui_thread_control.side_chat_fork/1: a person's side chat of, or fork of, one of this
         // host's threads. No `parent` (an agent's child fork), no `capabilities` (bot session
         // ceiling), and no launch fields: a start must be a user side chat (checked below), which
@@ -351,6 +382,26 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "threadId",
             "action",
             "expectedRunId",
+        ],
+        // ui_thread_control.branch/1: the owner's actor checks the turn, the plan hash and its worktree.
+        Some("rewind_branch") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "targetRunId",
+            "newText",
+            "attachments",
+            "contextRecords",
+            "restoreCheckpointTurn",
+            "expectedPlanHash",
+        ],
+        Some("switch_branch") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "targetRunId",
         ],
         // ui_thread_control.mcp_apps/1: never `machine` (no second hop).
         Some("mcp_app_request") => &[

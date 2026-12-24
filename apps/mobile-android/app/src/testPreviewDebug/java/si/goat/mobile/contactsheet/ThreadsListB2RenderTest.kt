@@ -124,6 +124,7 @@ class ThreadsListB2RenderTest {
             }
         }
         host.pump(30)
+        host.click("Threads")
         ui.assertShows(targetTitle)
 
         // 1. Right swipe does nothing; partial left swipe reveals Settle + Snooze.

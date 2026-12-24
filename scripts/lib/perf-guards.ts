@@ -1,6 +1,6 @@
 // Shrink-only static regression guards for SQLite WAL hygiene, SQLite byte-length queries,
-// mobile atom retention, sort-comparator date parsing, high-frequency card scans, UniFFI
-// listener retain cycles, per-frame RPC reader racing, and unpaused mobile intervals.
+// sort-comparator date parsing, high-frequency card scans, UniFFI listener retain cycles and
+// per-frame RPC reader racing.
 //
 // Runs fast (~1 s warm across the repository) with pure AST/source scanning (no Rust build).
 // Wired into scripts/check-ratchets.ts via scripts/check-perf-guards.ts against
@@ -25,25 +25,14 @@ import {
   type SqliteAnalyzeContext,
 } from "./perf-guards-sqlite.ts";
 import {
-  analyzeMobileKeepAliveAtoms,
-  analyzeRpcProtocolRaceFirst,
   analyzeSortComparatorDateParse,
   analyzeSyncCallbackCardsScan,
   analyzeUniffiStrongListeners,
-  RPC_PROTOCOL_FILE_RE,
+  isUniffiBridgeFile,
   SORT_DATE_PARSE_PREFIXES,
   SYNC_CARDS_SCAN_PREFIXES,
-  UNIFFI_MODULE_PREFIX,
 } from "./perf-guards-analyzers.ts";
-import {
-  analyzeMobileUnpausedIntervals,
-  MOBILE_INTERVAL_PRIMITIVES,
-} from "./perf-guards-intervals.ts";
-
 export {
-  analyzeMobileKeepAliveAtoms,
-  analyzeMobileUnpausedIntervals,
-  analyzeRpcProtocolRaceFirst,
   analyzeSortComparatorDateParse,
   analyzeSqliteGuards,
   analyzeSyncCallbackCardsScan,
@@ -54,12 +43,9 @@ export {
 export const PERF_GUARD_IDS = [
   "sqlite-wal-missing-pragmas",
   "sqlite-length-cast-blob",
-  "mobile-unbounded-keepalive-atom",
   "sort-comparator-date-parse",
   "sync-callback-cards-scan",
   "uniffi-strong-self-listener",
-  "rpc-protocol-racefirst-pull",
-  "mobile-unpaused-setinterval",
 ] as const;
 
 export type PerfGuardId = (typeof PERF_GUARD_IDS)[number];
@@ -69,18 +55,12 @@ export const PERF_GUARD_DESCRIPTIONS: Readonly<Record<PerfGuardId, string>> = {
     "SQLite PRAGMA journal_mode = WAL open sites missing journal_size_limit or auto_vacuum",
   "sqlite-length-cast-blob":
     "SQLite LENGTH(CAST(... AS BLOB)) queries (use octet_length(...) instead)",
-  "mobile-unbounded-keepalive-atom":
-    "Unbounded Atom.keepAlive inside Atom.family in apps/mobile/src (leaks keys for the session on Hermes)",
   "sort-comparator-date-parse":
-    "Raw Date.parse(...) inside .sort()/.toSorted() comparators in packages/client-runtime, apps/mobile, or apps/web",
+    "Raw Date.parse(...) inside .sort()/.toSorted() comparators in packages/goat2-client/runtime or apps/web",
   "sync-callback-cards-scan":
     "Object.values(cards) scans inside high-frequency sync callbacks (subscribe, watchCards, useSyncExternalStore, useHostSelector, Atom.make, *Delta)",
   "uniffi-strong-self-listener":
-    "Strong Swift/Kotlin UniFFI listener retain cycles (subscribe/subscribeActivity with direct self/this instead of a weak proxy) in apps/mobile/modules/goat-pen-rs/",
-  "rpc-protocol-racefirst-pull":
-    "Effect.raceFirst per-frame reader.pull wrapper in packages/client-runtime/src/rpc/protocol.ts",
-  "mobile-unpaused-setinterval":
-    "Unpaused setInterval loops in apps/mobile/src hooks/screens without foreground/AppState gating",
+    "Strong Swift/Kotlin UniFFI listener retain cycles (subscribe/subscribeActivity with direct self/this instead of a weak proxy) in the GoatPenCore and goat-pen-core bridges under native/",
 };
 
 export const PERF_GUARDS_ALLOWLIST_FILE = "scripts/perf-guards-allowlist.json";
@@ -128,9 +108,7 @@ export function isPerfGuardCandidateFile(filePath: string): boolean {
   const file = normalizeRepoPath(filePath);
   if (file.endsWith(".rs")) return isProductionRust(file);
   if (file.endsWith(".sql")) return /^(?:crates|apps|packages)\//u.test(file) && !isTestCode(file);
-  if (file.startsWith(UNIFFI_MODULE_PREFIX) && (file.endsWith(".swift") || file.endsWith(".kt"))) {
-    return !/(?:\/tests?\/|Tests?\.swift$|Test\.kt$)/iu.test(file);
-  }
+  if (file.endsWith(".swift") || file.endsWith(".kt")) return isUniffiBridgeFile(file);
   if (/^(?:apps|packages)\//u.test(file)) return isProductionTs(file);
   return false;
 }
@@ -151,7 +129,6 @@ export function analyzePerfGuardsInFile(
 
   // Fast substring pre-filter avoids parsing files that cannot trigger any TS guard.
   const maybeSqlite = /journal_mode|length\s*\(/iu.test(text);
-  const maybeKeepAlive = file.startsWith("apps/mobile/src/") && text.includes("keepAlive") && text.includes("family");
   const maybeSortDate =
     SORT_DATE_PARSE_PREFIXES.some((p) => file.startsWith(p)) &&
     text.includes("Date.parse") &&
@@ -160,31 +137,22 @@ export function analyzePerfGuardsInFile(
     SYNC_CARDS_SCAN_PREFIXES.some((p) => file.startsWith(p)) &&
     text.includes("Object.values") &&
     /cards/iu.test(text);
-  const maybeRaceFirst = RPC_PROTOCOL_FILE_RE.test(file) && text.includes("raceFirst");
-  const maybeInterval =
-    file.startsWith("apps/mobile/src/") &&
-    !MOBILE_INTERVAL_PRIMITIVES.has(file) &&
-    text.includes("setInterval");
-
-  if (!maybeSqlite && !maybeKeepAlive && !maybeSortDate && !maybeCardsScan && !maybeRaceFirst && !maybeInterval) {
+  if (!maybeSqlite && !maybeSortDate && !maybeCardsScan) {
     return [];
   }
 
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
   const findings: PerfGuardFinding[] = [];
   if (maybeSqlite) findings.push(...analyzeSqliteGuards(file, text, sf));
-  if (maybeKeepAlive) findings.push(...analyzeMobileKeepAliveAtoms(file, text, sf));
   if (maybeSortDate) findings.push(...analyzeSortComparatorDateParse(file, text, sf));
   if (maybeCardsScan) findings.push(...analyzeSyncCallbackCardsScan(file, text, sf));
-  if (maybeRaceFirst) findings.push(...analyzeRpcProtocolRaceFirst(file, text, sf));
-  if (maybeInterval) findings.push(...analyzeMobileUnpausedIntervals(file, text, sf));
   return findings;
 }
 
 export function listPerfGuardRepoFiles(repoRoot: string): string[] {
   const raw = NodeChildProcess.execFileSync(
     "git",
-    ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "crates", "apps", "packages"],
+    ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "crates", "apps", "packages", "native"],
     { cwd: repoRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   );
   const unique = new Set<string>();

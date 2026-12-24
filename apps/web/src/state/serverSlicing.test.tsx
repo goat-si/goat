@@ -11,7 +11,7 @@ import { goat2ProvidersAtom, goat2SettingsAtom, installProviderPort, type Goat2P
 import { resetDesktopEditorsCacheForTest } from "./shell";
 import { primaryServerProvidersAtom, serverEnvironment } from "./server";
 import { useEnvironment, useEnvironmentProviders } from "./environments";
-import { useServerConfig, useServerConfigs } from "./entities";
+import { useServerConfig } from "./entities";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -257,7 +257,7 @@ describe("web server/environments config & provider slicing", () => {
     expect(nullEnvRenders).toBe(1);
   });
 
-  it("does not re-render useServerConfigs or useServerConfig on forge version bumps when enabled is unchanged", () => {
+  it("does not re-render useServerConfig on forge version bumps when enabled is unchanged", () => {
     let enabled = true;
     let version = 1;
     const listeners = new Set<() => void>();
@@ -274,15 +274,8 @@ describe("web server/environments config & provider slicing", () => {
       },
     } as unknown as ForgePort);
 
-    let configsRenders = 0;
     let singleConfigRenders = 0;
     let remoteConfigRenders = 0;
-
-    function Probe() {
-      configsRenders += 1;
-      const configs = useServerConfigs();
-      return createElement("div", null, String(configs.get(GOAT2_ENVIRONMENT_ID)?.environment.capabilities.threadPullRequestLinking));
-    }
 
     function SingleProbe() {
       singleConfigRenders += 1;
@@ -305,9 +298,8 @@ describe("web server/environments config & provider slicing", () => {
     };
 
     act(() => {
-      root.render(createElement("div", null, createElement(Probe), createElement(SingleProbe), createElement(RemoteProbe)));
+      root.render(createElement("div", null, createElement(SingleProbe), createElement(RemoteProbe)));
     });
-    expect(configsRenders).toBe(1);
     expect(singleConfigRenders).toBe(1);
     expect(remoteConfigRenders).toBe(1);
 
@@ -318,7 +310,6 @@ describe("web server/environments config & provider slicing", () => {
       version = 3;
       emitForge();
     });
-    expect(configsRenders).toBe(1);
     expect(singleConfigRenders).toBe(1);
     expect(remoteConfigRenders).toBe(1);
 
@@ -328,7 +319,6 @@ describe("web server/environments config & provider slicing", () => {
       version = 4;
       emitForge();
     });
-    expect(configsRenders).toBe(2);
     expect(singleConfigRenders).toBe(2);
     expect(remoteConfigRenders).toBe(1);
   });

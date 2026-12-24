@@ -35,7 +35,7 @@ function isIntegrityResource(entry: ResourceEntry): boolean {
   );
 }
 
-function loadResources(bytes: Buffer): { readonly exe: NtExecutable; readonly res: NtExecutableResource } {
+export function loadWindowsResources(bytes: Buffer): { readonly exe: NtExecutable; readonly res: NtExecutableResource } {
   // ignoreCert: the stock Electron exe carries Electron's Authenticode signature, which any edit (fuses included)
   // invalidates; release signing happens after packaging.
   const exe = NtExecutable.from(bytes, { ignoreCert: true });
@@ -45,7 +45,7 @@ function loadResources(bytes: Buffer): { readonly exe: NtExecutable; readonly re
 /** Writes (or replaces) the resources\app.asar integrity entry in a Windows Electron exe. */
 export async function writeWindowsAsarIntegrity(exePath: string, headerHash: string): Promise<void> {
   if (!/^[0-9a-f]{64}$/u.test(headerHash)) throw new Error(`Invalid SHA-256 ASAR header hash: ${headerHash}`);
-  const { exe, res } = loadResources(await readFile(exePath));
+  const { exe, res } = loadWindowsResources(await readFile(exePath));
   const language = Resource.VersionInfo.fromEntries(res.entries)[0]?.getAllLanguagesForStringValues()[0];
   for (let i = res.entries.length - 1; i >= 0; i -= 1) {
     const entry = res.entries[i];
@@ -67,7 +67,7 @@ export async function writeWindowsAsarIntegrity(exePath: string, headerHash: str
 export async function readWindowsAsarIntegrity(exePath: string): Promise<WindowsAsarIntegrityRead> {
   let res: NtExecutableResource;
   try {
-    res = loadResources(await readFile(exePath)).res;
+    res = loadWindowsResources(await readFile(exePath)).res;
   } catch (error) {
     return { error: `cannot read Windows resources: ${error instanceof Error ? error.message : String(error)}` };
   }

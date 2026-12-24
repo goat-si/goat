@@ -314,6 +314,7 @@ public enum MarkdownBlockParser {
             }
             if let details = parseDetailsBlock(lines: lines, startIndex: index) {
                 blocks.append(.details(id: makeID(), summary: details.summary, body: details.body, initiallyOpen: details.initiallyOpen))
+                if !details.trailing.isEmpty { blocks.append(.paragraph(id: makeID(), text: details.trailing)) }
                 index = details.nextIndex; continue
             }
             if let math = parseDisplayMathBlock(lines: lines, startIndex: index) {
@@ -412,42 +413,52 @@ public enum MarkdownBlockParser {
         return text
     }
 
-    private static func parseDetailsBlock(lines: [String], startIndex: Int) -> (summary: String, body: String, initiallyOpen: Bool, nextIndex: Int)? {
+    private static let detailsTag = try? NSRegularExpression(pattern: #"(?i)<details\b[^>]*>|</details\s*>|(`+).*?\1(?!`)"#)
+
+    /// The fold that opens at the start of the line, up to its own closing tag. Inner folds stay in the body, and tags in code
+    /// do not count.
+    private static func parseDetailsBlock(lines: [String], startIndex: Int) -> (summary: String, body: String, initiallyOpen: Bool, trailing: String, nextIndex: Int)? {
         let firstTrimmed = lines[startIndex].trimmingCharacters(in: .whitespaces)
-        guard isDetailsOpenLine(firstTrimmed), let openTagEnd = firstTrimmed.firstIndex(of: ">") else { return nil }
+        guard let detailsTag, isDetailsOpenLine(firstTrimmed), let openTagEnd = firstTrimmed.firstIndex(of: ">") else { return nil }
         let initiallyOpen = firstTrimmed[...openTagEnd].lowercased().contains(" open")
+        var line = String(firstTrimmed[firstTrimmed.index(after: openTagEnd)...])
         var collected: [String] = []
-        let afterOpen = String(firstTrimmed[firstTrimmed.index(after: openTagEnd)...])
-        if !afterOpen.isEmpty { collected.append(afterOpen) }
-        var depth = afterOpen.lowercased().contains("</details>") ? 0 : 1
-        var cursor = startIndex + 1
-        while depth > 0, cursor < lines.count {
-            let line = lines[cursor], lower = line.lowercased()
-            if lower.contains("<details>") || lower.contains("<details ") { depth += 1 }
-            if lower.contains("</details>") {
-                depth -= 1
-                if depth == 0 {
-                    if let closeRange = line.range(of: "</details>", options: .caseInsensitive) {
-                        let prefix = String(line[..<closeRange.lowerBound])
-                        if !prefix.trimmingCharacters(in: .whitespaces).isEmpty { collected.append(prefix) }
-                    }
-                    cursor += 1; break
+        var depth = 1, cursor = startIndex
+        var fence: (char: Character, length: Int)?
+        while true {
+            if let open = fence {
+                if isClosingFence(line, char: open.char, minLength: open.length) { fence = nil }
+            } else if cursor > startIndex, let open = parseOpeningFence(line) {
+                fence = (open.char, open.length)
+            } else {
+                for match in detailsTag.matches(in: line, range: NSRange(line.startIndex..., in: line)) {
+                    guard let range = Range(match.range, in: line), line[range].first == "<" else { continue }
+                    depth += line[range].hasPrefix("</") ? -1 : 1
+                    guard depth == 0 else { continue }
+                    collected.append(String(line[..<range.lowerBound]))
+                    let trailing = line[range.upperBound...].trimmingCharacters(in: .whitespaces)
+                    let (summary, body) = splitSummary(collected.joined(separator: "\n"))
+                    return (summary, body, initiallyOpen, trailing, cursor + 1)
                 }
             }
-            collected.append(line); cursor += 1
+            collected.append(line)
+            cursor += 1
+            guard cursor < lines.count else { return nil }
+            line = lines[cursor]
         }
-        guard depth == 0 else { return nil }
-        var rawInner = collected.joined(separator: "\n")
-        if let closeRange = rawInner.range(of: "</details>", options: .caseInsensitive) { rawInner = String(rawInner[..<closeRange.lowerBound]) }
-        var summary = "Details"
-        if let sumOpen = rawInner.range(of: #"(?is)<summary\b[^>]*>"#, options: .regularExpression),
-           let sumClose = rawInner.range(of: #"(?is)</summary>"#, options: .regularExpression, range: sumOpen.upperBound..<rawInner.endIndex)
-        {
-            let extracted = String(rawInner[sumOpen.upperBound..<sumClose.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !extracted.isEmpty { summary = extracted }
-            rawInner.removeSubrange(sumOpen.lowerBound..<sumClose.upperBound)
+    }
+
+    /// The fold's own summary and the rest. A summary after an inner fold's tag belongs to that inner fold.
+    private static func splitSummary(_ inner: String) -> (summary: String, body: String) {
+        var body = inner, summary = "Details"
+        let ownEnd = inner.range(of: #"(?i)<details\b"#, options: .regularExpression)?.lowerBound ?? inner.endIndex
+        if let open = inner.range(of: #"(?is)<summary\b[^>]*>"#, options: .regularExpression, range: inner.startIndex..<ownEnd),
+           let close = inner.range(of: "</summary>", options: .caseInsensitive, range: open.upperBound..<inner.endIndex) {
+            let own = inner[open.upperBound..<close.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !own.isEmpty { summary = own }
+            body.removeSubrange(open.lowerBound..<close.upperBound)
         }
-        return (summary, rawInner.trimmingCharacters(in: .whitespacesAndNewlines), initiallyOpen, cursor)
+        return (summary, body.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     private static func parseDisplayMathBlock(lines: [String], startIndex: Int) -> (latex: String, nextIndex: Int)? {

@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -22,6 +22,8 @@ use tokio_tungstenite::tungstenite::{
     Error as WsErr, Message, client::IntoClientRequest as _, http::HeaderValue,
     protocol::WebSocketConfig,
 };
+
+use crate::util::{jstr, now_ms};
 
 pub const DEFAULT_CHANNELS_BRIDGE_URL: &str = "https://channels.trygoat.ai";
 pub const CHANNELS_BRIDGE_URL_ENV: &str = "GOAT2_CHANNELS_BRIDGE_URL";
@@ -59,12 +61,6 @@ pub enum BridgeError {
     Storage(String),
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
 fn plat_str(p: ChannelPlatform) -> &'static str {
     match p {
         ChannelPlatform::Sidecar => "sidecar",
@@ -72,11 +68,6 @@ fn plat_str(p: ChannelPlatform) -> &'static str {
         ChannelPlatform::Discord => "discord",
         ChannelPlatform::Telegram => "telegram",
     }
-}
-fn jstr(v: &Value, k: &str) -> Option<String> {
-    Some(v.get(k)?.as_str()?.trim())
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
 }
 fn jreq(v: &Value, k: &str) -> Result<String, BridgeError> {
     jstr(v, k).ok_or_else(|| BridgeError::InvalidResponse(format!("missing {k}")))
@@ -564,7 +555,15 @@ impl BridgeHttpClient {
                 secrets.push(*s);
             }
         }
-        let xerr = |e: reqwest::Error| BridgeError::Transport(sanitize(&e.to_string(), &secrets));
+        let xerr = |e: reqwest::Error| {
+            // reqwest names the cause only in its source, and [never_sent] reads the text.
+            let kind = if e.is_connect() {
+                "connect error: "
+            } else {
+                ""
+            };
+            BridgeError::Transport(sanitize(&format!("{kind}{e}"), &secrets))
+        };
         let url = format!("{}{path}", self.config.http_base_url);
         let resp = self
             .http
@@ -875,6 +874,20 @@ impl BridgeHttpClient {
         self.post_with_secrets(path, jwt, node, payload, &extra)
             .await
     }
+}
+
+/// Whether a transport error says that no connection was made, so nothing reached the bridge.
+pub(crate) fn never_sent(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("timed out") || lower.contains("timeout") {
+        return false;
+    }
+    lower.contains("connect error")
+        || lower.contains("error trying to connect")
+        || lower.contains("client error (connect)")
+        || lower.contains("connection refused")
+        || lower.contains("dns error")
+        || lower.contains("failed to lookup address")
 }
 
 #[async_trait]

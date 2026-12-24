@@ -12,6 +12,7 @@ pub mod fcm;
 pub mod http;
 pub mod jwt;
 pub mod provider;
+pub mod sealed;
 pub mod service;
 
 pub use provider::{

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.WifiOff
@@ -128,6 +129,20 @@ object TerminalPalette {
     val LightAnsiWhite: Color = Color(0xFF555E6B)
     val LightAnsiBrightWhite: Color = Color(0xFF15171B)
 
+    // The terminal grid's own 0 and 7. Programs paint bars with them, so black stays black there.
+    val GridBlackOnDark: Color = Color(0xFF141415)
+    val GridBlackOnLight: Color = Color(0xFF1F1F21)
+    val GridWhiteOnLight: Color = Color(0xFFC6C6C8)
+
+    /** The 16 base colors of the terminal grid: 0-7, then their bright forms. */
+    fun gridColors(dark: Boolean): List<Color> = if (dark) {
+        val hues = listOf(AnsiRed, AnsiGreen, AnsiYellow, AnsiBlue, AnsiMagenta, AnsiCyan)
+        listOf(GridBlackOnDark) + hues + AnsiWhite + AnsiBlack + hues + AnsiBrightWhite
+    } else {
+        val hues = listOf(LightAnsiRed, LightAnsiGreen, LightAnsiYellow, LightAnsiBlue, LightAnsiMagenta, LightAnsiCyan)
+        listOf(GridBlackOnLight) + hues + GridWhiteOnLight + LightAnsiWhite + hues + GridWhiteOnLight
+    }
+
     fun colorFromRgb(rgb: Int): Color = Color(0xFF000000L or (rgb.toLong() and 0xFFFFFFL))
 }
 
@@ -173,8 +188,15 @@ fun TerminalScreenHeader(
     onBack: () -> Unit,
     onToggleBrowseMode: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Dim when this phone may only look. A tap still explains that. */
+    canClose: Boolean = true,
+    onClose: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
+    val closeLabel = stringResource(R.string.b25_a4_close)
+    val optionsLabel = stringResource(R.string.b25_a4_options)
+    val menuLabel = stringResource(R.string.b25_a4_menu)
+    val browseLabel = stringResource(if (browseMode) R.string.b25_a4_resume_typing else R.string.b25_a4_browse)
     var optionsMenuExpanded by remember { mutableStateOf(false) }
 
     Row(
@@ -227,8 +249,8 @@ fun TerminalScreenHeader(
                             .clip(CircleShape)
                             .clickable(role = Role.Button) { optionsMenuExpanded = true }
                             .semantics {
-                                contentDescription = "Terminal options"
-                                stateDescription = "Menu"
+                                contentDescription = optionsLabel
+                                stateDescription = menuLabel
                             },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -243,7 +265,7 @@ fun TerminalScreenHeader(
                         expanded = optionsMenuExpanded,
                         onDismissRequest = { optionsMenuExpanded = false },
                         items = optionsMenuItems,
-                        title = "Terminal options",
+                        title = optionsLabel,
                     )
                 }
 
@@ -259,7 +281,7 @@ fun TerminalScreenHeader(
                             onClick = onToggleBrowseMode,
                         )
                         .semantics {
-                            contentDescription = if (browseMode) "Resume typing" else "Browse mode"
+                            contentDescription = browseLabel
                             selected = browseMode
                         },
                     contentAlignment = Alignment.Center,
@@ -271,6 +293,25 @@ fun TerminalScreenHeader(
                         modifier = Modifier.size(GoatLayout.HeaderIconSize),
                     )
                 }
+
+                if (onClose != null && hasActiveSession) {
+                    Box(
+                        modifier = Modifier
+                            .sizeIn(minWidth = GoatLayout.MinTouchTarget, minHeight = GoatLayout.MinTouchTarget)
+                            .clip(CircleShape)
+                            .alpha(if (canClose) 1f else 0.45f)
+                            .clickable(role = Role.Button, onClick = onClose)
+                            .semantics { contentDescription = closeLabel },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = null,
+                            tint = colors.icon,
+                            modifier = Modifier.size(GoatLayout.HeaderIconSize),
+                        )
+                    }
+                }
             }
         }
     }
@@ -281,7 +322,8 @@ fun TerminalSessionTabsBar(
     sessions: List<TerminalSessionItem>,
     activeSessionId: String?,
     onSelect: (String) -> Unit,
-    onCreate: () -> Unit,
+    /** Null hides the add button, on a phone that may only watch. */
+    onCreate: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
@@ -297,7 +339,7 @@ fun TerminalSessionTabsBar(
             val selected = session.sessionId == activeSessionId
             val dotColor = terminalSessionStatusDotColor(session.status, selected, colors)
             val tabDescription = if (dotColor != null) {
-                "${session.metadata.title}, ${session.status.label}"
+                stringResource(R.string.b25_a4_session_status, session.metadata.title, stringResource(session.status.labelRes))
             } else {
                 session.metadata.title
             }
@@ -336,7 +378,7 @@ fun TerminalSessionTabsBar(
                 }
             }
         }
-        IconButton(onClick = onCreate, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
+        if (onCreate != null) IconButton(onClick = onCreate, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
             Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.terminal_new_session), tint = colors.foreground)
         }
     }
@@ -364,6 +406,7 @@ fun TerminalViewportCard(
     onViewportResized: ((cols: Int, rows: Int) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
+    val jumpLabel = stringResource(R.string.b25_a4_jump_latest)
     val density = LocalDensity.current
     val isDarkCanvas = colors.isDark
     val canvasBackground = if (isDarkCanvas) colors.terminalCanvas else colors.screen
@@ -529,7 +572,7 @@ fun TerminalViewportCard(
                     .align(Alignment.BottomEnd)
                     .padding(12.dp)
                     .heightIn(min = GoatTokens.MinTouchTarget)
-                    .semantics { contentDescription = "Jump to latest terminal output" },
+                    .semantics { contentDescription = jumpLabel },
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -543,7 +586,7 @@ fun TerminalViewportCard(
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = "Bottom",
+                        text = stringResource(R.string.b25_a4_bottom),
                         style = MaterialTheme.typography.labelMedium,
                         color = jumpContent,
                     )
@@ -650,13 +693,13 @@ fun TerminalBrowseModeBar(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Browse mode",
+                    text = stringResource(R.string.b25_a4_browse),
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.foreground,
                     maxLines = 1,
                 )
                 Text(
-                    text = "Scroll and inspect without typing",
+                    text = stringResource(R.string.b25_a4_browse_detail),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                     maxLines = 1,
@@ -665,7 +708,7 @@ fun TerminalBrowseModeBar(
             }
             if (onAttachOutput != null) {
                 TextButton(onClick = onAttachOutput, modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget)) {
-                    Text(TerminalStrings.attach, style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+                    Text(stringResource(R.string.b25_a4_attach), style = MaterialTheme.typography.labelLarge, color = colors.foreground)
                 }
             }
             Button(
@@ -677,30 +720,11 @@ fun TerminalBrowseModeBar(
                 ),
                 modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
             ) {
-                Text("Type", style = MaterialTheme.typography.labelLarge)
+                Text(stringResource(R.string.b25_a4_type), style = MaterialTheme.typography.labelLarge)
             }
         }
     }
 }
-
-data class TerminalLink(val start: Int, val end: Int, val url: String)
-
-private val TERMINAL_LINK = Regex("""https?://[^\s<>"'`│┃║]+""", RegexOption.IGNORE_CASE)
-
-/** Web links in one line of plain terminal text. Closing punctuation of the sentence around a link is not part of it. */
-fun findTerminalLinks(text: String): List<TerminalLink> =
-    TERMINAL_LINK.findAll(text).mapNotNull { match ->
-        var url = match.value
-        while (url.isNotEmpty()) {
-            val last = url.last()
-            val opener = when (last) { ')' -> '('; ']' -> '['; '}' -> '{'; else -> null }
-            val trims = last in ".,;:!?" || (opener != null && url.count { it == last } > url.count { it == opener })
-            if (!trims) break
-            url = url.dropLast(1)
-        }
-        if (url.substringAfter("://", "").isEmpty()) null
-        else TerminalLink(match.range.first, match.range.first + url.length, url)
-    }.toList()
 
 /** RN shouldShowFitTerminalPill (terminalUiState.ts:57): the shared grid differs from what fits this phone. */
 fun shouldShowTerminalFitPill(session: TerminalSessionItem?, localGrid: TerminalDimensions?, resizePending: Boolean): Boolean =
@@ -725,6 +749,7 @@ internal fun TerminalConnectionBanner(
     ended: Boolean,
     reconnecting: Boolean,
     restarting: Boolean,
+    canRestart: Boolean,
     onReconnect: () -> Unit,
     onRestart: () -> Unit,
     modifier: Modifier = Modifier,
@@ -740,15 +765,15 @@ internal fun TerminalConnectionBanner(
             Icon(if (ended) Icons.Outlined.Terminal else Icons.Rounded.WifiOff, contentDescription = null, tint = if (ended) colors.icon else colors.warning)
             Text(
                 text = when {
-                    !ended -> TerminalStrings.dropped
-                    (session.exitCode ?: 0) != 0 -> TerminalStrings.exitedWithCode(session.exitCode ?: 0)
-                    else -> TerminalStrings.exited
+                    !ended -> stringResource(R.string.b25_a4_dropped)
+                    (session.exitCode ?: 0) != 0 -> stringResource(R.string.b25_a4_exited_code, session.exitCode ?: 0)
+                    else -> stringResource(R.string.b25_a4_exited)
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foreground,
                 modifier = Modifier.weight(1f),
             )
-            Button(
+            if (!ended || canRestart) Button(
                 onClick = if (ended) onRestart else onReconnect,
                 enabled = !reconnecting && !restarting,
                 shape = RoundedCornerShape(12.dp),
@@ -757,8 +782,8 @@ internal fun TerminalConnectionBanner(
             ) {
                 Text(
                     when {
-                        restarting -> TerminalStrings.restarting
-                        ended -> TerminalStrings.restart
+                        restarting -> stringResource(R.string.b25_a4_restarting)
+                        ended -> stringResource(R.string.b25_a4_restart)
                         reconnecting -> stringResource(R.string.threads_status_reconnecting)
                         else -> stringResource(R.string.machines_reconnect)
                     },

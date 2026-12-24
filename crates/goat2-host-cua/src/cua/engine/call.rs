@@ -54,6 +54,9 @@ impl CuaAppEngine {
             Some((index, size))
         });
         let grouped = batch_info.is_some_and(|(_, size)| size > 1);
+        let batch_step = batch_info
+            .filter(|_| crate::screen::app_port::is_step_batch(&args))
+            .map(|(index, _)| index);
         // A grouped input's cell marker (batch: {index, size}) is for the cell's group admission
         // only; v1 strips it before any desktop call (DesktopInputPlan.ts:56 desktopCallArgs) and
         // the pinned driver refuses unknown arguments.
@@ -180,6 +183,7 @@ impl CuaAppEngine {
         };
         let inner = &mut *inner_guard;
         inner.last_driver_resolve_ms = None;
+        inner.batch_step = batch_step;
         // Re-check after waiting for grants / acquiring inner lock so toggling Computer Use off
         // or pressing Esc mid-flight still fails closed immediately.
         if self.desk.plan_mode(&ctx.thread).await {
@@ -264,10 +268,15 @@ impl CuaAppEngine {
         if inner.unconfirmed_stop_fence {
             return Err(Self::driver_stop_unconfirmed_error());
         }
+        let args = match self.resolve_anchored_target(inner, &ctx, &args)? {
+            Some(anchored) => anchored,
+            None => args,
+        };
         if grouped {
             let group_tool = match method {
                 AppMethod::InvokeMenu => Some("invoke_menu"),
                 AppMethod::SelectText => Some("select_text"),
+                AppMethod::SelectOption => Some("select_option"),
                 AppMethod::Hover => Some("move_cursor"),
                 other => input_tool(other),
             };
@@ -450,12 +459,34 @@ impl CuaAppEngine {
             AppMethod::GetWindowState
             | AppMethod::GetAccessibilityTree
             | AppMethod::VerifyState => {
-                let reply = self.observe(inner, &ctx, &args, false).await?;
-                self.mark_window_observed(ctx.binding.map(|binding| binding.window_id));
+                let window_id = ctx.binding.map(|binding| binding.window_id);
+                let person_inputs = self.window_yield.person_inputs();
+                let mut reply = self.observe(inner, &ctx, &args, false).await?;
+                // A person who used the window meanwhile may have changed it without a notification.
+                if answered_from_notifications(&reply.value)
+                    && (self.refuse_window_yield(window_id).is_err()
+                        || self.window_yield.person_inputs() != person_inputs)
+                {
+                    reply = self.observe(inner, &ctx, &args, false).await?;
+                }
+                // Only a read of the window counts as having looked at it.
+                if !answered_from_notifications(&reply.value) {
+                    self.mark_window_observed(window_id);
+                }
                 Ok(reply)
             }
             AppMethod::Screenshot => {
+                let used_by_person = self
+                    .refuse_window_yield(ctx.binding.map(|binding| binding.window_id))
+                    .is_err();
                 let reply = self.observe(inner, &ctx, &args, true).await?;
+                // A picture lets input go on after a person used the window, but places nothing anew.
+                if used_by_person
+                    && let Some(bound) =
+                        Self::bound_key(&ctx).and_then(|key| inner.bound.get_mut(&key))
+                {
+                    bound.frames_outdated = true;
+                }
                 self.mark_window_observed(ctx.binding.map(|binding| binding.window_id));
                 Ok(reply)
             }
@@ -466,17 +497,22 @@ impl CuaAppEngine {
                     Self::bound_window(inner, &ctx)?;
                     return Ok(hover::hover_unavailable_on_this_os());
                 }
-                self.input(inner, &ctx, "move_cursor", &args, batch_info)
+                self.input_guarded(inner, &ctx, "move_cursor", &args, batch_info)
                     .await
                     .map(hover::hover_reply)
             }
             AppMethod::InvokeMenu => self.invoke_menu(inner, &ctx, &args).await,
             AppMethod::LaunchApp => self.launch(inner, &ctx, &args).await,
             AppMethod::SelectText => self.select_text(inner, &ctx, &args).await,
+            AppMethod::SelectOption => self.select_option(inner, &ctx, &args).await,
+            AppMethod::FindText => self.find_text(inner, &ctx, &args).await,
             AppMethod::FillSecret => self.fill_secret(inner, &ctx, &args).await,
             AppMethod::FillLogin => self.fill_login(inner, &ctx, &args).await,
             other => match input_tool(other) {
-                Some(tool) => self.input(inner, &ctx, tool, &args, batch_info).await,
+                Some(tool) => {
+                    self.input_guarded(inner, &ctx, tool, &args, batch_info)
+                        .await
+                }
                 None => Err(not_sent(
                     "unsupported",
                     "This app method is not available in this build yet.",

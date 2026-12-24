@@ -1,7 +1,7 @@
 // The agents surface of the thread right panel and the native subagent main view (split from ThreadMode.tsx).
 import { localizeHostError } from "../../i18n/hostErrors";
 import { effectiveThreadCwd } from "../../host/threadCwd.ts";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { V1Boundary } from "../../surfaces.ts";
 import { useProviderEntries } from "../../providers/context.tsx";
@@ -33,8 +33,8 @@ export function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevis
     recovery.start();
     return () => { recoveryRef.current = null; recovery.close(); };
   }, [client, threadId]);
-  // Kept by hand: AgentDetail's load effect depends on it (a new identity would reload the agent's activity).
-  const loadDetail = useCallback<LoadAgentDetail>(async (agent, signal, onUpdate) => {
+  // AgentDetail's load effect depends on it: React Compiler caches it on client and threadId, the values it reads.
+  const loadDetail: LoadAgentDetail = async (agent, signal, onUpdate) => {
     if (agent.origin === "provider_native") {
       return loadNativeAgentDetail(client, threadId, agent, signal, onUpdate, "Native activity is unavailable for this agent");
     }
@@ -69,7 +69,7 @@ export function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevis
       unsubscribe = client.subscribe(update);
       if (signal.aborted) abort(); else update();
     });
-  }, [client, threadId]);
+  };
   const sendAgentMessage = async (child: string, text: string) => {
     const card = client.getSnapshot().state.cards[child];
     if (card?.fenced) throw new Error(FENCED_TEXT);
@@ -84,9 +84,9 @@ export function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevis
 export function NativeAgentView({ initial, client, onParent, providers }: { initial: AgentEntry; client: HostClient; onParent: () => void; providers: readonly import("@goat2/contracts-rs").ServerProviderEntry[] }) {
   const projection = useAgents(client, initial.parentThreadId);
   const agent = projection.entries.find(entry => entry.key === initial.key) ?? initial;
-  // Kept by hand: AgentDetail's load effect depends on it, as loadDetail above.
-  const load = useCallback<LoadAgentDetail>(async (entry, signal, onUpdate) => {
+  // AgentDetail's load effect depends on it, as loadDetail above: React Compiler caches it on client.
+  const load: LoadAgentDetail = async (entry, signal, onUpdate) => {
     return loadNativeAgentDetail(client, entry.parentThreadId, entry, signal, onUpdate, "Transcript is not available for this agent");
-  }, [client]);
+  };
   return <V1Boundary style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}><AgentDetail agent={agent} visible nativeMain provider={providers.find(p => p.instanceId === agent.providerInstanceId) ?? null} loadDetail={load} onBack={onParent} onOpenThread={onParent} /></V1Boundary>;
 }

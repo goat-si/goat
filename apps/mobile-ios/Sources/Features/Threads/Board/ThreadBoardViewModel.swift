@@ -54,6 +54,8 @@ public final class ThreadBoardViewModel {
     public private(set) var isPosting: Bool = false
     public private(set) var resolvingPostIDs: Set<String> = []
     public private(set) var actionErrorMessage: String?
+    public private(set) var isClearingStaleAttention: Bool = false
+    public var isStaleAttentionExpanded: Bool = false
     public private(set) var highlightedSeq: Int?
     public private(set) var jumpNonce: UInt64 = 0
     public private(set) var lastMarkedReadSeq: Int = 0
@@ -88,6 +90,8 @@ public final class ThreadBoardViewModel {
     public internal(set) var urgentEscalations: [ThreadBoardPost] = []
     /// Actionable attention items (excluding stale departed/finished non-urgent asks).
     public internal(set) var actionableAttentionCount: Int = 0
+    /// Open items whose authors finished or left. Clear all resolves these.
+    public internal(set) var staleAttention: [ThreadBoardPost] = []
     /// Board posts matching the active channel and filter chip, ordered by ascending sequence.
     public internal(set) var filteredPosts: [ThreadBoardPost] = []
     /// Latest paginated window of `filteredPosts` rendered inside the activity `LazyVStack`.
@@ -544,7 +548,9 @@ public final class ThreadBoardViewModel {
             else {
                 return false
             }
-            upsertPost(resolved)
+            // The service answers with a bare receipt when it does not hold the post, so the shown one is marked.
+            let shown = postIndexByID[postID].map { sortedPosts[$0] }
+            upsertPost(resolved.seq == 0 ? shown?.resolving() ?? resolved : resolved)
             return true
         } catch {
             guard scopeGeneration == targetScope,
@@ -577,6 +583,24 @@ public final class ThreadBoardViewModel {
             resolvedCount += 1
         }
         return resolvedCount
+    }
+
+    /// Resolves every open item whose authors finished or left, and stops at the first refusal or board change. Each one
+    /// is judged again right before, because its author may have come back meanwhile.
+    @discardableResult
+    public func clearStaleAttention() async -> Int {
+        guard let currentSnapshot = snapshot, !isClearingStaleAttention else { return 0 }
+        let targetScope = scopeGeneration
+        isClearingStaleAttention = true
+        defer { isClearingStaleAttention = false }
+        var cleared = 0
+        for id in staleAttention.map(\.id) {
+            guard !Task.isCancelled, scopeGeneration == targetScope, activeBoardID == currentSnapshot.boardID else { break }
+            guard let index = postIndexByID[id], sortedPosts[index].isStaleAttention else { continue }
+            guard await resolvePost(id: id) else { break }
+            cleared += 1
+        }
+        return cleared
     }
 
     /// Jumps to a specific sequence number, revealing hidden channels, filters, or earlier

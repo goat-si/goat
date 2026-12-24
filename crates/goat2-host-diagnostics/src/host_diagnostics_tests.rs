@@ -99,6 +99,7 @@ async fn collect_snapshot_aggregates_all_diagnostics_and_rescans_via_blocking_po
                 log_category: Some("health".to_owned()),
                 rescan_strays: true,
                 rescan_storage: true,
+                probe_wsl: true,
             },
             Some(pressure),
             Some(disk),

@@ -25,6 +25,8 @@ struct ThreadPendingQuestionCard: View {
     var tapTargets: ThreadQuestionCardTapTargets? = nil
     /// A tap on the card that nothing on it takes.
     var onCloseKeyboard: () -> Void = {}
+    /// Where the card is shown. A child's question can be on two screens at once, each with its own typed answer.
+    var place = "thread"
     @FocusState private var focusedQuestionID: String?
     @State private var ownTapTargets = ThreadQuestionCardTapTargets()
 
@@ -126,7 +128,13 @@ struct ThreadPendingQuestionCard: View {
                                 .questionTextTap(onCloseKeyboard)
                         }
                         ForEach(request.questions) { question in
-                            questionBlock(question, disabled: disabled)
+                            if request.canRespond {
+                                questionBlock(question, disabled: disabled)
+                            } else {
+                                // A dead request keeps its questions readable and offers nothing to answer them with.
+                                ThreadQuestionPrompt(question: question, onCloseKeyboard: onCloseKeyboard)
+                                    .padding(.top, 4)
+                            }
                         }
                     }
                     // RN keeps the focused answer in view: its questions scroll with Submit pinned under them
@@ -148,25 +156,14 @@ struct ThreadPendingQuestionCard: View {
                 }
             }
 
-            let colors = answers == nil
-                ? ThreadMessageCardView.secondaryActionColors(palette: palette, isDisabled: disabled)
-                : ThreadMessageCardView.primaryActionColors(palette: palette, isDisabled: disabled)
-            Button { if let answers { onSubmit(answers) } } label: {
-                Text("Submit answers")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(colors.foreground.color)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(Capsule().fill(colors.background.color))
-            }
-            .buttonStyle(.plain)
-            .disabled(answers == nil || disabled)
-            .id(Self.submitID(request.decisionID))
+            if request.canRespond { submitButton(answers: answers, disabled: disabled) }
 
+            // Not an answer, so a dead request keeps it: it is the way out when the run cannot be stopped.
             if request.dismissible {
                 Button("Dismiss without answering", action: onDismiss)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(ThreadRNFeedStyle.footerSecondaryInk(for: palette).color)
-                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
                     .buttonStyle(.plain)
                     .disabled(isResponding)
             }
@@ -185,6 +182,34 @@ struct ThreadPendingQuestionCard: View {
             }
         }
         .coordinateSpace(.named(ThreadQuestionCardTapTargets.space))
+        .modifier(SecretTextWarning(
+            scope: secretScope, text: { answers.map(SecretAnswerText.joined) ?? "" },
+            onHide: { for (id, draft) in drafts { drafts[id]?.customAnswer = SecretAnswerText.withoutKeys(draft.customAnswer) } },
+            onSend: { if let answers { submit(answers) } }
+        ))
+    }
+
+    private var secretScope: String { SecretAnswerText.scope(request.decisionID, in: place) }
+
+    private func submit(_ answers: [String: ThreadUserInputAnswer]) {
+        if SecretAnswerText.allows(answers, in: secretScope) { onSubmit(answers) }
+    }
+
+    @ViewBuilder
+    private func submitButton(answers: [String: ThreadUserInputAnswer]?, disabled: Bool) -> some View {
+        let colors = answers == nil
+            ? ThreadMessageCardView.secondaryActionColors(palette: palette, isDisabled: disabled)
+            : ThreadMessageCardView.primaryActionColors(palette: palette, isDisabled: disabled)
+        Button { if let answers { submit(answers) } } label: {
+            Text("Submit answers")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(colors.foreground.color)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(Capsule().fill(colors.background.color))
+        }
+        .buttonStyle(.plain)
+        .disabled(answers == nil || disabled)
+        .id(Self.submitID(request.decisionID))
     }
 
     private func questionBlock(_ question: ThreadUserInputQuestion, disabled: Bool) -> some View {
@@ -192,6 +217,11 @@ struct ThreadPendingQuestionCard: View {
             ThreadQuestionPrompt(question: question, onCloseKeyboard: onCloseKeyboard)
             ForEach(question.options, id: \.submitValue) { option in
                 optionRow(option, question: question, disabled: disabled)
+                if let preview = option.preview {
+                    // RN draws the option's preview as markdown under its row (PendingUserInputBody.tsx:194-204).
+                    ThreadMarkdownRendererView(markdown: preview)
+                        .padding(.horizontal, 14)
+                }
             }
             if question.allowCustomAnswer {
                 Group {

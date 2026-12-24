@@ -40,149 +40,148 @@
     <string name="a8_git_dismiss">Dispensar</string>
     <string name="a8_git_continue">Continuar</string>
     <string name="a8_git_cancel">Cancelar</string>
-    <!-- Copy RN does not wrap in gt(); stays English in every locale. -->
     <!-- RN untranslated (gitPullAvailability.ts:9) -->
-    <string name="a8_git_pull_unavailable_hint">Branch is behind upstream. Pull or rebase in a terminal first.</string>
+    <string name="a8_git_pull_unavailable_hint">A branch está atrás do upstream. Primeiro faça pull ou rebase em um terminal.</string>
     <!-- RN untranslated (use-selected-thread-git-actions.ts:59) -->
-    <string name="a8_git_worktree_move_busy">This thread has a turn running, and moving it to another worktree would end it. Wait for the turn to finish, or press Stop, then try again.</string>
+    <string name="a8_git_worktree_move_busy">Esta conversa tem um turno em execução, e movê-la para outro worktree o encerraria. Aguarde o turno terminar ou toque em Parar e tente novamente.</string>
     <!-- RN untranslated (sourceControlClients.ts) -->
     <string name="a8_git_term_mr_short">MR</string>
     <!-- RN untranslated (sourceControlClients.ts) -->
-    <string name="a8_git_term_mr_short_article">an MR</string>
+    <string name="a8_git_term_mr_short_article">um MR</string>
     <!-- RN untranslated (sourceControlClients.ts) -->
     <string name="a8_git_term_mr_singular">merge request</string>
     <!-- RN untranslated (sourceControlClients.ts) -->
     <string name="a8_git_term_mr_plural">merge requests</string>
     <!-- RN untranslated (sourceControlClients.ts) -->
-    <string name="a8_git_term_cr_short">change request</string>
+    <string name="a8_git_term_cr_short">pedido de alteração</string>
     <!-- RN untranslated (sourceControlClients.ts) -->
-    <string name="a8_git_term_cr_short_article">a change request</string>
+    <string name="a8_git_term_cr_short_article">um pedido de alteração</string>
     <!-- RN untranslated (sourceControlClients.ts) -->
-    <string name="a8_git_term_cr_singular">change request</string>
+    <string name="a8_git_term_cr_singular">pedido de alteração</string>
     <!-- RN untranslated (sourceControlClients.ts) -->
-    <string name="a8_git_term_cr_plural">change requests</string>
+    <string name="a8_git_term_cr_plural">pedidos de alteração</string>
     <!-- RN untranslated (sourceControlClients.ts) -->
     <string name="a8_git_term_pr_short">PR</string>
     <!-- RN untranslated (sourceControlClients.ts) -->
-    <string name="a8_git_term_pr_short_article">a PR</string>
+    <string name="a8_git_term_pr_short_article">um PR</string>
     <!-- RN untranslated (sourceControlClients.ts) -->
     <string name="a8_git_term_pr_singular">pull request</string>
     <!-- RN untranslated (sourceControlClients.ts) -->
     <string name="a8_git_term_pr_plural">pull requests</string>
     <!-- RN untranslated (gitActions.ts:70 (not wrapped in gt(); en.json Commit is MemoryV2)) -->
-    <string name="a8_git_action_commit">Commit</string>
+    <string name="a8_git_action_commit">Fazer commit</string>
     <!-- RN untranslated (gitActions.ts:78) -->
-    <string name="a8_git_action_push">Push</string>
+    <string name="a8_git_action_push">Fazer push</string>
     <!-- RN untranslated (gitActions.ts:87) -->
-    <string name="a8_git_action_view_cr">View %1$s</string>
+    <string name="a8_git_action_view_cr">Ver %1$s</string>
     <!-- RN untranslated (gitActions.ts:95) -->
-    <string name="a8_git_action_create_cr">Create %1$s</string>
+    <string name="a8_git_action_create_cr">Criar %1$s</string>
     <!-- RN untranslated (gitActions.ts:234) -->
-    <string name="a8_git_disabled_in_progress">Git action in progress.</string>
+    <string name="a8_git_disabled_in_progress">Ação do Git em andamento.</string>
     <!-- RN untranslated (gitActions.ts:235) -->
-    <string name="a8_git_disabled_status_unavailable">Git status is unavailable.</string>
+    <string name="a8_git_disabled_status_unavailable">O status do Git não está disponível.</string>
     <!-- RN untranslated (gitActions.ts:246) -->
-    <string name="a8_git_disabled_worktree_clean">Worktree is clean. Make changes before committing.</string>
+    <string name="a8_git_disabled_worktree_clean">O worktree está limpo. Faça alterações antes do commit.</string>
     <!-- RN untranslated (gitActions.ts:248) -->
-    <string name="a8_git_disabled_commit_unavailable">Commit is currently unavailable.</string>
+    <string name="a8_git_disabled_commit_unavailable">Não é possível fazer commit no momento.</string>
     <!-- RN untranslated (gitActions.ts:253) -->
-    <string name="a8_git_disabled_detached_head_push">Detached HEAD: checkout a branch before pushing.</string>
+    <string name="a8_git_disabled_detached_head_push">HEAD destacado: faça checkout de uma branch antes do push.</string>
     <!-- RN untranslated (gitActions.ts:254) -->
-    <string name="a8_git_disabled_changes_before_push">Commit or stash local changes before pushing.</string>
+    <string name="a8_git_disabled_changes_before_push">Faça commit ou stash das alterações locais antes do push.</string>
     <!-- RN untranslated (gitActions.ts:255) -->
-    <string name="a8_git_disabled_behind_push">Branch is behind upstream. Pull/rebase before pushing.</string>
+    <string name="a8_git_disabled_behind_push">A branch está atrás do upstream. Faça pull/rebase antes do push.</string>
     <!-- RN untranslated (gitActions.ts:256) -->
-    <string name="a8_git_disabled_no_origin_push">Add an \"origin\" remote before pushing.</string>
+    <string name="a8_git_disabled_no_origin_push">Adicione um remoto “origin” antes do push.</string>
     <!-- RN untranslated (gitActions.ts:257) -->
-    <string name="a8_git_disabled_no_commits_push">No local commits to push.</string>
+    <string name="a8_git_disabled_no_commits_push">Não há commits locais para push.</string>
     <!-- RN untranslated (gitActions.ts:258) -->
-    <string name="a8_git_disabled_push_unavailable">Push is currently unavailable.</string>
+    <string name="a8_git_disabled_push_unavailable">Não é possível fazer push no momento.</string>
     <!-- RN untranslated (gitActions.ts:263) -->
-    <string name="a8_git_disabled_view_cr_unavailable">View %1$s is currently unavailable.</string>
+    <string name="a8_git_disabled_view_cr_unavailable">Não é possível ver o %1$s no momento.</string>
     <!-- RN untranslated (gitActions.ts:265) -->
-    <string name="a8_git_disabled_detached_head_create_cr">Detached HEAD: checkout a branch before creating %1$s.</string>
+    <string name="a8_git_disabled_detached_head_create_cr">HEAD destacado: faça checkout de uma branch antes de criar %1$s.</string>
     <!-- RN untranslated (gitActions.ts:268) -->
-    <string name="a8_git_disabled_no_origin_create_cr">Add an \"origin\" remote before creating %1$s.</string>
+    <string name="a8_git_disabled_no_origin_create_cr">Adicione um remoto “origin” antes de criar %1$s.</string>
     <!-- RN untranslated (gitActions.ts:272) -->
-    <string name="a8_git_disabled_no_commits_create_cr">No local commits to include in %1$s.</string>
+    <string name="a8_git_disabled_no_commits_create_cr">Não há commits locais para incluir em %1$s.</string>
     <!-- RN untranslated (gitActions.ts:276) -->
-    <string name="a8_git_disabled_behind_create_cr">Branch is behind upstream. Pull/rebase before creating %1$s.</string>
+    <string name="a8_git_disabled_behind_create_cr">A branch está atrás do upstream. Faça pull/rebase antes de criar %1$s.</string>
     <!-- RN untranslated (gitActions.ts:280) -->
-    <string name="a8_git_disabled_create_cr_unavailable">Create %1$s is currently unavailable.</string>
+    <string name="a8_git_disabled_create_cr_unavailable">Não é possível criar um %1$s no momento.</string>
     <!-- RN untranslated (gitSheetComponents.tsx:64) -->
-    <string name="a8_git_status_loading">Loading branch status…</string>
+    <string name="a8_git_status_loading">Carregando status da branch…</string>
     <!-- RN untranslated (gitSheetComponents.tsx:65) -->
-    <string name="a8_git_status_not_a_repo">Not a git repository</string>
+    <string name="a8_git_status_not_a_repo">Não é um repositório Git</string>
     <!-- RN untranslated (gitSheetComponents.tsx:72) -->
-    <string name="a8_git_status_clean">Clean</string>
+    <string name="a8_git_status_clean">Limpo</string>
     <!-- RN untranslated (gitSheetComponents.tsx:70) -->
-    <string name="a8_git_status_file_changed_one">%1$d file changed</string>
+    <string name="a8_git_status_file_changed_one">%1$d arquivo alterado</string>
     <!-- RN untranslated (gitSheetComponents.tsx:70) -->
-    <string name="a8_git_status_file_changed_other">%1$d files changed</string>
+    <string name="a8_git_status_file_changed_other">%1$d arquivos alterados</string>
     <!-- RN untranslated (gitSheetComponents.tsx:75) -->
-    <string name="a8_git_status_ahead">%1$d ahead</string>
+    <string name="a8_git_status_ahead">%1$d à frente</string>
     <!-- RN untranslated (gitSheetComponents.tsx:78) -->
-    <string name="a8_git_status_behind">%1$d behind</string>
+    <string name="a8_git_status_behind">%1$d atrás</string>
     <!-- RN untranslated (gitSheetComponents.tsx:82) -->
-    <string name="a8_git_status_pr_open">%1$s #%2$d open</string>
+    <string name="a8_git_status_pr_open">%1$s #%2$d aberto</string>
     <!-- RN untranslated (GitOverviewSheet.tsx:234) -->
-    <string name="a8_git_status_commit_ahead_one">%1$d commit ahead</string>
+    <string name="a8_git_status_commit_ahead_one">%1$d commit à frente</string>
     <!-- RN untranslated (GitOverviewSheet.tsx:234) -->
-    <string name="a8_git_status_commit_ahead_other">%1$d commits ahead</string>
+    <string name="a8_git_status_commit_ahead_other">%1$d commits à frente</string>
     <!-- RN untranslated (GitOverviewSheet.tsx:238) -->
     <string name="a8_git_status_pr_state">%1$s #%2$d %3$s</string>
     <!-- RN untranslated (gitPullAvailability.ts:28) -->
-    <string name="a8_git_pull_behind_one">%1$d commit behind upstream</string>
+    <string name="a8_git_pull_behind_one">%1$d commit atrás do upstream</string>
     <!-- RN untranslated (gitPullAvailability.ts:28) -->
-    <string name="a8_git_pull_behind_other">%1$d commits behind upstream</string>
+    <string name="a8_git_pull_behind_other">%1$d commits atrás do upstream</string>
     <!-- RN untranslated (gitActions.ts:309) -->
-    <string name="a8_git_confirm_commit_push_title">Commit &amp; push to default branch?</string>
+    <string name="a8_git_confirm_commit_push_title">Fazer commit e push na branch padrão?</string>
     <!-- RN untranslated (gitActions.ts:310) -->
-    <string name="a8_git_confirm_commit_push_desc">This action will commit and push changes on \"%1$s\". You can continue on this branch or create a feature branch and run the same action there.</string>
+    <string name="a8_git_confirm_commit_push_desc">Esta ação fará commit e push das alterações em “%1$s”. Você pode continuar nesta branch ou criar uma branch de funcionalidade e executar a mesma ação nela.</string>
     <!-- RN untranslated (gitActions.ts:311) -->
-    <string name="a8_git_confirm_commit_push_continue">Commit &amp; push to %1$s</string>
+    <string name="a8_git_confirm_commit_push_continue">Fazer commit e push para %1$s</string>
     <!-- RN untranslated (gitActions.ts:315) -->
-    <string name="a8_git_confirm_push_title">Push to default branch?</string>
+    <string name="a8_git_confirm_push_title">Fazer push para a branch padrão?</string>
     <!-- RN untranslated (gitActions.ts:316) -->
-    <string name="a8_git_confirm_push_desc">This action will push local commits on \"%1$s\". You can continue on this branch or create a feature branch and run the same action there.</string>
+    <string name="a8_git_confirm_push_desc">Esta ação fará push dos commits locais em “%1$s”. Você pode continuar nesta branch ou criar uma branch de funcionalidade e executar a mesma ação nela.</string>
     <!-- RN untranslated (gitActions.ts:317) -->
-    <string name="a8_git_confirm_push_continue">Push to %1$s</string>
+    <string name="a8_git_confirm_push_continue">Fazer push para %1$s</string>
     <!-- RN untranslated (gitActions.ts:323) -->
-    <string name="a8_git_confirm_commit_push_cr_title">Commit, push &amp; create %1$s from default branch?</string>
+    <string name="a8_git_confirm_commit_push_cr_title">Fazer commit, push e criar um %1$s a partir da branch padrão?</string>
     <!-- RN untranslated (gitActions.ts:324) -->
-    <string name="a8_git_confirm_commit_push_cr_desc">This action will commit, push, and create %1$s on \"%2$s\". You can continue on this branch or create a feature branch and run the same action there.</string>
+    <string name="a8_git_confirm_commit_push_cr_desc">Esta ação fará commit, push e criará %1$s em “%2$s”. Você pode continuar nesta branch ou criar uma branch de funcionalidade e executar a mesma ação nela.</string>
     <!-- RN untranslated (gitActions.ts:325) -->
-    <string name="a8_git_confirm_commit_push_cr_continue">Commit, push &amp; create %1$s</string>
+    <string name="a8_git_confirm_commit_push_cr_continue">Commit, push e criar %1$s</string>
     <!-- RN untranslated (gitActions.ts:329) -->
-    <string name="a8_git_confirm_push_cr_title">Push &amp; create %1$s from default branch?</string>
+    <string name="a8_git_confirm_push_cr_title">Fazer push e criar um %1$s a partir da branch padrão?</string>
     <!-- RN untranslated (gitActions.ts:330) -->
-    <string name="a8_git_confirm_push_cr_desc">This action will push local commits and create %1$s on \"%2$s\". You can continue on this branch or create a feature branch and run the same action there.</string>
+    <string name="a8_git_confirm_push_cr_desc">Esta ação fará push dos commits locais e criará %1$s em “%2$s”. Você pode continuar nesta branch ou criar uma branch de funcionalidade e executar a mesma ação nela.</string>
     <!-- RN untranslated (gitActions.ts:331) -->
-    <string name="a8_git_confirm_push_cr_continue">Push &amp; create %1$s</string>
+    <string name="a8_git_confirm_push_cr_continue">Push e criar %1$s</string>
     <!-- RN untranslated (GitOverviewSheet.tsx:176) -->
-    <string name="a8_git_no_open_cr_title">No open %1$s</string>
+    <string name="a8_git_no_open_cr_title">Nenhum %1$s aberto</string>
     <!-- RN untranslated (GitOverviewSheet.tsx:176) -->
-    <string name="a8_git_no_open_cr_body">This branch does not have an open %1$s.</string>
+    <string name="a8_git_no_open_cr_body">Esta branch não tem nenhum %1$s aberto.</string>
     <!-- RN untranslated (GitOverviewSheet.tsx:180) -->
-    <string name="a8_git_unable_open_cr_title">Unable to open %1$s</string>
+    <string name="a8_git_unable_open_cr_title">Não foi possível abrir o %1$s</string>
     <!-- RN untranslated (GitOverviewSheet.tsx:180) -->
-    <string name="a8_git_unable_open_cr_body">The %1$s could not be opened.</string>
+    <string name="a8_git_unable_open_cr_body">Não foi possível abrir o %1$s.</string>
     <!-- RN untranslated (GitOverviewSheet.tsx:427) -->
-    <string name="a8_git_repo_options">Repository options</string>
+    <string name="a8_git_repo_options">Opções do repositório</string>
     <!-- RN untranslated (GitOverviewSheet.tsx:517) -->
-    <string name="a8_git_refresh_repo_status">Refresh repository status</string>
+    <string name="a8_git_refresh_repo_status">Atualizar status do repositório</string>
     <!-- RN untranslated (GitOverviewSheet.tsx:306) -->
-    <string name="a8_git_pull_latest">Pull latest</string>
+    <string name="a8_git_pull_latest">Puxar as alterações mais recentes</string>
     <!-- RN untranslated (GitOverviewSheet.tsx:317) -->
-    <string name="a8_git_review_changes_desc">Inspect changes, uncommitted edits, and turn diffs</string>
+    <string name="a8_git_review_changes_desc">Inspecione alterações, edições sem commit e diffs por turno</string>
     <!-- RN untranslated (GitOverviewSheet.tsx:332) -->
-    <string name="a8_git_branches_desc_manage">Switch branch, create branch, or move to a worktree</string>
+    <string name="a8_git_branches_desc_manage">Alterne ou crie uma branch ou mova para um worktree</string>
     <!-- RN untranslated (GitOverviewSheet.tsx:333) -->
-    <string name="a8_git_branches_desc_view">View branches and worktrees</string>
+    <string name="a8_git_branches_desc_view">Ver branches e worktrees</string>
     <!-- RN untranslated (GitOverviewSheet.tsx:347) -->
-    <string name="a8_git_link_cr">Link %1$s</string>
+    <string name="a8_git_link_cr">Vincular %1$s</string>
     <!-- RN untranslated (GitOverviewSheet.tsx:348) -->
-    <string name="a8_git_link_cr_desc">Attach a %1$s by URL or number</string>
+    <string name="a8_git_link_cr_desc">Vincule um %1$s por URL ou número</string>
     <!-- RN untranslated (GitBranchesSheet.tsx:121) -->
     <string name="a8_git_placeholder_new_branch">feature/mobile-polish</string>
     <!-- RN untranslated (GitBranchesSheet.tsx:152) -->
@@ -190,43 +189,43 @@
     <!-- RN untranslated (GitBranchesSheet.tsx:162) -->
     <string name="a8_git_placeholder_worktree_branch">feature/mobile-thread</string>
     <!-- RN untranslated (GitConfirmSheet.tsx:148) -->
-    <string name="a8_git_confirm_action">Confirm action</string>
+    <string name="a8_git_confirm_action">Confirmar ação</string>
     <!-- RN untranslated (GitConfirmSheet.tsx:185) -->
-    <string name="a8_git_confirm_fallback_title">Run action on default branch?</string>
+    <string name="a8_git_confirm_fallback_title">Executar a ação na branch padrão?</string>
     <!-- RN untranslated (GitConfirmSheet.tsx:188) -->
-    <string name="a8_git_confirm_fallback_desc">Choose how to continue.</string>
+    <string name="a8_git_confirm_fallback_desc">Escolha como continuar.</string>
     <!-- RN untranslated (GitConfirmSheet.tsx:207) -->
-    <string name="a8_git_feature_branch_continue">Feature branch &amp; continue</string>
+    <string name="a8_git_feature_branch_continue">Branch de funcionalidade e continuar</string>
     <!-- RN untranslated (use-selected-thread-git-actions.ts) -->
-    <string name="a8_git_action_failed">Git action failed</string>
+    <string name="a8_git_action_failed">Falha na ação do Git</string>
     <!-- RN untranslated (use-selected-thread-git-actions.ts) -->
-    <string name="a8_git_action_failed_period">Git action failed.</string>
+    <string name="a8_git_action_failed_period">A ação do Git falhou.</string>
     <!-- RN untranslated (use-selected-thread-git-actions.ts) -->
-    <string name="a8_git_op_running_source_control">Running source control action</string>
+    <string name="a8_git_op_running_source_control">Executando ação de controle de versão</string>
     <!-- RN untranslated (use-selected-thread-git-actions.ts) -->
-    <string name="a8_git_op_pulling_latest">Pulling latest changes</string>
+    <string name="a8_git_op_pulling_latest">Puxando as alterações mais recentes</string>
     <!-- RN untranslated (use-selected-thread-git-actions.ts) -->
-    <string name="a8_git_pull_up_to_date">Already up to date</string>
+    <string name="a8_git_pull_up_to_date">Já está atualizado</string>
     <!-- RN untranslated (use-selected-thread-git-actions.ts) -->
-    <string name="a8_git_pulled_latest_on">Pulled latest on %1$s</string>
+    <string name="a8_git_pulled_latest_on">Alterações mais recentes puxadas em %1$s</string>
     <!-- RN untranslated (use-selected-thread-git-actions.ts) -->
-    <string name="a8_git_op_switching_branch">Switching branch</string>
+    <string name="a8_git_op_switching_branch">Alternando branch</string>
     <!-- RN untranslated (use-selected-thread-git-actions.ts) -->
-    <string name="a8_git_op_creating_branch">Creating branch</string>
+    <string name="a8_git_op_creating_branch">Criando branch</string>
     <!-- RN untranslated (use-selected-thread-git-actions.ts) -->
-    <string name="a8_git_op_creating_worktree">Creating worktree</string>
+    <string name="a8_git_op_creating_worktree">Criando worktree</string>
     <!-- RN untranslated (use-vcs-action-state.ts:108) -->
-    <string name="a8_git_progress_running_for">Running for %1$ds</string>
+    <string name="a8_git_progress_running_for">Em execução há %1$d s</string>
     <!-- RN untranslated (GitActionProgressOverlay.tsx) -->
-    <string name="a8_git_progress_open_cr">Open %1$s</string>
+    <string name="a8_git_progress_open_cr">Abrir %1$s</string>
     <!-- RN untranslated (GitOverviewSheet.tsx:355) -->
-    <string name="a8_git_linked_crs">Linked %1$s</string>
+    <string name="a8_git_linked_crs">Vinculados: %1$s</string>
     <!-- RN untranslated (useLinkedPullRequestActions.ts:91) -->
-    <string name="a8_git_link_dialog_prompt">Paste a %1$s URL, or enter 123 / #123 for this thread\'s repository.</string>
+    <string name="a8_git_link_dialog_prompt">Cole a URL de um %1$s ou digite 123 / #123 para o repositório desta conversa.</string>
     <!-- RN untranslated (useLinkedPullRequestActions.ts:94) -->
-    <string name="a8_git_link_dialog_placeholder">%1$s URL or #42</string>
+    <string name="a8_git_link_dialog_placeholder">%1$s: URL ou #42</string>
     <!-- RN untranslated (useLinkedPullRequestActions.ts:95) -->
-    <string name="a8_git_link_button">Link</string>
+    <string name="a8_git_link_button">Vincular</string>
     <!-- RN untranslated (Dialog.alert default) -->
     <string name="a8_git_ok">OK</string>
 </resources>

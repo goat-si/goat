@@ -55,12 +55,12 @@ internal class PreviewHostStore(
     fun submitPairingLink(rawLink: String): CoreActionResult {
         val trimmed = rawLink.trim()
         if (trimmed.isEmpty()) {
-            pairingState.value = PairingState.Failed("Enter a GOAT 2 pairing link or code.")
-            return CoreActionResult.Rejected("Enter a GOAT 2 pairing link or code.")
+            pairingState.value = PairingState.Failed("Enter a GOAT2 pairing link or code.")
+            return CoreActionResult.Rejected("Enter a GOAT2 pairing link or code.")
         }
         val parsed = parsePairingPayload(trimmed)
         if (parsed == null) {
-            val message = "Unrecognized pairing payload. Paste a valid GOAT 2 pairing URL or 6+ character code."
+            val message = "Unrecognized pairing payload. Paste a valid GOAT2 pairing URL or 6+ character code."
             pairingState.value = PairingState.Failed(message)
             return CoreActionResult.Rejected(message)
         }

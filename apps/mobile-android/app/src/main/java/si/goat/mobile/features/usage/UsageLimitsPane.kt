@@ -62,6 +62,7 @@ import si.goat.mobile.designsystem.components.GoatProviderGlyph
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 private const val LOW_REMAINING_THRESHOLD = 10
 
@@ -487,15 +488,16 @@ private fun CursorKeychainPromptCard(
 
 @Composable
 private fun ExternalUsageLinkCard(link: UsageExternalLink, onOpenExternalUrl: (String) -> Unit) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     UsageInsetCard {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(link.label, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+            Text(tr.phrase(link.label), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
             if (link.accounts.isNotEmpty()) {
                 Text(link.accounts.joinToString(", "), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
             }
             link.message?.takeIf { it.isNotBlank() }?.let {
-                Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                Text(tr.phrase(it), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
             }
             TextButton(
                 onClick = { onOpenExternalUrl(link.url) },

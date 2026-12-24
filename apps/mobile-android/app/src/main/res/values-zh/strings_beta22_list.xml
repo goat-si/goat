@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b22_list_arrange_title">排列线程</string>
+    <string name="b22_list_arrange_hint">拖动已置顶的线程来调整顺序</string>
+    <string name="b22_list_arrange_pinned">已置顶</string>
+    <string name="b22_list_arrange_not_pinned">未置顶</string>
+    <string name="b22_list_arrange_empty">置顶线程后即可在此排列。</string>
+    <string name="b22_list_arrange_failed">无法排列线程</string>
+    <string name="b22_list_try_again">请重试。</string>
+    <string name="b22_list_reorder_thread">调整“%1$s”的顺序</string>
+    <string name="b22_list_pin_thread">置顶“%1$s”</string>
+    <string name="b22_list_unpin_thread">取消置顶“%1$s”</string>
+    <string name="b22_list_move_up">上移</string>
+    <string name="b22_list_move_down">下移</string>
+    <string name="b22_list_untitled_thread">无标题线程</string>
+    <string name="b22_list_move_to_group">移动到分组</string>
+    <string name="b22_list_new_group_with_thread">用此线程新建分组</string>
+    <string name="b22_list_remove_from_group">从“%1$s”中移除</string>
+    <string name="b22_list_remove_from_untitled_group">从分组中移除</string>
+    <string name="b22_list_untitled_group">线程分组</string>
+    <string name="b22_list_groups_on_machine">线程分组 · %1$s</string>
+    <string name="b22_list_status_approval">需要批准</string>
+    <string name="b22_list_status_input">需要你回答</string>
+    <string name="b22_list_status_request">需要你处理</string>
+    <string name="b22_list_status_working">运行中</string>
+    <string name="b22_list_status_waiting">等待中</string>
+    <string name="b22_list_status_failed">失败</string>
+    <string name="b22_list_status_limited">用量上限</string>
+    <string name="b22_list_status_ready">空闲</string>
+    <string name="b22_list_search_unavailable">%1$s 没有响应，结果可能不完整。</string>
+    <string name="b22_list_search_more_hosts">%1$s 及另外 %2$d 台</string>
+    <string name="b22_list_create">创建</string>
+    <string name="b22_list_group_title">分组名称</string>
+    <string name="b22_list_arrange_read_only">其中一个置顶线程在此手机上只能查看。</string>
+</resources>

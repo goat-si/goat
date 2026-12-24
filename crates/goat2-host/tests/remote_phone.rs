@@ -246,6 +246,24 @@ async fn view_allows_reads_only_and_off_refuses_the_phone() {
         .await
         .expect("view still reads the phone");
     for (method, args) in [
+        (PhoneMethod::PhoneListApps, json!({"query": "설정"})),
+        (PhoneMethod::PhoneAssert, json!({"text": "General"})),
+    ] {
+        phone
+            .call(ctx(Some(&binding)), method, args)
+            .await
+            .unwrap_or_else(|e| panic!("view allows {method:?}: {e:?}"));
+    }
+    let err = phone
+        .call(
+            ctx(Some(&binding)),
+            PhoneMethod::PhoneBatch,
+            json!({"steps": [{"method": "assert", "args": {"text": "x"}}], "finalObserve": {"token": "x"}}),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.nothing_sent(), "{err:?}");
+    for (method, args) in [
         (PhoneMethod::PhoneTap, json!({"x": 1, "y": 1})),
         (PhoneMethod::PhoneType, json!({"ref": "@e1", "text": "hi"})),
         (PhoneMethod::PhoneClaimControl, json!({})),
@@ -259,11 +277,17 @@ async fn view_allows_reads_only_and_off_refuses_the_phone() {
     }
 
     set_devices_access(&mesh, LiveAccessMode::Off);
-    let err = phone
-        .call(ctx(Some(&binding)), PhoneMethod::PhoneObserve, json!({}))
-        .await
-        .unwrap_err();
-    assert_eq!(err.code(), "live_access_off");
+    for (method, args) in [
+        (PhoneMethod::PhoneObserve, json!({})),
+        (PhoneMethod::PhoneListApps, json!({})),
+        (PhoneMethod::PhoneAssert, json!({"text": "General"})),
+    ] {
+        let err = phone
+            .call(ctx(Some(&binding)), method, args)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "live_access_off", "{method:?}");
+    }
     let err = bind(&phone, json!({"deviceId": SIM, "host": "device-b"}))
         .await
         .unwrap_err();
@@ -280,6 +304,8 @@ async fn view_allows_reads_only_and_off_refuses_the_phone() {
         vec![
             PhoneMethod::PhoneBind,
             PhoneMethod::PhoneObserve,
+            PhoneMethod::PhoneListApps,
+            PhoneMethod::PhoneAssert,
             PhoneMethod::PhoneReleaseHid
         ],
         "no refused call reached Mac B's phone"

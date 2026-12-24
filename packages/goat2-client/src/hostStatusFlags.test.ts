@@ -8,12 +8,12 @@ const TRI_ERROR_FALSE = ["remotePanels", "remoteSettings", "remoteStorage", "rem
 const TRI_NULL = [
   "remoteMarkRead", "remoteThreadCommands", "remoteDeleteArchive", "remoteSecretAnswers", "remoteAssets", "remoteSkills",
   "remoteSideChatFork", "remoteMoreThreadCommands", "remoteThreadWorkspace", "remoteMergeAndReceipts", "remoteRemoveWorktree",
-  "remoteWorktreeScripts", "remotePreview",
+  "remoteWorktreeScripts", "remotePreview", "remoteConversationBranching",
 ] as const;
 const BOOL = [
   "executionMachineDefaults",
   "remoteProviderSetup", "remoteSkillsMcp", "remoteMcpEdit", "remoteSourceControl", "remoteComputerUse", "remoteDevices",
-  "remoteBoard", "remoteMemory", "remoteSecrets", "remoteArtifacts", "remoteBots", "remoteFleetRouting",
+  "remoteBoard", "remoteMemory", "remoteSecrets", "remoteArtifacts", "remoteBots", "remoteFleetRouting", "cloudAgents",
 ] as const;
 const supported = (flag: string) => `${flag}Supported` as keyof HostStatusFlags;
 
@@ -27,7 +27,7 @@ const statusWith = (value: unknown): Record<string, unknown> => ({
   ...Object.fromEntries(REMOTE_HOST_CAPABILITY_FLAGS.map((flag) => [flag, value])),
   workspaceFilesThreadScope: value, vcsLiveStatus: value, botModelPolicy: value, softDeleteReceipts: value, botChatTabs: value,
   storageCleanupBackground: value, checkpointRevertMarkers: value, checkpointRestorePlan: value, decisionFreeText: value, threadPrTracking: value,
-  threadFind: value, slackChannel: value, fleetUsage: value, conversationBranching: value,
+  threadFind: value, slackChannel: value, fleetUsage: value, conversationBranching: value, multiAccountSettings: value, cloudAgents: value,
 });
 
 describe("readHostStatusFlags", () => {
@@ -40,14 +40,14 @@ describe("readHostStatusFlags", () => {
       vcsLiveStatusSupported: null, remoteSettings: false, remoteSettingsSupported: null, remoteProviderSetup: false,
       remoteProviderFlowsSupported: null, remoteStorageSupported: null, remoteSkillsMcp: false, remoteMcpEdit: false,
       remoteSourceControl: false, remoteComputerUse: false, remoteDevices: false, remoteBoard: false, remoteMemory: false, remoteSecrets: false,
-      remoteArtifacts: false, remoteBots: false, remoteFleetRouting: false, remoteThreadContextSupported: null,
+      remoteArtifacts: false, remoteBots: false, remoteFleetRouting: false, cloudAgents: false, remoteThreadContextSupported: null,
       botModelPolicySupported: null, remoteMarkReadSupported: null, remoteThreadCommandsSupported: null,
       remoteDeleteArchiveSupported: null, softDeleteReceipts: null, botChatTabs: false, remoteSecretAnswersSupported: null,
       remoteAssetsSupported: null, remoteSkillsSupported: null, remoteSideChatForkSupported: null,
       remoteMoreThreadCommandsSupported: null, remoteThreadWorkspaceSupported: null, remoteMergeAndReceiptsSupported: null,
       remoteRemoveWorktreeSupported: null, remoteWorktreeScriptsSupported: null, storageCleanupBackgroundSupported: false,
       checkpointRevertMarkersSupported: null, checkpointRestorePlanSupported: null, remotePreviewSupported: null, decisionFreeTextSupported: null,
-      threadPrTrackingSupported: null, threadFindSupported: null, slackChannelSupported: null, fleetUsageSupported: null, conversationBranchingSupported: null, pullRequestMethods: new Set(),
+      threadPrTrackingSupported: null, threadFindSupported: null, slackChannelSupported: null, fleetUsageSupported: null, conversationBranchingSupported: null, remoteConversationBranchingSupported: null, multiAccountSettingsSupported: null, pullRequestMethods: new Set(),
     });
   });
 
@@ -60,7 +60,7 @@ describe("readHostStatusFlags", () => {
     expect(flags.remoteSettings).toBe(true);
     for (const key of ["launchPages", "crossMachineLaunchPages", "fleetThreadPages", "workspaceFilesThreadScope", "vcsLiveStatusSupported", "botModelPolicySupported", "softDeleteReceipts", "botChatTabs",
       "storageCleanupBackgroundSupported", "checkpointRevertMarkersSupported", "checkpointRestorePlanSupported", "decisionFreeTextSupported", "threadPrTrackingSupported",
-      "threadFindSupported", "slackChannelSupported", "fleetUsageSupported", "conversationBranchingSupported"] as const) expect(flags[key], key).toBe(true);
+      "threadFindSupported", "slackChannelSupported", "fleetUsageSupported", "conversationBranchingSupported", "multiAccountSettingsSupported"] as const) expect(flags[key], key).toBe(true);
   });
 
   it("reads a status without the fields as an older host: false, except softDeleteReceipts stays unknown", () => {
@@ -76,6 +76,7 @@ describe("readHostStatusFlags", () => {
     expect(flags.threadPrTrackingSupported).toBe(false);
     expect(flags.threadFindSupported).toBe(false);
     expect(flags.conversationBranchingSupported).toBe(false);
+    expect(flags.multiAccountSettingsSupported).toBe(false);
     expect(flags.slackChannelSupported).toBe(false);
     expect(flags.fleetUsageSupported).toBe(false);
     expect(readHostStatusFlags({ type: "host_status", softDeleteReceipts: false }, "status").softDeleteReceipts).toBe(false);

@@ -1,4 +1,5 @@
 import { useId, useState, type CSSProperties } from "react";
+import { useHostSettingsFeed } from "../hostSettingsFeed.ts";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import {
@@ -21,6 +22,7 @@ import {
   RoutinesGlobalSettingsMain,
   type RoutinesGlobalSettingsMainProps,
 } from "./routines/RoutinesGlobalSettingsMain.tsx";
+import { PublicWebhookBaseContext } from "./routines/publicWebhookBase.ts";
 import { RoutineRowCard } from "./routines/RoutineRowCard.tsx";
 import { TeamRoutinesPanel } from "./routines/TeamRoutinesPanel.tsx";
 import { getRoutineStarterTemplates } from "./routines/starterTemplates.ts";
@@ -176,6 +178,7 @@ function RoutinesSettingsView({
   const webT = useWebT();
   const copy = getRoutinesCopy(locale);
   const searchId = useId();
+  const publicWebhookBase = useHostSettingsFeed({ localOnly: true }).liveSettings?.publicWebhookBaseUrl ?? null;
   const [defaultsOpen, setDefaultsOpen] = useState(false);
   const [surfaceTab, setSurfaceTab] = useState<"routines" | "team">("routines");
 
@@ -625,6 +628,7 @@ function RoutinesSettingsView({
                 data-routines-detail-view={showingSingleDetail ? selectedRoutine.id : undefined}
                 style={{ display: "flex", flexDirection: "column", gap: 10 }}
               >
+                <PublicWebhookBaseContext value={publicWebhookBase}>
                 {visibleRoutines.map((routine) => (
                   <RoutineRowCard
                     key={routine.id}
@@ -655,6 +659,7 @@ function RoutinesSettingsView({
                     {...(onOpenThread ? { onOpenThread } : {})}
                   />
                 ))}
+                </PublicWebhookBaseContext>
               </div>
             )}
           </>

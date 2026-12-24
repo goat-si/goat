@@ -6,19 +6,11 @@ enum RemoteBrowserPhoneCopy {
     static func stopDisclosure(machineName: String?, locale: Locale = GoatL10n.activeLocale) -> String {
         let name = machineName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let machine = name.isEmpty ? RemoteBrowserL10n.defaultMachineLabel(locale: locale) : name
-        return GoatL10n.isKoreanLocale(locale)
-            ? "\(machine)의 브라우저, 화면 및 기기에 대한 모든 에이전트 제어를 즉시 중지해요. 대화는 계속되며, 재개는 컴퓨터의 GOAT에서 할 수 있어요."
-            : "Stop pauses all agent control of browsers, screens and devices on \(machine) right away. The conversation keeps going. You can resume from GOAT on your computer."
+        return String(format: RemoteBrowserL10n.string(.stopDisclosure, locale: locale), machine)
     }
 
     static func resumeOnComputer(surface: RemoteBrowserSurface, locale: Locale = GoatL10n.activeLocale) -> String {
-        let korean = GoatL10n.isKoreanLocale(locale)
-        switch surface {
-        case .browser:
-            return korean ? "브라우저 제어를 재개하려면 컴퓨터의 GOAT를 여세요." : "To resume browser control, open GOAT on your computer."
-        case .desktop:
-            return korean ? "컴퓨터 사용을 재개하려면 컴퓨터의 GOAT를 여세요." : "To resume computer use, open GOAT on your computer."
-        }
+        RemoteBrowserL10n.string(surface == .browser ? .resumeBrowser : .resumeDesktop, locale: locale)
     }
 }
 
@@ -28,6 +20,9 @@ enum RemoteBrowserPhoneCopy {
 struct RemoteBrowserControlDock: View {
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: RemoteBrowserViewModel
+    @Environment(\.locale) private var locale
+    private var language: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+    private func t(_ key: RemoteBrowserL10n.Key) -> String { RemoteBrowserL10n.string(key, locale: language) }
 
     @State private var addressSelection: TextSelection?
     @State private var isEditingAddress = false
@@ -59,21 +54,24 @@ struct RemoteBrowserControlDock: View {
             }
             // RN flex-wrap row: history on the left, Stop and Take/Release on the right, wrapping to a second
             // line when the phone is too narrow for both groups.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    if viewModel.surface == .browser { historyButtons }
-                    Spacer(minLength: 0)
-                    controlButtons
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    if viewModel.surface == .browser { historyButtons }
-                    HStack(spacing: 8) {
+            if viewModel.showsDockControls {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        if viewModel.surface == .browser { historyButtons }
                         Spacer(minLength: 0)
                         controlButtons
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        if viewModel.surface == .browser { historyButtons }
+                        HStack(spacing: 8) {
+                            Spacer(minLength: 0)
+                            controlButtons
+                        }
                     }
                 }
             }
             if viewModel.hasControlLease {
+                RemoteBrowserKeyRow { viewModel.pressKey($0) }
                 textRow
             }
         }
@@ -99,21 +97,21 @@ struct RemoteBrowserControlDock: View {
     private var notices: [String] {
         [
             viewModel.statusNotice,
-            viewModel.showsStop ? RemoteBrowserPhoneCopy.stopDisclosure(machineName: viewModel.remoteMachineName) : nil,
-            viewModel.displayBrowserStoppedNotice == nil ? nil : RemoteBrowserL10n.browserStoppedNotice(canResume: false),
-            viewModel.showsDockResume ? RemoteBrowserPhoneCopy.resumeOnComputer(surface: viewModel.surface) : nil,
+            viewModel.showsStop ? RemoteBrowserPhoneCopy.stopDisclosure(machineName: viewModel.remoteMachineName, locale: language) : nil,
+            viewModel.displayBrowserStoppedNotice == nil ? nil : t(.browserStopped),
+            viewModel.showsDockResume ? RemoteBrowserPhoneCopy.resumeOnComputer(surface: viewModel.surface, locale: language) : nil,
         ].compactMap { $0 }
     }
 
     private var historyButtons: some View {
         HStack(spacing: 6) {
-            historyPill(symbol: "chevron.left", label: "Back", isEnabled: viewModel.hasControlLease) {
+            historyPill(symbol: "chevron.left", label: t(.back), isEnabled: viewModel.hasControlLease) {
                 viewModel.goBack()
             }
-            historyPill(symbol: "chevron.right", label: "Forward", isEnabled: viewModel.hasControlLease) {
+            historyPill(symbol: "chevron.right", label: t(.forward), isEnabled: viewModel.hasControlLease) {
                 viewModel.goForward()
             }
-            historyPill(symbol: "arrow.clockwise", label: "Reload page", isEnabled: viewModel.hasControlLease) {
+            historyPill(symbol: "arrow.clockwise", label: t(.reload), isEnabled: viewModel.hasControlLease) {
                 viewModel.reload()
             }
         }
@@ -151,7 +149,7 @@ struct RemoteBrowserControlDock: View {
                             Image(systemName: "stop.fill")
                                 .font(.system(size: 11, weight: .semibold))
                         }
-                        Text(viewModel.isStopping ? "Stopping..." : viewModel.surface.stopLabel)
+                        Text(viewModel.isStopping ? t(.stopping) : viewModel.surface.stopLabel)
                             .font(.system(size: 13, weight: .semibold))
                             .lineLimit(1)
                     }
@@ -167,11 +165,11 @@ struct RemoteBrowserControlDock: View {
                 .fixedSize()
             }
             if viewModel.isInControl {
-                secondaryControlPill("Release control", isDisabled: viewModel.isControlBusy || viewModel.isStopping) {
+                secondaryControlPill(t(.releaseControl), isDisabled: viewModel.isControlBusy || viewModel.isStopping) {
                     Task { await viewModel.releaseControl() }
                 }
             } else if viewModel.showsTakeControl {
-                secondaryControlPill("Take control", isDisabled: !viewModel.canTakeControl) {
+                secondaryControlPill(t(.takeControl), isDisabled: !viewModel.canTakeControl) {
                     Task { await viewModel.takeControl() }
                 }
             }
@@ -200,14 +198,16 @@ struct RemoteBrowserControlDock: View {
     // MARK: Address
 
     private var addressBar: some View {
-        let enabled = viewModel.hasControlLease && !viewModel.isNavigating
+        let enabled = viewModel.canEditAddress
+        let placeholder = RemoteBrowserL10n.string(viewModel.opensNewTab ? .openPage : .enterURL, locale: language)
+        let addressLabel = RemoteBrowserL10n.string(.address, locale: language)
         let canSubmit = enabled && !viewModel.addressDraft.trimmingCharacters(in: .whitespaces).isEmpty
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 well(isEnabled: enabled) {
                     if isEditingAddress, enabled {
                         HStack {
-                            TextField("Enter a URL", text: $viewModel.addressDraft, selection: $addressSelection)
+                            TextField(placeholder, text: $viewModel.addressDraft, selection: $addressSelection)
                                 .textFieldStyle(.plain)
                                 .font(.body)
                                 .foregroundStyle(palette.foreground.color)
@@ -215,7 +215,7 @@ struct RemoteBrowserControlDock: View {
                                 .focused($addressFocused)
                                 .onSubmit { submitAddress() }
                                 .remoteBrowserURLFieldTraits()
-                                .accessibilityLabel("Address")
+                                .accessibilityLabel(addressLabel)
                             if !viewModel.addressDraft.isEmpty {
                                 Button {
                                     viewModel.addressDraft = ""
@@ -223,14 +223,14 @@ struct RemoteBrowserControlDock: View {
                                     Image(systemName: "xmark.circle.fill")
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel("Clear address")
+                                .accessibilityLabel(t(.clearAddress))
                             }
                         }
                     } else {
                         restingField(
                             text: viewModel.addressDraft,
-                            placeholder: "Enter a URL",
-                            accessibilityLabel: "Address",
+                            placeholder: placeholder,
+                            accessibilityLabel: addressLabel,
                             truncation: .middle
                         ) {
                             isEditingAddress = true
@@ -239,7 +239,13 @@ struct RemoteBrowserControlDock: View {
                         .disabled(!enabled)
                     }
                 }
-                GoatSecondaryButton("Go", isDisabled: !canSubmit) { submitAddress() }
+                if viewModel.newTabRequested, !viewModel.tabs.isEmpty {
+                    RemoteBrowserIconButton(symbol: "xmark", label: GoatL10n.string(.actionCancel, locale: language)) {
+                        addressFocused = false
+                        viewModel.cancelNewTab()
+                    }
+                }
+                GoatSecondaryButton(t(.go), isDisabled: !canSubmit) { submitAddress() }
                     .fixedSize()
             }
             if let addressError = viewModel.addressError {
@@ -257,6 +263,11 @@ struct RemoteBrowserControlDock: View {
                 isEditingAddress = false
             }
         }
+        .onChange(of: viewModel.newTabRequested) { _, requested in
+            guard requested else { return }
+            isEditingAddress = true
+            addressFocused = true
+        }
         .onChange(of: viewModel.activeTabId) { _, _ in
             addressFocused = false
             isEditingAddress = false
@@ -265,7 +276,7 @@ struct RemoteBrowserControlDock: View {
 
     private func submitAddress() {
         Task {
-            await viewModel.navigate()
+            await viewModel.submitAddress()
             if viewModel.addressError == nil { addressFocused = false }
         }
     }
@@ -276,6 +287,12 @@ struct RemoteBrowserControlDock: View {
         HStack(spacing: 8) {
             well(isEnabled: true) {
                 if isEditingText {
+                    #if os(iOS)
+                    RemoteBrowserTextField(
+                        placeholder: viewModel.surface.textPlaceholder, text: $viewModel.textDraft, isEditing: $isEditingText,
+                        onSubmit: { viewModel.submitText() }, onKey: { viewModel.pressKey($0) }
+                    )
+                    #else
                     TextField(viewModel.surface.textPlaceholder, text: $viewModel.textDraft)
                         .textFieldStyle(.plain)
                         .font(.body)
@@ -283,7 +300,8 @@ struct RemoteBrowserControlDock: View {
                         .autocorrectionDisabled()
                         .remoteBrowserPlainTextFieldTraits()
                         .focused($textFocused)
-                        .onSubmit { viewModel.sendText() }
+                        .onSubmit { viewModel.submitText() }
+                    #endif
                 } else {
                     restingField(
                         text: viewModel.textDraft,
@@ -292,11 +310,13 @@ struct RemoteBrowserControlDock: View {
                         truncation: .tail
                     ) {
                         isEditingText = true
+                        #if !os(iOS)
                         textFocused = true
+                        #endif
                     }
                 }
             }
-            GoatSecondaryButton("Send", isDisabled: viewModel.textDraft.isEmpty) { viewModel.sendText() }
+            GoatSecondaryButton(t(.send), isDisabled: viewModel.textDraft.isEmpty) { viewModel.sendText() }
                 .fixedSize()
         }
         .onChange(of: textFocused) { _, focused in

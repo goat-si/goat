@@ -9,11 +9,19 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
 
     let bridge: any NativeClientBridgeProtocol
     let machineStore: NativePairedMachineStore
+    let machinePins: MachinePinStore
+    let approvalKey: any QrApprovalSigningKeyProvider
+    let socketKeys = SocketKeyBook()
+    /// Replaced by tests only, before the client connects.
+    var secretSealing: any SecretSealing = RustSecretSealing()
+    var secretSigner: any SecretApprovalSigning
     let identity: GoatAppIdentity
     let frames: LiveGoatCoreClientFrames
     let historyPages = ThreadHistoryPageStore()
     let fileTreeCache = LiveFileTreeCache()
     let presenceAndPush = LivePresenceAndPushState()
+    /// Replaced by tests only, before the client connects.
+    var sealedPush: SealedPushProvisioner
     let phoneAlertCoordinator = PhoneAlertCoordinator()
     let hotShellStore: NativeHotShellSnapshotStore
     var cachedHotShellSnapshot: NativeHotShellSnapshot?
@@ -55,7 +63,14 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
 
     var pairedMachines: [String: PersistedPairedMachineRecord] = [:], machineOrder: [String] = []
     var activeMachineID: String?, socketIDByEnv: [String: String] = [:]
+    private let localCatalogMetadataProvider: (any LocalCatalogMetadataProvider)?
+    private let cutoverState: CutoverMigrationState
+    /// Serializes hydration retries. Never taken while `lock` is held.
+    private let machineHydrationRetryLock = NSLock()
+    private var machineHydrationPending = false
     var focusedThreadSurface: NativeClientSurface?
+    /// The thread as its screen asked for it. How it is reached can change while the screen is open.
+    var focusedThread: FocusedThreadRequest?
     let surfaceLock = NSLock()
     var socketGenerationByEnv: [String: UInt64] = [:], connectionStatusByEnv: [String: MachineConnectionStatus] = [:]
     var subscribedThreadsByEnv: [String: Set<String>] = [:]
@@ -140,29 +155,43 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     ) {
         self.bridge = bridge
         self.identity = identity
-        self.machineStore = machineStore ?? NativePairedMachineStore(accessGroup: identity.keychainAccessGroup)
+        self.sealedPush = .live(identity: identity)
+        let machineStore = machineStore ?? NativePairedMachineStore(accessGroup: identity.keychainAccessGroup)
+        self.machineStore = machineStore
+        self.machinePins = MachinePinStore(backend: machineStore.keychainBackend, accessGroup: identity.keychainAccessGroup)
+        let approvalKey = KeychainQrApprovalSigningKeyProvider(backend: machineStore.keychainBackend, accessGroup: identity.keychainAccessGroup)
+        self.approvalKey = approvalKey
+        self.secretSigner = OwnerCheckedApprovalSigner(key: approvalKey, owner: DeviceOwnerAuthorizer())
         self.hotShellStore = hotShellStore ?? (enableNetworkMonitor ? .liveDefault(bundleIdentifier: identity.bundleIdentifier) : .inMemory())
         let cursorStore = cardCursorStore ?? (enableNetworkMonitor ? .liveDefault(bundleIdentifier: identity.bundleIdentifier) : .inMemory())
         self.frames = LiveGoatCoreClientFrames(cardCursorStore: cursorStore)
         self.cachedHotShellSnapshot = self.hotShellStore.readSync()
+        if let saved = self.cachedHotShellSnapshot { self.frames.catalog.awaitSavedMachines(saved.machines.map(\.id)) }
         self.suspensionParticipant = NativeClientSuspensionParticipant(bridge: bridge)
         self.reconnectBaseDelaySeconds = max(0.01, reconnectBaseDelaySeconds)
         self.reconnectMaxDelaySeconds = max(self.reconnectBaseDelaySeconds, reconnectMaxDelaySeconds)
         self.botSettingsHostStatusWaitTimeoutNanoseconds = botSettingsHostStatusWaitTimeoutNanoseconds
         self.goatBotSelection = goatBotSelection
+        self.localCatalogMetadataProvider = localCatalogMetadataProvider
+        self.cutoverState = cutoverState
 
         let hydrated = CutoverMachineHydrator.hydrateIfNeeded(
             cutoverState: cutoverState, store: self.machineStore, localCatalogMetadataProvider: localCatalogMetadataProvider
         )
+        machineHydrationPending = hydrated.needsRetry
         for rec in hydrated.machines {
             pairedMachines[rec.environmentID] = rec; machineOrder.append(rec.environmentID)
             connectionStatusByEnv[rec.environmentID] = .offline
             frames.catalog.recordLocalNodeID(rec.environmentID, forTransport: rec.environmentID)
         }
+        historyPages.threadOnScreen = { [weak self] in self?.focusedThreadTarget()?.cacheScopedID }
         activeMachineID = hydrated.activeMachineID.flatMap { pairedMachines[$0] != nil ? $0 : nil } ?? machineOrder.first
         if let homeID = activeMachineID { _ = socketGovernor.setHomeEnvironmentID(homeID); bridge.syncSupervisorHomeHost(homeID) }
         socketGovernor.setTimerEvictionHandler { [weak self] evicted in self?.applyGovernorEvictions([evicted]) }
-        suspensionParticipant.setBackgroundStateChangedHandler { [weak self] bg in self?.socketGovernor.setBackgrounded(bg) }
+        suspensionParticipant.setBackgroundStateChangedHandler { [weak self] bg in
+            self?.socketGovernor.setBackgrounded(bg)
+            if !bg { self?.retryMachineHydrationOnForeground() }
+        }
         self.wakeToken = try? bridge.subscribeWake { [weak self] in self?.scheduleDrain() }
         wireFrameCallbacks()
         let accessGroup = self.identity.keychainAccessGroup, keychainBackend = self.machineStore.keychainBackend
@@ -172,9 +201,11 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     }
 
     private func wireFrameCallbacks() {
+        frames.inboxComputers = { [weak self] in self?.pairedInboxComputers() ?? [] }
         frames.onPhoneHello = { [weak self] envID, socketID in
             self?.handlePhoneHelloConnected(environmentID: envID, socketID: socketID)
             self?.scheduleOutboxDrainOnReconnect(environmentID: envID, socketID: socketID)
+            if self?.frames.supportsPushSeal(for: envID) == true { self?.syncPendingPushRegistrations() }
         }
         frames.onPushCapabilityAdvertised = { [weak self] envID, socketID in self?.sendPushCoalesceIfSupported(environmentID: envID, socketID: socketID) }
         frames.onInboundActivity = { [weak self] envID in self?.socketGovernor.touchDirectActivity(environmentID: envID) }
@@ -184,6 +215,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         frames.onOfflineSummaryInvalidated = { [weak self] in self?.lock.withLock { self?.invalidateOfflineShellSummaryLocked() } }
         frames.shouldNotifyCardThreadChanged = { [weak self] envID, rawID in self?.isThreadObservedForCardNotifications(environmentID: envID, rawThreadID: rawID) ?? false }
         frames.onThreadChanged = { [weak self] envID, rawID in self?.notifyThreadChanged(environmentID: envID, rawThreadID: rawID) }
+        frames.botSettings.runtimeStore.onReasoningStarted = { [weak self] envID, rawID in self?.notifyThreadChanged(environmentID: envID, rawThreadID: rawID) }
         frames.onCardsCaughtUp = { [weak self] envID in
             guard let self else { return }
             let notify = self.lock.withLock { () -> Bool in
@@ -199,6 +231,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             self?.notifyTerminalsChanged()
         }
         frames.onPushTargetUpdated = { [weak self] envID, target in self?.handlePushTargetAdvertised(environmentID: envID, target: target) }
+        frames.onPushSealKey = { [weak self] envID, sockID, answer in self?.handlePushSealKeyAnswer(environmentID: envID, socketID: sockID, answer: answer) }
         frames.onNotificationDismissed = { [weak self] envID, sockID, ev in self?.handleNotificationDismissedFrame(environmentID: envID, socketID: sockID, event: ev) }
         frames.onPhoneAlert = { [weak self] envID, sockID, ev in self?.handlePhoneAlertFrame(environmentID: envID, socketID: sockID, event: ev) }
         frames.onTemporaryWebSessionAlert = { [weak self] envID, alert in self?.handleTemporaryWebSessionAlertFrame(environmentID: envID, alert: alert) }
@@ -231,7 +264,65 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
 
     public func ffiMetricsSnapshot() -> FfiBoundaryMetricsSnapshot { bridge.metricsSnapshot() }
 
+    // MARK: - Saved computers after a failed Keychain read (RN `catalog-store.ts:469-545`)
+
+    /// The Keychain has not answered yet, so the saved computers are unknown. The list being empty does not mean none are saved.
+    public var hasPendingHydrationRetry: Bool { lock.withLock { machineHydrationPending } }
+
+    /// False until the saved computers were read once. Writing the list before that would replace them.
+    public var canPersistMachineCatalog: Bool { !hasPendingHydrationRetry }
+
+    /// Reads the saved computers again when an earlier read failed. Computers paired in the meantime are kept and saved
+    /// together with them. Returns true when this call restored the list.
+    @discardableResult
+    func retryMachineHydrationIfNeeded() -> Bool {
+        guard hasPendingHydrationRetry else { return false }
+        let pairedMeanwhile: Bool? = machineHydrationRetryLock.withLock {
+            guard hasPendingHydrationRetry else { return nil }
+            let hydrated = CutoverMachineHydrator.hydrateIfNeeded(
+                cutoverState: cutoverState, store: machineStore, localCatalogMetadataProvider: localCatalogMetadataProvider
+            )
+            return hydrated.needsRetry ? nil : adoptHydratedMachines(hydrated)
+        }
+        guard let pairedMeanwhile else { return false }
+        if pairedMeanwhile { persistMachinesSnapshot() }
+        notifyWorkspaceChangedCoalesced(urgent: true)
+        return true
+    }
+
+    /// Returns true when computers were paired before the saved ones could be read.
+    private func adoptHydratedMachines(_ hydrated: CutoverHydrationResult) -> Bool {
+        let (added, pairedMeanwhile) = lock.withLock { () -> ([String], Bool) in
+            let newer = machineOrder
+            let newerNodeIDs = Set(newer.compactMap { pairedMachines[$0]?.nodeID })
+            let saved = hydrated.machines.filter { pairedMachines[$0.environmentID] == nil && !newerNodeIDs.contains($0.nodeID) }
+            for rec in saved {
+                pairedMachines[rec.environmentID] = rec
+                connectionStatusByEnv[rec.environmentID] = .offline
+            }
+            machineOrder = saved.map(\.environmentID) + newer
+            if activeMachineID == nil {
+                activeMachineID = hydrated.activeMachineID.flatMap { pairedMachines[$0] != nil ? $0 : nil } ?? machineOrder.first
+            }
+            machineHydrationPending = false
+            invalidateOfflineShellSummaryLocked()
+            workspaceStateGeneration &+= 1
+            return (saved.map(\.environmentID), !newer.isEmpty)
+        }
+        for id in added { frames.catalog.recordLocalNodeID(id, forTransport: id) }
+        return pairedMeanwhile
+    }
+
+    private func retryMachineHydrationOnForeground() {
+        guard hasPendingHydrationRetry else { return }
+        reconnectQueue.async { [weak self] in
+            guard let self, self.retryMachineHydrationIfNeeded() else { return }
+            self.connectMachinesWithStagger(self.governedHomeMachineForAutoConnect(), immediateWaveSize: 1)
+        }
+    }
+
     public func loadWorkspaceSnapshot() async throws -> WorkspaceSnapshot {
+        retryMachineHydrationIfNeeded()
         surfaceLock.withLock {
             let surface = focusedThreadSurface ?? .workspace
             bridge.setActiveSurface(surface)

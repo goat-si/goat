@@ -94,7 +94,14 @@ impl Goat2PhoneAdapter {
             .sidecar
             .observe_background_with_identity(target)
             .await
-            .map_err(|_| sidecar_refused(method, "foreground_app_unknown"))?;
+            .map_err(|err| match err {
+                PhoneError::PolicyDenied { code, .. }
+                    if crate::ios_diagnostics::is_ddi_not_mounted_code(&code) =>
+                {
+                    sidecar_refused(method, &code)
+                }
+                _ => sidecar_refused(method, "foreground_app_unknown"),
+            })?;
         if obs.verdict != CommandVerdict::Confirmed {
             let code = obs
                 .error_code
@@ -194,6 +201,12 @@ impl Goat2PhoneAdapter {
         let curtain_before = self.privacy_curtain.snapshot(device_id);
         if curtain_before.active {
             return sidecar_refused(method, "privacy_curtain_active");
+        }
+        if target_bundle_id
+            .as_deref()
+            .is_some_and(|b| !b.trim().is_empty() && !crate::guards::is_exact_bundle_id(b))
+        {
+            return sidecar_refused(method, "invalid_argument");
         }
         if let Some(bundle) = target_bundle_id
             .as_deref()

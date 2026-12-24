@@ -17,6 +17,7 @@ use super::manifest::{
     render_slack_manifest_yaml,
 };
 use super::messages::{OutboundMessage, deliver_outbound, list_channels};
+use super::ops_agent::{AGENT_METHODS, dispatch_agent};
 use super::params::{
     Params, customize, opt_ms, opt_records, opt_str, reply_address, req_str, seq, strings,
     take_token,
@@ -24,7 +25,6 @@ use super::params::{
 use super::rate_limit::RateLimiter;
 use super::routing::RoutingConfig;
 use super::sidecar::{Sidecar, SidecarOptions};
-use super::streams::StreamRegistry;
 use super::tools::{SLACK_TOOL_METHODS, dispatch as dispatch_tool};
 use super::transport::{Connection, Runtime};
 use super::web_api::{ApiCtx, auth_test, connections_open};
@@ -62,14 +62,13 @@ impl Runtime {
                 let settled = self.settle_handoff(&id, ok, opt_str(&params, "reason"));
                 Ok(json!({ "settled": settled }))
             }
-            "slack/set_status" => self.set_status(&params).await,
-            "slack/set_suggested_prompts" => self.set_suggested_prompts(&params).await,
-            "slack/rename_session" => self.rename_session(&params).await,
-            "slack/react" => self.react(&params).await,
-            "slack/stream_start" => self.stream_start(&params).await,
-            "slack/stream_append" => self.stream_append(&params).await,
-            "slack/stream_stop" => self.stream_stop(&params).await,
-            "slack/update_message" => self.update_message(&params).await,
+            method if AGENT_METHODS.contains(&method) => {
+                let lease = || {
+                    let (ctx, entry) = self.leased(&params)?;
+                    Ok((ctx, entry.streams.clone()))
+                };
+                dispatch_agent(&lease, method, &params).await
+            }
             "slack/list_channels" => self.list_channels(&mut params).await,
             "slack/download_file" => self.download_file(&params).await,
             "slack/manifest" => manifest(&params),
@@ -176,7 +175,7 @@ impl Runtime {
         let sidecar = Sidecar::new(options, self.http.clone(), self.hooks(&connection_id));
         let entry = Arc::new(Connection {
             sidecar: sidecar.clone(),
-            streams: std::sync::Mutex::new(StreamRegistry::default()),
+            streams: Arc::default(),
             post_lock: tokio::sync::Mutex::new(()),
         });
         self.connections()

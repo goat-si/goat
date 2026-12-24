@@ -1,4 +1,5 @@
 //! Redaction for observed page data and screenshot decisions.
+use super::dynamic_secrets::DynamicSecretRedactor;
 use goat2_host_secrets::redact::{self, FieldAttributes};
 use serde_json::{Value, json};
 
@@ -128,40 +129,81 @@ pub(crate) struct FieldDescriptor {
 }
 
 pub(crate) fn contains_luhn_card_number(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    for start in 0..bytes.len() {
-        if !bytes[start].is_ascii_digit()
-            || (start > 0 && (bytes[start - 1].is_ascii_digit() || bytes[start - 1] == b'-'))
-        {
+    (0..s.len()).any(|start| card_number_end(s.as_bytes(), start).is_some())
+}
+/// The end of the longest run of 13 to 19 digits from start that passes the Luhn check, spaces and dashes
+/// inside it aside.
+fn card_number_end(bytes: &[u8], start: usize) -> Option<usize> {
+    if !bytes[start].is_ascii_digit()
+        || (start > 0 && (bytes[start - 1].is_ascii_digit() || bytes[start - 1] == b'-'))
+    {
+        return None;
+    }
+    let mut digits = Vec::new();
+    let mut end = None;
+    for (at, &b) in bytes.iter().enumerate().skip(start) {
+        if b == b' ' || b == b'-' {
             continue;
         }
-        let mut digits = Vec::new();
-        for &b in &bytes[start..] {
-            if b.is_ascii_digit() {
-                digits.push(b - b'0');
-            } else if b != b' ' && b != b'-' {
-                break;
-            }
-            if digits.len() > 19 {
-                break;
-            }
-            if (13..=19).contains(&digits.len()) {
-                let sum: u32 = digits
-                    .iter()
-                    .rev()
-                    .enumerate()
-                    .map(|(i, d)| {
-                        let n = u32::from(*d) * if i % 2 == 1 { 2 } else { 1 };
-                        if n > 9 { n - 9 } else { n }
-                    })
-                    .sum();
-                if sum.is_multiple_of(10) && matches!(digits[0], 2..=6 | 9) {
-                    return true;
-                }
-            }
+        if !b.is_ascii_digit() || digits.len() == 19 {
+            break;
+        }
+        digits.push(b - b'0');
+        if digits.len() < 13 {
+            continue;
+        }
+        let sum: u32 = digits
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(i, d)| {
+                let n = u32::from(*d) * if i % 2 == 1 { 2 } else { 1 };
+                if n > 9 { n - 9 } else { n }
+            })
+            .sum();
+        if sum.is_multiple_of(10) && matches!(digits[0], 2..=6 | 9) {
+            end = Some(at + 1);
         }
     }
-    false
+    end
+}
+/// Byte ranges of the payment card numbers in s, in order and without overlaps. Each takes in the ASCII
+/// letters and digits glued to it, so neither the last digits of a number nor the rest of a token that holds
+/// one stays in view. Every byte is widened over once, however many numbers one token holds.
+fn card_number_spans(s: &str) -> Vec<(usize, usize)> {
+    let bytes = s.as_bytes();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for start in 0..bytes.len() {
+        let Some(end) = card_number_end(bytes, start) else {
+            continue;
+        };
+        let covered = spans.last().map_or(0, |last| last.1);
+        let mut end = end.max(covered);
+        while bytes.get(end).is_some_and(glued) {
+            end += 1;
+        }
+        let mut start = start;
+        while start > covered && glued(&bytes[start - 1]) {
+            start -= 1;
+        }
+        match spans.last_mut() {
+            Some(last) if start <= last.1 => last.1 = end,
+            _ => spans.push((start, end)),
+        }
+    }
+    spans
+}
+/// Replaces every payment card number in s and keeps the text around it.
+fn mask_card_numbers(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut from = 0;
+    for (start, end) in card_number_spans(s) {
+        out.push_str(&s[from..start]);
+        out.push_str("[REDACTED]");
+        from = end;
+    }
+    out.push_str(&s[from..]);
+    out
 }
 pub(crate) fn is_sensitive_field(d: &FieldDescriptor) -> bool {
     let t = d.type_.as_deref().unwrap_or("").to_ascii_lowercase();
@@ -219,6 +261,23 @@ pub(crate) fn is_sensitive_field(d: &FieldDescriptor) -> bool {
     }) || d.value.as_deref().is_some_and(contains_luhn_card_number)
 }
 pub(crate) fn redact_url(raw: &str) -> String {
+    rewrite_url(raw, None)
+}
+/// A query value without the known values it holds as written, decoded; None when it holds none, or when a
+/// static rule hides more of it. Writing the query anew spells a raw value in a way no searched form covers.
+fn hide_known(written: &str, redactor: Option<&DynamicSecretRedactor>) -> Option<String> {
+    let cut = redactor?.redact_forms(written);
+    if cut == written || redact::redact_text(written) != written {
+        return None;
+    }
+    let pair = format!("v={cut}");
+    url::form_urlencoded::parse(pair.as_bytes())
+        .next()
+        .map(|(_, value)| value.into_owned())
+}
+/// [redact_url], where redactor's values are matched in the query values as the page wrote them. Which
+/// parameters are secret is decided from their own names first.
+fn rewrite_url(raw: &str, redactor: Option<&DynamicSecretRedactor>) -> String {
     if raw.to_ascii_lowercase().starts_with("data:") {
         return "data:,…".into();
     }
@@ -231,9 +290,17 @@ pub(crate) fn redact_url(raw: &str) -> String {
     };
     let _ = u.set_username("");
     let _ = u.set_password(None);
+    let written: Vec<&str> = raw
+        .split('#')
+        .next()
+        .and_then(|address| address.split_once('?'))
+        .map(|(_, query)| query.split('&').filter(|pair| !pair.is_empty()).collect())
+        .unwrap_or_default();
+    let written = |at: usize| written.get(at).and_then(|pair| pair.split_once('='));
     let pairs: Vec<(String, String)> = u
         .query_pairs()
-        .map(|(k, v)| {
+        .enumerate()
+        .map(|(at, (k, v))| {
             let key = k.to_lowercase();
             let secret = redact::is_secret_name(&key)
                 || [
@@ -254,7 +321,9 @@ pub(crate) fn redact_url(raw: &str) -> String {
                 if secret {
                     "[REDACTED]".into()
                 } else {
-                    v.into_owned()
+                    written(at)
+                        .and_then(|(_, value)| hide_known(value, redactor))
+                        .unwrap_or_else(|| v.into_owned())
                 },
             )
         })
@@ -268,6 +337,20 @@ pub(crate) fn redact_url(raw: &str) -> String {
     }
     redact::redact_text(u.as_str())
 }
+/// First host labels of sign-in, identity, payment and credential pages: the one list for omitted
+/// subframes and for origins whose closed shadow roots and file choosers stay out of reach.
+const SENSITIVE_HOST_LABELS: &[&str] = &[
+    "account", "accounts", "auth", "billing", "card", "cert", "checkout", "id", "identity", "idp",
+    "login", "oauth", "passkey", "pay", "payment", "payments", "pg", "signin", "sso", "vault",
+];
+/// Whether the first label of host names a sign-in, payment or credential page.
+pub(crate) fn has_sensitive_host_label(host: &str) -> bool {
+    host.split('.').next().is_some_and(|first| {
+        SENSITIVE_HOST_LABELS
+            .iter()
+            .any(|label| first.eq_ignore_ascii_case(label))
+    })
+}
 pub(crate) fn is_sensitive_subframe_url(raw: &str) -> bool {
     let Ok(url) = url::Url::parse(raw) else {
         return false;
@@ -278,12 +361,7 @@ pub(crate) fn is_sensitive_subframe_url(raw: &str) -> bool {
     let Some(host) = url.host_str() else {
         return false;
     };
-    let first = host.split('.').next().unwrap_or("");
-    [
-        "auth", "login", "signin", "sso", "oauth", "account", "accounts", "id", "checkout", "pay",
-        "billing", "vault",
-    ]
-    .contains(&first)
+    has_sensitive_host_label(host)
         || goat2_host_secrets::blocked_hosts::is_blocked_host(host).is_some()
 }
 /// Fixed 8-bullet mask replacing password bullet runs in AX trees and observed text so password
@@ -398,11 +476,63 @@ pub(crate) fn redact_ax_tree_passwords(ax_tree: &mut Value) {
 }
 
 pub(crate) fn redact_observed_text(raw: &str) -> String {
+    redact_observed_with(raw, None)
+}
+/// [redact_observed_text] with the tab's known values.
+pub(crate) fn redact_observed_with(raw: &str, redactor: Option<&DynamicSecretRedactor>) -> String {
+    redact_layers(raw, redactor, &|s| redact_static_text(s, redactor))
+}
+/// A page's URL as it may leave the host, with the tab's known values.
+pub(crate) fn redact_url_with(raw: &str, redactor: Option<&DynamicSecretRedactor>) -> String {
+    redact_layers(raw, redactor, &|s| rewrite_url(s, redactor))
+}
+/// The static rules, then the known values, then card numbers. The static rules cut card-like digits out of a
+/// token too, which would keep the rest of it from matching: known values with that many digits go first, and
+/// any other token such digits were cut from goes whole. Nothing else goes before the static rules, which read
+/// parameter names and token prefixes that a short known value may be part of.
+pub(crate) fn redact_layers(
+    raw: &str,
+    redactor: Option<&DynamicSecretRedactor>,
+    rules: &dyn Fn(&str) -> String,
+) -> String {
+    let raw = redactor.map_or_else(|| raw.to_owned(), |r| r.redact_long_digits(raw));
+    let mut text = rules(&raw);
+    if holds_card_digits(&raw) {
+        text = absorb_glued(&text);
+    }
+    if let Some(redactor) = redactor {
+        text = redactor.redact_text(&text);
+    }
+    mask_card_numbers(&text)
+}
+/// Whether a card rule, here or in the static rules, would cut digits out of raw.
+fn holds_card_digits(raw: &str) -> bool {
+    raw.split(|c: char| !(c.is_ascii_digit() || c == ' ' || c == '-'))
+        .filter(|run| run.bytes().filter(u8::is_ascii_digit).count() >= 13)
+        .any(|run| contains_luhn_card_number(run) || redact::redact_text(run) != run)
+}
+fn glued(b: &u8) -> bool {
+    b.is_ascii_alphanumeric() || *b == b'_'
+}
+/// Widens every redaction mark in text over the ASCII letters and digits glued to it.
+fn absorb_glued(text: &str) -> String {
+    const MARK: &str = "[REDACTED]";
+    let glued = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut parts = text.split(MARK);
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        out.truncate(out.trim_end_matches(glued).len());
+        out.push_str(MARK);
+        out.push_str(part.trim_start_matches(glued));
+    }
+    out
+}
+/// The static rules without card numbers: password bullets, URLs and known secret formats.
+///
+/// Known values in a URL's query are matched as written ([rewrite_url]).
+fn redact_static_text(raw: &str, redactor: Option<&DynamicSecretRedactor>) -> String {
     let bullet_masked = mask_password_bullets(raw);
     let raw = bullet_masked.as_str();
-    if contains_luhn_card_number(raw) {
-        return "[REDACTED]".into();
-    }
     let mut out = String::new();
     for part in raw.split_inclusive(char::is_whitespace) {
         if let Some(sep) = part.find("://") {
@@ -417,7 +547,7 @@ pub(crate) fn redact_observed_text(raw: &str) -> String {
                 })
                 .map_or(part.len(), |i| sep + 3 + i);
             out.push_str(&part[..start]);
-            out.push_str(&redact_url(&part[start..end]));
+            out.push_str(&rewrite_url(&part[start..end], redactor));
             out.push_str(&part[end..]);
         } else if part.to_ascii_lowercase().starts_with("data:") {
             out.push_str(&redact_url(part.trim_end()));
@@ -428,26 +558,30 @@ pub(crate) fn redact_observed_text(raw: &str) -> String {
     }
     redact::redact_text(&out)
 }
-/// Answers how many values past the depth cap were replaced by `"[max-depth]"`.
-pub(crate) fn redact_unknown_value(value: &mut Value) -> usize {
-    fn walk(v: &mut Value, depth: usize, cut: &mut usize) {
+/// Redacts every string and key of a page value as [redact_observed_with] does text, and the numbers the
+/// redactor knows. Answers how many values past the depth cap were replaced by `"[max-depth]"`.
+pub(crate) fn redact_unknown_value(
+    value: &mut Value,
+    redactor: Option<&DynamicSecretRedactor>,
+) -> usize {
+    fn walk(v: &mut Value, depth: usize, cut: &mut usize, redact: &dyn Fn(&str) -> String) {
         if depth > 16 {
             *v = json!("[max-depth]");
             *cut += 1;
             return;
         }
         match v {
-            Value::String(s) => *s = redact_observed_text(s),
+            Value::String(s) => *s = redact(s),
             Value::Array(a) => {
                 for v in a {
-                    walk(v, depth + 1, cut);
+                    walk(v, depth + 1, cut, redact);
                 }
             }
             Value::Object(m) => {
                 let old = std::mem::take(m);
                 for (k, mut v) in old {
-                    walk(&mut v, depth + 1, cut);
-                    let key = redact_observed_text(&k);
+                    walk(&mut v, depth + 1, cut, redact);
+                    let key = redact(&k);
                     let mut target = key.clone();
                     let mut i = 2;
                     while m.contains_key(&target) {
@@ -461,7 +595,10 @@ pub(crate) fn redact_unknown_value(value: &mut Value) -> usize {
         }
     }
     let mut cut = 0;
-    walk(value, 0, &mut cut);
+    walk(value, 0, &mut cut, &|s| redact_observed_with(s, redactor));
+    if let Some(redactor) = redactor {
+        redactor.redact_value(value);
+    }
     cut
 }
 

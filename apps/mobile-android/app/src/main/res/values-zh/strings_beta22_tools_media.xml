@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Beta .22 lane A6: running tool rows and generated media cards (texts from RN and web translations). -->
+<resources>
+    <string name="b22_tools_view_live">查看实时画面</string>
+    <string name="b22_tools_open_live_view">打开实时视图</string>
+    <string name="b22_tools_step_running">运行中</string>
+    <string name="b22_tools_step_generic">执行浏览器步骤</string>
+    <string name="b22_tools_step_label">%1$s · %2$s</string>
+    <string name="b22_tools_step_claiming_control">正在请求控制</string>
+    <string name="b22_tools_step_clicking">正在点击</string>
+    <string name="b22_tools_step_filling">正在填写表单</string>
+    <string name="b22_tools_step_focusing">正在聚焦</string>
+    <string name="b22_tools_step_navigating">正在导航</string>
+    <string name="b22_tools_step_observing">正在观察</string>
+    <string name="b22_tools_step_opening_app">正在打开应用</string>
+    <string name="b22_tools_step_pressing_key">正在按键</string>
+    <string name="b22_tools_step_reading">正在读取</string>
+    <string name="b22_tools_step_reloading">正在刷新</string>
+    <string name="b22_tools_step_scrolling">正在滚动</string>
+    <string name="b22_tools_step_swiping">正在滑动</string>
+    <string name="b22_tools_step_tapping">正在轻点</string>
+    <string name="b22_tools_step_typing">正在输入</string>
+    <string name="b22_tools_step_waiting">正在等待</string>
+    <string name="b22_tools_media_failed">生成失败</string>
+    <string name="b22_tools_media_interrupted">生成已中断</string>
+    <string name="b22_tools_media_generating_video">正在生成视频…</string>
+    <string name="b22_tools_media_editing_image">正在编辑图像…</string>
+    <string name="b22_tools_media_generating_image">正在生成图像…</string>
+    <string name="b22_tools_media_generated_video">已生成视频</string>
+    <string name="b22_tools_media_edited_image">已编辑图像</string>
+    <string name="b22_tools_media_generated_image">已生成图像</string>
+    <string name="b22_tools_media_ref_one">1 张参考图</string>
+    <string name="b22_tools_media_refs">%1$d 张参考图</string>
+    <string name="b22_tools_media_keyframe_one">1 个关键帧</string>
+    <string name="b22_tools_media_keyframes">%1$d 个关键帧</string>
+    <string name="b22_tools_media_audio">音频</string>
+    <string name="b22_tools_media_alpha">透明</string>
+    <string name="b22_tools_media_loading">正在加载图片…</string>
+    <string name="b22_tools_media_unavailable">预览不可用</string>
+    <string name="b22_tools_media_retry">重试</string>
+</resources>

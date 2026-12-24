@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Beta .22 lane A6: running tool rows and generated media cards (texts from RN and web translations). -->
+<resources>
+    <string name="b22_tools_view_live">ライブで見る</string>
+    <string name="b22_tools_open_live_view">ライブビューを開く</string>
+    <string name="b22_tools_step_running">実行中</string>
+    <string name="b22_tools_step_generic">ブラウザ操作を実行</string>
+    <string name="b22_tools_step_label">%1$s · %2$s</string>
+    <string name="b22_tools_step_claiming_control">制御を取得中</string>
+    <string name="b22_tools_step_clicking">クリック中</string>
+    <string name="b22_tools_step_filling">フォーム入力中</string>
+    <string name="b22_tools_step_focusing">フォーカス中</string>
+    <string name="b22_tools_step_navigating">移動中</string>
+    <string name="b22_tools_step_observing">画面確認中</string>
+    <string name="b22_tools_step_opening_app">アプリを起動中</string>
+    <string name="b22_tools_step_pressing_key">キー操作中</string>
+    <string name="b22_tools_step_reading">読み取り中</string>
+    <string name="b22_tools_step_reloading">再読み込み中</string>
+    <string name="b22_tools_step_scrolling">スクロール中</string>
+    <string name="b22_tools_step_swiping">スワイプ中</string>
+    <string name="b22_tools_step_tapping">タップ中</string>
+    <string name="b22_tools_step_typing">入力中</string>
+    <string name="b22_tools_step_waiting">待機中</string>
+    <string name="b22_tools_media_failed">生成に失敗しました</string>
+    <string name="b22_tools_media_interrupted">生成を中断しました</string>
+    <string name="b22_tools_media_generating_video">動画を生成中…</string>
+    <string name="b22_tools_media_editing_image">画像を編集中…</string>
+    <string name="b22_tools_media_generating_image">画像を生成中…</string>
+    <string name="b22_tools_media_generated_video">生成動画</string>
+    <string name="b22_tools_media_edited_image">編集済み画像</string>
+    <string name="b22_tools_media_generated_image">生成画像</string>
+    <string name="b22_tools_media_ref_one">参照 1件</string>
+    <string name="b22_tools_media_refs">参照 %1$d件</string>
+    <string name="b22_tools_media_keyframe_one">キーフレーム 1件</string>
+    <string name="b22_tools_media_keyframes">キーフレーム %1$d件</string>
+    <string name="b22_tools_media_audio">音声</string>
+    <string name="b22_tools_media_alpha">透過</string>
+    <string name="b22_tools_media_loading">画像を読み込み中…</string>
+    <string name="b22_tools_media_unavailable">プレビューを利用できません</string>
+    <string name="b22_tools_media_retry">再試行</string>
+</resources>

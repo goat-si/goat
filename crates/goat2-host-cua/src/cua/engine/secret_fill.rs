@@ -13,6 +13,7 @@
 //!   keystroke failure, timeout, or connection loss spends the ref (`Partial` / `Uncertain`).
 
 use super::*;
+use crate::cua::desktop::shot_delivery::capture_point;
 use goat2_contracts::SecretRequestFailureReason as SecretReason;
 use goat2_host_screen::secrets::{LoginDelivery, SecretRef, SecretRequestError, UseError};
 
@@ -147,6 +148,15 @@ fn resolve_element_token(
     obs?.index.resolve_element(&element).map(str::to_owned)
 }
 
+/// The picture a point was read from, when the caller names it.
+fn region_of(args: &Map<String, Value>) -> Option<&str> {
+    args.get("regionId").and_then(Value::as_str)
+}
+
+fn boxed_app(error: Box<crate::cua::screen_error::ScreenRunError>) -> Box<AppError> {
+    Box::new(app_error(&error))
+}
+
 fn resolve_target_spec(
     bound: &BoundWindow,
     obs: Option<&ScreenObservations>,
@@ -194,6 +204,7 @@ fn resolve_target_spec(
             let y = obj.get("y").and_then(Value::as_f64);
             match (x, y) {
                 (Some(x), Some(y)) if x.is_finite() && y.is_finite() => {
+                    let (x, y) = capture_point(bound, region_of(obj), (x, y)).map_err(boxed_app)?;
                     guard_map.insert("x".into(), json!(x));
                     guard_map.insert("y".into(), json!(y));
                     resolved = ResolvedSecretTarget::Point { x, y };
@@ -218,6 +229,8 @@ fn resolve_target_spec(
         let y = fallback_args.get("y").and_then(Value::as_f64);
         match (x, y) {
             (Some(x), Some(y)) if x.is_finite() && y.is_finite() => {
+                let (x, y) =
+                    capture_point(bound, region_of(fallback_args), (x, y)).map_err(boxed_app)?;
                 guard_map.insert("x".into(), json!(x));
                 guard_map.insert("y".into(), json!(y));
                 resolved = ResolvedSecretTarget::Point { x, y };
@@ -452,6 +465,10 @@ impl CuaAppEngine {
         self.refuse_window_yield(Some(window_id))?;
         let app_key_str = bundle_id.clone().unwrap_or_else(|| app.clone());
         self.approved(inner, ctx, &app_key_str).await?;
+        if let Some(key) = Self::bound_key(ctx) {
+            self.refuse_silent_freeze(inner, ctx, &key, "type_secret")
+                .await?;
+        }
         let delivery_mode = optional_delivery_mode(args_map);
         if delivery_mode.as_deref() == Some("foreground") {
             let run_key = (ctx.thread.clone(), ctx.run_id.clone());
@@ -466,6 +483,9 @@ impl CuaAppEngine {
                     "Request foreground approval with computer_use.request({ foreground: true }) first.",
                 ));
             }
+        }
+        for bound in inner.bound.values_mut().filter(|b| b.pid == pid) {
+            bound.frames_outdated = true;
         }
         self.activity_handle().touch_session(&ctx.thread);
         if window_id > 0

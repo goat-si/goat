@@ -89,7 +89,10 @@ enum GoatLinkMatcher {
         case .pullRequests: return .pullRequests
         case .pullRequest:
             guard let environmentId = p["environmentId"], let projectId = p["projectId"],
-                  let repository = p["repository"], let number = p["number"].flatMap(Int.init) else { return nil }
+                  let repository = p["repository"], let number = p["number"].flatMap(Int.init),
+                  // A repository may hold encoded slashes (GitLab groups), but never climb out of its place.
+                  !repository.split(whereSeparator: { $0 == "/" || $0 == "\\" }).contains(where: { $0 == ".." || $0 == "." })
+            else { return nil }
             return .pullRequest(environmentId: environmentId, projectId: projectId, repository: repository, number: number)
         case .goatBot:
             let cleanParam: (String?) -> String? = { raw in
@@ -106,7 +109,7 @@ enum GoatLinkMatcher {
                 ?? cleanParam(query["machineId"])
             return .goatBot(botId: botId, rosterEnvironmentId: envId)
         case .thread:
-            // `new/draft` links are rebuilt by `GoatDeepLink` before matching.
+            // `new/draft` links are rebuilt by `GoatDeepLink` before matching, and it takes a thread's `?prompt=` off first.
             return ref().map { .thread(.existing($0)) }
         case .newTaskProject: return .newTaskProject(defaultMachine: query["defaultMachine"] == "1")
         case .newTaskEnvironment: return .newTaskEnvironment

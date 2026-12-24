@@ -86,7 +86,15 @@ export {
   createStreamingUtf8Decoder,
   decodeTerminalBinaryFrame,
   isTerminalBinaryFrame,
+  TERMINAL_SEQ_CAP,
   TERMINAL_WS_BINARY_CAP,
   type BinaryTerminalOutputFrame,
   type StreamingUtf8Decoder,
 } from "../terminalBinaryFrame.ts";
+export {
+  classifyTerminalPaste,
+  sanitizeTerminalPaste,
+  type PasteHazardKind,
+  type PasteHazardReport,
+} from "../terminalPasteHazard.ts";
+export { terminalPastePreview } from "../terminalPastePreview.ts";

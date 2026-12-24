@@ -25,7 +25,7 @@ public struct ThreadsEmptyState: Equatable, Sendable {
         case .pair: return GoatL10n.string(.adaptiveScanQrCode, locale: locale)
         case .retry: return GoatL10n.string(.actionRetry, locale: locale)
         case .newThread: return GoatL10n.string(.actionNewThread, locale: locale)
-        case .manageMachines: return "Change hub"
+        case .manageMachines: return GoatL10n.sourceText("Change hub", locale: locale)
         case nil: return nil
         }
     }
@@ -49,8 +49,8 @@ public struct ThreadsEmptyState: Equatable, Sendable {
     ) -> ThreadsEmptyState {
         if clientUnsupported {
             return ThreadsEmptyState(
-                title: "Client not supported",
-                detail: "Update GOAT Mobile or GOAT Desktop so both use a compatible version.",
+                title: GoatL10n.sourceText("Client not supported", locale: locale),
+                detail: GoatL10n.sourceText("Update GOAT Mobile or GOAT Desktop so both use a compatible version.", locale: locale),
                 action: .manageMachines,
                 showsSkeleton: false
             )
@@ -58,19 +58,17 @@ public struct ThreadsEmptyState: Equatable, Sendable {
         switch loadState {
         case .idle, .loading:
             return ThreadsEmptyState(
-                title: GoatL10n.isKoreanLocale(locale) ? GoatL10n.string(.commonLoading, locale: locale) : "Loading environments",
-                detail: "Checking saved environments on this device.",
+                title: GoatL10n.sourceText("Loading environments", locale: locale),
+                detail: GoatL10n.sourceText("Checking saved environments on this device.", locale: locale),
                 action: nil,
                 showsSkeleton: true
             )
         case .failed(let message):
             let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
             return ThreadsEmptyState(
-                title: GoatL10n.isKoreanLocale(locale) ? GoatL10n.string(.errorHostUnreachable, locale: locale) : "Environment unavailable",
+                title: GoatL10n.sourceText("Environment unavailable", locale: locale),
                 detail: trimmed.isEmpty
-                    ? (GoatL10n.isKoreanLocale(locale)
-                        ? GoatL10n.string(.errorCheckConnection, locale: locale)
-                        : "The saved environment is offline. Check the URL or start the environment, then retry.")
+                    ? GoatL10n.sourceText("The saved environment is offline. Check the URL or start the environment, then retry.", locale: locale)
                     : trimmed,
                 action: .retry,
                 showsSkeleton: false
@@ -88,19 +86,28 @@ public struct ThreadsEmptyState: Equatable, Sendable {
             // RN `isWorkspaceCatalogPending` (`home-empty-state.ts:91-99`): machines still connecting.
             if !hasReadyEnvironment && snapshot.machines.contains(where: { $0.status == .connecting }) {
                 return ThreadsEmptyState(
-                    title: GoatL10n.isKoreanLocale(locale) ? GoatL10n.string(.machinesConnecting, locale: locale) : "Connecting to environment",
-                    detail: "Loading projects and threads from the saved environment.",
+                    title: GoatL10n.sourceText("Connecting to environment", locale: locale),
+                    detail: GoatL10n.sourceText("Loading projects and threads from the saved environment.", locale: locale),
                     action: nil,
                     showsSkeleton: true
                 )
             }
             return ThreadsEmptyState(
                 title: GoatL10n.string(.threadsEmpty, locale: locale),
-                detail: "Start a thread and an agent gets to work on one of your machines.",
+                detail: GoatL10n.sourceText("Start a thread and an agent gets to work on one of your machines.", locale: locale),
                 action: hasReadyEnvironment ? .newThread : .retry,
                 showsSkeleton: false
             )
         }
+    }
+}
+
+extension ThreadsEmptyState {
+    static func mismatch(computer: String, side: HostProtocolMismatch, locale: Locale) -> ThreadsEmptyState {
+        ThreadsEmptyState(
+            title: side.title(computer: computer, locale: locale), detail: side.detail(computer: computer, locale: locale),
+            action: side == .updateComputer ? .manageMachines : nil, showsSkeleton: false
+        )
     }
 }
 
@@ -125,41 +132,41 @@ public struct ThreadsListEmptyState: Equatable, Sendable {
             if pagingFailed { return nil }
             if searchPending {
                 return ThreadsListEmptyState(
-                    title: GoatL10n.isKoreanLocale(locale) ? GoatL10n.string(.paletteSearchingMessages, locale: locale) : "Searching thread messages…",
-                    detail: "Looking for \"\(query)\" in messages.",
+                    title: GoatL10n.sourceText("Searching thread messages…", locale: locale),
+                    detail: GoatL10n.sourceText("Looking for \"\(query)\" in messages.", locale: locale),
                     offersNewThread: false
                 )
             }
             if searchFailed {
                 return ThreadsListEmptyState(
-                    title: GoatL10n.isKoreanLocale(locale) ? GoatL10n.string(.paletteSearchFailed, locale: locale) : "Search failed",
-                    detail: "Couldn't search messages for \"\(query)\". Change the search to try again.",
+                    title: GoatL10n.sourceText("Search failed", locale: locale),
+                    detail: GoatL10n.sourceText("Couldn't search messages for \"\(query)\". Change the search to try again.", locale: locale),
                     offersNewThread: false
                 )
             }
             return ThreadsListEmptyState(
-                title: GoatL10n.isKoreanLocale(locale) ? GoatL10n.string(.paletteNoResults, locale: locale) : "No results",
-                detail: "No threads matching \"\(query)\".",
+                title: GoatL10n.string(.paletteNoResults, locale: locale),
+                detail: GoatL10n.sourceText("No threads matching \"\(query)\".", locale: locale),
                 offersNewThread: false
             )
         }
         if let projectTitle {
             return ThreadsListEmptyState(
-                title: "No threads in \(projectTitle)",
-                detail: "Choose another project or create a new task.",
+                title: GoatL10n.sourceText("No threads in \(projectTitle)", locale: locale),
+                detail: GoatL10n.sourceText("Choose another project or create a new task.", locale: locale),
                 offersNewThread: false
             )
         }
         if let machineLabel {
             return ThreadsListEmptyState(
-                title: "No threads in \(machineLabel)",
-                detail: "Choose another environment or create a new task.",
+                title: GoatL10n.sourceText("No threads in \(machineLabel)", locale: locale),
+                detail: GoatL10n.sourceText("Choose another environment or create a new task.", locale: locale),
                 offersNewThread: false
             )
         }
         return ThreadsListEmptyState(
             title: GoatL10n.string(.threadsEmpty, locale: locale),
-            detail: "Start a thread and an agent gets to work on one of your machines.",
+            detail: GoatL10n.sourceText("Start a thread and an agent gets to work on one of your machines.", locale: locale),
             offersNewThread: true
         )
     }

@@ -239,9 +239,8 @@ final class LiveVoiceV2ParityTests: XCTestCase {
 
         // 6. Sequence gap triggers single resync request, then snapshot recovers cleanly.
         socket.emitText(#"{"v":2,"sessionId":"sess-v2-1","epoch":"ep-1","seq":8,"scopeRevision":1,"payload":{"kind":"phase","turnId":"t-2","input":"listening","output":"idle"}}"#)
-        await waitUntil { controller.needsResync }
+        await waitUntil { controller.needsResync && sentResync(socket, afterSeq: 5) }
         XCTAssertTrue(controller.needsResync)
-        XCTAssertTrue(socket.sentTexts.contains { $0.contains(#""kind":"resync""#) && $0.contains(#""afterSeq":5"#) })
 
         let snapshotFrame = """
         {
@@ -340,9 +339,12 @@ final class LiveVoiceV2ParityTests: XCTestCase {
         XCTAssertTrue(controller.isMuted)
         XCTAssertGreaterThanOrEqual(audio.pauseCount, 1)
 
-        // Background transition guarantees full terminal audio teardown and exits active capture.
+        // The background closes the microphone and keeps the call. Ending it tears the audio down.
         let teardownsBeforeBg = audio.teardownCount
         await controller.handleBackgroundTransition()
+        XCTAssertTrue(controller.phase.isActiveSession)
+        XCTAssertEqual(audio.teardownCount, teardownsBeforeBg)
+        await controller.endSession(reason: "background")
         XCTAssertEqual(controller.phase, .idle)
         XCTAssertGreaterThan(audio.teardownCount, teardownsBeforeBg)
         XCTAssertEqual(audio.lastTeardownReason, .enteredBackground)
@@ -368,9 +370,8 @@ final class LiveVoiceV2ParityTests: XCTestCase {
 
         // 1. Gap from initial seq 0 (seq == 2 arrives first) must trigger resync(afterSeq: 0).
         firstSocket.emitText(#"{"v":2,"sessionId":"sess-v2-1","epoch":"ep-1","seq":2,"scopeRevision":2,"payload":{"kind":"phase","turnId":"t-1","input":"listening","output":"thinking"}}"#)
-        await waitUntil { controller.needsResync }
+        await waitUntil { controller.needsResync && sentResync(firstSocket, afterSeq: 0) }
         XCTAssertTrue(controller.needsResync)
-        XCTAssertTrue(firstSocket.sentTexts.contains { $0.contains(#""kind":"resync""#) && $0.contains(#""afterSeq":0"#) })
 
         // Recover via snapshot at throughSeq=2, scopeRevision=2.
         firstSocket.emitText(#"{"v":2,"sessionId":"sess-v2-1","epoch":"ep-1","seq":2,"scopeRevision":2,"payload":{"kind":"snapshot","throughSeq":2,"activeSegments":[],"recentFinals":[],"jobs":[],"generations":[],"notices":[]}}"#)
@@ -378,7 +379,7 @@ final class LiveVoiceV2ParityTests: XCTestCase {
 
         // 2. Stale scopeRevision (1 < 2) must be ignored.
         firstSocket.emitText(#"{"v":2,"sessionId":"sess-v2-1","epoch":"ep-1","seq":3,"scopeRevision":1,"payload":{"kind":"phase","turnId":"t-1","input":"listening","output":"thinking"}}"#)
-        await waitUntil(maxYields: 16) { false }
+        for _ in 0..<16 { await Task.yield() }
         XCTAssertEqual(controller.lastSeq, 2)
         XCTAssertEqual(controller.phase, .listening)
 
@@ -891,10 +892,13 @@ final class LiveVoiceV2ParityTests: XCTestCase {
     }
 
     @MainActor
-    private func waitUntil(maxYields: Int = 256, _ condition: @MainActor () -> Bool) async {
-        for _ in 0..<maxYields where !condition() {
-            await Task.yield()
-        }
+    /// Bounded by time, so a busy machine cannot run out of turns before a frame is handled.
+    private func waitUntil(_ condition: @MainActor () -> Bool, line: UInt = #line) async {
+        await waitUntilPolled("the awaited session state", line: line) { condition() }
+    }
+
+    private func sentResync(_ socket: MockLiveVoiceSocketChannel, afterSeq: Int) -> Bool {
+        socket.sentTexts.contains { $0.contains(#""kind":"resync""#) && $0.contains(#""afterSeq":\#(afterSeq)"#) }
     }
 }
 

@@ -8,7 +8,7 @@ import { botAnswers } from "../bot-home/botChatText.ts";
 import { botDeliveredResultAt } from "../bot-home/BotLiveStatusFooter.tsx";
 import { BOT_RESULT_SEED_RANGES_KEPT, botResultWatermarkSeed, createBotResultWatermarks } from "./botNotifyDedup.ts";
 import { blankCard, item, line } from "./fakeHost.ts";
-import { MAX_LIVE_THREAD_LINES } from "./liveLineWindow.ts";
+import { MAX_LIVE_THREAD_LINES } from "@goat2/client";
 import { apply, emptyState, emptyThread, type HostState } from "./store.ts";
 import type { HostFrame, LogLine } from "./wire.ts";
 

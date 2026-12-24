@@ -16,10 +16,11 @@
 //!   ([crate::direct_cdp::process::sandbox_disabled]).
 
 use async_trait::async_trait;
-use goat2_contracts::ThreadId;
 use goat2_contracts::screen_relay::{
-    ScreenRelayThreadKey, ScreenTabOutcome, ScreenTabRef, ScreenTabRefusalReason, ScreenTabRequest,
+    ScreenRelayRequestId, ScreenRelayThreadKey, ScreenRelayValue, ScreenTabOutcome, ScreenTabRef,
+    ScreenTabRefusalReason, ScreenTabRequest,
 };
+use goat2_contracts::{EngineBackend, ThreadId};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;
@@ -53,6 +54,7 @@ mod config;
 mod discovery;
 mod fallback;
 mod lazy_install;
+mod listing;
 
 pub use self::client::HeadlessBrowser;
 use self::client::*;
@@ -61,7 +63,7 @@ pub use self::config::{HeadlessBrowserConfig, HeadlessReadiness};
 use self::discovery::has_playwright_chromium_in_dir;
 pub(crate) use self::discovery::playwright_chromium_in_env;
 pub use self::fallback::FallbackTabPort;
-pub(crate) use self::fallback::request_tab;
+pub(crate) use self::fallback::{append_tabs, listed_tabs, request_tab, tag_tabs};
 pub use self::lazy_install::BrowserInstallFn;
 use self::lazy_install::*;
 
@@ -69,6 +71,8 @@ use self::lazy_install::*;
 mod discovery_tests;
 #[cfg(test)]
 mod lazy_install_tests;
+#[cfg(test)]
+mod listing_tests;
 #[cfg(test)]
 mod scripted;
 #[cfg(test)]

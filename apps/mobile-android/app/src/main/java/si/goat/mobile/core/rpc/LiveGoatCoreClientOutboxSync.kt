@@ -1,16 +1,21 @@
 package si.goat.mobile.core.rpc
 
+import si.goat.mobile.core.ffi.NativeOutboxEntryRecord
+import si.goat.mobile.core.ffi.NativeOutboxKind
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import si.goat.mobile.core.auth.CoreActionResult
-import si.goat.mobile.core.ffi.DirectFleetBoardUsageUniFfi
 import si.goat.mobile.core.ffi.NativeClientBridge
-import si.goat.mobile.core.ffi.RustThreadBaselineStore
-import si.goat.mobile.core.ffi.UniFFINativeClientBridge
+import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
@@ -18,7 +23,7 @@ import si.goat.mobile.features.bots.string
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
-import si.goat.mobile.features.threads.ThreadRunBoundary
+import si.goat.mobile.features.threads.detail.ThreadOpenStore
 
 /**
  * Thread page loading, send-first Rust outbox dispatch, and hot-shell cache painting extracted from [LiveGoatCoreClientRuntime] to keep every Kotlin file <= 600 lines.
@@ -35,91 +40,56 @@ internal class LiveGoatCoreClientOutboxSync(
     private val isAttachedSocketCurrent: (String, String) -> Boolean = { envId, _ -> isConnected(envId) },
     private val resolveRouteTarget: (String?) -> LiveGoatCoreClientRuntime.ResolvedRouteTarget?,
     private val activeEnvironmentIdProvider: () -> String?,
-    private val resolveTransportAndMachine: (String?) -> Pair<String?, JSONObject?>,
+    internal val resolveTransportAndMachine: (String?) -> Pair<String?, JSONObject?>,
     private val monotonicOutboxGeneration: (String, Long) -> Long,
     private val performCanonicalRpc: suspend (String?, String, JSONObject, String?) -> CoreValueResult<String>,
     private val clockMs: () -> Long,
+    private val scope: CoroutineScope,
 ) {
-    private val oldestSeqByThread = ConcurrentHashMap<String, Long>()
-    private val hasMoreHistoryByThread = ConcurrentHashMap<String, Boolean>()
-    private val loadingOlderThreads = ConcurrentHashMap.newKeySet<String>()
-    private val baselineOnlyThreads = ConcurrentHashMap.newKeySet<String>()
+    /** Threads that show a saved page the computer has not confirmed: its oldest line, and whether older ones exist. */
+    private val savedWindows = ConcurrentHashMap<String, SavedWindow>()
+    private class SavedWindow(val oldestSeq: Long?, val hasMore: Boolean, val itemIds: Set<String>)
+    private val pages = LiveThreadPageCache(bridge)
+    private val coverage = frames.coverage
+    internal val openLoader = LiveThreadOpenLoader(this, pages, coverage, clockMs)
+    private val savedPageLock = Any()
+    /** Held while rows and the place they begin at change together. Taken after [savedPageLock] and before the lock of [coverage]. */
+    internal val pageLock = Any()
+    internal val older = LiveThreadOlderPages(this, frames, threadFlows, oldestLoadedSeqByThread, ::defaultThreadSnapshot, ::transportAndMachineOf, clockMs)
 
+    internal val notices = LiveGoatCoreClientOutboxNotices()
+    internal val uploads = OutboxUploads(bridge, clockMs)
+    private val answerRetry = SavedAnswerRetry()
+    /** Requests that were sent and not confirmed. A Resend clears their error, so the outbox alone does not tell. */
+    internal val triedRequestIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     internal val readPageFullParseCount = AtomicLong(0L)
     @Volatile internal var onEnsureRemoteProviders: ((String, JSONObject) -> Unit)? = null
     @Volatile internal var attachmentUploader: ((String) -> si.goat.mobile.core.media.LiveAttachmentUpload)? = null
     @Volatile internal var onAttachmentBoundToLogicalEnv: ((String, String, String, String) -> Unit)? = null
     @Volatile internal var appStorageDirsProvider: () -> List<java.io.File> = { emptyList() }
+    @Volatile internal var onDeliveryRound: ((LiveGoatCoreClientRuntime.AttachedSocket) -> Unit)? = null
 
-    @Volatile private var baselineSurfacesOverride: LiveGoatCoreClientSurfaces? = null
-    @Volatile private var cachedDirectBaselineStore: RustThreadBaselineStore? = null
-    @Volatile private var cachedBridgeBaselineSurfaces: LiveGoatCoreClientSurfaces? = null
-
-    internal fun attachBaselineSurfaces(surfaces: LiveGoatCoreClientSurfaces?) {
-        baselineSurfacesOverride = surfaces
-    }
-
-    private fun resolveBridgeBaselineSurfaces(): LiveGoatCoreClientSurfaces? {
-        baselineSurfacesOverride?.let { return it }
-        cachedBridgeBaselineSurfaces?.let { return it }
-        val uniBridge = bridge as? UniFFINativeClientBridge ?: return null
-        val backend = runCatching { uniBridge.conversationCacheBackend }.getOrNull() ?: return null
-        return LiveGoatCoreClientSurfaces().apply {
-            attachRustConversationCacheForTest(backend)
-        }.also { cachedBridgeBaselineSurfaces = it }
-    }
-
-    private fun resolveDirectBaselineStore(): RustThreadBaselineStore? {
-        DirectFleetBoardUsageUniFfi.threadBaselineStoreFactoryOverride?.let { return it(bridge) }
-        return cachedDirectBaselineStore
-            ?: DirectFleetBoardUsageUniFfi.createThreadBaselineStore(bridge)?.also { cachedDirectBaselineStore = it }
-    }
-
-    private fun loadCachedThreadBaseline(environmentId: String, threadId: String): Pair<ParsedThreadPage, String?>? {
-        baselineSurfacesOverride?.let { surfaces ->
-            val record = runCatching { surfaces.loadThreadBaseline(environmentId, threadId, required = true) }.getOrNull()
-                ?: return null
-            val raw = record.baseline.toString(Charsets.UTF_8)
-            if (raw.isBlank()) return null
-            val page = runCatching { LiveGoatCoreClientProjections.parseThreadPage(raw) }.getOrNull() ?: return null
-            return page to raw
-        }
-        resolveDirectBaselineStore()?.let { store ->
-            val (_, raw) = runCatching { store.loadThreadBaselineJson(environmentId, threadId, required = true) }.getOrNull()
-                ?: return null
-            val page = runCatching { LiveGoatCoreClientProjections.parseThreadPage(raw) }.getOrNull() ?: return null
-            return page to raw
-        }
-        val surfaces = resolveBridgeBaselineSurfaces() ?: return null
-        val page = runCatching { surfaces.loadThreadBaselinePage(environmentId, threadId, required = true) }.getOrNull()
-            ?: return null
-        return page to null
-    }
-
-    private fun saveCachedThreadBaseline(
-        environmentId: String,
-        threadId: String,
-        seq: Long,
-        rawPageJson: String,
-    ) {
-        if (environmentId.isBlank() || threadId.isBlank() || seq < 0L || rawPageJson.isBlank()) return
-        baselineSurfacesOverride?.let { surfaces ->
-            runCatching { surfaces.saveThreadBaselineJson(environmentId, threadId, seq, rawPageJson, essential = false) }
-            return
-        }
-        resolveDirectBaselineStore()?.let { store ->
-            runCatching { store.saveThreadBaselineJson(environmentId, threadId, seq, rawPageJson, essential = false) }
-            return
-        }
-        resolveBridgeBaselineSurfaces()?.let { surfaces ->
-            runCatching { surfaces.saveThreadBaselineJson(environmentId, threadId, seq, rawPageJson, essential = false) }
-        }
-    }
+    internal fun attachBaselineSurfaces(surfaces: LiveGoatCoreClientSurfaces?) = pages.attachSurfaces(surfaces)
 
     fun evictThread(scopedThreadId: String) {
-        oldestSeqByThread.remove(scopedThreadId)
-        hasMoreHistoryByThread.remove(scopedThreadId)
-        baselineOnlyThreads.remove(scopedThreadId)
+        older.forget(scopedThreadId)
+        savedWindows.remove(scopedThreadId)
+        coverage.forget(scopedThreadId)
+        ThreadOpenStore.forget(scopedThreadId)
+    }
+
+    /** The computer starts the log anew and sends it from the newest window on. Nothing known about the old one counts. */
+    fun startOver(scopedThreadId: String) = synchronized(pageLock) {
+        older.startOver(scopedThreadId)
+        oldestLoadedSeqByThread.remove(scopedThreadId)
+        savedWindows.remove(scopedThreadId)
+        coverage.startsOver(scopedThreadId)
+    }
+
+    private fun transportAndMachineOf(scoped: HostScopedThreadId): Pair<String?, JSONObject?> {
+        val route = resolveRouteTarget(scoped.environmentId.ifBlank { null })
+        val machine = route?.remoteMachine?.let { (nodeId, name) -> JSONObject().put("nodeId", nodeId).put("name", name) }
+        return (route?.transportEnvironmentId ?: scoped.environmentId.ifBlank { null }) to machine
     }
 
     fun resolveScopedThreadId(rawThreadId: String): HostScopedThreadId {
@@ -263,50 +233,52 @@ internal class LiveGoatCoreClientOutboxSync(
         }
     }
 
-    suspend fun hydrateCachedBaselineOnly(scopedThreadId: String) {
+    fun hydrateCachedBaselineOnly(scopedThreadId: String) {
         val scoped = resolveScopedThreadId(scopedThreadId)
         val cur = threadFlows[scoped.compositeId]?.value
-        if ((cur?.hasLoadedHistory == true && !cur.items.isEmpty()) || scoped.environmentId.isBlank() || scoped.threadId.isBlank()) return
-        loadCachedThreadBaseline(scoped.environmentId, scoped.threadId)?.let { (cachedPage, cachedRaw) ->
-            if (cachedPage.items.isNotEmpty()) applyLoadedThreadPage(scoped, null, cachedPage, cachedRaw, fromBaselineCache = true)
-        }
+        if (cur?.hasLoadedHistory != true || cur.items.isEmpty()) showSavedPage(scoped, transportEnv = null)
     }
 
-    suspend fun loadThreadPage(scopedThreadId: String) {
-        val scoped = resolveScopedThreadId(scopedThreadId)
-        val (transportEnv, machineRef) = resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
-        if (transportEnv != null && machineRef != null) onEnsureRemoteProviders?.invoke(transportEnv, machineRef)
-        if (threadFlows[scoped.compositeId]?.value?.items.isNullOrEmpty() && scoped.environmentId.isNotBlank() && scoped.threadId.isNotBlank()) {
-            loadCachedThreadBaseline(scoped.environmentId, scoped.threadId)?.let { (cachedPage, cachedRaw) ->
-                if (cachedPage.items.isNotEmpty()) applyLoadedThreadPage(scoped, transportEnv, cachedPage, cachedRaw, fromBaselineCache = true)
-            }
-        }
-        val params = JSONObject().apply {
-            put("threadId", scoped.threadId); put("before", MAX_SAFE_WIRE_INTEGER); put("limit", DEFAULT_PAGE_LIMIT)
-            machineRef?.let { put("machine", it) }
-        }
-        when (val res = performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)) {
-            is CoreValueResult.Success -> {
-                readPageFullParseCount.incrementAndGet()
-                val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
-                applyLoadedThreadPage(scoped, transportEnv, page, res.value, fromBaselineCache = false)
-                val baselineSeq = page.maxSeq.takeIf { it > 0L } ?: latestSeqByThread[scoped.compositeId] ?: 0L
-                saveCachedThreadBaseline(scoped.environmentId, scoped.threadId, baselineSeq, res.value)
-            }
-            is CoreValueResult.Failure -> threadFlows[scoped.compositeId]?.update { current ->
-                if (current == null || current.hasLoadedHistory || current.items.isNotEmpty()) current
-                else current.copy(isOffline = !isConnected(scoped.environmentId) || res.isUnavailable, loadError = if (res.isUnavailable) null else res.message)
-            }
-        }
+    /** Shows what this phone saved, unless messages are there already. Two can ask at once, and the second must not undo the first. */
+    internal fun showSavedPage(scoped: HostScopedThreadId, transportEnv: String?): Boolean = synchronized(savedPageLock) {
+        if (scoped.environmentId.isBlank() || scoped.threadId.isBlank()) return false
+        if (!threadFlows[scoped.compositeId]?.value?.items.isNullOrEmpty() || older.isSavedPageOutdated(scoped.compositeId)) return false
+        val saved = pages.load(scoped.environmentId, scoped.threadId) ?: return false
+        // Marked before it shows, so nobody can answer an old request in between.
+        ThreadOpenStore.showsSaved(scoped.compositeId, saved.savedAtMs)
+        return applyLoadedThreadPage(scoped, transportEnv, saved.page, saved.raw, fromBaselineCache = true).isShown
+            .also { if (!it) ThreadOpenStore.forget(scoped.compositeId) }
     }
 
-    private fun applyLoadedThreadPage(
+    suspend fun loadThreadPage(scopedThreadId: String) = openLoader.reload(resolveScopedThreadId(scopedThreadId))
+
+    internal fun needsPage(scopedId: String): Boolean {
+        val snapshot = threadFlows[scopedId]?.value
+        val open = ThreadOpenStore.get(scopedId)
+        return snapshot == null || !snapshot.hasLoadedHistory || snapshot.loadError != null || open?.isUnconfirmed == true || open?.problem != null || coverage.isLeft(scopedId)
+    }
+
+    internal suspend fun performRead(transportEnv: String?, params: JSONObject): CoreValueResult<String> =
+        performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)
+
+    internal fun isMachineConnected(environmentId: String): Boolean = isConnected(environmentId)
+    internal fun latestSeq(scopedId: String): Long = latestSeqByThread[scopedId] ?: 0L
+    internal fun updateThread(scopedId: String, change: (ThreadDetailSnapshot) -> ThreadDetailSnapshot) {
+        threadFlows[scopedId]?.update { current -> current?.let(change) }
+    }
+
+    /** [keptOlder]: rows older than the page stayed, so nothing is missing right before it. */
+    internal class AppliedPage(val isShown: Boolean, val keptOlder: Boolean)
+
+    internal fun applyLoadedThreadPage(
         scoped: HostScopedThreadId,
         transportEnv: String?,
         page: ParsedThreadPage,
         rawJson: String?,
         fromBaselineCache: Boolean,
-    ) {
+        /** The newest line this phone had when it asked for the page. What came later came live, and the page can lack it. */
+        knownBefore: Long = Long.MAX_VALUE,
+    ): AppliedPage = synchronized(pageLock) {
         val projectNames = frames.projectsForEnvironment(scoped.environmentId)
             .associate { it.id to it.title }
         val pageMeta = if (!rawJson.isNullOrBlank()) {
@@ -354,53 +326,59 @@ internal class LiveGoatCoreClientOutboxSync(
                 frames.recordAttachmentThread(scoped.environmentId, scoped.threadId, att.id)
             }
         }
-        if (page.maxSeq > 0L) latestSeqByThread.merge(scoped.compositeId, page.maxSeq, ::maxOf)
+        val knownNewest = coverage.newestJoined(scoped.compositeId)
+        val knownLive = coverage.newest(scoped.compositeId)
+        val replayStart = coverage.replayStart(scoped.compositeId)
+        val savedWindow = if (fromBaselineCache) null else savedWindows.remove(scoped.compositeId)
+        if (page.maxSeq > 0L) {
+            // A saved page can come from a log that was written anew since. Its higher numbers would hide every new line.
+            if (savedWindow != null) latestSeqByThread[scoped.compositeId] = page.maxSeq
+            else latestSeqByThread.merge(scoped.compositeId, page.maxSeq, ::maxOf)
+        }
         val oldest = page.oldestSeq ?: page.minSeq.takeIf { it > 0L }
-        val wasBaselineOnly = if (!fromBaselineCache) baselineOnlyThreads.remove(scoped.compositeId) else false
-        val prevOldest = if (fromBaselineCache || wasBaselineOnly) null else oldestLoadedSeqByThread[scoped.compositeId]
-        val hadOlderPages = !fromBaselineCache && !wasBaselineOnly && prevOldest != null && oldest != null && prevOldest < oldest
-        val pageHasMore = page.hasMore && oldest != null && oldest > 1L
+        val freshIds = page.items.mapTo(HashSet()) { it.id }
+        // Older rows stay only when nothing is missing in between. Saved ones must share a message with the page.
+        val reachesBack = oldest != null && when {
+            fromBaselineCache -> false
+            savedWindow != null -> savedWindow.itemIds.any { it in freshIds }
+            // The subscription goes on from the last line this phone had, so what is missing in between is on its way.
+            else -> knownNewest >= oldest - 1 || coverage.isResuming(scoped.compositeId)
+        }
+        val prevOldest = if (!reachesBack) null else if (savedWindow != null) savedWindow.oldestSeq else oldestLoadedSeqByThread[scoped.compositeId] ?: replayStart
+        val hadOlderPages = prevOldest != null && oldest != null && prevOldest < oldest
         if (!fromBaselineCache) {
-            if (oldest != null && oldest > 0L) {
-                oldestSeqByThread[scoped.compositeId] = if (wasBaselineOnly) oldest else minOf(oldestSeqByThread[scoped.compositeId] ?: oldest, oldest)
-                if (wasBaselineOnly) {
-                    oldestLoadedSeqByThread[scoped.compositeId] = oldest
-                } else {
-                    oldestLoadedSeqByThread.merge(scoped.compositeId, oldest, ::minOf)
-                }
+            val onItsWay = if (hadOlderPages && savedWindow == null && oldest != null && knownNewest < oldest - 1) LiveThreadCoverage.Hole(knownNewest, oldest, awaitsReplay = true) else null
+            coverage.page(scoped.compositeId, page.maxSeq, isFirstConfirmed = savedWindow != null, onItsWay)
+        }
+        val pageHasMore = page.hasMore && oldest != null && oldest > 1L
+        val olderHasMore = savedWindow?.hasMore ?: older.hasMore[scoped.compositeId] ?: true
+        val nextOldest = if (hadOlderPages) prevOldest else oldest
+        if (!fromBaselineCache) {
+            if (nextOldest != null && nextOldest > 0L) {
+                older.oldestSeq[scoped.compositeId] = nextOldest
+                oldestLoadedSeqByThread[scoped.compositeId] = nextOldest
             } else {
-                oldestSeqByThread.remove(scoped.compositeId)
-                if (wasBaselineOnly) oldestLoadedSeqByThread.remove(scoped.compositeId)
+                older.oldestSeq.remove(scoped.compositeId)
+                if (savedWindow != null) oldestLoadedSeqByThread.remove(scoped.compositeId)
             }
-            hasMoreHistoryByThread[scoped.compositeId] = if (hadOlderPages) (hasMoreHistoryByThread[scoped.compositeId] ?: true) else pageHasMore
+            older.hasMore[scoped.compositeId] = if (hadOlderPages) olderHasMore else pageHasMore
         }
         val serverQueueState = si.goat.mobile.features.threads.ServerQueueAndHoldStore.recordPage(scoped.compositeId, rawJson)
-        val rawOutboxEntries = bridge.listOutboxEntries(transportEnv)
+        val rawOutboxEntries = bridge.listOutboxEntries(null) // Also one that waits under the Hub it was sent through.
         val localOutbox = OutboxAttachmentUploadHelper.hydratePendingOutboxAttachments(
-            LiveGoatCoreClientProjections.projectOutboxItems(rawOutboxEntries, scoped.environmentId, scoped.threadId),
+            LiveGoatCoreClientProjections.projectOutboxItems(rawOutboxEntries, scoped.environmentId, scoped.threadId, frames.localNodeIdToEnvironmentIdSnapshot()),
             rawOutboxEntries,
         )
         val outbox = si.goat.mobile.features.threads.ServerQueueAndHoldStore.mergeOutbox(serverQueueState.queuedInputs, localOutbox)
         val connected = isConnected(scoped.environmentId)
         val cardRunning = workspaceFlow.value.threads.firstOrNull { it.id == scoped.compositeId }?.isRunning == true
-        val nextIsStreaming = if (fromBaselineCache && !connected) {
-            false
-        } else if (page.sawRunLifecycle && !page.hasOpenRun) {
-            false
-        } else {
-            page.hasOpenRun || cardRunning
-        }
-        val nowMs = clockMs()
-        val resolvedBoundaries = if (!nextIsStreaming) {
-            page.runBoundaries.map { b ->
-                if (b.finishedAtEpochMs == null) b.copy(finishedAtEpochMs = nowMs) else b
-            }
-        } else {
-            page.runBoundaries
-        }
-        if (!nextIsStreaming) {
-            streamingDeltaFlows[scoped.compositeId]?.value = ""
-        }
+        // A log that was written anew can have smaller numbers than the page this phone saved.
+        val isStale = !fromBaselineCache && page.maxSeq < knownLive && (savedWindow == null || knownLive > knownBefore)
+        val arrival = ThreadPageState.Arrival(
+            isSaved = fromBaselineCache, isStale = isStale, keepsOlder = hadOlderPages, knownBefore = knownBefore,
+            isCardRunning = cardRunning && (connected || !fromBaselineCache), nowMs = clockMs(),
+        )
+        val written = if (fromBaselineCache) emptySet() else frames.threadFrames.live.logHolds(scoped.compositeId, page.items)
         val isRemotePeer = transportEnv != null && scoped.environmentId.isNotBlank() && scoped.environmentId != transportEnv
         val models = resolveAvailableModels(scoped.environmentId, transportEnv, isRemotePeer)
         val summary = findThreadSummary(scoped, scoped.compositeId)
@@ -419,16 +397,10 @@ internal class LiveGoatCoreClientOutboxSync(
                 return@update current
             }
             if (fromBaselineCache) appliedBaseline = true
-            val base = current ?: defaultThreadSnapshot(scoped.compositeId)
+            val base = (current ?: defaultThreadSnapshot(scoped.compositeId)).forNewLog()
             // Preserve any older history pages already loaded on refresh/resync instead of wiping them.
-            val freshIds = page.items.mapTo(HashSet()) { it.id }
-            val preservedOlder = if (hadOlderPages) {
-                base.items.filterNot { it.id in freshIds }
-            } else {
-                emptyList()
-            }
-            val mergedItems = if (preservedOlder.isNotEmpty()) page.items + preservedOlder else page.items
-            val nextHasMore = if (hadOlderPages) base.hasMoreHistory else pageHasMore
+            val state = ThreadPageState.of(page, base.withoutRows(written), arrival, scoped.threadId)
+            val nextHasMore = if (hadOlderPages) olderHasMore else pageHasMore
             val nextModels = if (isRemotePeer) models else models.ifEmpty { base.availableModels }
             val nextSelection = if (rawSelection.modelId.isNotBlank()) {
                 val resolvedLabel = ComposerModelOption.resolve(
@@ -458,178 +430,244 @@ internal class LiveGoatCoreClientOutboxSync(
                 projectName = hydratedProjectName ?: base.projectName,
                 modelLabel = nextSelection.modelLabel,
                 composerSelection = nextSelection,
-                items = mergedItems,
+                items = state.items,
                 outbox = outbox,
-                runBoundaries = resolvedBoundaries,
-                isStreaming = nextIsStreaming,
+                runBoundaries = state.runs,
+                isStreaming = state.isStreaming,
                 availableModels = nextModels,
                 isOffline = !connected,
                 hasMoreHistory = nextHasMore,
-                pendingResends = page.pendingResends,
-                pendingApprovals = page.foldApprovals,
-                pendingUserInputs = page.foldUserInputs,
+                oldestSeq = nextOldest,
+                pendingResends = state.pendingResends,
+                pendingApprovals = state.pendingApprovals,
+                pendingUserInputs = state.pendingUserInputs,
                 hasLoadedHistory = true,
                 loadError = null,
             )
         }
-        if (appliedBaseline) baselineOnlyThreads.add(scoped.compositeId)
+        if (threadFlows[scoped.compositeId]?.value?.isStreaming != true) frames.clearRawStreamBuffer(scoped.compositeId)
+        if (appliedBaseline) {
+            savedWindows[scoped.compositeId] = SavedWindow(oldest, pageHasMore, freshIds)
+            coverage.page(scoped.compositeId, page.maxSeq, isFirstConfirmed = false)
+        }
+        AppliedPage(isShown = !fromBaselineCache || appliedBaseline, keptOlder = hadOlderPages)
     }
 
-    suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult {
-        val scoped = resolveScopedThreadId(threadId)
-        val key = scoped.compositeId
-        val hasMore = hasMoreHistoryByThread[key] ?: (threadFlows[key]?.value?.hasMoreHistory == true)
-        val requestedBefore = oldestSeqByThread[key]
-        if (!hasMore || requestedBefore == null || requestedBefore <= 1L) {
-            hasMoreHistoryByThread[key] = false
-            threadFlows[key]?.update { it?.copy(hasMoreHistory = false) }
-            return CoreActionResult.Accepted
+    /** Puts a page into the middle of the thread, where a replay left lines out. */
+    internal fun mergeMissingPage(scoped: HostScopedThreadId, page: ParsedThreadPage) {
+        for (item in page.items) {
+            item.approval?.approvalId?.let { frames.recordThreadRequestTarget(it, scoped.environmentId, scoped.threadId) }
+            item.attachments.forEach { frames.recordAttachmentThread(scoped.environmentId, scoped.threadId, it.id) }
         }
-        if (!loadingOlderThreads.add(key)) return CoreActionResult.Accepted
-        return try {
-            val route = resolveRouteTarget(scoped.environmentId.ifBlank { null })
-            val transportEnv = route?.transportEnvironmentId ?: scoped.environmentId.ifBlank { null }
-            val params = JSONObject().apply {
-                put("threadId", scoped.threadId)
-                put("before", requestedBefore)
-                put("limit", DEFAULT_PAGE_LIMIT)
-                route?.remoteMachine?.let { (nodeId, name) ->
-                    put("machine", JSONObject().put("nodeId", nodeId).put("name", name))
-                }
-            }
-            when (val res = performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)) {
-                is CoreValueResult.Failure -> {
-                    if (res.isUnavailable) CoreActionResult.Unavailable(res.message) else CoreActionResult.Rejected(res.message)
-                }
-                is CoreValueResult.Success -> {
-                    val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
-                    for (item in page.items) {
-                        item.approval?.approvalId?.let { frames.recordThreadRequestTarget(it, scoped.environmentId, scoped.threadId) }
-                        item.ask?.let { ask ->
-                            frames.recordThreadRequestTarget(ask.askId, scoped.environmentId, scoped.threadId)
-                            frames.recordAskQuestionId(ask.askId, ask.questionId)
-                        }
-                    }
-                    val nextOldest = page.oldestSeq
-                    val advanced = nextOldest != null && nextOldest < requestedBefore
-                    if (advanced) {
-                        oldestSeqByThread[key] = nextOldest
-                        oldestLoadedSeqByThread.merge(key, nextOldest, ::minOf)
-                    }
-                    val nextHasMore = page.hasMore && advanced && (nextOldest ?: 0L) > 1L
-                    hasMoreHistoryByThread[key] = nextHasMore
-                    threadFlows.getOrPut(key) {
-                        MutableStateFlow(defaultThreadSnapshot(key))
-                    }.update { current ->
-                        val base = current ?: defaultThreadSnapshot(key)
-                        // Base items are newest-first; append older page items to the tail so reverseLayout preserves scroll anchor.
-                        val merged = base.items.toMutableList()
-                        val existingIds = merged.mapTo(HashSet()) { it.id }
-                        for (older in page.items) {
-                            if (existingIds.add(older.id)) {
-                                merged.add(older)
-                            }
-                        }
-                        val mergedBoundaries = LinkedHashMap<String, ThreadRunBoundary>()
-                        for (b in page.runBoundaries) mergedBoundaries[b.runId] = b
-                        for (b in base.runBoundaries) {
-                            val prev = mergedBoundaries[b.runId]
-                            mergedBoundaries[b.runId] = ThreadRunBoundary(
-                                runId = b.runId,
-                                startedAtEpochMs = prev?.startedAtEpochMs ?: b.startedAtEpochMs,
-                                finishedAtEpochMs = b.finishedAtEpochMs ?: prev?.finishedAtEpochMs,
-                            )
-                        }
-                        base.copy(
-                            items = merged,
-                            runBoundaries = mergedBoundaries.values.toList(),
-                            hasMoreHistory = nextHasMore,
-                        )
-                    }
-                    CoreActionResult.Accepted
-                }
-            }
-        } finally {
-            loadingOlderThreads.remove(key)
+        val written = frames.threadFrames.live.logHolds(scoped.compositeId, page.items)
+        updateThread(scoped.compositeId) { current ->
+            current.copy(
+                items = LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(current.withoutRows(written).items, page.items.asReversed()),
+                runBoundaries = ThreadPageMerge.olderRuns(current.runBoundaries, page.runBoundaries, current.isStreaming, clockMs()),
+            )
         }
     }
 
+    /** The computer sent one of the saved rows again, so they belong to this log and to the lines after them. */
+    internal fun joinSavedRows(scopedId: String, itemIds: Set<String>): Unit = synchronized(pageLock) {
+        val window = savedWindows[scopedId]?.takeIf { window -> itemIds.any { it in window.itemIds } } ?: return
+        if (!savedWindows.remove(scopedId, window)) return
+        window.oldestSeq?.let {
+            older.oldestSeq[scopedId] = it
+            oldestLoadedSeqByThread[scopedId] = it
+        }
+        older.hasMore[scopedId] = window.hasMore
+    }
+
+    /** Lets go of the rows up to line [after]. Everything before line [firstLeft] comes with "Load earlier". */
+    internal fun dropRowsBefore(scoped: HostScopedThreadId, after: Long, firstLeft: Long) {
+        // Rows that begin even later have everything before them still to come.
+        val before = maxOf(firstLeft, older.oldestSeq[scoped.compositeId] ?: 0L)
+        older.oldestSeq[scoped.compositeId] = before
+        oldestLoadedSeqByThread[scoped.compositeId] = before
+        older.hasMore[scoped.compositeId] = true
+        updateThread(scoped.compositeId) { current ->
+            current.copy(items = current.items.filterNot { (it.seq ?: 0L) in 1L..after }, hasMoreHistory = true, oldestSeq = before)
+        }
+    }
+
+    suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult = older.load(resolveScopedThreadId(threadId), DEFAULT_PAGE_LIMIT)
+
+    /** A file is in memory while it goes up, so only a few do at once. */
+    private val uploadPermits = Semaphore(MAX_UPLOADS)
+
+    /**
+     * Sends what is ready and answers as soon as the target has its result. Files go up outside of the lock, and nobody waits for the
+     * file of another message: a large one holds back only what waits behind it in its own thread.
+     */
     suspend fun dispatchReadyOutbox(
         attached: LiveGoatCoreClientRuntime.AttachedSocket,
         targetClientRequestId: String?,
         targetEntryId: String?,
-    ): CoreActionResult = frames.threadModels.delivery(attached.environmentId).withLock {
-        val gen = monotonicOutboxGeneration(attached.environmentId, attached.attachmentEpoch)
-        val ready = bridge.takeReadyOutboxEntries(attached.environmentId, gen, clockMs(), 32)
-        var targetOutcome: CoreActionResult = if (targetEntryId != null && ready.none { it.entryId == targetEntryId }) {
-            CoreActionResult.QueuedOffline(targetEntryId, "Message is waiting in the outbox.")
-        } else CoreActionResult.Accepted
-        for (entry in ready) {
-            val parsed = runCatching { JSONObject(entry.payloadJson) }.getOrNull() ?: JSONObject()
-            val method = parsed.optString("rpcMethod", LiveGoatCoreClient.METHOD_SEND_INPUT)
-            val params = parsed.optJSONObject("params") ?: parsed
-            val config = parsed.optJSONObject("changeThread")
-            val sync = if (entry.environmentId != attached.environmentId || parsed.length() == 0 ||
-                (parsed.has("changeThread") && (config == null || !parsed.has("params")))) {
-                CoreValueResult.Failure("Invalid queued message.")
-            } else if (config != null && method == LiveGoatCoreClient.METHOD_SEND_INPUT) {
-                if (config.string("threadId") != entry.threadId || params.string("threadId") != entry.threadId) {
-                    CoreValueResult.Failure("Queued model does not match the thread.")
-                } else {
-                    performCanonicalRpc(attached.environmentId, LiveGoatCoreClient.METHOD_CHANGE_THREAD, config,
-                        "model-${entry.clientRequestId}")
-                }
-            } else null
-            val rawRemote = params.optJSONObject("machine")?.optString("nodeId")?.takeIf { it.isNotBlank() }
-            val logicalEnv = rawRemote?.let {
-                LiveGoatCoreClientProjections.canonicalizeMachineNodeId(it, frames.localNodeIdToEnvironmentIdSnapshot()) ?: it
-            } ?: entry.environmentId
-            if (sync is CoreValueResult.Success && config != null) {
-                frames.threadModels.applyConfirmedOutboxSwitch(HostScopedThreadId.format(logicalEnv, entry.threadId), config)
+    ): CoreActionResult {
+        fun isTarget(entry: NativeOutboxEntryRecord) = entry.clientRequestId == targetClientRequestId || entry.entryId == targetEntryId
+        val withFiles = ArrayList<OutboxUploads.Running>()
+        val settled = try {
+            dispatchRound(attached, targetClientRequestId, targetEntryId, withFiles)
+        } catch (failure: Throwable) {
+            withFiles.forEach(uploads::end)
+            throw failure
+        }
+        // The client's scope: an upload goes on when whoever asked for this round leaves.
+        val sending = withFiles.map { upload -> upload.entry to scope.async { sendWithFiles(attached, upload) } }
+        return settled ?: sending.firstOrNull { (entry, _) -> isTarget(entry) }?.second?.await()
+            ?: if (targetEntryId == null) CoreActionResult.Accepted else CoreActionResult.QueuedOffline(targetEntryId, OutboxCopy.messageSaved())
+    }
+
+    /** Uploads the files of a message, sends it, and then what waited behind it. Null when it is gone, or another connection has it. */
+    private suspend fun sendWithFiles(attached: LiveGoatCoreClientRuntime.AttachedSocket, upload: OutboxUploads.Running): CoreActionResult? {
+        val sent = try {
+            val prepared = uploadPermits.withPermit { uploadFiles(attached, upload.entry) }
+            frames.threadModels.delivery(attached.environmentId).withLock {
+                // A claim that ran out too often lets the person remove the message during a very long upload.
+                val isOurs = uploads.isCurrent(upload) &&
+                    bridge.listOutboxEntries(attached.environmentId).any { it.entryId == upload.entry.entryId }
+                if (!isOurs) return@withLock null
+                // Over before the next round begins, which may have to upload it again.
+                deliver(attached, upload.entry, upload.generation, isFirst = false, prepared, HashMap()).also { uploads.end(upload) }
             }
-            val preparedSend = if (sync is CoreValueResult.Failure) null else if (method == LiveGoatCoreClient.METHOD_SEND_INPUT) {
-                OutboxAttachmentUploadHelper.prepareParamsForDispatch(
-                    parsed, params, attached.environmentId, logicalEnv, entry.threadId, attached.socketId,
-                    { isAttachedSocketCurrent(attached.environmentId, attached.socketId) },
-                    attachmentUploader, onAttachmentBoundToLogicalEnv, appStorageDirsProvider(),
-                )
-            } else CoreValueResult.Success(params)
-            val result = when {
-                sync is CoreValueResult.Failure -> sync
-                preparedSend is CoreValueResult.Failure -> preparedSend
-                else -> performCanonicalRpc(attached.environmentId, method, (preparedSend as CoreValueResult.Success).value, entry.clientRequestId)
-            }
-            when (val res = result) {
-                is CoreValueResult.Success -> bridge.ackOutboxDelivered(entry.clientRequestId, clockMs())
-                is CoreValueResult.Failure -> {
-                    bridge.recordOutboxFailure(
-                        clientRequestId = entry.clientRequestId,
-                        socketGeneration = gen,
-                        error = res.message,
-                        permanent = !res.isUnavailable,
-                        nowMs = clockMs(),
-                    )
-                    if (entry.clientRequestId == targetClientRequestId || entry.entryId == targetEntryId) {
-                        targetOutcome = if (res.isUnavailable) {
-                            CoreActionResult.QueuedOffline(entry.entryId, "Delivery deferred; retrying when host responds.")
-                        } else {
-                            CoreActionResult.Rejected(res.message)
-                        }
-                    }
-                }
-            }
+        } finally {
+            uploads.end(upload)
         }
         refreshOutboxSnapshots()
+        if (isAttachedSocketCurrent(attached.environmentId, attached.socketId)) {
+            scope.launch {
+                runCatching { dispatchReadyOutbox(attached, null, null) }
+                    .onFailure { GoatCoreLog.w("What waited behind an upload was not sent yet env=${attached.environmentId}", it) }
+            }
+        }
+        return sent
+    }
+
+    /** One claim of everything that is ready. Returns null when the target was not among it, or waits in [withFiles]. */
+    private suspend fun dispatchRound(
+        attached: LiveGoatCoreClientRuntime.AttachedSocket,
+        targetClientRequestId: String?,
+        targetEntryId: String?,
+        withFiles: MutableList<OutboxUploads.Running>,
+    ): CoreActionResult? = frames.threadModels.delivery(attached.environmentId).withLock {
+        val gen = monotonicOutboxGeneration(attached.environmentId, attached.attachmentEpoch)
+        val refusalReasons = HashMap<String, String>()
+        var targetOutcome: CoreActionResult? = null
+        retireFailedApprovals(attached.environmentId, refusalReasons)
+        // An answer that ran out of tries before gets new ones at once, because what waits behind it cannot go first.
+        notices.keepExhaustedAnswers(bridge, attached.environmentId, clockMs())
+        // One round takes the oldest entry of each thread. What waited behind an answer that is settled goes in the next one.
+        do {
+            var hasAnswered = false
+            val ready = bridge.takeReadyOutboxEntries(attached.environmentId, gen, clockMs(), 32)
+            val (files, texts) = ready.partition { OutboxAttachmentUploadHelper.hasPendingFiles(it.payloadJson) }
+            // All of them are claimed now, so this comes before a text that may wait for its answer.
+            files.forEach { entry -> uploads.begin(entry, attached.environmentId, attached.socketId, gen)?.let(withFiles::add) }
+            for (entry in texts) {
+                val outcome = deliver(attached, entry, gen, isFirst = entry === ready.first(), prepared = null, refusalReasons)
+                if (outcome == CoreActionResult.Accepted && entry.kind == NativeOutboxKind.OFFLINE_APPROVAL) hasAnswered = true
+                if (entry.clientRequestId == targetClientRequestId || entry.entryId == targetEntryId) targetOutcome = outcome
+            }
+            val hasRetired = retireFailedApprovals(attached.environmentId, refusalReasons)
+            // Taking what is ready is also what ends the claims of an earlier connection, and those that took too long.
+            val hasUnsent = uploads.requeueUnsent(attached.environmentId)
+            // A newer connection has a round of its own, and the core refuses the claims of an older one.
+        } while ((hasRetired || hasAnswered || hasUnsent) && isAttachedSocketCurrent(attached.environmentId, attached.socketId))
+        answerRetry.arm(attached.environmentId, isWaiting = notices.keepExhaustedAnswers(bridge, attached.environmentId, clockMs())) {
+            if (isAttachedSocketCurrent(attached.environmentId, attached.socketId)) dispatchReadyOutbox(attached, null, null)
+        }
+        refreshOutboxSnapshots()
+        onDeliveryRound?.invoke(attached)
         targetOutcome
     }
 
+    private suspend fun uploadFiles(attached: LiveGoatCoreClientRuntime.AttachedSocket, entry: NativeOutboxEntryRecord): CoreValueResult<JSONObject> {
+        val parsed = JSONObject(entry.payloadJson)
+        val params = parsed.optJSONObject("params") ?: parsed
+        return OutboxAttachmentUploadHelper.prepareParamsForDispatch(
+            parsed, params, attached.environmentId, logicalEnvironment(entry, params), entry.threadId, attached.socketId,
+            { isAttachedSocketCurrent(attached.environmentId, attached.socketId) },
+            attachmentUploader, onAttachmentBoundToLogicalEnv, appStorageDirsProvider(),
+        )
+    }
+
+    private fun logicalEnvironment(entry: NativeOutboxEntryRecord, params: JSONObject): String =
+        params.optJSONObject("machine")?.optString("nodeId")?.takeIf { it.isNotBlank() }?.let {
+            LiveGoatCoreClientProjections.canonicalizeMachineNodeId(it, frames.localNodeIdToEnvironmentIdSnapshot()) ?: it
+        } ?: entry.environmentId
+
+    /** Sends one claimed [entry] and tells the outbox how it went. [prepared] is what its files became, or why they did not go up. */
+    private suspend fun deliver(
+        attached: LiveGoatCoreClientRuntime.AttachedSocket,
+        entry: NativeOutboxEntryRecord,
+        gen: Long,
+        isFirst: Boolean,
+        prepared: CoreValueResult<JSONObject>?,
+        refusalReasons: MutableMap<String, String>,
+    ): CoreActionResult {
+        triedRequestIds += entry.clientRequestId
+        val parsed = runCatching { JSONObject(entry.payloadJson) }.getOrNull() ?: JSONObject()
+        val method = parsed.optString("rpcMethod", LiveGoatCoreClient.METHOD_SEND_INPUT)
+        val params = parsed.optJSONObject("params") ?: parsed
+        val config = parsed.optJSONObject("changeThread")
+        // The connection may end during a round. What is left waits for the next one, which knows what was removed meanwhile.
+        val sync = if (!isFirst && !isAttachedSocketCurrent(attached.environmentId, attached.socketId)) {
+            CoreValueResult.Failure("The connection ended before this was sent.", isUnavailable = true)
+        } else if (entry.environmentId != attached.environmentId || parsed.length() == 0 ||
+            (parsed.has("changeThread") && (config == null || !parsed.has("params")))) {
+            CoreValueResult.Failure("Invalid queued message.")
+        } else if (prepared is CoreValueResult.Failure) {
+            prepared
+        } else if (config != null && method == LiveGoatCoreClient.METHOD_SEND_INPUT) {
+            if (config.string("threadId") != entry.threadId || params.string("threadId") != entry.threadId) {
+                CoreValueResult.Failure("Queued model does not match the thread.")
+            } else {
+                performCanonicalRpc(attached.environmentId, LiveGoatCoreClient.METHOD_CHANGE_THREAD, config, "model-${entry.clientRequestId}")
+            }
+        } else null
+        if (sync is CoreValueResult.Success && config != null) {
+            frames.threadModels.applyConfirmedOutboxSwitch(HostScopedThreadId.format(logicalEnvironment(entry, params), entry.threadId), config)
+        }
+        val wasSent = sync !is CoreValueResult.Failure
+        if (wasSent) uploads.leaves(entry.entryId)
+        val result = if (sync is CoreValueResult.Failure) sync
+        else performCanonicalRpc(attached.environmentId, method, (prepared as? CoreValueResult.Success)?.value ?: params, entry.clientRequestId)
+        return when (result) {
+            is CoreValueResult.Success -> {
+                bridge.ackOutboxDelivered(entry.clientRequestId, clockMs())
+                triedRequestIds -= entry.clientRequestId
+                CoreActionResult.Accepted
+            }
+            is CoreValueResult.Failure -> {
+                val failure = OutboxOutcomes.of(entry.kind, result, wasSent)
+                if (failure.isRefusal) refusalReasons[entry.entryId] = result.message
+                bridge.recordOutboxFailure(
+                    clientRequestId = entry.clientRequestId,
+                    socketGeneration = gen,
+                    error = failure.error,
+                    permanent = failure.isRefusal,
+                    nowMs = clockMs(),
+                )
+                if (failure.isRefusal) CoreActionResult.Rejected(result.message)
+                else CoreActionResult.QueuedOffline(entry.entryId, OutboxCopy.messageSaved())
+            }
+        }
+    }
+
+    private fun retireFailedApprovals(environmentId: String, reasons: Map<String, String>): Boolean =
+        notices.retireFailedApprovals(bridge, environmentId, frames.localNodeIdToEnvironmentIdSnapshot(), reasons, clockMs())
+
     fun refreshOutboxSnapshots() {
-        val entries = bridge.listOutboxEntries(null)
+        val listed = bridge.listOutboxEntries(null)
+        val entries = if (uploads.requeueUnsent(listed)) bridge.listOutboxEntries(null) else listed
+        notices.settle(entries)
         val activeEnv = activeEnvironmentIdProvider().orEmpty()
+        val nodeIds = frames.localNodeIdToEnvironmentIdSnapshot()
         for ((scopedId, flow) in threadFlows) {
             val parsed = HostScopedThreadId.parse(scopedId, activeEnv)
             val localItems = OutboxAttachmentUploadHelper.hydratePendingOutboxAttachments(
-                LiveGoatCoreClientProjections.projectOutboxItems(entries, parsed.environmentId, parsed.threadId),
+                LiveGoatCoreClientProjections.projectOutboxItems(entries, parsed.environmentId, parsed.threadId, nodeIds),
                 entries,
             )
             val items = si.goat.mobile.features.threads.ServerQueueAndHoldStore.mergeOutbox(
@@ -648,8 +686,8 @@ internal class LiveGoatCoreClientOutboxSync(
     )
 
     companion object {
-        private const val MAX_SAFE_WIRE_INTEGER: Long = 9_007_199_254_740_991L
         private const val DEFAULT_PAGE_LIMIT: Int = 100
+        private const val MAX_UPLOADS: Int = 2
         private val LIFECYCLE_LINE_MARKERS = arrayOf("\"thread.created\"", "\"thread.changed\"", "\"provider.switched\"", "\"checkpoint\"")
 
         /** Single-pass scan for `"machine".name` and lifecycle `"lines"` without full double-parse. */
@@ -659,10 +697,10 @@ internal class LiveGoatCoreClientOutboxSync(
             val extracted = ArrayList<JSONObject>(3)
             val len = rawJson.length; var i = arrayStart + 1
             while (i < len) {
-                i = skipWhitespace(rawJson, i)
+                i = JsonTextScan.skipWhitespace(rawJson, i)
                 if (i >= len || rawJson[i] == ']') break
                 if (rawJson[i] == ',') { i++; continue }
-                val elemStart = i; val elemEnd = skipJsonValueEnd(rawJson, elemStart)
+                val elemStart = i; val elemEnd = JsonTextScan.valueEnd(rawJson, elemStart)
                 if (elemEnd < 0) break
                 if (rawJson[elemStart] == '{' && containsAnyMarkerInRange(rawJson, elemStart, elemEnd)) {
                     val obj = runCatching { JSONObject(rawJson.substring(elemStart, elemEnd)) }.getOrNull()
@@ -706,27 +744,27 @@ internal class LiveGoatCoreClientOutboxSync(
 
         private fun scanPageEnvelope(raw: String, objStart: Int = -1, allowNestedPage: Boolean = true): Pair<Int?, String?> {
             val len = raw.length
-            val start = if (objStart >= 0) objStart else skipWhitespace(raw, 0)
+            val start = if (objStart >= 0) objStart else JsonTextScan.skipWhitespace(raw, 0)
             if (start >= len || raw[start] != '{') return null to null
             val hasMachineKey = raw.contains("\"machine\"")
             var i = start + 1
             var linesStart: Int? = null
             var machineName: String? = null
             while (i < len) {
-                i = skipWhitespace(raw, i)
+                i = JsonTextScan.skipWhitespace(raw, i)
                 if (i >= len || raw[i] == '}') break
                 if (raw[i] == ',') { i++; continue }
                 if (raw[i] != '"') break
                 val keyStart = i + 1
-                val keyEnd = scanStringClosingQuote(raw, keyStart)
+                val keyEnd = JsonTextScan.closingQuote(raw, keyStart)
                 if (keyEnd < 0) break
                 val keyLen = keyEnd - keyStart
                 val isLinesKey = keyLen == 5 && raw.regionMatches(keyStart, "lines", 0, 5)
                 val isPageKey = allowNestedPage && keyLen == 4 && raw.regionMatches(keyStart, "page", 0, 4)
                 val isMachineKey = keyLen == 7 && raw.regionMatches(keyStart, "machine", 0, 7)
-                i = skipWhitespace(raw, keyEnd + 1)
+                i = JsonTextScan.skipWhitespace(raw, keyEnd + 1)
                 if (i >= len || raw[i] != ':') break
-                i = skipWhitespace(raw, i + 1)
+                i = JsonTextScan.skipWhitespace(raw, i + 1)
                 if (i >= len) break
                 if (isLinesKey && raw[i] == '[' && linesStart == null) {
                     linesStart = i
@@ -738,7 +776,7 @@ internal class LiveGoatCoreClientOutboxSync(
                     if (machineName == null) machineName = nested.second
                     if (linesStart != null && (machineName != null || !hasMachineKey)) break
                 }
-                val next = skipJsonValueEnd(raw, i)
+                val next = JsonTextScan.valueEnd(raw, i)
                 if (next < 0) break
                 if (isMachineKey && raw[i] == '{' && machineName == null) {
                     machineName = runCatching { JSONObject(raw.substring(i, next)) }.getOrNull()
@@ -752,38 +790,5 @@ internal class LiveGoatCoreClientOutboxSync(
 
         private fun containsAnyMarkerInRange(raw: String, start: Int, endExclusive: Int): Boolean =
             LIFECYCLE_LINE_MARKERS.any { m -> raw.indexOf(m, start) in start until (endExclusive - m.length + 1) }
-
-        private fun skipWhitespace(raw: String, start: Int): Int {
-            var i = start; while (i < raw.length && raw[i] <= ' ') i++; return i
-        }
-
-        private fun scanStringClosingQuote(raw: String, startAfterQuote: Int): Int {
-            var i = startAfterQuote
-            while (i < raw.length) { when (raw[i]) { '\\' -> i += 2; '"' -> return i; else -> i++ } }
-            return -1
-        }
-
-        private fun skipJsonValueEnd(raw: String, start: Int): Int {
-            val len = raw.length; if (start >= len) return -1
-            return when (raw[start]) {
-                '"' -> scanStringClosingQuote(raw, start + 1).let { if (it < 0) -1 else it + 1 }
-                '{', '[' -> {
-                    var depth = 1; var i = start + 1
-                    while (i < len && depth > 0) {
-                        when (raw[i]) {
-                            '"' -> { val end = scanStringClosingQuote(raw, i + 1); if (end < 0) return -1; i = end + 1 }
-                            '{', '[' -> { depth++; i++ }
-                            '}', ']' -> { depth--; i++ }
-                            else -> i++
-                        }
-                    }
-                    if (depth == 0) i else -1
-                }
-                else -> {
-                    var i = start; while (i < len && raw[i] != ',' && raw[i] != '}' && raw[i] != ']' && raw[i] > ' ') i++
-                    if (i == start) -1 else i
-                }
-            }
-        }
     }
 }

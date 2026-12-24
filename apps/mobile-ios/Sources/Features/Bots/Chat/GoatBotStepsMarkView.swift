@@ -52,8 +52,8 @@ struct GoatBotStepsMarkView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(headerSummaryText(line))
-                .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
-                .accessibilityHint(isOpen ? "Collapses steps" : "Expands steps")
+                .accessibilityValue(isOpen ? BotL10n.expanded(effectiveLocale) : BotL10n.collapsed(effectiveLocale))
+                .accessibilityHint(isOpen ? BotL10n.chatStepsCollapseHint(effectiveLocale) : BotL10n.chatStepsExpandHint(effectiveLocale))
             } else {
                 summaryHeader(line, expandable: false)
                     .padding(.vertical, 4)
@@ -103,21 +103,19 @@ struct GoatBotStepsMarkView: View {
     }
 
     private func headerSummaryText(_ line: GoatBotActivityLine) -> String {
-        let ko = GoatBotHomeL10n.isKorean(effectiveLocale)
-        var text = line.summary.isEmpty ? (ko ? "이전 작업" : "Earlier work") : line.summary
+        var text = line.summary.isEmpty ? BotL10n.chatStepsEarlierWork(effectiveLocale) : line.summary
         if line.live {
-            text += ko ? " · 실행 중" : " · running"
+            text += " · " + BotL10n.chatStepRunningState(effectiveLocale)
         } else if line.failedCount > 0 {
-            text += ko ? " · \(line.failedCount)개 실패" : " · \(line.failedCount) failed"
+            text += " · " + BotL10n.chatStepsFailedCount(line.failedCount, effectiveLocale)
         }
         return text
     }
 
     private func stepRow(_ step: GoatBotActivityStep) -> some View {
-        let ko = GoatBotHomeL10n.isKorean(effectiveLocale)
         let suffix: String = switch step.state {
-        case .running: ko ? " · 실행 중" : " · running"
-        case .failed: ko ? " · 실패" : " · failed"
+        case .running: " · " + BotL10n.chatStepRunningState(effectiveLocale)
+        case .failed: " · " + BotL10n.chatStepFailedState(effectiveLocale)
         case .done: ""
         }
         return Text(step.label + suffix)
@@ -151,13 +149,13 @@ struct GoatBotCollapsibleBubbleContainer<Content: View>: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Environment(\.goatBotHeadlessRender) private var headless
-    let rowID: String
+    @Binding var isExpanded: Bool
     let text: String
     let isStreaming: Bool
     let surfaceFill: Color
-    var onWillToggleDisclosure: (() -> Void)? = nil
+    /// Told before the reply opens (true) or folds.
+    var onWillToggleDisclosure: ((Bool) -> Void)? = nil
     @ViewBuilder let content: () -> Content
-    @State private var expandedRowID: String?
 
     private var effectiveLocale: Locale {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
@@ -166,8 +164,6 @@ struct GoatBotCollapsibleBubbleContainer<Content: View>: View {
     private var collapsible: Bool {
         !headless && GoatBotBubbleCollapseRules.shouldCollapse(text: text, isStreaming: isStreaming)
     }
-
-    private var isExpanded: Bool { expandedRowID == rowID }
 
     var body: some View {
         let collapsed = collapsible && !isExpanded
@@ -188,11 +184,11 @@ struct GoatBotCollapsibleBubbleContainer<Content: View>: View {
                 }
             if collapsible {
                 Button {
-                    onWillToggleDisclosure?()
+                    onWillToggleDisclosure?(!isExpanded)
                     var transaction = Transaction()
                     transaction.disablesAnimations = true
                     withTransaction(transaction) {
-                        expandedRowID = isExpanded ? nil : rowID
+                        isExpanded.toggle()
                     }
                 } label: {
                     Text(isExpanded
@@ -204,7 +200,7 @@ struct GoatBotCollapsibleBubbleContainer<Content: View>: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+                .accessibilityValue(isExpanded ? BotL10n.expanded(effectiveLocale) : BotL10n.collapsed(effectiveLocale))
             }
         }
     }

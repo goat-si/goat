@@ -300,12 +300,14 @@ fn map_envelope_error_reason(envelope: &Value) -> PreviewFrameNoPicture {
         PreviewFrameNoPicture::AppNotApproved
     } else if combined.contains("permission") || combined.contains("screen_recording") {
         PreviewFrameNoPicture::ScreenRecordingNotGranted
+    } else if combined.contains("minimized") {
+        // Still open, whatever else the reply says: only a window that no longer exists is gone.
+        PreviewFrameNoPicture::WindowUnknown
     } else if combined.contains("window_gone")
         || combined.contains("window not found")
         || combined.contains("no such window")
         || combined.contains("invalid window")
         || combined.contains("process not found")
-        || combined.contains("minimized")
     {
         PreviewFrameNoPicture::WindowGone
     } else {

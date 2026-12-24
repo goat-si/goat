@@ -19,8 +19,8 @@ import {
   type CheckpointRestoreSafety,
 } from "../state/checkpointRollback.ts";
 import {
-  checkpointPlanSupported,
   previewCheckpointRestore,
+  useCheckpointPlanServed,
   type CheckpointPreview,
 } from "../state/checkpointPlanRestore.ts";
 import { CheckpointRestorePreview } from "./CheckpointRestorePreview.tsx";
@@ -83,7 +83,10 @@ export function CheckpointRollbackDialog({
   const requestKey =
     request !== null ? `${request.threadId}:${request.turn}:${request.source}` : null;
   const requestThreadId = request?.threadId ?? null;
-  const planActive = requestThreadId !== null && checkpointPlanSupported(client, requestThreadId);
+  const planServed = useCheckpointPlanServed(client, requestThreadId);
+  // A reconnect clears the flag until the host's next status, and a full card sync can drop the card for a moment: a
+  // request that previewed a plan never falls to the revert flow meanwhile, which would offer the restore its plan refused.
+  const planActive = planServed === true || (planServed !== false && request !== null && planCheck?.request === request);
 
   // ratchet-allow react-effect-hooks -- fetches fresh external-edit restoreSafety when the rollback dialog opens
   useEffect(() => {

@@ -2,20 +2,20 @@ import SwiftUI
 
 /// Copy matching RN `GoatBotUnreadMarker.tsx:26-209`.
 public enum GoatBotUnreadCopy {
-    public static let dividerLabel = "New"
-    public static let dividerAccessibilityLabel = "New messages"
-    public static let hideNewMessagesLabel = "Hide new messages"
+    public static var dividerLabel: String { BotL10n.chatUnreadDivider(GoatL10n.activeLocale) }
+    public static var dividerAccessibilityLabel: String { BotL10n.chatUnreadDividerLabel(GoatL10n.activeLocale) }
+    public static var hideNewMessagesLabel: String { BotL10n.chatUnreadHide(GoatL10n.activeLocale) }
 
     public static func newMessages(_ count: Int) -> String {
-        "\(count) new message\(count == 1 ? "" : "s")"
+        BotL10n.chatUnreadCount(count, GoatL10n.activeLocale)
     }
 
     public static func unreadPillAccessibilityLabel(_ count: Int) -> String {
-        "\(newMessages(count)), scrolls to the first"
+        BotL10n.chatUnreadJumpFirst(newMessages(count), GoatL10n.activeLocale)
     }
 
     public static func newBelowPillAccessibilityLabel(_ count: Int) -> String {
-        "\(newMessages(count)), scrolls to the newest"
+        BotL10n.chatUnreadJumpNewest(newMessages(count), GoatL10n.activeLocale)
     }
 }
 

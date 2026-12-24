@@ -19,9 +19,10 @@ use goat2_contracts::{BackgroundProcessSummary, ThreadId};
 use goat2_engine_api::now_rfc3339;
 use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
 use goat2_host_kit::process_bg::{
-    BgProcessStatus, HeadTailBuffer, MAX_GLOBAL_RUNNING_PROCESSES, MAX_RECENT_ENDED_PER_THREAD,
-    MAX_RUNNING_PER_THREAD, MonitorMatcher, ProcessMode, ProcessWakeMode, clamp_read_tail_bytes,
-    clamp_timeout_ms, clamp_wait_ms, normalize_label, should_scrub_env_key,
+    BgProcessStatus, DEFAULT_READ_OUTPUT_BYTES, HeadTailBuffer, MAX_GLOBAL_RUNNING_PROCESSES,
+    MAX_RECENT_ENDED_PER_THREAD, MAX_RUNNING_PER_THREAD, MonitorMatcher, ProcessMode,
+    ProcessWakeMode, clamp_read_tail_bytes, clamp_timeout_ms, clamp_wait_ms, fit_output,
+    normalize_label, should_scrub_env_key,
 };
 use serde::Serialize;
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -165,17 +166,19 @@ impl ProcessEntry {
             .unwrap_or_else(Instant::now)
             .saturating_duration_since(self.started_instant)
             .as_millis() as u64;
-        let output = if include_output {
-            let raw = guard.buffer.render();
-            let redacted = goat2_secret_redaction::redact_text(&raw);
-            let sliced = match tail_bytes {
-                Some(cap) => tail_utf8_bytes(&redacted, cap),
-                None => redacted,
-            };
-            Some(sliced)
-        } else {
-            None
-        };
+        let mut omitted_bytes = guard.buffer.omitted_bytes();
+        let output = include_output.then(|| {
+            let redacted = goat2_secret_redaction::redact_text(&guard.buffer.render());
+            match tail_bytes {
+                Some(cap) => tail_utf8_bytes(&redacted, clamp_read_tail_bytes(Some(cap))),
+                None => {
+                    let (shown, omitted) =
+                        fit_output(&redacted, DEFAULT_READ_OUTPUT_BYTES, omitted_bytes);
+                    omitted_bytes = omitted;
+                    shown
+                }
+            }
+        });
         BgProcessSnapshot {
             process_id: self.process_id.clone(),
             thread_id: self.thread_id.clone(),
@@ -189,7 +192,7 @@ impl ProcessEntry {
             duration_ms,
             log_path: self.log_path.as_ref().map(|p| p.display().to_string()),
             output_bytes: guard.buffer.total_bytes(),
-            omitted_bytes: guard.buffer.omitted_bytes(),
+            omitted_bytes,
             monitor_wakes: guard.monitor_wakes,
             output,
         }
@@ -509,6 +512,8 @@ impl BgProcessManager {
             ))
         });
         drop(monitor_tx);
+        // Only the tasks hold the log from here, so it is closed when they end.
+        drop(spool);
 
         let sup_sink = Arc::clone(&sink);
         let sup_entry = Arc::clone(&entry);
@@ -574,7 +579,8 @@ impl BgProcessManager {
         Ok(result_snapshot)
     }
 
-    /// Read status and redacted output tail for one process belonging to `thread_id`.
+    /// Read status and redacted output for one process belonging to `thread_id`: the output's end with
+    /// `tail_bytes`, its start and end without.
     pub fn read(
         &self,
         thread_id: &ThreadId,
@@ -582,8 +588,7 @@ impl BgProcessManager {
         tail_bytes: Option<usize>,
     ) -> Result<BgProcessSnapshot, BgProcessError> {
         let entry = self.find_owned(thread_id, process_id)?;
-        let cap = clamp_read_tail_bytes(tail_bytes);
-        Ok(entry.snapshot(true, Some(cap)))
+        Ok(entry.snapshot(true, tail_bytes))
     }
 
     /// List processes belonging to `thread_id`.
@@ -627,7 +632,7 @@ impl BgProcessManager {
         let entry = self.find_owned(thread_id, process_id)?;
         stop_entry(&entry).await;
         sink.notify_changed(thread_id);
-        Ok(entry.snapshot(true, Some(clamp_read_tail_bytes(None))))
+        Ok(entry.snapshot(true, None))
     }
 
     /// Stop every running background process owned by `thread_id` (on Stop / Delete / Settle).
@@ -849,6 +854,10 @@ fn tail_utf8_bytes(s: &str, max_bytes: usize) -> String {
     }
     s[start..].to_owned()
 }
+
+#[cfg(test)]
+#[path = "bg_process_log_tests.rs"]
+mod log_tests;
 
 // Every test drives a Unix shell (sh -c, signals, process groups): on Windows the module would only leave its imports
 // and helpers unused, which Windows cross-lint (-D warnings) refuses.

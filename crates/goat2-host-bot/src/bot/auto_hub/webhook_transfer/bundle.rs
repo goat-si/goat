@@ -10,6 +10,7 @@ use goat2_contracts::{WebhookIngressConfig, WebhookSignatureEncoding};
 use goat2_host_core::gateway::store::{
     MAX_PENDING_WEBHOOK_BYTES, MAX_PENDING_WEBHOOKS, PendingWebhook,
 };
+use goat2_host_core::gateway::transfer::SealedPublicRoute;
 use goat2_host_core::gateway::webhooks::{
     MAX_PAYLOAD_BYTES_CAP, MAX_RATE_LIMIT_PER_MINUTE, MAX_REPLAY_ENTRIES, MAX_REPLAY_WINDOW_SECS,
     MIN_REPLAY_WINDOW_SECS, WebhookAuthScheme,
@@ -85,6 +86,12 @@ pub struct PortableWebhookBundle {
     /// (`task.webhook_token` is always `None` in a bundle); the target restores it at import.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sealed_url_token: Option<SealedWebhookSecret>,
+    /// The endpoint's declared URL secret, sealed the same way. Present exactly when config.urlSecretRequired is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed_url_secret: Option<SealedWebhookSecret>,
+    /// The webhook's public address on a relay, its token sealed the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_route: Option<SealedPublicRoute>,
     pub replay_nonces: Vec<(String, u64)>,
     #[serde(with = "outbox_wire")]
     pub outbox: Vec<PendingWebhook>,
@@ -123,6 +130,15 @@ impl PortableWebhookBundle {
             || self.task.task.id != self.config.webhook_id
             || self.sealed_secret.recipient_node_id != self.target_hub_node_id
             || self.task.task.webhook_token.is_some()
+            || self.config.url_secret_required != self.sealed_url_secret.is_some()
+            || self
+                .sealed_url_secret
+                .as_ref()
+                .is_some_and(|sealed| sealed.recipient_node_id != self.target_hub_node_id)
+            || self
+                .public_route
+                .as_ref()
+                .is_some_and(|r| r.sealed_token.recipient_node_id != self.target_hub_node_id)
             || self
                 .sealed_url_token
                 .as_ref()

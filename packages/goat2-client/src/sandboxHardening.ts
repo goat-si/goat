@@ -3,8 +3,6 @@
  * for untrusted artifact iframes and WebViews across Web, Desktop, and Mobile.
  */
 
-export const SANDBOX_BLOCKED_EGRESS_SCHEMES = ["http:", "https:", "ws:", "wss:"] as const;
-
 /**
  * Strict iframe `allow` attribute permissions policy denying hardware, sensor, clipboard,
  * payment, and capture features inside untrusted artifact and live-html frames.
@@ -40,19 +38,6 @@ export const ARTIFACT_IFRAME_PERMISSIONS_POLICY = [
   "window-management 'none'",
   "xr-spatial-tracking 'none'",
 ].join("; ");
-
-/**
- * Returns true if `rawUrl` targets an external network scheme (`http:`, `https:`, `ws:`, `wss:`,
- * or protocol-relative `//`) that must be blocked inside zero-exfil sandboxes.
- * Inline `data:` and `blob:` resources remain permitted for offline canvases and charts.
- */
-export function isBlockedSandboxEgressUrl(rawUrl: string): boolean {
-  if (typeof rawUrl !== "string") return false;
-  const normalized = rawUrl.replace(/[\u0000-\u0020]+/g, "").toLowerCase();
-  if (normalized.length === 0) return false;
-  if (normalized.startsWith("//")) return true;
-  return SANDBOX_BLOCKED_EGRESS_SCHEMES.some((scheme) => normalized.startsWith(scheme));
-}
 
 /**
  * Runtime lockdown snippet injected at the start of sandboxed artifact / live-html bootstrap

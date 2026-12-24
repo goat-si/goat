@@ -1394,6 +1394,7 @@ fn the_automatic_replacement_restarts_a_server_no_service_manager_runs() {
         "goat2-v0.5.0",
         1_796_452_286_577,
         None,
+        false,
     );
     assert!(argv.iter().any(|a| a == "--restart-unmanaged"), "{argv:?}");
     let mut args = argv[2..].to_vec();
@@ -1417,6 +1418,7 @@ fn the_automatic_replacement_carries_the_ml_dsa_policy_on_its_command_line() {
             "goat2-v0.5.0",
             1_796_452_286_577,
             Some(policy),
+            false,
         );
         let mut args = argv[2..].to_vec();
         args.extend([
@@ -1432,8 +1434,16 @@ fn the_automatic_replacement_carries_the_ml_dsa_policy_on_its_command_line() {
         "goat2-v0.5.0",
         1,
         None,
+        true,
     );
     assert!(!unset.iter().any(|a| a == "--mldsa65-policy"), "{unset:?}");
+    // So does the delta opt-out: without it an operator could not get past a refused delta.
+    let mut args = unset[2..].to_vec();
+    args.extend([
+        "--base-url".to_owned(),
+        "https://example.com/releases/".to_owned(),
+    ]);
+    assert!(crate::update::Options::parse(args).unwrap().no_delta);
 }
 /// How long after starting it the fake updater's bound (deadline plus grace) ends.
 const UPDATER_BOUND_MS: u64 = 2 * 3600 * 1000;

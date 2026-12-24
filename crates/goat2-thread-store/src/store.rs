@@ -28,6 +28,7 @@ mod card_counts;
 mod cold;
 mod compact;
 mod compact_queue;
+mod connector_purge;
 mod create;
 mod file_identity;
 mod gate_delete;
@@ -35,6 +36,9 @@ mod lifecycle;
 #[cfg(test)]
 mod rc2_machine_tests;
 mod read;
+mod read_after;
+#[cfg(test)]
+mod read_after_tests;
 mod recovery;
 mod recovery_append;
 mod rows;
@@ -43,6 +47,7 @@ mod write;
 
 pub use card_counts::CardStatusCounts;
 pub use cold::{ColdPolicy, ColdReport};
+pub use connector_purge::ConnectorPurgeReport;
 pub use file_identity::*;
 use types::injected;
 pub use types::*;
@@ -369,6 +374,7 @@ impl Shared {
 /// The per-thread folder store. See DESIGN.md.
 pub struct Store {
     root: PathBuf,
+    cold_log: cold::ColdLog,
     opts: StoreOptions,
     /// The data folder's volume problem found by `open`: the store is read-only for its lifetime.
     read_only: Option<VolumeProblem>,

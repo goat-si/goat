@@ -1,0 +1,61 @@
+{
+  "events": [
+    {
+      "event": "notification_posted",
+      "tsMs": 1766500000000,
+      "payload": {
+        "key": "k1",
+        "identityHash": "00112233aabbccdd",
+        "packageName": "com.example.chat",
+        "title": "Kim",
+        "text": "Are you there?",
+        "canReply": true,
+        "postedAtMs": 1766500000000
+      }
+    },
+    {
+      "event": "notification_removed",
+      "tsMs": 1766500000000,
+      "payload": {
+        "key": "k1",
+        "identityHash": "00112233aabbccdd",
+        "packageName": "com.example.chat"
+      }
+    },
+    {
+      "event": "paused",
+      "tsMs": 1766500000000,
+      "payload": {
+        "paused": true,
+        "revoked": false,
+        "by": "person"
+      }
+    },
+    {
+      "event": "revoked",
+      "tsMs": 1766500000000,
+      "payload": {
+        "paused": false,
+        "revoked": true
+      }
+    },
+    {
+      "event": "network_changed",
+      "tsMs": 1766500000000,
+      "payload": {
+        "online": true,
+        "transport": "wifi"
+      }
+    },
+    {
+      "event": "service_state",
+      "tsMs": 1766500000000,
+      "payload": {
+        "paused": false,
+        "revoked": false,
+        "accessibilityEnabled": true,
+        "notificationAccessEnabled": true
+      }
+    }
+  ]
+}

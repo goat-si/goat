@@ -32,7 +32,7 @@ struct SettingsMemoryConfigureTab: View {
             if model.actions.onToggleMemory != nil {
                 SettingsSymbolToggle(
                     symbol: "book",
-                    label: "Use GOAT memory in conversations",
+                    label: GoatL10n.sourceText("Use GOAT memory in conversations"),
                     isOn: Binding(
                         get: { model.memoryEnabled },
                         set: { next in Task { await model.toggleMemory(next) } }
@@ -40,7 +40,7 @@ struct SettingsMemoryConfigureTab: View {
                 )
                 .disabled(model.settingsBusy)
             } else {
-                readOnlyRow(symbol: "book", label: "Use GOAT memory in conversations", value: model.memoryEnabled ? "On" : "Off")
+                readOnlyRow(symbol: "book", label: GoatL10n.sourceText("Use GOAT memory in conversations"), value: model.memoryEnabled ? GoatL10n.sourceText("On") : GoatL10n.sourceText("Off"))
             }
 
             if model.actions.onChangeRetention != nil {
@@ -57,7 +57,7 @@ struct SettingsMemoryConfigureTab: View {
                             .foregroundStyle(palette.icon.color)
                             .frame(width: 24)
                             .accessibilityHidden(true)
-                        Text("Keep daily notes")
+                        Text(GoatL10n.sourceText("Keep daily notes"))
                             .foregroundStyle(palette.foreground.color)
                     }
                 }
@@ -65,14 +65,14 @@ struct SettingsMemoryConfigureTab: View {
                 .disabled(model.settingsBusy)
                 .listRowBackground(palette.groupedCard.color)
             } else {
-                readOnlyRow(symbol: "clock", label: "Keep daily notes", value: SettingsMemoryV2Helpers.retentionLabel(for: model.retention))
+                readOnlyRow(symbol: "clock", label: GoatL10n.sourceText("Keep daily notes"), value: SettingsMemoryV2Helpers.retentionLabel(for: model.retention))
             }
 
             if model.actions.onToggleL1Approval != nil {
                 SettingsSymbolToggle(
                     symbol: "checkmark.circle",
-                    label: "Require approval before Dreaming edits MEMORY.md",
-                    subtitle: "Holds global rule updates for 1-click review instead of applying automatically.",
+                    label: GoatL10n.sourceText("Require approval before Dreaming edits MEMORY.md"),
+                    subtitle: GoatL10n.sourceText("Holds global rule updates for 1-click review instead of applying automatically."),
                     isOn: Binding(
                         get: { model.requireL1Approval },
                         set: { next in Task { await model.toggleL1Approval(next) } }
@@ -80,22 +80,22 @@ struct SettingsMemoryConfigureTab: View {
                 )
                 .disabled(model.settingsBusy)
             } else {
-                readOnlyRow(symbol: "checkmark.circle", label: "Require approval before Dreaming edits MEMORY.md", value: model.requireL1Approval ? "On" : "Off")
+                readOnlyRow(symbol: "checkmark.circle", label: GoatL10n.sourceText("Require approval before Dreaming edits MEMORY.md"), value: model.requireL1Approval ? GoatL10n.sourceText("On") : GoatL10n.sourceText("Off"))
             }
         } header: {
-            Text("Memory & retention")
+            Text(GoatL10n.sourceText("Memory & retention"))
         } footer: {
-            Text("Memory use and how long daily notes are kept on this device.")
+            Text(GoatL10n.sourceText("Memory use and how long daily notes are kept on this device."))
         }
     }
 
     private func dreamingSection(snapshot: SettingsMemoryV2Snapshot) -> some View {
-        let leader = snapshot.dreamLeaderDevice.isEmpty ? "Not assigned" : snapshot.dreamLeaderDevice
+        let leader = snapshot.dreamLeaderDevice.isEmpty ? GoatL10n.sourceText("Not assigned") : snapshot.dreamLeaderDevice
         return Section {
             if model.actions.onToggleDreamEnabled != nil {
                 SettingsSymbolToggle(
                     symbol: "clock",
-                    label: "Automatic dreaming",
+                    label: GoatL10n.sourceText("Automatic dreaming"),
                     isOn: Binding(
                         get: { model.dreamEnabled },
                         set: { next in Task { await model.toggleDreamEnabled(next) } }
@@ -103,11 +103,11 @@ struct SettingsMemoryConfigureTab: View {
                 )
                 .disabled(model.settingsBusy)
             } else {
-                readOnlyRow(symbol: "clock", label: "Automatic dreaming", value: model.dreamEnabled ? "On" : "Off")
+                readOnlyRow(symbol: "clock", label: GoatL10n.sourceText("Automatic dreaming"), value: model.dreamEnabled ? GoatL10n.sourceText("On") : GoatL10n.sourceText("Off"))
             }
-            readOnlyRow(symbol: "house", label: "Home leader", value: leader)
-            readOnlyRow(symbol: "clock", label: "Last run", value: SettingsMemoryV2Helpers.formatDateLabel(snapshot.dreamLastRunAt))
-            statRow(label: "Pending sessions", value: "\(snapshot.dreamPendingSessions) sessions pending")
+            readOnlyRow(symbol: "house", label: GoatL10n.sourceText("Home leader"), value: leader)
+            readOnlyRow(symbol: "clock", label: GoatL10n.sourceText("Last run"), value: SettingsMemoryV2Helpers.formatDateLabel(snapshot.dreamLastRunAt))
+            statRow(label: GoatL10n.sourceText("Pending sessions"), value: GoatL10n.sourceText("\(snapshot.dreamPendingSessions.formatted()) sessions pending"))
 
             if let stage = model.dreamStage {
                 VStack(alignment: .leading, spacing: 8) {
@@ -124,7 +124,7 @@ struct SettingsMemoryConfigureTab: View {
                     Button {
                         Task { await model.cancelDream() }
                     } label: {
-                        Label("Cancel", systemImage: "xmark")
+                        Label(GoatL10n.sourceText("Cancel"), systemImage: "xmark")
                     }
                     .listRowBackground(palette.groupedCard.color)
                 }
@@ -132,16 +132,16 @@ struct SettingsMemoryConfigureTab: View {
                 Button {
                     Task { await model.startDreamNow() }
                 } label: {
-                    Label("Dream now", systemImage: "play")
+                    Label(GoatL10n.sourceText("Dream now"), systemImage: "play")
                 }
                 .listRowBackground(palette.groupedCard.color)
             }
         } header: {
-            Text("Consolidation (Dreaming)")
+            Text(GoatL10n.sourceText("Consolidation (Dreaming)"))
         } footer: {
             Text(snapshot.isDreamLeader
-                ? "Organizes daily notes into topic pages every 24 hours after 5 or more conversations."
-                : "Managed by Home device (\(leader)). Manual runs queue on Home.")
+                ? GoatL10n.sourceText("Organizes daily notes into topic pages every 24 hours after 5 or more conversations.")
+                : GoatL10n.sourceText("Managed by Home device (\(leader)). Manual runs queue on Home."))
         }
     }
 
@@ -150,7 +150,7 @@ struct SettingsMemoryConfigureTab: View {
         if let consent = model.dreamConsent {
             Section {
                 if model.consentRows.isEmpty && consent.providers != nil {
-                    Text("Sign in to a ready provider to authorize it.")
+                    Text(GoatL10n.sourceText("Sign in to a ready provider to authorize it."))
                         .font(.footnote)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .listRowBackground(palette.groupedCard.color)
@@ -161,7 +161,7 @@ struct SettingsMemoryConfigureTab: View {
                             SettingsSymbolToggle(
                                 symbol: "lock.shield",
                                 label: provider.name,
-                                subtitle: "Allow \(provider.name) to receive sanitized memory",
+                                subtitle: GoatL10n.sourceText("Allow \(provider.name) to receive sanitized memory"),
                                 isOn: Binding(
                                     get: { allowed },
                                     set: { next in Task { await model.setDreamConsent(instanceID: provider.instanceID, allowed: next) } }
@@ -169,14 +169,14 @@ struct SettingsMemoryConfigureTab: View {
                             )
                             .disabled(model.settingsBusy || (!allowed && !provider.canAuthorize))
                         } else {
-                            readOnlyRow(symbol: "lock.shield", label: provider.name, value: allowed ? "Allowed" : "Not allowed")
+                            readOnlyRow(symbol: "lock.shield", label: provider.name, value: allowed ? GoatL10n.sourceText("Allowed") : GoatL10n.sourceText("Not allowed"))
                         }
                     }
                 }
             } header: {
-                Text("Provider access")
+                Text(GoatL10n.sourceText("Provider access"))
             } footer: {
-                Text("Dreaming can send sanitized memory from this machine to the providers you allow. Turning a provider off stops future Dreaming runs from using it.")
+                Text(GoatL10n.sourceText("Dreaming can send sanitized memory from this machine to the providers you allow. Turning a provider off stops future Dreaming runs from using it."))
             }
         }
     }
@@ -186,14 +186,14 @@ struct SettingsMemoryConfigureTab: View {
             if model.actions.onToggleSemantic != nil {
                 SettingsSymbolToggle(
                     symbol: "magnifyingglass",
-                    label: "Semantic recall",
+                    label: GoatL10n.sourceText("Semantic recall"),
                     isOn: Binding(
                         get: { model.semanticEnabled },
                         set: { next in Task { await model.toggleSemantic(next) } }
                     )
                 )
             } else {
-                readOnlyRow(symbol: "magnifyingglass", label: "Semantic recall", value: model.semanticEnabled ? "On" : "Off")
+                readOnlyRow(symbol: "magnifyingglass", label: GoatL10n.sourceText("Semantic recall"), value: model.semanticEnabled ? GoatL10n.sourceText("On") : GoatL10n.sourceText("Off"))
             }
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "info.circle")
@@ -201,7 +201,7 @@ struct SettingsMemoryConfigureTab: View {
                     .frame(width: 24)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Local search model")
+                    Text(GoatL10n.sourceText("Local search model"))
                         .font(.body)
                         .foregroundStyle(palette.foreground.color)
                     Text(SettingsMemoryV2Helpers.formatSemanticStateLabel(snapshot.semantic))
@@ -210,14 +210,14 @@ struct SettingsMemoryConfigureTab: View {
                 }
             }
             .listRowBackground(palette.groupedCard.color)
-            statRow(label: "Indexed sections", value: "\(snapshot.semantic.indexedSections) indexed sections")
+            statRow(label: GoatL10n.sourceText("Indexed sections"), value: GoatL10n.sourceText("\(snapshot.semantic.indexedSections.formatted()) indexed sections"))
 
             if model.actions.onSemanticAction != nil,
                snapshot.semantic.state == .notDownloaded || snapshot.semantic.state == .error {
                 Button {
                     Task { await model.runSemanticAction("download") }
                 } label: {
-                    Label(snapshot.semantic.state == .error ? "Retry download" : "Download model", systemImage: "arrow.down.circle")
+                    Label(snapshot.semantic.state == .error ? GoatL10n.sourceText("Retry download") : GoatL10n.sourceText("Download model"), systemImage: "arrow.down.circle")
                 }
                 .listRowBackground(palette.groupedCard.color)
             }
@@ -225,14 +225,14 @@ struct SettingsMemoryConfigureTab: View {
                 Button {
                     Task { await model.runSemanticAction("rebuild") }
                 } label: {
-                    Label("Rebuild index", systemImage: "arrow.clockwise")
+                    Label(GoatL10n.sourceText("Rebuild index"), systemImage: "arrow.clockwise")
                 }
                 .listRowBackground(palette.groupedCard.color)
             }
         } header: {
-            Text("Local semantic search")
+            Text(GoatL10n.sourceText("Local semantic search"))
         } footer: {
-            Text("Finds relevant pages by meaning on this device. Keyword search remains available.")
+            Text(GoatL10n.sourceText("Finds relevant pages by meaning on this device. Keyword search remains available."))
         }
     }
 
@@ -241,18 +241,18 @@ struct SettingsMemoryConfigureTab: View {
             if model.actions.onToggleSync != nil {
                 SettingsSymbolToggle(
                     symbol: "point.3.connected.trianglepath.dotted",
-                    label: "Sync across your devices",
+                    label: GoatL10n.sourceText("Sync across your devices"),
                     isOn: Binding(
                         get: { model.syncEnabled },
                         set: { next in Task { await model.toggleSync(next) } }
                     )
                 )
             } else {
-                readOnlyRow(symbol: "point.3.connected.trianglepath.dotted", label: "Sync across your devices", value: model.syncEnabled ? "On" : "Off")
+                readOnlyRow(symbol: "point.3.connected.trianglepath.dotted", label: GoatL10n.sourceText("Sync across your devices"), value: model.syncEnabled ? GoatL10n.sourceText("On") : GoatL10n.sourceText("Off"))
             }
-            statRow(label: "Pending removals", value: "\(snapshot.sync.pendingRemovals)")
+            statRow(label: GoatL10n.sourceText("Pending removals"), value: "\(snapshot.sync.pendingRemovals)")
             if snapshot.sync.peers.isEmpty {
-                Text("No other devices are paired yet.")
+                Text(GoatL10n.sourceText("No other devices are paired yet."))
                     .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .listRowBackground(palette.groupedCard.color)
@@ -267,7 +267,7 @@ struct SettingsMemoryConfigureTab: View {
                             Text(peer.name)
                                 .font(.body)
                                 .foregroundStyle(palette.foreground.color)
-                            Text("\(peer.connected ? "Connected" : "Offline") · \(SettingsMemoryV2Helpers.formatDateLabel(peer.lastSyncAt))")
+                            Text("\(peer.connected ? GoatL10n.sourceText("Connected") : GoatL10n.sourceText("Offline")) · \(SettingsMemoryV2Helpers.formatDateLabel(peer.lastSyncAt))")
                                 .font(.footnote)
                                 .foregroundStyle(palette.foregroundMuted.color)
                         }
@@ -279,14 +279,14 @@ struct SettingsMemoryConfigureTab: View {
                 Button {
                     Task { await model.syncNow() }
                 } label: {
-                    Label("Sync now", systemImage: "arrow.clockwise")
+                    Label(GoatL10n.sourceText("Sync now"), systemImage: "arrow.clockwise")
                 }
                 .listRowBackground(palette.groupedCard.color)
             }
         } header: {
-            Text("Sync across devices")
+            Text(GoatL10n.sourceText("Sync across devices"))
         } footer: {
-            Text("Copies shared memory to your trusted devices. Thread notes stay on each device.")
+            Text(GoatL10n.sourceText("Copies shared memory to your trusted devices. Thread notes stay on each device."))
         }
     }
 
@@ -295,7 +295,7 @@ struct SettingsMemoryConfigureTab: View {
         if snapshot.botConfigurationAvailable {
             Section {
                 if model.effectiveBots.isEmpty {
-                    Text("No bots configured yet.")
+                    Text(GoatL10n.sourceText("No bots configured yet."))
                         .font(.footnote)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .listRowBackground(palette.groupedCard.color)
@@ -305,26 +305,26 @@ struct SettingsMemoryConfigureTab: View {
                             SettingsSymbolToggle(
                                 symbol: "person.2",
                                 label: bot.name,
-                                subtitle: "Exclude shared account memory",
+                                subtitle: GoatL10n.sourceText("Exclude shared account memory"),
                                 isOn: Binding(
                                     get: { bot.excludeSharedMemory },
                                     set: { next in Task { await model.toggleBotExcludeShared(botID: bot.botID, excluded: next) } }
                                 )
                             )
                         } else {
-                            readOnlyRow(symbol: "person.2", label: bot.name, value: bot.excludeSharedMemory ? "On" : "Off")
+                            readOnlyRow(symbol: "person.2", label: bot.name, value: bot.excludeSharedMemory ? GoatL10n.sourceText("On") : GoatL10n.sourceText("Off"))
                         }
                         Button {
                             model.previewBotEffectivePrompt(botID: bot.botID)
                         } label: {
-                            Label("Preview effective prompt · \(bot.name)", systemImage: "eye")
+                            Label(GoatL10n.sourceText("Preview effective prompt · \(bot.name)"), systemImage: "eye")
                         }
                         .listRowBackground(palette.groupedCard.color)
                         if model.actions.onResetBotMemory != nil {
                             Button(role: .destructive) {
                                 model.resetBotTarget = bot.botID
                             } label: {
-                                Label("Reset bot memory · \(bot.name)", systemImage: "trash")
+                                Label(GoatL10n.sourceText("Reset bot memory · \(bot.name)"), systemImage: "trash")
                                     .foregroundStyle(palette.danger.color)
                             }
                             .listRowBackground(palette.groupedCard.color)
@@ -332,31 +332,31 @@ struct SettingsMemoryConfigureTab: View {
                     }
                 }
             } header: {
-                Text("Per-bot memory isolation")
+                Text(GoatL10n.sourceText("Per-bot memory isolation"))
             } footer: {
-                Text("Choose whether each bot can read and contribute to shared account memory.")
+                Text(GoatL10n.sourceText("Choose whether each bot can read and contribute to shared account memory."))
             }
         }
     }
 
     private func storageHealthSection(snapshot: SettingsMemoryV2Snapshot) -> some View {
         Section {
-            storageMeterRow(label: "Memory files", bytes: snapshot.storage.filesBytes, quotaBytes: snapshot.storage.quotaBytes)
-            storageMeterRow(label: "Recent changes", bytes: snapshot.storage.historyBytes, quotaBytes: snapshot.storage.quotaBytes)
-            storageMeterRow(label: "Search index", bytes: snapshot.storage.searchIndexBytes, quotaBytes: snapshot.storage.quotaBytes)
-            storageMeterRow(label: "Sync queue", bytes: snapshot.storage.syncQueueBytes, quotaBytes: snapshot.storage.quotaBytes)
+            storageMeterRow(label: GoatL10n.sourceText("Memory files"), bytes: snapshot.storage.filesBytes, quotaBytes: snapshot.storage.quotaBytes)
+            storageMeterRow(label: GoatL10n.sourceText("Recent changes"), bytes: snapshot.storage.historyBytes, quotaBytes: snapshot.storage.quotaBytes)
+            storageMeterRow(label: GoatL10n.sourceText("Search index"), bytes: snapshot.storage.searchIndexBytes, quotaBytes: snapshot.storage.quotaBytes)
+            storageMeterRow(label: GoatL10n.sourceText("Sync queue"), bytes: snapshot.storage.syncQueueBytes, quotaBytes: snapshot.storage.quotaBytes)
             if model.actions.onCompact != nil {
                 Button {
                     Task { await model.compactStorage() }
                 } label: {
-                    Label("Compact", systemImage: "internaldrive")
+                    Label(GoatL10n.sourceText("Compact"), systemImage: "internaldrive")
                 }
                 .listRowBackground(palette.groupedCard.color)
             }
         } header: {
-            Text("Storage health")
+            Text(GoatL10n.sourceText("Storage health"))
         } footer: {
-            Text("Space used by saved memory files, recent changes, search index, and sync queue.")
+            Text(GoatL10n.sourceText("Space used by saved memory files, recent changes, search index, and sync queue."))
         }
     }
 

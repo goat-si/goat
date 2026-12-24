@@ -22,6 +22,7 @@ import ns_changes from "./de/changes.json";
 import ns_chart from "./de/chart.json";
 import ns_chat from "./de/chat.json";
 import ns_childApprovals from "./de/childApprovals.json";
+import ns_cloudAgents from "./de/cloudAgents.json";
 import ns_codeCell from "./de/codeCell.json";
 import ns_codexHooks from "./de/codexHooks.json";
 import ns_composer from "./de/composer.json";
@@ -33,6 +34,7 @@ import ns_context from "./de/context.json";
 import ns_contextUsage from "./de/contextUsage.json";
 import ns_cua from "./de/cua.json";
 import ns_desktop from "./de/desktop.json";
+import ns_desktop_sandbox from "./de/desktop.sandbox.json";
 import ns_details from "./de/details.json";
 import ns_devImport from "./de/devImport.json";
 import ns_deviceAuth from "./de/deviceAuth.json";
@@ -54,6 +56,7 @@ import ns_hosted from "./de/hosted.json";
 import ns_inbox from "./de/inbox.json";
 import ns_lineage from "./de/lineage.json";
 import ns_liveVoiceOrb from "./de/liveVoiceOrb.json";
+import ns_marks from "./de/marks.json";
 import ns_mcpApp from "./de/mcpApp.json";
 import ns_mediaGen from "./de/mediaGen.json";
 import ns_modelChip from "./de/modelChip.json";
@@ -74,12 +77,27 @@ import ns_preview from "./de/preview.json";
 import ns_previewSessions from "./de/previewSessions.json";
 import ns_proofTimeline from "./de/proofTimeline.json";
 import ns_providers from "./de/providers.json";
+import ns_providers_account from "./de/providers.account.json";
+import ns_providers_addAccount from "./de/providers.addAccount.json";
+import ns_providers_auth from "./de/providers.auth.json";
+import ns_providers_details from "./de/providers.details.json";
+import ns_providers_firstRun from "./de/providers.firstRun.json";
+import ns_providers_grokDualAuth from "./de/providers.grokDualAuth.json";
+import ns_providers_health from "./de/providers.health.json";
+import ns_providers_install from "./de/providers.install.json";
+import ns_providers_limit from "./de/providers.limit.json";
+import ns_providers_models from "./de/providers.models.json";
+import ns_providers_policy from "./de/providers.policy.json";
+import ns_providers_repair from "./de/providers.repair.json";
+import ns_providers_sidebar from "./de/providers.sidebar.json";
 import ns_pullRequest from "./de/pullRequest.json";
 import ns_pullRequestPanel from "./de/pullRequestPanel.json";
 import ns_pulls from "./de/pulls.json";
 import ns_rail from "./de/rail.json";
+import ns_rail_hostPressureAgents from "./de/rail.hostPressureAgents.json";
 import ns_relay from "./de/relay.json";
 import ns_remote from "./de/remote.json";
+import ns_remoteVault from "./de/remoteVault.json";
 import ns_residency from "./de/residency.json";
 import ns_rightPanel from "./de/rightPanel.json";
 import ns_rollback from "./de/rollback.json";
@@ -105,6 +123,7 @@ import ns_settings_lead from "./de/settings.lead.json";
 import ns_settings_machines from "./de/settings.machines.json";
 import ns_settings_memory from "./de/settings.memory.json";
 import ns_settings_notifications from "./de/settings.notifications.json";
+import ns_settings_onePassword from "./de/settings.onePassword.json";
 import ns_settings_permissions from "./de/settings.permissions.json";
 import ns_settings_projects from "./de/settings.projects.json";
 import ns_settings_routines from "./de/settings.routines.json";
@@ -130,7 +149,10 @@ import ns_stage from "./de/stage.json";
 import ns_stageMode from "./de/stageMode.json";
 import ns_status from "./de/status.json";
 import ns_terminal from "./de/terminal.json";
+import ns_terminalPaste from "./de/terminalPaste.json";
 import ns_terminals from "./de/terminals.json";
+import ns_themeGuard from "./de/themeGuard.json";
+import ns_themeStudio from "./de/themeStudio.json";
 import ns_thread from "./de/thread.json";
 import ns_threadDelete from "./de/threadDelete.json";
 import ns_threadPr from "./de/threadPr.json";
@@ -170,6 +192,7 @@ const catalog = {
   ...ns_chart,
   ...ns_chat,
   ...ns_childApprovals,
+  ...ns_cloudAgents,
   ...ns_codeCell,
   ...ns_codexHooks,
   ...ns_composer,
@@ -181,6 +204,7 @@ const catalog = {
   ...ns_contextUsage,
   ...ns_cua,
   ...ns_desktop,
+  ...ns_desktop_sandbox,
   ...ns_details,
   ...ns_devImport,
   ...ns_deviceAuth,
@@ -202,6 +226,7 @@ const catalog = {
   ...ns_inbox,
   ...ns_lineage,
   ...ns_liveVoiceOrb,
+  ...ns_marks,
   ...ns_mcpApp,
   ...ns_mediaGen,
   ...ns_modelChip,
@@ -222,12 +247,27 @@ const catalog = {
   ...ns_previewSessions,
   ...ns_proofTimeline,
   ...ns_providers,
+  ...ns_providers_account,
+  ...ns_providers_addAccount,
+  ...ns_providers_auth,
+  ...ns_providers_details,
+  ...ns_providers_firstRun,
+  ...ns_providers_grokDualAuth,
+  ...ns_providers_health,
+  ...ns_providers_install,
+  ...ns_providers_limit,
+  ...ns_providers_models,
+  ...ns_providers_policy,
+  ...ns_providers_repair,
+  ...ns_providers_sidebar,
   ...ns_pullRequest,
   ...ns_pullRequestPanel,
   ...ns_pulls,
   ...ns_rail,
+  ...ns_rail_hostPressureAgents,
   ...ns_relay,
   ...ns_remote,
+  ...ns_remoteVault,
   ...ns_residency,
   ...ns_rightPanel,
   ...ns_rollback,
@@ -253,6 +293,7 @@ const catalog = {
   ...ns_settings_machines,
   ...ns_settings_memory,
   ...ns_settings_notifications,
+  ...ns_settings_onePassword,
   ...ns_settings_permissions,
   ...ns_settings_projects,
   ...ns_settings_routines,
@@ -278,7 +319,10 @@ const catalog = {
   ...ns_stageMode,
   ...ns_status,
   ...ns_terminal,
+  ...ns_terminalPaste,
   ...ns_terminals,
+  ...ns_themeGuard,
+  ...ns_themeStudio,
   ...ns_thread,
   ...ns_threadDelete,
   ...ns_threadPr,

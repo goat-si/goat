@@ -137,6 +137,9 @@ impl Actor {
                     self.deleted = true;
                     let _ = reply.send(Ok(()));
                 }
+                Msg::StopForPurge { clear, reply } => {
+                    let _ = reply.send(self.stop_for_purge(clear).await);
+                }
                 // Only sent after Msg::Delete (handled above for a deleted actor).
                 Msg::Forget => {}
                 Msg::AcquireForkHead {
@@ -413,9 +416,10 @@ impl Actor {
                 }
                 Msg::SwitchBranch {
                     target_run_id,
+                    authority,
                     reply,
                 } => {
-                    let _ = reply.send(self.switch_branch(target_run_id).await);
+                    let _ = reply.send(self.switch_branch(target_run_id, authority).await);
                 }
                 Msg::MemoryWithdrawalFailed { pgen } => {
                     if pgen == self.pgen && self.session.is_some() {
@@ -724,10 +728,7 @@ impl Actor {
                     self.apply_deferred_bot_switch().await;
                     self.maybe_start();
                 }
-                Msg::Promote(reply) => {
-                    let result = self.promote().await;
-                    let _ = reply.send(result);
-                }
+                Msg::Detach(ceiling, reply) => drop(reply.send(self.detach(ceiling).await)),
                 Msg::ChildResult {
                     outcome,
                     delivered_in_wait,

@@ -14,6 +14,8 @@ public final class CloudWorkspacesViewModel {
     public private(set) var linkAlert: UserVisibleAlert?
     @ObservationIgnored public var onMachineConnected: (@MainActor () async -> Void)?
 
+    @ObservationIgnored private let openURL: @MainActor (URL) async -> Bool
+
     private var inputs: [CloudRunProjectionInput] = []
     private var generation: UInt64 = 0
     private var approvalDeadline: (requestID: String, at: Int64)?
@@ -22,11 +24,13 @@ public final class CloudWorkspacesViewModel {
     public init(
         accountClient: any CloudAccountClient,
         runClient: any CloudRunClient,
-        now: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
+        now: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) },
+        openURL: @escaping @MainActor (URL) async -> Bool = { await SettingsExternalURL.open($0) }
     ) {
         self.accountClient = accountClient
         self.runClient = runClient
         self.now = now
+        self.openURL = openURL
         self.account = .signedOut
     }
 
@@ -86,6 +90,12 @@ public final class CloudWorkspacesViewModel {
 
     public func signOut() async {
         await performAccount { try await self.accountClient.signOut() }
+    }
+
+    /// Opens the web page about deleting an account, which someone without a paired computer can reach from the card.
+    public func openAccountDeletion() async {
+        let url = CloudAccountCopy.deleteAccountURL
+        account.error = await openURL(url) ? nil : "\(CloudRunCopy.couldNotOpenLink): \(url.absoluteString)"
     }
 
     public func retry(threadID: String) async {

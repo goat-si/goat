@@ -3,6 +3,8 @@
 
 use goat2_pen_proto::strictjson::{self, Fields, Value};
 
+use crate::extensions::push::sealed::{SealedEnvelope, push_notify_message_v3};
+
 /// `pushMessage`: the domain, then each field preceded by a NUL byte.
 fn push_message(domain: &str, fields: &[&str]) -> Vec<u8> {
     let mut b =
@@ -128,6 +130,10 @@ pub struct PushNotifyRequest {
     pub thread_id: String,
     pub bot_id: String,
     pub environment_id: String,
+    /// Present (even empty) for a sealed notify, which carries no kind, targets or routing ids.
+    pub sealed_envelopes: Option<Vec<SealedEnvelope>>,
+    /// Sealed notify only: devices the answer leaves out of unsealedDeviceIds.
+    pub withheld_device_ids: Option<Vec<String>>,
     pub ts_ms: i64,
     /// The host's Ed25519 public key, base64url.
     pub pub_key: String,
@@ -135,7 +141,7 @@ pub struct PushNotifyRequest {
     pub signature: String,
 }
 
-const NOTIFY_FIELDS: [&str; 12] = [
+const NOTIFY_FIELDS: [&str; 14] = [
     "accountId",
     "eventId",
     "kind",
@@ -145,6 +151,8 @@ const NOTIFY_FIELDS: [&str; 12] = [
     "threadId",
     "botId",
     "environmentId",
+    "sealedEnvelopes",
+    "withheldDeviceIds",
     "tsMs",
     "pubKey",
     "signature",
@@ -154,6 +162,17 @@ impl PushNotifyRequest {
     /// The bytes the host signs: [`push_notify_message_v2`] when any routing identifier is set, else
     /// [`push_notify_message`] (`push_http.go:453-458`).
     pub fn signed_message(&self) -> Vec<u8> {
+        if let Some(envelopes) = &self.sealed_envelopes {
+            return push_notify_message_v3(
+                &self.account_id,
+                &self.event_id,
+                self.ttl_sec.unwrap_or_default(),
+                self.badge_hint,
+                self.ts_ms,
+                self.withheld_device_ids.as_deref().unwrap_or_default(),
+                envelopes,
+            );
+        }
         let targets = self.target_device_ids.as_deref().unwrap_or_default();
         if !self.thread_id.is_empty() || !self.bot_id.is_empty() || !self.environment_id.is_empty()
         {
@@ -206,6 +225,13 @@ impl PushNotifyRequest {
                 m.push((k.to_string(), Value::str(v)));
             }
         }
+        if let Some(envelopes) = &self.sealed_envelopes {
+            let list = envelopes.iter().map(SealedEnvelope::to_value).collect();
+            m.push(("sealedEnvelopes".into(), Value::Array(list)));
+        }
+        if let Some(ids) = self.withheld_device_ids.as_ref().filter(|l| !l.is_empty()) {
+            m.push(("withheldDeviceIds".into(), Value::strings(Some(ids))));
+        }
         m.push(("tsMs".into(), Value::int(self.ts_ms)));
         m.push(("pubKey".into(), Value::str(&self.pub_key)));
         m.push(("signature".into(), Value::str(&self.signature)));
@@ -227,6 +253,8 @@ impl PushNotifyRequest {
             thread_id: f.string("threadId")?,
             bot_id: f.string("botId")?,
             environment_id: f.string("environmentId")?,
+            sealed_envelopes: f.list("sealedEnvelopes", SealedEnvelope::from_value)?,
+            withheld_device_ids: f.strings("withheldDeviceIds")?,
             ts_ms: f.i64("tsMs")?,
             pub_key: f.string("pubKey")?,
             signature: f.string("signature")?,

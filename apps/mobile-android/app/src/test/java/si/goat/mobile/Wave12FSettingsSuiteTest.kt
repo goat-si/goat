@@ -95,18 +95,17 @@ class Wave12FSettingsSuiteTest {
             sections.map { it.section },
         )
         assertEquals(listOf("Account", "Paired hosts", "Notifications"), labels(sections, SettingsHubSection.CONNECTIONS))
-        assertEquals(listOf("Appearance", "Language", "Microphone"), labels(sections, SettingsHubSection.INTERFACE))
+        assertEquals(listOf("Appearance", "Keyboard", "Language", "Microphone"), labels(sections, SettingsHubSection.INTERFACE))
         assertEquals(listOf("Decision inbox"), labels(sections, SettingsHubSection.AUTOMATIONS))
         assertEquals(
             listOf("Project grouping", "Thread behavior", "Follow-ups", "Archived threads"),
             labels(sections, SettingsHubSection.PROJECTS_AND_THREADS),
         )
-        assertEquals(listOf("About GOAT 2"), labels(sections, SettingsHubSection.APP))
+        assertEquals(listOf("About GOAT2"), labels(sections, SettingsHubSection.APP))
         assertEquals("None", row(sections, "SettingsEnvironments").value)
         assertEquals("System default", row(sections, "SettingsLanguage").value)
         val flat = sections.flatMap { it.rows }.map { it.label }
         listOf(
-            "Keyboard",
             "Navigation tabs",
             "Hub devices",
             "Scheduled tasks",
@@ -216,7 +215,7 @@ class Wave12FSettingsSuiteTest {
         val connect = SettingsSurface.resolve(listOf(v1), SettingsScope())
         assertTrue(connect.showGoatConnectComingSoonRow)
         val connectRow = row(SettingsHub.build(connect, SettingsHubInputs()), "goat-connect")
-        assertEquals("GOAT Connect · Unavailable", connectRow.label)
+        assertEquals("Remote connection unavailable", connectRow.label)
         assertEquals("Connect with Tailscale for now.", connectRow.value)
         assertEquals("https://tailscale.com/kb/1017/install", connectRow.externalUrl)
 
@@ -255,6 +254,8 @@ class Wave12FSettingsSuiteTest {
         assertTrue(SettingsSearch.filter(hub, "cron").isEmpty())
         assertTrue(SettingsSearch.filter(hub, "zzznonexistentquery999").isEmpty())
         assertEquals("No results", SettingsSearch.EMPTY_TITLE)
+        val terms = SettingsSearch.SETTINGS_SEARCH_TERMS
+        assertEquals("GitHub is under Source control", listOf("SettingsEnvironmentSourceControl"), terms.filterValues { "github" in it }.keys.toList())
         assertEquals("No settings match \u201Cfoo\u201D.", SettingsSearch.emptyDetail("  foo "))
 
         val v1 = env("v1", "Legacy", SettingsEnvironmentKind.V1, connected = true)

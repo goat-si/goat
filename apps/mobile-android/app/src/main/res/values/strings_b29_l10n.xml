@@ -1,0 +1,2181 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Composer placeholders and account copy. -->
+    <string name="b29_composer_ask_anything">Ask anything</string>
+    <string name="b29_composer_decline_with_feedback">Decline with feedback</string>
+    <string name="b29_composer_connect_host">Connect a host to message</string>
+    <string name="b29_account_add_another">Add another account</string>
+    <string name="b29_account_edit">Edit account</string>
+    <string name="b29_account_automatic_color">Automatic color</string>
+    <string name="b29_account_color_on_phone">The color is kept on this phone.</string>
+    <string name="b29_account_name_taken">Another account already has this name.</string>
+    <string name="b29_account_save_failed">Could not save the account.</string>
+    <string name="b29_account_added">The account was added. Sign in to it from the list when it is ready.</string>
+    <string name="b29_account_delete_detail">This deletes the account\'s settings and sign-in on %1$s.</string>
+    <string name="b29_account_use">Use account %1$s</string>
+    <string name="b29_home_message_goat">Message GOAT</string>
+    <string name="b29_home_needs_attention">%1$d items need your attention</string>
+    <string name="b29_new_task_in_project">in %1$s?</string>
+    <string name="b29_new_task_on_machine">on %1$s</string>
+    <!-- App sentences written in English by the logic files; designsystem/l10n/CopyTranslator.kt renders b29_copy_text, same order.
+         "{0}" is copied as it is and "{0*}" is app copy that is translated too. -->
+    <string name="b29_stop_thread">Stop %1$s</string>
+    <string-array name="b29_copy_source" translatable="false">
+        <item>* if billed at full API rate</item>
+        <item>1 addition, {0} deletions</item>
+        <item>1 error loading pull requests</item>
+        <item>2-digit number match</item>
+        <item>6-digit verification code</item>
+        <item>Account</item>
+        <item>Across {0#} session</item>
+        <item>Across {0#} sessions</item>
+        <item>Action failed unexpectedly. Please retry.</item>
+        <item>Actions</item>
+        <item>Actions may use broader source control permissions than the original environment.</item>
+        <item>Add an environment in Settings to browse its pull requests.</item>
+        <item>Add existing folder</item>
+        <item>Add existing folder instead</item>
+        <item>Add local folder</item>
+        <item>Add new project</item>
+        <item>Add project</item>
+        <item>Add review comment</item>
+        <item>Add route</item>
+        <item>Add the project on {0} from a computer</item>
+        <item>Add thread to group</item>
+        <item>Add thread…</item>
+        <item>Add your feedback and check your permissions before submitting.</item>
+        <item>Admin</item>
+        <item>All</item>
+        <item>All PRs</item>
+        <item>All authors</item>
+        <item>All checks</item>
+        <item>All drafts</item>
+        <item>All environments</item>
+        <item>All labels</item>
+        <item>All projects</item>
+        <item>All reviews</item>
+        <item>All states</item>
+        <item>All time</item>
+        <item>Allow once</item>
+        <item>Allow session</item>
+        <item>Always allow this session</item>
+        <item>An earlier version of this task may already have started. Check Threads before sending again.</item>
+        <item>An error occurred.</item>
+        <item>Answer as: {0}</item>
+        <item>Answered</item>
+        <item>Answered: {0}</item>
+        <item>Answered: {0} · {1}</item>
+        <item>Antigravity model unavailable</item>
+        <item>Any archived threads are deleted from GOAT. Provider sessions are kept.</item>
+        <item>App access</item>
+        <item>App permission</item>
+        <item>Approval</item>
+        <item>Approval needed</item>
+        <item>Approvals</item>
+        <item>Approve</item>
+        <item>Approve Temporary Web Access</item>
+        <item>Approve new computer</item>
+        <item>Approve new computer joining your GOAT2 mesh</item>
+        <item>Approve on {0}</item>
+        <item>Approve read-only temporary web session on GOAT2</item>
+        <item>Approve temporary web login</item>
+        <item>Approve with Biometrics</item>
+        <item>Apps</item>
+        <item>Archive</item>
+        <item>Archive {0}</item>
+        <item>Ask GOAT Bot to remember a standing rule.</item>
+        <item>Ask anything</item>
+        <item>Attachment not available</item>
+        <item>Author</item>
+        <item>Auto-settle behavior</item>
+        <item>Available</item>
+        <item>Available after the first message</item>
+        <item>Back</item>
+        <item>Bar</item>
+        <item>Base branch: {0}</item>
+        <item>Before this phone can sign approvals, register its biometric approval key on {0} and confirm once on Desktop.</item>
+        <item>Billing while idle · stop it from {0}</item>
+        <item>Binary file not shown.</item>
+        <item>Bind phone approval key</item>
+        <item>Biometric approval cancelled.</item>
+        <item>Biometric confirmation was canceled.</item>
+        <item>Biometric enrollment changed; re-bind approval key</item>
+        <item>Blocked</item>
+        <item>Board</item>
+        <item>Branch changed</item>
+        <item>Branch changed · Tap to choose a new line</item>
+        <item>Branch: {0}</item>
+        <item>Browse folder</item>
+        <item>Browse {0}</item>
+        <item>Browser</item>
+        <item>By machine</item>
+        <item>By model</item>
+        <item>By speed</item>
+        <item>By type</item>
+        <item>By you</item>
+        <item>Cache read</item>
+        <item>Cache write</item>
+        <item>Camera access is only requested when you tap the scanner to read a pairing QR code.</item>
+        <item>Camera access is restricted</item>
+        <item>Camera access is restricted by device policy. Paste a pairing link copied from GOAT Desktop instead.</item>
+        <item>Camera access is turned off</item>
+        <item>Camera unavailable on this device</item>
+        <item>Cancel</item>
+        <item>Cancel custom snooze</item>
+        <item>Cancel pairing?</item>
+        <item>Cancel scan</item>
+        <item>Cancel setup</item>
+        <item>Capabilities</item>
+        <item>Categories</item>
+        <item>Change files</item>
+        <item>Change hub</item>
+        <item>Change machine</item>
+        <item>Changed files aren\'t available on this host.</item>
+        <item>Changes</item>
+        <item>Changing labels needs triage access on this repository.</item>
+        <item>Chart</item>
+        <item>ChatGPT shared usage</item>
+        <item>Check again</item>
+        <item>Check before approving</item>
+        <item>Checking SSH hosts and cloud machines…</item>
+        <item>Checking saved environments on this device.</item>
+        <item>Checks</item>
+        <item>Checks failing</item>
+        <item>Checks passing</item>
+        <item>Checks pending</item>
+        <item>Choose a base branch before creating a worktree.</item>
+        <item>Choose a date and time in the future.</item>
+        <item>Choose a parent folder first.</item>
+        <item>Choose branch</item>
+        <item>Choose environment, {0}, connected</item>
+        <item>Choose environment, {0}, offline</item>
+        <item>Choose environments you trust to share PR data and use each other\'s source control access. Enable both environments. This applies only to this client.</item>
+        <item>Choose how to add a project on your connected computer.</item>
+        <item>Choose project</item>
+        <item>Choose pull request environment</item>
+        <item>Choose when to snooze {0}</item>
+        <item>Clear</item>
+        <item>Clear saved views</item>
+        <item>Clear saved views?</item>
+        <item>Client not supported</item>
+        <item>Clipboard is empty. Copy a pairing link from GOAT Desktop first.</item>
+        <item>Clone</item>
+        <item>Clone Git repository (desktop)</item>
+        <item>Clone repository</item>
+        <item>Cloning Git repositories is available from GOAT on your computer. Add an existing folder or create a new folder from your phone.</item>
+        <item>Close</item>
+        <item>Collapse details for {0}</item>
+        <item>Collapse file</item>
+        <item>Collapses the {0} threads.</item>
+        <item>Command</item>
+        <item>Commands</item>
+        <item>Comment</item>
+        <item>Comment details are missing.</item>
+        <item>Comment on {0*}</item>
+        <item>Commit changes</item>
+        <item>Computer</item>
+        <item>Computer approved</item>
+        <item>Computer use</item>
+        <item>Computer use approval</item>
+        <item>Computer use paused</item>
+        <item>Computer use permission</item>
+        <item>Confirm the key binding request on {0}</item>
+        <item>Confirm this phone\'s biometric approval key on your computer first.</item>
+        <item>Confirm your biometric approval key for GOAT2</item>
+        <item>Confirming…</item>
+        <item>Connect</item>
+        <item>Connect a live host to add projects.</item>
+        <item>Connect a live host to browse folders.</item>
+        <item>Connect a live host to create folders.</item>
+        <item>Connect a paired GOAT2 computer first.</item>
+        <item>Connect an environment</item>
+        <item>Connect an environment to see usage.</item>
+        <item>Connect hub</item>
+        <item>Connect with Google</item>
+        <item>Connect your hub</item>
+        <item>Connect your hub before creating a task.</item>
+        <item>Connected</item>
+        <item>Connected machines</item>
+        <item>Connected to the new hub, but couldn\'t remove {0}. Remove it from Environments.</item>
+        <item>Connecting</item>
+        <item>Connecting to environment</item>
+        <item>Connecting…</item>
+        <item>Connection error</item>
+        <item>Connection failed</item>
+        <item>Continue</item>
+        <item>Continue only if you expected this invitation. Confirm the code on that machine before you approve.</item>
+        <item>Continue pairing</item>
+        <item>Continue signing in</item>
+        <item>Continue with Google</item>
+        <item>Copied note text.</item>
+        <item>Copied request for GOAT Bot.</item>
+        <item>Copied · clears in 60s</item>
+        <item>Copy</item>
+        <item>Copy command</item>
+        <item>Copy diagnostics</item>
+        <item>Copy line</item>
+        <item>Copy thread</item>
+        <item>Copy thread ID</item>
+        <item>Copy trace ID</item>
+        <item>Cost</item>
+        <item>Could not answer the request. Try again.</item>
+        <item>Could not apply PR view</item>
+        <item>Could not archive thread</item>
+        <item>Could not change thread</item>
+        <item>Could not complete approval.</item>
+        <item>Could not delete thread</item>
+        <item>Could not discard draft</item>
+        <item>Could not enable Cursor keychain access.</item>
+        <item>Could not fork thread</item>
+        <item>Could not import shared content</item>
+        <item>Could not load decisions. Try Refresh.</item>
+        <item>Could not load filter options.</item>
+        <item>Could not load memory</item>
+        <item>Could not load paired machines.</item>
+        <item>Could not load usage from {0}.</item>
+        <item>Could not load usage telemetry.</item>
+        <item>Could not mark thread read</item>
+        <item>Could not move thread</item>
+        <item>Could not open link</item>
+        <item>Could not open side chat.</item>
+        <item>Could not open the sign-in page.</item>
+        <item>Could not open this handoff. Check its status and your permissions.</item>
+        <item>Could not open {0}</item>
+        <item>Could not paste image</item>
+        <item>Could not pin thread</item>
+        <item>Could not queue task</item>
+        <item>Could not read the clipboard. Paste the link manually under Advanced.</item>
+        <item>Could not reconnect environment</item>
+        <item>Could not redeem reset credit.</item>
+        <item>Could not regenerate title</item>
+        <item>Could not remove environment</item>
+        <item>Could not rename thread</item>
+        <item>Could not save PR views</item>
+        <item>Could not save pull request routing permission</item>
+        <item>Could not save view</item>
+        <item>Could not send answer.</item>
+        <item>Could not settle thread</item>
+        <item>Could not snooze thread</item>
+        <item>Could not start the thread on {0}</item>
+        <item>Could not stop thread</item>
+        <item>Could not switch branch</item>
+        <item>Could not turn thread into a project</item>
+        <item>Could not un-settle thread</item>
+        <item>Could not undo thread action</item>
+        <item>Could not unpin thread</item>
+        <item>Could not update auto-settle</item>
+        <item>Could not update environment</item>
+        <item>Could not update viewed files.</item>
+        <item>Could not wake thread</item>
+        <item>Couldn\'t advance the list. Try again.</item>
+        <item>Couldn\'t change watching</item>
+        <item>Couldn\'t link this {0*}</item>
+        <item>Couldn\'t load GOAT Bot\'s files.</item>
+        <item>Couldn\'t load labels</item>
+        <item>Couldn\'t load more pull requests.</item>
+        <item>Couldn\'t load pull requests</item>
+        <item>Couldn\'t load pull requests.</item>
+        <item>Couldn\'t load reviewers</item>
+        <item>Couldn\'t load this diff. Tap to try again.</item>
+        <item>Couldn\'t load this {0*}.</item>
+        <item>Couldn\'t load {0*}</item>
+        <item>Couldn\'t reach environment: {0}</item>
+        <item>Couldn\'t reach environments: {0}</item>
+        <item>Couldn\'t read the other machines\' usage. Try again.</item>
+        <item>Couldn\'t read {0}\'s usage. Try again.</item>
+        <item>Couldn\'t save the new hub.</item>
+        <item>Couldn\'t search the host</item>
+        <item>Couldn\'t search users on the host</item>
+        <item>Couldn\'t unlink this {0*}</item>
+        <item>Couldn\'t update this label. Try again.</item>
+        <item>Couldn\'t update this review request. Try again.</item>
+        <item>Couldn\'t update this {0*}</item>
+        <item>Counted once across environments sharing a transcript directory: {0}</item>
+        <item>Create</item>
+        <item>Create labels on the provider to use them here.</item>
+        <item>Create new project</item>
+        <item>Created {0}</item>
+        <item>Custom snooze</item>
+        <item>Custom…</item>
+        <item>Daily usage by model isn\'t available yet. This shows the total for the period.</item>
+        <item>Date</item>
+        <item>Date and time</item>
+        <item>Days</item>
+        <item>Decision</item>
+        <item>Decision history</item>
+        <item>Decision inbox</item>
+        <item>Decisions</item>
+        <item>Decisions requested by agents on this machine will appear here.</item>
+        <item>Decisions your agents asked for. Answer open decisions in the Inbox tab.</item>
+        <item>Decline</item>
+        <item>Decrease duration</item>
+        <item>Delete</item>
+        <item>Delete draft</item>
+        <item>Delete group</item>
+        <item>Delete group \"{0}\"? Threads inside it are kept.</item>
+        <item>Delete this draft?</item>
+        <item>Delete thread?</item>
+        <item>Delete view</item>
+        <item>Deleted thread</item>
+        <item>Deletes all {0} checkout entries and their threads on every machine. Files on disk are not touched.</item>
+        <item>Deletes the project entry and its threads. Files on disk are not touched.</item>
+        <item>Deletes the selected machine\'s checkout entries and their threads. Other machines and files on disk are not touched.</item>
+        <item>Desktop</item>
+        <item>Destination folder</item>
+        <item>Device</item>
+        <item>Didn\'t answer: it may be offline or asleep</item>
+        <item>Diff line</item>
+        <item>Diff options</item>
+        <item>Diff output hit the server size cap. Showing the available excerpt.</item>
+        <item>Diff preview is not available for this file format.</item>
+        <item>Diff too large to display here.</item>
+        <item>Diff too large to display. Tap to load it.</item>
+        <item>Diff unavailable</item>
+        <item>Diff was truncated before it could be parsed completely. Showing the raw excerpt.</item>
+        <item>Direct HTTP/HTTPS pairing requires a GOAT2 Pen QR payload from your computer.</item>
+        <item>Direct login</item>
+        <item>Discard</item>
+        <item>Discard draft, {0}</item>
+        <item>Discard draft?</item>
+        <item>Disconnected · showing saved usage</item>
+        <item>Dismiss from thread</item>
+        <item>Drafts</item>
+        <item>Drafts only</item>
+        <item>Duration</item>
+        <item>Each machine this phone connects to</item>
+        <item>Edit review comment</item>
+        <item>Enable</item>
+        <item>Enable camera access in Settings to scan QR codes, or paste a pairing link instead.</item>
+        <item>Enable {0}</item>
+        <item>Enabling…</item>
+        <item>Enter 2-digit number shown in the browser</item>
+        <item>Enter 6-digit code from the new computer</item>
+        <item>Enter a GOAT2 pairing link or QR code.</item>
+        <item>Enter a folder on {0}. The thread starts there.</item>
+        <item>Enter a folder path</item>
+        <item>Enter a full folder path</item>
+        <item>Enter a machine label.</item>
+        <item>Enter a name for this view.</item>
+        <item>Enter a positive duration.</item>
+        <item>Enter a project title or folder path.</item>
+        <item>Enter a valid folder name.</item>
+        <item>Enter all 6 verification digits shown on the new computer.</item>
+        <item>Enter link manually</item>
+        <item>Enter the 2-digit number shown on the browser.</item>
+        <item>Environment</item>
+        <item>Environment offline</item>
+        <item>Environment unavailable</item>
+        <item>Environment: {0}</item>
+        <item>Environments</item>
+        <item>Error</item>
+        <item>Every machine a connected host reaches</item>
+        <item>Exited</item>
+        <item>Expand details for {0}</item>
+        <item>Expand file</item>
+        <item>Expands the {0} threads.</item>
+        <item>Expired</item>
+        <item>Expires</item>
+        <item>Expires {0}</item>
+        <item>Face ID or device biometrics must be enabled to approve.</item>
+        <item>Failed to pair with the environment.</item>
+        <item>Failed to pair with this machine.</item>
+        <item>Failed to remove project</item>
+        <item>Failing</item>
+        <item>Failing checks</item>
+        <item>Fast</item>
+        <item>File comment</item>
+        <item>Files</item>
+        <item>Filter by author</item>
+        <item>Filter by involvement</item>
+        <item>Filter by label</item>
+        <item>Filter by state</item>
+        <item>Filters</item>
+        <item>Filters, {0} active</item>
+        <item>Find a branch</item>
+        <item>Find your signed-in machines automatically</item>
+        <item>Fingerprint</item>
+        <item>Finish sign-in in your browser</item>
+        <item>Finished</item>
+        <item>Finishing machine setup…</item>
+        <item>Fleet</item>
+        <item>Fleet lists the threads running on the machines this phone is connected to. Check your network, or reconnect in Connections.</item>
+        <item>Focus</item>
+        <item>Folder path</item>
+        <item>Folders</item>
+        <item>Folders in {0}</item>
+        <item>Follow settings</item>
+        <item>Force stop</item>
+        <item>Force stop thread?</item>
+        <item>Forget {0} and its cached threads on this device.</item>
+        <item>Fork thread</item>
+        <item>Fork thread in new worktree</item>
+        <item>Fork thread in same worktree</item>
+        <item>Fri</item>
+        <item>Friday</item>
+        <item>From PR #{0}</item>
+        <item>From {0}</item>
+        <item>From {0} (remote)</item>
+        <item>Full access skips approvals, but an ask rule in the agent\'s own settings matches this action, so it still asks. Remove or narrow that rule to stop these prompts.</item>
+        <item>Full access skips approvals, but the agent still stops for a few safety checks of its own that no setting can skip, such as a delete whose path it can\'t verify. GOAT can\'t turn these off, so check the request and approve it if it\'s what you expect.</item>
+        <item>GOAT Bot uses notes from its next conversation session. Notes are shared with Slack and iMessage.</item>
+        <item>GOAT2 pairs via QR code or goat2://pair link (the 6-digit code confirms an active pairing).</item>
+        <item>GitHub</item>
+        <item>Grant access to computer</item>
+        <item>Group actions</item>
+        <item>Group title</item>
+        <item>Grouped</item>
+        <item>Heatmap</item>
+        <item>Hide</item>
+        <item>Hide connection details for {0}</item>
+        <item>Hide drafts</item>
+        <item>Hour</item>
+        <item>Hours</item>
+        <item>Hub</item>
+        <item>Hub unreachable</item>
+        <item>Idle</item>
+        <item>If your server provider shows a host key, check that it matches.</item>
+        <item>Images can be PNG, JPEG, GIF, WebP, HEIC, AVIF, BMP, TIFF or SVG, up to 10 MB.</item>
+        <item>Immediately stop \"{0}\" and hold its queue?</item>
+        <item>In 1 day</item>
+        <item>In 1 hour</item>
+        <item>In 1 minute</item>
+        <item>In GOAT Desktop, open Settings › Machines › Devices that can connect › Pair a device, then scan the QR code.</item>
+        <item>In {0#} days</item>
+        <item>In {0#} hours</item>
+        <item>In {0#} minutes</item>
+        <item>Include upstream repos</item>
+        <item>Increase duration</item>
+        <item>Inline review comment</item>
+        <item>Input</item>
+        <item>Insert @{0}</item>
+        <item>Invalid pairing link format. Scan a fresh GOAT2 pairing QR.</item>
+        <item>Invalid pairing link. Scan the QR code again.</item>
+        <item>Involvement</item>
+        <item>Keep mine</item>
+        <item>Keep paused</item>
+        <item>Keep source control requests on this environment.</item>
+        <item>Keep waiting</item>
+        <item>Keep {0}</item>
+        <item>Label</item>
+        <item>Labels</item>
+        <item>Labels {0}</item>
+        <item>Large diff</item>
+        <item>Large diffs are not rendered by default.</item>
+        <item>Leaving now will cancel this pairing attempt.</item>
+        <item>Leaving now will cancel this verification code. You will need a new QR code from GOAT Desktop to pair.</item>
+        <item>Less</item>
+        <item>Limit reached, delete a view first</item>
+        <item>Line</item>
+        <item>Line {0#}</item>
+        <item>Lines {0#}-{1#}</item>
+        <item>Link</item>
+        <item>Link {0*}</item>
+        <item>Linked prompt ready. Replace draft?</item>
+        <item>Linked {0*}</item>
+        <item>Live</item>
+        <item>Live thread snapshots</item>
+        <item>Load diff</item>
+        <item>Load failed · Retry</item>
+        <item>Load more pull requests</item>
+        <item>Loading</item>
+        <item>Loading changes</item>
+        <item>Loading environments</item>
+        <item>Loading host memory...</item>
+        <item>Loading more files…</item>
+        <item>Loading more pull requests</item>
+        <item>Loading paired machines…</item>
+        <item>Loading projects from the saved environment.</item>
+        <item>Loading usage…</item>
+        <item>Local</item>
+        <item>Machine refused this key. Scan the QR code again.</item>
+        <item>Machine unreachable</item>
+        <item>Machines not asked: {0}</item>
+        <item>Maintainer</item>
+        <item>Manage usage</item>
+        <item>Manage {0}</item>
+        <item>Mark as read</item>
+        <item>Mark unread</item>
+        <item>Mark unviewed</item>
+        <item>Mark viewed</item>
+        <item>Mark {0} as read</item>
+        <item>Match this 6-digit code on your computer and click Approve.</item>
+        <item>Me</item>
+        <item>Member</item>
+        <item>Mention a user</item>
+        <item>Merge request</item>
+        <item>Minute</item>
+        <item>Minutes</item>
+        <item>Model not available</item>
+        <item>Model turned off for this project</item>
+        <item>Mon</item>
+        <item>Monday</item>
+        <item>More filters</item>
+        <item>More info</item>
+        <item>More reviewers match than the provider returned. Keep typing to narrow it down.</item>
+        <item>Move down</item>
+        <item>Move draft to this line</item>
+        <item>Move to top level</item>
+        <item>Move under thread</item>
+        <item>Move under thread…</item>
+        <item>Move up</item>
+        <item>My MacBook</item>
+        <item>Navigate up</item>
+        <item>Need you</item>
+        <item>Needs you</item>
+        <item>Network</item>
+        <item>Network switched. Checking connection with GOAT Desktop…</item>
+        <item>Never</item>
+        <item>Never approve a code someone sent you by chat, email, or screenshot.</item>
+        <item>New computer details</item>
+        <item>New folder name</item>
+        <item>New project</item>
+        <item>New thread</item>
+        <item>New thread on branch</item>
+        <item>New wording</item>
+        <item>New worktree</item>
+        <item>Newest created</item>
+        <item>Next reconnect at {0}</item>
+        <item>Next week</item>
+        <item>Next {0*}</item>
+        <item>No activity in this window.</item>
+        <item>No branches available</item>
+        <item>No browser can open sign-in. Turn on or install a browser such as Chrome, then try again.</item>
+        <item>No decisions yet.</item>
+        <item>No environments connected yet.\nTap + to pair a machine.</item>
+        <item>No fleet usage recorded for this period.</item>
+        <item>No linked {0*}.</item>
+        <item>No machine connected</item>
+        <item>No matching authors</item>
+        <item>No matching branches</item>
+        <item>No matching labels</item>
+        <item>No matching pull requests</item>
+        <item>No matching reviewers</item>
+        <item>No matching users</item>
+        <item>No online machines found on this account yet. Sign into GOAT Desktop with the same account or scan a QR code below.</item>
+        <item>No open decisions.</item>
+        <item>No pairing QR payload detected.</item>
+        <item>No project</item>
+        <item>No projects found</item>
+        <item>No projects on {0}</item>
+        <item>No projects yet</item>
+        <item>No provider on the selected environments reports subscription limits.</item>
+        <item>No reading</item>
+        <item>No repositories found</item>
+        <item>No reset credit left.</item>
+        <item>No results</item>
+        <item>No reviewers available</item>
+        <item>No reviews</item>
+        <item>No selection</item>
+        <item>No supported Git remote found for this project.</item>
+        <item>No text diff for this file.</item>
+        <item>No thread is running on your {0} machine.</item>
+        <item>No thread is running on your {0} machines.</item>
+        <item>No threads in this group.</item>
+        <item>No threads it can move under.</item>
+        <item>No threads to add.</item>
+        <item>No usage recorded for this period.</item>
+        <item>No usage reported for {0}.</item>
+        <item>Non-text file</item>
+        <item>None of the selected environments\' projects have a supported Git repository.</item>
+        <item>Not a GOAT pairing code. Open Settings › Machines › Devices that can connect › Pair a device on GOAT Desktop.</item>
+        <item>Not all attachments could be uploaded. Check your attachments and try again.</item>
+        <item>Not connected</item>
+        <item>Not now</item>
+        <item>Not selected</item>
+        <item>Not sent</item>
+        <item>Nothing running</item>
+        <item>Nothing to reset right now.</item>
+        <item>Off</item>
+        <item>Offline</item>
+        <item>Old line {0}</item>
+        <item>Older</item>
+        <item>Oldest updated</item>
+        <item>One wrong code cancels this QR challenge immediately.</item>
+        <item>Online on your account</item>
+        <item>Only approve if you just scanned this QR on your own computer right in front of you.</item>
+        <item>Only listed reviewers are matched: the provider search failed.</item>
+        <item>Only listed reviewers are matched: the provider search failed. {0}</item>
+        <item>Only you see these details. The agent never does.</item>
+        <item>Open Connections</item>
+        <item>Open in browser</item>
+        <item>Open merge request</item>
+        <item>Open pull request</item>
+        <item>Open sign-in page</item>
+        <item>Open the link again after the clone to get the prompt.</item>
+        <item>Open this {0*} on its provider to view the changes.</item>
+        <item>Open {0*}</item>
+        <item>Opening browser…</item>
+        <item>Opening {0}</item>
+        <item>Opens a secure browser sign-in and returns you to GOAT when it finishes. New phones require 1-click approval on Desktop. QR pairing below always works without an account.</item>
+        <item>Opens the camera to scan a pairing QR code from GOAT Desktop.</item>
+        <item>Opens the project picker</item>
+        <item>Operator</item>
+        <item>Or paste a Pen pairing link</item>
+        <item>Other</item>
+        <item>Other entries in this grouped project are unaffected.</item>
+        <item>Other machines</item>
+        <item>Outcome unknown</item>
+        <item>Output</item>
+        <item>Owner</item>
+        <item>Pair a machine</item>
+        <item>Pair another machine</item>
+        <item>Pair with link</item>
+        <item>Pair with this machine?</item>
+        <item>Paired machines</item>
+        <item>Paired · Tailscale or same network</item>
+        <item>Paired. Will finish naming on next connection.</item>
+        <item>Pairing token is missing or invalid. Regenerate the QR code on your host.</item>
+        <item>Pairing was declined on the machine.</item>
+        <item>Passing</item>
+        <item>Passing checks</item>
+        <item>Past 30 days</item>
+        <item>Past 7 days</item>
+        <item>Paste a goat2://pair?pen=… link from GOAT Desktop to verify a 6-digit code without using the camera.</item>
+        <item>Paste a pairing link copied from GOAT Desktop, or enter it manually below.</item>
+        <item>Paste a {0*} URL, or enter 123 / #123 for this thread\'s repository.</item>
+        <item>Paste pairing link</item>
+        <item>Path: {0}</item>
+        <item>Paused</item>
+        <item>Pen 2 E2EE</item>
+        <item>Pen link</item>
+        <item>Period</item>
+        <item>Phone</item>
+        <item>Pin</item>
+        <item>Point camera at the QR code on GOAT Desktop</item>
+        <item>Post comment</item>
+        <item>Preview unavailable. Tap to reload.</item>
+        <item>Processed tokens</item>
+        <item>Project</item>
+        <item>Project already exists</item>
+        <item>Project title</item>
+        <item>Projects on your connected computers will appear here once synced.</item>
+        <item>Projects on {0}</item>
+        <item>Prompt from a link</item>
+        <item>Proxy</item>
+        <item>Pull request</item>
+        <item>Pull request ready</item>
+        <item>Pull requests</item>
+        <item>Pull requests are unavailable for this project.</item>
+        <item>Pull requests from the selected environments\' projects appear here.</item>
+        <item>QR code scanner active. Point camera at GOAT Desktop.</item>
+        <item>QR payload is too large to be a GOAT2 pairing link.</item>
+        <item>Question</item>
+        <item>Questions</item>
+        <item>Queue message</item>
+        <item>Queued</item>
+        <item>Quick actions</item>
+        <item>Raw token cost</item>
+        <item>Read</item>
+        <item>Read PRs</item>
+        <item>Read a file</item>
+        <item>Read and act</item>
+        <item>Read through {0}</item>
+        <item>Read-only</item>
+        <item>Read-only temporary access is active for up to 2 hours. You can revoke it anytime in Settings &gt; Account.</item>
+        <item>Read-only temporary access · 2 hours max</item>
+        <item>Reading clipboard…</item>
+        <item>Reading every machine…</item>
+        <item>Reading threads…</item>
+        <item>Reading {0}…</item>
+        <item>Ready</item>
+        <item>Ready to connect</item>
+        <item>Recently updated</item>
+        <item>Reconnect environment</item>
+        <item>Reconnect now</item>
+        <item>Reconnect to change labels.</item>
+        <item>Reconnect to load pull requests that aren\'t saved on this device.</item>
+        <item>Reconnect to save changes.</item>
+        <item>Reconnect to start a thread on {0}.</item>
+        <item>Reconnecting</item>
+        <item>Reconnecting hub…</item>
+        <item>Reconnecting to {0}</item>
+        <item>Reconnecting…</item>
+        <item>Regenerate title</item>
+        <item>Regenerating…</item>
+        <item>Relay</item>
+        <item>Reload changes</item>
+        <item>Remaining</item>
+        <item>Remove</item>
+        <item>Remove attachments until there are at most {0}.</item>
+        <item>Remove checkout</item>
+        <item>Remove checkout \"{0}\" and delete its 1 thread?</item>
+        <item>Remove checkout \"{0}\" and delete its threads?</item>
+        <item>Remove checkout \"{0}\" and delete its {1} threads?</item>
+        <item>Remove checkout \"{0}\"?</item>
+        <item>Remove environment</item>
+        <item>Remove from this device?</item>
+        <item>Remove project</item>
+        <item>Remove project \"{0}\" and delete its 1 thread?</item>
+        <item>Remove project \"{0}\" and delete its threads?</item>
+        <item>Remove project \"{0}\" and delete its {1} threads?</item>
+        <item>Remove project \"{0}\"?</item>
+        <item>Remove review request</item>
+        <item>Remove review request from team {0}</item>
+        <item>Remove review request from {0}</item>
+        <item>Remove some context from the draft and try again.</item>
+        <item>Remove this project everywhere</item>
+        <item>Remove thread from group</item>
+        <item>Remove thread…</item>
+        <item>Remove {0}?</item>
+        <item>Removed from machine</item>
+        <item>Rename</item>
+        <item>Rename PR view</item>
+        <item>Rename group</item>
+        <item>Rename thread</item>
+        <item>Rename thread title</item>
+        <item>Rename view…</item>
+        <item>Replace</item>
+        <item>Reported</item>
+        <item>Request approval key binding</item>
+        <item>Request changes</item>
+        <item>Request review from team {0}</item>
+        <item>Request review from {0}</item>
+        <item>Requested</item>
+        <item>Requesting reviews requires write access and an open {0*}.</item>
+        <item>Requesting…</item>
+        <item>Reset applied. Your windows have cleared.</item>
+        <item>Reset filters</item>
+        <item>Restore is unavailable on this connection.</item>
+        <item>Results may be incomplete</item>
+        <item>Resume</item>
+        <item>Resume computer use</item>
+        <item>Retry</item>
+        <item>Retry approval</item>
+        <item>Retry loading more pull requests</item>
+        <item>Retry loading remaining files</item>
+        <item>Retrying · attempt {0}</item>
+        <item>Retrying…</item>
+        <item>Reveal</item>
+        <item>Review</item>
+        <item>Review comment</item>
+        <item>Review requests aren\'t available for this {0*}.</item>
+        <item>Review required</item>
+        <item>Review summary</item>
+        <item>Reviewer</item>
+        <item>Reviewer ID</item>
+        <item>Reviewer login or ID</item>
+        <item>Run a command</item>
+        <item>Run this in your own terminal on the computer that runs GOAT. If the server asks for a password, enter it there; GOAT never sees it.</item>
+        <item>Running</item>
+        <item>Runs an older build that doesn\'t share its usage</item>
+        <item>Runtime</item>
+        <item>Saturday</item>
+        <item>Save</item>
+        <item>Save PR view</item>
+        <item>Save current view…</item>
+        <item>Save draft</item>
+        <item>Saved comments are private until you submit your review.</item>
+        <item>Saved environment</item>
+        <item>Saved pull request views</item>
+        <item>Saved views could not be read.</item>
+        <item>Scan new QR</item>
+        <item>Scan the code from goat pair or open Settings › Machines › Devices that can connect › Pair a device in GOAT Desktop and scan the QR code.</item>
+        <item>Scanning provider transcripts…</item>
+        <item>Search authors</item>
+        <item>Search authors…</item>
+        <item>Search labels</item>
+        <item>Search labels…</item>
+        <item>Search people and teams with access to this repository.</item>
+        <item>Search people by name or handle on the repositories\' hosts.</item>
+        <item>Search pull requests</item>
+        <item>Search reviewers</item>
+        <item>Search the labels of the repositories this list covers.</item>
+        <item>Search threads</item>
+        <item>Searching users...</item>
+        <item>Select a current line, then choose “Move draft to this line” from its menu.</item>
+        <item>Select an environment to see limits.</item>
+        <item>Select an environment to see usage.</item>
+        <item>Selected</item>
+        <item>Send message</item>
+        <item>Server</item>
+        <item>Set up Antigravity on web or desktop, or choose another model.</item>
+        <item>Settle</item>
+        <item>Settle {0}</item>
+        <item>Settled</item>
+        <item>Share PR data with other enabled environments.</item>
+        <item>Shared pool</item>
+        <item>Show answered and expired</item>
+        <item>Show connection details for {0}</item>
+        <item>Show more ({0})</item>
+        <item>Show open only</item>
+        <item>Show usage of: {0}</item>
+        <item>Show {0#} more</item>
+        <item>Show {0} more of {1} launched threads</item>
+        <item>Showing {0}</item>
+        <item>Sign in</item>
+        <item>Sign in again</item>
+        <item>Sign in to {0} on the computer, or choose another model.</item>
+        <item>Sign out</item>
+        <item>Sign-in could not be completed.</item>
+        <item>Sign-in isn\'t finished</item>
+        <item>Skills</item>
+        <item>Snooze</item>
+        <item>Snooze until</item>
+        <item>Snoozed</item>
+        <item>Snoozed thread</item>
+        <item>Some file contents are unavailable. Open the {0*} on its provider to see the full changes.</item>
+        <item>Some saved views are not shown.</item>
+        <item>Standard</item>
+        <item>Start from remote</item>
+        <item>Start here</item>
+        <item>Start in a new worktree from this branch, or switch branches on {0} first.</item>
+        <item>Start in any folder on {0}</item>
+        <item>Start in the default folder on {0}</item>
+        <item>Start on another machine, or try again when it is back.</item>
+        <item>Start the worktree thread before changing Git.</item>
+        <item>Start with /, ~ or a drive letter such as C:\\.</item>
+        <item>Start with No project or a folder path, or add a project.</item>
+        <item>Started by {0}</item>
+        <item>Starting the thread…</item>
+        <item>State</item>
+        <item>Stop</item>
+        <item>Stop watching</item>
+        <item>Stopped with an error</item>
+        <item>Stopping…</item>
+        <item>Submitting…</item>
+        <item>Summarize your review…</item>
+        <item>Summary</item>
+        <item>Summary required to request changes…</item>
+        <item>Sunday</item>
+        <item>Switch it off instead to keep it saved.</item>
+        <item>Syncing…</item>
+        <item>Tap someone to request a review. Tap a requested reviewer to remove the request.</item>
+        <item>Tap to edit</item>
+        <item>Tap to scan</item>
+        <item>Task may have started</item>
+        <item>Temporary web login approved</item>
+        <item>That computer already belongs to another mesh or has paired devices.</item>
+        <item>That credit was already redeemed.</item>
+        <item>That looks like a 6-digit verification code. Scan the QR code or paste the pairing link first. The 6-digit code appears after connecting.</item>
+        <item>That snooze time has passed. Choose another time.</item>
+        <item>The 6-digit code did not match. Show a new QR code and try again.</item>
+        <item>The agent\'s browser tab</item>
+        <item>The agent\'s workspace</item>
+        <item>The branch changed since you wrote a comment. Choose its current line before submitting.</item>
+        <item>The branch changed. Reload before adding line comments.</item>
+        <item>The branch changed. Return to the current diff and select the line again.</item>
+        <item>The branch could not be checked out.</item>
+        <item>The branch could not be created.</item>
+        <item>The chosen model is no longer available. Choose another one and send again.</item>
+        <item>The computer running GOAT</item>
+        <item>The connected device</item>
+        <item>The connected environment did not report any projects.</item>
+        <item>The connected host</item>
+        <item>The device could not save your filters. Try again.</item>
+        <item>The device could not save your views. Try again.</item>
+        <item>The device keys from the server did not match the scanned QR code.</item>
+        <item>The environment could not be reconnected.</item>
+        <item>The environment could not be removed.</item>
+        <item>The environment could not be updated.</item>
+        <item>The folder path cannot be empty.</item>
+        <item>The host didn\'t answer. Try again in a moment.</item>
+        <item>The new computer can now join your GOAT2 mesh. You can revoke its access anytime in Settings &gt; Account.</item>
+        <item>The new hub is connected. {0*}</item>
+        <item>The prompt opens in a new task once the clone starts.</item>
+        <item>The provider could not complete this action. Try again.</item>
+        <item>The provider has more reviewers than are listed here. Search to find them.</item>
+        <item>The provider has more reviewers than it returned. Find additional reviewers on the provider.</item>
+        <item>The provider refused the change.</item>
+        <item>The requested model is not available, so your default is used.</item>
+        <item>The saved environment is offline. Check the URL or start the environment, then retry.</item>
+        <item>The shared content could not be saved.</item>
+        <item>The task could not be saved to the outbox.</item>
+        <item>The {0*} could not be opened.</item>
+        <item>This GOAT pairing link is incomplete. Copy the full link or show a new QR code on GOAT Desktop.</item>
+        <item>This QR code expired. Show a fresh QR code and scan again.</item>
+        <item>This QR code was canceled after an incorrect code. Show a new QR code and try again.</item>
+        <item>This action cannot be undone.</item>
+        <item>This action isn\'t available for this {0*}.</item>
+        <item>This action needs a saved thread.</item>
+        <item>This afternoon</item>
+        <item>This approval QR code is invalid or was rejected for security reasons. Show a fresh QR code and scan again.</item>
+        <item>This client is older than the server on {0}; its usage is excluded from totals.</item>
+        <item>This connection cannot change threads.</item>
+        <item>This decision is no longer available to answer. Open its thread to continue.</item>
+        <item>This device</item>
+        <item>This device approval QR code expired. Refresh the QR code on the new computer and scan again.</item>
+        <item>This device isn\'t allowed to change source control on this environment.</item>
+        <item>This evening</item>
+        <item>This link has no prompt.</item>
+        <item>This link is not a GOAT pairing link. Open Settings › Machines › Devices that can connect › Pair a device on GOAT Desktop.</item>
+        <item>This link names a pull request GOAT cannot read.</item>
+        <item>This link names a repository GOAT cannot read.</item>
+        <item>This machine already has the maximum number of paired phones.</item>
+        <item>This morning</item>
+        <item>This pairing code expired. Show a new QR on your machine.</item>
+        <item>This pairing code is for GOAT 2 Dev, not GOAT2. Open GOAT2 on your computer, or scan with GOAT 2 Dev on this phone.</item>
+        <item>This pairing code is for GOAT2, not GOAT 2 Dev. Open GOAT 2 Dev on your computer, or scan with GOAT2 on this phone.</item>
+        <item>This phone adds projects only on machines it is paired with. Add it on {0} from GOAT on a computer, or pair this phone with {1}.</item>
+        <item>This phone is offline. Reconnect to Wi-Fi or cellular to finish pairing.</item>
+        <item>This prompt came from a link. Read it before you send.</item>
+        <item>This prompt had hidden characters, it may be malicious. They were removed. Read it before you send.</item>
+        <item>This prompt had only hidden characters, so it may be malicious. GOAT did not open it.</item>
+        <item>This prompt is longer than 8,000 characters, so GOAT did not open it.</item>
+        <item>This provider accepts a reviewer ID but cannot list candidates.</item>
+        <item>This provider doesn\'t support changing labels.</item>
+        <item>This removes only the project entries, not the files on disk.</item>
+        <item>This removes the unreadable saved views.</item>
+        <item>This removes {0} grouped project entries.</item>
+        <item>This repository has more labels than are listed here. Apply the rest on the provider.</item>
+        <item>This repository has no labels</item>
+        <item>This task may already have started. Check Threads before you send it again.</item>
+        <item>This task needs another look. Open it and send again.</item>
+        <item>This temporary web login QR code expired. Request a new QR code in the browser and scan again.</item>
+        <item>This thread is still starting a turn. Try again once it\'s running.</item>
+        <item>This thread is waiting on you. Respond to the pending request before snoozing it.</item>
+        <item>This website origin is not allowed for temporary web login.</item>
+        <item>This week</item>
+        <item>Those threads and any archived threads are deleted from GOAT. Provider sessions are kept.</item>
+        <item>Thread</item>
+        <item>Thread group</item>
+        <item>Thread group ({0})</item>
+        <item>Thread groups</item>
+        <item>Thread title</item>
+        <item>Thread title cannot be empty.</item>
+        <item>Threads</item>
+        <item>Thursday</item>
+        <item>Title</item>
+        <item>To pair over Tailscale, turn on Tailscale on both this phone and the machine, signed in to the same tailnet.</item>
+        <item>Today</item>
+        <item>Today, by hour</item>
+        <item>Tokens</item>
+        <item>Tokens &amp; cost</item>
+        <item>Tomorrow</item>
+        <item>Too many QR approval attempts. Wait a few minutes and try again.</item>
+        <item>Too many attachments</item>
+        <item>Too many context items</item>
+        <item>Totals</item>
+        <item>Trace ID:</item>
+        <item>Try a project name, folder or machine.</item>
+        <item>Try again before leaving this screen.</item>
+        <item>Try another name.</item>
+        <item>Tuesday</item>
+        <item>Turn into project</item>
+        <item>Turn it back on from web or desktop, or choose another model.</item>
+        <item>Turn off flashlight</item>
+        <item>Turn on flashlight</item>
+        <item>Ultrafast</item>
+        <item>Un-settle</item>
+        <item>Un-settle {0}</item>
+        <item>Unable to mark all items read.</item>
+        <item>Unable to open {0*}</item>
+        <item>Unable to refresh inbox.</item>
+        <item>Unable to refresh threads.</item>
+        <item>Unavailable. Connect with Tailscale for now.</item>
+        <item>Uncached input</item>
+        <item>Undated</item>
+        <item>Unlink from thread</item>
+        <item>Unpin</item>
+        <item>Unpinned thread</item>
+        <item>Unpriced</item>
+        <item>Unrecognized QR code. Scan the GOAT2 pairing QR from your desktop app.</item>
+        <item>Unsent</item>
+        <item>Unsent ({0})</item>
+        <item>Unsupported QR link scheme. Only GOAT2 and trusted HTTPS pairing links are accepted.</item>
+        <item>Unsupported diff format. Showing raw patch.</item>
+        <item>Unsupported pairing path. Scan a fresh GOAT2 pairing QR.</item>
+        <item>Untitled thread</item>
+        <item>Untrusted pairing host. Scan a pairing QR generated by your GOAT2 desktop host.</item>
+        <item>Unverified machine · {0}</item>
+        <item>Update</item>
+        <item>Update saved view</item>
+        <item>Updating usage…</item>
+        <item>Updating {0} providers…</item>
+        <item>Updating {0}…</item>
+        <item>Usage chart, {0} intervals, peak {1}</item>
+        <item>Usage up to date</item>
+        <item>Use a {0*} URL, 123, or #123.</item>
+        <item>Use without project</item>
+        <item>Use {0} characters or fewer.</item>
+        <item>Verification code</item>
+        <item>Verification codes did not match.</item>
+        <item>Verified website origin</item>
+        <item>Verifying QR request details…</item>
+        <item>View name</item>
+        <item>Views</item>
+        <item>Waiting for connection…</item>
+        <item>Waiting for host state</item>
+        <item>Wake</item>
+        <item>Wake thread</item>
+        <item>Wake {0} now</item>
+        <item>Watch for changes</item>
+        <item>Web login QR details have not loaded yet.</item>
+        <item>Wed</item>
+        <item>Wednesday</item>
+        <item>What should we build</item>
+        <item>What should we work on?</item>
+        <item>What to try</item>
+        <item>When an agent needs a choice or approval, it appears here and in the Inbox tab.</item>
+        <item>Withdrawn</item>
+        <item>Without an account, this phone gets alerts only while GOAT is open on it.</item>
+        <item>Work locally</item>
+        <item>Work on {0}</item>
+        <item>Worker</item>
+        <item>Working</item>
+        <item>Worktree</item>
+        <item>Write a comment…</item>
+        <item>Write feedback on this line…</item>
+        <item>Write in Markdown…</item>
+        <item>You came back to GOAT before sign-in finished. Continue where you left off, or cancel.</item>
+        <item>You can no longer submit line comments on this {0*}. Your drafts are kept here.</item>
+        <item>You can\'t edit this comment.</item>
+        <item>You can\'t edit this {0*}.</item>
+        <item>You don\'t have {0}</item>
+        <item>Your default machine {0} is not available</item>
+        <item>Your draft is saved on this device. Connect to an environment to choose its first model.</item>
+        <item>Your draft is saved on this device. {0} has no model available. Install or sign in to a provider there to choose one.</item>
+        <item>Your other review comments will be kept.</item>
+        <item>Your review</item>
+        <item>Your review requested</item>
+        <item>change request</item>
+        <item>change requests</item>
+        <item>incl. {0} reasoning</item>
+        <item>its machine</item>
+        <item>memory.md is larger than 64 KB, so this list shows only complete notes from its newest 64 KB. The rest of the file is unchanged.</item>
+        <item>merge requests</item>
+        <item>no known rates · {0} tokens</item>
+        <item>of records, excluded from cost</item>
+        <item>pull request</item>
+        <item>pull requests</item>
+        <item>this environment</item>
+        <item>unknown author</item>
+        <item>vs full input rates</item>
+        <item>waiting for host state</item>
+        <item>{0*} Showing saved totals.</item>
+        <item>{0*} Your current machine is removed from this phone after the new one connects.</item>
+        <item>{0#} active day</item>
+        <item>{0#} active days</item>
+        <item>{0#} additions, 1 deletion</item>
+        <item>{0#} additions, {1#} deletions</item>
+        <item>{0} cache writes</item>
+        <item>{0} connection diagnostics</item>
+        <item>{0} did not answer.</item>
+        <item>{0} did not answer. Try again.</item>
+        <item>{0} didn\'t answer. It may be offline or asleep.</item>
+        <item>{0#} errors loading pull requests</item>
+        <item>{0} is not available on the computer. Choose another model.</item>
+        <item>{0} is not installed on the computer. Install it there, or choose another model.</item>
+        <item>{0} is offline</item>
+        <item>{0} is still archived. Try again later.</item>
+        <item>{0} launch on SSH hosts as last reported</item>
+        <item>{0} launches on SSH hosts as last reported</item>
+        <item>{0#} lines selected</item>
+        <item>{0#} need you</item>
+        <item>{0#} not connected</item>
+        <item>{0} of cost · {1} tokens</item>
+        <item>{0} of observed input</item>
+        <item>{0} of tokens · no known rates</item>
+        <item>{0} of tokens · {1}</item>
+        <item>{0#} pending line comment</item>
+        <item>{0#} pending line comments</item>
+        <item>{0} per active day</item>
+        <item>{0} per active hour</item>
+        <item>{0} premium</item>
+        <item>{0} pull request routing</item>
+        <item>{0#} running</item>
+        <item>{0} runs an older build that can\'t read other machines\' usage. Update GOAT there to see it.</item>
+        <item>{0} runs an older build that doesn\'t share its usage. Update GOAT there to see it.</item>
+        <item>{0} runs an older server version and is excluded from totals.</item>
+        <item>{0} stays on its branch</item>
+        <item>{0#} subagent</item>
+        <item>{0#} subagents</item>
+        <item>{0#} tests hidden</item>
+        <item>{0} the raw cost</item>
+        <item>{0#} thread</item>
+        <item>{0#} threads</item>
+        <item>{0}. Copy trace ID {1}. Long press to copy the trace ID</item>
+        <item>{0}. Open ChatGPT with the account you connected.</item>
+        <item>“{0}” and its conversation history are deleted permanently.</item>
+        <item>“{0}” can no longer be read. Remove it and add it again.</item>
+        <item>“{0}” may be deleted permanently: the paired host has not said whether it keeps deleted threads for 7 days.</item>
+        <item>“{0}” moves to Recently deleted. You can restore it for 7 days from Settings › Archived threads on this phone.</item>
+        <item>“{0}” will be removed.</item>
+        <item>Across {0#} thread</item>
+        <item>Across {0#} threads</item>
+        <item>{0} does not support fleet usage ledgers yet.</item>
+        <item>Diagnostics access is required to read usage on the selected environment.</item>
+        <item>“{0}” is deleted on {1}. Only {2} can restore it, from its Recently deleted list if it keeps one.</item>
+        <item>“{0}” is deleted on its machine. Only its machine can restore it, from its Recently deleted list if it keeps one.</item>
+        <item>{0} is reached only through {1}, so it goes too, with its drafts and unsent messages.</item>
+        <item>{0} are reached only through {1}, so they go too, with their drafts and unsent messages.</item>
+    </string-array>
+    <string-array name="b29_copy_text">
+        <item>* if billed at full API rate</item>
+        <item>1 addition, {0} deletions</item>
+        <item>1 error loading pull requests</item>
+        <item>2-digit number match</item>
+        <item>6-digit verification code</item>
+        <item>Account</item>
+        <item>Across {0} session</item>
+        <item>Across {0} sessions</item>
+        <item>Action failed unexpectedly. Please retry.</item>
+        <item>Actions</item>
+        <item>Actions may use broader source control permissions than the original environment.</item>
+        <item>Add an environment in Settings to browse its pull requests.</item>
+        <item>Add existing folder</item>
+        <item>Add existing folder instead</item>
+        <item>Add local folder</item>
+        <item>Add new project</item>
+        <item>Add project</item>
+        <item>Add review comment</item>
+        <item>Add route</item>
+        <item>Add the project on {0} from a computer</item>
+        <item>Add thread to group</item>
+        <item>Add thread…</item>
+        <item>Add your feedback and check your permissions before submitting.</item>
+        <item>Admin</item>
+        <item>All</item>
+        <item>All PRs</item>
+        <item>All authors</item>
+        <item>All checks</item>
+        <item>All drafts</item>
+        <item>All environments</item>
+        <item>All labels</item>
+        <item>All projects</item>
+        <item>All reviews</item>
+        <item>All states</item>
+        <item>All time</item>
+        <item>Allow once</item>
+        <item>Allow session</item>
+        <item>Always allow this session</item>
+        <item>An earlier version of this task may already have started. Check Threads before sending again.</item>
+        <item>An error occurred.</item>
+        <item>Answer as: {0}</item>
+        <item>Answered</item>
+        <item>Answered: {0}</item>
+        <item>Answered: {0} · {1}</item>
+        <item>Antigravity model unavailable</item>
+        <item>Any archived threads are deleted from GOAT. Provider sessions are kept.</item>
+        <item>App access</item>
+        <item>App permission</item>
+        <item>Approval</item>
+        <item>Approval needed</item>
+        <item>Approvals</item>
+        <item>Approve</item>
+        <item>Approve Temporary Web Access</item>
+        <item>Approve new computer</item>
+        <item>Approve new computer joining your GOAT2 mesh</item>
+        <item>Approve on {0}</item>
+        <item>Approve read-only temporary web session on GOAT2</item>
+        <item>Approve temporary web login</item>
+        <item>Approve with Biometrics</item>
+        <item>Apps</item>
+        <item>Archive</item>
+        <item>Archive {0}</item>
+        <item>Ask GOAT Bot to remember a standing rule.</item>
+        <item>Ask anything</item>
+        <item>Attachment not available</item>
+        <item>Author</item>
+        <item>Auto-settle behavior</item>
+        <item>Available</item>
+        <item>Available after the first message</item>
+        <item>Back</item>
+        <item>Bar</item>
+        <item>Base branch: {0}</item>
+        <item>Before this phone can sign approvals, register its biometric approval key on {0} and confirm once on Desktop.</item>
+        <item>Billing while idle · stop it from {0}</item>
+        <item>Binary file not shown.</item>
+        <item>Bind phone approval key</item>
+        <item>Biometric approval cancelled.</item>
+        <item>Biometric confirmation was canceled.</item>
+        <item>Biometric enrollment changed; re-bind approval key</item>
+        <item>Blocked</item>
+        <item>Board</item>
+        <item>Branch changed</item>
+        <item>Branch changed · Tap to choose a new line</item>
+        <item>Branch: {0}</item>
+        <item>Browse folder</item>
+        <item>Browse {0}</item>
+        <item>Browser</item>
+        <item>By machine</item>
+        <item>By model</item>
+        <item>By speed</item>
+        <item>By type</item>
+        <item>By you</item>
+        <item>Cache read</item>
+        <item>Cache write</item>
+        <item>Camera access is only requested when you tap the scanner to read a pairing QR code.</item>
+        <item>Camera access is restricted</item>
+        <item>Camera access is restricted by device policy. Paste a pairing link copied from GOAT Desktop instead.</item>
+        <item>Camera access is turned off</item>
+        <item>Camera unavailable on this device</item>
+        <item>Cancel</item>
+        <item>Cancel custom snooze</item>
+        <item>Cancel pairing?</item>
+        <item>Cancel scan</item>
+        <item>Cancel setup</item>
+        <item>Capabilities</item>
+        <item>Categories</item>
+        <item>Change files</item>
+        <item>Change hub</item>
+        <item>Change machine</item>
+        <item>Changed files aren\'t available on this host.</item>
+        <item>Changes</item>
+        <item>Changing labels needs triage access on this repository.</item>
+        <item>Chart</item>
+        <item>ChatGPT shared usage</item>
+        <item>Check again</item>
+        <item>Check before approving</item>
+        <item>Checking SSH hosts and cloud machines…</item>
+        <item>Checking saved environments on this device.</item>
+        <item>Checks</item>
+        <item>Checks failing</item>
+        <item>Checks passing</item>
+        <item>Checks pending</item>
+        <item>Choose a base branch before creating a worktree.</item>
+        <item>Choose a date and time in the future.</item>
+        <item>Choose a parent folder first.</item>
+        <item>Choose branch</item>
+        <item>Choose environment, {0}, connected</item>
+        <item>Choose environment, {0}, offline</item>
+        <item>Choose environments you trust to share PR data and use each other\'s source control access. Enable both environments. This applies only to this client.</item>
+        <item>Choose how to add a project on your connected computer.</item>
+        <item>Choose project</item>
+        <item>Choose pull request environment</item>
+        <item>Choose when to snooze {0}</item>
+        <item>Clear</item>
+        <item>Clear saved views</item>
+        <item>Clear saved views?</item>
+        <item>Client not supported</item>
+        <item>Clipboard is empty. Copy a pairing link from GOAT Desktop first.</item>
+        <item>Clone</item>
+        <item>Clone Git repository (desktop)</item>
+        <item>Clone repository</item>
+        <item>Cloning Git repositories is available from GOAT on your computer. Add an existing folder or create a new folder from your phone.</item>
+        <item>Close</item>
+        <item>Collapse details for {0}</item>
+        <item>Collapse file</item>
+        <item>Collapses the {0} threads.</item>
+        <item>Command</item>
+        <item>Commands</item>
+        <item>Comment</item>
+        <item>Comment details are missing.</item>
+        <item>Comment on {0*}</item>
+        <item>Commit changes</item>
+        <item>Computer</item>
+        <item>Computer approved</item>
+        <item>Computer use</item>
+        <item>Computer use approval</item>
+        <item>Computer use paused</item>
+        <item>Computer use permission</item>
+        <item>Confirm the key binding request on {0}</item>
+        <item>Confirm this phone\'s biometric approval key on your computer first.</item>
+        <item>Confirm your biometric approval key for GOAT2</item>
+        <item>Confirming…</item>
+        <item>Connect</item>
+        <item>Connect a live host to add projects.</item>
+        <item>Connect a live host to browse folders.</item>
+        <item>Connect a live host to create folders.</item>
+        <item>Connect a paired GOAT2 computer first.</item>
+        <item>Connect an environment</item>
+        <item>Connect an environment to see usage.</item>
+        <item>Connect hub</item>
+        <item>Connect with Google</item>
+        <item>Connect your hub</item>
+        <item>Connect your hub before creating a task.</item>
+        <item>Connected</item>
+        <item>Connected machines</item>
+        <item>Connected to the new hub, but couldn\'t remove {0}. Remove it from Environments.</item>
+        <item>Connecting</item>
+        <item>Connecting to environment</item>
+        <item>Connecting…</item>
+        <item>Connection error</item>
+        <item>Connection failed</item>
+        <item>Continue</item>
+        <item>Continue only if you expected this invitation. Confirm the code on that machine before you approve.</item>
+        <item>Continue pairing</item>
+        <item>Continue signing in</item>
+        <item>Continue with Google</item>
+        <item>Copied note text.</item>
+        <item>Copied request for GOAT Bot.</item>
+        <item>Copied · clears in 60s</item>
+        <item>Copy</item>
+        <item>Copy command</item>
+        <item>Copy diagnostics</item>
+        <item>Copy line</item>
+        <item>Copy thread</item>
+        <item>Copy thread ID</item>
+        <item>Copy trace ID</item>
+        <item>Cost</item>
+        <item>Could not answer the request. Try again.</item>
+        <item>Could not apply PR view</item>
+        <item>Could not archive thread</item>
+        <item>Could not change thread</item>
+        <item>Could not complete approval.</item>
+        <item>Could not delete thread</item>
+        <item>Could not discard draft</item>
+        <item>Could not enable Cursor keychain access.</item>
+        <item>Could not fork thread</item>
+        <item>Could not import shared content</item>
+        <item>Could not load decisions. Try Refresh.</item>
+        <item>Could not load filter options.</item>
+        <item>Could not load memory</item>
+        <item>Could not load paired machines.</item>
+        <item>Could not load usage from {0}.</item>
+        <item>Could not load usage telemetry.</item>
+        <item>Could not mark thread read</item>
+        <item>Could not move thread</item>
+        <item>Could not open link</item>
+        <item>Could not open side chat.</item>
+        <item>Could not open the sign-in page.</item>
+        <item>Could not open this handoff. Check its status and your permissions.</item>
+        <item>Could not open {0}</item>
+        <item>Could not paste image</item>
+        <item>Could not pin thread</item>
+        <item>Could not queue task</item>
+        <item>Could not read the clipboard. Paste the link manually under Advanced.</item>
+        <item>Could not reconnect environment</item>
+        <item>Could not redeem reset credit.</item>
+        <item>Could not regenerate title</item>
+        <item>Could not remove environment</item>
+        <item>Could not rename thread</item>
+        <item>Could not save PR views</item>
+        <item>Could not save pull request routing permission</item>
+        <item>Could not save view</item>
+        <item>Could not send answer.</item>
+        <item>Could not settle thread</item>
+        <item>Could not snooze thread</item>
+        <item>Could not start the thread on {0}</item>
+        <item>Could not stop thread</item>
+        <item>Could not switch branch</item>
+        <item>Could not turn thread into a project</item>
+        <item>Could not un-settle thread</item>
+        <item>Could not undo thread action</item>
+        <item>Could not unpin thread</item>
+        <item>Could not update auto-settle</item>
+        <item>Could not update environment</item>
+        <item>Could not update viewed files.</item>
+        <item>Could not wake thread</item>
+        <item>Couldn\'t advance the list. Try again.</item>
+        <item>Couldn\'t change watching</item>
+        <item>Couldn\'t link this {0*}</item>
+        <item>Couldn\'t load GOAT Bot\'s files.</item>
+        <item>Couldn\'t load labels</item>
+        <item>Couldn\'t load more pull requests.</item>
+        <item>Couldn\'t load pull requests</item>
+        <item>Couldn\'t load pull requests.</item>
+        <item>Couldn\'t load reviewers</item>
+        <item>Couldn\'t load this diff. Tap to try again.</item>
+        <item>Couldn\'t load this {0*}.</item>
+        <item>Couldn\'t load {0*}</item>
+        <item>Couldn\'t reach environment: {0}</item>
+        <item>Couldn\'t reach environments: {0}</item>
+        <item>Couldn\'t read the other machines\' usage. Try again.</item>
+        <item>Couldn\'t read {0}\'s usage. Try again.</item>
+        <item>Couldn\'t save the new hub.</item>
+        <item>Couldn\'t search the host</item>
+        <item>Couldn\'t search users on the host</item>
+        <item>Couldn\'t unlink this {0*}</item>
+        <item>Couldn\'t update this label. Try again.</item>
+        <item>Couldn\'t update this review request. Try again.</item>
+        <item>Couldn\'t update this {0*}</item>
+        <item>Counted once across environments sharing a transcript directory: {0}</item>
+        <item>Create</item>
+        <item>Create labels on the provider to use them here.</item>
+        <item>Create new project</item>
+        <item>Created {0}</item>
+        <item>Custom snooze</item>
+        <item>Custom…</item>
+        <item>Daily usage by model isn\'t available yet. This shows the total for the period.</item>
+        <item>Date</item>
+        <item>Date and time</item>
+        <item>Days</item>
+        <item>Decision</item>
+        <item>Decision history</item>
+        <item>Decision inbox</item>
+        <item>Decisions</item>
+        <item>Decisions requested by agents on this machine will appear here.</item>
+        <item>Decisions your agents asked for. Answer open decisions in the Inbox tab.</item>
+        <item>Decline</item>
+        <item>Decrease duration</item>
+        <item>Delete</item>
+        <item>Delete draft</item>
+        <item>Delete group</item>
+        <item>Delete group \"{0}\"? Threads inside it are kept.</item>
+        <item>Delete this draft?</item>
+        <item>Delete thread?</item>
+        <item>Delete view</item>
+        <item>Deleted thread</item>
+        <item>Deletes all {0} checkout entries and their threads on every machine. Files on disk are not touched.</item>
+        <item>Deletes the project entry and its threads. Files on disk are not touched.</item>
+        <item>Deletes the selected machine\'s checkout entries and their threads. Other machines and files on disk are not touched.</item>
+        <item>Desktop</item>
+        <item>Destination folder</item>
+        <item>Device</item>
+        <item>Didn\'t answer: it may be offline or asleep</item>
+        <item>Diff line</item>
+        <item>Diff options</item>
+        <item>Diff output hit the server size cap. Showing the available excerpt.</item>
+        <item>Diff preview is not available for this file format.</item>
+        <item>Diff too large to display here.</item>
+        <item>Diff too large to display. Tap to load it.</item>
+        <item>Diff unavailable</item>
+        <item>Diff was truncated before it could be parsed completely. Showing the raw excerpt.</item>
+        <item>Direct HTTP/HTTPS pairing requires a GOAT2 Pen QR payload from your computer.</item>
+        <item>Direct login</item>
+        <item>Discard</item>
+        <item>Discard draft, {0}</item>
+        <item>Discard draft?</item>
+        <item>Disconnected · showing saved usage</item>
+        <item>Dismiss from thread</item>
+        <item>Drafts</item>
+        <item>Drafts only</item>
+        <item>Duration</item>
+        <item>Each machine this phone connects to</item>
+        <item>Edit review comment</item>
+        <item>Enable</item>
+        <item>Enable camera access in Settings to scan QR codes, or paste a pairing link instead.</item>
+        <item>Enable {0}</item>
+        <item>Enabling…</item>
+        <item>Enter 2-digit number shown in the browser</item>
+        <item>Enter 6-digit code from the new computer</item>
+        <item>Enter a GOAT2 pairing link or QR code.</item>
+        <item>Enter a folder on {0}. The thread starts there.</item>
+        <item>Enter a folder path</item>
+        <item>Enter a full folder path</item>
+        <item>Enter a machine label.</item>
+        <item>Enter a name for this view.</item>
+        <item>Enter a positive duration.</item>
+        <item>Enter a project title or folder path.</item>
+        <item>Enter a valid folder name.</item>
+        <item>Enter all 6 verification digits shown on the new computer.</item>
+        <item>Enter link manually</item>
+        <item>Enter the 2-digit number shown on the browser.</item>
+        <item>Environment</item>
+        <item>Environment offline</item>
+        <item>Environment unavailable</item>
+        <item>Environment: {0}</item>
+        <item>Environments</item>
+        <item>Error</item>
+        <item>Every machine a connected host reaches</item>
+        <item>Exited</item>
+        <item>Expand details for {0}</item>
+        <item>Expand file</item>
+        <item>Expands the {0} threads.</item>
+        <item>Expired</item>
+        <item>Expires</item>
+        <item>Expires {0}</item>
+        <item>Face ID or device biometrics must be enabled to approve.</item>
+        <item>Failed to pair with the environment.</item>
+        <item>Failed to pair with this machine.</item>
+        <item>Failed to remove project</item>
+        <item>Failing</item>
+        <item>Failing checks</item>
+        <item>Fast</item>
+        <item>File comment</item>
+        <item>Files</item>
+        <item>Filter by author</item>
+        <item>Filter by involvement</item>
+        <item>Filter by label</item>
+        <item>Filter by state</item>
+        <item>Filters</item>
+        <item>Filters, {0} active</item>
+        <item>Find a branch</item>
+        <item>Find your signed-in machines automatically</item>
+        <item>Fingerprint</item>
+        <item>Finish sign-in in your browser</item>
+        <item>Finished</item>
+        <item>Finishing machine setup…</item>
+        <item>Fleet</item>
+        <item>Fleet lists the threads running on the machines this phone is connected to. Check your network, or reconnect in Connections.</item>
+        <item>Focus</item>
+        <item>Folder path</item>
+        <item>Folders</item>
+        <item>Folders in {0}</item>
+        <item>Follow settings</item>
+        <item>Force stop</item>
+        <item>Force stop thread?</item>
+        <item>Forget {0} and its cached threads on this device.</item>
+        <item>Fork thread</item>
+        <item>Fork thread in new worktree</item>
+        <item>Fork thread in same worktree</item>
+        <item>Fri</item>
+        <item>Friday</item>
+        <item>From PR #{0}</item>
+        <item>From {0}</item>
+        <item>From {0} (remote)</item>
+        <item>Full access skips approvals, but an ask rule in the agent\'s own settings matches this action, so it still asks. Remove or narrow that rule to stop these prompts.</item>
+        <item>Full access skips approvals, but the agent still stops for a few safety checks of its own that no setting can skip, such as a delete whose path it can\'t verify. GOAT can\'t turn these off, so check the request and approve it if it\'s what you expect.</item>
+        <item>GOAT Bot uses notes from its next conversation session. Notes are shared with Slack and iMessage.</item>
+        <item>GOAT2 pairs via QR code or goat2://pair link (the 6-digit code confirms an active pairing).</item>
+        <item>GitHub</item>
+        <item>Grant access to computer</item>
+        <item>Group actions</item>
+        <item>Group title</item>
+        <item>Grouped</item>
+        <item>Heatmap</item>
+        <item>Hide</item>
+        <item>Hide connection details for {0}</item>
+        <item>Hide drafts</item>
+        <item>Hour</item>
+        <item>Hours</item>
+        <item>Hub</item>
+        <item>Hub unreachable</item>
+        <item>Idle</item>
+        <item>If your server provider shows a host key, check that it matches.</item>
+        <item>Images can be PNG, JPEG, GIF, WebP, HEIC, AVIF, BMP, TIFF or SVG, up to 10 MB.</item>
+        <item>Immediately stop \"{0}\" and hold its queue?</item>
+        <item>In 1 day</item>
+        <item>In 1 hour</item>
+        <item>In 1 minute</item>
+        <item>In GOAT Desktop, open Settings › Machines › Devices that can connect › Pair a device, then scan the QR code.</item>
+        <item>In {0} days</item>
+        <item>In {0} hours</item>
+        <item>In {0} minutes</item>
+        <item>Include upstream repos</item>
+        <item>Increase duration</item>
+        <item>Inline review comment</item>
+        <item>Input</item>
+        <item>Insert @{0}</item>
+        <item>Invalid pairing link format. Scan a fresh GOAT2 pairing QR.</item>
+        <item>Invalid pairing link. Scan the QR code again.</item>
+        <item>Involvement</item>
+        <item>Keep mine</item>
+        <item>Keep paused</item>
+        <item>Keep source control requests on this environment.</item>
+        <item>Keep waiting</item>
+        <item>Keep {0}</item>
+        <item>Label</item>
+        <item>Labels</item>
+        <item>Labels {0}</item>
+        <item>Large diff</item>
+        <item>Large diffs are not rendered by default.</item>
+        <item>Leaving now will cancel this pairing attempt.</item>
+        <item>Leaving now will cancel this verification code. You will need a new QR code from GOAT Desktop to pair.</item>
+        <item>Less</item>
+        <item>Limit reached, delete a view first</item>
+        <item>Line</item>
+        <item>Line {0}</item>
+        <item>Lines {0}-{1}</item>
+        <item>Link</item>
+        <item>Link {0*}</item>
+        <item>Linked prompt ready. Replace draft?</item>
+        <item>Linked {0*}</item>
+        <item>Live</item>
+        <item>Live thread snapshots</item>
+        <item>Load diff</item>
+        <item>Load failed · Retry</item>
+        <item>Load more pull requests</item>
+        <item>Loading</item>
+        <item>Loading changes</item>
+        <item>Loading environments</item>
+        <item>Loading host memory...</item>
+        <item>Loading more files…</item>
+        <item>Loading more pull requests</item>
+        <item>Loading paired machines…</item>
+        <item>Loading projects from the saved environment.</item>
+        <item>Loading usage…</item>
+        <item>Local</item>
+        <item>Machine refused this key. Scan the QR code again.</item>
+        <item>Machine unreachable</item>
+        <item>Machines not asked: {0}</item>
+        <item>Maintainer</item>
+        <item>Manage usage</item>
+        <item>Manage {0}</item>
+        <item>Mark as read</item>
+        <item>Mark unread</item>
+        <item>Mark unviewed</item>
+        <item>Mark viewed</item>
+        <item>Mark {0} as read</item>
+        <item>Match this 6-digit code on your computer and click Approve.</item>
+        <item>Me</item>
+        <item>Member</item>
+        <item>Mention a user</item>
+        <item>Merge request</item>
+        <item>Minute</item>
+        <item>Minutes</item>
+        <item>Model not available</item>
+        <item>Model turned off for this project</item>
+        <item>Mon</item>
+        <item>Monday</item>
+        <item>More filters</item>
+        <item>More info</item>
+        <item>More reviewers match than the provider returned. Keep typing to narrow it down.</item>
+        <item>Move down</item>
+        <item>Move draft to this line</item>
+        <item>Move to top level</item>
+        <item>Move under thread</item>
+        <item>Move under thread…</item>
+        <item>Move up</item>
+        <item>My MacBook</item>
+        <item>Navigate up</item>
+        <item>Need you</item>
+        <item>Needs you</item>
+        <item>Network</item>
+        <item>Network switched. Checking connection with GOAT Desktop…</item>
+        <item>Never</item>
+        <item>Never approve a code someone sent you by chat, email, or screenshot.</item>
+        <item>New computer details</item>
+        <item>New folder name</item>
+        <item>New project</item>
+        <item>New thread</item>
+        <item>New thread on branch</item>
+        <item>New wording</item>
+        <item>New worktree</item>
+        <item>Newest created</item>
+        <item>Next reconnect at {0}</item>
+        <item>Next week</item>
+        <item>Next {0*}</item>
+        <item>No activity in this window.</item>
+        <item>No branches available</item>
+        <item>No browser can open sign-in. Turn on or install a browser such as Chrome, then try again.</item>
+        <item>No decisions yet.</item>
+        <item>No environments connected yet.\nTap + to pair a machine.</item>
+        <item>No fleet usage recorded for this period.</item>
+        <item>No linked {0*}.</item>
+        <item>No machine connected</item>
+        <item>No matching authors</item>
+        <item>No matching branches</item>
+        <item>No matching labels</item>
+        <item>No matching pull requests</item>
+        <item>No matching reviewers</item>
+        <item>No matching users</item>
+        <item>No online machines found on this account yet. Sign into GOAT Desktop with the same account or scan a QR code below.</item>
+        <item>No open decisions.</item>
+        <item>No pairing QR payload detected.</item>
+        <item>No project</item>
+        <item>No projects found</item>
+        <item>No projects on {0}</item>
+        <item>No projects yet</item>
+        <item>No provider on the selected environments reports subscription limits.</item>
+        <item>No reading</item>
+        <item>No repositories found</item>
+        <item>No reset credit left.</item>
+        <item>No results</item>
+        <item>No reviewers available</item>
+        <item>No reviews</item>
+        <item>No selection</item>
+        <item>No supported Git remote found for this project.</item>
+        <item>No text diff for this file.</item>
+        <item>No thread is running on your {0} machine.</item>
+        <item>No thread is running on your {0} machines.</item>
+        <item>No threads in this group.</item>
+        <item>No threads it can move under.</item>
+        <item>No threads to add.</item>
+        <item>No usage recorded for this period.</item>
+        <item>No usage reported for {0}.</item>
+        <item>Non-text file</item>
+        <item>None of the selected environments\' projects have a supported Git repository.</item>
+        <item>Not a GOAT pairing code. Open Settings › Machines › Devices that can connect › Pair a device on GOAT Desktop.</item>
+        <item>Not all attachments could be uploaded. Check your attachments and try again.</item>
+        <item>Not connected</item>
+        <item>Not now</item>
+        <item>Not selected</item>
+        <item>Not sent</item>
+        <item>Nothing running</item>
+        <item>Nothing to reset right now.</item>
+        <item>Off</item>
+        <item>Offline</item>
+        <item>Old line {0}</item>
+        <item>Older</item>
+        <item>Oldest updated</item>
+        <item>One wrong code cancels this QR challenge immediately.</item>
+        <item>Online on your account</item>
+        <item>Only approve if you just scanned this QR on your own computer right in front of you.</item>
+        <item>Only listed reviewers are matched: the provider search failed.</item>
+        <item>Only listed reviewers are matched: the provider search failed. {0}</item>
+        <item>Only you see these details. The agent never does.</item>
+        <item>Open Connections</item>
+        <item>Open in browser</item>
+        <item>Open merge request</item>
+        <item>Open pull request</item>
+        <item>Open sign-in page</item>
+        <item>Open the link again after the clone to get the prompt.</item>
+        <item>Open this {0*} on its provider to view the changes.</item>
+        <item>Open {0*}</item>
+        <item>Opening browser…</item>
+        <item>Opening {0}</item>
+        <item>Opens a secure browser sign-in and returns you to GOAT when it finishes. New phones require 1-click approval on Desktop. QR pairing below always works without an account.</item>
+        <item>Opens the camera to scan a pairing QR code from GOAT Desktop.</item>
+        <item>Opens the project picker</item>
+        <item>Operator</item>
+        <item>Or paste a Pen pairing link</item>
+        <item>Other</item>
+        <item>Other entries in this grouped project are unaffected.</item>
+        <item>Other machines</item>
+        <item>Outcome unknown</item>
+        <item>Output</item>
+        <item>Owner</item>
+        <item>Pair a machine</item>
+        <item>Pair another machine</item>
+        <item>Pair with link</item>
+        <item>Pair with this machine?</item>
+        <item>Paired machines</item>
+        <item>Paired · Tailscale or same network</item>
+        <item>Paired. Will finish naming on next connection.</item>
+        <item>Pairing token is missing or invalid. Regenerate the QR code on your host.</item>
+        <item>Pairing was declined on the machine.</item>
+        <item>Passing</item>
+        <item>Passing checks</item>
+        <item>Past 30 days</item>
+        <item>Past 7 days</item>
+        <item>Paste a goat2://pair?pen=… link from GOAT Desktop to verify a 6-digit code without using the camera.</item>
+        <item>Paste a pairing link copied from GOAT Desktop, or enter it manually below.</item>
+        <item>Paste a {0*} URL, or enter 123 / #123 for this thread\'s repository.</item>
+        <item>Paste pairing link</item>
+        <item>Path: {0}</item>
+        <item>Paused</item>
+        <item>Pen 2 E2EE</item>
+        <item>Pen link</item>
+        <item>Period</item>
+        <item>Phone</item>
+        <item>Pin</item>
+        <item>Point camera at the QR code on GOAT Desktop</item>
+        <item>Post comment</item>
+        <item>Preview unavailable. Tap to reload.</item>
+        <item>Processed tokens</item>
+        <item>Project</item>
+        <item>Project already exists</item>
+        <item>Project title</item>
+        <item>Projects on your connected computers will appear here once synced.</item>
+        <item>Projects on {0}</item>
+        <item>Prompt from a link</item>
+        <item>Proxy</item>
+        <item>Pull request</item>
+        <item>Pull request ready</item>
+        <item>Pull requests</item>
+        <item>Pull requests are unavailable for this project.</item>
+        <item>Pull requests from the selected environments\' projects appear here.</item>
+        <item>QR code scanner active. Point camera at GOAT Desktop.</item>
+        <item>QR payload is too large to be a GOAT2 pairing link.</item>
+        <item>Question</item>
+        <item>Questions</item>
+        <item>Queue message</item>
+        <item>Queued</item>
+        <item>Quick actions</item>
+        <item>Raw token cost</item>
+        <item>Read</item>
+        <item>Read PRs</item>
+        <item>Read a file</item>
+        <item>Read and act</item>
+        <item>Read through {0}</item>
+        <item>Read-only</item>
+        <item>Read-only temporary access is active for up to 2 hours. You can revoke it anytime in Settings &gt; Account.</item>
+        <item>Read-only temporary access · 2 hours max</item>
+        <item>Reading clipboard…</item>
+        <item>Reading every machine…</item>
+        <item>Reading threads…</item>
+        <item>Reading {0}…</item>
+        <item>Ready</item>
+        <item>Ready to connect</item>
+        <item>Recently updated</item>
+        <item>Reconnect environment</item>
+        <item>Reconnect now</item>
+        <item>Reconnect to change labels.</item>
+        <item>Reconnect to load pull requests that aren\'t saved on this device.</item>
+        <item>Reconnect to save changes.</item>
+        <item>Reconnect to start a thread on {0}.</item>
+        <item>Reconnecting</item>
+        <item>Reconnecting hub…</item>
+        <item>Reconnecting to {0}</item>
+        <item>Reconnecting…</item>
+        <item>Regenerate title</item>
+        <item>Regenerating…</item>
+        <item>Relay</item>
+        <item>Reload changes</item>
+        <item>Remaining</item>
+        <item>Remove</item>
+        <item>Remove attachments until there are at most {0}.</item>
+        <item>Remove checkout</item>
+        <item>Remove checkout \"{0}\" and delete its 1 thread?</item>
+        <item>Remove checkout \"{0}\" and delete its threads?</item>
+        <item>Remove checkout \"{0}\" and delete its {1} threads?</item>
+        <item>Remove checkout \"{0}\"?</item>
+        <item>Remove environment</item>
+        <item>Remove from this device?</item>
+        <item>Remove project</item>
+        <item>Remove project \"{0}\" and delete its 1 thread?</item>
+        <item>Remove project \"{0}\" and delete its threads?</item>
+        <item>Remove project \"{0}\" and delete its {1} threads?</item>
+        <item>Remove project \"{0}\"?</item>
+        <item>Remove review request</item>
+        <item>Remove review request from team {0}</item>
+        <item>Remove review request from {0}</item>
+        <item>Remove some context from the draft and try again.</item>
+        <item>Remove this project everywhere</item>
+        <item>Remove thread from group</item>
+        <item>Remove thread…</item>
+        <item>Remove {0}?</item>
+        <item>Removed from machine</item>
+        <item>Rename</item>
+        <item>Rename PR view</item>
+        <item>Rename group</item>
+        <item>Rename thread</item>
+        <item>Rename thread title</item>
+        <item>Rename view…</item>
+        <item>Replace</item>
+        <item>Reported</item>
+        <item>Request approval key binding</item>
+        <item>Request changes</item>
+        <item>Request review from team {0}</item>
+        <item>Request review from {0}</item>
+        <item>Requested</item>
+        <item>Requesting reviews requires write access and an open {0*}.</item>
+        <item>Requesting…</item>
+        <item>Reset applied. Your windows have cleared.</item>
+        <item>Reset filters</item>
+        <item>Restore is unavailable on this connection.</item>
+        <item>Results may be incomplete</item>
+        <item>Resume</item>
+        <item>Resume computer use</item>
+        <item>Retry</item>
+        <item>Retry approval</item>
+        <item>Retry loading more pull requests</item>
+        <item>Retry loading remaining files</item>
+        <item>Retrying · attempt {0}</item>
+        <item>Retrying…</item>
+        <item>Reveal</item>
+        <item>Review</item>
+        <item>Review comment</item>
+        <item>Review requests aren\'t available for this {0*}.</item>
+        <item>Review required</item>
+        <item>Review summary</item>
+        <item>Reviewer</item>
+        <item>Reviewer ID</item>
+        <item>Reviewer login or ID</item>
+        <item>Run a command</item>
+        <item>Run this in your own terminal on the computer that runs GOAT. If the server asks for a password, enter it there; GOAT never sees it.</item>
+        <item>Running</item>
+        <item>Runs an older build that doesn\'t share its usage</item>
+        <item>Runtime</item>
+        <item>Saturday</item>
+        <item>Save</item>
+        <item>Save PR view</item>
+        <item>Save current view…</item>
+        <item>Save draft</item>
+        <item>Saved comments are private until you submit your review.</item>
+        <item>Saved environment</item>
+        <item>Saved pull request views</item>
+        <item>Saved views could not be read.</item>
+        <item>Scan new QR</item>
+        <item>Scan the code from goat pair or open Settings › Machines › Devices that can connect › Pair a device in GOAT Desktop and scan the QR code.</item>
+        <item>Scanning provider transcripts…</item>
+        <item>Search authors</item>
+        <item>Search authors…</item>
+        <item>Search labels</item>
+        <item>Search labels…</item>
+        <item>Search people and teams with access to this repository.</item>
+        <item>Search people by name or handle on the repositories\' hosts.</item>
+        <item>Search pull requests</item>
+        <item>Search reviewers</item>
+        <item>Search the labels of the repositories this list covers.</item>
+        <item>Search threads</item>
+        <item>Searching users...</item>
+        <item>Select a current line, then choose “Move draft to this line” from its menu.</item>
+        <item>Select an environment to see limits.</item>
+        <item>Select an environment to see usage.</item>
+        <item>Selected</item>
+        <item>Send message</item>
+        <item>Server</item>
+        <item>Set up Antigravity on web or desktop, or choose another model.</item>
+        <item>Settle</item>
+        <item>Settle {0}</item>
+        <item>Settled</item>
+        <item>Share PR data with other enabled environments.</item>
+        <item>Shared pool</item>
+        <item>Show answered and expired</item>
+        <item>Show connection details for {0}</item>
+        <item>Show more ({0})</item>
+        <item>Show open only</item>
+        <item>Show usage of: {0}</item>
+        <item>Show {0} more</item>
+        <item>Show {0} more of {1} launched threads</item>
+        <item>Showing {0}</item>
+        <item>Sign in</item>
+        <item>Sign in again</item>
+        <item>Sign in to {0} on the computer, or choose another model.</item>
+        <item>Sign out</item>
+        <item>Sign-in could not be completed.</item>
+        <item>Sign-in isn\'t finished</item>
+        <item>Skills</item>
+        <item>Snooze</item>
+        <item>Snooze until</item>
+        <item>Snoozed</item>
+        <item>Snoozed thread</item>
+        <item>Some file contents are unavailable. Open the {0*} on its provider to see the full changes.</item>
+        <item>Some saved views are not shown.</item>
+        <item>Standard</item>
+        <item>Start from remote</item>
+        <item>Start here</item>
+        <item>Start in a new worktree from this branch, or switch branches on {0} first.</item>
+        <item>Start in any folder on {0}</item>
+        <item>Start in the default folder on {0}</item>
+        <item>Start on another machine, or try again when it is back.</item>
+        <item>Start the worktree thread before changing Git.</item>
+        <item>Start with /, ~ or a drive letter such as C:\\.</item>
+        <item>Start with No project or a folder path, or add a project.</item>
+        <item>Started by {0}</item>
+        <item>Starting the thread…</item>
+        <item>State</item>
+        <item>Stop</item>
+        <item>Stop watching</item>
+        <item>Stopped with an error</item>
+        <item>Stopping…</item>
+        <item>Submitting…</item>
+        <item>Summarize your review…</item>
+        <item>Summary</item>
+        <item>Summary required to request changes…</item>
+        <item>Sunday</item>
+        <item>Switch it off instead to keep it saved.</item>
+        <item>Syncing…</item>
+        <item>Tap someone to request a review. Tap a requested reviewer to remove the request.</item>
+        <item>Tap to edit</item>
+        <item>Tap to scan</item>
+        <item>Task may have started</item>
+        <item>Temporary web login approved</item>
+        <item>That computer already belongs to another mesh or has paired devices.</item>
+        <item>That credit was already redeemed.</item>
+        <item>That looks like a 6-digit verification code. Scan the QR code or paste the pairing link first. The 6-digit code appears after connecting.</item>
+        <item>That snooze time has passed. Choose another time.</item>
+        <item>The 6-digit code did not match. Show a new QR code and try again.</item>
+        <item>The agent\'s browser tab</item>
+        <item>The agent\'s workspace</item>
+        <item>The branch changed since you wrote a comment. Choose its current line before submitting.</item>
+        <item>The branch changed. Reload before adding line comments.</item>
+        <item>The branch changed. Return to the current diff and select the line again.</item>
+        <item>The branch could not be checked out.</item>
+        <item>The branch could not be created.</item>
+        <item>The chosen model is no longer available. Choose another one and send again.</item>
+        <item>The computer running GOAT</item>
+        <item>The connected device</item>
+        <item>The connected environment did not report any projects.</item>
+        <item>The connected host</item>
+        <item>The device could not save your filters. Try again.</item>
+        <item>The device could not save your views. Try again.</item>
+        <item>The device keys from the server did not match the scanned QR code.</item>
+        <item>The environment could not be reconnected.</item>
+        <item>The environment could not be removed.</item>
+        <item>The environment could not be updated.</item>
+        <item>The folder path cannot be empty.</item>
+        <item>The host didn\'t answer. Try again in a moment.</item>
+        <item>The new computer can now join your GOAT2 mesh. You can revoke its access anytime in Settings &gt; Account.</item>
+        <item>The new hub is connected. {0*}</item>
+        <item>The prompt opens in a new task once the clone starts.</item>
+        <item>The provider could not complete this action. Try again.</item>
+        <item>The provider has more reviewers than are listed here. Search to find them.</item>
+        <item>The provider has more reviewers than it returned. Find additional reviewers on the provider.</item>
+        <item>The provider refused the change.</item>
+        <item>The requested model is not available, so your default is used.</item>
+        <item>The saved environment is offline. Check the URL or start the environment, then retry.</item>
+        <item>The shared content could not be saved.</item>
+        <item>The task could not be saved to the outbox.</item>
+        <item>The {0*} could not be opened.</item>
+        <item>This GOAT pairing link is incomplete. Copy the full link or show a new QR code on GOAT Desktop.</item>
+        <item>This QR code expired. Show a fresh QR code and scan again.</item>
+        <item>This QR code was canceled after an incorrect code. Show a new QR code and try again.</item>
+        <item>This action cannot be undone.</item>
+        <item>This action isn\'t available for this {0*}.</item>
+        <item>This action needs a saved thread.</item>
+        <item>This afternoon</item>
+        <item>This approval QR code is invalid or was rejected for security reasons. Show a fresh QR code and scan again.</item>
+        <item>This client is older than the server on {0}; its usage is excluded from totals.</item>
+        <item>This connection cannot change threads.</item>
+        <item>This decision is no longer available to answer. Open its thread to continue.</item>
+        <item>This device</item>
+        <item>This device approval QR code expired. Refresh the QR code on the new computer and scan again.</item>
+        <item>This device isn\'t allowed to change source control on this environment.</item>
+        <item>This evening</item>
+        <item>This link has no prompt.</item>
+        <item>This link is not a GOAT pairing link. Open Settings › Machines › Devices that can connect › Pair a device on GOAT Desktop.</item>
+        <item>This link names a pull request GOAT cannot read.</item>
+        <item>This link names a repository GOAT cannot read.</item>
+        <item>This machine already has the maximum number of paired phones.</item>
+        <item>This morning</item>
+        <item>This pairing code expired. Show a new QR on your machine.</item>
+        <item>This pairing code is for GOAT 2 Dev, not GOAT2. Open GOAT2 on your computer, or scan with GOAT 2 Dev on this phone.</item>
+        <item>This pairing code is for GOAT2, not GOAT 2 Dev. Open GOAT 2 Dev on your computer, or scan with GOAT2 on this phone.</item>
+        <item>This phone adds projects only on machines it is paired with. Add it on {0} from GOAT on a computer, or pair this phone with {1}.</item>
+        <item>This phone is offline. Reconnect to Wi-Fi or cellular to finish pairing.</item>
+        <item>This prompt came from a link. Read it before you send.</item>
+        <item>This prompt had hidden characters, it may be malicious. They were removed. Read it before you send.</item>
+        <item>This prompt had only hidden characters, so it may be malicious. GOAT did not open it.</item>
+        <item>This prompt is longer than 8,000 characters, so GOAT did not open it.</item>
+        <item>This provider accepts a reviewer ID but cannot list candidates.</item>
+        <item>This provider doesn\'t support changing labels.</item>
+        <item>This removes only the project entries, not the files on disk.</item>
+        <item>This removes the unreadable saved views.</item>
+        <item>This removes {0} grouped project entries.</item>
+        <item>This repository has more labels than are listed here. Apply the rest on the provider.</item>
+        <item>This repository has no labels</item>
+        <item>This task may already have started. Check Threads before you send it again.</item>
+        <item>This task needs another look. Open it and send again.</item>
+        <item>This temporary web login QR code expired. Request a new QR code in the browser and scan again.</item>
+        <item>This thread is still starting a turn. Try again once it\'s running.</item>
+        <item>This thread is waiting on you. Respond to the pending request before snoozing it.</item>
+        <item>This website origin is not allowed for temporary web login.</item>
+        <item>This week</item>
+        <item>Those threads and any archived threads are deleted from GOAT. Provider sessions are kept.</item>
+        <item>Thread</item>
+        <item>Thread group</item>
+        <item>Thread group ({0})</item>
+        <item>Thread groups</item>
+        <item>Thread title</item>
+        <item>Thread title cannot be empty.</item>
+        <item>Threads</item>
+        <item>Thursday</item>
+        <item>Title</item>
+        <item>To pair over Tailscale, turn on Tailscale on both this phone and the machine, signed in to the same tailnet.</item>
+        <item>Today</item>
+        <item>Today, by hour</item>
+        <item>Tokens</item>
+        <item>Tokens &amp; cost</item>
+        <item>Tomorrow</item>
+        <item>Too many QR approval attempts. Wait a few minutes and try again.</item>
+        <item>Too many attachments</item>
+        <item>Too many context items</item>
+        <item>Totals</item>
+        <item>Trace ID:</item>
+        <item>Try a project name, folder or machine.</item>
+        <item>Try again before leaving this screen.</item>
+        <item>Try another name.</item>
+        <item>Tuesday</item>
+        <item>Turn into project</item>
+        <item>Turn it back on from web or desktop, or choose another model.</item>
+        <item>Turn off flashlight</item>
+        <item>Turn on flashlight</item>
+        <item>Ultrafast</item>
+        <item>Un-settle</item>
+        <item>Un-settle {0}</item>
+        <item>Unable to mark all items read.</item>
+        <item>Unable to open {0*}</item>
+        <item>Unable to refresh inbox.</item>
+        <item>Unable to refresh threads.</item>
+        <item>Unavailable. Connect with Tailscale for now.</item>
+        <item>Uncached input</item>
+        <item>Undated</item>
+        <item>Unlink from thread</item>
+        <item>Unpin</item>
+        <item>Unpinned thread</item>
+        <item>Unpriced</item>
+        <item>Unrecognized QR code. Scan the GOAT2 pairing QR from your desktop app.</item>
+        <item>Unsent</item>
+        <item>Unsent ({0})</item>
+        <item>Unsupported QR link scheme. Only GOAT2 and trusted HTTPS pairing links are accepted.</item>
+        <item>Unsupported diff format. Showing raw patch.</item>
+        <item>Unsupported pairing path. Scan a fresh GOAT2 pairing QR.</item>
+        <item>Untitled thread</item>
+        <item>Untrusted pairing host. Scan a pairing QR generated by your GOAT2 desktop host.</item>
+        <item>Unverified machine · {0}</item>
+        <item>Update</item>
+        <item>Update saved view</item>
+        <item>Updating usage…</item>
+        <item>Updating {0} providers…</item>
+        <item>Updating {0}…</item>
+        <item>Usage chart, {0} intervals, peak {1}</item>
+        <item>Usage up to date</item>
+        <item>Use a {0*} URL, 123, or #123.</item>
+        <item>Use without project</item>
+        <item>Use {0} characters or fewer.</item>
+        <item>Verification code</item>
+        <item>Verification codes did not match.</item>
+        <item>Verified website origin</item>
+        <item>Verifying QR request details…</item>
+        <item>View name</item>
+        <item>Views</item>
+        <item>Waiting for connection…</item>
+        <item>Waiting for host state</item>
+        <item>Wake</item>
+        <item>Wake thread</item>
+        <item>Wake {0} now</item>
+        <item>Watch for changes</item>
+        <item>Web login QR details have not loaded yet.</item>
+        <item>Wed</item>
+        <item>Wednesday</item>
+        <item>What should we build</item>
+        <item>What should we work on?</item>
+        <item>What to try</item>
+        <item>When an agent needs a choice or approval, it appears here and in the Inbox tab.</item>
+        <item>Withdrawn</item>
+        <item>Without an account, this phone gets alerts only while GOAT is open on it.</item>
+        <item>Work locally</item>
+        <item>Work on {0}</item>
+        <item>Worker</item>
+        <item>Working</item>
+        <item>Worktree</item>
+        <item>Write a comment…</item>
+        <item>Write feedback on this line…</item>
+        <item>Write in Markdown…</item>
+        <item>You came back to GOAT before sign-in finished. Continue where you left off, or cancel.</item>
+        <item>You can no longer submit line comments on this {0*}. Your drafts are kept here.</item>
+        <item>You can\'t edit this comment.</item>
+        <item>You can\'t edit this {0*}.</item>
+        <item>You don\'t have {0}</item>
+        <item>Your default machine {0} is not available</item>
+        <item>Your draft is saved on this device. Connect to an environment to choose its first model.</item>
+        <item>Your draft is saved on this device. {0} has no model available. Install or sign in to a provider there to choose one.</item>
+        <item>Your other review comments will be kept.</item>
+        <item>Your review</item>
+        <item>Your review requested</item>
+        <item>change request</item>
+        <item>change requests</item>
+        <item>incl. {0} reasoning</item>
+        <item>its machine</item>
+        <item>memory.md is larger than 64 KB, so this list shows only complete notes from its newest 64 KB. The rest of the file is unchanged.</item>
+        <item>merge requests</item>
+        <item>no known rates · {0} tokens</item>
+        <item>of records, excluded from cost</item>
+        <item>pull request</item>
+        <item>pull requests</item>
+        <item>this environment</item>
+        <item>unknown author</item>
+        <item>vs full input rates</item>
+        <item>waiting for host state</item>
+        <item>{0*} Showing saved totals.</item>
+        <item>{0*} Your current machine is removed from this phone after the new one connects.</item>
+        <item>{0} active day</item>
+        <item>{0} active days</item>
+        <item>{0} additions, 1 deletion</item>
+        <item>{0} additions, {1} deletions</item>
+        <item>{0} cache writes</item>
+        <item>{0} connection diagnostics</item>
+        <item>{0} did not answer.</item>
+        <item>{0} did not answer. Try again.</item>
+        <item>{0} didn\'t answer. It may be offline or asleep.</item>
+        <item>{0} errors loading pull requests</item>
+        <item>{0} is not available on the computer. Choose another model.</item>
+        <item>{0} is not installed on the computer. Install it there, or choose another model.</item>
+        <item>{0} is offline</item>
+        <item>{0} is still archived. Try again later.</item>
+        <item>{0} launch on SSH hosts as last reported</item>
+        <item>{0} launches on SSH hosts as last reported</item>
+        <item>{0} lines selected</item>
+        <item>{0} need you</item>
+        <item>{0} not connected</item>
+        <item>{0} of cost · {1} tokens</item>
+        <item>{0} of observed input</item>
+        <item>{0} of tokens · no known rates</item>
+        <item>{0} of tokens · {1}</item>
+        <item>{0} pending line comment</item>
+        <item>{0} pending line comments</item>
+        <item>{0} per active day</item>
+        <item>{0} per active hour</item>
+        <item>{0} premium</item>
+        <item>{0} pull request routing</item>
+        <item>{0} running</item>
+        <item>{0} runs an older build that can\'t read other machines\' usage. Update GOAT there to see it.</item>
+        <item>{0} runs an older build that doesn\'t share its usage. Update GOAT there to see it.</item>
+        <item>{0} runs an older server version and is excluded from totals.</item>
+        <item>{0} stays on its branch</item>
+        <item>{0} subagent</item>
+        <item>{0} subagents</item>
+        <item>{0} tests hidden</item>
+        <item>{0} the raw cost</item>
+        <item>{0} thread</item>
+        <item>{0} threads</item>
+        <item>{0}. Copy trace ID {1}. Long press to copy the trace ID</item>
+        <item>{0}. Open ChatGPT with the account you connected.</item>
+        <item>“{0}” and its conversation history are deleted permanently.</item>
+        <item>“{0}” can no longer be read. Remove it and add it again.</item>
+        <item>“{0}” may be deleted permanently: the paired host has not said whether it keeps deleted threads for 7 days.</item>
+        <item>“{0}” moves to Recently deleted. You can restore it for 7 days from Settings › Archived threads on this phone.</item>
+        <item>“{0}” will be removed.</item>
+        <item>Across {0} thread</item>
+        <item>Across {0} threads</item>
+        <item>{0} does not support fleet usage ledgers yet.</item>
+        <item>Diagnostics access is required to read usage on the selected environment.</item>
+        <item>“{0}” is deleted on {1}. Only {2} can restore it, from its Recently deleted list if it keeps one.</item>
+        <item>“{0}” is deleted on its machine. Only its machine can restore it, from its Recently deleted list if it keeps one.</item>
+        <item>{0} is reached only through {1}, so it goes too, with its drafts and unsent messages.</item>
+        <item>{0} are reached only through {1}, so they go too, with their drafts and unsent messages.</item>
+    </string-array>
+</resources>

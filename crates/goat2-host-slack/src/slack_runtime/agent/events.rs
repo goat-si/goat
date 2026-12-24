@@ -70,45 +70,13 @@ pub(crate) async fn agent_session_stopped(
     let Some(conversation) = conversation_by_key(rt, connection_id, key).await else {
         return;
     };
-    let Some(actor) = authorize(rt, connection_id, team, channel, user).await else {
+    // The person's ceiling holds inside the target thread, as in `resolve_click`.
+    let live = live(host, rt);
+    let Some(ceiling) = live.ceiling(connection_id, team, channel, user).await else {
         return;
     };
-    // Match `resolve_click`: enforce the actor's ceiling atomically inside the target thread actor
-    // and never let an unlinked Workspace user interrupt an elevated `full-access` session.
-    let stop_ceiling = if !actor.linked && actor.ceiling == goat2_contracts::RuntimeMode::FullAccess
-    {
-        goat2_contracts::RuntimeMode::Auto
-    } else {
-        actor.ceiling
-    };
-    let stopped = host
-        .interrupt_thread_with_ceiling(
-            crate::api::InterruptArgs {
-                thread_id: ThreadId::new(conversation.thread_id.clone()),
-                run_id: None,
-                reason: Some("Stopped in Slack".into()),
-                stopped_by: Some(StoppedBy::Person),
-                stop_cascade: false,
-                client_request_id: None,
-            },
-            false,
-            stop_ceiling,
-        )
-        .await;
-    if let Err(refusal) = stopped {
-        tracing::debug!(thread = %conversation.thread_id, message = %refusal.message, "Slack Stop interrupted nothing");
-        if refusal.code == Reason::RuntimeModeEscalationDenied || refusal.code == Reason::NotAllowed
-        {
-            return;
-        }
-    }
-    rt.agent
-        .lock()
-        .threads
-        .entry(conversation.thread_id.clone())
-        .or_default()
-        .want_busy = false;
-    reconcile_status(rt, &conversation.thread_id).await;
+    let thread = ThreadId::new(conversation.thread_id);
+    live.stop_thread(&thread, ceiling).await;
 }
 
 /// The agent's Messages tab opened, or an Assistant thread started: four starter prompts (in the

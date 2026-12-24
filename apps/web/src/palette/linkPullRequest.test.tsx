@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { DeferredLinkPullRequestDialog } from "../forge/deferredLinkPullRequestDialog.tsx";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, beforeAll } from "vitest";
@@ -141,6 +142,8 @@ describe("Link pull request to thread (v1 LinkPullRequestDialog.tsx @916b5ccc1b2
   });
 
   it("links a pull request by number from the palette through link_thread_pull_request and refreshes the PR chip", async () => {
+    // The app fetches the dialog's chunk once it is idle.
+    await DeferredLinkPullRequestDialog.preload();
     const h = makeHarness();
     h.open();
     const listPullRequests = vi.fn(async () => ({ scopeId: "s", host: "github.com", repository: "acme/app", items: [], truncated: false, continues: false }));

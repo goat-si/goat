@@ -1,5 +1,5 @@
 import type { ProjectCardPager, ProjectPageState } from "@goat2/client";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import type { SidebarThreadSortOrder } from "@goat2/contracts/settings";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";

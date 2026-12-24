@@ -33,7 +33,8 @@ use std::time::Duration;
 mod stage;
 
 use goat2_sandbox::{
-    EnvPolicy, NetworkPolicy, ResourceLimits, SandboxPolicy, is_dangerous_env_key,
+    EnvPolicy, NetworkPolicy, ResourceLimits, SandboxPolicy, StreamingPipeRedactor,
+    is_dangerous_env_key,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -41,9 +42,10 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
 use crate::sandbox::{
-    DEFAULT_SANDBOX_ENV_ALLOW_KEYS, HostSandboxError, SandboxTempDir,
+    DEFAULT_SANDBOX_ENV_ALLOW_KEYS, HostSandboxError, SandboxTempDir, captured_output_redactor,
     prepare_sandboxed_captured_tokio_command,
 };
+use crate::workflow_access::WorkflowExtraAccess;
 
 /// Hard maximum byte size for a dynamic workflow script OR serialized JSON input payload (1 MiB).
 pub const WORKFLOW_MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
@@ -78,10 +80,11 @@ pub enum WorkflowNetworkMode {
 }
 
 impl WorkflowNetworkMode {
-    pub const fn to_sandbox_policy(self) -> NetworkPolicy {
+    /// Loopback is limited to `allow_local_ports` when there are any.
+    pub fn to_sandbox_policy(self, allow_local_ports: Vec<u16>) -> NetworkPolicy {
         match self {
             Self::Deny => NetworkPolicy::Deny,
-            Self::LoopbackOnly => NetworkPolicy::LoopbackOnly,
+            Self::LoopbackOnly => NetworkPolicy::LoopbackOnly { allow_local_ports },
         }
     }
 }
@@ -135,6 +138,7 @@ pub struct WorkflowRunRequest {
     pub workspace_root: PathBuf,
     pub allow_workspace_write: bool,
     pub network: WorkflowNetworkMode,
+    pub extra_access: WorkflowExtraAccess,
     pub timeout: Duration,
     pub limits: WorkflowResourceLimits,
     pub launcher_bin: Option<PathBuf>,
@@ -421,11 +425,13 @@ pub fn build_workflow_sandbox_policy(
         }
     }
 
-    let policy = SandboxPolicy {
+    let mut policy = SandboxPolicy {
         version: goat2_sandbox::POLICY_VERSION,
         read_paths,
         write_paths,
-        network: req.network.to_sandbox_policy(),
+        network: req
+            .network
+            .to_sandbox_policy(req.extra_access.allow_local_ports.clone()),
         env: EnvPolicy {
             scrub_all: true,
             allow_keys,
@@ -445,14 +451,22 @@ pub fn build_workflow_sandbox_policy(
         mask_credentials: true,
         masked_paths: Vec::new(),
         block_exec_hijacking: true,
+        // Deleted after the run, so nothing planted there is ever used.
+        scratch_paths: vec![scratch.path().to_path_buf()],
+        ..SandboxPolicy::default()
     };
     policy
         .validate()
         .map_err(|e| WorkflowError::SandboxRequired(e.to_string()))?;
+    for grant in &req.extra_access.filesystem {
+        policy = policy
+            .with_filesystem_grant(grant.clone())
+            .map_err(|e| WorkflowError::SandboxRequired(e.to_string()))?;
+    }
     Ok(policy)
 }
 
-fn default_workflow_read_paths() -> Vec<PathBuf> {
+pub(crate) fn default_workflow_read_paths() -> Vec<PathBuf> {
     #[cfg(unix)]
     {
         let mut paths = vec![PathBuf::from("/bin"), PathBuf::from("/usr/bin")];
@@ -552,12 +566,14 @@ pub async fn run_sandboxed_workflow(
 
     let stdout_task = tokio::spawn(drain_bounded(
         stdout_pipe,
+        captured_output_redactor(&req.env_overrides),
         Arc::clone(&total_bytes),
         Arc::clone(&overflowed),
         Arc::clone(&overflow_notify),
     ));
     let stderr_task = tokio::spawn(drain_bounded(
         stderr_pipe,
+        captured_output_redactor(&req.env_overrides),
         Arc::clone(&total_bytes),
         Arc::clone(&overflowed),
         Arc::clone(&overflow_notify),
@@ -650,7 +666,7 @@ pub async fn run_sandboxed_workflow(
         });
     }
 
-    let output_bytes = stdout_bytes.len().saturating_add(stderr_bytes.len());
+    let output_bytes = total_bytes.load(Ordering::Acquire);
     let raw_stderr = String::from_utf8_lossy(&stderr_bytes);
     if !status.success() && raw_stderr.trim_start().starts_with("goat2-sandbox-exec:") {
         return Err(WorkflowError::SandboxRequired(
@@ -673,8 +689,10 @@ pub async fn run_sandboxed_workflow(
     })
 }
 
+/// Read one pipe to its end. What it returns was redacted as it came in, so no raw output is kept.
 async fn drain_bounded<R: tokio::io::AsyncRead + Unpin>(
     mut reader: R,
+    mut redactor: StreamingPipeRedactor,
     total_bytes: Arc<AtomicUsize>,
     overflowed: Arc<AtomicBool>,
     overflow_notify: Arc<tokio::sync::Notify>,
@@ -694,10 +712,11 @@ async fn drain_bounded<R: tokio::io::AsyncRead + Unpin>(
                     overflow_notify.notify_one();
                     break;
                 }
-                out.extend_from_slice(&chunk[..n]);
+                out.extend(redactor.push(&chunk[..n]));
             }
         }
     }
+    out.extend(redactor.finish());
     out
 }
 

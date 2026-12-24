@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicLong
 import si.goat.mobile.core.auth.AppPreferences
 import si.goat.mobile.core.auth.AppThemeMode
 import si.goat.mobile.core.auth.NotificationPrivacyMode
+import si.goat.mobile.core.models.GoatCoreLog
 
 /**
  * Local durable store for [AppPreferences] so appearance and privacy settings survive process
@@ -65,7 +66,9 @@ class SharedPreferencesAppPreferencesStore(
         if (cached != null) return
         if (!preloadStarted.compareAndSet(false, true)) return
         scope.launch(dispatcher) {
-            readFromDiskAndCache()
+            // A warm-up only: load() reads the file itself when this could not run.
+            runCatching { readFromDiskAndCache() }
+                .onFailure { GoatCoreLog.w("App preferences preload skipped: ${it.javaClass.simpleName}") }
         }
     }
 

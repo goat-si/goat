@@ -165,6 +165,7 @@ fn update_refuses_a_locked_prefix_before_recovery() {
         fence_file: None,
         target_policy: Default::default(),
         interrupt_running: false,
+        no_delta: false,
     };
     let err = crate::update::run(&options).unwrap_err();
     let journal_after = fs::read(path).unwrap();

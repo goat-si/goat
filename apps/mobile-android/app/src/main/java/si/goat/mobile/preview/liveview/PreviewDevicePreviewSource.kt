@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import si.goat.mobile.features.liveview.overlay.Wave11FText
 import si.goat.mobile.features.liveview.devicepreview.DeviceHostStatus
 import si.goat.mobile.features.liveview.devicepreview.DeviceHostStatusEntry
 import si.goat.mobile.features.liveview.devicepreview.DeviceHostSummary
@@ -58,8 +59,8 @@ internal class PreviewDevicePreviewSource : DevicePreviewSource {
     private val _devices = MutableStateFlow<List<DevicePreview>?>(listOf(initialDevice))
     override val devices: StateFlow<List<DevicePreview>?> = _devices.asStateFlow()
 
-    private val _loadError = MutableStateFlow<String?>(null)
-    override val loadError: StateFlow<String?> = _loadError.asStateFlow()
+    private val _loadError = MutableStateFlow<Wave11FText?>(null)
+    override val loadError: StateFlow<Wave11FText?> = _loadError.asStateFlow()
 
     private val _hostState = MutableStateFlow(buildReadyHostState())
     override val hostState: StateFlow<DevicePreviewHostState> = _hostState.asStateFlow()
@@ -78,6 +79,11 @@ internal class PreviewDevicePreviewSource : DevicePreviewSource {
             _devices.update { current ->
                 current?.filterNot { it.key == key }
             }
+        }
+
+        override suspend fun removeFromThread(key: DevicePreviewKey, threadId: String): Boolean {
+            shutdown(key)
+            return true
         }
 
         override suspend fun retryHost(hostId: String) {

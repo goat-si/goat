@@ -5,6 +5,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::core::actor::Resolution;
+use goat2_host_channels::slack_agent::live::{ACTION_STOP, SlackClick, slack_ts_ms};
 
 /// [cards::question_of] with the host's running copy of the request's item.
 pub(super) fn question_of(
@@ -81,7 +82,6 @@ pub(crate) fn reconcile_cards(
 ) {
     let ids: Vec<String> = open.iter().map(|r| r.request_id.to_string()).collect();
     let thread = &conversation.thread_id;
-    rt.follow_progress(thread, progress::ProgressEdge::Waiting(!open.is_empty()));
     for id in rt.agent.retain_open_cards(&rt.conversations, thread, &ids) {
         request_resolved(rt, &conversation.connection_id, lease_seq, &id);
     }
@@ -353,6 +353,22 @@ pub(crate) async fn interaction(
     ) else {
         return;
     };
+    if action_id == ACTION_STOP {
+        // A button that names no turn of this process stops nothing.
+        let click = SlackClick {
+            connection_id: connection_id.to_owned(),
+            team_id: team.to_owned(),
+            channel_id: channel.to_owned(),
+            user_id: user.to_owned(),
+            message_ts: Some(message_ts.to_owned()),
+            value: Some(raw.to_owned()),
+            at_ms: text_of(event, "actionTs")
+                .and_then(slack_ts_ms)
+                .unwrap_or_else(now_ms),
+        };
+        live(host, rt).clicked(click).await;
+        return;
+    }
     if action_id != ACTION_APPROVE
         && action_id != ACTION_APPROVE_SESSION
         && action_id != ACTION_DENY

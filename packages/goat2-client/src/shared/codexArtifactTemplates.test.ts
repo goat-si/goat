@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  appendCodexArtifactTemplateUsePrompt,
   resolveCodexArtifactTemplate,
   type CodexArtifactTemplate,
 } from "./codexArtifactTemplates.ts";
@@ -43,29 +42,5 @@ describe("resolveCodexArtifactTemplate", () => {
       galleryKind: "product-design",
       skillDirectory,
     });
-  });
-});
-
-describe("appendCodexArtifactTemplateUsePrompt", () => {
-  const prompt = "Create a document using this $artifact-template-hello-world about…";
-
-  it("preserves existing draft text", () => {
-    expect(appendCodexArtifactTemplateUsePrompt("Write about otters", HELLO_WORLD_TEMPLATE)).toBe(
-      `Write about otters ${prompt}`,
-    );
-  });
-
-  it.each([prompt, `${prompt}\n`, `Notes\n\n${prompt}`])(
-    "does not append the same final prompt twice: %s",
-    (draft) => {
-      expect(appendCodexArtifactTemplateUsePrompt(draft, HELLO_WORLD_TEMPLATE)).toBe(draft);
-    },
-  );
-
-  it("does not mistake text containing the prompt for a final prompt", () => {
-    const draft = `${prompt}\nAdditional instructions`;
-    expect(appendCodexArtifactTemplateUsePrompt(draft, HELLO_WORLD_TEMPLATE)).toBe(
-      `${draft} ${prompt}`,
-    );
   });
 });

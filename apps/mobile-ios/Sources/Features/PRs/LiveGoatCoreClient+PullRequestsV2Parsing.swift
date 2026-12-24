@@ -222,7 +222,14 @@ extension LiveGoatCoreClient {
             behindBy: (detailObj["behindBy"] as? Int) ?? 0,
             reactions: reactions,
             capabilities: parsedCaps.capabilities,
-            isConnected: true
+            isConnected: true,
+            mergeQueue: (detailObj["mergeQueue"] as? [String: Any]).map { queue in
+                PullRequestMergeQueueState(
+                    enabled: (queue["enabled"] as? Bool) ?? false,
+                    autoMergeAllowed: (queue["autoMergeAllowed"] as? Bool) ?? false,
+                    entryState: (queue["entryState"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                )
+            }
         )
     }
 
@@ -360,7 +367,9 @@ extension LiveGoatCoreClient {
             canWrite: effectiveCanWrite, canWatch: scopeCanWatch, supportsStackActions: canRunStackActions,
             canApproveWorkflows: canApproveWorkflows, waitingWorkflowsCount: max(0, waitingWorkflows),
             canToggleFilesViewed: canToggleViewed,
-            reviewPermissions: PRReviewPermissions(verdicts: effectiveVerdicts, canInlineComment: canInlineComment, canReply: canReply, canResolve: canResolve)
+            reviewPermissions: PRReviewPermissions(verdicts: effectiveVerdicts, canInlineComment: canInlineComment, canReply: canReply, canResolve: canResolve),
+            forgeActions: !scopeCanWrite ? [] : Set(effectiveActions.compactMap(PullRequestForgeActionKind.init(rawValue:)))
+                .subtracting((viewerObj?["requestReviewers"] as? Bool) == false ? [.dismissReview] : [])
         )
         return (capabilities, autoMergeMethod)
     }
@@ -370,6 +379,7 @@ extension LiveGoatCoreClient {
         case "squash": return .squash
         case "merge": return .merge
         case "rebase": return .rebase
+        case "fast-forward": return .fastForward
         default: return nil
         }
     }
@@ -434,7 +444,8 @@ extension LiveGoatCoreClient {
                 reviewState: c["reviewState"] as? String,
                 createdAtMs: parseWireTimestampMs(c, msKey: "createdAtMs", rfcKey: "createdAt"),
                 canEdit: (c["canEdit"] as? Bool) ?? false,
-                reactions: parseReactions(c["reactions"] as? [[String: Any]])
+                reactions: parseReactions(c["reactions"] as? [[String: Any]]),
+                url: c["url"] as? String
             )
         }
         let rawThreads = (container["reviewThreads"] as? [[String: Any]])
@@ -455,7 +466,8 @@ extension LiveGoatCoreClient {
                 thread: thread,
                 starter: starter,
                 createdAtMs: createdAtMs,
-                nextCommentsCursor: t["nextCommentsCursor"] as? String
+                nextCommentsCursor: t["nextCommentsCursor"] as? String,
+                linkURLs: ((t["comments"] as? [[String: Any]]) ?? []).flatMap { [$0["url"], $0["reviewUrl"]].compactMap { $0 as? String } }
             )
         }
         let rawCommits = (container["commits"] as? [[String: Any]]) ?? []
@@ -620,48 +632,6 @@ extension LiveGoatCoreClient {
     /// Parses a standard Git unified diff string via Rust `DiffReadStoreHandle` (`RustDiffReadStoreBridge`).
     static func parseUnifiedDiffPatch(_ patch: String) -> [DiffFileDetail] {
         RustDiffReadStoreBridge.parseUnifiedDiff(patch, scope: .workingTree)
-    }
-
-    static func parseThreadLinkedPullRequests(
-        _ root: [String: Any],
-        environmentID: String,
-        projectID: String
-    ) -> [ThreadLinkedPullRequestRecord] {
-        let container = (root["threadPullRequest"] as? [String: Any]) ?? root
-        let arr: [[String: Any]] = {
-            if let list = container["linkedPullRequests"] as? [[String: Any]] { return list }
-            if let list = container["pullRequests"] as? [[String: Any]] { return list }
-            if let single = container["pullRequest"] as? [String: Any] { return [single] }
-            return []
-        }()
-        return arr.compactMap { row in
-            guard let url = row["url"] as? String, !url.isEmpty else { return nil }
-            let stateRaw = (row["state"] as? String)?.lowercased()
-            let state: PrState? = stateRaw.flatMap { s in
-                switch s {
-                case "merged": .merged
-                case "closed": .closed
-                case "draft": .draft
-                case "open": .open
-                default: nil
-                }
-            }
-            return ThreadLinkedPullRequestRecord(
-                environmentId: environmentID,
-                projectId: (row["projectId"] as? String) ?? projectID,
-                repository: (row["repository"] as? String) ?? "",
-                number: (row["number"] as? Int) ?? 0,
-                host: row["host"] as? String,
-                url: url,
-                title: row["title"] as? String,
-                state: state,
-                isDraft: (row["isDraft"] as? Bool) ?? false,
-                additions: (row["additions"] as? Int) ?? 0,
-                deletions: (row["deletions"] as? Int) ?? 0,
-                source: (row["source"] as? String) ?? "manual",
-                isWatching: (row["isWatching"] as? Bool) ?? (row["watching"] as? Bool) ?? false
-            )
-        }
     }
 
     static func parsePullRequestLabels(_ arr: [[String: Any]]?, defaultApplied: Bool) -> [PullRequestLabelItem] {

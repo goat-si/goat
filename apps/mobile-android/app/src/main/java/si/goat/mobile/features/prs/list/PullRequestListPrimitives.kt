@@ -29,7 +29,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
@@ -39,6 +38,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.text.NumberFormat
+import si.goat.mobile.designsystem.components.GoatPillChip
+import si.goat.mobile.designsystem.components.GoatPillIcon
+import si.goat.mobile.designsystem.components.GoatPillLabel
 import si.goat.mobile.designsystem.components.GoatMenu
 import si.goat.mobile.designsystem.components.GoatMenuAction
 import si.goat.mobile.designsystem.components.GoatMenuGroup
@@ -47,6 +49,7 @@ import si.goat.mobile.features.prs.data.PullRequestActor
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.theme.GoatType
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Parses a validated 6-hex label color string (e.g. `"#3DDC84"` or `"3DDC84"`) into a Compose [Color].
@@ -204,10 +207,7 @@ fun PullRequestConflictBadge(
     }
 }
 
-/**
- * Capsule filter pill matching RN `PullRequests--empty-no-remote.png` (`Views v`, `≡ Filters`,
- * `Open v`, `All PRs v`, `Labels v`) with elevated bordered pill chrome and a 48dp touch target.
- */
+/** Filter chip of the pull request list (RN PullRequestListFilters.tsx). */
 @Composable
 fun PullRequestFilterChip(
     label: String,
@@ -218,57 +218,11 @@ fun PullRequestFilterChip(
     leadingIcon: ImageVector? = null,
     trailingChevron: Boolean = true,
 ) {
-    val colors = GoatTheme.colors
-    val container = if (selected) colors.primary else colors.card
-    val content = if (selected) colors.onPrimary else colors.foreground
-    val border = if (selected) null else BorderStroke(GoatTokens.BorderWidth, colors.border)
-
-    Box(
-        modifier = modifier
-            .heightIn(min = GoatTokens.MinTouchTarget)
-            .semantics(mergeDescendants = true) {
-                this.contentDescription = accessibilityLabel
-                this.selected = selected
-            }
-            .clickable(role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            shape = CircleShape,
-            color = container,
-            border = border,
-            shadowElevation = if (selected) 0.dp else 1.dp,
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (leadingIcon != null) {
-                    Icon(
-                        imageVector = leadingIcon,
-                        contentDescription = null,
-                        tint = content,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                Text(
-                    text = label,
-                    style = GoatType.Chip,
-                    color = content,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (trailingChevron) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = if (selected) content else colors.foregroundMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-        }
+    val tr = appCopy()
+    GoatPillChip(selected, onClick, modifier, tr(accessibilityLabel)) { colors ->
+        leadingIcon?.let { GoatPillIcon(it, colors.content) }
+        GoatPillLabel(label, colors.content)
+        if (trailingChevron) GoatPillIcon(Icons.Rounded.KeyboardArrowDown, colors.muted)
     }
 }
 
@@ -282,6 +236,8 @@ data class PullRequestMenuNode(
     val isSearch: Boolean = false,
     val dotColorHex: String? = null,
     val subactions: List<PullRequestMenuNode> = emptyList(),
+    /** The title is a name a person chose, so it is never translated. */
+    val isName: Boolean = false,
 )
 
 /**
@@ -297,23 +253,29 @@ fun PullRequestNestedMenu(
     onSelect: (String) -> Unit,
     title: String? = null,
 ) {
+    val tr = appCopy()
     GoatMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        items = remember(nodes, onSelect) { pullRequestMenuItems(nodes, onSelect) },
-        title = title?.takeIf { it.isNotEmpty() },
+        items = remember(nodes, onSelect, tr) { pullRequestMenuItems(nodes, tr, onSelect) },
+        title = title?.takeIf { it.isNotEmpty() }?.let { tr(it) },
     )
 }
 
 /** The shared menu rows for [nodes]: nodes with subactions open a submenu. */
-internal fun pullRequestMenuItems(nodes: List<PullRequestMenuNode>, onSelect: (String) -> Unit): List<GoatMenuItem> =
+internal fun pullRequestMenuItems(
+    nodes: List<PullRequestMenuNode>,
+    copy: (String) -> String = { it },
+    onSelect: (String) -> Unit,
+): List<GoatMenuItem> =
     nodes.map { node ->
+        val title = if (node.isName) node.title else copy(node.title)
         if (node.subactions.isNotEmpty()) {
-            GoatMenuGroup(id = node.id, items = pullRequestMenuItems(node.subactions, onSelect), title = node.title)
+            GoatMenuGroup(id = node.id, items = pullRequestMenuItems(node.subactions, copy, onSelect), title = title)
         } else {
             GoatMenuAction(
                 id = node.id,
-                title = node.title,
+                title = title,
                 onClick = { onSelect(node.id) },
                 icon = if (node.isSearch) Icons.Rounded.Search else null,
                 enabled = node.enabled,

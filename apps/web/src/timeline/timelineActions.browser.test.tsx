@@ -9,8 +9,8 @@ import { deriveTimelineEntriesFromVisibleTurnItems } from "../session-logic.ts";
 import { projectGoat2Lines } from "./projectThread.ts";
 
 const calls = vi.hoisted(() => ({ pr: [] as Array<unknown>, rowRenders: 0 }));
-vi.mock("../lib/openPullRequestLink.ts", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../lib/openPullRequestLink.ts")>(),
+vi.mock("../forge/openPullRequestLink.ts", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../forge/openPullRequestLink.ts")>(),
   useOpenPrLink: (threadRef: unknown) => (_event: unknown, url: string) => {
     calls.pr.push({ threadRef, url });
     return true;

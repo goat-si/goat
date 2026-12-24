@@ -52,6 +52,14 @@ pub struct FfiRemoteCommandGateFlags {
     pub remote_fleet_routing: bool,
     pub remote_bots: bool,
     pub remote_skills_mcp: bool,
+    /// `host_status.remoteConversationBranching`: rewind, branch switch and checkpoint restore of a thread
+    /// on another machine. Defaults to false, so a caller that does not pass it stays refused.
+    #[uniffi(default = false)]
+    pub remote_conversation_branching: bool,
+    /// host_status.multiAccountSettings: the host answers patch_provider_accounts. None before a status.
+    /// Defaults to None, so a caller that does not pass it stays refused.
+    #[uniffi(default = None)]
+    pub multi_account_settings_supported: Option<bool>,
 }
 
 impl From<RemoteCommandGateFlags> for FfiRemoteCommandGateFlags {
@@ -71,6 +79,8 @@ impl From<RemoteCommandGateFlags> for FfiRemoteCommandGateFlags {
             remote_fleet_routing: v.remote_fleet_routing,
             remote_bots: v.remote_bots,
             remote_skills_mcp: v.remote_skills_mcp,
+            remote_conversation_branching: v.remote_conversation_branching,
+            multi_account_settings_supported: v.multi_account_settings_supported,
         }
     }
 }
@@ -90,8 +100,12 @@ impl From<FfiRemoteCommandGateFlags> for RemoteCommandGateFlags {
             remote_secrets: v.remote_secrets,
             remote_memory: v.remote_memory,
             remote_fleet_routing: v.remote_fleet_routing,
+            // A phone reaches every machine itself, so it never sends cloud_agent for another one.
+            cloud_agents: false,
             remote_bots: v.remote_bots,
             remote_skills_mcp: v.remote_skills_mcp,
+            remote_conversation_branching: v.remote_conversation_branching,
+            multi_account_settings_supported: v.multi_account_settings_supported,
         }
     }
 }
@@ -102,6 +116,7 @@ fn gate_category_label(category: RemoteGateCategory) -> &'static str {
         RemoteGateCategory::Settings => "settings",
         RemoteGateCategory::ProviderFlows => "provider_flows",
         RemoteGateCategory::Storage => "storage",
+        RemoteGateCategory::Branching => "branching",
     }
 }
 

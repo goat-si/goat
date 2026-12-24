@@ -1,18 +1,20 @@
 package si.goat.mobile.features.bots.tab
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.BotStatusLine
 import si.goat.mobile.features.bots.botStatusLine
-import si.goat.mobile.features.bots.botPlainLine
+import si.goat.mobile.features.bots.botRosterExcerpt
 
 /** RN features/workspace/BotsTabScreen.rosterStatus.ts:70-133. */
 @Composable
 internal fun localizedBotStatus(bot: BotRosterEntry, computer: String, nowMs: Long): BotStatusLine {
-    val status = botStatusLine(bot, computer, nowMs)
+    val answer = remember(bot.latestAnswer) { botRosterExcerpt(bot.latestAnswer) }
+    val status = botStatusLine(bot, computer, nowMs, answer)
     val active = !bot.sessionArchived && !bot.sessionDeleted
     val subtitle = when {
         active && bot.waiting -> stringResource(R.string.bot_roster_needs_computer, computer)
@@ -26,7 +28,7 @@ internal fun localizedBotStatus(bot: BotRosterEntry, computer: String, nowMs: Lo
                 else -> stringResource(R.string.bot_roster_working_hours_minutes, minutes / 60, minutes % 60, computer)
             }
         }
-        active && bot.latestAnswer?.let { botPlainLine(it).isNotEmpty() } == true -> status.subtitle
+        active && answer != null -> status.subtitle
         bot.isMain -> stringResource(R.string.bot_roster_main)
         !bot.purpose.isNullOrBlank() -> bot.purpose.trim()
         else -> stringResource(R.string.bot_roster_member)

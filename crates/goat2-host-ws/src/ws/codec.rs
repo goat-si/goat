@@ -4,8 +4,8 @@
 //! the frame is decoded under the 8 MiB cap (checked from the header, before any zstd decoding) and
 //! its JSON text goes down the same path as a text frame. Acknowledgements of S2 frames free credit.
 //!
-//! Outbound: with a grant, terminal output goes as S2 (VT delta) frames under the 256 KiB credit
-//! window; the connection stops taking terminal frames while the window is full, so the terminal
+//! Outbound: with a grant, terminal output goes as S2 (VT delta) frames under the credit window
+//! (256 KiB at first, then sized to the path); the connection stops taking terminal frames while the window is full, so the terminal
 //! streams wait and catch up from their buffers. Control frames stay on the text path and are never
 //! held by the window.
 
@@ -13,7 +13,8 @@ use super::client_compression::{self, ClientWsZstdMode, DecodeError};
 use super::transport_negotiation::ConnTransport;
 use axum::extract::ws::{CloseFrame, Message};
 use goat2_contracts::limits;
-use goat2_mobile_transport::flow::MAX_VT_FRAME_BYTES;
+use goat2_host_ports::terminal::ws::outbox::split_output;
+use goat2_host_ports::ws::TerminalOutFrame;
 use goat2_mobile_transport::frame::{self, DecodeLimits, Frame, FrameError, FrameKind, StreamId};
 
 /// WebSocket close codes this module uses.
@@ -32,6 +33,8 @@ pub(super) enum Inbound {
     /// The connection closes with this frame.
     Close(CloseFrame),
 }
+
+const COMPRESSED_SECRET: &str = "frames with a secret must not be compressed";
 
 fn close(code: u16, reason: &'static str) -> Inbound {
     Inbound::Close(CloseFrame {
@@ -57,6 +60,13 @@ impl ConnTransport {
         }
     }
 
+    fn inbound_text(text: String, packed: bool) -> Inbound {
+        if packed && client_compression::refused_when_compressed(&text) {
+            return close(CLOSE_PROTOCOL_ERROR, COMPRESSED_SECRET);
+        }
+        Inbound::Text { text, ack: None }
+    }
+
     /// Takes one binary frame from the client, demultiplexing `Z1` (`client_ws.zstd/1`) and
     /// `GSB1` (SchemaBinary) by magic without collision.
     pub(super) fn inbound_binary(&mut self, bytes: &[u8]) -> Inbound {
@@ -74,12 +84,13 @@ impl ConnTransport {
             };
         }
         if bytes.starts_with(&client_compression::MAGIC) {
+            let packed = bytes.get(2) != Some(&client_compression::TAG_IDENTITY);
             return match client_compression::decode_binary_envelope(
                 bytes,
                 self.client_ws_zstd(),
                 limits::WS_MAX_CLIENT_MESSAGE_BYTES,
             ) {
-                Ok(text) => Inbound::Text { text, ack: None },
+                Ok(text) => Self::inbound_text(text, packed),
                 Err(err) => Self::map_client_zstd_error(err),
             };
         }
@@ -107,7 +118,8 @@ impl ConnTransport {
         };
         match frame.kind {
             FrameKind::Ack if frame.stream == StreamId::VtDelta => {
-                match self.vt_out.on_ack(frame.seq) {
+                let now_ms = self.now_ms();
+                match self.vt_out.on_ack_at(frame.seq, now_ms) {
                     Ok(()) => Inbound::Handled,
                     Err(_) => close(CLOSE_PROTOCOL_ERROR, "acknowledgement of an unsent frame"),
                 }
@@ -117,6 +129,12 @@ impl ConnTransport {
                 "acknowledgement on a stream without credit",
             ),
             FrameKind::Data(text) => {
+                let packed = bytes
+                    .get(5)
+                    .is_some_and(|flags| flags & frame::FLAG_ZSTD != 0);
+                if packed && client_compression::refused_when_compressed(&text) {
+                    return close(CLOSE_PROTOCOL_ERROR, COMPRESSED_SECRET);
+                }
                 let mut ack = None;
                 if frame.stream == StreamId::VtDelta {
                     match self.vt_in.on_frame(frame.seq, text.len()) {
@@ -142,6 +160,7 @@ impl ConnTransport {
     /// blocking pool after checking the 8-byte header synchronously.
     pub(super) async fn inbound_binary_off_runtime(&mut self, bytes: Vec<u8>) -> Inbound {
         if bytes.starts_with(&client_compression::MAGIC) {
+            let packed = bytes.get(2) != Some(&client_compression::TAG_IDENTITY);
             return match client_compression::decode_binary_envelope_off_runtime(
                 bytes,
                 self.client_ws_zstd(),
@@ -149,7 +168,7 @@ impl ConnTransport {
             )
             .await
             {
-                Ok(text) => Inbound::Text { text, ack: None },
+                Ok(text) => Self::inbound_text(text, packed),
                 Err(err) => Self::map_client_zstd_error(err),
             };
         }
@@ -162,10 +181,40 @@ impl ConnTransport {
         !self.binary() || self.vt_out.has_room_for_any()
     }
 
+    /// The most output one terminal frame should carry now. With a grant a quarter of the window, so its
+    /// JSON (escapes make it longer) still fits an S2 frame and takes credit.
+    pub(super) fn vt_chunk(&self) -> usize {
+        const MIN: usize = 16 * 1024;
+        const MAX: usize = 64 * 1024;
+        if self.binary() {
+            (self.vt_out.window() / 4).clamp(MIN, MAX)
+        } else {
+            MAX
+        }
+    }
+
+    /// The JSON of a terminal frame, and what did not fit: escapes can make the text several times longer
+    /// than its output, and a frame above the S2 limit would leave without credit.
+    pub(super) fn fit_vt(&self, frame: TerminalOutFrame) -> (String, Option<TerminalOutFrame>) {
+        let text = |frame: TerminalOutFrame| frame.into_json_value(self.terminal_seq()).to_string();
+        let mut max = match &frame {
+            TerminalOutFrame::Output { data, .. } if self.binary() => data.len(),
+            _ => return (text(frame), None),
+        };
+        loop {
+            let (head, rest) = split_output(frame.clone(), max);
+            let head = text(head);
+            if head.len() <= self.vt_out.max_frame() || max < 8 {
+                return (head, rest);
+            }
+            max /= 2;
+        }
+    }
+
     /// The message for one terminal frame (already within the frame cap). With a grant it is an S2
     /// frame that takes credit; a frame larger than an S2 frame may be goes on the text path, in order.
     pub(super) fn outbound_vt(&mut self, text: String) -> Message {
-        if !self.binary() || text.len() > MAX_VT_FRAME_BYTES || !self.vt_out.can_send(text.len()) {
+        if !self.binary() || !self.vt_out.can_send(text.len()) {
             return Message::Text(text.into());
         }
         let len = text.len();
@@ -173,7 +222,9 @@ impl ConnTransport {
         // Encoded before the credit is taken: a frame that cannot be encoded goes on the text path
         // and leaves no gap in the S2 sequence.
         match frame::encode(&frame, self.zstd()) {
-            Ok(bytes) if self.vt_out.on_send(len).is_ok() => Message::Binary(bytes.into()),
+            Ok(bytes) if self.vt_out.on_send_at(len, self.now_ms()).is_ok() => {
+                Message::Binary(bytes.into())
+            }
             _ => Message::Text(frame.text().unwrap_or_default().to_owned().into()),
         }
     }
@@ -200,6 +251,40 @@ mod tests {
             Inbound::Close(frame) => frame.code,
             other => panic!("expected a close, got {other:?}"),
         }
+    }
+
+    /// Output whose JSON is several times longer than its bytes is cut until it fits an S2 frame, so it
+    /// takes credit; nothing is lost and the parts keep their order.
+    #[test]
+    fn escape_heavy_output_is_cut_to_fit_an_s2_frame() {
+        let mut t = ConnTransport::new(true);
+        t.negotiate(&json!({"type": "transport_negotiate",
+            "offer": ["codec/schema-binary-v1", "flow/credit-window-v1"]}));
+        assert!(t.binary());
+        let data = "\u{1b}".repeat(64 * 1024).into_bytes();
+        let mut next = Some(TerminalOutFrame::Output {
+            sub_id: "s".into(),
+            terminal_id: "t".into(),
+            epoch: 1,
+            position: data.len() as u64,
+            seq: 1,
+            gap: true,
+            reset: false,
+            data,
+        });
+        let (mut parts, mut total) = (0, 0);
+        while let Some(frame) = next {
+            let (text, rest) = t.fit_vt(frame);
+            assert!(text.len() <= t.vt_out.max_frame());
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            total += value["data"].as_str().unwrap().len();
+            assert_eq!(value["cursor"]["position"], json!(total));
+            assert_eq!(value.get("gap").is_some(), parts == 0);
+            parts += 1;
+            next = rest;
+        }
+        assert!(parts > 1);
+        assert_eq!(total, 64 * 1024);
     }
 
     #[test]
@@ -245,6 +330,65 @@ mod tests {
         lying[16..20].copy_from_slice(&(bomb.len() as u32).to_be_bytes());
         lying.extend_from_slice(&bomb);
         assert_eq!(code(zstd.inbound_binary(&lying)), CLOSE_INVALID_PAYLOAD);
+    }
+
+    #[tokio::test]
+    async fn a_compressed_frame_with_a_secret_is_refused_and_a_plain_one_is_taken() {
+        use crate::ws::client_compression::{
+            MAGIC, SECRET_CLIENT_FRAME_TYPES, TAG_IDENTITY, TAG_ZSTD_RAW,
+        };
+        let z1 = |tag: u8, text: &str| {
+            let body = match tag {
+                TAG_IDENTITY => text.as_bytes().to_vec(),
+                _ => zstd::bulk::compress(text.as_bytes(), 3).unwrap(),
+            };
+            let mut bytes = MAGIC.to_vec();
+            bytes.extend([tag, 0]);
+            bytes.extend((text.len() as u32).to_be_bytes());
+            bytes.extend(body);
+            bytes
+        };
+        let mut z1_conn = ConnTransport::new(true);
+        z1_conn.negotiate(&json!({"type": "transport_negotiate", "offer": ["client_ws.zstd/1"]}));
+        assert!(z1_conn.client_ws_zstd().is_enabled());
+        let mut schema = granted(true);
+        let pad = "a".repeat(4096);
+        let compressed = |kind: &str| {
+            [
+                format!(r#"{{"type":"{kind}","pad":"{pad}"}}"#),
+                format!(r#"{{"pad":"{pad}","type":"{kind}"}}"#),
+            ]
+        };
+        for kind in SECRET_CLIENT_FRAME_TYPES {
+            for text in compressed(kind) {
+                let packed = z1(TAG_ZSTD_RAW, &text);
+                assert_eq!(code(z1_conn.inbound_binary(&packed)), CLOSE_PROTOCOL_ERROR);
+                let off_runtime = z1_conn.inbound_binary_off_runtime(packed).await;
+                assert_eq!(code(off_runtime), CLOSE_PROTOCOL_ERROR);
+                let frame = Frame::data(StreamId::Control, 0, text.as_str());
+                let packed = frame::encode(&frame, true).unwrap();
+                assert!(packed.len() < text.len(), "compressed");
+                assert_eq!(code(schema.inbound_binary(&packed)), CLOSE_PROTOCOL_ERROR);
+
+                let plain = z1(TAG_IDENTITY, &text);
+                assert!(matches!(
+                    z1_conn.inbound_binary(&plain),
+                    Inbound::Text { .. }
+                ));
+                let plain = frame::encode(&frame, false).unwrap();
+                assert!(matches!(
+                    schema.inbound_binary(&plain),
+                    Inbound::Text { .. }
+                ));
+            }
+        }
+        for text in compressed("list_threads") {
+            let packed = z1(TAG_ZSTD_RAW, &text);
+            assert!(matches!(
+                z1_conn.inbound_binary(&packed),
+                Inbound::Text { .. }
+            ));
+        }
     }
 
     #[test]

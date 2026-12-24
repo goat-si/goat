@@ -46,6 +46,8 @@ use super::windows::{
     parse_window_list, sheet_parent_id,
 };
 use crate::cua::driver::{EnvelopeReply, SizedImage};
+pub mod delta;
+pub mod host_diff;
 mod read_steps;
 #[cfg(all(test, any(windows, target_os = "linux")))]
 mod resilience;
@@ -63,8 +65,10 @@ use within::*;
 /// v1 CELL_RESERVE_MS and MIN_CALL_MS (ComputerUseCallCaps.ts).
 pub const CELL_RESERVE_MS: i64 = 1_500;
 pub const MIN_CALL_MS: i64 = 250;
-/// v1 DesktopEvidence.ts SETTLE_MS.
-const SETTLE_MS: i64 = 60;
+/// v1 DesktopEvidence.ts SETTLE_MS: the wait after an input nothing else is known about.
+pub(crate) const SETTLE_MS: i64 = 60;
+/// Quiet shown by the window's own events that stands in for that wait.
+const EVENT_QUIET_MS: u64 = 80;
 
 /// The driver as a read uses it. read and list_windows answer as v1's request did: a driver
 /// failure comes back classified (cua::desktop::driver_replies::driver_error), with its safety.
@@ -91,6 +95,10 @@ pub trait ObserveDriver: Send + Sync {
     fn window_gone(&self, _window_id: u64) -> Option<bool> {
         None
     }
+    /// Whether a helper that watches accessibility notifications answers these reads.
+    async fn reports_ax_revision(&self) -> bool {
+        false
+    }
 }
 
 /// What the call brings to a read.
@@ -105,6 +113,11 @@ pub struct ObserveCall {
     /// The macOS driver's JPEG is under half the PNG's bytes and takes a pixel click all the same.
     pub jpeg: bool,
     pub model_fit: bool,
+    /// Whether a delta read may be answered without reading the window. False after a person used
+    /// it: only a real read shows what they did.
+    pub notifications_ok: bool,
+    /// How many inputs by a person this host had seen when the call began.
+    pub person_inputs: u64,
 }
 
 /// What a read keeps besides the bound window.
@@ -176,13 +189,25 @@ fn retire(bound: &mut BoundWindow, observations: &mut ScreenObservations) {
     bound.rows = None;
     bound.full_rows = None;
     bound.last_tree = None;
+    bound.ax_revision = None;
+    bound.delta_base = None;
 }
 
 /// Forget every read the bound window keeps (observation, pages, kept tree, element tokens),
 /// for a read the host refused: nothing it produced may be paged, searched or acted on later.
 pub fn forget_reads(bound: &mut BoundWindow, observations: &mut ScreenObservations) {
     retire(bound, observations);
+    bound.shown_tree = None;
     bound.within_pages = None;
+}
+
+/// A settle after the last input watched the window's events for observed_quiet_ms without a
+/// change, so the next read need not wait for the input to land.
+pub fn note_event_quiet(bound: &mut BoundWindow, observed_quiet_ms: u64) {
+    if observed_quiet_ms >= EVENT_QUIET_MS {
+        bound.needs_settle_before_capture = false;
+        bound.input_driven_at = None;
+    }
 }
 
 /// v1 settleCaptureIfNeeded.
@@ -277,6 +302,7 @@ fn commit_observed_sheet(
         bound.window_bounds = next_bounds;
         bound.screenshots.clear();
         bound.latest_screenshot = None;
+        bound.forget_last_screenshot();
     }
     bound.sheet_origin_window_id = origin.filter(|o| *o != bound.window_id);
 }
@@ -318,6 +344,8 @@ struct Reader<'a> {
     driver: &'a dyn ObserveDriver,
     call: &'a ObserveCall,
     since: Option<String>,
+    /// The revision to offer with since, or delta::NO_REVISION. None when nobody would answer.
+    ax_revision: Option<String>,
     extras: DesktopReadExtras,
     legacy_capture: bool,
     retired: bool,
@@ -369,6 +397,19 @@ impl Reader<'_> {
             effective_extras.diff_from_snapshot_id = None;
         }
         apply_desktop_read_extras(&mut args, &effective_extras);
+        if let Some(revision) = self.ax_revision.as_deref()
+            && limit == READ_BOUNDS[0]
+            && filter.is_none()
+            && effective_extras.query_role.is_none()
+            && let Some(map) = args.as_object_mut()
+        {
+            let offered = if since.is_some() {
+                revision
+            } else {
+                delta::NO_REVISION
+            };
+            map.insert(delta::AX_REVISION_PARAM.into(), json!(offered));
+        }
         if self.legacy_capture {
             super::bound::strip_screenshot_options(&mut args);
         }

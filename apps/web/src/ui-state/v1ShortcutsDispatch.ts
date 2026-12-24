@@ -53,7 +53,7 @@ import type { UiState } from "./uiState.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { botNavigationIds, stepBotId } from "./botNavigation.ts";
 import { runBotTabCommand } from "./botTabCommands.ts";
-import { innerSidebarJumpItems, railSlotElement, visibleSpaceRows } from "./sidebarJump.ts";
+import { innerSidebarJumpItems, railSlotElement, topSectionsToggle, visibleSpaceRows } from "./sidebarJump.ts";
 
 export interface ModelPickerToggleRequest {
   readonly inSideChat: boolean;
@@ -122,6 +122,8 @@ export interface DailyShortcutDispatchDeps {
   readonly toggleSidebarActivity?: (() => void) | undefined;
   readonly toggleBotRightPanel?: (() => void) | undefined;
   readonly closeRightPanelOverlay?: (() => void) | undefined;
+  /** Opens the bot home's split thread picker; false when no bot is on screen. */
+  readonly openSplitThread?: (() => boolean) | undefined;
   readonly toggleShortcutsHelp?: (() => void) | undefined;
   readonly closeShortcutsHelp?: (() => void) | undefined;
   readonly lookup?: DailyShortcutLookup | undefined;
@@ -270,6 +272,15 @@ export function dispatchDailyShortcut(
       deps.toggleSidebarActivity();
       return true;
 
+    case "toggle_sidebar_sections": {
+      // The deferred section list owns the sections store, so the first frame only presses its button.
+      const toggle = topSectionsToggle(doc);
+      if (!toggle) return false;
+      event.preventDefault();
+      toggle.click();
+      return true;
+    }
+
     case "new_thread":
       event.preventDefault();
       beginNewThreadDraft({ intent: "default" });
@@ -297,6 +308,11 @@ export function dispatchDailyShortcut(
       if (cur.ui.mode !== "threads") return false;
       event.preventDefault();
       (deps.toggleDiffPanel ?? toggleThreadDiffPanel)(cur.ui.threadId);
+      return true;
+
+    case "open_split_thread":
+      if (cur.ui.mode !== "bots" || deps.openSplitThread?.() !== true) return false;
+      event.preventDefault();
       return true;
 
     case "toggle_browser":
@@ -654,6 +670,7 @@ export function dispatchDailyShortcut(
 const FORWARDED_COMMANDS: ReadonlySet<string> = new Set([
   "sidebar.toggle",
   "sidebar.toggleActivity",
+  "sidebar.toggleSections",
   "rightPanel.toggle",
   "rightPanel.close",
   "rightPanel.toggleMaximized",

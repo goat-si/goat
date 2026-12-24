@@ -47,7 +47,9 @@ public final class SettingsServerControlsModel {
 
     public var hasConnectedSelection: Bool { !targets.isEmpty }
     public var canWriteSettings: Bool { hasConnectedSelection && targets.allSatisfy(\.canWrite) }
-    public var isWriteDisabled: Bool { !canWriteSettings || isSaving || !hasConnectedSelection }
+    /// The computer refuses these fields from any phone, so they are shown but never offered as editable.
+    public var isComputerOnly: Bool { targets.contains { !$0.capabilities.phoneMayWrite } }
+    public var isWriteDisabled: Bool { !canWriteSettings || isSaving || !hasConnectedSelection || isComputerOnly }
 
     public func load() async {
         loadGeneration &+= 1

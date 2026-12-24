@@ -125,7 +125,7 @@
     <string name="library_no_paired_machines">ペアリングされたマシンがまだありません。コンピューターをペアリングしてボットとスレッドを同期しましょう。</string>
 
     <!-- Pairing -->
-    <string name="pairing_title">GOAT 2 ホストをペアリング</string>
+    <string name="pairing_title">GOAT2 ホストをペアリング</string>
     <string name="pairing_add_host">ホストを追加</string>
     <string name="pairing_scan_qr">QRコードをスキャン</string>
     <string name="pairing_paste_link">ペアリングリンクを貼り付け</string>
@@ -344,6 +344,7 @@
     <string name="notifications_generic_needs_attention">対応が必要です</string>
     <string name="notifications_generic_turn_finished">ターンが完了しました</string>
     <string name="notifications_generic_turn_failed">ターンが失敗しました</string>
+    <string name="notifications_generic_sealed">新しい通知</string>
     <string name="settings_host_setting_not_saved">コンピュータが設定を保存しませんでした。</string>
 
     <!-- Diagnostics -->
@@ -397,11 +398,11 @@
     <string name="palette_hint_project">プロジェクト</string>
     <string name="palette_hint_environment">環境</string>
     <string name="palette_hint_branch">ブランチ</string>
-    <string name="adaptive_copy_thread_success">Thread copied</string>
-    <string name="adaptive_copy_thread_failure">Failed to copy thread</string>
-    <string name="adaptive_copy_pr_success">PR link copied</string>
-    <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
-    <string name="adaptive_copy_try_again">Try again.</string>
+    <string name="adaptive_copy_thread_success">スレッドをコピーしました</string>
+    <string name="adaptive_copy_thread_failure">スレッドをコピーできませんでした</string>
+    <string name="adaptive_copy_pr_success">PR のリンクをコピーしました</string>
+    <string name="adaptive_copy_pr_failure">PR のリンクをコピーできませんでした</string>
+    <string name="adaptive_copy_try_again">もう一度お試しください。</string>
 
     <!-- Scheduled Tasks & GOAT Bot Routines (R16-17) -->
     <string name="scheduled_tasks_webhook_signing_secret_title">Webhook 署名シークレット</string>

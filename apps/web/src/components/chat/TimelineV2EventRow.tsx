@@ -5,7 +5,7 @@ import { environmentThreadDetails } from "../../state/threads";
 import {
   subagentGroupSummary,
   summarizeSubagentStatuses,
-} from "@goat2/client-runtime/state/subagent-display";
+} from "@goat2/client/runtime/state/subagentDisplay";
 import { memo, use, useState } from "react";
 import ChatMarkdown from "../ChatMarkdown";
 import { ChevronDownIcon } from "~/components/solar";
@@ -18,7 +18,7 @@ import {
   SubagentElapsed,
   V2LifecycleRow,
 } from "./V2LifecycleRow";
-import { SecretRequestCard } from "./SecretRequestCard";
+import { SecretRequestCard } from "../../secrets/deferredSecretRequestCard.tsx";
 import { HandoffCard } from "./HandoffCard";
 import { TimelineRowCtx, type TimelineRow } from "./timelineRowContext";
 import { v2EventPresentation, subagentGroupTiming } from "./TimelineV2EventRow.logic";

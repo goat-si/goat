@@ -385,7 +385,30 @@ pub(super) async fn enforce_extra_write_policy(
     host: &Host,
     caller: &Caller,
     path: &str,
+    policy: ExtraWritePolicy,
+) -> Result<(), SurfaceResult> {
+    let ask = ExtraWriteAsk::ApprovalRequired;
+    enforce_extra_write(host, caller, path, policy, ask).await
+}
+
+/// When a write asks a person. Each value also asks where the one before it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ExtraWriteAsk {
+    ApprovalRequired,
+    /// In the two automatic modes too.
+    UnlessFullAccess,
+    /// In full access too, for a run no person stands behind.
+    UnlessPersonFullAccess,
+}
+
+// discipline-allow: suppression-reason SurfaceResult is the MCP handlers' refusal type, as for the other handlers in this file.
+#[allow(clippy::result_large_err)]
+pub(super) async fn enforce_extra_write(
+    host: &Host,
+    caller: &Caller,
+    path: &str,
     mut policy: ExtraWritePolicy,
+    ask: ExtraWriteAsk,
 ) -> Result<(), SurfaceResult> {
     let active_code_cell = crate::mcp::code_run::current_active_code_cell();
     let base_scope = policy.scope.clone();
@@ -397,13 +420,20 @@ pub(super) async fn enforce_extra_write_policy(
         policy.allow_session = false;
     }
 
+    let lacks_person = ask == ExtraWriteAsk::UnlessPersonFullAccess
+        && !crate::grants::full_access_person_run(host, caller).await;
     let fenced = host.fence_lock(&caller.thread_id).lock_owned().await;
     let runtime_mode = extra_write_check_preconditions(host, caller)?;
     let mode = match runtime_mode {
         RuntimeMode::Unknown(_) => RuntimeMode::ApprovalRequired,
         other => other,
     };
-    if !matches!(mode, RuntimeMode::ApprovalRequired) {
+    let asks = match mode {
+        RuntimeMode::ApprovalRequired => true,
+        RuntimeMode::FullAccess => lacks_person,
+        _ => ask != ExtraWriteAsk::ApprovalRequired,
+    };
+    if !asks {
         if mode == RuntimeMode::FullAccess {
             // A Decline the person gave for this write earlier in the run (before raising the
             // thread to full-access, or inside a code cell for this tool) still stands.
@@ -772,6 +802,9 @@ pub(crate) async fn authorize_extra_write(
         "ssh.host_prepare" => {
             let (_, _, policy) = validate_ssh_host_prepare(host, caller, args)?;
             return enforce_extra_write_policy(host, caller, path, policy).await;
+        }
+        p if goat2_host_ports::mcp::cloud::is_write(p) => {
+            return cloud::authorize(host, caller, p, args).await;
         }
         _ => return Ok(()),
     }

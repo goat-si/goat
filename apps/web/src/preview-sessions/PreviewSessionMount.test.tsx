@@ -23,7 +23,9 @@ it("mounts actual live preview cards in the main thread canvas", async () => {
   try {
     await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}><V1StartedThreadDetailsProvider><V1StartedThreadCanvas threadId="mount-thread" card={card} cards={state.cards}><div>Thread body</div></V1StartedThreadCanvas></V1StartedThreadDetailsProvider></HostProvider>));
     const canvas = container.querySelector("[data-started-thread-canvas]");
-    expect(canvas?.textContent).toContain("Notes");
-    expect(canvas?.querySelector('aside[aria-label="Agents on screen"]')).not.toBeNull();
+    await vi.waitFor(() => {
+      expect(canvas?.textContent).toContain("Notes");
+      expect(canvas?.querySelector('aside[aria-label="Agents on screen"]')).not.toBeNull();
+    });
   } finally { act(() => root.unmount()); container.remove(); }
 });

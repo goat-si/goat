@@ -26,6 +26,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import si.goat.mobile.features.bots.BotRosterPhase
+import si.goat.mobile.features.settings.SettingsRoute
+import si.goat.mobile.features.settings.bot.connectapps.ConnectAppsSheet
 import si.goat.mobile.features.bots.BotRosterSnapshot
 import si.goat.mobile.features.bots.BotTapAction
 import si.goat.mobile.core.transport.FleetStatus
@@ -60,7 +62,7 @@ internal fun resolveBotsRecoveryKind(
 /** RN features/workspace/BotsTabScreen.tsx:780-976. */
 @Composable
 internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenPairing: (() -> Unit)?,
-    onManageMachines: (() -> Unit)?, modifier: Modifier = Modifier, bottomClearance: Dp = 0.dp) {
+    onManageMachines: (() -> Unit)?, modifier: Modifier = Modifier, bottomClearance: Dp = 0.dp, onOpenSettings: ((SettingsRoute) -> Unit)? = null) {
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val rosterClient = coreClient as? GoatBotRosterClient
     val emptyRoster = remember { mutableStateOf(BotRosterSnapshot()) }
@@ -78,6 +80,8 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
         }
     }
     LaunchedEffect(workspace.hosts, roster.environmentId) { state.synchronizeSelection(workspace) }
+    val paneVisible = si.goat.mobile.navigation.LocalWorkspacePaneVisible.current
+    LaunchedEffect(workspace.hosts, roster.environmentId, state.fleetState.selectedMachineId, paneVisible) { if (paneVisible) state.syncConnectApps(workspace) }
     val machines = workspace.fleetMachines()
     val computer = roster.environmentId ?: state.fleetState.selectedMachineId.orEmpty()
     val sections = state.sections(computer, roster.entries)
@@ -123,6 +127,9 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
                     )
                 }
             } else {
+                if (state.query.isNotBlank() && sections.unpinned.isEmpty()) {
+                    item(key = "search-none", contentType = "notice") { BotsNoMatches(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) }
+                }
                 botsRosterItems(
                     sections = sections,
                     computer = roster.computerLabel ?: computerFallback,
@@ -139,6 +146,9 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
                     imageClient = rosterClient,
                     environmentId = roster.environmentId,
                 )
+                if (roster.entries.isEmpty() && roster.connected && !roster.reading && !roster.displayOnlyRefresh && failure == null && !workspace.isOffline) {
+                    item(key = "empty", contentType = "notice") { BotsEmpty(onRefresh = state::retry) }
+                }
             }
             if (roster.displayOnlyRefresh) {
                 item(key = "refresh-notice", contentType = "notice") {
@@ -169,7 +179,8 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
             }
         }
     }
-    if (!si.goat.mobile.navigation.LocalWorkspacePaneVisible.current) return
+    if (!paneVisible) return
+    if (state.connectAppsOpen) ConnectAppsSheet(state.connectApps, onClose = { state.connectAppsOpen = false }, onOpenSettings = onOpenSettings)
     if (state.fleetSheetOpen) FleetSwitcherSheet(machines = machines, selectedId = state.fleetState.selectedMachineId,
         pinnedIds = state.fleetState.pinnedIds, recentIds = state.fleetState.recentIds, allowAllOption = true,
         onClose = { state.fleetSheetOpen = false }, onSelect = state::selectMachine, onPair = onOpenPairing, onTogglePin = state::toggleMachinePin)

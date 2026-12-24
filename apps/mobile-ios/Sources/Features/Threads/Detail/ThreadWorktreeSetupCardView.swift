@@ -13,6 +13,10 @@ public struct ThreadWorktreeSetupCardView: View {
     public let cancelErrorMessage: String?
     public let onOpenDetails: () -> Void
     public let onCancel: () -> Void
+    /// Goes on in a new thread in the project folder; nil when there is nothing to start it with.
+    var onWorkLocally: (() -> Void)? = nil
+    var workspaceActions: ThreadWorkspaceActionState?
+    @Environment(\.locale) private var locale
 
     public init(
         snapshot: WorktreeSetupSnapshot,
@@ -32,7 +36,25 @@ public struct ThreadWorktreeSetupCardView: View {
         self.onCancel = onCancel
     }
 
+    /// The card with its second way on (Android ThreadQueueStrip.kt:328).
+    func workingLocally(_ state: ThreadWorkspaceActionState, _ action: (() -> Void)?) -> Self {
+        var card = self
+        card.workspaceActions = state
+        card.onWorkLocally = action
+        return card
+    }
+
+    func workingLocally(
+        _ viewModel: ThreadDetailViewModel, cancelling setup: ThreadWorktreeSetupController, openThread: ((String, String) -> Void)?
+    ) -> Self {
+        workingLocally(viewModel.workspaceActions, viewModel.canWorkLocally ? {
+            Task { await viewModel.workLocally(cancelling: setup) { openThread?($0.threadId, $0.environmentId) } }
+        } : nil)
+    }
+
     private var isRunning: Bool { snapshot.phase == .running }
+    private var isSwitching: Bool { workspaceActions?.running == .workLocally }
+    private var offersWorkLocally: Bool { onWorkLocally != nil && snapshot.phase != .done }
     private var hasFailure: Bool {
         snapshot.phase == .failed || snapshot.stages.contains { $0.status == .failed }
     }
@@ -52,7 +74,15 @@ public struct ThreadWorktreeSetupCardView: View {
     }
 
     public var body: some View {
-        if WorktreeSetupLogic.handedOff(snapshot, turnStarted: turnStarted) {
+        Group { card }.onChange(of: isRunning) { _, runs in workspaceActions?.setupChanged(isRunning: runs) }
+    }
+
+    @ViewBuilder
+    private var card: some View {
+        if workspaceActions?.leftWorktree == true, !isRunning {
+            // The work goes on in another thread, so how this setup ended no longer matters.
+            EmptyView()
+        } else if WorktreeSetupLogic.handedOff(snapshot, turnStarted: turnStarted) {
             if isRunning {
                 compactSummaryRow(title: "Setting up worktree…", failed: false)
             } else if WorktreeSetupLogic.wentWrong(snapshot) {
@@ -108,7 +138,7 @@ public struct ThreadWorktreeSetupCardView: View {
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(palette.danger.color)
-                    .disabled(isCancelling)
+                    .disabled(isCancelling || isSwitching)
                     .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                     .padding(.horizontal, 4)
                     .accessibilityLabel("Cancel worktree setup")
@@ -154,6 +184,16 @@ public struct ThreadWorktreeSetupCardView: View {
                 .padding(.vertical, 6)
             }
 
+            if offersWorkLocally { workLocallyButton }
+
+            if let failure = workspaceActions?.failure, failure.action == .workLocally {
+                Text(failure.message)
+                    .font(.caption)
+                    .foregroundStyle(palette.danger.color)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+            }
+
             if let cancelErrorMessage, !cancelErrorMessage.isEmpty {
                 Text(cancelErrorMessage)
                     .font(.caption)
@@ -172,6 +212,23 @@ public struct ThreadWorktreeSetupCardView: View {
         .threadFeedTapExcluded()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Worktree setup")
+    }
+
+    private var workLocallyButton: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        return Button { onWorkLocally?() } label: {
+            HStack(spacing: 6) {
+                if isSwitching { ProgressView().controlSize(.mini) }
+                Text(ThreadConversationL10n.workLocally(effectiveLocale)).font(.caption.weight(.medium))
+            }
+            .foregroundStyle(palette.foreground.color)
+            .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isSwitching || isCancelling)
+        .padding(.horizontal, 12)
+        .accessibilityHint(ThreadConversationL10n.workLocallyHint(effectiveLocale))
     }
 
     private func compactSummaryRow(title: String, failed: Bool) -> some View {

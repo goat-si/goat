@@ -20,7 +20,7 @@
 //   --no-seed  --no-accept  --keep (keep the scratch run)  --keep-device (do not shut down a simulator it booted)
 //   --exit-after-pair             tear down once paired and the target opened (default for scripted runs: --hold)
 //   --host-bin <path>             goat2-host to clone (default target/debug/goat2-host, else goat2-host on PATH)
-//   --pen go|rust                 the scratch host's Pen implementation (default go). rust (Phase 4a-2, coordinator item
+//   --pen go|rust                 the scratch host's Pen implementation (default go, passed as GOAT_PEN_IMPL=go). rust (coordinator item
 //                                 C-1) stages goat2-dev-pen-rust beside goat2-host instead of goat2-dev-pen, starts the
 //                                 host with GOAT_PEN_IMPL=rust and, before pairing, checks the node's status says
 //                                 impl rust and host_status.penImpl says Rust runs
@@ -48,8 +48,10 @@ import { readyPoolOwner, type HostStatus } from "../packages/goat2-client/src/ho
 import { MOBILE_APP_IDENTITY } from "../packages/goat2-client/src/shared/mobileAppIdentity.ts";
 import {
   LIVE_TURN_PROMPT,
+  mockScreenshotPng,
   replayScript,
   SEED_BOT_PROMPT,
+  SEED_GALLERY,
   SEED_PROJECT_TITLE,
   SEED_THREADS,
 } from "./lib/mobile-e2e/fixtures.ts";
@@ -309,7 +311,7 @@ export function hostEnv(parent: NodeJS.ProcessEnv, dataDir: string, pen: PenImpl
   env.GOAT2_HOST_PORT = "0";
   env.GOAT2_HOST_OWNER = "service";
   // The parent's GOAT_PEN_IMPL never leaks in (allowlist above); the run's --pen choice is set explicitly.
-  if (pen === "rust") env.GOAT_PEN_IMPL = "rust";
+  env.GOAT_PEN_IMPL = pen; // explicit both ways: unset means Rust with a fallback to Go
   return env;
 }
 
@@ -380,7 +382,7 @@ export type LinkTarget =
   | { readonly kind: "settings" }
   | { readonly kind: "route"; readonly path: string };
 
-/** A link into the Dev app (apps/mobile/src/Stack.tsx linking paths). */
+/** A link into a phone app that registers the Dev scheme (the native Dev cutover builds). */
 export function deepLink(scheme: string, target: LinkTarget): string {
   switch (target.kind) {
     case "thread":
@@ -538,6 +540,11 @@ function makeRepo(dir: string) {
   fs.mkdirSync(path.join(dir, "src"), { recursive: true });
   fs.writeFileSync(path.join(dir, "README.md"), "# goat-mobile-demo\n\nFixture project for paired mobile E2E runs.\n");
   fs.writeFileSync(path.join(dir, "src", "pairing.ts"), "export const RETRY_WINDOW_MS = 2_000;\n");
+  SEED_GALLERY.forEach((image, index) => {
+    const file = path.join(dir, image.path);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, mockScreenshotPng(720, 1280, index));
+  });
   const git = (...a: string[]) => run(["git", "-C", dir, "-c", "user.email=e2e@goat.invalid", "-c", "user.name=GOAT E2E", ...a]);
   git("init", "-q", "-b", "main");
   git("add", ".");

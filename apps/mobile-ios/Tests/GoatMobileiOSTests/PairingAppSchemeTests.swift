@@ -59,7 +59,6 @@ final class PairingAppSchemeTests: XCTestCase {
             let vm = await makeVM(identity: .preview, pen: pen)
             await vm.handleScan(raw)
             vm.penLinkChanged(raw)
-            vm.hostChanged(raw)
             await vm.activePenTask?.value
             XCTAssertEqual(pen.pairCalls, [], raw)
         }
@@ -89,7 +88,7 @@ final class PairingAppSchemeTests: XCTestCase {
         XCTAssertEqual(other.penError, PairingCopy.rejectedInput(.unrecognized(.notGoatQR)))
     }
 
-    func testOwnSchemeLinkPairsFromScanPasteAndBothFields() async {
+    func testOwnSchemeLinkPairsFromScanAndThePenLinkField() async {
         let variants: [(GoatAppIdentity, String)] = [(.preview, "goat2"), (.dev, "goat2-dev")]
         for (identity, penScheme) in variants {
             let link = "\(identity.urlScheme)://pair?pen=\(token)"
@@ -106,12 +105,6 @@ final class PairingAppSchemeTests: XCTestCase {
             field.penLinkChanged(link)
             await field.activePenTask?.value
             XCTAssertEqual(fieldPen.pairCalls, [expected], "Pen link field \(identity.urlScheme)")
-
-            let addressPen = SpyPenPairingService()
-            let address = await makeVM(identity: identity, pen: addressPen)
-            address.hostChanged(link)
-            await address.activePenTask?.value
-            XCTAssertEqual(addressPen.pairCalls, [expected], "Address field \(identity.urlScheme)")
         }
     }
 
@@ -121,7 +114,6 @@ final class PairingAppSchemeTests: XCTestCase {
         await vm.handleScan("goat2-native-dev://pair?pen=\(token)")
         XCTAssertNotNil(vm.penError, "the scan shows Not a GOAT pairing code")
         vm.penLinkChanged("goat2-native-dev://pair?pen=\(token)")
-        vm.hostChanged("goat2-native-dev://pair?pen=\(token)")
         await vm.activePenTask?.value
         XCTAssertEqual(pen.pairCalls, [])
     }

@@ -4,11 +4,14 @@
 //! KitCSS tokens, isolated `WKContentWorld` bridge builder, and hardened page-world lockdown.
 
 mod sanitize;
+mod surface;
 
-pub use sanitize::sanitize_fragment;
+pub use surface::{LiveHtmlSurface, LiveHtmlTooLarge, MAX_ARTIFACT_DOCUMENT_BYTES};
 
+use sanitize::sanitize_fragment;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use surface::{ARTIFACT_DOCUMENT_CSS, has_doctype};
 use url::Url;
 
 /// Maximum UTF-8 byte budget for a single LiveHTML/SVG fragment (256 KiB).
@@ -119,6 +122,9 @@ impl Default for LiveHtmlThemeTokens {
 #[serde(rename_all = "camelCase")]
 pub struct LiveHtmlDocumentOptions {
     pub mode: LiveHtmlRenderMode,
+    /// Decides the byte limit and the page layout. `fullscreen` only changes inline fragments.
+    #[serde(default)]
+    pub surface: LiveHtmlSurface,
     pub theme: LiveHtmlThemeTokens,
     /// Per-instance bridge token for page-world Android bridge bootstrap.
     /// Pass empty string on iOS when injecting [`build_isolated_bridge_script`] in `WKContentWorld.defaultClient`.
@@ -321,29 +327,54 @@ pub fn build_isolated_bridge_script(bridge_nonce: &str) -> String {
 /// Builds a complete CSP-hardened HTML document with KitCSS tokens, page-world egress lockdown,
 /// and (when `bridge_nonce` is non-empty on non-SVG modes) a self-removing `window.goat` bootstrap
 /// script that aligns wire payloads to `secret` and removes its `<script>` element before author code runs.
-pub fn build_live_html_document(fragment: &str, options: &LiveHtmlDocumentOptions) -> String {
+///
+/// On [`LiveHtmlSurface::ArtifactDocument`] the source is the page itself and `theme`, `fullscreen` and
+/// `compact` do not apply. Load the result as a document. It has no `#goat-viz-root` (SVG excepted).
+///
+/// Returns [`LiveHtmlTooLarge`] when `fragment` is over the limit of `options.surface`; it is never truncated.
+pub fn build_live_html_document(
+    fragment: &str,
+    options: &LiveHtmlDocumentOptions,
+) -> Result<String, LiveHtmlTooLarge> {
+    options.surface.check_size(fragment)?;
+    let is_document = options.surface == LiveHtmlSurface::ArtifactDocument;
+    let is_page = is_document && options.mode != LiveHtmlRenderMode::Svg;
+    // Past the start of a file a byte order mark is a character, which would open the page's body early.
+    let fragment = match fragment.strip_prefix('\u{feff}') {
+        Some(rest) if is_page => rest,
+        _ => fragment,
+    };
     let appearance = match options.theme.mode {
         LiveHtmlThemeMode::Light => "light",
         LiveHtmlThemeMode::Dark => "dark",
     };
     let sanitized_body = sanitize_fragment(fragment, options.mode, !options.is_final);
-    let theme_css = build_root_theme_css(&options.theme);
+    // On an artifact page the host tags carry no class or theme: the parser would then drop the
+    // author's own `<html>` and `<body>` attributes of the same name.
+    let (html_attrs, style_id, host_css) = if is_document {
+        (
+            String::new(),
+            "goat-document",
+            ARTIFACT_DOCUMENT_CSS.to_owned(),
+        )
+    } else {
+        let theme_css = build_root_theme_css(&options.theme);
+        (
+            format!(r#" class="{appearance}" data-theme="{appearance}""#),
+            "goat-theme",
+            format!("{theme_css}{KIT_CSS}"),
+        )
+    };
     let csp = csp_for_mode(options.mode);
     let density_attr = if options.compact {
         r#" data-density="compact""#
     } else {
         ""
     };
-    let body_class = if options.fullscreen {
+    let body_class = if options.fullscreen && !is_document {
         r#" class="goat-fullscreen""#
     } else {
         ""
-    };
-
-    let rendered_content = if options.mode == LiveHtmlRenderMode::Svg {
-        format!(r#"<div class="goat-svg-stage">{sanitized_body}</div>"#)
-    } else {
-        sanitized_body
     };
 
     let head_script = if options.mode == LiveHtmlRenderMode::Svg {
@@ -355,20 +386,41 @@ pub fn build_live_html_document(fragment: &str, options: &LiveHtmlDocumentOption
         format!("<script>{PAGE_WORLD_EGRESS_LOCKDOWN_SCRIPT}{bridge}</script>")
     };
 
-    format!(
-        "<!doctype html>\n\
-         <html class=\"{appearance}\" data-theme=\"{appearance}\" data-goat-live-visual=\"1\">\n\
+    let doctype = if is_page && !has_doctype(fragment) {
+        ""
+    } else {
+        "<!doctype html>\n"
+    };
+    let head = format!(
+        "{doctype}\
+         <html{html_attrs} data-goat-live-visual=\"1\">\n\
          <head>\n\
          <meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n\
          <meta http-equiv=\"x-dns-prefetch-control\" content=\"off\">\n\
          <meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\">\n\
-         <style id=\"goat-theme\">{theme_css}{KIT_CSS}</style>\n\
+         <style id=\"{style_id}\">{host_css}</style>\n\
          {head_script}\n\
-         </head>\n\
+         </head>\n"
+    );
+
+    if is_page {
+        // The author's page follows the host head directly, so the parser puts its head content in
+        // `<head>`, opens its own `<body>`, and `body` keeps the children the author gave it.
+        return Ok(format!("{head}{sanitized_body}"));
+    }
+
+    let rendered_content = if options.mode == LiveHtmlRenderMode::Svg {
+        format!(r#"<div class="goat-svg-stage">{sanitized_body}</div>"#)
+    } else {
+        sanitized_body
+    };
+
+    Ok(format!(
+        "{head}\
          <body{body_class}><div id=\"goat-viz-root\"{density_attr}>{rendered_content}</div></body>\n\
          </html>"
-    )
+    ))
 }
 
 fn build_root_theme_css(theme: &LiveHtmlThemeTokens) -> String {
@@ -533,6 +585,9 @@ fn parse_allowed_frame_domain(raw: &str) -> Option<(bool, String, u16)> {
     }
     Some((wildcard, host_lower, port))
 }
+
+#[cfg(test)]
+mod surface_tests;
 
 #[cfg(test)]
 mod tests {
@@ -779,6 +834,7 @@ mod tests {
 
         let opts = LiveHtmlDocumentOptions {
             mode: LiveHtmlRenderMode::LiveHtml,
+            surface: LiveHtmlSurface::InlineFragment,
             theme: LiveHtmlThemeTokens {
                 mode: LiveHtmlThemeMode::Dark,
                 font_scale: 1.0,
@@ -789,7 +845,7 @@ mod tests {
             compact: true,
             is_final: true,
         };
-        let doc = build_live_html_document("<div class=\"card\">Metrics</div>", &opts);
+        let doc = build_live_html_document("<div class=\"card\">Metrics</div>", &opts).unwrap();
         assert!(doc.starts_with("<!doctype html>"));
         assert!(doc.contains(STRICT_INTERACTIVE_CSP));
         assert!(doc.contains("window.goat"));
@@ -808,7 +864,7 @@ mod tests {
             bridge_nonce: String::new(),
             ..opts.clone()
         };
-        let isolated_doc = build_live_html_document("<div>ok</div>", &isolated_opts);
+        let isolated_doc = build_live_html_document("<div>ok</div>", &isolated_opts).unwrap();
         assert!(isolated_doc.contains("__goatSandboxEgressLocked"));
         assert!(!isolated_doc.contains("GoatLiveVisualBridge"));
         let isolated_bridge = build_isolated_bridge_script("tok123");
@@ -818,7 +874,8 @@ mod tests {
             mode: LiveHtmlRenderMode::Svg,
             ..opts
         };
-        let svg_doc = build_live_html_document("<svg viewBox=\"0 0 10 10\"></svg>", &svg_opts);
+        let svg_doc =
+            build_live_html_document("<svg viewBox=\"0 0 10 10\"></svg>", &svg_opts).unwrap();
         assert!(svg_doc.contains(STRICT_STATIC_SVG_CSP));
         assert!(!svg_doc.contains("<script"));
     }

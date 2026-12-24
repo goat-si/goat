@@ -116,6 +116,25 @@ final class Build15RustMarkdownChartsTests: XCTestCase {
         XCTAssertEqual(RustRichMarkdownBridge.parseRichMarkdown("")?.blocks, [])
     }
 
+    func testRawFoldBodyDropsOnlyItsOwnSummary() {
+        func body(_ source: String) -> String? {
+            let doc = RustRichMarkdownDocumentDTO(
+                blocks: [.init(id: 0, nodes: [.init(
+                    parent: nil, depth: 0, kind: .details(summary: "Details", open: false),
+                    sourceByteStart: 0, sourceByteEnd: source.utf8.count
+                )])],
+                sourceMarkdown: source
+            )
+            guard case .details(_, _, let body, _)? = RustRichMarkdownBridge.projectRawSourceBlocks(document: doc).blocks.first else { return nil }
+            return body
+        }
+        let inner = "<details>\n<summary>Inner</summary>\nDeep\n</details>"
+        XCTAssertEqual(body("<details>\nText\n\(inner)\n</details>"), "Text\n\(inner)")
+        XCTAssertEqual(body("<details>\n\(inner)\n</details>"), inner)
+        XCTAssertEqual(body("<details>\n<summary>Outer</summary>\nText\n\(inner)\n</details>"), "Text\n\(inner)")
+        XCTAssertEqual(body("<details>\n<summary>Use <code><details></code></summary>\nText\n</details>"), "Text")
+    }
+
     func testProjectRawSourceBlocksPreservesInlineMarkdownDetailsBodyTableCellsAndSoftBreaks() {
         let source = """
         ## **Bold** `Head`

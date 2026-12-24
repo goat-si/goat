@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b25_a9_too_large">内容过大，无法预览。上限为 %1$s。可在“源码”中查看全部内容。</string>
+    <string name="b25_a9_size_mb">%1$d MB</string>
+    <string name="b25_a9_size_kb">%1$d KB</string>
+</resources>

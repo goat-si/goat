@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/artifactPins.ts
 //! Deterministic artifact list/version/pin/viewer projections and turn-artifact tool-call
 //! extraction (parity with RN `artifactsModel.ts` and `turnArtifactCards.logic.ts`).
 

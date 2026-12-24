@@ -57,8 +57,8 @@ internal class LiveWave11FThreadServices(
     private val coreClient: GoatCoreClient,
 ) : Wave11FThreadServices, AutoCloseable {
     private val liveRpc: LiveViewHostRpc? get() = coreClient as? LiveViewHostRpc
-    private val browserTabFlows = ConcurrentHashMap<String, MutableStateFlow<List<Wave11FBrowserTab>>>()
-    private val computerUseEmergencyStoppedByEnv = ConcurrentHashMap<String, Boolean>()
+    private val browserTabLists = ConcurrentHashMap<String, LiveBrowserTabs>()
+    private val emergencyStops = ConcurrentHashMap<String, MutableStateFlow<Boolean?>>()
     private val clearedAutomationDetailByKey = ConcurrentHashMap<String, WeakReference<si.goat.mobile.features.threads.ThreadDetailSnapshot>>()
     private val automationSignalVersion = MutableStateFlow(0L)
     private val boardFlows = ConcurrentHashMap<String, MutableStateFlow<Wave11FBoardBinding?>>()
@@ -100,22 +100,38 @@ internal class LiveWave11FThreadServices(
             threadId
         }
 
+    private fun tabsOf(environmentId: String, threadId: String): LiveBrowserTabs =
+        browserTabLists.computeIfAbsent(threadFlowKey(environmentId, threadId)) { LiveBrowserTabs() }
+
+    /** The tabs this phone knows to be open. */
     override fun browserTabs(environmentId: String, threadId: String): StateFlow<List<Wave11FBrowserTab>> {
-        val key = threadFlowKey(environmentId, threadId)
+        val tabs = liveTabs(environmentId, threadId)
+        return DerivedStateFlow(tabs, coreClient.workspace) { tabs.value.known }
+    }
+
+    /** Everything the host said about the thread's tabs, for the live view that shows one of them. */
+    internal fun liveTabs(environmentId: String, threadId: String): StateFlow<LiveBrowserTabs.State> {
         // Rust hosts push `HostFrame::BrowserTabOwner` on the active `subscribe_thread` stream;
         // there is no separate `subscribe_browser_tab_owners` ClientFrame.
-        return browserTabFlows.computeIfAbsent(key) { MutableStateFlow(emptyList()) }.asStateFlow()
+        val list = tabsOf(environmentId, threadId)
+        val env = environmentId.trim()
+        // The host owns the tabs: without a connection none of them is known to be open.
+        return DerivedStateFlow(list.state, coreClient.workspace) {
+            if (coreClient.workspace.value.hosts.any { it.id == env && !it.isOnline } && list.state.value.named.isNotEmpty()) list.clear()
+            list.state.value
+        }
     }
+
+    /** Whether the person stopped computer use on this computer. Null until it says so. */
+    internal fun emergencyStopped(environmentId: String): StateFlow<Boolean?> = emergencyStopOf(environmentId).asStateFlow()
+
+    private fun emergencyStopOf(environmentId: String) = emergencyStops.computeIfAbsent(environmentId.trim()) { MutableStateFlow(null) }
 
     override fun automationFeed(environmentId: String, threadId: String): StateFlow<List<AutomationFeedEntry>> {
         val key = threadFlowKey(environmentId, threadId)
         val env = environmentId.trim()
         val threadFlow = coreClient.observeThread(scopedThreadKey(environmentId, threadId))
-        return DerivedAutomationFeedStateFlow(
-            threadFlow = threadFlow,
-            signalFlow = automationSignalVersion,
-            project = { detail -> computeAutomationFeed(key, env, threadId, detail) },
-        )
+        return DerivedStateFlow(threadFlow, automationSignalVersion) { computeAutomationFeed(key, env, threadId, threadFlow.value) }
     }
 
     private fun computeAutomationFeed(
@@ -124,7 +140,7 @@ internal class LiveWave11FThreadServices(
         threadId: String,
         detail: si.goat.mobile.features.threads.ThreadDetailSnapshot?,
     ): List<AutomationFeedEntry> {
-        if (computerUseEmergencyStoppedByEnv[env] == true) return emptyList()
+        if (emergencyStopOf(env).value == true) return emptyList()
         val clearedRef = clearedAutomationDetailByKey[flowKey]
         if (clearedRef != null) {
             val clearedDetail = clearedRef.get()
@@ -136,34 +152,26 @@ internal class LiveWave11FThreadServices(
 
     internal fun recordBrowserTabOpen(environmentId: String, threadId: String, tabId: String, machine: String?) {
         val cleanTabId = tabId.trim()
-        if (cleanTabId.isEmpty()) return
-        val key = threadFlowKey(environmentId, threadId)
-        val flow = browserTabFlows.computeIfAbsent(key) { MutableStateFlow(emptyList()) }
-        val next = flow.value.filterNot { it.tabId == cleanTabId } + Wave11FBrowserTab(tabId = cleanTabId, machine = machine)
-        flow.value = next
+        if (cleanTabId.isNotEmpty()) tabsOf(environmentId, threadId).opened(cleanTabId, machine)
     }
 
     internal fun recordBrowserTabClosed(environmentId: String, threadId: String, tabId: String) {
         val cleanTabId = tabId.trim()
-        if (cleanTabId.isEmpty()) return
-        val key = threadFlowKey(environmentId, threadId)
-        browserTabFlows[key]?.let { flow ->
-            flow.value = flow.value.filterNot { it.tabId == cleanTabId }
-        }
+        if (cleanTabId.isNotEmpty()) tabsOf(environmentId, threadId).closed(cleanTabId)
     }
 
-    /** Applies a host `browser_tab_owner` frame into [browserTabFlows]. */
+    /** Applies what the host says about the thread's tabs, and the error that announces a new list of them. */
     internal fun onBrowserTabOwnerFrame(environmentId: String, root: JSONObject) {
-        val threadId = root.optString("threadId", "").trim()
-        val tabId = root.optString("tabId", "").trim()
-        if (threadId.isEmpty() || tabId.isEmpty()) return
-        val closed = root.optBoolean("closed", false)
-        val machine = root.optJSONObject("machine")?.optString("name", "")?.trim()?.ifEmpty { null }
-        if (closed) {
-            recordBrowserTabClosed(environmentId, threadId, tabId)
-        } else {
-            recordBrowserTabOpen(environmentId, threadId, tabId, machine)
+        if (root.optString("type") == "error") {
+            val subId = root.optString("subId", "").trim()
+            if (root.optString("code") == OWNER_STREAM_LAGGED && subId.isNotEmpty()) {
+                val prefix = "${environmentId.trim()}::"
+                browserTabLists.entries.firstOrNull { it.key.startsWith(prefix) && it.value.restartList(subId) }
+            }
+            return
         }
+        val threadId = root.optString("threadId", "").trim().ifEmpty { return }
+        tabsOf(environmentId, threadId).accept(root)
     }
 
     /**
@@ -175,7 +183,7 @@ internal class LiveWave11FThreadServices(
         val env = environmentId.trim()
         if (env.isEmpty()) return
         val emergencyStopped = root.optBoolean("emergencyStopped", false)
-        computerUseEmergencyStoppedByEnv[env] = emergencyStopped
+        emergencyStopOf(env).value = emergencyStopped
         automationSignalVersion.update { it + 1L }
     }
 
@@ -521,19 +529,20 @@ internal class LiveWave11FThreadServices(
 private class HistorySearchFailedException(message: String) : Exception(message)
 
 @OptIn(kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi::class)
-private class DerivedAutomationFeedStateFlow(
-    private val threadFlow: StateFlow<si.goat.mobile.features.threads.ThreadDetailSnapshot?>,
-    private val signalFlow: StateFlow<Long>,
-    private val project: (si.goat.mobile.features.threads.ThreadDetailSnapshot?) -> List<AutomationFeedEntry>,
-) : StateFlow<List<AutomationFeedEntry>> {
-    override val value: List<AutomationFeedEntry>
-        get() = project(threadFlow.value)
+/** A value computed from two states on every read, without a coroutine of its own. */
+private class DerivedStateFlow<T>(
+    private val first: StateFlow<*>,
+    private val second: StateFlow<*>,
+    private val project: () -> T,
+) : StateFlow<T> {
+    override val value: T
+        get() = project()
 
-    override val replayCache: List<List<AutomationFeedEntry>>
+    override val replayCache: List<T>
         get() = listOf(value)
 
-    override suspend fun collect(collector: FlowCollector<List<AutomationFeedEntry>>): Nothing {
-        combine(threadFlow, signalFlow) { detail, _ -> project(detail) }
+    override suspend fun collect(collector: FlowCollector<T>): Nothing {
+        combine(first, second) { _, _ -> project() }
             .distinctUntilChanged()
             .collect(collector)
         awaitCancellation()

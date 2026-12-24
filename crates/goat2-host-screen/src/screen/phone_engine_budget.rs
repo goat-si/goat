@@ -53,13 +53,21 @@ impl Goat2PhoneEngine {
         ctx: &PhoneCallCtx,
         device_id: &str,
     ) -> Result<(), PhoneError> {
-        let left = ctx
-            .deadline
-            .saturating_duration_since(tokio::time::Instant::now());
-        if left < self.input_budget(device_id) {
-            return Err(refusal("deadline_exceeded"));
-        }
-        Ok(())
+        require_time_left(ctx, self.input_budget(device_id))
+    }
+
+    /// Runs `phone.tap` when the cell has time for the input and for the hold it asks for: a hold
+    /// cut off by the cell's deadline would end with an unknown outcome.
+    pub(super) async fn tap_within_budget(
+        &self,
+        ctx: &PhoneCallCtx,
+        binding: &PhoneBinding,
+        args: &Value,
+    ) -> Result<PhoneReply, PhoneError> {
+        let hold = super::handlers::tap_hold(args)?.unwrap_or_default();
+        let needed = self.input_budget(&binding.device_id) + hold;
+        require_time_left(ctx, needed)?;
+        scoped(ctx, needed, self.handle_tap(binding, args)).await
     }
 
     /// Scopes the active cell input budget around an adapter write so the adapter re-checks the
@@ -72,16 +80,51 @@ impl Goat2PhoneEngine {
         device_id: &str,
         fut: F,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send + 'a>> {
-        let budget = goat2_phone::InputBudget {
-            deadline: ctx.deadline,
-            min_remaining: self.input_budget(device_id),
-        };
-        Box::pin(goat2_phone::scope_input_budget(budget, fut))
+        scoped(ctx, self.input_budget(device_id), fut)
     }
+}
+
+fn require_time_left(ctx: &PhoneCallCtx, needed: Duration) -> Result<(), PhoneError> {
+    let left = ctx
+        .deadline
+        .saturating_duration_since(tokio::time::Instant::now());
+    if left < needed {
+        return Err(refusal("deadline_exceeded"));
+    }
+    Ok(())
+}
+
+fn scoped<'a, F: std::future::Future + Send + 'a>(
+    ctx: &PhoneCallCtx,
+    min_remaining: Duration,
+    fut: F,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send + 'a>> {
+    let budget = goat2_phone::InputBudget {
+        deadline: ctx.deadline,
+        min_remaining,
+    };
+    Box::pin(goat2_phone::scope_input_budget(budget, fut))
+}
+
+/// Whether the call, or the batch step that ended it, was refused as `tainted_session`.
+fn refused_as_tainted(res: &Result<PhoneReply, PhoneError>) -> bool {
+    let code = match res {
+        Ok(reply) => reply
+            .value
+            .get("refusal")
+            .and_then(|refusal| refusal.get("code"))
+            .and_then(Value::as_str),
+        Err(err) => Some(err.code()),
+    };
+    code == Some("tainted_session")
 }
 
 #[async_trait]
 impl PhoneEngine for Goat2PhoneEngine {
+    fn finish_run(&self, run_id: &str) {
+        self.screenshot_cache.forget_run(run_id);
+    }
+
     async fn readiness(&self, thread: &ThreadId) -> PhoneReadiness {
         self.access_policy().check_readiness(thread).await
     }
@@ -93,7 +136,18 @@ impl PhoneEngine for Goat2PhoneEngine {
         args: Value,
     ) -> Result<PhoneReply, PhoneError> {
         let device_id_hint = ctx.binding.as_ref().map(|b| b.device_id.clone());
+        // A session tainted beforehand may have been refused by the host itself.
+        let clean_before = match device_id_hint.as_deref() {
+            Some(dev_id) => !self.adapter.is_tainted(dev_id).await.unwrap_or(true),
+            None => false,
+        };
         let res = self.call_inner(ctx, method, args).await;
+        if let Some(dev_id) = device_id_hint.as_deref()
+            && clean_before
+            && refused_as_tainted(&res)
+        {
+            self.adapter.note_tainted_refusal(dev_id).await;
+        }
         match res {
             Ok(reply) => {
                 if let Some(dev_id) = device_id_hint
@@ -174,6 +228,20 @@ impl PhoneEngine for Goat2PhoneEngine {
 
     fn phone_guard_sink(&self) -> Option<crate::screen::phone_port::PhoneGuardSink> {
         Some(self.guard_toggles_sink())
+    }
+
+    fn companion_registrar(&self) -> Option<Arc<dyn goat2_phone::CompanionDriverRegistrar>> {
+        Some(self.adapter.clone())
+    }
+
+    async fn admit_companion_control(
+        &self,
+        device_id: &str,
+        thread_id: &str,
+    ) -> Result<u64, &'static str> {
+        self.adapter
+            .admit_companion_control(device_id, &format!("screen-cell:{thread_id}"))
+            .await
     }
 
     fn note_human_input(

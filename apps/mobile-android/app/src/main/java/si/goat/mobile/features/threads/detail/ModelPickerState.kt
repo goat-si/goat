@@ -5,9 +5,13 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.ComposerModelTrait
 import si.goat.mobile.features.threads.ComposerOptionValue
 import si.goat.mobile.features.threads.ComposerRuntimeMode
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.isDefaultProviderInstance
+import si.goat.mobile.features.threads.providerDriverLabel
+import si.goat.mobile.features.threads.providerTabKey
 
 /** Identical model slugs on separate signed-in accounts remain distinct selections. */
 internal fun ComposerModelOption.matchesSelection(selection: ComposerSelection): Boolean =
@@ -22,10 +26,13 @@ internal enum class ModelPickerStage {
     MODELS,
 }
 
-/** One tab of the Stage 2 horizontal provider dock: Favorites (`★`) followed by one tab per provider. */
+/**
+ * One tab of the Stage 2 horizontal provider dock: Favorites (`★`) followed by one tab per provider. [Provider.key] is what its
+ * accounts share ([ComposerModelOption.providerTabKey]); [Provider.name] is only what it is called.
+ */
 internal sealed interface ModelPickerProviderTab {
     data object Favorites : ModelPickerProviderTab
-    data class Provider(val name: String) : ModelPickerProviderTab
+    data class Provider(val key: String, val name: String = key) : ModelPickerProviderTab
 }
 
 /** One provider group of the Stage 2 model list. */
@@ -86,15 +93,25 @@ internal data class ModelPickerState(
     val query: String = "",
     /** The dock tab chosen in Stage 2; null follows the current model's provider. */
     val chosenTab: ModelPickerProviderTab? = null,
+    /** The account picked in a tab since Stage 2 opened, by [ModelPickerProviderTab.Provider.key]. */
+    val chosenAccounts: Map<String, String> = emptyMap(),
     val favoriteModelIds: Set<String> = emptySet(),
     val showLegacy: Boolean = false,
     val manageHidden: Boolean = false,
     val hiddenModelIds: Set<String> = emptySet(),
     val unhiddenModelIds: Set<String> = emptySet(),
 ) {
-    fun openModelList(): ModelPickerState = copy(stage = ModelPickerStage.MODELS, query = "", chosenTab = null)
+    fun openModelList(): ModelPickerState =
+        copy(stage = ModelPickerStage.MODELS, query = "", chosenTab = null, chosenAccounts = emptyMap())
 
     fun selectTab(tab: ModelPickerProviderTab): ModelPickerState = copy(chosenTab = tab, query = "")
+
+    /** Lists the models of [account] in its provider's tab. It only looks: the selection changes when a model is picked. */
+    fun selectAccount(account: ComposerModelOption): ModelPickerState = copy(
+        chosenTab = ModelPickerProviderTab.Provider(account.providerTabKey, account.provider),
+        chosenAccounts = chosenAccounts + (account.providerTabKey to account.providerInstanceKey),
+        query = "",
+    )
 
     fun isFavorite(modelId: String): Boolean = modelId in favoriteModelIds
 
@@ -168,29 +185,47 @@ internal data class ModelPickerState(
     fun hasLegacyModels(models: List<ComposerModelOption>): Boolean = models.any { it.isLegacy }
 
     fun activeTab(models: List<ComposerModelOption>): ModelPickerProviderTab {
-        val availableProviders = providers(models)
+        val tabs = providerTabs(models)
         when (val current = chosenTab) {
             ModelPickerProviderTab.Favorites -> return current
-            is ModelPickerProviderTab.Provider -> if (current.name in availableProviders) return current
+            is ModelPickerProviderTab.Provider -> tabs.firstOrNull { it.key == current.key }?.let { return it }
             null -> Unit
         }
-        val selectedProvider = ComposerModelOption.resolve(
+        val selectedKey = draftAccount(models)?.providerTabKey
+        return tabs.firstOrNull { it.key == selectedKey } ?: tabs.firstOrNull() ?: ModelPickerProviderTab.Favorites
+    }
+
+    /** The account the draft sends with. It comes before resolve(), which may answer with a sibling that lists the same model. */
+    private fun draftAccount(models: List<ComposerModelOption>): ComposerModelOption? {
+        val id = draft.providerInstanceId?.trim()
+        return models.firstOrNull { it.providerInstanceKey == id } ?: ComposerModelOption.resolve(
             models = models,
             modelId = draft.modelId,
             providerInstanceId = draft.providerInstanceId,
-        )?.provider
-        if (!selectedProvider.isNullOrBlank()) return ModelPickerProviderTab.Provider(selectedProvider)
-        return availableProviders.firstOrNull()?.let { ModelPickerProviderTab.Provider(it) }
-            ?: ModelPickerProviderTab.Favorites
+        )
     }
 
-    /** Rows of the active Stage 2 dock tab: one provider's models, or favorites (all models while searching). */
+    /**
+     * The account whose models the tab [tabKey] lists: the one picked in the menu, else the draft's, else the provider's first
+     * account. An account that cannot run any model comes last, because nothing in its list could be picked.
+     */
+    fun activeAccount(models: List<ComposerModelOption>, tabKey: String): ComposerModelOption? {
+        val accounts = tabAccounts(models, tabKey)
+        fun listed(key: String?) = accounts.firstOrNull { it.providerInstanceKey == key }
+        listed(chosenAccounts[tabKey])?.let { return it }
+        listed(draftAccount(models)?.providerInstanceKey)?.let { return it }
+        val usable = accounts.filter { account -> models.any { it.providerInstanceKey == account.providerInstanceKey && !it.isUnavailable } }
+        return usable.firstOrNull { isDefaultProviderInstance(it.providerDriver.orEmpty(), it.providerInstanceKey) }
+            ?: usable.firstOrNull() ?: accounts.firstOrNull()
+    }
+
+    /** Rows of the active Stage 2 dock tab: the models of its active account, or favorites (all models while searching). */
     fun visibleModels(models: List<ComposerModelOption>): List<ComposerModelOption> {
         val needle = query.trim()
         val revealLegacy = manageHidden || showLegacy
         val scoped = when (val tab = activeTab(models)) {
             ModelPickerProviderTab.Favorites -> if (needle.isEmpty()) models.filter { isFavorite(it) } else models
-            is ModelPickerProviderTab.Provider -> models.filter { it.provider == tab.name }
+            is ModelPickerProviderTab.Provider -> activeAccount(models, tab.key)?.providerInstanceKey.let { key -> models.filter { it.providerInstanceKey == key } }
         }
         val visibilityFiltered = scoped.filter { option ->
             val selected = rowMarking(option, draft).selectedFill
@@ -207,7 +242,11 @@ internal data class ModelPickerState(
     }
 
     fun searchPlaceholder(models: List<ComposerModelOption>): String = when (val tab = activeTab(models)) {
-        is ModelPickerProviderTab.Provider -> "Search ${tab.name} models"
+        is ModelPickerProviderTab.Provider -> {
+            // The search covers one account, so with several it names that account.
+            val account = activeAccount(models, tab.key).takeIf { it?.providerHasSiblings == true || tabAccounts(models, tab.key).size > 1 }
+            "Search ${account?.provider ?: tab.name} models"
+        }
         ModelPickerProviderTab.Favorites -> "Search all models"
     }
 
@@ -224,7 +263,7 @@ internal data class ModelPickerState(
     fun effortTitle(model: ComposerModelOption?): String {
         if (isPersistent(draft)) return "Persistent"
         val steps = effortSteps(model)
-        if (steps.isNotEmpty()) return steps.firstOrNull { it == draft.effort } ?: steps.first()
+        if (steps.isNotEmpty()) return steps.firstOrNull { it == draft.effort } ?: steps.firstOrNull { it == model?.defaultEffort } ?: steps.first()
         return if (model != null || draft.modelLabel.isNotBlank()) "Standard" else "Reasoning"
     }
 
@@ -237,11 +276,14 @@ internal data class ModelPickerState(
         val steps = effortSteps(model)
         if (steps.isEmpty()) return false
         val current = steps.firstOrNull { it == draft.effort } ?: return false
+        // OpenCode has a level that is itself called Default.
+        if (current.equals("Default", ignoreCase = true)) return false
         return model.defaultEffort != null && current.equals(model.defaultEffort, ignoreCase = true)
     }
 
     /** Picking a model returns to Stage 1 and keeps the effort and mode when the model has them. */
     fun chooseModel(option: ComposerModelOption): ModelPickerState {
+        if (option.isUnavailable) return this
         val steps = effortSteps(option)
         return copy(
             draft = draft.copy(
@@ -249,6 +291,7 @@ internal data class ModelPickerState(
                 modelLabel = option.label,
                 providerInstanceId = option.providerInstanceId,
                 effort = option.efforts.firstOrNull { it.equals(draft.effort, ignoreCase = true) }
+                    ?: steps.firstOrNull { it.equals(option.defaultEffort, ignoreCase = true) }
                     ?: steps.firstOrNull { it.equals("High", ignoreCase = true) }
                     ?: steps.firstOrNull()
                     ?: "",
@@ -299,6 +342,28 @@ internal data class ModelPickerState(
         return copy(draft = draft.copy(runtimeMode = canonical))
     }
 
+    /** Sets one of the model's own options. Going back to an untouched default leaves nothing to send. */
+    fun chooseTrait(trait: ComposerModelTrait, value: ComposerOptionValue): ModelPickerState {
+        val next = if (trait.id !in original.optionSelections && value == trait.valueIn(emptyMap())) {
+            draft.optionSelections - trait.id
+        } else {
+            draft.optionSelections + (trait.id to value)
+        }
+        return copy(draft = draft.copy(optionSelections = next))
+    }
+
+    /** For drawing only: a thread's mode reads "Code" while its speed is an option, so the menus show that speed as the mode. */
+    fun forDisplay(model: ComposerModelOption?): ModelPickerState {
+        val speeds = speedModes(model)
+        if (speeds.isEmpty() || draft.mode in speeds || isPersistent(draft)) return this
+        val speed = when (val chosen = SPEED_OPTION_IDS.firstNotNullOfOrNull(draft.optionSelections::get)) {
+            is ComposerOptionValue.Flag -> speeds.firstOrNull { (ComposerModeSemantics.speedBolts(it) > 0) == chosen.value }
+            is ComposerOptionValue.Text -> speeds.firstOrNull { it.equals(chosen.value, ignoreCase = true) }
+            null -> speeds.first()
+        } ?: return this
+        return copy(draft = draft.copy(mode = speed))
+    }
+
     /** Turns Persistent on or off in the field the model uses for it. */
     fun togglePersistent(model: ComposerModelOption?): ModelPickerState {
         val on = isPersistent(draft)
@@ -346,6 +411,8 @@ internal data class ModelPickerState(
     fun committedSelection(): ComposerSelection? = draft.takeIf { it != original }
 
     companion object {
+        private val SPEED_OPTION_IDS = listOf("fastMode", "serviceTier", "speed")
+
         fun open(
             selection: ComposerSelection,
             favoriteModelIds: Set<String> = emptySet(),
@@ -357,13 +424,24 @@ internal data class ModelPickerState(
             hiddenModelIds = hiddenModelIds,
         )
 
-        /** Distinct providers in catalog first-seen order. */
-        fun providers(models: List<ComposerModelOption>): List<String> =
-            models.map { it.provider }.distinct()
+        /**
+         * One tab per provider, in catalog first-seen order. A provider with several accounts goes by its own name, also while
+         * only one of them lists models; with one account, by the name of that account.
+         */
+        private fun providerTabs(models: List<ComposerModelOption>): List<ModelPickerProviderTab.Provider> =
+            models.groupBy { it.providerTabKey }.map { (key, options) ->
+                val first = options.first()
+                val shared = options.any { it.providerHasSiblings || it.providerInstanceKey != first.providerInstanceKey }
+                ModelPickerProviderTab.Provider(key, first.providerDriver?.takeIf { shared }?.let(::providerDriverLabel) ?: first.provider)
+            }
+
+        /** The accounts with models in the tab [tabKey], one option each. */
+        fun tabAccounts(models: List<ComposerModelOption>, tabKey: String): List<ComposerModelOption> =
+            models.filter { it.providerTabKey == tabKey }.distinctBy { it.providerInstanceKey }
 
         /** Stage 2 horizontal provider dock tabs: Favorites first, then one tab per provider. */
         fun dockTabs(models: List<ComposerModelOption>): List<ModelPickerProviderTab> =
-            listOf(ModelPickerProviderTab.Favorites) + providers(models).map { ModelPickerProviderTab.Provider(it) }
+            listOf(ModelPickerProviderTab.Favorites) + providerTabs(models)
 
         /** Effort rail steps. Persistent is its own option (infinity), never a rail step. */
         fun effortSteps(model: ComposerModelOption?): List<String> =
@@ -388,11 +466,19 @@ internal data class ModelPickerState(
         private fun persistentLabel(values: List<String>?): String =
             values?.firstOrNull { ComposerModeSemantics.isPersistent(it) } ?: "Persistent"
 
+        /**
+         * The modes a menu may list. Plan is off on every host (iOS `ComposerPlanMode.isEnabled`), and Code is what a thread
+         * has anyway, so it shows only beside another mode.
+         */
+        private fun choosableModes(model: ComposerModelOption?): List<String> {
+            val modes = model?.modes.orEmpty().filterNot { ComposerModeSemantics.isPersistent(it) || it.equals("Plan", ignoreCase = true) }
+            val others = modes.filterNot { it.equals("Code", ignoreCase = true) }
+            return if (others.isEmpty() || others.any { ComposerModeSemantics.speedBolts(it) > 0 }) others else modes
+        }
+
         /** Options menu rows: the model's modes, then Persistent when the model offers it anywhere. */
         fun optionEntries(model: ComposerModelOption?): List<PickerOptionEntry> {
-            val modes = model?.modes.orEmpty()
-                .filterNot { ComposerModeSemantics.isPersistent(it) }
-                .map { PickerOptionEntry(label = it, persistent = false) }
+            val modes = choosableModes(model).map { PickerOptionEntry(label = it, persistent = false) }
             val persistent = if (persistenceSource(model) != PersistenceSource.NONE) {
                 listOf(PickerOptionEntry(label = "Persistent", persistent = true))
             } else {
@@ -403,7 +489,7 @@ internal data class ModelPickerState(
 
         /** Speed-only modes (Standard / Fast / Ultrafast) for the Speed corner / footer trigger. */
         fun speedModes(model: ComposerModelOption?): List<String> {
-            val modes = model?.modes.orEmpty().filterNot { ComposerModeSemantics.isPersistent(it) }
+            val modes = choosableModes(model)
             return if (modes.any { ComposerModeSemantics.speedBolts(it) > 0 }) modes else emptyList()
         }
 
@@ -417,8 +503,8 @@ internal data class ModelPickerState(
                         option.provider.contains(needle, ignoreCase = true) ||
                         option.id.contains(needle, ignoreCase = true)
                 }
-                .groupBy { it.provider }
-                .map { (provider, options) -> ModelPickerGroup(provider, options) }
+                .groupBy { it.providerInstanceKey }
+                .map { (_, options) -> ModelPickerGroup(options.first().provider, options) }
         }
 
         fun rowMarking(option: ComposerModelOption, draft: ComposerSelection): ModelRowMarking {

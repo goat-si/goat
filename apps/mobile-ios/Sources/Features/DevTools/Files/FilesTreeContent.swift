@@ -8,6 +8,14 @@ struct FilesTreeContent: View {
     /// The row drawn as selected.
     let highlightedPath: String?
     let onOpenFile: (String) -> Void
+    /// Opens a file at the line of a match in its contents.
+    let onOpenMatch: (String, Int) -> Void
+
+    /// A search starts again when its words change or it moves between names and contents.
+    private struct SearchRequest: Equatable {
+        let query: String
+        let mode: FilesSearchMode
+    }
 
     var body: some View {
         content
@@ -18,7 +26,13 @@ struct FilesTreeContent: View {
                 }
                 await viewModel.loadWriteCapability()
             }
-            .task(id: viewModel.searchQuery) {
+            .task(id: viewModel.gitStatusRequest) {
+                guard viewModel.gitStatusRequest > 0 else { return }
+                // A build or checkout reports many changes at once.
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                await viewModel.loadGitStatus()
+            }
+            .task(id: SearchRequest(query: viewModel.searchQuery, mode: viewModel.searchMode)) {
                 let query = viewModel.searchQuery
                 guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     viewModel.clearSearchResults(); return
@@ -29,15 +43,17 @@ struct FilesTreeContent: View {
     }
 
     @ViewBuilder private var content: some View {
-        if viewModel.isSearchActive {
-            if viewModel.isSearching { ProgressView("Searching files") }
+        if viewModel.isSearchActive, viewModel.searchMode == .contents {
+            FilesContentResults(model: viewModel.contentSearch, onOpen: onOpenMatch)
+        } else if viewModel.isSearchActive {
+            if viewModel.isSearching { ProgressView(GoatL10n.sourceText("Searching files")) }
             else if viewModel.searchResults.isEmpty {
-                emptyState("Try a different search.")
+                emptyState(GoatL10n.sourceText("Try a different search."))
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         if viewModel.searchTruncated {
-                            Text("More search results available. Refine your search to see them.")
+                            Text(GoatL10n.sourceText("More search results available. Refine your search to see them."))
                                 .font(.caption)
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -83,10 +99,10 @@ struct FilesTreeContent: View {
             }
         } else {
             switch viewModel.treeState {
-            case .idle, .loading: ProgressView("Loading files...")
+            case .idle, .loading: ProgressView(GoatL10n.sourceText("Loading files..."))
             case .failed(let message):
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Files unavailable")
+                    Text(GoatL10n.sourceText("Files unavailable"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(palette.foreground.color)
                     Text(message)
@@ -95,7 +111,7 @@ struct FilesTreeContent: View {
                     Button {
                         Task { await viewModel.load() }
                     } label: {
-                        Text("Try again")
+                        Text(GoatL10n.sourceText("Try again"))
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(palette.foreground.color)
                             .padding(.horizontal, 16)
@@ -107,7 +123,7 @@ struct FilesTreeContent: View {
                     .padding(.top, 4)
                 }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             case .loaded:
-                if viewModel.scopedEntries.isEmpty { emptyState("The workspace is empty.") }
+                if viewModel.scopedEntries.isEmpty { emptyState(GoatL10n.sourceText("The workspace is empty.")) }
                 else {
                     ScrollView {
                         LazyVStack(spacing: 0) {
@@ -116,7 +132,8 @@ struct FilesTreeContent: View {
                                     entry: entry,
                                     baseDepth: viewModel.currentDirectoryPath.split(separator: "/").count,
                                     isSelected: highlightedPath == entry.path,
-                                    isLoading: viewModel.loadingDirectories.contains(entry.path)
+                                    isLoading: viewModel.loadingDirectories.contains(entry.path),
+                                    gitMark: viewModel.gitStatus.mark(for: entry)
                                 ) {
                                     if entry.kind == .directory { Task { await viewModel.toggleDirectory(entry) } }
                                     else { onOpenFile(entry.path) }
@@ -133,7 +150,7 @@ struct FilesTreeContent: View {
 
     private func emptyState(_ detail: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("No files found")
+            Text(GoatL10n.sourceText("No files found"))
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(palette.foreground.color)
             Text(detail)

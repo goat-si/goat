@@ -1,0 +1,14 @@
+{
+  "terminalPaste.cancel": "Cancel",
+  "terminalPaste.clean": "Paste without control characters",
+  "terminalPaste.hazard.bracketed_paste_escape": "It contains a code that can end the paste early, so the rest would be typed as commands.",
+  "terminalPaste.hazard.dangerous_control": "It contains control characters that the terminal can act on.",
+  "terminalPaste.hazard.large_payload": "It is large.",
+  "terminalPaste.hazard.multiline_unbracketed": "This program takes each line as if you pressed Enter, so commands may run right away.",
+  "terminalPaste.hazard.nul_byte": "It contains NUL bytes.",
+  "terminalPaste.paste": "Paste anyway",
+  "terminalPaste.preview": "Text to paste",
+  "terminalPaste.previewCut": "Only the beginning is shown.",
+  "terminalPaste.summary": "Lines: {lines} · Size: {size}",
+  "terminalPaste.title": "Review this paste before sending"
+}

@@ -11,6 +11,7 @@ fn mixed_case_accessibility_busy_only_proves_nothing_sent_on_reads() {
         Some(UdsError {
             code: " Accessibility_Busy ".into(),
             message: "occupied".into(),
+            dispatched: None,
         })
     };
     let write = map_uds_error(error());
@@ -25,6 +26,67 @@ fn mixed_case_accessibility_busy_only_proves_nothing_sent_on_reads() {
         crate::adapter_helpers::sidecar_error_receipt("observe", &read, false).effect,
         crate::ActionEffect::NotSent
     );
+}
+
+#[test]
+fn accessibility_busy_on_a_write_is_unsent_only_when_the_sidecar_says_it_never_dispatched() {
+    let write = |dispatched| {
+        map_uds_error(Some(UdsError {
+            code: "accessibility_busy".to_owned(),
+            message: "occupied".to_owned(),
+            dispatched,
+        }))
+    };
+    let unsent = write(Some(false));
+    assert!(
+        matches!(&unsent, PhoneError::Busy { code, .. } if code == "accessibility_busy"),
+        "{unsent:?}"
+    );
+    let receipt = crate::adapter_helpers::sidecar_error_receipt("act", &unsent, true);
+    assert_eq!(receipt.effect, crate::ActionEffect::NotSent);
+    assert!(receipt.nothing_sent);
+    assert_eq!(receipt.error_code.as_deref(), Some("accessibility_busy"));
+
+    for dispatched in [Some(true), None] {
+        let unknown = write(dispatched);
+        assert!(
+            matches!(unknown, PhoneError::Transport(_)),
+            "{dispatched:?}: {unknown:?}"
+        );
+        let receipt = crate::adapter_helpers::sidecar_error_receipt("act", &unknown, true);
+        assert_eq!(receipt.effect, crate::ActionEffect::Unknown);
+        assert!(!receipt.nothing_sent, "{dispatched:?}");
+    }
+}
+
+#[test]
+fn dispatched_false_never_turns_an_unknown_error_into_an_unsent_one() {
+    let err = map_uds_error(Some(UdsError {
+        code: "unexpected_driver_fault".to_owned(),
+        message: "socket reset".to_owned(),
+        dispatched: Some(false),
+    }));
+    assert!(matches!(err, PhoneError::Transport(_)), "{err:?}");
+}
+
+#[test]
+fn dispatched_is_read_from_the_wire_and_omitted_when_absent() {
+    let parse = |error: serde_json::Value| {
+        let line = serde_json::to_vec(&json!({ "id": 1, "ok": false, "error": error })).unwrap();
+        parse_uds_response(&line).map(|resp| resp.error.expect("error"))
+    };
+    let base = json!({ "code": "accessibility_busy", "message": "occupied" });
+    let absent = parse(base.clone()).unwrap();
+    assert_eq!(absent.dispatched, None);
+    assert_eq!(serde_json::to_value(&absent).unwrap(), base);
+    for sent in [true, false] {
+        let mut error = base.clone();
+        error["dispatched"] = json!(sent);
+        assert_eq!(parse(error).unwrap().dispatched, Some(sent));
+    }
+    let mut malformed = base;
+    malformed["dispatched"] = json!("no");
+    assert!(matches!(parse(malformed), Err(PhoneError::Transport(_))));
 }
 
 #[test]
@@ -47,6 +109,7 @@ fn android_observe_refusals_map_to_policy_denied_only_for_observe_rpcs() {
         let observe_err = map_observe_uds_error(Some(UdsError {
             code: code.to_owned(),
             message: message.to_owned(),
+            dispatched: None,
         }));
         assert!(
             matches!(
@@ -69,6 +132,7 @@ fn android_observe_refusals_map_to_policy_denied_only_for_observe_rpcs() {
         let mutating_err = map_uds_error(Some(UdsError {
             code: code.to_owned(),
             message: message.to_owned(),
+            dispatched: None,
         }));
         let write = crate::adapter_helpers::sidecar_error_receipt("act", &mutating_err, true);
         assert_eq!(write.effect, crate::ActionEffect::Unknown);
@@ -88,6 +152,7 @@ fn android_observe_refusals_map_to_policy_denied_only_for_observe_rpcs() {
     let unknown_observe = map_observe_uds_error(Some(UdsError {
         code: "unexpected_driver_fault".to_owned(),
         message: "socket reset".to_owned(),
+        dispatched: None,
     }));
     assert!(
         matches!(unknown_observe, PhoneError::Transport(_)),
@@ -112,6 +177,7 @@ fn observe_developer_mode_disabled_maps_to_actionable_policy_denied_while_writes
         let read_err = map_observe_uds_error(Some(UdsError {
             code: code.to_owned(),
             message: msg.to_owned(),
+            dispatched: None,
         }));
         assert!(
             matches!(
@@ -123,6 +189,7 @@ fn observe_developer_mode_disabled_maps_to_actionable_policy_denied_while_writes
         let write_err = map_uds_error(Some(UdsError {
             code: code.to_owned(),
             message: msg.to_owned(),
+            dispatched: None,
         }));
         assert!(
             matches!(write_err, PhoneError::Transport(_)),
@@ -137,6 +204,7 @@ fn alpha18_not_sent_injector_and_observe_codes_do_not_collapse_to_transport() {
     let busy_obs = map_observe_uds_error(Some(UdsError {
         code: " Input_Injector_Busy ".to_owned(),
         message: "HID queue saturated".to_owned(),
+        dispatched: None,
     }));
     assert!(
         matches!(
@@ -162,6 +230,7 @@ fn alpha18_not_sent_injector_and_observe_codes_do_not_collapse_to_transport() {
     let busy_act = map_uds_error(Some(UdsError {
         code: "input_injector_busy".to_owned(),
         message: "HID queue saturated".to_owned(),
+        dispatched: None,
     }));
     assert!(
         matches!(
@@ -182,6 +251,7 @@ fn alpha18_not_sent_injector_and_observe_codes_do_not_collapse_to_transport() {
     let unavail_obs = map_observe_uds_error(Some(UdsError {
         code: "input_injector_unavailable".to_owned(),
         message: "CoreHID driver unavailable".to_owned(),
+        dispatched: None,
     }));
     assert!(
         matches!(
@@ -195,6 +265,7 @@ fn alpha18_not_sent_injector_and_observe_codes_do_not_collapse_to_transport() {
     let unavail_act = map_uds_error(Some(UdsError {
         code: "INPUT_INJECTOR_UNAVAILABLE".to_owned(),
         message: "CoreHID driver unavailable".to_owned(),
+        dispatched: None,
     }));
     assert!(
         matches!(
@@ -229,6 +300,7 @@ fn alpha18_not_sent_injector_and_observe_codes_do_not_collapse_to_transport() {
         let obs = map_observe_uds_error(Some(UdsError {
             code: code.to_owned(),
             message: format!("detail for {code}"),
+            dispatched: None,
         }));
         assert!(
             matches!(&obs, PhoneError::PolicyDenied { code: c, .. } if c == code),
@@ -251,6 +323,7 @@ fn alpha18_not_sent_injector_and_observe_codes_do_not_collapse_to_transport() {
         let act = map_uds_error(Some(UdsError {
             code: code.to_owned(),
             message: format!("detail for {code}"),
+            dispatched: None,
         }));
         assert!(
             matches!(act, PhoneError::Transport(_)),
@@ -262,6 +335,7 @@ fn alpha18_not_sent_injector_and_observe_codes_do_not_collapse_to_transport() {
     let stale = map_observe_uds_error(Some(UdsError {
         code: "stale_observation".to_owned(),
         message: "snapshot superseded".to_owned(),
+        dispatched: None,
     }));
     assert!(
         matches!(stale, PhoneError::StaleSnapshot { .. }),
@@ -474,6 +548,7 @@ fn alpha20_operator_only_and_ax_timeout_respect_fail_closed_mutation_invariant()
             map_observe_uds_error(Some(UdsError {
                 code: " Operator_Only ".to_owned(),
                 message: "device is operator-only".to_owned(),
+                dispatched: None,
             })),
         ),
         (
@@ -481,6 +556,7 @@ fn alpha20_operator_only_and_ax_timeout_respect_fail_closed_mutation_invariant()
             map_uds_error(Some(UdsError {
                 code: "operator_only".to_owned(),
                 message: "device is operator-only".to_owned(),
+                dispatched: None,
             })),
         ),
     ] {
@@ -512,6 +588,7 @@ fn alpha20_operator_only_and_ax_timeout_respect_fail_closed_mutation_invariant()
     let ax_obs = map_observe_uds_error(Some(UdsError {
         code: " AX_Timeout ".to_owned(),
         message: "AX query exceeded deadline".to_owned(),
+        dispatched: None,
     }));
     assert!(
         matches!(
@@ -534,6 +611,7 @@ fn alpha20_operator_only_and_ax_timeout_respect_fail_closed_mutation_invariant()
     let ax_act = map_uds_error(Some(UdsError {
         code: "ax_timeout".to_owned(),
         message: "AX query exceeded deadline".to_owned(),
+        dispatched: None,
     }));
     assert!(
         matches!(ax_act, PhoneError::Transport(_)),
@@ -547,6 +625,7 @@ fn alpha20_operator_only_and_ax_timeout_respect_fail_closed_mutation_invariant()
     let paste_act = map_uds_error(Some(UdsError {
         code: "paste_permission_prompt_detected".to_owned(),
         message: "iOS paste prompt interrupted typing".to_owned(),
+        dispatched: None,
     }));
     assert!(
         matches!(paste_act, PhoneError::Transport(_)),
@@ -599,6 +678,7 @@ fn policy_and_tier2_uds_error_codes_preserve_exact_code_as_unsent_policy_denied(
         let act_err = map_uds_error(Some(UdsError {
             code: raw_code.to_owned(),
             message: format!("specific reason for {raw_code}"),
+            dispatched: None,
         }));
         assert!(
             matches!(
@@ -618,6 +698,7 @@ fn policy_and_tier2_uds_error_codes_preserve_exact_code_as_unsent_policy_denied(
         let obs_err = map_observe_uds_error(Some(UdsError {
             code: raw_code.to_owned(),
             message: format!("specific reason for {raw_code}"),
+            dispatched: None,
         }));
         assert!(
             matches!(

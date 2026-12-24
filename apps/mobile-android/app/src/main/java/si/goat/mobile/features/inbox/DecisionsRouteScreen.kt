@@ -51,12 +51,16 @@ import si.goat.mobile.designsystem.components.GoatInboxActionPill
 import si.goat.mobile.designsystem.components.GoatInboxLoadingSkeleton
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.navigation.WorkspaceHeaderIconButton
+import si.goat.mobile.features.bots.LocalMarkdownClient
+import androidx.compose.runtime.CompositionLocalProvider
 
 /** RN Stack.tsx:708-712, DecisionsRouteScreen.tsx:44-302, and SettingsDecisionInboxRouteScreen.tsx:61-245. */
 internal fun GoatDestinationRegistry.registerInboxDestinations(client: GoatCoreClient) {
-    register(GoatRouteName.Decisions) { route -> DecisionsRouteScreen(client, (route as? DecisionTargetRoute)?.target) }
+    register(GoatRouteName.Decisions) { route ->
+        CompositionLocalProvider(LocalMarkdownClient provides client) { DecisionsRouteScreen(client, (route as? DecisionTargetRoute)?.target) }
+    }
     register(GoatRouteName.SettingsDecisionInbox) {
-        LiveDecisionHistoryRoute(client)
+        CompositionLocalProvider(LocalMarkdownClient provides client) { LiveDecisionHistoryRoute(client) }
     }
 }
 
@@ -151,7 +155,7 @@ internal fun DecisionsRouteScreen(coreClient: GoatCoreClient, target: GoatDecisi
     val queue = remember(rawQueue, workspace.hosts) {
         val liveItems = inboxLiveQueueItems(rawQueue.items, workspace.hosts)
         rawQueue.copy(
-            items = InboxFleetFanInDedup.deduplicateQueueItems(liveItems),
+            items = liveItems,
             checkingItem = rawQueue.checkingItem?.let { item -> inboxLiveQueueItems(listOf(item), workspace.hosts).firstOrNull() },
         )
     }

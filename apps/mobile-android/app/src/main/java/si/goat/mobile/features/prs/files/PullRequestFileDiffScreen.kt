@@ -74,6 +74,7 @@ import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * `PullRequestFile` card route: shows the PR or commit diff with line selection, inline comments/drafts,
@@ -320,6 +321,7 @@ internal fun PullRequestFileDiffContent(
     modifier: Modifier = Modifier,
     agentToolbar: (@Composable (Modifier, @Composable () -> Unit) -> Unit)? = null,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val listState = rememberLazyListState()
     val filesById = remember(state.files) { state.files.associateBy { it.id } }
@@ -365,19 +367,19 @@ internal fun PullRequestFileDiffContent(
         canDrawInlineComment,
     ) {
         buildList {
-            add(PullRequestMenuItem("word-wrap", "Word wrap", checked = state.wordWrap))
-            add(PullRequestMenuItem("hide-tests", "Hide test files", checked = state.hideTestFiles))
+            add(PullRequestMenuItem("word-wrap", tr("Word wrap"), checked = state.wordWrap))
+            add(PullRequestMenuItem("hide-tests", tr("Hide test files"), checked = state.hideTestFiles))
             if (state.permissions.verdicts.isNotEmpty() && canDrawReview) {
-                add(PullRequestMenuItem("submit-review", "Submit review"))
+                add(PullRequestMenuItem("submit-review", tr("Submit review")))
             }
             if (state.permissions.canComment && canDrawComment) {
-                add(PullRequestMenuItem("comment-on-pr", "Add comment"))
+                add(PullRequestMenuItem("comment-on-pr", tr("Add comment")))
             }
             if (state.selectedRow != null && state.selectedFile != null) {
                 if (state.canCommentOnDiff && canDrawInlineComment) {
                     add(PullRequestMenuItem("comment", state.lineCommentLabel))
                 }
-                add(PullRequestMenuItem("copy", "Copy line"))
+                add(PullRequestMenuItem("copy", tr("Copy line")))
             }
         }
     }
@@ -390,7 +392,7 @@ internal fun PullRequestFileDiffContent(
                 onBack = onBack,
                 actions = {
                     PullRequestMenuButton(
-                        contentDescription = "Diff options",
+                        contentDescription = tr("Diff options"),
                         items = menuItems,
                         onSelect = { item ->
                             when (item.id) {
@@ -418,7 +420,7 @@ internal fun PullRequestFileDiffContent(
                 when {
                     state.diffUnavailableMessage != null -> {
                         Text(
-                            text = state.diffUnavailableMessage,
+                            text = tr.message(state.diffUnavailableMessage),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                             modifier = Modifier.padding(24.dp),
@@ -426,7 +428,7 @@ internal fun PullRequestFileDiffContent(
                     }
                     state.showInitialLoader -> {
                         Box(
-                            Modifier.fillMaxSize().semantics { contentDescription = "Loading changes" },
+                            Modifier.fillMaxSize().semantics { contentDescription = tr("Loading changes") },
                             contentAlignment = Alignment.Center,
                         ) {
                             CircularProgressIndicator(
@@ -438,9 +440,9 @@ internal fun PullRequestFileDiffContent(
                     }
                     state.diffError != null && visibleRows.isEmpty() -> {
                         PullRequestEmptyState(
-                            title = "Couldn't load this ${state.terminology.singular}",
+                            title = tr("Couldn't load this ${state.terminology.singular}"),
                             detail = state.diffError,
-                            actionLabel = "Retry",
+                            actionLabel = tr("Retry"),
                             onAction = onRetryRemaining,
                         )
                     }
@@ -468,7 +470,7 @@ internal fun PullRequestFileDiffContent(
                                         onToggleViewed = { onToggleFileViewed(row.fileId) },
                                     )
                                     is PullRequestDiffRow.FileNotice -> DiffFileNoticeRow(
-                                        text = row.text,
+                                        text = tr(row.text),
                                         actionable = row.actionable,
                                         onClick = { if (row.actionable) onPressNotice(row.filePath) },
                                     )
@@ -501,7 +503,7 @@ internal fun PullRequestFileDiffContent(
                                         )
                                         Spacer(Modifier.width(8.dp))
                                         Text(
-                                            text = "Loading more files\u2026",
+                                            text = tr("Loading more files\u2026"),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.foregroundMuted,
                                         )
@@ -516,7 +518,7 @@ internal fun PullRequestFileDiffContent(
                                             modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                                         ) {
                                             Text(
-                                                text = "Retry loading remaining files",
+                                                text = tr("Retry loading remaining files"),
                                                 style = MaterialTheme.typography.labelLarge,
                                                 color = colors.foreground,
                                             )
@@ -527,7 +529,7 @@ internal fun PullRequestFileDiffContent(
                             state.truncatedNotice?.let { notice ->
                                 item(key = "truncated-notice") {
                                     Text(
-                                        text = notice,
+                                        text = tr.message(notice),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.foregroundMuted,
                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -539,16 +541,16 @@ internal fun PullRequestFileDiffContent(
                     }
                     state.hiddenTestFileCount > 0 -> {
                         PullRequestEmptyState(
-                            title = "Only test files changed",
-                            detail = "Test files are hidden from this review.",
-                            actionLabel = "Show test files",
+                            title = tr("Only test files changed"),
+                            detail = tr("Test files are hidden from this review."),
+                            actionLabel = tr("Show test files"),
                             onAction = onShowAllFiles,
                         )
                     }
                     else -> {
                         PullRequestEmptyState(
-                            title = "Diff unavailable",
-                            detail = "Open this ${state.terminology.singular} on its provider to view the changes.",
+                            title = tr("Diff unavailable"),
+                            detail = tr("Open this ${state.terminology.singular} on its provider to view the changes."),
                         )
                     }
                 }
@@ -581,10 +583,11 @@ private fun DiffTopBanners(
     state: PullRequestFileDiffUiState,
     onReloadChanges: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     if (state.replacingDraftId != null) {
         Text(
-            text = "Select a current line, then choose \u201CMove draft to this line\u201D from its menu.",
+            text = tr("Select a current line, then choose \u201CMove draft to this line\u201D from its menu."),
             style = MaterialTheme.typography.bodySmall,
             color = colors.foregroundMuted,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -592,7 +595,7 @@ private fun DiffTopBanners(
     }
     if (state.viewedError != null) {
         Text(
-            text = state.viewedError,
+            text = tr.message(state.viewedError),
             style = MaterialTheme.typography.bodySmall,
             color = colors.danger,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -608,7 +611,7 @@ private fun DiffTopBanners(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "The branch changed. Reload before adding line comments.",
+                text = tr("The branch changed. Reload before adding line comments."),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foreground,
                 modifier = Modifier.weight(1f),
@@ -618,7 +621,7 @@ private fun DiffTopBanners(
                 modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
             ) {
                 Text(
-                    text = "Reload changes",
+                    text = tr("Reload changes"),
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.foreground,
                 )
@@ -635,6 +638,7 @@ private fun DiffFloatingToolbar(
     onOpenFilesSheet: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Surface(
         shape = RoundedCornerShape(50),
@@ -662,7 +666,7 @@ private fun DiffFloatingToolbar(
                     modifier = Modifier.heightIn(min = 40.dp),
                 ) {
                     Text(
-                        text = "Submit review \u00B7 $pendingReviewCount",
+                        text = tr("Submit review \u00B7 $pendingReviewCount"),
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }
@@ -670,7 +674,7 @@ private fun DiffFloatingToolbar(
             if (showFilesButton) {
                 PullRequestCircleButton(
                     icon = Icons.Rounded.Description,
-                    contentDescription = "Changed files",
+                    contentDescription = tr("Changed files"),
                     onClick = onOpenFilesSheet,
                 )
             }

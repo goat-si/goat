@@ -104,12 +104,19 @@ public enum ThreadAutomationMessageClassifier {
     ) -> String? {
         guard let taskID = taskID?.trimmingCharacters(in: .whitespacesAndNewlines), !taskID.isEmpty,
               let envID = environmentID?.trimmingCharacters(in: .whitespacesAndNewlines), !envID.isEmpty,
-              let envelope = try? store.snapshotSectionJSON(environmentID: envID, section: .scheduledTasks),
-              let data = envelope.payloadJSON.data(using: .utf8),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+              let envelope = try? store.snapshotSectionJSON(environmentID: envID, section: .scheduledTasks) else {
             return nil
         }
+        return scheduledTaskTitle(taskID: taskID, in: envelope.payloadJSON)
+    }
+
+    /// The Rust core keeps the tasks by their ID (`ScheduledTasksDomainState`), the host sends them as a list.
+    static func scheduledTaskTitle(taskID: String, in payloadJSON: String) -> String? {
+        guard let root = try? JSONSerialization.jsonObject(with: Data(payloadJSON.utf8)) as? [String: Any] else { return nil }
         let payload = (root["data"] as? [String: Any]) ?? root
+        if let row = (payload["tasks"] as? [String: Any])?[taskID] as? [String: Any] {
+            return (row["title"] as? String)?.trimmedNonEmpty
+        }
         let rows = (payload["scheduledTasks"] as? [[String: Any]])
             ?? (payload["tasks"] as? [[String: Any]])
             ?? (root["scheduledTasks"] as? [[String: Any]])
@@ -178,7 +185,7 @@ public enum ThreadAutomationMessageClassifier {
     /// and `[GOAT: ...]` internal delivery envelopes which keep their dedicated classifiers) into a left-aligned
     /// neutral recessed `ThreadInternalDeliveryPresentation` matching RN `renderMessageEntry.tsx:236-273`
     /// (`InternalSystemMessageRow` with `kind: "cross_thread"` — NEVER a right-aligned user bubble).
-    public static func classifyAgentDelivery(message: ThreadMessageItem) -> ThreadInternalDeliveryPresentation? {
+    public static func classifyAgentDelivery(message: ThreadMessageItem, senderBot: CrossThreadBot? = nil) -> ThreadInternalDeliveryPresentation? {
         guard message.inputAttribution == .agent,
               message.role == .system || message.role == .user else {
             return nil
@@ -200,7 +207,7 @@ public enum ThreadAutomationMessageClassifier {
             kind: .crossThread,
             summary: summary,
             body: effectiveBody
-        )
+        ).recorded(sender: message.senderThreadID, bot: senderBot)
     }
 
     /// Returns the lifted `ThreadFeedState.disclosure.expandedWorkRowIDs` key matching RN
@@ -530,7 +537,7 @@ public struct ThreadAutomationMessageRowView: View {
 
                 if hasCopyableText {
                     Button {
-                        copyToClipboard(presentation.body)
+                        copyToClipboard(InlineMarkScanner.strip(presentation.body))
                         (haptics ?? GoatHaptics.shared).selectionTick()
                         didCopy = true
                     } label: {

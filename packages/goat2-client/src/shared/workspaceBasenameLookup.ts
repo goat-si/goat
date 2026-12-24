@@ -1,4 +1,4 @@
-import { isAbsolutePath, isWindowsAbsolutePath, resolveWorkspaceFilePath } from "./path.ts";
+import { isAbsolutePath, isWindowsAbsolutePath } from "./path.ts";
 
 export const WORKSPACE_BASENAME_LOOKUP_LIMIT = 25;
 
@@ -117,51 +117,4 @@ function workspaceQualifiedPathMatches(
     if (direct.length > 0) return direct;
   }
   return matches(relativePath.replaceAll("\\", "/"), true);
-}
-
-/**
- * The absolute path of the one file a chat link names across project roots, or null when
- * no root has it or roots name different files. Agents cite paths relative to their repo.
- * Nested project roots list the same file more than once, which still names one file.
- */
-export function pickProjectLinkMatch(
-  relativePath: string,
-  searches: ReadonlyArray<{
-    readonly root: string;
-    readonly entries: ReadonlyArray<WorkspaceEntryCandidate>;
-  }>,
-): string | null {
-  const target = relativePath.trim();
-  const isBasename = needsWorkspaceBasenameLookup(target);
-  const folded = target.toLowerCase();
-  const isFoldedMatch = (entry: WorkspaceEntryCandidate) =>
-    entry.kind === "file" && basenameOfPath(entry.path).toLowerCase() === folded;
-  const matches = new Map<string, string>();
-  let rootHits = 0;
-  const addMatch = (path: string) => {
-    // Windows paths that differ only by case stay distinct: a directory can be case-sensitive.
-    const key = isWindowsAbsolutePath(path) ? path.replaceAll("/", "\\") : path;
-    if (!matches.has(key)) matches.set(key, path);
-  };
-  for (const { root, entries } of searches) {
-    if (isBasename) {
-      if (!entries.some(isFoldedMatch)) continue;
-      rootHits += 1;
-      const match = pickWorkspaceBasenameMatch(target, entries);
-      if (match !== null) addMatch(resolveWorkspaceFilePath(match, root));
-    } else {
-      for (const match of workspaceQualifiedPathMatches(target, root, entries)) {
-        addMatch(resolveWorkspaceFilePath(match, root));
-      }
-    }
-  }
-  if (isBasename && rootHits > 1) {
-    // A root's pick, or a root left ambiguous by case, can hide another file elsewhere.
-    for (const { root, entries } of searches) {
-      for (const entry of entries) {
-        if (isFoldedMatch(entry)) addMatch(resolveWorkspaceFilePath(entry.path, root));
-      }
-    }
-  }
-  return matches.size === 1 ? ([...matches.values()][0] ?? null) : null;
 }

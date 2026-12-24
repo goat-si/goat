@@ -74,7 +74,7 @@ pub struct StoredWebhookFilter {
     pub value: Option<serde_json::Value>,
 }
 
-/// A routine's ingress path. It carries the URL token, so `Debug` never shows it.
+/// A routine's ingress path or public address. It carries the URL token, so `Debug` never shows it.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct WebhookPath(pub String);
 
@@ -97,6 +97,16 @@ pub trait WebhookEndpointSync: Send + Sync {
         task: Option<&TaskRecord>,
         new_secret: Option<&str>,
     ) -> Result<(), String>;
+
+    /// The address a relay serves for the routine, URL token included, when there is one.
+    fn public_address(&self, _task: &TaskRecord) -> Option<WebhookPath> {
+        None
+    }
+
+    /// The signing secret of a routine's endpoint, to take it out of what its own sender wrote.
+    fn signing_secret(&self, _task_id: &str) -> Option<super::webhook_scrub::WebhookSecret> {
+        None
+    }
 
     /// Queue an owner-made request (test or replay) for the scheduler's webhook intake.
     fn enqueue(

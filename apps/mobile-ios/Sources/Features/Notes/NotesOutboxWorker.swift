@@ -50,6 +50,8 @@ public final class NotesDeliveryCoordinator {
 
     func isDelivering(_ key: NoteDeliveryKey) -> Bool { held.contains(key) }
 
+    func isDeliveringAny(environmentID: String) -> Bool { held.contains { $0.environmentID == environmentID } }
+
     func tryAcquire(_ key: NoteDeliveryKey) -> Bool { held.insert(key).inserted }
 
     func acquire(_ key: NoteDeliveryKey) async {
@@ -208,6 +210,7 @@ public final class NotesOutboxWorker {
     private func drain(environmentID: String, requestedPaths: Set<String>) async {
         failures = failures.filter { $0.key.environmentID != environmentID }
         hubFailures[environmentID] = nil
+        releaseAbandonedSends(environmentID: environmentID)
         var attempted = Set<String>()
         while nextDraft(environmentID: environmentID, requestedPaths: requestedPaths, attempted: attempted) != nil {
             guard await canSend(environmentID: environmentID) else { return }
@@ -220,6 +223,24 @@ public final class NotesOutboxWorker {
             if hasNewerEdit { attempted.remove(draft.path) }
             coordinator.notify(key, outcome: outcome)
             coordinator.release(key)
+        }
+    }
+
+    /// A row is in flight only while somebody holds its note. Any other mark belongs to a request that ended without
+    /// settling, and would keep the note "still syncing" (RN \`outbox-controller.ts:162-168\`).
+    private func releaseAbandonedSends(environmentID: String) {
+        do {
+            let sent = try outbox.list(environmentID: environmentID).filter(\.inFlight)
+            guard !sent.isEmpty else { return }
+            guard coordinator.isDeliveringAny(environmentID: environmentID) else {
+                try outbox.releaseHostInFlight(environmentID: environmentID)
+                return
+            }
+            for draft in sent where !coordinator.isDelivering(NoteDeliveryKey(environmentID: environmentID, path: draft.path)) {
+                try outbox.releaseInFlight(environmentID: environmentID, path: draft.path)
+            }
+        } catch {
+            hubFailures[environmentID] = error.localizedDescription
         }
     }
 
@@ -286,9 +307,7 @@ public final class NotesOutboxWorker {
                 return (.conflict(current), false)
             }
         } catch {
-            if !isRevoked(key.environmentID) {
-                _ = try? outbox.releaseInFlight(environmentID: key.environmentID, path: key.path, sentUpdatedAtMs: sent.localUpdatedAtMs)
-            }
+            _ = try? outbox.releaseInFlight(environmentID: key.environmentID, path: key.path, sentUpdatedAtMs: sent.localUpdatedAtMs)
             return (.failed(error.localizedDescription), false)
         }
     }

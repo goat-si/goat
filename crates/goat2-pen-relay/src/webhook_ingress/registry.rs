@@ -1,266 +1,434 @@
-//! The relay's public webhook registration table: one [`Registration`] per opaque token, fenced by a monotonic
-//! `hub_epoch`, the account's hosted-webhook entitlement and the Hub nodes' Ed25519 keys.
+//! The relay's public webhook routes: which Hub node serves which token, fenced by a monotonic hub epoch.
 //!
-//! - A registration replaces the one held for its webhook only with a strictly higher epoch, for the same account
-//!   and the same Hub node, and never while the binding is in the ingress hold (a token rotation is a new
-//!   registration at a higher epoch: the old token stops resolving at once). Moving a webhook to another node only
-//!   goes through the signed lease-revoke and bind-update path below.
-//! - An Auto-Hub move goes `Active` -> `Migrating` (the old Hub's signed lease-revoked proof, or the relay's own
-//!   expired-epoch fence when the old Hub is gone) -> `Active` at `old + 1` on the new node (a bind update signed by
-//!   the new node). The edge answers `503` + `Retry-After` while `Migrating`.
-//! - [`RegistrationTable::binding`] is what a new Hub's boot recovery asks before it promotes or rolls back a
-//!   quarantined transfer.
+//! - Every change is made as a [Caller]: the node and account of an authenticated, entitled uplink. A route belongs to
+//!   its account, so another account can neither see nor change it, and only the bound Hub registers, holds, releases or
+//!   revokes it.
+//! - A registration replaces the route's record only at a higher epoch, and never during a move. Sending the same record
+//!   again is accepted, since Hubs register again after every reconnect.
+//! - A move goes Active -> Migrating (the bound Hub's own signed lease-revoked proof, naming the target) -> Active at
+//!   epoch + 1 on that target (its signed bind update). The bound Hub can release the hold instead; both happen under
+//!   one lock, so exactly one of them wins.
+//! - The table is saved before a change takes effect, so epochs and moves survive a restart. A token is kept only as its
+//!   SHA-256: the file can not be used to call a webhook.
 
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
 
 use base64::Engine as _;
 use ed25519_dalek::{Signature, VerifyingKey};
+use goat2_pen_proto::webhook::{
+    BindUpdate, LeaseRevoked, MAX_UPLINK_BODY_BYTES, Refusal, Registration, valid_id,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
-use super::wire::{BindUpdate, LeaseRevoked, Registration};
+/// Routes one account may hold on a relay.
+pub const MAX_ROUTES_PER_ACCOUNT: usize = 256;
+/// Routes a relay holds in all.
+pub const MAX_ROUTES: usize = 65_536;
+const STATE_VERSION: u32 = 1;
 
-/// Whether an account may host webhooks on this relay (the entitlement check P3-C's policy answers).
-pub trait WebhookEntitlements: Send + Sync {
-    fn hosted_webhooks_allowed(&self, account_id: &str) -> bool;
+/// Who asks for a change: what the relay verified about the uplink, never what a message claims.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Caller {
+    pub node_id: String,
+    pub account_id: String,
+    /// The Ed25519 key that answered the uplink's challenge. The node id is derived from it.
+    pub sign_pub: [u8; 32],
 }
 
-/// The Ed25519 public key of a Hub node, by node id (from the node's verified identity).
-pub trait NodeKeys: Send + Sync {
-    fn ed25519_public(&self, node_id: &str) -> Option<[u8; 32]>;
-}
-
-/// Ingress state of one binding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BindingState {
+/// Where a route stands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "s", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RouteState {
     Active,
-    /// Ingress hold during an Auto-Hub move.
-    Migrating,
+    /// Held for a move to this node; senders get a retryable 503.
+    Migrating {
+        to: String,
+    },
 }
 
-/// What [`RegistrationTable::binding`] reports for one webhook.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One route as the relay keeps it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Route {
+    pub account_id: String,
+    pub webhook_id: String,
+    pub hub_node_id: String,
+    pub hub_epoch: u64,
+    /// The Host a request must carry.
+    pub host: String,
+    pub token_sha256: String,
+    pub max_body_bytes: u32,
+    pub portable: bool,
+    pub bearer_opt_in: bool,
+    pub state: RouteState,
+}
+
+impl std::fmt::Debug for Route {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Route")
+            .field("account_id", &self.account_id)
+            .field("webhook_id", &self.webhook_id)
+            .field("hub_node_id", &self.hub_node_id)
+            .field("hub_epoch", &self.hub_epoch)
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a Hub of the route's account may learn about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BindingView {
     pub hub_epoch: u64,
     pub hub_node_id: String,
-    pub state: BindingState,
+    pub migrating: bool,
 }
 
-/// Why a registration change was refused. Value-free.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RegisterError {
-    Invalid(&'static str),
-    NotEntitled,
-    StaleEpoch,
-    TokenInUse,
-    UnknownWebhook,
-    BadSignature,
-    NotMigrating,
-    WrongNode,
-    WrongAccount,
-    Migrating,
-}
+type Key = (String, String);
 
-#[derive(Debug, Clone)]
-pub(super) struct Entry {
-    pub(super) registration: Registration,
-    pub(super) state: BindingState,
-}
-
-#[derive(Default)]
-struct Table {
-    by_token: HashMap<String, Arc<Entry>>,
-    token_of: HashMap<String, String>,
-}
-
-/// The registration table. Cheap to clone; every clone sees the same table.
 #[derive(Clone, Default)]
-pub struct RegistrationTable {
-    inner: Arc<RwLock<Table>>,
+struct Table {
+    routes: HashMap<Key, Arc<Route>>,
+    by_token: HashMap<String, Key>,
 }
 
-fn verify(keys: &dyn NodeKeys, node_id: &str, msg: &[u8], sig: &str) -> Result<(), RegisterError> {
-    let key = keys
-        .ed25519_public(node_id)
-        .ok_or(RegisterError::BadSignature)?;
-    let key = VerifyingKey::from_bytes(&key).map_err(|_| RegisterError::BadSignature)?;
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StateFile {
+    version: u32,
+    routes: Vec<Route>,
+}
+
+struct Inner {
+    /// Readers take the whole table and never wait for a save.
+    current: RwLock<Arc<Table>>,
+    /// Held across one change and its save.
+    writer: Mutex<()>,
+    file: Option<PathBuf>,
+}
+
+/// The route table. Cheap to clone; every clone sees the same routes.
+#[derive(Clone)]
+pub struct RouteTable(Arc<Inner>);
+
+fn token_hash(token: &str) -> String {
+    hex::encode(Sha256::digest(token.as_bytes()))
+}
+
+fn verify(caller: &Caller, message: &[u8], sig: &str) -> Result<(), Refusal> {
+    let bad = Refusal::BadSignature;
+    let key = VerifyingKey::from_bytes(&caller.sign_pub).map_err(|_| bad)?;
     let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(sig)
-        .map_err(|_| RegisterError::BadSignature)?;
-    let sig = Signature::from_slice(&raw).map_err(|_| RegisterError::BadSignature)?;
-    key.verify_strict(msg, &sig)
-        .map_err(|_| RegisterError::BadSignature)
+        .map_err(|_| bad)?;
+    let sig = Signature::from_slice(&raw).map_err(|_| bad)?;
+    key.verify_strict(message, &sig).map_err(|_| bad)
 }
 
-impl RegistrationTable {
-    pub fn new() -> Self {
-        Self::default()
+impl RouteTable {
+    /// Routes in memory only (tests).
+    pub fn in_memory() -> Self {
+        Self::with(Table::default(), None)
     }
 
-    /// Add or replace the registration of `registration.webhook_id`. The new epoch must be higher than the one
-    /// held for that webhook, the account entitled, and the token not used by another webhook.
+    /// The routes saved in file, which need not exist yet. A file that can not be read stops the relay: starting
+    /// without it would forget the epochs that fence old Hubs.
+    pub fn open(file: &Path) -> io::Result<Self> {
+        let bytes = match std::fs::read(file) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let table = Self::with(Table::default(), Some(file.to_owned()));
+                // Shows a folder that can not be written now, and not at the first registration.
+                save(file, &Table::default())?;
+                return Ok(table);
+            }
+            Err(e) => return Err(e),
+        };
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "not a webhook state file");
+        let state: StateFile = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        if state.version != STATE_VERSION {
+            return Err(invalid());
+        }
+        let mut table = Table::default();
+        for route in state.routes {
+            let key = (route.account_id.clone(), route.webhook_id.clone());
+            if table
+                .by_token
+                .insert(route.token_sha256.clone(), key.clone())
+                .is_some()
+                || table.routes.insert(key, Arc::new(route)).is_some()
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(Self::with(table, Some(file.to_owned())))
+    }
+
+    fn with(table: Table, file: Option<PathBuf>) -> Self {
+        RouteTable(Arc::new(Inner {
+            current: RwLock::new(Arc::new(table)),
+            writer: Mutex::new(()),
+            file,
+        }))
+    }
+
+    fn table(&self) -> Arc<Table> {
+        Arc::clone(&self.0.current.read().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    /// Make one change. It takes effect only once it is saved. Blocking: call it off the async workers.
+    fn change(&self, f: impl FnOnce(&mut Table) -> Result<bool, Refusal>) -> Result<(), Refusal> {
+        let _writer = self.0.writer.lock().unwrap_or_else(|p| p.into_inner());
+        let mut next = (*self.table()).clone();
+        if !f(&mut next)? {
+            return Ok(());
+        }
+        if let Some(file) = &self.0.file {
+            save(file, &next).map_err(|_| Refusal::Storage)?;
+        }
+        *self.0.current.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(next);
+        Ok(())
+    }
+
+    /// Add or renew the caller's route. public_host is the host of routes without a custom domain.
     pub fn register(
         &self,
-        registration: Registration,
-        entitlements: &dyn WebhookEntitlements,
-    ) -> Result<(), RegisterError> {
-        registration.validate().map_err(RegisterError::Invalid)?;
-        if !entitlements.hosted_webhooks_allowed(&registration.account_id) {
-            return Err(RegisterError::NotEntitled);
+        caller: &Caller,
+        registration: &Registration,
+        public_host: &str,
+    ) -> Result<(), Refusal> {
+        registration.validate().map_err(|_| Refusal::Invalid)?;
+        if registration.account_id != caller.account_id {
+            return Err(Refusal::WrongAccount);
         }
-        let mut table = self.inner.write().unwrap_or_else(|p| p.into_inner());
-        if let Some(other) = table.by_token.get(&registration.opaque_token)
-            && other.registration.webhook_id != registration.webhook_id
+        if registration.hub_node_id != caller.node_id {
+            return Err(Refusal::WrongNode);
+        }
+        if registration.verified_custom_domain_host.is_none()
+            && registration.normalized_host != public_host
         {
-            return Err(RegisterError::TokenInUse);
+            return Err(Refusal::Invalid);
         }
-        if let Some(old_token) = table.token_of.get(&registration.webhook_id).cloned() {
-            if let Some(held) = table.by_token.get(&old_token) {
-                if held.registration.account_id != registration.account_id {
-                    return Err(RegisterError::WrongAccount);
+        if registration.max_body_bytes > MAX_UPLINK_BODY_BYTES {
+            return Err(Refusal::BodyCap);
+        }
+        let route = Route {
+            account_id: caller.account_id.clone(),
+            webhook_id: registration.webhook_id.clone(),
+            hub_node_id: caller.node_id.clone(),
+            hub_epoch: registration.hub_epoch,
+            host: registration.normalized_host.clone(),
+            token_sha256: token_hash(&registration.opaque_token),
+            max_body_bytes: registration.max_body_bytes,
+            portable: registration.portable,
+            bearer_opt_in: registration.hosted_relay_bearer_opt_in,
+            state: RouteState::Active,
+        };
+        let key = (route.account_id.clone(), route.webhook_id.clone());
+        self.change(|table| {
+            if table
+                .by_token
+                .get(&route.token_sha256)
+                .is_some_and(|holder| *holder != key)
+            {
+                return Err(Refusal::TokenInUse);
+            }
+            match table.routes.get(&key) {
+                Some(held) => {
+                    if held.hub_node_id != route.hub_node_id {
+                        return Err(Refusal::WrongNode);
+                    }
+                    if held.state != RouteState::Active {
+                        return Err(Refusal::Migrating);
+                    }
+                    if **held == route {
+                        return Ok(false);
+                    }
+                    if route.hub_epoch <= held.hub_epoch {
+                        return Err(Refusal::StaleEpoch);
+                    }
+                    let old = held.token_sha256.clone();
+                    table.by_token.remove(&old);
                 }
-                if held.registration.hub_node_id != registration.hub_node_id {
-                    return Err(RegisterError::WrongNode);
-                }
-                if held.state == BindingState::Migrating {
-                    return Err(RegisterError::Migrating);
-                }
-                if registration.hub_epoch <= held.registration.hub_epoch {
-                    return Err(RegisterError::StaleEpoch);
+                None => {
+                    let held = table.routes.keys().filter(|(a, _)| *a == key.0).count();
+                    if held >= MAX_ROUTES_PER_ACCOUNT || table.routes.len() >= MAX_ROUTES {
+                        return Err(Refusal::TooManyRoutes);
+                    }
                 }
             }
-            table.by_token.remove(&old_token);
-        }
-        table.token_of.insert(
-            registration.webhook_id.clone(),
-            registration.opaque_token.clone(),
-        );
-        table.by_token.insert(
-            registration.opaque_token.clone(),
-            Arc::new(Entry {
-                registration,
-                state: BindingState::Active,
-            }),
-        );
-        Ok(())
-    }
-
-    /// Drop a webhook's registration (its token stops resolving).
-    pub fn remove(&self, webhook_id: &str) -> bool {
-        let mut table = self.inner.write().unwrap_or_else(|p| p.into_inner());
-        match table.token_of.remove(webhook_id) {
-            Some(token) => table.by_token.remove(&token).is_some(),
-            None => false,
-        }
-    }
-
-    pub(super) fn lookup(&self, token: &str) -> Option<Arc<Entry>> {
-        let table = self.inner.read().unwrap_or_else(|p| p.into_inner());
-        table.by_token.get(token).cloned()
-    }
-
-    /// The binding a webhook has now: what boot recovery of a quarantined transfer asks first.
-    pub fn binding(&self, webhook_id: &str) -> Option<BindingView> {
-        let table = self.inner.read().unwrap_or_else(|p| p.into_inner());
-        let entry = table.by_token.get(table.token_of.get(webhook_id)?)?;
-        Some(BindingView {
-            hub_epoch: entry.registration.hub_epoch,
-            hub_node_id: entry.registration.hub_node_id.clone(),
-            state: entry.state,
+            table
+                .by_token
+                .insert(route.token_sha256.clone(), key.clone());
+            table.routes.insert(key, Arc::new(route));
+            Ok(true)
         })
     }
 
-    fn update(
+    /// Change the state of a route the caller's node serves at epoch.
+    fn change_own(
         &self,
+        caller: &Caller,
         webhook_id: &str,
-        f: impl FnOnce(&Entry) -> Result<Entry, RegisterError>,
-    ) -> Result<(), RegisterError> {
-        let mut table = self.inner.write().unwrap_or_else(|p| p.into_inner());
-        let token = table
-            .token_of
-            .get(webhook_id)
-            .cloned()
-            .ok_or(RegisterError::UnknownWebhook)?;
-        let entry = table
-            .by_token
-            .get(&token)
-            .cloned()
-            .ok_or(RegisterError::UnknownWebhook)?;
-        let next = f(&entry)?;
-        table.by_token.insert(token, Arc::new(next));
-        Ok(())
+        epoch: u64,
+        f: impl FnOnce(&Route) -> Result<Option<Route>, Refusal>,
+    ) -> Result<(), Refusal> {
+        let key = (caller.account_id.clone(), webhook_id.to_owned());
+        self.change(|table| {
+            let held = table.routes.get(&key).ok_or(Refusal::WrongNode)?;
+            if held.hub_node_id != caller.node_id {
+                return Err(Refusal::WrongNode);
+            }
+            if held.hub_epoch != epoch {
+                return Err(Refusal::StaleEpoch);
+            }
+            match f(held)? {
+                Some(next) if next == **held => return Ok(false),
+                Some(next) => {
+                    table.routes.insert(key, Arc::new(next));
+                }
+                None => {
+                    let token = held.token_sha256.clone();
+                    table.by_token.remove(&token);
+                    table.routes.remove(&key);
+                }
+            }
+            Ok(true)
+        })
     }
 
-    /// Step 1 of a move: the old Hub's signed lease-revoked proof for the epoch it holds puts the binding into
-    /// the ingress hold.
-    pub fn revoke_lease(
+    /// Step 1 of a move: the bound Hub gives up its lease for target. Repeating it for the same target is accepted.
+    pub fn hold(
         &self,
+        caller: &Caller,
         webhook_id: &str,
+        target_node_id: &str,
         proof: &LeaseRevoked,
-        keys: &dyn NodeKeys,
-    ) -> Result<(), RegisterError> {
-        self.update(webhook_id, |entry| {
-            let reg = &entry.registration;
-            if proof.node_id != reg.hub_node_id {
-                return Err(RegisterError::WrongNode);
+    ) -> Result<(), Refusal> {
+        if !valid_id(target_node_id) || target_node_id == caller.node_id {
+            return Err(Refusal::Invalid);
+        }
+        if proof.node_id != caller.node_id {
+            return Err(Refusal::WrongNode);
+        }
+        verify(caller, &proof.signing_bytes(), &proof.sig)?;
+        self.change_own(caller, webhook_id, proof.hub_epoch, |held| {
+            if !held.portable {
+                return Err(Refusal::WrongNode);
             }
-            if proof.hub_epoch != reg.hub_epoch {
-                return Err(RegisterError::StaleEpoch);
+            match &held.state {
+                RouteState::Migrating { to } if to != target_node_id => Err(Refusal::Migrating),
+                _ => Ok(Some(Route {
+                    state: RouteState::Migrating {
+                        to: target_node_id.to_owned(),
+                    },
+                    ..held.clone()
+                })),
             }
-            verify(keys, &proof.node_id, &proof.signing_bytes(), &proof.sig)?;
-            Ok(Entry {
-                registration: reg.clone(),
-                state: BindingState::Migrating,
-            })
         })
     }
 
-    /// The relay's own fence when the old Hub is gone and cannot sign: the epoch it held is expired and the
-    /// binding holds ingress until a new Hub binds at a higher epoch. Who may call this (lease TTL, owner
-    /// action) is the relay policy's decision.
-    pub fn fence_expired_epoch(&self, webhook_id: &str, epoch: u64) -> Result<(), RegisterError> {
-        self.update(webhook_id, |entry| {
-            if entry.registration.hub_epoch != epoch {
-                return Err(RegisterError::StaleEpoch);
-            }
-            Ok(Entry {
-                registration: entry.registration.clone(),
-                state: BindingState::Migrating,
-            })
+    /// Give a move up: the bound Hub takes its route back at the same epoch. Accepted when nothing is held.
+    pub fn release(&self, caller: &Caller, webhook_id: &str, epoch: u64) -> Result<(), Refusal> {
+        self.change_own(caller, webhook_id, epoch, |held| {
+            Ok(Some(Route {
+                state: RouteState::Active,
+                ..held.clone()
+            }))
         })
     }
 
-    /// Step 3 of a move: a bind update signed by the new Hub at exactly `held + 1` re-activates the binding on
-    /// that node. Only a binding in the ingress hold may move; a portable flag is required to move to another
-    /// node (a pinned webhook only ever re-binds on its own node).
-    pub fn apply_bind_update(
-        &self,
-        update: &BindUpdate,
-        keys: &dyn NodeKeys,
-    ) -> Result<(), RegisterError> {
-        self.update(&update.webhook_id, |entry| {
-            let reg = &entry.registration;
-            if entry.state != BindingState::Migrating {
-                return Err(RegisterError::NotMigrating);
-            }
-            if update.hub_epoch != reg.hub_epoch.saturating_add(1) {
-                return Err(RegisterError::StaleEpoch);
-            }
-            if update.hub_node_id != reg.hub_node_id && !reg.portable {
-                return Err(RegisterError::WrongNode);
-            }
-            verify(
-                keys,
-                &update.hub_node_id,
-                &update.signing_bytes(),
-                &update.sig,
-            )?;
-            let mut next = reg.clone();
-            next.hub_epoch = update.hub_epoch;
-            next.hub_node_id = update.hub_node_id.clone();
-            Ok(Entry {
-                registration: next,
-                state: BindingState::Active,
-            })
+    /// Drop the caller's route. A route in a move is not dropped: its target may be about to bind.
+    pub fn revoke(&self, caller: &Caller, webhook_id: &str, epoch: u64) -> Result<(), Refusal> {
+        self.change_own(caller, webhook_id, epoch, |held| match held.state {
+            RouteState::Active => Ok(None),
+            RouteState::Migrating { .. } => Err(Refusal::Migrating),
         })
     }
+
+    /// Step 2 of a move: the target named in the hold binds at exactly epoch + 1.
+    pub fn publish_bind_update(&self, caller: &Caller, update: &BindUpdate) -> Result<(), Refusal> {
+        if update.hub_node_id != caller.node_id {
+            return Err(Refusal::WrongNode);
+        }
+        verify(caller, &update.signing_bytes(), &update.sig)?;
+        let key = (caller.account_id.clone(), update.webhook_id.clone());
+        self.change(|table| {
+            let held = table.routes.get(&key).ok_or(Refusal::WrongNode)?;
+            // The answer to an earlier try was lost: the move is done.
+            if held.hub_node_id == caller.node_id
+                && held.hub_epoch == update.hub_epoch
+                && held.state == RouteState::Active
+            {
+                return Ok(false);
+            }
+            let RouteState::Migrating { to } = &held.state else {
+                return Err(Refusal::NotMigrating);
+            };
+            if *to != caller.node_id {
+                return Err(Refusal::WrongNode);
+            }
+            if Some(update.hub_epoch) != held.hub_epoch.checked_add(1) {
+                return Err(Refusal::StaleEpoch);
+            }
+            let next = Route {
+                hub_node_id: caller.node_id.clone(),
+                hub_epoch: update.hub_epoch,
+                state: RouteState::Active,
+                ..(**held).clone()
+            };
+            table.routes.insert(key, Arc::new(next));
+            Ok(true)
+        })
+    }
+
+    /// The binding of a route of the caller's account; None for any other id.
+    pub fn binding(&self, caller: &Caller, webhook_id: &str) -> Option<BindingView> {
+        let key = (caller.account_id.clone(), webhook_id.to_owned());
+        let table = self.table();
+        let route = table.routes.get(&key)?;
+        Some(BindingView {
+            hub_epoch: route.hub_epoch,
+            hub_node_id: route.hub_node_id.clone(),
+            migrating: route.state != RouteState::Active,
+        })
+    }
+
+    /// The route a sender's token names.
+    pub fn lookup(&self, token: &str) -> Option<Arc<Route>> {
+        let table = self.table();
+        table
+            .routes
+            .get(table.by_token.get(&token_hash(token))?)
+            .cloned()
+    }
+}
+
+/// Replace the state file as a whole, readable by this user alone.
+fn save(file: &Path, table: &Table) -> io::Result<()> {
+    use std::io::Write as _;
+    let mut routes: Vec<Route> = table.routes.values().map(|r| (**r).clone()).collect();
+    routes.sort_by(|a, b| (&a.account_id, &a.webhook_id).cmp(&(&b.account_id, &b.webhook_id)));
+    let bytes = serde_json::to_vec(&StateFile {
+        version: STATE_VERSION,
+        routes,
+    })?;
+    let mut name = file.file_name().unwrap_or_default().to_owned();
+    name.push(".new");
+    let next = file.with_file_name(name);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut out = options.open(&next)?;
+    out.write_all(&bytes)?;
+    out.sync_all()?;
+    drop(out);
+    std::fs::rename(&next, file)
 }

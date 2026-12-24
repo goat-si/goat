@@ -190,7 +190,7 @@ test("B6 Page.fileChooserOpened: top-level arm/click, frame confinement, OOPIF d
   chooserFrameId = "rogue-subframe";
   const crossFrame = await uploadViaFileChooserIntercept(session, 42, ["/tmp/a.txt"], {
     tabId: "t-fc",
-    deadlineAt: Date.now() + 25,
+    deadlineAt: performance.now() + 25,
   });
   assert.equal(crossFrame, "unknown_after_effect");
   assert.equal(mainCalls.some((c) => c.method === "DOM.setFileInputFiles"), false);
@@ -216,7 +216,7 @@ test("B6 Page.fileChooserOpened: top-level arm/click, frame confinement, OOPIF d
   fireChooser = false;
   const timedOut = await uploadViaFileChooserIntercept(session, 42, ["/tmp/a.txt"], {
     tabId: "t-fc",
-    deadlineAt: Date.now() + 25,
+    deadlineAt: performance.now() + 25,
   });
   assert.equal(timedOut, "unknown_after_effect");
   assert.equal(listeners.size, 0);

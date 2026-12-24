@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b22_list_arrange_title">Organiser les fils</string>
+    <string name="b22_list_arrange_hint">Faites glisser les fils épinglés pour les ordonner</string>
+    <string name="b22_list_arrange_pinned">Épinglés</string>
+    <string name="b22_list_arrange_not_pinned">Non épinglés</string>
+    <string name="b22_list_arrange_empty">Épinglez un fil pour l\'organiser ici.</string>
+    <string name="b22_list_arrange_failed">Impossible d\'organiser les fils</string>
+    <string name="b22_list_try_again">Réessayez.</string>
+    <string name="b22_list_reorder_thread">Réordonner %1$s</string>
+    <string name="b22_list_pin_thread">Épingler %1$s</string>
+    <string name="b22_list_unpin_thread">Désépingler %1$s</string>
+    <string name="b22_list_move_up">Monter</string>
+    <string name="b22_list_move_down">Descendre</string>
+    <string name="b22_list_untitled_thread">Fil sans titre</string>
+    <string name="b22_list_move_to_group">Déplacer vers un groupe</string>
+    <string name="b22_list_new_group_with_thread">Nouveau groupe avec ce fil</string>
+    <string name="b22_list_remove_from_group">Retirer de %1$s</string>
+    <string name="b22_list_remove_from_untitled_group">Retirer du groupe</string>
+    <string name="b22_list_untitled_group">Groupe de fils</string>
+    <string name="b22_list_groups_on_machine">Groupes de fils · %1$s</string>
+    <string name="b22_list_status_approval">Approbation requise</string>
+    <string name="b22_list_status_input">Réponse requise</string>
+    <string name="b22_list_status_request">Votre avis est requis</string>
+    <string name="b22_list_status_working">En cours</string>
+    <string name="b22_list_status_waiting">En attente</string>
+    <string name="b22_list_status_failed">Échec</string>
+    <string name="b22_list_status_limited">Limite d\'utilisation</string>
+    <string name="b22_list_status_ready">Inactif</string>
+    <string name="b22_list_search_unavailable">Aucune réponse de %1$s. Les résultats peuvent être incomplets.</string>
+    <string name="b22_list_search_more_hosts">%1$s et %2$d de plus</string>
+    <string name="b22_list_create">Créer</string>
+    <string name="b22_list_group_title">Nom du groupe</string>
+    <string name="b22_list_arrange_read_only">Ce téléphone peut seulement consulter un des fils épinglés.</string>
+</resources>

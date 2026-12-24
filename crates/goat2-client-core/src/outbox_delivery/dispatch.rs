@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/outbox.ts
 //! Per-thread FIFO dispatch, socket-generation reconnect reconciliation, ack, and retry transitions
 //! for [`OutboxDeliveryEngine`].
 

@@ -25,6 +25,7 @@ import {
 } from "../appearanceFonts";
 import {
   __resetAppearanceHostSyncForTests,
+  applyShownPalette,
   connectAppearanceHost,
   getAppearancePaletteState,
   registerAppearanceDomHooks,
@@ -35,7 +36,6 @@ import {
   CUSTOM_THEMES_STORAGE_KEY,
   __resetThemePaletteForTests,
   applyDarkBrightness,
-  applyThemePaletteToDom,
 } from "../appearanceThemeImport.ts";
 import { DARK_BRIGHTNESS_KEY, __resetDarkBrightnessForTests, reloadDarkBrightness, subscribeDarkBrightness } from "./useDarkBrightness.ts";
 import { ENVIRONMENT_THEME_STORAGE_KEY } from "../appearanceBootCache.ts";
@@ -193,13 +193,7 @@ export function applyAppearanceDom(): void {
     root.removeAttribute("data-reduced-motion");
   }
 
-  const paletteState = getAppearancePaletteState();
-  applyThemePaletteToDom(
-    paletteState.activePaletteId,
-    getRenderedAppearance(),
-    paletteState.customThemes,
-    paletteState.environmentTheme,
-  );
+  applyShownPalette(getRenderedAppearance());
 }
 
 registerAppearanceDomHooks({ applyDom: applyAppearanceDom });

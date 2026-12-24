@@ -15,9 +15,10 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use goat2_host_kit::coalesce::BlockingCoalescer;
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
@@ -72,6 +73,42 @@ pub(super) const GIT_OUTPUT_MAX: usize = 16 * 1024 * 1024;
 /// How long a git child may run (v1 `timeoutMs: 10_000`).
 const GIT_TIMEOUT: Duration = Duration::from_secs(10);
 
+thread_local! {
+    /// When all git reads of the work on this thread must be over ([with_git_deadline]).
+    static GIT_DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `work` (blocking, on this thread) with one limit over all its git reads: each still has
+/// its own, and none runs past `limit` from now.
+pub(super) fn with_git_deadline<T>(limit: Duration, work: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Instant>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            GIT_DEADLINE.set(self.0);
+        }
+    }
+    let _restore = Restore(GIT_DEADLINE.replace(Some(Instant::now() + limit)));
+    work()
+}
+
+/// One git read's limit under `workdir`: longer when every file is read across the WSL bridge.
+fn git_timeout(workdir: Option<&Path>) -> Duration {
+    if workdir.is_some_and(goat2_host_kit::wsl::slow_git_path) {
+        goat2_host_kit::wsl::CROSS_MOUNT_GIT_TIMEOUT
+    } else {
+        GIT_TIMEOUT
+    }
+}
+
+/// Why a git read gave no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadFailure {
+    /// It ran past its limit and was stopped.
+    TimedOut,
+    /// It could not run, printed too much or was ended by a signal.
+    Failed,
+}
+
 /// Shared by metadata queries, check-ignore and the isolated status read. Never inherit
 /// another repository, injected command-line config or an external diff from the host.
 pub(super) fn read_command(workdir: &Path) -> std::process::Command {
@@ -107,6 +144,8 @@ pub(super) fn read_command(workdir: &Path) -> std::process::Command {
         .env("GIT_TERMINAL_PROMPT", "0")
         .args(["--no-pager", "--no-optional-locks"])
         .args(["-c", "core.fsmonitor=false", "-c", hooks])
+        // Never a repository laid out in the folder itself, which a sandboxed program can make.
+        .args(["-c", "safe.bareRepository=explicit"])
         .args(["-c", "core.sshCommand=", "-c", "protocol.ext.allow=never"])
         .args(["-c", "core.pager=cat", "-c", "diff.external="]);
     command
@@ -120,11 +159,28 @@ pub(super) fn run_git(
     run_read(read_command(workdir).args(args), stdin)
 }
 
-/// Bound all reads to 10 s and 16 MiB. No retry with a less restrictive command.
+/// Bound all reads to [git_timeout] and 16 MiB. No retry with a less restrictive command.
 pub(super) fn run_read(
     command: &mut std::process::Command,
     stdin: Option<Vec<u8>>,
 ) -> Option<(i32, Vec<u8>)> {
+    let limit = git_timeout(command.get_current_dir());
+    run_read_within(command, stdin, limit).ok()
+}
+
+/// [run_read] with its own limit, telling a read that ran out of time from one that failed.
+pub(super) fn run_read_within(
+    command: &mut std::process::Command,
+    stdin: Option<Vec<u8>>,
+    limit: Duration,
+) -> Result<(i32, Vec<u8>), ReadFailure> {
+    let limit = GIT_DEADLINE.get().map_or(limit, |end| {
+        limit.min(end.saturating_duration_since(Instant::now()))
+    });
+    if limit.is_zero() {
+        return Err(ReadFailure::TimedOut);
+    }
+    let failed = || ReadFailure::Failed;
     use std::io::{Read, Write};
     use std::process::Stdio;
     command
@@ -135,16 +191,19 @@ pub(super) fn run_read(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    #[cfg(test)]
+    super::git_probe::starting(command);
     // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard); the stdin
     // writer and the reads run outside it.
-    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()).ok()?;
+    let mut child =
+        goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()).map_err(|_| failed())?;
     let writer = match (stdin, child.stdin.take()) {
         (Some(input), Some(mut pipe)) => Some(std::thread::spawn(move || {
             let _ = pipe.write_all(&input);
         })),
         _ => None,
     };
-    let mut stdout = child.stdout.take()?;
+    let mut stdout = child.stdout.take().ok_or_else(failed)?;
     let reader = std::thread::spawn(move || {
         let mut out = Vec::new();
         let mut buf = [0u8; 64 * 1024];
@@ -157,21 +216,24 @@ pub(super) fn run_read(
         }
     });
     let started = Instant::now();
+    let mut timed_out = false;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
-            Ok(None) if started.elapsed() < GIT_TIMEOUT && !reader.is_finished() => {
+            Ok(None) if started.elapsed() < limit && !reader.is_finished() => {
                 std::thread::sleep(Duration::from_millis(2))
             }
             Ok(None) if reader.is_finished() => {
                 // Output closed (or over the cap): give the process a moment to exit, then stop it.
                 std::thread::sleep(Duration::from_millis(2));
-                if started.elapsed() >= GIT_TIMEOUT {
+                if started.elapsed() >= limit {
+                    timed_out = true;
                     let _ = child.kill();
                     break None;
                 }
             }
-            _ => {
+            other => {
+                timed_out = other.is_ok();
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
@@ -182,14 +244,17 @@ pub(super) fn run_read(
         let _ = writer.join();
     }
     let out = reader.join().ok().flatten();
-    let status = status?;
-    Some((status.code()?, out?))
+    if timed_out {
+        return Err(ReadFailure::TimedOut);
+    }
+    let code = status.and_then(|status| status.code());
+    code.zip(out).ok_or_else(failed)
 }
 
 /// The repository settings this module needs, asked of git itself so includes, `GIT_CONFIG_GLOBAL`,
 /// `extensions.worktreeConfig` and every other config rule apply exactly as for `check-ignore`.
 #[derive(Debug, Clone)]
-struct Settings {
+pub(super) struct Settings {
     ignore_case: bool,
     hash_len: usize,
     excludes_file: Option<PathBuf>,
@@ -197,6 +262,16 @@ struct Settings {
 
 /// How long a repository's settings are trusted before git is asked again.
 const SETTINGS_TTL: Duration = Duration::from_secs(10);
+
+/// [SETTINGS_TTL], unless a test set another time for `folder`.
+fn kept_for(folder: &Path) -> Duration {
+    #[cfg(test)]
+    if let Some(lifetime) = super::git_probe::lifetime(folder) {
+        return lifetime;
+    }
+    let _ = folder;
+    SETTINGS_TTL
+}
 
 fn home() -> Option<PathBuf> {
     goat2_engine_api::home::home_dir()
@@ -274,19 +349,36 @@ fn config_stamps(workdir: &Path) -> Vec<Option<Stamp>> {
 
 type CachedSettings = (Instant, Vec<Option<Stamp>>, Option<Settings>);
 
+/// Listings that find nothing cached for a repository or a folder share one question to git.
+pub(super) static SETTINGS_READS: LazyLock<BlockingCoalescer<PathBuf, Option<Settings>>> =
+    LazyLock::new(Default::default);
+pub(super) static TOP_READS: LazyLock<BlockingCoalescer<PathBuf, Option<PathBuf>>> =
+    LazyLock::new(Default::default);
+
+static SETTINGS: LazyLock<Mutex<HashMap<PathBuf, CachedSettings>>> =
+    LazyLock::new(Default::default);
+
+/// The settings kept for `workdir`, while they are fresh and its config files are unchanged.
+fn kept_settings(workdir: &Path, stamps: &[Option<Stamp>]) -> Option<Option<Settings>> {
+    let kept = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let (at, seen, settings) = kept.get(workdir)?;
+    (at.elapsed() < kept_for(workdir) && seen == stamps).then(|| settings.clone())
+}
+
 fn settings(workdir: &Path) -> Option<Settings> {
-    static CACHE: std::sync::OnceLock<Mutex<HashMap<PathBuf, CachedSettings>>> =
-        std::sync::OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    let stamps = config_stamps(workdir);
-    if let Some((at, seen, s)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(workdir)
-        && at.elapsed() < SETTINGS_TTL
-        && *seen == stamps
-    {
-        return s.clone();
+    if let Some(kept) = kept_settings(workdir, &config_stamps(workdir)) {
+        return kept;
     }
+    // The listing before this one in the queue may have asked git already.
+    SETTINGS_READS.run_blocking(workdir.to_path_buf(), || {
+        let stamps = config_stamps(workdir);
+        kept_settings(workdir, &stamps).unwrap_or_else(|| ask_settings(workdir, stamps))
+    })
+}
+
+fn ask_settings(workdir: &Path, stamps: Vec<Option<Stamp>>) -> Option<Settings> {
     let fresh = query_settings(workdir);
-    let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
     if map.len() >= 256 {
         map.clear();
     }
@@ -324,38 +416,41 @@ impl Repo {
     /// filesystem boundaries and safe.directory decide exactly as for `check-ignore`.
     /// Cached per folder for 10 s; `None` without a repository or without git (v1: no labels).
     pub(crate) fn discover(start: &Path) -> Option<Self> {
-        type Cached = (Instant, Option<PathBuf>);
-        static CACHE: std::sync::OnceLock<Mutex<HashMap<PathBuf, Cached>>> =
-            std::sync::OnceLock::new();
-        let cache = CACHE.get_or_init(Default::default);
-        let known = cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(start)
-            .filter(|(at, _)| at.elapsed() < SETTINGS_TTL)
-            .map(|(_, top)| top.clone());
-        let top = match known {
-            Some(top) => top,
-            None => {
-                let top = run_git(start, &["rev-parse", "--show-toplevel"], None)
-                    .filter(|(code, _)| *code == 0)
-                    .map(|(_, out)| {
-                        String::from_utf8_lossy(&out)
-                            .trim_end_matches(['\n', '\r'])
-                            .to_owned()
-                    })
-                    .filter(|top| !top.is_empty())
-                    .and_then(|top| std::fs::canonicalize(top).ok());
-                let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
-                if map.len() >= 256 {
-                    map.clear();
-                }
-                map.insert(start.to_path_buf(), (Instant::now(), top.clone()));
-                top
-            }
-        };
+        let top = kept_top(start).unwrap_or_else(|| {
+            TOP_READS.run_blocking(start.to_path_buf(), || {
+                kept_top(start).unwrap_or_else(|| ask_top(start))
+            })
+        });
         Self::open(&top?)
     }
+}
+
+type CachedTop = (Instant, Option<PathBuf>);
+static TOPS: LazyLock<Mutex<HashMap<PathBuf, CachedTop>>> = LazyLock::new(Default::default);
+
+/// The top folder kept for `start` while it is fresh (`Some(None)`: no repository).
+fn kept_top(start: &Path) -> Option<Option<PathBuf>> {
+    let kept = TOPS.lock().unwrap_or_else(|e| e.into_inner());
+    let (at, top) = kept.get(start)?;
+    (at.elapsed() < kept_for(start)).then(|| top.clone())
+}
+
+fn ask_top(start: &Path) -> Option<PathBuf> {
+    let top = run_git(start, &["rev-parse", "--show-toplevel"], None)
+        .filter(|(code, _)| *code == 0)
+        .map(|(_, out)| {
+            String::from_utf8_lossy(&out)
+                .trim_end_matches(['\n', '\r'])
+                .to_owned()
+        })
+        .filter(|top| !top.is_empty())
+        .and_then(|top| std::fs::canonicalize(top).ok());
+    let mut map = TOPS.lock().unwrap_or_else(|e| e.into_inner());
+    if map.len() >= 256 {
+        map.clear();
+    }
+    map.insert(start.to_path_buf(), (Instant::now(), top.clone()));
+    top
 }
 
 /// The paths of a git index (`DIRC` versions 2-4), sorted as git stores them.
@@ -840,4 +935,56 @@ pub(crate) fn git_check_ignore(workdir: &Path, paths: &[String]) -> Option<Vec<b
         }
     }
     Some(paths.iter().map(|p| ignored.contains(p)).collect())
+}
+
+#[cfg(all(test, unix))]
+mod planted_repository_tests {
+    use super::*;
+    /// A folder a sandboxed program turned into a repository without `.git`: its config runs a command that
+    /// leaves `ran` behind.
+    #[cfg(unix)]
+    fn planted_repository() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        git(&["init", "-q", "--bare", "."]);
+        for (key, value) in [
+            ("core.bare", "false"),
+            ("core.worktree", "."),
+            ("core.fsmonitor", "touch ran; false"),
+            (
+                "remote.origin.url",
+                "https://gitlab.example.test/team/repo.git",
+            ),
+        ] {
+            git(&["--git-dir=.", "config", key, value]);
+        }
+        std::fs::write(dir.path().join("tracked"), "x").unwrap();
+        git(&[
+            "--git-dir=.",
+            "-c",
+            "core.fsmonitor=false",
+            "add",
+            "tracked",
+        ]);
+        assert!(!dir.path().join("ran").exists());
+        dir
+    }
+
+    #[test]
+    fn reads_refuse_a_planted_repository() {
+        let dir = planted_repository();
+        assert!(
+            run_git(dir.path(), &["rev-parse", "--git-dir"], None)
+                .is_none_or(|(code, _)| code != 0)
+        );
+        assert!(!dir.path().join("ran").exists());
+    }
 }

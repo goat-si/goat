@@ -58,7 +58,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import si.goat.mobile.core.rpc.TurnItemRichMetadataStore
@@ -67,7 +66,6 @@ import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
-import si.goat.mobile.designsystem.theme.GoatType
 
 private const val DISCLOSURE_DURATION_MS = 180
 private val WORK_LOG_ICON_SLOT = 24.dp
@@ -215,11 +213,7 @@ internal fun ThreadRunFoldRow(
             ) {
                 Text(
                     text = row.label,
-                    style = GoatType.Body.copy(
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        fontFeatureSettings = "tnum",
-                    ),
+                    style = ThreadWorkLogMetrics.LabelStyle.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
                     color = colors.foregroundMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

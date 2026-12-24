@@ -46,6 +46,8 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
+import si.goat.mobile.features.bots.pool.BotHostStatus
+import si.goat.mobile.features.bots.pool.BotHostStatusStore
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.richcontent.LocalRichContentScope
@@ -106,10 +108,25 @@ internal fun rememberBotWorkController(environmentId: String?, botId: String?): 
 
 /** Stalled work above the composer (apps/web/src/bot-home/BotStallDock.tsx). */
 @Composable
-internal fun BotStallDockHost(controller: BotWorkStallAndApiController?) {
+internal fun BotStallDockHost(controller: BotWorkStallAndApiController?, onOpenTask: ((StalledBotWorkItem) -> Unit)?) {
     if (controller == null) return
+    val status = rememberBotHostStatus(controller.environmentId)
+    // A connected computer sends its status first. Until then nothing says that it lacks the ledger or the stop.
+    if (status?.stallAlerts == false) return
     val state by controller.state.collectAsStateWithLifecycle()
-    BotStallDock(state = state, onWaitStall = controller::waitOnStalledWork, onStopStall = controller::stopStalledWork)
+    BotStallDock(
+        state = state,
+        onWaitStall = controller::waitOnStalledWork,
+        onStopStall = controller::stopStalledWork,
+        canStop = status?.stallStop != false,
+        onOpenTask = onOpenTask,
+    )
+}
+
+@Composable
+private fun rememberBotHostStatus(environmentId: String?): BotHostStatus? {
+    val statuses by BotHostStatusStore.statuses.collectAsStateWithLifecycle()
+    return statuses[environmentId]
 }
 
 /** Home sheet section: board handoffs of the bot's workers, stalled work and the read-only Bot API status. */
@@ -125,6 +142,7 @@ internal fun BotHomeWorkSection() {
             onRefresh = controller::refreshAll,
             onWaitStall = controller::waitOnStalledWork,
             onStopStall = controller::stopStalledWork,
+            canStop = rememberBotHostStatus(controller.environmentId)?.stallStop != false,
         )
     }
 }

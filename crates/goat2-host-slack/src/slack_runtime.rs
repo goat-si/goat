@@ -26,7 +26,7 @@ use goat2_host_channels::slack::conversations::{SlackConversation, SlackConversa
 use goat2_host_channels::slack::lease::InMemoryControlLeaseBackend;
 use goat2_host_channels::slack::{
     AcceptedSlackInput, SlackChannelManager, SlackConfigureRequest, SlackInboundEvent,
-    SlackIngestOutcome, SlackLeaseRenewOutcome, SlackManagerError, progress, tools,
+    SlackIngestOutcome, SlackLeaseRenewOutcome, SlackManagerError, tools,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
@@ -37,6 +37,7 @@ use crate::core::Host;
 use crate::core::actor::{Msg, NewInput};
 use crate::core::commands::{NewThread, ask, create_thread, engine_config};
 use crate::store::StoreError;
+use goat2_host_channels::slack_agent::live::{SlackHop, SlackLive, SlackLiveState};
 #[cfg(test)]
 use goat2_host_channels::slack_bridge::delivery_of;
 use goat2_host_channels::slack_bridge::{HelperVerifier, REQUEST_TIMEOUT, TransportSlot, post};
@@ -93,8 +94,10 @@ pub struct SlackRuntime {
     /// holds the store, and with it its lock, until it returns, even after the task that started
     /// it was aborted; shutdown waits for them.
     store_reads: Arc<std::sync::atomic::AtomicUsize>,
-    /// Slack's agent surface: live status, streams, request cards ([agent]).
+    /// Slack's agent surface: targets, streams, request cards ([agent]).
     agent: Arc<agent::AgentState>,
+    /// The followed conversations: status, progress message, Stop, streams ([live]).
+    live: SlackLiveState,
 }
 
 /// One blocking read of the host's thread store in flight. It owns the store handle the read
@@ -138,23 +141,17 @@ impl SlackRuntime {
     pub(crate) fn running_lease(&self, connection_id: &str) -> Option<u64> {
         self.bridges
             .lock()
-            .expect("slack bridges")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(connection_id)
             .map(|b| b.lease_seq)
     }
 
-    /// The conversation's live progress message follows `edge` ([progress]).
-    pub(crate) fn follow_progress(self: &Arc<Self>, thread_id: &str, edge: progress::ProgressEdge) {
-        let (rt, id) = (self.clone(), thread_id.to_owned());
-        self.spawn_owned(async move {
-            let lease = |c: &str| rt.running_lease(c);
-            progress::follow(rt.slot.as_ref(), &rt.agent, &id, edge, lease).await;
-        });
-    }
-
     /// The `slack.*` agent tools on this host's running connections ([tools]).
     pub fn tools(&self) -> tools::SlackToolRuntime<'_> {
-        let bridges = self.bridges.lock().expect("slack bridges");
+        let bridges = self
+            .bridges
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let running = bridges.iter().map(|(id, b)| (id.clone(), b.lease_seq));
         tools::SlackToolRuntime::new(&self.manager, &*self.slot, &self.agent, running)
     }
@@ -182,7 +179,10 @@ impl SlackRuntime {
     /// Aborts `tasks` and keeps them for shutdown to join. Called in the same step that takes
     /// them out of the runtime (no await in between), so an abort of the caller can never lose them.
     pub(super) fn retire(&self, tasks: impl IntoIterator<Item = JoinHandle<()>>) {
-        let mut retired = self.retired.lock().expect("slack retired tasks");
+        let mut retired = self
+            .retired
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         retired.retain(|task| !task.is_finished());
         for task in tasks {
             task.abort();
@@ -203,7 +203,10 @@ impl SlackRuntime {
         &self,
         work: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> bool {
-        let mut tasks = self.tasks.lock().expect("slack tasks");
+        let mut tasks = self
+            .tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.closing() {
             return false;
         }
@@ -215,7 +218,7 @@ impl SlackRuntime {
     fn running(&self) -> Vec<String> {
         self.bridges
             .lock()
-            .expect("slack bridges")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .keys()
             .cloned()
             .collect()
@@ -250,12 +253,30 @@ fn downcast_handle(
     handle.as_any_arc().downcast::<SlackRuntime>().ok()
 }
 
+/// Live progress of this host's personal-bot conversations.
+fn live(host: &Host, rt: &Arc<SlackRuntime>) -> SlackLive {
+    let (leases, scan) = (rt.clone(), (host.clone(), rt.clone()));
+    SlackLive {
+        state: rt.live.clone(),
+        hop: SlackHop::personal(rt.slot.clone(), move |id| leases.running_lease(id)),
+        agent: rt.agent.clone(),
+        manager: rt.manager.clone(),
+        conversations: Some(rt.conversations.clone()),
+        sink: host.channel_sink(),
+        scan: Arc::new(move |thread| {
+            let (host, rt) = scan.clone();
+            let owner = rt.clone();
+            owner.spawn_owned(async move { flow::scan_thread(&host, &rt, thread.as_str()).await });
+        }),
+    }
+}
+
 /// The host's Slack runtime, when it opened.
 pub fn runtime(host: &Host) -> Option<Arc<SlackRuntime>> {
     let handle = host
         .bot_state()
         .lock_slack()
-        .expect("slack runtime")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()?;
     downcast_handle(handle)
 }
@@ -288,7 +309,7 @@ fn install_with_factory(
     let old = host
         .bot_state()
         .lock_slack()
-        .expect("slack runtime")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .replace(
             rt.clone() as Arc<dyn goat2_host_core::channels::slack_runtime::SlackRuntimeHandle>
         );
@@ -340,16 +361,21 @@ pub(crate) async fn shutdown(host: &Host) {
     let taken = host
         .bot_state()
         .lock_slack()
-        .expect("slack runtime")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take()
         .and_then(downcast_handle);
     let Some(rt) = taken else {
         return;
     };
+    // Its tasks reach the host through the scans they start: they end first and are joined.
+    rt.live.shutdown().await;
     // Under the tasks lock, so no task is added after this point; then the owned tasks
     // (restarts, handoffs, event loops) end before the bridges are stopped.
     {
-        let mut tasks = rt.tasks.lock().expect("slack tasks");
+        let mut tasks = rt
+            .tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         rt.closing.store(true, std::sync::atomic::Ordering::SeqCst);
         rt.retire(tasks.drain(..));
     }
@@ -378,7 +404,7 @@ pub(crate) async fn shutdown(host: &Host) {
         let batch: Vec<JoinHandle<()>> = rt
             .retired
             .lock()
-            .expect("slack retired tasks")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .drain(..)
             .collect();
         if batch.is_empty() {
@@ -409,12 +435,18 @@ pub(crate) async fn shutdown(host: &Host) {
 
 /// Aborts (retires) every task of the runtime.
 fn abort_all(rt: &SlackRuntime) {
-    let owned: Vec<JoinHandle<()>> = rt.tasks.lock().expect("slack tasks").drain(..).collect();
+    rt.live.cancel();
+    let owned: Vec<JoinHandle<()>> = rt
+        .tasks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain(..)
+        .collect();
     rt.retire(owned);
     let bridges: Vec<Bridge> = rt
         .bridges
         .lock()
-        .expect("slack bridges")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .drain()
         .map(|(_, bridge)| bridge)
         .collect();
@@ -459,12 +491,13 @@ fn open(
         retired: Mutex::default(),
         store_reads: Arc::default(),
         agent: Arc::default(),
+        live: SlackLiveState::open(&host.options().data_dir),
     });
     let events = tokio::spawn(event_loop(host.clone(), rt.clone(), events_rx));
     let outbound = tokio::spawn(outbound_loop(host.clone(), rt.clone()));
     rt.tasks
         .lock()
-        .expect("slack tasks")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .extend([events, outbound]);
     Ok(rt)
 }
@@ -522,10 +555,6 @@ pub async fn test_scan_thread(host: &Host, rt: &Arc<SlackRuntime>, thread_id: &s
 impl SlackRuntime {
     pub fn test_running_lease(&self, connection_id: &str) -> Option<u64> {
         self.running_lease(connection_id)
-    }
-
-    pub fn test_shown(&self, thread_id: &str) -> goat2_host_channels::slack_agent::Shown {
-        self.agent.shown(thread_id)
     }
 
     pub fn test_stream_ok(&self, connection_id: &str) -> bool {

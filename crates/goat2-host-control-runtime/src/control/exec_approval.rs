@@ -11,10 +11,11 @@ use goat2_host_kit::exec_concurrency::{ExecutionConcurrencyGate, ExecutionLane, 
 use goat2_host_kit::pid_wake_guard::{PidWakeGuardError, PidWakeRegistry, PidWakeReservation};
 use goat2_host_kit::sleep_monitor::SleepEventBus;
 use goat2_sandbox::{
-    AllowOnceGrant, AllowOnceRegistry, ContainerBindMountSpec, ContainerLifecycleGate,
-    ContainerMountError, ExecApprovalError, ExecExecutionMode, ExecRejectionTracker,
-    ImmutableExecGrant, PermissionCeiling, ReviewerDecision, SanitizedReviewerInput,
-    TurnPermissionState, sanitize_reviewer_payload,
+    AllowOnceGrant, AllowOnceRegistry, ApprovalDecision, ContainerBindMountSpec,
+    ContainerLifecycleGate, ContainerMountError, ExecApprovalError, ExecExecutionMode,
+    ExecRejectionTracker, FilesystemAskGrant, FilesystemAskOutcome, ImmutableExecGrant,
+    PermissionCeiling, ReviewerDecision, SanitizedReviewerInput, TurnPermissionState,
+    sanitize_reviewer_payload,
 };
 use serde_json::Value;
 
@@ -256,6 +257,20 @@ impl ControlExecPolicyGate {
         reg.consume_and_verify(approval_id, cwd, script_bytes, mode)
     }
 
+    /// Turn a person's answer about paths outside the workspace into grants for one run. Paths the
+    /// policy allows anyway need none. Any other outcome, and any path no approval may open, is an
+    /// error.
+    pub fn grant_filesystem_asks(
+        &self,
+        decisions: Vec<ApprovalDecision>,
+        outcome: FilesystemAskOutcome,
+    ) -> Result<Vec<FilesystemAskGrant>, ExecApprovalError> {
+        decisions
+            .into_iter()
+            .filter_map(|decision| FilesystemAskGrant::from_answer(decision, outcome).transpose())
+            .collect()
+    }
+
     /// Sanitize an automated exec reviewer payload (stripping all raw conversation transcripts).
     pub fn sanitize_reviewer_input(
         &self,
@@ -408,6 +423,45 @@ mod tests {
         gate.release_pid("worker-1");
         assert!(
             gate.verify_pid_before_wake("worker-1", |_| Some("start-100 helper".into()))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn only_a_persons_approval_grants_an_asked_path() {
+        use goat2_sandbox::FilesystemAskAccess;
+
+        let gate = ControlExecPolicyGate::default();
+        let ask = || ApprovalDecision::Ask {
+            matched_rules: Vec::new(),
+            requested_path: "/srv/data".into(),
+            access: FilesystemAskAccess::Read,
+        };
+        let granted = gate
+            .grant_filesystem_asks(
+                vec![ApprovalDecision::Allow, ask()],
+                FilesystemAskOutcome::ApprovedByPerson,
+            )
+            .unwrap();
+        assert_eq!(granted.len(), 1, "an allowed path needs no grant");
+        assert_eq!(granted[0].path(), Path::new("/srv/data"));
+        for outcome in [
+            FilesystemAskOutcome::Declined,
+            FilesystemAskOutcome::TimedOut,
+            FilesystemAskOutcome::NonInteractive,
+        ] {
+            let err = gate
+                .grant_filesystem_asks(vec![ask()], outcome)
+                .unwrap_err();
+            assert_eq!(err.code(), "filesystem_ask_denied");
+        }
+        let never = ApprovalDecision::Deny {
+            path: "/home/a/.ssh".into(),
+            reason: "a credential store".into(),
+        };
+        let approved = FilesystemAskOutcome::ApprovedByPerson;
+        assert!(
+            gate.grant_filesystem_asks(vec![ask(), never], approved)
                 .is_err()
         );
     }

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from "vitest";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";

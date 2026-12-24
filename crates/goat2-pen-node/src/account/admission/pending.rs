@@ -1,4 +1,4 @@
-//! The pending book (`pending.json`): account joins queued on a locked mesh, keys denied for 24 hours, the QR
+//! The pending book (`pending.json`): account joins queued on a locked mesh, the denied keys, the QR
 //! challenges minted for queued joiners, and the watchers of `pending.watch`. Times are Unix milliseconds.
 //!
 //! The book's mutex orders its memory before the state folder's lock (taken by the save), as Go's `pendingBook.mu`
@@ -14,20 +14,22 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
-use goat2_pen_proto::control::answers::{PendingView, pending_watch_line};
+use goat2_pen_proto::control::answers::{DeniedView, PendingView, pending_watch_line};
 use goat2_pen_proto::control::go_quote;
-use goat2_pen_proto::identity::fill_random;
+use goat2_pen_proto::identity::{fill_random, fingerprint, fingerprint_of};
 use goat2_pen_proto::mesh::b64;
 use goat2_pen_store::dirs::Home;
-use goat2_pen_store::pending::{Pending, PendingBook as StoredBook};
+use goat2_pen_store::pending::{DenyMeta, Pending, PendingBook as StoredBook};
 use tokio::sync::mpsc;
 
 /// `MaxPending`: queued requests kept (the oldest dropped).
 pub(crate) const MAX_PENDING: usize = 32;
 /// `PendingTTL`: how long a request stays.
 pub(crate) const PENDING_TTL_MS: i64 = 24 * 60 * 60 * 1000;
-/// `DenyTTL`: how long `deny` refuses a key.
-pub(crate) const DENY_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+/// `denyStrikeWindow`: how long a denial counts toward the next one's length ([`deny_ttl_ms`]).
+const DENY_STRIKE_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
+/// `qrReuseMin`: the lifetime a live QR challenge must have left to be handed out again for a repeated request.
+const QR_REUSE_MIN_MS: i64 = 30_000;
 /// `DefaultQRChallengeTTL`, `MinQRChallengeTTL`, `MaxQRChallengeTTL`.
 pub(crate) const DEFAULT_QR_TTL_MS: i64 = 90_000;
 const MIN_QR_TTL_MS: i64 = 60_000;
@@ -43,8 +45,35 @@ const MAX_WATCHERS: usize = 8;
 const WATCH_BACKLOG: usize = 16;
 /// The refusal of a ninth watcher.
 pub(crate) const TOO_MANY_WATCHERS: &str = "too many pending watchers";
-/// The refusals `checkAssertion` and `refreshQRForNoise` share for a denied key.
-pub(crate) const DENIED: &str = "a member denied this machine; it may ask again after 24 hours";
+/// `deniedReason`: the refusal of a denied key. Joiners match its beginning, so it stays as it is.
+pub(crate) const DENIED: &str = "a member denied this machine; it may ask again later";
+
+/// `denyTTL`: how long a key is refused after its `strikes`-th denial within [`DENY_STRIKE_WINDOW_MS`] of the one before.
+pub(crate) fn deny_ttl_ms(strikes: i64) -> i64 {
+    match strikes {
+        ..=1 => 15 * 60 * 1000,
+        2 => 2 * 60 * 60 * 1000,
+        _ => 24 * 60 * 60 * 1000,
+    }
+}
+
+/// `denySubject`: what a denial remembers about the machine or phone it refuses.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DenySubject {
+    pub id: String,
+    pub fingerprint: String,
+    pub name: String,
+    pub noise_pub: String,
+}
+
+/// `mesh.PendingStatus`: what the machine that asks about its own request learns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingStatus {
+    /// Still queued; `qr_stale` when its QR challenge was burned or belongs to an earlier account epoch.
+    Queued { qr_stale: bool },
+    /// Denied until this time (Unix ms).
+    Denied { until_ms: i64 },
+}
 
 /// One `pending.watch`: its key, the stream of lines and the first line.
 pub(crate) type Watch = (u64, mpsc::Receiver<Vec<u8>>, Vec<u8>);
@@ -69,12 +98,26 @@ impl State {
         self.book.list.as_deref_mut().unwrap_or_default()
     }
 
-    /// Whether `sign_pub` is denied at `now`.
-    pub(crate) fn denied(&self, sign_pub: &str, now: i64) -> bool {
+    /// `deniedUntilLocked`: when `sign_pub`'s denial ends, 0 when it is not denied.
+    pub(crate) fn denied_until(&self, sign_pub: &str, now: i64) -> i64 {
         self.book
             .denied
             .iter()
-            .any(|(k, until)| k == sign_pub && now < *until)
+            .find(|(k, until)| k == sign_pub && now < *until)
+            .map_or(0, |(_, until)| *until)
+    }
+
+    /// Whether `sign_pub` is denied at `now`.
+    pub(crate) fn denied(&self, sign_pub: &str, now: i64) -> bool {
+        self.denied_until(sign_pub, now) != 0
+    }
+
+    fn meta(&self, sign_pub: &str) -> Option<&DenyMeta> {
+        self.book
+            .deny_meta
+            .iter()
+            .find(|(k, _)| k == sign_pub)
+            .map(|(_, m)| m)
     }
 
     /// `pruneLocked`: requests past their TTL and expired denials go.
@@ -83,6 +126,13 @@ impl State {
             list.retain(|p| now.saturating_sub(p.at) < PENDING_TTL_MS);
         }
         self.book.denied.retain(|(_, until)| now < *until);
+        let StoredBook {
+            denied, deny_meta, ..
+        } = &mut self.book;
+        deny_meta.retain(|(k, m)| {
+            denied.iter().any(|(d, _)| d == k)
+                || now.saturating_sub(m.last_denied_at) < DENY_STRIKE_WINDOW_MS
+        });
     }
 
     /// `allowQRIssueLocked`: at most five challenges per five minutes.
@@ -96,12 +146,79 @@ impl State {
         Ok(())
     }
 
-    fn set_denied(&mut self, key: &str, until: i64) {
-        let d = &mut self.book.denied;
-        d.retain(|(k, _)| k != key);
-        d.push((key.to_owned(), until));
-        // Go writes a map: its keys sorted.
-        d.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    /// `denyLocked`: refuses `key` for the length its strikes give. A denial an older pen wrote has no details and counts
+    /// as one strike.
+    fn deny(&mut self, key: &str, who: DenySubject, now: i64) {
+        let strikes = match self.meta(key) {
+            Some(prev) if now.saturating_sub(prev.last_denied_at) < DENY_STRIKE_WINDOW_MS => {
+                prev.strikes.max(1).saturating_add(1)
+            }
+            Some(_) => 1,
+            None if self.denied(key, now) => 2,
+            None => 1,
+        };
+        let until = now.saturating_add(deny_ttl_ms(strikes));
+        let StoredBook {
+            denied, deny_meta, ..
+        } = &mut self.book;
+        denied.retain(|(k, _)| k != key);
+        denied.push((key.to_owned(), until));
+        deny_meta.retain(|(k, _)| k != key);
+        deny_meta.push((
+            key.to_owned(),
+            DenyMeta {
+                id: who.id,
+                fingerprint: who.fingerprint,
+                name: who.name,
+                noise_pub: who.noise_pub,
+                strikes,
+                last_denied_at: now,
+                until,
+            },
+        ));
+        // Go writes maps: their keys sorted.
+        denied.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+        deny_meta.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    }
+
+    /// `deniedViewLocked`: one denial. One without details is named by the fingerprint of its signing key, a hash.
+    fn denied_view(&self, key: &str, until: i64) -> DeniedView {
+        let mut v = DeniedView {
+            denied_until_ms: until,
+            strikes: 1,
+            ..DeniedView::default()
+        };
+        if let Some(m) = self.meta(key) {
+            v.id = m.id.clone();
+            v.fingerprint = m.fingerprint.clone();
+            v.name = m.name.clone();
+            v.strikes = m.strikes;
+        }
+        if v.fingerprint.is_empty() {
+            v.fingerprint = match b64::decode_key(key) {
+                Some(raw) => fingerprint(&raw),
+                None => fingerprint_of(key.as_bytes()),
+            };
+            v.id = v.fingerprint.get(..9).unwrap_or_default().to_owned();
+        }
+        v
+    }
+
+    /// `reusableQRLocked`: the live challenge an earlier request of the same machine (both keys), mesh and account epoch
+    /// still holds.
+    fn reusable_qr(&self, p: &Pending, now: i64) -> Option<&Pending> {
+        let noise = |x: &Pending| x.card.as_ref().map(|c| c.c.noise_pub.clone());
+        self.list().iter().find(|x| {
+            x.sign_pub == p.sign_pub
+                && noise(x).is_some()
+                && noise(x) == noise(p)
+                && x.mesh_id == p.mesh_id
+                && x.acct_gen == p.acct_gen
+                && x.approver_node_id == p.approver_node_id
+                && !x.qr_used
+                && !x.qr_challenge.is_empty()
+                && x.qr_expires_at.saturating_sub(now) >= QR_REUSE_MIN_MS
+        })
     }
 
     /// `publishLocked`: the sanitized list to every watcher; one that is full is dropped (its stream ends).
@@ -146,24 +263,36 @@ impl PendingBook {
 
     /// `add`: queues `p`, replacing an older request of the same key and dropping the oldest past 32.
     pub(crate) fn add(&self, p: Pending, now: i64) -> Result<(), String> {
-        self.add_with_qr(p, now, false)
+        self.add_with_qr(p, now, false).map(drop)
     }
 
-    /// `addWithQR`: `add`, counted against the QR rate limit when `rate_limit_qr`.
+    /// `addWithQR`: `add` for a request that carries a fresh QR challenge; the request as it was queued. A repeated request
+    /// whose earlier answer was lost gets its live challenge back, so retries do not use up the limit every joiner
+    /// shares. Past the limit the request is queued without a challenge: a person can still approve it on the member.
     pub(crate) fn add_with_qr(
         &self,
-        p: Pending,
+        mut p: Pending,
         now: i64,
-        rate_limit_qr: bool,
-    ) -> Result<(), String> {
+        with_qr: bool,
+    ) -> Result<Pending, String> {
         let mut st = self.lock();
         st.prune(now);
-        if rate_limit_qr {
-            st.allow_qr_issue(now)?;
+        if with_qr {
+            if let Some(old) = st.reusable_qr(&p, now) {
+                p.request_id = old.request_id.clone();
+                p.replace_qr(
+                    old.qr_challenge.as_str().to_owned(),
+                    old.verify_code.as_str().to_owned(),
+                    old.qr_expires_at,
+                );
+            } else if st.allow_qr_issue(now).is_err() {
+                p.request_id.clear();
+                p.clear_qr();
+            }
         }
         let list = st.book.list.get_or_insert_with(Vec::new);
         list.retain(|x| x.sign_pub != p.sign_pub);
-        list.push(p);
+        list.push(p.clone());
         list.sort_by_key(|x| x.at);
         if list.len() > MAX_PENDING {
             let extra = list.len() - MAX_PENDING;
@@ -171,7 +300,7 @@ impl PendingBook {
         }
         self.save(&st)?;
         st.publish();
-        Ok(())
+        Ok(p)
     }
 
     /// `refreshQRForNoise`: rotates the QR challenge and verify code of the queued machine whose Noise key is
@@ -258,25 +387,130 @@ impl PendingBook {
         match_pending(&self.all(now), arg)
     }
 
-    /// `denyKey`: a 24-hour denial of `sign_pub` without a queued request (a denied phone admission).
-    pub(crate) fn deny_key(&self, sign_pub: &str, now: i64) -> Result<(), String> {
+    /// `deniedUntil`: when `sign_pub`'s denial ends, 0 when it is not denied.
+    pub(crate) fn denied_until(&self, sign_pub: &str, now: i64) -> i64 {
+        self.lock().denied_until(sign_pub, now)
+    }
+
+    /// `deniedViews`: the denials in force, the one ending first first.
+    pub(crate) fn denied_views(&self, now: i64) -> Vec<DeniedView> {
+        let mut st = self.lock();
+        st.prune(now);
+        let mut out: Vec<DeniedView> = st
+            .book
+            .denied
+            .iter()
+            .map(|(k, until)| st.denied_view(k, *until))
+            .collect();
+        out.sort_by(|a, b| {
+            a.denied_until_ms
+                .cmp(&b.denied_until_ms)
+                .then_with(|| a.fingerprint.cmp(&b.fingerprint))
+        });
+        out
+    }
+
+    /// `undeny`: ends the one denial `subject` (a full fingerprint or an 8-character id) names and forgets its strikes;
+    /// whether there was one.
+    pub(crate) fn undeny(&self, subject: &str, now: i64) -> Result<bool, String> {
+        let want = normalize_fingerprint(subject);
+        if want.len() != 8 && want.len() != 40 {
+            return Err("give the denial's id (8 characters) or the full fingerprint (40)".into());
+        }
+        let mut st = self.lock();
+        st.prune(now);
+        let hits: Vec<String> = st
+            .book
+            .denied
+            .iter()
+            .filter(|(k, until)| {
+                let fp = normalize_fingerprint(&st.denied_view(k, *until).fingerprint);
+                want == fp || (want.len() == 8 && fp.starts_with(&want))
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        let key = match hits.as_slice() {
+            [] => return Ok(false),
+            [one] => one,
+            more => {
+                return Err(format!(
+                    "{} denials match {}; give the full fingerprint",
+                    more.len(),
+                    go_quote(subject.as_bytes())
+                ));
+            }
+        };
+        let before = (st.book.denied.clone(), st.book.deny_meta.clone());
+        st.book.denied.retain(|(k, _)| k != key);
+        st.book.deny_meta.retain(|(k, _)| k != key);
+        if let Err(e) = self.save(&st) {
+            (st.book.denied, st.book.deny_meta) = before;
+            return Err(e);
+        }
+        Ok(true)
+    }
+
+    /// `status`: what the machine whose session proved `noise_pub` may learn about its own request; `None` when the book
+    /// holds nothing of it.
+    pub(crate) fn status(&self, noise_pub: &str, acct_gen: u64, now: i64) -> Option<PendingStatus> {
+        if noise_pub.is_empty() {
+            return None;
+        }
+        let mut st = self.lock();
+        st.prune(now);
+        let denied = st
+            .book
+            .deny_meta
+            .iter()
+            .filter(|(_, m)| m.noise_pub == noise_pub)
+            .map(|(k, _)| st.denied_until(k, now))
+            .find(|until| *until != 0);
+        if let Some(until_ms) = denied {
+            return Some(PendingStatus::Denied { until_ms });
+        }
+        st.list()
+            .iter()
+            .find(|p| p.card.as_ref().is_some_and(|c| c.c.noise_pub == noise_pub))
+            .map(|p| PendingStatus::Queued {
+                qr_stale: p.qr_used || p.acct_gen != acct_gen,
+            })
+    }
+
+    /// `denyKey`: denies `sign_pub` without a queued request (a denied phone admission).
+    pub(crate) fn deny_key(
+        &self,
+        sign_pub: &str,
+        who: DenySubject,
+        now: i64,
+    ) -> Result<(), String> {
         if sign_pub.is_empty() {
             return Ok(());
         }
         let mut st = self.lock();
         st.prune(now);
-        st.set_denied(sign_pub, now.saturating_add(DENY_TTL_MS));
+        st.deny(sign_pub, who, now);
         self.save(&st)
     }
 
-    /// `remove`: drops a request; `deny` also refuses its key for 24 hours.
+    /// `remove`: drops a request; `deny` also refuses its key ([`State::deny`]).
     pub(crate) fn remove(&self, p: &Pending, deny: bool, now: i64) -> Result<(), String> {
         let mut st = self.lock();
         if let Some(list) = &mut st.book.list {
             list.retain(|x| x.sign_pub != p.sign_pub);
         }
         if deny {
-            st.set_denied(&p.sign_pub, now.saturating_add(DENY_TTL_MS));
+            st.prune(now);
+            let who = DenySubject {
+                id: p.id.clone(),
+                fingerprint: p.fingerprint.clone(),
+                name: p.name.clone(),
+                noise_pub: p
+                    .card
+                    .as_ref()
+                    .map(|c| c.c.noise_pub.clone())
+                    .unwrap_or_default(),
+            };
+            st.deny(&p.sign_pub, who, now);
         }
         self.save(&st)?;
         st.publish();
@@ -287,11 +521,12 @@ impl PendingBook {
     pub(crate) fn clear_all(&self) -> Result<usize, String> {
         let mut st = self.lock();
         let n = st.list().len();
-        if n == 0 && st.book.denied.is_empty() {
+        if n == 0 && st.book.denied.is_empty() && st.book.deny_meta.is_empty() {
             return Ok(0);
         }
         st.book.list = None;
         st.book.denied.clear();
+        st.book.deny_meta.clear();
         self.save(&st)?;
         st.publish();
         Ok(n)

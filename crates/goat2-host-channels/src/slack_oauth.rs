@@ -20,8 +20,9 @@ use crate::secrets::store::{FileSecretStore, SecretStore, StoreError};
 use crate::slack::auth::SlackAuthDenyReason;
 use crate::slack::conversations::{SlackConversation, SlackConversationStore};
 use crate::slack::{SlackChannelManager, SlackInboundEvent, SlackIngestOutcome, SlackManagerError};
-use crate::slack_agent::{AgentState, Covered, ReplyLine, Target, plan};
+use crate::slack_agent::{AgentState, ReplyLine, Target, unshown};
 use crate::slack_bridge::{conversation_of, short_hash};
+use crate::util::jstr;
 
 pub const SLACK_OAUTH_ACCESS_URL: &str = "https://slack.com/api/oauth.v2.access";
 pub const SLACK_OAUTH_KEY_NAME: &str = "slack-oauth-seal-key";
@@ -170,11 +171,6 @@ fn sanitize_err(raw: &str, secrets: &[&str]) -> String {
         &goat2_secret_redaction::redact_exact_needles(raw, secrets, r),
         secrets,
     )
-}
-fn jstr(v: &serde_json::Value, k: &str) -> Option<String> {
-    Some(v.get(k)?.as_str()?.trim())
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
 }
 
 pub async fn refresh_slack_oauth_token(
@@ -546,21 +542,10 @@ pub fn enqueue_planned_slack_replies(
 ) -> Result<(), SlackManagerError> {
     let cursor = |_| SlackManagerError::SecretStore("slack conversation cursor");
     let streamed = convs.streamed(&sc.thread_id).map_err(cursor)?;
-    let owned: Vec<ReplyLine> = replies.iter().map(|(_, l)| l.clone()).collect();
-    let mut consumed = Vec::new();
-    for ((rseq, line), s) in replies.iter().zip(plan(&streamed, &owned)) {
-        let text = match s {
-            Some((r, Covered::All)) => {
-                consumed.push(r);
-                continue;
-            }
-            Some((r, Covered::Rest(rest))) => {
-                consumed.push(r);
-                rest
-            }
-            None => line.text.clone(),
-        };
-        let k = format!("notify:{}:{rseq}", sc.thread_id);
+    let lines: Vec<ReplyLine> = replies.iter().map(|(_, l)| l.clone()).collect();
+    let (queue, consumed) = unshown(&streamed, &lines);
+    for (index, text) in queue {
+        let k = format!("notify:{}:{}", sc.thread_id, replies[index].0);
         let a = sc.reply_address.clone();
         mgr.enqueue_reply(&sc.connection_id, holder, seq, k, a, text, now_ms)?;
     }

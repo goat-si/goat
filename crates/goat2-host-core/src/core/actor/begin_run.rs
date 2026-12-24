@@ -114,7 +114,17 @@ impl Actor {
                 (PreviousRun::Unreadable, false)
             }
         };
-        if self.host.new_run_pressure_held() {
+        // An engine can take seconds to get here. A disconnect that put up its fence meanwhile did not see
+        // this start, and the run would read text that is about to go. Held until run.started is written.
+        let connectors = self.host.inner.mcp.connectors().cloned();
+        let starting = connectors.as_ref().map(|svc| {
+            svc.google_purges
+                .starts
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+        });
+        if self.host.new_run_pressure_held() || self.host.purge_fences(&self.id) {
+            drop(starting);
             self.requeue_overflow(permit);
             return;
         }
@@ -151,6 +161,7 @@ impl Actor {
             self.phase = Phase::Idle;
             return;
         }
+        drop(starting);
         self.carry_always_allows(&run_id, &carry.always_allows);
         if selected && let Some(reply) = self.start_reply.take() {
             let _ = reply.send(Ok(Some(run_id.clone())));
@@ -697,6 +708,7 @@ impl Actor {
                 let accepted_run_id = run_id.clone();
                 let accepted_turn_id = turn_id.clone();
                 self.phase = Phase::Running(ActiveRun {
+                    started_ms: goat2_engine_api::now_ms(),
                     wait,
                     run_id,
                     turn_id,
@@ -840,6 +852,7 @@ impl Actor {
                 let dropped_continuation = continuation.is_some().then(|| run_id.clone());
                 let wait = self.new_wait(&run_id);
                 self.phase = Phase::Running(ActiveRun {
+                    started_ms: goat2_engine_api::now_ms(),
                     wait,
                     run_id,
                     turn_id: String::new(),

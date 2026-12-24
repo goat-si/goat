@@ -120,6 +120,8 @@ public final class WorkspaceViewModel {
     /// RN `usePendingNewTasks` drafts (`HomeScreen.tsx:809-812`, `pending-new-tasks-model.ts:125-170`): the unsent New
     /// thread drafts the Threads tab lists under Unsent. Set by the New thread lane.
     public var pendingNewTaskDrafts: NewTaskPendingDraftList?
+    /// The Threads tab's list, kept here so the iPad's keyboard commands reach its rows and its search.
+    @ObservationIgnored lazy var threadsListModel: ThreadsViewModel = ThreadsTabView.makeViewModel(for: self)
     /// Library's selected segment, kept here so it survives tab switches (RN keeps the tab mounted).
     public var librarySegment: LibrarySegment = .memory
 
@@ -127,7 +129,7 @@ public final class WorkspaceViewModel {
     public internal(set) var loadPhase: WorkspaceLoadPhase = .idle
     public internal(set) var machines: [MachineSummary] = []
     public internal(set) var activeMachine: MachineSummary?
-    public internal(set) var bots: [BotRosterItem] = []
+    public internal(set) var bots: [BotRosterItem] = [] { didSet { builtBotIndex = nil } }
     public internal(set) var threads: [ThreadSummary] = []
     public internal(set) var inboxItems: [InboxDecisionItem] = []
     public internal(set) var needsYouCount: Int = 0
@@ -185,6 +187,15 @@ public final class WorkspaceViewModel {
     }
 
     internal func invalidateDeliveryThreadIndex() { builtDeliveryThreadIndex = nil }
+    @ObservationIgnored private var builtBotIndex: CrossThreadBotIndex?
+    /// Which bot a thread belongs to. Like `deliveryThreadIndex`, reading it observes nothing.
+    internal var crossThreadBotIndex: CrossThreadBotIndex {
+        if let builtBotIndex { return builtBotIndex }
+        guard let snapshot = _latestSnapshot else { return .empty }
+        let built = CrossThreadBotIndex(bots: snapshot.bots)
+        builtBotIndex = built
+        return built
+    }
     @ObservationIgnored internal var workspaceGeneration: UInt64 = 0
     internal var currentWorkspaceGeneration: UInt64 { workspaceGeneration }
     @ObservationIgnored internal var snapshotCommitGeneration: UInt64 = 0
@@ -256,6 +267,8 @@ public final class WorkspaceViewModel {
         #endif
         registerWorkspaceRoutes()
         newTerminalAction = { [weak self] in self?.isNewTerminalLauncherPresented = true }
+        // The first use deletes the keys an earlier build stored with unsaved file text, also when nobody opens a file.
+        _ = FileDraftStore.shared
         if Self.observesLiveWorkspaceChanges(client) {
             let token = NotificationCenter.default.addObserver(
                 forName: .goatLiveWorkspaceDidChange,
@@ -315,7 +328,7 @@ public final class WorkspaceViewModel {
                 next: cachedHotShell,
                 nextLiveToken: nil
             )
-            applyPreparedSnapshotUpdate(prepared, previousMachineID: nil)
+            applyPreparedSnapshotUpdate(prepared)
             didHydrateFromHotShell = true
             tuneLiveClientBotHydrationGrace(hasCachedState: true, firstFrameReady: coldStartGate.isFirstFrameReady)
         }
@@ -352,7 +365,7 @@ public final class WorkspaceViewModel {
                 return
             }
             _ = expectedGeneration
-            self.applyPreparedSnapshotUpdate(prepared, previousMachineID: nil)
+            self.applyPreparedSnapshotUpdate(prepared)
             self.didHydrateFromHotShell = true
             self.tuneLiveClientBotHydrationGrace(hasCachedState: true, firstFrameReady: self.coldStartGate.isFirstFrameReady)
         }
@@ -459,6 +472,16 @@ public final class WorkspaceViewModel {
         threadTitlesByID[id]
     }
 
+    /// What the list knows about a thread before it loads. Reads the observed titles, so a title that arrives later shows.
+    func threadTitleSeed(threadID: String, machineID: String?) -> ThreadTitleSeed? {
+        let listed = threadTitlesByID[threadID]
+        let candidates = deliveryThreadIndex.matchingCandidates(for: threadID).map(\.thread)
+        let summary = candidates.first { machineID == nil || $0.machineID == machineID } ?? (candidates.count == 1 ? candidates[0] : nil)
+        let machineName = summary?.machineName.nonEmptyFrameValue ?? machines.first { $0.id == machineID }?.name
+        guard listed != nil || summary != nil || machineName != nil else { return nil }
+        return ThreadTitleSeed(title: listed ?? summary?.title, projectName: summary?.projectLabel, machineName: machineName)
+    }
+
     public var accountInitials: String {
         // RN's avatar shows "G" until GOAT 2 accounts land (`WorkspaceTabHeader.tsx:74`, `WorkspaceRootScreen.tsx:360`).
         "G"
@@ -492,14 +515,19 @@ public final class WorkspaceViewModel {
             },
             resolveDeliveryThread: { [weak self] targetThreadID, machineHint in
                 guard let self else { return nil }
-                return ThreadDeliveryTargetResolver.resolve(
+                var target = ThreadDeliveryTargetResolver.resolve(
                     threadID: targetThreadID,
                     machine: machineHint,
                     index: self.deliveryThreadIndex,
                     currentEnvironmentID: resolvedMachineID
                 )
+                target?.bot = self.crossThreadBotIndex.bot(
+                    ofThread: targetThreadID, machine: machineHint, currentEnvironmentID: resolvedMachineID, machines: self.deliveryThreadIndex
+                )
+                return target
             }
         )
+        created.opening.titleSeed = { [weak self] in self?.threadTitleSeed(threadID: threadID, machineID: resolvedMachineID) }
         detailViewModels[key] = created
         touchDetailAccessOrder(key)
         trimDetailViewModelsToLRUCap()
@@ -652,7 +680,7 @@ public final class WorkspaceViewModel {
                         nextLiveToken: nil
                     )
                 }), requestGen == workspaceGeneration, _latestSnapshot == nil {
-                    applyPreparedSnapshotUpdate(preparedHotShell, previousMachineID: nil)
+                    applyPreparedSnapshotUpdate(preparedHotShell)
                     didHydrateFromHotShell = true
                     tuneLiveClientBotHydrationGrace(hasCachedState: true, firstFrameReady: coldStartGate.isFirstFrameReady)
                 }

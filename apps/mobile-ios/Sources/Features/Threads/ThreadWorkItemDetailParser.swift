@@ -1,5 +1,24 @@
 import Foundation
 
+/// A tool screenshot that lives in the workspace. When a tool opened an image file the host can serve, it sends the
+/// file's path in place of the bytes. The feed draws images by attachment ID, so the path travels in one, and
+/// `LiveGoatCoreClient.loadSentAttachment` loads it from the workspace. The tool call is part of the ID because a later
+/// call may write a new picture to the same path.
+enum ThreadViewedImageReference {
+    private static let prefix = "goat-viewed-image:"
+
+    static func attachmentID(itemID: String, path: String) -> String {
+        let item = itemID.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        return "\(prefix)\(item):\(path)"
+    }
+
+    static func path(fromAttachmentID id: String) -> String? {
+        guard id.hasPrefix(prefix), let separator = id.dropFirst(prefix.count).firstIndex(of: ":") else { return nil }
+        let path = String(id[id.index(after: separator)...])
+        return path.isEmpty ? nil : path
+    }
+}
+
 // MARK: - Build 19 Turn Item Detail & Search Result Parser
 
 /// Parses `get_turn_item` payloads matching RN `itemDetail.ts` (full input, output text, links, images, ScreenCell merge).
@@ -7,6 +26,16 @@ public enum ThreadWorkItemDetailParser {
     private static let maxBlockDepth = 4
     private static let maxImages = 8
     private static let supportedImageMimes: Set<String> = ["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"]
+    private static let viewedImageExtensions: Set<String> = [
+        "avif", "bmp", "gif", "heic", "heif", "ico", "jpeg", "jpg", "png", "tif", "tiff", "webp",
+    ]
+    private static let viewedImageKeys = ["viewedImagePath", "viewed_image_path"]
+
+    /// True when output the feed received inline (as JSON text) holds an image block. Only the full item can draw it.
+    static func outputNamesImages(_ outputText: String?) -> Bool {
+        guard let outputText, let first = outputText.first, first == "{" || first == "[" else { return false }
+        return outputText.contains(#""type":"image"#) || outputText.contains(#""type": "image"#)
+    }
 
     /// Parses raw `get_turn_item` JSON (or plain text fallback from mock `loadKeptItemOutput`) into a full detail record.
     public static func parse(rawJSON: String, activity: ThreadFeedActivity) -> ThreadWorkItemFetchedDetail? {
@@ -28,8 +57,13 @@ public enum ThreadWorkItemDetailParser {
         let rawOutput = bodyObj["output"] ?? itemObj["output"] ?? bodyObj["result"] ?? itemObj["result"] ?? bodyObj["text"]
 
         let links = collectOutputLinks(rawOutput, depth: 0)
-        var images = collectBase64Images(rawOutput)
+        var images = collectImages(rawOutput, itemID: activity.id)
+        if images.isEmpty, let path = viewedImagePath(in: bodyObj) ?? viewedImagePath(in: itemObj) ?? viewedImagePath(in: rawOutput) {
+            images = [viewedImage(path: path, mimeType: nil, itemID: activity.id)]
+        }
         let outputText = formatOutputValue(rawOutput, hasImageBlocks: !images.isEmpty, omitLinks: !links.isEmpty)
+            // Without a text the row shows the JSON the feed received inline, under the picture it describes.
+            ?? (activity.outputNamesImages && !images.isEmpty ? "" : nil)
         let exitCode = (bodyObj["exitCode"] as? NSNumber)?.intValue ?? (itemObj["exitCode"] as? NSNumber)?.intValue
 
         var parsedScreenCell: ThreadScreenCellData?
@@ -111,17 +145,20 @@ public enum ThreadWorkItemDetailParser {
         let blockType = (dict["type"] as? String)?.lowercased()
         if blockType == "text", let text = dict["text"] as? String { return text }
         if blockType == "image" { return omitImages ? "" : "[image]" }
+        if blockType == "image_omitted" {
+            return omitImages && viewedImagePath(in: dict) != nil ? "" : "[image not available]"
+        }
         if omitLinks, parseOutputLink(dict) != nil { return "" }
         if blockType == "resource_link", let uri = dict["uri"] as? String { return uri }
         if blockType == "resource", let res = dict["resource"] as? [String: Any] {
             if let text = res["text"] as? String { return text }
             if let uri = res["uri"] as? String { return uri }
         }
-        let nonErrKeys = dict.keys.filter { $0 != "isError" && $0 != "is_error" }
+        let nonErrKeys = contentKeys(of: dict)
         if nonErrKeys == ["content"], let content = dict["content"] {
             return textFromBlocks(content, depth: depth + 1, omitImages: omitImages, omitLinks: omitLinks)
         }
-        if Set(nonErrKeys) == ["content", "structuredContent"], let content = dict["content"] {
+        if nonErrKeys == ["content", "structuredContent"], let content = dict["content"] {
             if let text = textFromBlocks(content, depth: depth + 1, omitImages: omitImages, omitLinks: omitLinks),
                !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return text
@@ -139,11 +176,16 @@ public enum ThreadWorkItemDetailParser {
         }
         guard let dict = raw as? [String: Any] else { return [] }
         if let link = parseOutputLink(dict) { return [link] }
-        let nonErrKeys = Set(dict.keys.filter { $0 != "isError" && $0 != "is_error" })
+        let nonErrKeys = contentKeys(of: dict)
         if nonErrKeys.contains("content"), nonErrKeys.isSubset(of: ["content", "structuredContent"]) {
             return collectOutputLinks(dict["content"], depth: depth + 1)
         }
         return []
+    }
+
+    /// The keys that carry output; error flags and the viewed path are metadata.
+    private static func contentKeys(of dict: [String: Any]) -> Set<String> {
+        Set(dict.keys).subtracting(["isError", "is_error"] + viewedImageKeys)
     }
 
     private static func parseOutputLink(_ dict: [String: Any]) -> ThreadWorkItemOutputLink? {
@@ -165,7 +207,9 @@ public enum ThreadWorkItemDetailParser {
         return nil
     }
 
-    private static func collectBase64Images(_ raw: Any?) -> [ThreadWorkItemOutputImage] {
+    /// The images of a tool result, in block order: inline base64, images the host stored as attachments
+    /// (`tool_images.rs`), and images it left in the workspace (`image_omitted` with a `viewedImagePath`).
+    private static func collectImages(_ raw: Any?, itemID: String) -> [ThreadWorkItemOutputImage] {
         guard let raw else { return [] }
         let blocks: [Any]
         if let arr = raw as? [Any] { blocks = arr }
@@ -173,18 +217,60 @@ public enum ThreadWorkItemDetailParser {
         else { blocks = [raw] }
         var images: [ThreadWorkItemOutputImage] = []
         for (idx, block) in blocks.enumerated() {
-            guard images.count < maxImages,
-                  let dict = block as? [String: Any],
-                  (dict["type"] as? String)?.lowercased() == "image" else { continue }
-            let source = dict["source"] as? [String: Any]
-            if let source, (source["type"] as? String)?.lowercased() != "base64" { continue }
-            let mime = ((source?["media_type"] as? String) ?? (dict["mimeType"] as? String) ?? "").lowercased()
-            guard supportedImageMimes.contains(mime) else { continue }
-            let b64 = (source?["data"] as? String) ?? (dict["data"] as? String) ?? ""
-            guard !b64.isEmpty, let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters), !data.isEmpty else { continue }
-            images.append(.base64(id: "b64-\(idx)-\(data.count)", mimeType: mime, data: data))
+            guard images.count < maxImages, let dict = block as? [String: Any],
+                  let image = outputImage(dict, index: idx, itemID: itemID),
+                  !images.contains(where: { $0.id == image.id }) else { continue }
+            images.append(image)
         }
         return images
+    }
+
+    private static func outputImage(_ dict: [String: Any], index: Int, itemID: String) -> ThreadWorkItemOutputImage? {
+        let blockType = (dict["type"] as? String)?.lowercased()
+        if blockType == "image_omitted" {
+            return viewedImagePath(in: dict).map { viewedImage(path: $0, mimeType: dict["mimeType"] as? String, itemID: itemID) }
+        }
+        guard blockType == "image" else { return nil }
+        let source = dict["source"] as? [String: Any]
+        let mime = ((source?["media_type"] as? String) ?? (dict["mimeType"] as? String) ?? "").lowercased()
+        guard supportedImageMimes.contains(mime) else { return nil }
+        if let id = (dict["attachmentId"] as? String)?.feedTrimmedNonEmpty {
+            guard isAttachmentID(id) else { return nil }
+            return .attachment(ThreadScreenCellImage(
+                attachmentID: id, mimeType: mime, byteLen: (dict["sizeBytes"] as? NSNumber)?.intValue
+            ))
+        }
+        if let source, (source["type"] as? String)?.lowercased() != "base64" { return nil }
+        let b64 = (source?["data"] as? String) ?? (dict["data"] as? String) ?? ""
+        guard !b64.isEmpty, let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters), !data.isEmpty else { return nil }
+        return .base64(id: "b64-\(index)-\(data.count)", mimeType: mime, data: data)
+    }
+
+    private static func viewedImage(path: String, mimeType: String?, itemID: String) -> ThreadWorkItemOutputImage {
+        .attachment(ThreadScreenCellImage(
+            attachmentID: ThreadViewedImageReference.attachmentID(itemID: itemID, path: path),
+            mimeType: mimeType?.lowercased() ?? "image/png"
+        ))
+    }
+
+    /// The image file a tool viewed. Other file types are refused, as in RN (`isWorkspaceImagePreviewPath`).
+    private static func viewedImagePath(in raw: Any?) -> String? {
+        guard let dict = raw as? [String: Any] else { return nil }
+        guard let path = viewedImageKeys.lazy.compactMap({ (dict[$0] as? String)?.feedTrimmedNonEmpty }).first,
+              viewedImageExtensions.contains((path as NSString).pathExtension.lowercased()),
+              path.count <= 4096, path.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        return path
+    }
+
+    /// Tool output is written by the tool, so an ID must look like one the host makes, never like a path or URL.
+    private static func isAttachmentID(_ id: String) -> Bool {
+        id.count <= 128 && id.utf8.allSatisfy { byte in
+            switch byte {
+            case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"),
+                 UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "_"), UInt8(ascii: "-"): true
+            default: false
+            }
+        }
     }
 
     private static func prettyJSONString(_ raw: Any, pretty: Bool) -> String? {

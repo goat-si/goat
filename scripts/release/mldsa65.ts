@@ -20,12 +20,12 @@ function mlDsa65Key<T extends { readonly asymmetricKeyType?: string }>(key: T, w
   return key;
 }
 
-const context = (): Buffer => Buffer.from(RELEASE_MLDSA65_CONTEXT, "utf8");
+const context = (text: string = RELEASE_MLDSA65_CONTEXT): Buffer => Buffer.from(text, "utf8");
 
-/** Canonical one-line base64 of the ML-DSA-65 signature (FIPS 204 pure, release context) over `data`. */
-export function signMlDsa65Base64(data: Uint8Array, rawPrivateKeyPem: string): string {
+/** Canonical one-line base64 of the ML-DSA-65 signature (FIPS 204 pure, by default the SHA256SUMS context) over `data`. */
+export function signMlDsa65Base64(data: Uint8Array, rawPrivateKeyPem: string, contextText?: string): string {
   const key = mlDsa65Key(createPrivateKey(normalizePem(rawPrivateKeyPem)), "private");
-  return sign(null, data, { key, context: context() }).toString("base64");
+  return sign(null, data, { key, context: context(contextText) }).toString("base64");
 }
 
 export function deriveMlDsa65PublicKeyPem(rawPrivateKeyPem: string): string {

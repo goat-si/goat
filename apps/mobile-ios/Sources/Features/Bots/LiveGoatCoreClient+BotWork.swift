@@ -118,6 +118,8 @@ public struct ChatApprovalTargetBindingRecord: Sendable, Equatable {
 
 public protocol GoatBotWorkClientProtocol: Sendable {
     func listBotWork(environmentID: String?, botID: String) async throws -> [BotWorkRowRecord]
+    /// What the workspace knows about these workers now. A worker it has no card for is left out.
+    func botWorkers(environmentID: String?, threadIDs: Set<String>) async -> [String: BotWorkerState]
     /// This bot's work rows and the host's stall controls, now and on every change.
     func botWorkUpdates(environmentID: String?, botID: String) -> AsyncStream<BotWorkLiveState>
     /// The chat's stall notices and raw open requests, read from its newest log page.
@@ -143,6 +145,18 @@ public protocol GoatBotWorkClientProtocol: Sendable {
 }
 
 extension LiveGoatCoreClient: GoatBotWorkClientProtocol {
+    public func botWorkers(environmentID: String?, threadIDs: Set<String>) async -> [String: BotWorkerState] {
+        let explicit = environmentID?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyBotWork
+        guard let envID = explicit ?? (try? resolveEnvironmentID(explicit: nil)) else { return [:] }
+        return frames.lock.withLock {
+            threadIDs.reduce(into: [:]) { states, id in
+                let key = HostScopedThreadID.format(environmentID: envID, threadID: HostScopedThreadID.rawThreadID(from: id))
+                guard let card = frames.cardsByEnv[envID]?[key] else { return }
+                states[id] = BotWorkerState(isArchived: card.summary.isArchived, activeRunID: card.activeRunID)
+            }
+        }
+    }
+
     public func listBotWork(environmentID: String?, botID: String) async throws -> [BotWorkRowRecord] {
         let cleanBotID = botID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanBotID.isEmpty else {
@@ -327,6 +341,11 @@ extension CutoverGatedGoatCoreClient: MobileBotWorkForwarding {}
 extension DeferredLiveGoatCoreClient: MobileBotWorkForwarding {}
 
 extension MobileBotWorkForwarding {
+    public func botWorkers(environmentID: String?, threadIDs: Set<String>) async -> [String: BotWorkerState] {
+        guard let live = try? await mobileLiveClient(self) else { return [:] }
+        return await live.botWorkers(environmentID: environmentID, threadIDs: threadIDs)
+    }
+
     public func listBotWork(environmentID: String?, botID: String) async throws -> [BotWorkRowRecord] {
         try await mobileLiveClient(self).listBotWork(environmentID: environmentID, botID: botID)
     }
@@ -384,6 +403,21 @@ extension MobileBotWorkForwarding {
 }
 
 // MARK: - Stall Filtering (`apps/web/src/bot-home/BotStallDock.tsx`)
+
+/// A worker's card, as far as a stall depends on it.
+public struct BotWorkerState: Sendable, Equatable {
+    public let isArchived: Bool
+    public let activeRunID: String?
+
+    public init(isArchived: Bool, activeRunID: String?) {
+        self.isArchived = isArchived
+        self.activeRunID = activeRunID
+    }
+}
+
+public extension GoatBotWorkClientProtocol {
+    func botWorkers(environmentID: String?, threadIDs: Set<String>) async -> [String: BotWorkerState] { [:] }
+}
 
 public enum BotWorkStallFilter {
     public static func sameInstant(_ lhs: String, _ rhs: String) -> Bool {

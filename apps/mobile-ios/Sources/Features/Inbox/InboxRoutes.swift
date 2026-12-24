@@ -43,6 +43,10 @@ public struct InboxRoutes {
     /// Whether Add Environment has a registered screen; the empty machine pill is disabled until it does.
     public var addEnvironmentAvailable: @MainActor () -> Bool = { true }
     public var openThread: @MainActor (String, String?) -> Void
+    /// Opens a thread a request links to: the link, then the computer and the thread that asked. The link may name another computer.
+    var openLinkedThread: (@MainActor (String, String, String) -> Void)?
+    /// Opens a file a request names, in the folder of the thread that asked. Nil draws such a link without a tap.
+    var openFile: (@MainActor (GoatThreadRef) -> (@MainActor @Sendable (String, Int?) -> Void)?)?
     public var machineFilterID: @MainActor () -> String?
     /// True when machineFilterID is the Machines sheet's shared selection: its nil means All machines
     /// (InboxTabScreen.tsx:430), not "use the tab's own filter".
@@ -129,6 +133,8 @@ public struct InboxRoutes {
             }
         )
         routes.addEnvironmentAvailable = { navigator.canOpen(.settingsEnvironmentNew) }
+        routes.openLinkedThread = { workspace.openLinkedThread(threadID: $0, currentEnvironmentID: $1, currentThreadID: $2) }
+        routes.openFile = { ThreadFeedNavigation.openFile(navigator: navigator, thread: $0) }
         routes.machineFilterIsShared = true
         routes.clearMachineFilter = { workspace.fleetUI.recordPick(nil, from: .inbox) }
         return routes

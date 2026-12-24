@@ -600,7 +600,7 @@ class Beta11PairingEnvHardeningTest {
             assertEquals("No invalid POSTs may be sent for simulator tap/touch/home", postsBefore, penCalls.count { it.first == "POST" })
             assertTrue(
                 "ViewModel must surface clear honest notice for simulator unsupported touch input",
-                (vm.uiState.value.errorMessage as? Wave11FText.Raw)?.text?.contains("device-hub", ignoreCase = true) == true,
+                vm.uiState.value.errorMessage == Wave11FText.Res(R.string.b26_device_input_needs_stream),
             )
 
             // Emulator back/tap must also NOT crash/throw

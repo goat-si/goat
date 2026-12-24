@@ -1,4 +1,4 @@
-//! `pending.json`: account joins queued on a locked mesh and keys denied for 24 hours.
+//! `pending.json`: account joins queued on a locked mesh and the denied keys.
 //!
 //! Owner: lane P1-B (store + mesh). Ports: `pen/internal/daemon/pending.go` (`Pending`, `pendingFile`, `loadPending`,
 //! `saveLocked`).
@@ -203,11 +203,66 @@ impl Pending {
     }
 }
 
+/// `denyMeta`: one denial's details, by signing key beside `denied`. It outlives `until`, so the next denial within a day
+/// lasts longer. Neither key ever leaves the file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DenyMeta {
+    pub id: String,
+    pub fingerprint: String,
+    pub name: String,
+    pub noise_pub: String,
+    pub strikes: i64,
+    pub last_denied_at: i64,
+    pub until: i64,
+}
+
+impl DenyMeta {
+    fn from_value(v: &Value) -> std::result::Result<Self, goat2_pen_proto::strictjson::Error> {
+        if matches!(v, Value::Null) {
+            return Ok(DenyMeta::default());
+        }
+        let f = Fields::of(
+            v,
+            &[
+                "id",
+                "fingerprint",
+                "name",
+                "noisePub",
+                "strikes",
+                "lastDeniedAt",
+                "until",
+            ],
+        )?;
+        Ok(DenyMeta {
+            id: f.string("id")?,
+            fingerprint: f.string("fingerprint")?,
+            name: f.string("name")?,
+            noise_pub: f.string("noisePub")?,
+            strikes: f.i64("strikes")?,
+            last_denied_at: f.i64("lastDeniedAt")?,
+            until: f.i64("until")?,
+        })
+    }
+
+    fn to_value(&self) -> Value {
+        Value::Object(vec![
+            ("id".into(), Value::str(&self.id)),
+            ("fingerprint".into(), Value::str(&self.fingerprint)),
+            ("name".into(), Value::str(&self.name)),
+            ("noisePub".into(), Value::str(&self.noise_pub)),
+            ("strikes".into(), Value::int(self.strikes)),
+            ("lastDeniedAt".into(), Value::int(self.last_denied_at)),
+            ("until".into(), Value::int(self.until)),
+        ])
+    }
+}
+
 /// `pendingFile` as decoded: `pending` is `None` for Go's nil slice, `denied` in read order (Go merges duplicates).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PendingFile {
     pub pending: Option<Vec<Pending>>,
     pub denied: Option<Vec<(String, i64)>>,
+    pub deny_meta: Option<Vec<(String, DenyMeta)>>,
 }
 
 impl Drop for PendingFile {
@@ -230,7 +285,7 @@ impl PendingFile {
 
     /// Go's `json.Unmarshal` into `pendingFile`.
     pub fn from_value(v: &Value) -> Result<Self> {
-        let f = Fields::of(v, &["pending", "denied"]).map_err(e)?;
+        let f = Fields::of(v, &["pending", "denied", "denyMeta"]).map_err(e)?;
         let mut out = PendingFile::default();
         // `Pending` implements `Drop`, so any partial list drops and wipes earlier items if a later item fails.
         out.pending = f
@@ -248,6 +303,7 @@ impl PendingFile {
                 }),
             })
             .map_err(e)?;
+        out.deny_meta = f.map("denyMeta", DenyMeta::from_value).map_err(e)?;
         Ok(out)
     }
 
@@ -263,7 +319,9 @@ impl PendingFile {
 pub struct PendingBook {
     /// `None` for Go's nil list (no request kept): written as `null`.
     pub list: Option<Vec<Pending>>,
+    /// The only thing that refuses a key: an older pen, which knows nothing of `deny_meta`, refuses the same ones.
     pub denied: Vec<(String, i64)>,
+    pub deny_meta: Vec<(String, DenyMeta)>,
 }
 
 impl Drop for PendingBook {
@@ -286,7 +344,7 @@ impl PendingBook {
 
     /// `saveLocked`'s value.
     pub fn to_value(&self) -> Value {
-        Value::Object(vec![
+        let mut m = vec![
             (
                 "pending".into(),
                 self.list.as_ref().map_or(Value::Null, |l| {
@@ -302,7 +360,19 @@ impl PendingBook {
                         .collect(),
                 ),
             ),
-        ])
+        ];
+        if !self.deny_meta.is_empty() {
+            m.push((
+                "denyMeta".into(),
+                Value::map(
+                    self.deny_meta
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.to_value()))
+                        .collect(),
+                ),
+            ));
+        }
+        Value::Object(m)
     }
 }
 
@@ -330,7 +400,18 @@ impl Home {
         }
         let mut denied = f.denied.take().unwrap_or_default();
         denied.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-        Ok(PendingBook { list, denied })
+        // A repeated key: the last one counts, as in Go's map.
+        let mut deny_meta: Vec<(String, DenyMeta)> = Vec::new();
+        for (k, m) in f.deny_meta.take().unwrap_or_default() {
+            deny_meta.retain(|(x, _)| *x != k);
+            deny_meta.push((k, m));
+        }
+        deny_meta.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+        Ok(PendingBook {
+            list,
+            denied,
+            deny_meta,
+        })
     }
 
     /// `saveLocked`: under the state lock.

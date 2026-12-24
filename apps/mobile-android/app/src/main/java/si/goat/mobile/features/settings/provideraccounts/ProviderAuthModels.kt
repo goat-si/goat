@@ -3,6 +3,10 @@ package si.goat.mobile.features.settings.provideraccounts
 import java.net.URI
 import java.util.Locale
 import org.json.JSONObject
+import si.goat.mobile.features.threads.ProviderAccountSeed
+import si.goat.mobile.features.threads.normalizeProviderAccent
+import si.goat.mobile.features.threads.providerAccountLooks
+import si.goat.mobile.features.threads.providerInstanceDisplayName
 
 /** `ProviderAuthPhase` (`crates/goat2-contracts/src/provider.rs:24-35`). */
 enum class ProviderAuthPhase(val wire: String) {
@@ -155,6 +159,24 @@ data class ProviderAccountRecord(
     val freshness: String? = null,
     val authSourceInstanceId: String? = null,
     val authFlow: ProviderAuthState? = null,
+    /** False when the computer listed this provider without a probe, so its sign-in state is unknown. */
+    val probed: Boolean = true,
+    val version: String? = null,
+    val message: String? = null,
+    /** Where the credentials come from (goat2-contracts probe.rs ProviderAuthSource), null when the computer does not say. */
+    val authSource: String? = null,
+    val planTier: String? = null,
+    val authLabel: String? = null,
+    /** Tells two accounts with one email apart. */
+    val accountKey: String? = null,
+    /** An address of its own that requests go to instead of the provider's. */
+    val endpoint: String? = null,
+    /** The name as the computer sent it, null when it sent none; [displayName] fills that in. An edit writes this one back. */
+    val wireDisplayName: String? = null,
+    val wireAccentColor: String? = null,
+    /** The dot shown for the account: the computer's colour, one picked on this phone, or an automatic one. */
+    val accentColor: String? = null,
+    val hasSiblings: Boolean = false,
 ) {
     val effectiveAuthState: ProviderAuthState
         get() = authFlow ?: ProviderAuthState.idle(instanceId)
@@ -180,6 +202,12 @@ data class ProviderEnvironmentSnapshot(
     val canRefreshProviders: Boolean,
     val providers: List<ProviderAccountRecord>,
 )
+
+/** Fills in each account's dot and whether its driver has another account. [picked] answers the colour chosen on this phone. */
+internal fun List<ProviderAccountRecord>.withAccountLooks(picked: (instanceId: String) -> String?): List<ProviderAccountRecord> {
+    val looks = providerAccountLooks(map { ProviderAccountSeed(it.instanceId, it.driver, it.enabled, it.wireAccentColor, picked(it.instanceId)) })
+    return map { record -> looks[record.instanceId]?.let { record.copy(accentColor = it.accent, hasSiblings = it.hasSiblings) } ?: record }
+}
 
 /** Wire JSON codec and URL/ANSI sanitizers for `HostFrame::Providers` and `provider_auth_*` RPCs. */
 object ProviderAuthWireCodec {
@@ -209,7 +237,8 @@ object ProviderAuthWireCodec {
             val probeAuth = probe?.optJSONObject("auth")
             val setup = obj.optJSONObject("setup")
             val manifest = obj.optJSONObject("capabilityManifest")
-            val displayName = obj.optCleanString("displayName") ?: defaultProviderDisplayName(driver, instanceId)
+            val wireDisplayName = obj.optCleanString("displayName")
+            val displayName = providerInstanceDisplayName(driver, instanceId, wireDisplayName)
             val enabled = if (obj.has("enabled") && !obj.isNull("enabled")) obj.optBoolean("enabled", true) else true
             val installed = probe?.optBoolean("installed", true) ?: true
             val probeStatus = probe?.optCleanString("status") ?: "ready"
@@ -242,6 +271,16 @@ object ProviderAuthWireCodec {
                     freshness = freshness,
                     authSourceInstanceId = authSourceInstanceId,
                     authFlow = authFlow,
+                    probed = probe != null,
+                    version = probe?.optCleanString("installedVersion") ?: probe?.optCleanString("version"),
+                    message = probe?.optCleanString("message"),
+                    authSource = probeAuth?.optCleanString("source"),
+                    planTier = probeAuth?.optCleanString("planTier"),
+                    authLabel = probeAuth?.optCleanString("label"),
+                    accountKey = probeAuth?.optCleanString("workspaceId") ?: probeAuth?.optCleanString("profileId"),
+                    endpoint = probeAuth?.optCleanString("endpoint"),
+                    wireDisplayName = wireDisplayName,
+                    wireAccentColor = normalizeProviderAccent(obj.optCleanString("accentColor")),
                 ),
             )
         }
@@ -410,17 +449,6 @@ object ProviderAuthWireCodec {
             }
         }
         return out.toString()
-    }
-
-    fun defaultProviderDisplayName(driver: String, instanceId: String): String = when (driver.trim().lowercase(Locale.US)) {
-        "codex" -> "Codex"
-        "claudeagent", "claude" -> "Claude"
-        "cursor" -> "Cursor"
-        "opencode" -> "OpenCode"
-        "antigravity" -> "Antigravity"
-        "grok" -> "Grok"
-        "acpregistry" -> instanceId
-        else -> driver.replaceFirstChar { it.uppercaseChar() }.ifBlank { instanceId }
     }
 
     private fun JSONObject.optCleanString(key: String): String? =

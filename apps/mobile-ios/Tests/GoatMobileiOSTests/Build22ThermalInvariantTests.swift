@@ -305,8 +305,8 @@ final class Build22ThermalInvariantTests: XCTestCase {
         XCTAssertEqual(built, 1)
     }
 
-    /// The Home list covers every thread of the machine, so it is built only while Home is open. The running strip in
-    /// the chat stays live either way.
+    /// Nothing but Home reads the work list, so it is built only while Home is open. It holds the threads this bot
+    /// started. The running strip in the chat stays live either way.
     @MainActor
     func testHomeWorkIsBuiltOnlyWhileHomeIsOpen() {
         let models = GoatBotRouteModels { _ in
@@ -329,7 +329,7 @@ final class Build22ThermalInvariantTests: XCTestCase {
 
         models.state.isHomePresented = true
         models.sync(from: snapshot)
-        XCTAssertEqual(models.viewModel.homeWorkItems.count, 3)
+        XCTAssertEqual(models.viewModel.homeWorkItems.count, 2)
         XCTAssertEqual(models.viewModel.activeWork.map(\.title), ["env-mac::new", "env-mac::old"])
     }
 }

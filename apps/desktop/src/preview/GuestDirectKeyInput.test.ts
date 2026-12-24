@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 import * as NodeVm from "node:vm";
+import { GuestInputRefusedError } from "./automation/AutomationHeldInput.ts";
 import {
   dispatchGuestDirectInput,
   isUnfocusedWebviewGuest,
@@ -129,6 +130,88 @@ describe("dispatchGuestDirectInput (BD-207)", () => {
     );
     assert.equal(handledCrossOrigin, false);
     assert.equal(crossOrigin.sentEvents.length, 0);
+  });
+
+  it("looks through open shadow roots for the focused iframe", () => {
+    let probe = "";
+    const { wc } = makeGuest();
+    const frame = { tagName: "IFRAME", contentDocument: null };
+    const inner = { tagName: "DIV", shadowRoot: { activeElement: frame } };
+    const run = (activeElement: unknown) => NodeVm.runInNewContext(probe, { document: { activeElement } }) as unknown;
+    return dispatchGuestDirectInput(wc, async (_method, params) => {
+      probe ||= String(params["expression"]);
+      return { result: { value: true } };
+    }, "Input.insertText", { text: "a" }).then(() => {
+      assert.equal(run({ tagName: "X-HOST", shadowRoot: { activeElement: inner } }), false);
+      assert.equal(run({ tagName: "X-HOST", shadowRoot: { activeElement: { tagName: "INPUT" } } }), true);
+      assert.equal(run({ tagName: "X-HOST", shadowRoot: { activeElement: { tagName: "IFRAME", contentDocument: { activeElement: { tagName: "INPUT" } } } } }), true);
+      assert.equal(run({ tagName: "X-HOST", shadowRoot: null }), true);
+    });
+  });
+
+  /** The guest's top document has an unreadable iframe focused; inProcess: the frame ids its own target can enter. */
+  const focusedFrames = (chain: ReadonlyArray<string>, inProcess: ReadonlyArray<string> = []) => {
+    const log: Array<{ readonly target: string; readonly method: string }> = [];
+    const depthOf = (target: string, contextId: unknown): number => (typeof contextId === "number" ? contextId : target === "root" ? 0 : chain.indexOf(target) + 1);
+    const answer = (target: string) => async (method: string, params: Record<string, unknown>): Promise<unknown> => {
+      log.push({ target, method });
+      if (method === "Runtime.evaluate") {
+        const focused = chain[depthOf(target, params["contextId"])];
+        return params["returnByValue"] === true ? { result: { value: focused === undefined } } : { result: focused === undefined ? { subtype: "null" } : { objectId: focused } };
+      }
+      if (method === "DOM.describeNode") return { node: { frameId: params["objectId"] } };
+      if (method === "Page.createIsolatedWorld") {
+        if (!inProcess.includes(String(params["frameId"]))) throw new Error("No frame for given id found");
+        return { executionContextId: chain.indexOf(String(params["frameId"])) + 1 };
+      }
+      return {};
+    };
+    const input = () => log.filter((each) => each.method.startsWith("Input."));
+    return { input, sendCdp: answer("root"), sendToFrame: (method: string, params: Record<string, unknown>, frameId: string) => answer(frameId)(method, params) };
+  };
+
+  it("sends text, keys and IME to the focused out-of-process iframe's own target, never to the root target", async () => {
+    for (const [method, params] of [
+      ["Input.insertText", { text: "한" }],
+      ["Input.dispatchKeyEvent", { type: "keyDown", key: "q", text: "q" }],
+      ["Input.imeSetComposition", { text: "하", selectionStart: 1, selectionEnd: 1 }],
+    ] as const) {
+      const { wc, sentEvents, insertedTexts } = makeGuest();
+      const frames = focusedFrames(["outer", "nested"]);
+      assert.equal(await dispatchGuestDirectInput(wc, frames.sendCdp, method, params, undefined, frames.sendToFrame), true);
+      assert.deepEqual(frames.input(), [{ target: "nested", method }]);
+      assert.deepEqual([sentEvents, insertedTexts], [[], []]);
+    }
+  });
+
+  it("uses the guest's widget for a focused frame that shares its process", async () => {
+    const { wc, insertedTexts } = makeGuest();
+    const frames = focusedFrames(["same-site"], ["same-site"]);
+    assert.equal(await dispatchGuestDirectInput(wc, frames.sendCdp, "Input.insertText", { text: "가" }, undefined, frames.sendToFrame), true);
+    assert.deepEqual(insertedTexts, ["가"]);
+    assert.deepEqual(frames.input(), []);
+  });
+
+  it("refuses input for a focused frame it cannot reach, and stops when the lease ended", async () => {
+    const { wc, insertedTexts } = makeGuest();
+    const frames = focusedFrames(["blocked"]);
+    const unreachable = async () => { throw new Error("Stale or disallowed frameId"); };
+    await assert.rejects(dispatchGuestDirectInput(wc, frames.sendCdp, "Input.insertText", { text: "a" }, undefined, unreachable), GuestInputRefusedError);
+    const ended = new Error("lease ended");
+    await assert.rejects(dispatchGuestDirectInput(wc, frames.sendCdp, "Input.insertText", { text: "a" }, () => { throw ended; }, frames.sendToFrame), ended);
+    assert.deepEqual([insertedTexts, frames.input()], [[], []]);
+  });
+
+  it("refuses an IME preview and unmappable keys on an unfocused guest instead of handing them to CDP", async () => {
+    const { wc, sentEvents, insertedTexts } = makeGuest();
+    const frames = focusedFrames([]);
+    const send = (method: string, params: Record<string, unknown>) => dispatchGuestDirectInput(wc, frames.sendCdp, method, params, undefined, frames.sendToFrame);
+    await assert.rejects(send("Input.imeSetComposition", { text: "한", selectionStart: 1, selectionEnd: 1 }), GuestInputRefusedError);
+    await assert.rejects(send("Input.dispatchKeyEvent", { type: "keyDown", key: "Process" }), GuestInputRefusedError);
+    assert.equal(await send("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 }), true, "clearing a composition that cannot exist");
+    assert.deepEqual([sentEvents, insertedTexts, frames.input()], [[], [], []]);
+    const focused = makeGuest({ isFocused: () => true, focusedFrame: {} as Electron.WebFrameMain });
+    assert.equal(await dispatchGuestDirectInput(focused.wc, frames.sendCdp, "Input.imeSetComposition", { text: "한" }, undefined, frames.sendToFrame), false, "a focused guest takes CDP input");
   });
 });
 

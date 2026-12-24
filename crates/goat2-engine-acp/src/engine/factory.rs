@@ -7,6 +7,8 @@ impl AcpEngineFactory {
         Self {
             flavor,
             resolver: None,
+            tool_output_sink: None,
+            threads_dir: None,
             timeouts: AcpTimeouts::default(),
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
             mcp_bridge: McpBridgeCommand::locate(),
@@ -135,6 +137,21 @@ impl AcpEngineFactory {
         self
     }
 
+    /// Where a session keeps the whole output of a command whose answer to the agent was cut.
+    pub fn with_tool_output_sink(
+        mut self,
+        sink: goat2_engine_api::output_cap::ToolOutputSink,
+    ) -> Self {
+        self.tool_output_sink = Some(sink);
+        self
+    }
+
+    /// Where the host keeps its thread folders (`threads/<id>`).
+    pub fn with_threads_dir(mut self, dir: PathBuf) -> Self {
+        self.threads_dir = Some(dir);
+        self
+    }
+
     pub fn with_timeouts(mut self, timeouts: AcpTimeouts) -> Self {
         self.timeouts = timeouts;
         self
@@ -248,6 +265,16 @@ impl EngineFactory for AcpEngineFactory {
         spec: goat2_engine_api::NativeForkSpec,
     ) -> Result<goat2_contracts::EngineRef, EngineError> {
         self.fork_native(spec).await
+    }
+
+    async fn remove_session(
+        &self,
+        removal: goat2_engine_api::SessionRemoval,
+    ) -> Result<goat2_engine_api::SessionRemoved, EngineError> {
+        let flavor = self.for_target(Some(&removal.target))?.flavor.clone();
+        tokio::task::spawn_blocking(move || flavor.remove_session(&removal))
+            .await
+            .map_err(|e| EngineError::Transport(format!("removing the session: {e}")))?
     }
 
     fn screen_approval_identity(&self) -> bool {

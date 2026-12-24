@@ -10,6 +10,7 @@ use super::config_store::{
 };
 use super::format::normalize_message_thread_id;
 use super::redact_telegram_error;
+use crate::live_progress::ReplyState;
 
 const OUTBOX_COLS: &str = "outbox_id, connection_id, idempotency_key, lease_seq, chat_id, \
     message_thread_id, reply_to_message_id, target_external_user_id, text, parse_mode, status, \
@@ -123,6 +124,43 @@ impl TelegramConfigStore {
             entry,
             created: true,
         })
+    }
+
+    /// Where the answers of `thread_id` queued since `since_ms` are. Their keys are `reply:<thread>:<seq>#<part>`
+    /// (unified_outbox.rs).
+    pub(crate) fn reply_state(
+        &self,
+        connection_id: &str,
+        thread_id: &str,
+        since_ms: u64,
+    ) -> Result<ReplyState, TelegramConfigStoreError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare_cached(
+            "SELECT DISTINCT status FROM telegram_outbox
+             WHERE connection_id = ?1 AND idempotency_key >= ?2 AND idempotency_key < ?3
+                AND created_at_ms >= ?4",
+        )?;
+        let mut rows = stmt.query(params![
+            connection_id,
+            format!("reply:{thread_id}:"),
+            format!("reply:{thread_id};"),
+            u64_to_i64(since_ms),
+        ])?;
+        let mut state = ReplyState::None;
+        while let Some(row) = rows.next()? {
+            let status: String = row.get(0)?;
+            match outbox_status_from_str(&status)? {
+                TelegramOutboxStatus::Pending | TelegramOutboxStatus::InFlight => {
+                    return Ok(ReplyState::Pending);
+                }
+                TelegramOutboxStatus::Delivered if state == ReplyState::None => {
+                    state = ReplyState::Delivered;
+                }
+                TelegramOutboxStatus::Delivered => {}
+                _ => state = ReplyState::Unconfirmed,
+            }
+        }
+        Ok(state)
     }
 
     /// Claims up to `limit` due `pending` rows. Never claims `ambiguous`, `dead_letter`,
@@ -247,6 +285,30 @@ impl TelegramConfigStore {
             .ok_or_else(|| TelegramConfigStoreError::OutboxNotFound(outbox_id.to_owned()))?;
         tx.commit()?;
         Ok(updated)
+    }
+
+    /// Puts a claimed entry back until `until_ms` because nothing was sent: the claim costs no attempt.
+    pub(crate) fn defer_outbox(
+        &self,
+        outbox_id: &str,
+        lease_seq: u64,
+        until_ms: u64,
+        now_ms: u64,
+    ) -> Result<(), TelegramConfigStoreError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing = fetch_outbox_by_id(&tx, outbox_id)?
+            .ok_or_else(|| TelegramConfigStoreError::OutboxNotFound(outbox_id.to_owned()))?;
+        check_row_fence(&tx, &existing, lease_seq)?;
+        tx.execute(
+            "UPDATE telegram_outbox
+             SET status = 'pending', attempts = MAX(attempts - 1, 0), next_attempt_at_ms = ?2,
+                 updated_at_ms = ?3
+             WHERE outbox_id = ?1",
+            params![outbox_id, u64_to_i64(until_ms), u64_to_i64(now_ms)],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn mark_outbox_permanent_failure(

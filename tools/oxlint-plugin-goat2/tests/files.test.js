@@ -7,7 +7,7 @@ import { isJsxPath, isTestPath, isUnderPrefix, relativeLintPath, toPosixPath } f
 
 describe("toPosixPath", () => {
   it("turns backslashes into slashes", () => {
-    assert.equal(toPosixPath("apps\\mobile\\src\\x.ts"), "apps/mobile/src/x.ts");
+    assert.equal(toPosixPath("apps\\web\\src\\x.ts"), "apps/web/src/x.ts");
     assert.equal(toPosixPath("/repo/apps/x.ts"), "/repo/apps/x.ts");
   });
 });
@@ -35,19 +35,19 @@ describe("relativeLintPath", () => {
 });
 
 describe("isUnderPrefix", () => {
-  const prefixes = ["apps/mobile/src/", "./packages/client-runtime/"];
+  const prefixes = ["apps/web/src/", "./packages/goat2-client/"];
 
   it("matches relative and absolute paths on both platforms", () => {
-    assert.equal(isUnderPrefix("apps/mobile/src/lib/a.ts", prefixes), true);
-    assert.equal(isUnderPrefix("apps\\mobile\\src\\lib\\a.ts", prefixes), true);
-    assert.equal(isUnderPrefix("C:/work/goat/packages/client-runtime/src/a.ts", prefixes), true);
-    assert.equal(isUnderPrefix("C:\\work\\goat\\packages\\client-runtime\\src\\a.ts", prefixes), true);
+    assert.equal(isUnderPrefix("apps/web/src/lib/a.ts", prefixes), true);
+    assert.equal(isUnderPrefix("apps\\web\\src\\lib\\a.ts", prefixes), true);
+    assert.equal(isUnderPrefix("C:/work/goat/packages/goat2-client/src/a.ts", prefixes), true);
+    assert.equal(isUnderPrefix("C:\\work\\goat\\packages\\goat2-client\\src\\a.ts", prefixes), true);
   });
 
   it("matches whole path segments only", () => {
-    assert.equal(isUnderPrefix("otherapps/mobile/src/a.ts", prefixes), false);
-    assert.equal(isUnderPrefix("apps/mobile/srcs/a.ts", prefixes), false);
-    assert.equal(isUnderPrefix("apps/mobile/src", prefixes), false);
+    assert.equal(isUnderPrefix("otherapps/web/src/a.ts", prefixes), false);
+    assert.equal(isUnderPrefix("apps/web/srcs/a.ts", prefixes), false);
+    assert.equal(isUnderPrefix("apps/web/src", prefixes), false);
   });
 
   it("accepts a prefix written with backslashes", () => {
@@ -61,12 +61,12 @@ describe("isTestPath", () => {
       "apps/web/src/a.test.tsx",
       "apps/web/src/a.browser.test.tsx",
       "apps/web/e2e/real.spec.ts",
-      "packages/client-runtime/src/rpc/client.testkit.ts",
+      "packages/goat2-client/src/rpc/client.testkit.ts",
       "apps/web/src/host/client.test-utils.ts",
-      "apps/mobile/src/features/goat-bot/useMobileGoatBotSession.testHarness.tsx",
-      "packages/client-runtime/src/rpc/sessionTestHarness.ts",
-      "apps/mobile/src/testing/memoryNativeHarness.tsx",
-      "apps\\mobile\\src\\__tests__\\a.ts",
+      "apps/web/src/features/goat-bot/useMobileGoatBotSession.testHarness.tsx",
+      "packages/goat2-client/src/rpc/sessionTestHarness.ts",
+      "apps/web/src/testing/memoryNativeHarness.tsx",
+      "apps\\web\\src\\__tests__\\a.ts",
       "tools/oxlint-plugin-goat2/tests/helpers.js",
     ]) {
       assert.equal(isTestPath(path), true, path);
@@ -74,7 +74,7 @@ describe("isTestPath", () => {
   });
 
   it("leaves shipping code alone", () => {
-    for (const path of ["apps/web/src/latest.ts", "apps/web/src/contest/Board.tsx", "packages/client-runtime/src/rpc/client.ts"]) {
+    for (const path of ["apps/web/src/latest.ts", "apps/web/src/contest/Board.tsx", "packages/goat2-client/src/rpc/client.ts"]) {
       assert.equal(isTestPath(path), false, path);
     }
   });

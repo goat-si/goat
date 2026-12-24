@@ -7,6 +7,9 @@ import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotUserAttachment
 import si.goat.mobile.features.bots.pool.BotPoolMachine
+import si.goat.mobile.features.settings.LiveSettingsSuiteService
+import si.goat.mobile.features.settings.SettingsFollowUpBehavior
+import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
@@ -15,6 +18,7 @@ import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadFeedItemKind
 import si.goat.mobile.features.threads.ThreadFeedLifecycle
 import si.goat.mobile.features.threads.ToolCallStatus
+import si.goat.mobile.features.threads.detail.ComposerDispatchMode
 import si.goat.mobile.features.threads.detail.ThreadHtmlRenderDetector
 
 /** Snapshot and transcript helpers of [LiveGoatBotFullService], kept out of it so that file stays under its line limit. */
@@ -30,7 +34,8 @@ internal object LiveGoatBotParityCalls {
         val transport = route.transportEnvId?.takeIf(runtime::isDirectlyConnected) ?: return snapshot
         val relay = if (route.isRemoteHub) JSONObject().withRoute(route, runtime, includeExpectedPoolOwner = true).toString() else null
         return snapshot.copy(
-            canEditBot = snapshot.isMember && profile != null && mayOperate(route, transport, runtime),
+            // A relayed profile is trimmed and the Hub takes only a model change through the relay (phone_roster.rs).
+            canEditBot = snapshot.isMember && profile != null && !route.isRemoteHub && mayOperate(route, transport, runtime),
             hostLink = GoatBotHostLink(
                 transportEnvironmentId = transport,
                 relayRouteJson = relay,
@@ -40,11 +45,19 @@ internal object LiveGoatBotParityCalls {
                     runtimeMode = profile?.runtimeMode,
                     finalConfirm = profile?.finalConfirm == true,
                     defaultWorkMachineId = profile?.defaultWorkMachineId,
+                    toolsJson = profile?.tools?.toJson()?.toString(),
                 ),
                 unreadyProviderIds = if (route.isRemoteHub) emptySet() else unreadyProviders(transport, runtime),
                 proactiveStatus = runtime.frames.proactiveStatusByEnv.value[transport]?.toString(),
             ),
         )
+    }
+
+    /** Settings, Follow-up behavior: what a message does while a turn runs, unless the person picks otherwise in the chat. */
+    fun followUpDefault(settings: LiveSettingsSuiteService): ComposerDispatchMode {
+        val (_, choices, _) = settings.snapshotLocalPrefs()
+        val chosen = choices[SettingsControlIds.FOLLOW_UP_BEHAVIOR]?.let(SettingsFollowUpBehavior.entries::getOrNull)
+        return if (chosen == SettingsFollowUpBehavior.QUEUE) ComposerDispatchMode.QUEUE else ComposerDispatchMode.STEER
     }
 
     /** The phone keeps this only for the computers it is paired with. */
@@ -58,7 +71,7 @@ internal object LiveGoatBotParityCalls {
     }
 
     /** The fleet the paired computer reports. Its own row can be missing, so the workspace names it. */
-    private fun machines(transport: String, runtime: LiveGoatCoreClientRuntime): List<BotPoolMachine> {
+    fun machines(transport: String, runtime: LiveGoatCoreClientRuntime): List<BotPoolMachine> {
         val hosts = runtime.workspaceFlow.value.hosts
         val fleet = runtime.frames.fleetState.allMachines().filter { it.hubEnvironmentId == transport }
             .map { BotPoolMachine(it.nodeId, it.name, it.isOnline) }

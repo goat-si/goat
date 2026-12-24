@@ -56,8 +56,10 @@ impl ClaudeSession {
             }
         }
         let auto_compact_window = inner.auto_compact_window();
-        let turn_id = format!("turn:{}", util::uuid());
         let prompt_uuid = util::uuid();
+        // Claude writes the prompt's uuid into its transcript, so the turn id GOAT logs tells GOAT's
+        // prompts from the ones a person sends in the terminal app (session_removal).
+        let turn_id = crate::session_removal::turn_id_of(&prompt_uuid);
         {
             let Ok(mut state) = inner.state.lock() else {
                 return TurnStartResult::Declined {

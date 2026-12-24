@@ -57,7 +57,7 @@ public struct ComposerFollowUpMenuItem: Identifiable, Sendable, Equatable {
 /// Button label, icon, and dispatch for a send that is not Stop or Resume.
 /// RN resolveComposerSendPresentation in composerSendPresentation.ts:27-61.
 public struct ComposerSendPresentation: Sendable, Equatable {
-    public static let menuAccessibilityLabelText = "Choose how to send this message"
+    public static var menuAccessibilityLabelText: String { GoatL10n.sourceText("Choose how to send this message") }
 
     public let label: String
     public let icon: ComposerSendIcon
@@ -112,7 +112,7 @@ public struct ComposerSendPresentation: Sendable, Equatable {
     public static func resolve(_ input: ComposerTrailingControlInput) -> ComposerSendPresentation {
         if input.isEditingQueuedMessage {
             return plain(
-                label: "Update queued message",
+                label: GoatL10n.sourceText("Update queued message"),
                 icon: .checkmark,
                 mode: dispatchMode(input, action: .primary)
             )
@@ -120,18 +120,18 @@ public struct ComposerSendPresentation: Sendable, Equatable {
         if input.isLocalCommand || input.run.phase == .idle {
             let queueLabel = input.deliveryDeferred && !input.isLocalCommand && input.run.phase == .idle
             return plain(
-                label: queueLabel ? "Queue" : "Send",
+                label: queueLabel ? GoatL10n.sourceText("Queue") : GoatL10n.sourceText("Send"),
                 icon: queueLabel ? .trayAndArrowUp : .arrowUp,
                 mode: dispatchMode(input, action: .primary)
             )
         }
         if input.run.phase == .preparing || input.run.phase == .starting || !input.run.canSteer {
-            return plain(label: "Queue", icon: .listNumber, mode: .queue)
+            return plain(label: GoatL10n.sourceText("Queue"), icon: .listNumber, mode: .queue)
         }
         let current = input.followUp
         let alternate: ComposerFollowUpBehavior = current == .steer ? .queue : .steer
         return ComposerSendPresentation(
-            label: current == .steer ? "Steer" : "Queue",
+            label: current == .steer ? GoatL10n.sourceText("Steer") : GoatL10n.sourceText("Queue"),
             icon: current == .steer ? .arrowTurnLeftUp : .listNumber,
             primaryMode: current == .steer ? .steer : .queue,
             alternateMode: alternate == .steer ? .steer : .queue,
@@ -151,6 +151,7 @@ public struct ComposerSendPresentation: Sendable, Equatable {
         }
         guard input.run.phase == .running else { return .auto }
         guard input.run.canSteer else { return .queue }
+        if input.collectsFollowUps, action == .primary { return .auto }
         let followUp = input.followUp
         switch action {
         case .primary:
@@ -185,15 +186,15 @@ public struct ComposerSendPresentation: Sendable, Equatable {
         case .queue:
             return ComposerFollowUpMenuItem(
                 behavior: .queue,
-                title: "Queue",
-                subtitle: "Run after the current turn",
+                title: GoatL10n.sourceText("Queue"),
+                subtitle: GoatL10n.sourceText("Run after the current turn"),
                 isCurrent: behavior == current
             )
         case .steer:
             return ComposerFollowUpMenuItem(
                 behavior: .steer,
-                title: "Steer now",
-                subtitle: "Interrupt what the agent is doing",
+                title: GoatL10n.sourceText("Steer now"),
+                subtitle: GoatL10n.sourceText("Interrupt what the agent is doing"),
                 isCurrent: behavior == current
             )
         }
@@ -210,6 +211,8 @@ public struct ComposerTrailingControlInput: Sendable, Equatable {
     public var isEditingQueuedMessage: Bool
     public var isLocalCommand: Bool
     public var deliveryDeferred: Bool
+    /// The thread merges follow-ups into one next run, so a plain send leaves the mode to the thread.
+    public var collectsFollowUps: Bool
 
     public init(
         draftIsEmpty: Bool,
@@ -218,7 +221,8 @@ public struct ComposerTrailingControlInput: Sendable, Equatable {
         followUp: ComposerFollowUpBehavior,
         isEditingQueuedMessage: Bool,
         isLocalCommand: Bool,
-        deliveryDeferred: Bool
+        deliveryDeferred: Bool,
+        collectsFollowUps: Bool = false
     ) {
         self.draftIsEmpty = draftIsEmpty
         self.isStopping = isStopping
@@ -227,12 +231,13 @@ public struct ComposerTrailingControlInput: Sendable, Equatable {
         self.isEditingQueuedMessage = isEditingQueuedMessage
         self.isLocalCommand = isLocalCommand
         self.deliveryDeferred = deliveryDeferred
+        self.collectsFollowUps = collectsFollowUps
     }
 }
 
 /// Trailing control. RN priority is Stop, then Resume, then send (ThreadComposer.tsx:181-185 and 1060-1091).
 public enum ComposerTrailingControl: Sendable, Equatable {
-    public static let resumeAccessibilityLabel = "Resume thread"
+    public static var resumeAccessibilityLabel: String { GoatL10n.sourceText("Resume thread") }
 
     case stop(accessibilityLabel: String)
     case resume
@@ -240,7 +245,7 @@ public enum ComposerTrailingControl: Sendable, Equatable {
 
     public static func resolve(_ input: ComposerTrailingControlInput) -> ComposerTrailingControl {
         if !input.isEditingQueuedMessage && input.draftIsEmpty && input.run.canStop {
-            let label = input.isStopping ? "Stopping agent" : "Stop agent"
+            let label = input.isStopping ? GoatL10n.sourceText("Stopping agent") : GoatL10n.sourceText("Stop agent")
             return .stop(accessibilityLabel: label)
         }
         if !input.isEditingQueuedMessage && input.draftIsEmpty && input.run.canResume {
@@ -255,11 +260,11 @@ public enum ComposerPlaceholder {
     public static func resolve(pendingApprovalSupportsFeedback: Bool?) -> String {
         switch pendingApprovalSupportsFeedback {
         case nil:
-            return "Ask anything"
+            return GoatL10n.sourceText("Ask anything")
         case true?:
-            return "Decline with feedback"
+            return GoatL10n.sourceText("Decline with feedback")
         case false?:
-            return "Decline with a message"
+            return GoatL10n.sourceText("Decline with a message")
         }
     }
 }

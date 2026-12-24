@@ -1,6 +1,7 @@
 // Cloud Sign-In Gate — Recessed Precision / Layered Neutral (7d0d8098a72 + goat2_design_prd_20261206.md).
 // Single-layer tactile card (KEYCAP-DEPTH-01), borderless canonical GOAT 2 emblem (ICON-SYSTEM-01),
 // flat borderless quiet escape hatch (NO 4), and WCAG 2.2 AA contrast in OLED Dark + Pure Carbon Light.
+import "../i18n/groups/providers.ts";
 import { useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
 import "./recessedOnboarding.css";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
@@ -15,6 +16,8 @@ import { StatusPill } from "../settings/projects/styles.tsx";
 import { deferredSurface } from "../deferredSurface.ts";
 import { DeferredLoadFailedNotice } from "../DeferredLoadFailed.tsx";
 import { ConnectProgressRail, MeshJoinReadyCard } from "./ConnectProgressRail.tsx";
+import { FleetResetDialog } from "./FleetResetDialog.tsx";
+import { FleetResetDisplacedBanner } from "./FleetResetDisplacedBanner.tsx";
 import { dispatchToMachine } from "../fleet/dispatchToMachine.ts";
 import { useOptionalFleetFeed } from "../fleet/fleetFeedStore.ts";
 import { onlineFleetMachineForPenNode } from "../fleet/joinedMachine.ts";
@@ -166,7 +169,17 @@ function formatCountdown(expiresAtMs: number, nowMs: number): string {
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-export function CloudAuthGate({
+/** The gate, and beside it the fleet reset, which goes on while the gate's own state changes or the gate closes. */
+export function CloudAuthGate(props: CloudAuthGateProps) {
+  return (
+    <>
+      <AuthGateSurface {...props} />
+      {props.hideLocalSkip ? null : <FleetResetDialog rank={2} />}
+    </>
+  );
+}
+
+function AuthGateSurface({
   forceVisible = false,
   hideLocalSkip = false,
   onHostedSignIn,
@@ -423,6 +436,8 @@ export function CloudAuthGate({
               </p>
             </div>
           </header>
+
+          {data?.fleetResetDisplaced ? <FleetResetDisplacedBanner displaced={data.fleetResetDisplaced} /> : null}
 
           {/* State: Loading skeleton */}
           {snap.phase === "loading" && data === null ? (

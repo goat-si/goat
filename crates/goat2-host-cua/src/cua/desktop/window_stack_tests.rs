@@ -725,3 +725,31 @@ fn delivery_mode_foreground_resolves_to_coordinate_or_foreground_delivery_mode()
         );
     }
 }
+
+#[test]
+fn coverage_counts_overlaps_once_and_ignores_unusable_windows() {
+    let r = |x: f64, y: f64, w: f64, h: f64| Rect { x, y, w, h };
+    let target = r(0.0, 0.0, 100.0, 100.0);
+    let share = |covering: &[Rect]| target_occlusion_coverage(target, covering);
+    assert_eq!(share(&[]), 0.0);
+    assert_eq!(share(&[r(-10.0, -10.0, 200.0, 200.0)]), 1.0);
+    assert_eq!(
+        share(&[r(0.0, 0.0, 50.0, 100.0), r(50.0, 0.0, 50.0, 100.0)]),
+        1.0
+    );
+    assert!((share(&[r(0.0, 0.0, 60.0, 100.0), r(40.0, 0.0, 20.0, 100.0)]) - 0.6).abs() < 1e-9);
+    assert!((share(&[r(0.0, 0.0, 50.0, 50.0), r(25.0, 25.0, 50.0, 50.0)]) - 0.4375).abs() < 1e-9);
+    assert!(share(&[r(0.0, 0.0, 100.0, 99.0)]) < FULLY_COVERED);
+    assert_eq!(
+        share(&[
+            r(200.0, 0.0, 50.0, 50.0),
+            r(0.0, 0.0, f64::NAN, 10.0),
+            r(0.0, 0.0, -5.0, 10.0)
+        ]),
+        0.0
+    );
+    assert_eq!(
+        target_occlusion_coverage(r(0.0, 0.0, 0.0, 10.0), &[target]),
+        0.0
+    );
+}

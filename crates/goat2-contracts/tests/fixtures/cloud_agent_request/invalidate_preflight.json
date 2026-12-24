@@ -1,0 +1,6 @@
+{
+  "kind": "invalidatePreflight",
+  "reason": "signed_in",
+  "providerId": "codexCloud",
+  "providerInstanceId": "codex"
+}

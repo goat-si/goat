@@ -62,7 +62,7 @@ public final class LibraryBotNotesFooterModel {
             return
         } catch {
             guard generation == requestGeneration, !Task.isCancelled else { return }
-            loadState = .failed(GoatCoreError.sanitizeErrorText(error.localizedDescription, fallback: "Could not load bot notes."))
+            loadState = .failed(GoatCoreError.sanitizeErrorText(error.localizedDescription, fallback: GoatL10n.sourceText("Could not load bot notes.")))
         }
     }
 }
@@ -78,17 +78,18 @@ public struct LibraryBotNotesFooterView: View {
     public let onOpenNotes: (() -> Void)?
     @State private var model: LibraryBotNotesFooterModel?
 
-    public static let usageCopy =
-        "GOAT Bot uses notes from its next conversation session. Notes are shared with Slack and iMessage."
-    public static let emptyTitle = "No notes yet"
-    public static let truncatedCopy = "Showing the newest bot notes only."
+    public static var usageCopy: String {
+        GoatL10n.sourceText("GOAT Bot uses notes from its next conversation session. Notes are shared with Slack and iMessage.")
+    }
+    public static var emptyTitle: String { GoatL10n.sourceText("No notes yet") }
+    public static var truncatedCopy: String { GoatL10n.sourceText("Showing the newest bot notes only.") }
 
     public static func emptyDetail(botName: String = "GOAT Bot") -> String {
-        "Ask \(botName) to remember a standing rule."
+        GoatL10n.sourceText("Ask \(botName) to remember a standing rule.")
     }
 
     public static func offlineCopy(botName: String = "GOAT Bot") -> String {
-        "Notes are unavailable while \(botName) is offline."
+        GoatL10n.sourceText("Notes are unavailable while \(botName) is offline.")
     }
 
     public init(
@@ -151,7 +152,7 @@ public struct LibraryBotNotesFooterView: View {
                         Image(systemName: "note.text")
                             .font(.system(size: 14, weight: .medium))
                             .accessibilityHidden(true)
-                        Text("Open Notes")
+                        Text(GoatL10n.sourceText("Open Notes"))
                             .font(.subheadline.weight(.medium))
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.right")
@@ -182,7 +183,7 @@ public struct LibraryBotNotesFooterView: View {
         case .idle, .loading:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Loading notes…")
+                Text(GoatL10n.sourceText("Loading notes…"))
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -191,7 +192,7 @@ public struct LibraryBotNotesFooterView: View {
                 Text(message)
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.danger.color)
-                LibraryCapsuleButton("Try again") {
+                LibraryCapsuleButton(GoatL10n.sourceText("Try again")) {
                     Task { await model.load(connected: connected) }
                 }
             }
@@ -233,7 +234,7 @@ public struct LibraryBotNotesFooterView: View {
                 Button {
                     model.showReplacedNotes.toggle()
                 } label: {
-                    Text(model.showReplacedNotes ? "Hide replaced notes" : "Show replaced notes (\(replaced.count))")
+                    Text(model.showReplacedNotes ? GoatL10n.sourceText("Hide replaced notes") : GoatL10n.sourceText("Show replaced notes (\(replaced.count))"))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .frame(minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)

@@ -21,7 +21,7 @@ import {
 import {
   useProjectGroupUpdate,
   useProjectPin,
-} from "../hooks/useProjectGroupUpdate";
+} from "./useProjectGroupUpdate";
 import {
   __resetThemeStoreForTests,
   getThemeMode,
@@ -31,7 +31,7 @@ import { __resetAppearancePrefsForTests } from "../hooks/useAppearancePrefs";
 import {
   useThreadActionMenu,
   type ThreadActionMenuResult,
-} from "../hooks/useThreadActionMenu";
+} from "../threads/useThreadActionMenu";
 import { setGoat2Navigator } from "../npm-shims/tanstack-react-router";
 import { projectEnvironment } from "../state/projects";
 import { threadEnvironment } from "../state/threads";

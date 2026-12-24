@@ -6,6 +6,7 @@ public struct ForgeIssuesListView: View {
     @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
 
+    @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     @State private var viewModel: ForgeIssuesListViewModel
     @State private var selectedIssue: ForgeIssueListItem?
     @State private var showCreateSheet = false
@@ -115,7 +116,12 @@ public struct ForgeIssuesListView: View {
                         cwd: project.workspaceRoot,
                         issueRef: item.ref,
                         client: viewModel.client,
-                        onMutated: { Task { await viewModel.load(reset: true) } }
+                        onMutated: { Task { await viewModel.load(reset: true) } },
+                        onOpenPullRequest: navigator?.canOpen(.pullRequest) == true ? { route in
+                            // The pull request opens under this sheet, so the sheet has to go first.
+                            dismiss()
+                            navigator?.navigate(route)
+                        } : nil
                     )
                 }
             }
@@ -174,21 +180,10 @@ public struct ForgeIssuesListView: View {
                 Button {
                     viewModel.assignedToMe.toggle()
                 } label: {
-                    Text(ForgeIssuesL10n.assignedToMe(locale: effectiveLocale))
-                        .font(GoatTokens.Typography.caption)
-                        .foregroundStyle(viewModel.assignedToMe ? palette.primaryForeground.color : palette.foreground.color)
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 32)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(viewModel.assignedToMe ? palette.primary.color : palette.card.color)
-                        )
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(viewModel.assignedToMe ? Color.clear : palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                        )
+                    WorkspaceChipLabel(label: ForgeIssuesL10n.assignedToMe(locale: effectiveLocale), isSelected: viewModel.assignedToMe)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(WorkspaceChipStyle(isSelected: viewModel.assignedToMe, isGlass: true))
+                .accessibilityAddTraits(viewModel.assignedToMe ? .isSelected : [])
             }
 
             TextField(
@@ -358,14 +353,14 @@ private struct ForgeIssueCreateSheet: View {
 
                     if let candidates = viewModel.createCandidates {
                         if !candidates.labels.isEmpty {
-                            candidateChipSection(
+                            ForgeIssueCandidateChips(
                                 header: ForgeIssuesL10n.labelsHeading(locale: effectiveLocale),
                                 values: candidates.labels,
                                 selected: $selectedLabels
                             )
                         }
                         if !candidates.assignees.isEmpty {
-                            candidateChipSection(
+                            ForgeIssueCandidateChips(
                                 header: PullRequestExtendedL10n.assigneesTitle(locale: effectiveLocale),
                                 values: candidates.assignees,
                                 selected: $selectedAssignees
@@ -401,43 +396,6 @@ private struct ForgeIssueCreateSheet: View {
             }
             .task {
                 await viewModel.prepareCreate()
-            }
-        }
-    }
-
-    private func candidateChipSection(
-        header: String,
-        values: [String],
-        selected: Binding<Set<String>>
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(header)
-                .font(GoatTokens.Typography.caption)
-                .foregroundStyle(palette.foregroundMuted.color)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(values.prefix(30), id: \.self) { value in
-                        let isSelected = selected.wrappedValue.contains(value)
-                        Button {
-                            if isSelected {
-                                selected.wrappedValue.remove(value)
-                            } else if selected.wrappedValue.count < 30 {
-                                selected.wrappedValue.insert(value)
-                            }
-                        } label: {
-                            Text(value)
-                                .font(GoatTokens.Typography.caption)
-                                .foregroundStyle(isSelected ? palette.primaryForeground.color : palette.foreground.color)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(
-                                    Capsule(style: .continuous)
-                                        .fill(isSelected ? palette.primary.color : palette.groupedCard.color)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
             }
         }
     }

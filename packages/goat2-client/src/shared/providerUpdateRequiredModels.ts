@@ -59,7 +59,7 @@ function formatModelList(names: ReadonlyArray<string>): string {
 }
 /**
  * `providerNames` maps a driver to its display name (the contract's PROVIDER_DISPLAY_NAMES, which
- * packages/client-runtime/src/providerUpdateRequiredModels.ts passes); an unknown driver shows as itself.
+ * runtime/providerUpdateRequiredModels.ts passes); an unknown driver shows as itself.
  */
 export function formatProviderUpdateRequiredNotice(
   provider: UpdateRequiredProvider,

@@ -120,29 +120,33 @@ public protocol CloudAccountClient: Sendable {
 }
 
 public enum CloudAccountCopy {
-    public static let headerSignedIn = "GOAT Account"
-    public static let headerSignedOut = "Connect with Google"
-    public static let subtitleSignedOut = "Find your signed-in machines automatically"
-    public static let emptyMachines = "No online machines found on this account yet. Sign into GOAT Desktop with the same account or scan a QR code below."
-    public static let signedOutHelper = "Opens a secure browser sign-in and returns you to GOAT when it finishes. New phones require 1-click approval on Desktop. QR pairing below always works without an account."
-    public static let continueWithGoogle = "Continue with Google"
-    public static let openingBrowser = "Opening browser\u{2026}"
-    public static let signingInWithApple = "Signing in with Apple\u{2026}"
-    public static let matchApprovalCode = "Match this 6-digit code on your computer and click Approve."
-    public static let approvalExpired = "The approval request expired. Tap Connect to try again."
-    public static let connect = "Connect"
-    public static let requesting = "Requesting\u{2026}"
-    public static let signOut = "Sign out"
-    public static let finishInBrowser = "Finish sign-in in your browser"
-    public static let signInUnfinished = "Sign-in isn't finished"
-    public static let signInUnfinishedBody = "You came back to GOAT before sign-in finished. Continue where you left off, or cancel."
-    public static let continueSigningIn = "Continue signing in"
-    public static let tryAgain = "Try again"
-    public static let cancel = "Cancel"
-    public static let removedFromPhone = "This phone was removed from the machine. Request approval again or scan a QR code."
-    public static let signInFallback = "Sign-in could not be completed."
+    public static var headerSignedIn: String { GoatL10n.sourceText("GOAT Account") }
+    /// Names no provider: the card signs in with Google and with Apple.
+    public static var headerSignedOut: String { GoatL10n.string(.settingsSignIn) }
+    public static var deleteAccount: String { GoatL10n.string(forKey: "settings_delete_account", defaultValue: "Delete account") }
+    /// The web page about deleting an account. Settings > Account deletes in the app, but only through a paired computer.
+    public static let deleteAccountURL = URL(string: "https://trygoat.ai/account/delete/")!
+    public static var subtitleSignedOut: String { GoatL10n.sourceText("Find your signed-in machines automatically") }
+    public static var emptyMachines: String { GoatL10n.sourceText("No online machines found on this account yet. Sign into GOAT Desktop with the same account or scan a QR code below.") }
+    public static var signedOutHelper: String { GoatL10n.sourceText("Opens a secure browser sign-in and returns you to GOAT when it finishes. New phones require 1-click approval on Desktop. QR pairing below always works without an account.") }
+    public static var continueWithGoogle: String { GoatL10n.sourceText("Continue with Google") }
+    public static var openingBrowser: String { GoatL10n.sourceText("Opening browser…") }
+    public static var signingInWithApple: String { GoatL10n.sourceText("Signing in with Apple…") }
+    public static var matchApprovalCode: String { GoatL10n.sourceText("Match this 6-digit code on your computer and click Approve.") }
+    public static var approvalExpired: String { GoatL10n.sourceText("The approval request expired. Tap Connect to try again.") }
+    public static var connect: String { GoatL10n.sourceText("Connect") }
+    public static var requesting: String { GoatL10n.sourceText("Requesting…") }
+    public static var signOut: String { GoatL10n.sourceText("Sign out") }
+    public static var finishInBrowser: String { GoatL10n.sourceText("Finish sign-in in your browser") }
+    public static var signInUnfinished: String { GoatL10n.sourceText("Sign-in isn't finished") }
+    public static var signInUnfinishedBody: String { GoatL10n.sourceText("You came back to GOAT before sign-in finished. Continue where you left off, or cancel.") }
+    public static var continueSigningIn: String { GoatL10n.sourceText("Continue signing in") }
+    public static var tryAgain: String { GoatL10n.sourceText("Try again") }
+    public static var cancel: String { GoatL10n.sourceText("Cancel") }
+    public static var removedFromPhone: String { GoatL10n.sourceText("This phone was removed from the machine. Request approval again or scan a QR code.") }
+    public static var signInFallback: String { GoatL10n.sourceText("Sign-in could not be completed.") }
 
-    public static func approveOn(machine: String) -> String { "Approve on \(machine)" }
+    public static func approveOn(machine: String) -> String { GoatL10n.sourceText("Approve on \(machine)") }
 }
 
 // RN: apps/mobile/src/features/connection/MobileAccountSignInCard.tsx:602-607
@@ -160,18 +164,18 @@ public func cloudAccountSubtitle(_ snapshot: CloudAccountSnapshot) -> String {
 // RN: apps/mobile/src/features/connection/MobileAccountSignInCard.tsx:575-582
 public func cloudRoomPillLabel(_ state: CloudRoomState) -> String {
     switch state {
-    case .connected: "Live"
-    case .connecting: "Connecting"
-    case .paused: "Paused"
+    case .connected: GoatL10n.sourceText("Live")
+    case .connecting: GoatL10n.sourceText("Connecting")
+    case .paused: GoatL10n.sourceText("Paused")
     case .disconnected, .error: "Pen 2 E2EE"
     }
 }
 
 // RN: apps/mobile/src/features/connection/MobileAccountSignInCard.tsx:702-706
 public func cloudMachineStatusLabel(_ machine: CloudAccountMachine) -> String {
-    if machine.revokedAtMs != nil { return "Removed from machine" }
-    if machine.online { return "Online on your account" }
-    return "Offline"
+    if machine.revokedAtMs != nil { return GoatL10n.sourceText("Removed from machine") }
+    if machine.online { return GoatL10n.sourceText("Online on your account") }
+    return GoatL10n.sourceText("Offline")
 }
 
 // RN: apps/mobile/src/features/connection/MobileAccountSignInCard.tsx:49-52

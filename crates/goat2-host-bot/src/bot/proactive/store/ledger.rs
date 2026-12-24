@@ -37,6 +37,93 @@ impl ProactiveStore {
         .map_err(|e| format!("get_watermark failed: {e}"))
     }
 
+    /// Forgets the reading position of every Slack and Discord channel outside `read` and dismisses
+    /// what was collected there and not sent yet. Left in place, old items would fill the list of
+    /// pending ones and come back when the channel is added again.
+    pub(crate) fn retire_channels(&self, read: &[String]) -> Result<(), String> {
+        let read = serde_json::to_string(read).map_err(|e| e.to_string())?;
+        let mut conn = self.connect()?;
+        let failed = |e: rusqlite::Error| format!("retire_channels failed: {e}");
+        let tx = conn.transaction().map_err(failed)?;
+        tx.execute(
+            "UPDATE proactive_dedup_ledger SET status = 'dismissed', snoozed_until_ms = NULL
+             WHERE source_kind IN ('slack', 'discord') AND status IN ('active', 'deferred', 'snoozed')
+               AND json_extract(payload_json, '$.muteSourceId') NOT IN (SELECT value FROM json_each(?1))",
+            params![read],
+        )
+        .map_err(failed)?;
+        tx.execute(
+            "DELETE FROM proactive_watermarks
+             WHERE source_kind IN ('slack_channel', 'discord_channel')
+               AND replace(source_kind, '_channel', ':') || source_id
+                   NOT IN (SELECT value FROM json_each(?1))",
+            params![read],
+        )
+        .map_err(failed)?;
+        tx.commit().map_err(failed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn count_active_for_test(&self) -> i64 {
+        let conn = self.connect().unwrap();
+        conn.query_row(
+            "SELECT COUNT(*) FROM proactive_dedup_ledger WHERE status = 'active'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// Drops what a muted, removed or ended rule had found and was not sent yet, and forgets the reading
+    /// position of a rule that is gone.
+    pub(crate) fn retire_watches(
+        &self,
+        settings: &goat2_contracts::ProactiveBotSettings,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        let ids = |active: bool| {
+            let rules = settings.sources.watches.iter();
+            let ids: Vec<&str> = rules
+                .filter(|rule| !active || rule.active_at(now_ms))
+                .map(|rule| rule.id.as_str())
+                .collect();
+            serde_json::to_string(&ids).map_err(|e| e.to_string())
+        };
+        let (active, listed) = (ids(true)?, ids(false)?);
+        let mut conn = self.connect()?;
+        let failed = |e: rusqlite::Error| format!("retire_watches failed: {e}");
+        let tx = conn.transaction().map_err(failed)?;
+        tx.execute(
+            "UPDATE proactive_dedup_ledger SET status = 'dismissed', snoozed_until_ms = NULL
+             WHERE status IN ('active', 'deferred', 'snoozed')
+               AND json_extract(payload_json, '$.watch.ruleId') IS NOT NULL
+               AND json_extract(payload_json, '$.watch.ruleId') NOT IN (SELECT value FROM json_each(?1))",
+            params![active],
+        )
+        .map_err(failed)?;
+        tx.execute(
+            "DELETE FROM proactive_watermarks
+             WHERE source_kind = 'web_watch' AND source_id NOT IN (SELECT value FROM json_each(?1))",
+            params![listed],
+        )
+        .map_err(failed)?;
+        tx.commit().map_err(failed)
+    }
+
+    pub(crate) fn delete_watermark(
+        &self,
+        source_kind: &str,
+        source_id: &str,
+    ) -> Result<(), String> {
+        self.connect()?
+            .execute(
+                "DELETE FROM proactive_watermarks WHERE source_kind = ?1 AND source_id = ?2",
+                params![source_kind, source_id],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("delete_watermark failed: {e}"))
+    }
+
     pub fn upsert_watermark(&self, wm: &SourceWatermark) -> Result<(), String> {
         let conn = self.connect()?;
         let ties_json = serde_json::to_string(&wm.cursor_tie_ids)
@@ -387,10 +474,14 @@ impl ProactiveStore {
             params![firing_id, audit_outcome_str(outcome), now_ms],
         )
         .map_err(|e| format!("record_completed_firing failed: {e}"))?;
+        self.shared.note_firing(firing_id, true);
         Ok(())
     }
 
     pub fn has_firing_id(&self, firing_id: &str) -> Result<bool, String> {
+        if let Some(fired) = self.shared.cached_firing(firing_id) {
+            return Ok(fired);
+        }
         let conn = self.connect()?;
         let found: Option<i64> = conn
             .query_row(
@@ -403,6 +494,7 @@ impl ProactiveStore {
             )
             .optional()
             .map_err(|e| format!("has_firing_id failed: {e}"))?;
+        self.shared.note_firing(firing_id, found.is_some());
         Ok(found.is_some())
     }
 
@@ -414,6 +506,21 @@ impl ProactiveStore {
         drafts: &[ProactiveDraft],
         now_ms: i64,
     ) -> Result<bool, String> {
+        self.insert_briefing_with(briefing, drafts, None, now_ms)
+    }
+
+    /// [Self::insert_briefing_atomic] plus the chat message, saved as pending until its append is
+    /// confirmed ([Self::settle_delivery]).
+    pub(crate) fn insert_briefing_with(
+        &self,
+        briefing: &ProactiveBriefing,
+        drafts: &[ProactiveDraft],
+        delivery: Option<&Delivery>,
+        now_ms: i64,
+    ) -> Result<bool, String> {
+        let recommendations = delivery
+            .map(|d| delivery::recommendations_json(&d.recommendations))
+            .transpose()?;
         let mut conn = self.connect()?;
         let tx = conn
             .transaction()
@@ -426,8 +533,9 @@ impl ProactiveStore {
             .execute(
                 "INSERT OR IGNORE INTO proactive_briefings (
                     id, bot_id, kind, trigger_kind, firing_id, created_at_ms,
-                    title, summary, items_json, provenance_json, status, token_cost_est
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    title, summary, items_json, provenance_json, status, token_cost_est,
+                    delivered_message_text, recommendations_json, delivery_state
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 params![
                     briefing.id,
                     briefing.bot_id,
@@ -441,6 +549,9 @@ impl ProactiveStore {
                     prov_json,
                     briefing_status_str(briefing.status),
                     briefing.token_cost_est as i64,
+                    delivery.map(|d| d.text.as_str()),
+                    recommendations,
+                    delivery.map(|_| "pending"),
                 ],
             )
             .map_err(|e| format!("insert briefing failed: {e}"))?;
@@ -525,6 +636,7 @@ impl ProactiveStore {
         }
         tx.commit()
             .map_err(|e| format!("commit insert_briefing tx failed: {e}"))?;
+        self.shared.note_firing(&briefing.firing_id, true);
         Ok(true)
     }
 

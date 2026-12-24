@@ -8,10 +8,11 @@ func usageProcessedTokensDetail(tokens: Int, sessions: Int, activeCount: Int, is
                                 periodOnly: Bool, isPast24Hours: Bool) -> String? {
     if periodOnly { return nil }
     if isSnapshot {
-        return "Across \(UsageFormatting.formatCount(sessions)) \(sessions == 1 ? "thread" : "threads")"
+        return sessions == 1 ? GoatL10n.sourceText("Across 1 thread") : GoatL10n.sourceText("Across \(UsageFormatting.formatCount(sessions)) threads")
     }
     let average = activeCount == 0 ? 0 : Double(tokens) / Double(activeCount)
-    return "\(UsageFormatting.formatTokens(average)) per active \(isPast24Hours ? "hour" : "day")"
+    let tokens = UsageFormatting.formatTokens(average)
+    return isPast24Hours ? GoatL10n.sourceText("\(tokens) per active hour") : GoatL10n.sourceText("\(tokens) per active day")
 }
 
 /// Copy and number shapes from `packages/shared/src/usageFormat.ts` and the limits rows.
@@ -84,7 +85,7 @@ public enum UsageFormatting {
     }
 
     /// `usageDuration.ts:5-12`.
-    public static func formatDuration(_ ms: Double) -> String {
+    public static func formatDuration(_ ms: Double, locale: Locale? = nil) -> String {
         let remaining = max(0, ms)
         let day: Double = 86_400_000
         let hour: Double = 3_600_000
@@ -92,9 +93,9 @@ public enum UsageFormatting {
         let days = Int((remaining / day).rounded(.down))
         let hours = Int((remaining.truncatingRemainder(dividingBy: day) / hour).rounded(.down))
         let minutes = Int((remaining.truncatingRemainder(dividingBy: hour) / minute).rounded(.down))
-        if days > 0 { return "\(days)d \(hours)h" }
-        if hours > 0 { return "\(hours)h \(minutes)m" }
-        return "\(minutes)m"
+        if days > 0 { return GoatL10n.sourceText("\(days)d \(hours)h", locale: locale) }
+        if hours > 0 { return GoatL10n.sourceText("\(hours)h \(minutes)m", locale: locale) }
+        return GoatL10n.sourceText("\(minutes)m", locale: locale)
     }
 
     /// `usageLimits.ts:629-631`.
@@ -105,7 +106,7 @@ public enum UsageFormatting {
 
     /// `UsageQuotaRow.tsx:39`.
     public static func percentLeftLabel(_ percent: Int) -> String {
-        "\(percent)% left"
+        GoatL10n.sourceText("\("\(percent)%") left")
     }
 
     /// `UsageQuotaRow.tsx:32-35`, delegating countdown formatting to Rust `usageCalculateResetCountdown` when available.
@@ -113,12 +114,13 @@ public enum UsageFormatting {
         guard delayMs.isFinite else { return nil }
         #if canImport(GoatClientCore)
         let delta = Int64(max(0, delayMs.rounded()))
-        if let cd = UsageRustBridge.resetCountdown(resetsAtEpochMs: delta, nowEpochMs: 0) {
+        // The shared core writes English units.
+        if GoatSupportedLocale.resolve(from: GoatL10n.activeLocale) == .en, let cd = UsageRustBridge.resetCountdown(resetsAtEpochMs: delta, nowEpochMs: 0) {
             return cd.quotaResetSuffix
         }
         #endif
-        if delayMs <= 0 { return "↻ 0m" }
-        if delayMs < 60_000 { return "↻ <1m" }
+        if delayMs <= 0 { return "↻ " + formatDuration(0) }
+        if delayMs < 60_000 { return "↻ " + GoatL10n.sourceText("<1m") }
         return "↻ \(formatDuration(delayMs))"
     }
 
@@ -143,16 +145,15 @@ public enum UsageFormatting {
 
     /// `UsageLimitsSection.tsx:221-234`.
     public static func resetCreditOutcome(_ outcome: UsageResetCreditOutcome, locale: Locale? = nil) -> String {
-        let isKo = locale.map { GoatL10n.isKoreanLocale($0) } ?? false
         switch outcome {
         case .reset:
-            return isKo ? "초기화 크레딧을 사용했습니다. 한도가 초기화되었습니다." : "Reset applied. Your windows have cleared."
+            return GoatL10n.sourceText("Reset applied. Your windows have cleared.", ko: "초기화 크레딧을 사용했습니다. 한도가 초기화되었습니다.", locale: locale)
         case .nothingToReset:
-            return isKo ? "지금 초기화할 한도가 없습니다." : "Nothing to reset right now."
+            return GoatL10n.sourceText("Nothing to reset right now.", ko: "지금 초기화할 한도가 없습니다.", locale: locale)
         case .noCredit:
-            return isKo ? "남은 초기화 크레딧이 없습니다." : "No reset credit left."
+            return GoatL10n.sourceText("No reset credit left.", ko: "남은 초기화 크레딧이 없습니다.", locale: locale)
         case .alreadyRedeemed:
-            return isKo ? "이미 사용한 초기화 크레딧입니다." : "That credit was already redeemed."
+            return GoatL10n.sourceText("That credit was already redeemed.", ko: "이미 사용한 초기화 크레딧입니다.", locale: locale)
         }
     }
 
@@ -174,12 +175,12 @@ public enum UsageFormatting {
 
     /// `UsageLimitsPooled.tsx:114`.
     public static func freesIn(releaseAt: Date?) -> String {
-        guard let releaseAt else { return "Release time unknown" }
+        guard let releaseAt else { return GoatL10n.sourceText("Release time unknown") }
         return freesIn(durationMs: releaseAt.timeIntervalSinceNow * 1000)
     }
 
     public static func freesIn(durationMs: Double) -> String {
-        "Frees in \(formatDuration(durationMs))"
+        GoatL10n.sourceText("Frees in \(formatDuration(durationMs))")
     }
 
     private static func fixed(_ value: Double, digits: Int) -> String {
@@ -190,10 +191,7 @@ public enum UsageFormatting {
     /// omitted by the host's `omittedMachines` cap (`crates/goat2-contracts/src/usage.rs:871`).
     public static func omittedMachinesNotice(count: Int, locale: Locale? = nil) -> String {
         let formatted = formatCount(max(0, count))
-        if GoatL10n.isKoreanLocale(locale ?? GoatL10n.activeLocale) {
-            return "조회하지 않은 머신: \(formatted)대"
-        }
-        return "Machines not asked: \(formatted)"
+        return GoatL10n.sourceText("Machines not asked: \(formatted)", locale: locale)
     }
 
     /// Compact summary title collapsing peers that have no subscription limit readings
@@ -201,33 +199,27 @@ public enum UsageFormatting {
     public static func emptyLimitPeersSummary(peers: [UsagePeer], locale: Locale? = nil) -> String {
         let count = peers.count
         let formatted = formatCount(count)
-        if GoatL10n.isKoreanLocale(locale ?? GoatL10n.activeLocale) {
-            return "한도 정보 없는 머신 \(formatted)대"
-        }
         return count == 1
-            ? "1 machine without limit readings"
-            : "\(formatted) machines without limit readings"
+            ? GoatL10n.sourceText("1 machine without limit readings", locale: locale)
+            : GoatL10n.sourceText("\(formatted) machines without limit readings", locale: locale)
     }
 
     /// Localized "No reading" label for empty online peer limit rows.
     public static func noReadingLabel(locale: Locale? = nil) -> String {
-        GoatL10n.isKoreanLocale(locale ?? GoatL10n.activeLocale) ? "측정값 없음" : "No reading"
+        GoatL10n.sourceText("No reading", locale: locale)
     }
 
     /// Compact online/offline breakdown for collapsed empty limit peers.
     public static func emptyLimitPeersDetail(peers: [UsagePeer], locale: Locale? = nil) -> String {
         let online = peers.filter(\.online).count
         let offline = peers.count - online
-        let isKo = GoatL10n.isKoreanLocale(locale ?? GoatL10n.activeLocale)
         if online > 0 && offline > 0 {
-            return isKo
-                ? "온라인 \(formatCount(online)) · 오프라인 \(formatCount(offline))"
-                : "\(formatCount(online)) online · \(formatCount(offline)) offline"
+            return GoatL10n.sourceText("\(formatCount(online)) online · \(formatCount(offline)) offline", locale: locale)
         }
         if online > 0 {
             return noReadingLabel(locale: locale)
         }
-        return isKo ? "오프라인" : "Offline"
+        return GoatL10n.sourceText("Offline", ko: "오프라인", locale: locale)
     }
 
     /// `usageFormat.ts:86-89`.
@@ -260,40 +252,29 @@ public struct UsageResetCreditChoice: Sendable, Equatable {
     public var availableCount: Int
 
     public static func banked(count: Int, expiresIn: String?, locale: Locale? = nil) -> UsageResetCreditChoice {
-        let isKo = locale.map { GoatL10n.isKoreanLocale($0) } ?? false
+        func text(_ english: GoatL10nSourceText) -> String { GoatL10n.sourceText(english, locale: locale) }
         let summary: String
-        if isKo {
-            if count == 0 {
-                summary = "보유한 초기화 크레딧 없음"
-            } else if let expiresIn {
-                summary = "초기화 크레딧 \(count)개 보유 · 다음 만료까지 \(expiresIn)"
-            } else {
-                summary = "초기화 크레딧 \(count)개 보유"
-            }
-            return UsageResetCreditChoice(
-                summary: summary,
-                actionLabel: "초기화 사용",
-                confirmTitle: "초기화 크레딧을 사용할까요?",
-                confirmDescription: "계정의 초기화 크레딧 1개를 사용해 현재 속도 제한 창을 초기화합니다. 이 작업은 취소할 수 없습니다.",
-                availableCount: count
-            )
-        }
         if count == 0 {
-            summary = "No reset credits banked"
+            summary = text("No reset credits banked")
+        } else if let expiresIn {
+            summary = count == 1
+                ? text("1 reset credit banked · next expires in \(expiresIn)")
+                : text("\(count) reset credits banked · next expires in \(expiresIn)")
         } else {
-            let noun = count == 1 ? "reset credit" : "reset credits"
-            if let expiresIn {
-                summary = "\(count) \(noun) banked · next expires in \(expiresIn)"
-            } else {
-                summary = "\(count) \(noun) banked"
-            }
+            summary = count == 1 ? text("1 reset credit banked") : text("\(count) reset credits banked")
         }
         return UsageResetCreditChoice(
             summary: summary,
-            actionLabel: "Use reset",
-            confirmTitle: "Use a reset credit?",
-            confirmDescription: "This redeems one credit on your account and clears the current rate-limit windows. It cannot be undone.",
+            actionLabel: text("Use reset"),
+            confirmTitle: text("Use a reset credit?"),
+            confirmDescription: text("This redeems one credit on your account and clears the current rate-limit windows. It cannot be undone."),
             availableCount: count
         )
+    }
+}
+extension UsageFormatting {
+    /// RN `UsageLimitsPooled.tsx:208-214`.
+    static func unreadableLimits(_ reason: String, locale: Locale) -> String {
+        GoatL10n.sourceText("GOAT can't read these limits. \(reason)", locale: locale)
     }
 }

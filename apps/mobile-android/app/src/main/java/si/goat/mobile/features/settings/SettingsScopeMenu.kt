@@ -41,6 +41,8 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.machines.MachineFormFactor
 import si.goat.mobile.features.settings.machines.classifyMachineFormFactor
 import si.goat.mobile.features.settings.account.machines
+import si.goat.mobile.R
+import androidx.compose.ui.res.stringResource
 
 /**
  * Pure presentation model and shared Material 3 menu for Settings scope filtering (environments and projects)
@@ -113,7 +115,7 @@ object SettingsHubSearchBar {
 }
 
 fun settingsScopeMenu(state: SettingsSuiteUiState): SettingsScopeMenuModel =
-    settingsScopeMenu(state.effectiveScope, (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot)
+    settingsScopeMenu(state.effectiveScope, state.visibleSnapshot)
 
 fun settingsScopeMenu(
     scope: SettingsScope,
@@ -401,7 +403,7 @@ private fun ScopeSubmenuBackRow(title: String, onClick: () -> Unit) {
         leadingIcon = {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Back",
+                contentDescription = stringResource(R.string.settings_suite_back),
                 tint = colors.foreground,
                 modifier = Modifier.size(ScopeMenuIconSize),
             )

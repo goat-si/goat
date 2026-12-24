@@ -1,4 +1,4 @@
-//! UniFFI records and enums for the exhaustive 85-`HostFrame` router (`goat2_client_core::ingest`).
+//! UniFFI records and enums for the exhaustive 87-`HostFrame` router (`goat2_client_core::ingest`).
 
 use goat2_client_core::ingest::{
     HostFrameDomain, HostFrameParseError, HostFrameRouteKind, NormalizedHostFrame,
@@ -89,7 +89,7 @@ impl From<HostFrameDomain> for FfiHostFrameDomain {
     }
 }
 
-/// Exhaustive 85-variant `HostFrame` route discriminant exported to Swift and Kotlin.
+/// Exhaustive 87-variant `HostFrame` route discriminant exported to Swift and Kotlin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiHostFrameRouteKind {
     Projects,
@@ -136,9 +136,12 @@ pub enum FfiHostFrameRouteKind {
     PhonePairing,
     PhonePairingEnded,
     PhoneInviteEnded,
+    MachineCheckCode,
+    MachineCheckEnded,
     NotificationDismissed,
     TemporaryWebSessionAlert,
     PhoneAlert,
+    PushSealKey,
     VcsCommits,
     VcsDiff,
     VcsPatch,
@@ -148,6 +151,7 @@ pub enum FfiHostFrameRouteKind {
     GitActionProgress,
     Error,
     Ping,
+    ClientPong,
     CommandResult,
     BotChanged,
     BotRemoved,
@@ -226,9 +230,12 @@ impl From<HostFrameRouteKind> for FfiHostFrameRouteKind {
             HostFrameRouteKind::PhonePairing => Self::PhonePairing,
             HostFrameRouteKind::PhonePairingEnded => Self::PhonePairingEnded,
             HostFrameRouteKind::PhoneInviteEnded => Self::PhoneInviteEnded,
+            HostFrameRouteKind::MachineCheckCode => Self::MachineCheckCode,
+            HostFrameRouteKind::MachineCheckEnded => Self::MachineCheckEnded,
             HostFrameRouteKind::NotificationDismissed => Self::NotificationDismissed,
             HostFrameRouteKind::TemporaryWebSessionAlert => Self::TemporaryWebSessionAlert,
             HostFrameRouteKind::PhoneAlert => Self::PhoneAlert,
+            HostFrameRouteKind::PushSealKey => Self::PushSealKey,
             HostFrameRouteKind::VcsCommits => Self::VcsCommits,
             HostFrameRouteKind::VcsDiff => Self::VcsDiff,
             HostFrameRouteKind::VcsPatch => Self::VcsPatch,
@@ -238,6 +245,7 @@ impl From<HostFrameRouteKind> for FfiHostFrameRouteKind {
             HostFrameRouteKind::GitActionProgress => Self::GitActionProgress,
             HostFrameRouteKind::Error => Self::Error,
             HostFrameRouteKind::Ping => Self::Ping,
+            HostFrameRouteKind::ClientPong => Self::ClientPong,
             HostFrameRouteKind::CommandResult => Self::CommandResult,
             HostFrameRouteKind::BotChanged => Self::BotChanged,
             HostFrameRouteKind::BotRemoved => Self::BotRemoved,
@@ -296,6 +304,10 @@ pub struct FfiNormalizedHostFrame {
     pub has_replay_gap: bool,
     pub requires_resync: bool,
     pub raw_json: String,
+    /// Whether a `browser_tab_owners_caught_up` replay named every open tab, as the host sent it. Nil when the host left it
+    /// out, and for every other frame. Only true allows removing a tab the replay did not name.
+    #[uniffi(default = None)]
+    pub tabs_complete: Option<bool>,
 }
 
 impl From<NormalizedHostFrame> for FfiNormalizedHostFrame {
@@ -323,6 +335,7 @@ impl From<NormalizedHostFrame> for FfiNormalizedHostFrame {
             has_replay_gap: value.has_replay_gap,
             requires_resync: value.requires_resync,
             raw_json: value.raw_json,
+            tabs_complete: value.tabs_complete,
         }
     }
 }

@@ -88,7 +88,7 @@ enum ThreadFeedGrouping {
             switch entry {
             case .message(let message):
                 // A message with no text and no attachments is skipped (`:45-51`, `:123-125`).
-                if message.item.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, message.attachmentCount == 0,
+                if message.item.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, message.attachmentCount == 0, message.item.attachments.isEmpty,
                    !message.item.isStreaming {
                     continue
                 }

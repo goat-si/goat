@@ -8,7 +8,7 @@ use goat2_host_worktree::fs_gate::{self, FsGateError};
 use goat2_host_worktree::thread_cwd::WorktreeCwdError;
 
 use crate::api::{Reason, command_error};
-use crate::terminal::{TerminalInfo, TerminalService};
+use crate::terminal::{HcError, TerminalError, TerminalInfo, TerminalService};
 use crate::ws::WsHost;
 
 /// The wire error for a folder probe that gave up (fs_gate): typed `workspace_not_responding`,
@@ -198,34 +198,72 @@ pub async fn validate_peer_git_repo_boundary(ws: &ValidatedWorkspace) -> Result<
     .map_err(fs_gate_error)?
 }
 
-/// Verifies `terminal_id` belongs to `thread_id` on this host and returns the service and record.
+/// The terminals of this host, for a peer that named the existing thread `thread_id`.
 #[allow(clippy::result_large_err)]
-pub async fn validate_peer_terminal_owner_info(
+fn peer_terminals(
     host: &dyn WsHost,
     thread_id: &ThreadId,
-    terminal_id: &str,
-) -> Result<(Arc<TerminalService>, TerminalInfo), CommandError> {
+) -> Result<Arc<TerminalService>, CommandError> {
     let _card = host
         .store()
         .card(thread_id)
         .ok_or_else(|| command_error(Reason::ThreadNotFound, "no such thread"))?;
-    let service = host.terminals().ok_or_else(|| {
+    host.terminals().ok_or_else(|| {
         command_error(
             Reason::NotAvailable,
             "terminals are not available in this host",
         )
-    })?;
-    let info = service
-        .record(terminal_id)
-        .await
-        .map_err(crate::terminal::ws::command_err)?;
+    })
+}
+
+// discipline-allow: suppression-reason CommandError is the wire error every validator here returns
+#[allow(clippy::result_large_err)]
+fn owned_by_thread(
+    thread_id: &ThreadId,
+    found: Result<TerminalInfo, TerminalError>,
+) -> Result<TerminalInfo, CommandError> {
+    let info = found.map_err(crate::terminal::ws::command_err)?;
     if info.thread_id != thread_id.as_str() {
         return Err(command_error(
             Reason::NotAllowed,
             "terminal does not belong to the specified thread",
         ));
     }
+    Ok(info)
+}
+
+/// Verifies `terminal_id` belongs to `thread_id` on this host and returns the service and record.
+// discipline-allow: suppression-reason CommandError is the wire error every validator here returns
+#[allow(clippy::result_large_err)]
+pub async fn validate_peer_terminal_owner_info(
+    host: &dyn WsHost,
+    thread_id: &ThreadId,
+    terminal_id: &str,
+) -> Result<(Arc<TerminalService>, TerminalInfo), CommandError> {
+    let service = peer_terminals(host, thread_id)?;
+    let info = owned_by_thread(thread_id, service.record(terminal_id).await)?;
     Ok((service, info))
+}
+
+/// The service that may close `terminal_id` for a peer, or None when the terminal is already gone: a resent close, or
+/// one another view made first, succeeds as it does on this machine's own terminals. A terminal of another thread is
+/// refused.
+///
+/// The caller must then close nothing. Terminal ids count up, so a missing one may be the next terminal of another
+/// thread, and a close sent for it could land there. For the same reason only a close treats a missing terminal as
+/// done: every other peer action keeps [validate_peer_terminal_owner].
+// discipline-allow: suppression-reason CommandError is the wire error every validator here returns
+#[allow(clippy::result_large_err)]
+pub async fn validate_peer_terminal_close(
+    host: &dyn WsHost,
+    thread_id: &ThreadId,
+    terminal_id: &str,
+) -> Result<Option<Arc<TerminalService>>, CommandError> {
+    let service = peer_terminals(host, thread_id)?;
+    match service.record(terminal_id).await {
+        Err(TerminalError::Core(HcError::Rpc { kind, .. })) if kind == "not_found" => Ok(None),
+        found => owned_by_thread(thread_id, found).map(|_| Some(service)),
+    }
 }
 
 /// Verifies `terminal_id` belongs to `thread_id` on this host before any peer terminal action.

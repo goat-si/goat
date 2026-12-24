@@ -19,6 +19,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Embeddable Camera2 + YUV `ImageReader` QR scanner viewfinder mounted inside [PairingScanCard].
@@ -39,6 +40,7 @@ fun LiveQRScannerView(
     onUnavailable: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     val lifecycleOwner = LocalLifecycleOwner.current
     var isResumed by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -69,7 +71,7 @@ fun LiveQRScannerView(
         onUnavailable = onUnavailable,
         modifier = modifier.semantics {
             if (effectiveActive) {
-                contentDescription = "QR code scanner active. Point camera at GOAT Desktop."
+                contentDescription = tr("QR code scanner active. Point camera at GOAT Desktop.")
             }
         },
     )

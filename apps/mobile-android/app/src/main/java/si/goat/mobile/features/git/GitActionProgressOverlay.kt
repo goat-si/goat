@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -54,6 +55,8 @@ data class GitActionProgress(
     val label: GitText?,
     val description: GitText?,
     val prUrl: String? = null,
+    /** What a hook of the running action writes. */
+    val detail: GitText? = null,
 )
 
 private val IDLE_PROGRESS = GitActionProgress(GitActionProgressPhase.IDLE, null, null)
@@ -69,10 +72,12 @@ private fun formatElapsedSeconds(startedAtMs: Long?, nowMs: Long): GitText? {
 fun gitActionProgressFor(snapshot: GitActionStateStore.Snapshot, ref: GoatThreadRef, nowMs: Long): GitActionProgress {
     val label = snapshot.operationLabels[ref]
     if (label != null) {
+        val live = snapshot.operationProgress[ref]
         return GitActionProgress(
             GitActionProgressPhase.RUNNING,
-            label,
+            live?.phase ?: label,
             formatElapsedSeconds(snapshot.operationStartedAtMs[ref], nowMs),
+            detail = live?.hookLine,
         )
     }
     val result = snapshot.notifications[ref] ?: return IDLE_PROGRESS
@@ -186,6 +191,17 @@ private fun GitActionProgressToast(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                progress.detail?.let { detail ->
+                    Text(
+                        text = detail.resolve(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.foregroundMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        // A hook can write many lines a second; only the phase is announced.
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                }
             }
             val url = progress.prUrl
             if (openLabel != null && url != null) {

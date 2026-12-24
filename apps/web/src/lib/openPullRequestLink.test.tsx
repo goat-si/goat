@@ -5,7 +5,7 @@ import { act, type MouseEvent } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { __setClientSettingsForTests } from "../hooks/useSettings";
-import { useOpenChangeRequestLink, useOpenPrLink } from "./openPullRequestLink";
+import { useOpenChangeRequestLink, useOpenPrLink } from "../forge/openPullRequestLink";
 import {
   selectActiveRightPanelSurface,
   selectThreadRightPanelState,

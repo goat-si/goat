@@ -397,9 +397,8 @@ pub(super) fn evaluate(
         b.journal_bytes = 0;
         b.journal_truncated = false;
         b.limits = limits.clone();
-        b.console.clear();
-        b.console_bytes = 0;
-        b.console_truncated = false;
+        let screen = b.mode == CellMode::Screen;
+        b.console = Console::new(limits.console, limits.console_lines, screen);
         b.notify_count = 0;
         b.notify_bytes = 0;
         b.notifications_truncated = false;
@@ -753,8 +752,8 @@ pub(super) fn evaluate(
             "poisoned": true,
             "error": abort_error,
             "unawaitedCallIds": unawaited,
-            "console": b.console,
-            "consoleTruncated": b.console_truncated,
+            "console": b.console.lines(),
+            "consoleTruncated": b.console.truncated(),
             "valueTruncated": false,
             "hostErrors": b.host_errors,
             "hostErrorsTruncated": b.host_errors_truncated,
@@ -821,12 +820,18 @@ pub(super) fn evaluate(
         result["poisoned"] = json!(true);
     }
     result["unawaitedCallIds"] = json!(unawaited);
-    result["console"] = json!(b.console);
-    result["consoleTruncated"] = json!(b.console_truncated);
+    result["console"] = json!(b.console.lines());
+    result["consoleTruncated"] = json!(b.console.truncated());
+    if let Some((all, cut)) = b.console.all() {
+        result["consoleAll"] = json!(all);
+        if cut {
+            result["consoleAllCut"] = json!(true);
+        }
+    }
     if result.get("valueTruncated").is_none() {
         result["valueTruncated"] = json!(false);
     }
-    if b.console_truncated && result["status"] == "completed" {
+    if b.console.truncated() && result["status"] == "completed" {
         result["status"] = json!("output_limit");
     }
     if result["status"] == "failed"

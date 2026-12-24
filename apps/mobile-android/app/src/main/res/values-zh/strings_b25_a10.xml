@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b25h_message_too_large">此消息太大，无法在这里加载。</string>
+</resources>

@@ -305,6 +305,9 @@ private fun DiagnosticsStatusBlock(
     }
 }
 
+/** The titles the app writes itself. Any other description comes from the system and stays as it is. */
+private val CRASH_KIND_LABELS = SettingsExitKind.entries.map { it.label } + listOf("Uncaught exception", "Low memory kill")
+
 @Composable
 private fun CrashRecordRow(record: SettingsCrashRecord) {
     val colors = GoatTheme.colors
@@ -321,7 +324,7 @@ private fun CrashRecordRow(record: SettingsCrashRecord) {
         )
         SelectionContainer {
             Text(
-                text = record.description,
+                text = if (record.description in CRASH_KIND_LABELS) localizedSettingsText(record.description) else record.description,
                 style = MaterialTheme.typography.bodyLarge,
                 color = colors.danger,
             )

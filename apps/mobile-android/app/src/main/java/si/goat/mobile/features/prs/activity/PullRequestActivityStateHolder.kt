@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.activity
 
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -11,14 +12,22 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.rpc.hostCallNotAttached
 import si.goat.mobile.features.prs.data.PullRequestActivity
 import si.goat.mobile.features.prs.data.PullRequestDetail
 import si.goat.mobile.features.prs.data.PullRequestEnvironment
+import si.goat.mobile.features.prs.data.PullRequestForgeAction
 import si.goat.mobile.features.prs.data.PullRequestPermissions
 import si.goat.mobile.features.prs.data.PullRequestReaction
 import si.goat.mobile.features.prs.data.PullRequestReactionContent
 import si.goat.mobile.features.prs.data.PullRequestReactionInput
+import si.goat.mobile.features.prs.data.PullRequestRefreshSignals
 import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.detail.PullRequestForgeActionStrings
+import si.goat.mobile.features.prs.detail.changeRequestHost
+import si.goat.mobile.features.prs.detail.pullRequestForgeCallsFor
+
+private const val MAX_DISMISS_REASON = 1024
 
 data class PullRequestActivityUiState(
     val pending: Boolean = true,
@@ -31,7 +40,10 @@ data class PullRequestActivityUiState(
     val pendingReactions: Map<String, PendingReactionOverlay> = emptyMap(),
     val reactionErrorTitle: String? = null,
     val reactionErrorDetail: String? = null,
-)
+    val dismissingReviewId: String? = null,
+) {
+    val showsStatus: Boolean get() = pending || error != null || unavailable != null
+}
 
 /**
  * State holder for the PR Activity tab (RN usePullRequestActivityRows.tsx + PullRequestReactions.tsx
@@ -121,6 +133,18 @@ class PullRequestActivityStateHolder(
         }
     }
 
+    /** The row of a comment a link names, or -1. A filter that hides it is lifted for now; the saved choice stays. */
+    fun showComment(commentId: String): Int {
+        val key = "comment:$commentId"
+        _uiState.update { state ->
+            val activity = state.activity
+            if (activity == null || state.rows.any { it.key == key }) return@update state
+            val open = state.filter.copy(kind = ActivityFilterKind.ALL, bots = true, resolved = true)
+            state.copy(filter = open, rows = buildTimelineRows(activity, open), hiddenCount = filterPullRequestActivity(activity, open).hiddenCount)
+        }
+        return _uiState.value.rows.indexOfFirst { it.key == key }
+    }
+
     fun setFilter(next: ActivityFilter) {
         val previous = _uiState.value.filter
         if (next.bots != previous.bots || next.resolved != previous.resolved) {
@@ -206,6 +230,31 @@ class PullRequestActivityStateHolder(
                         )
                     }
                 }
+            }
+        }
+    }
+
+    /** Withdraws a verdict; the forge shows [reason] with it. Reloads also after a failure, because the review may be gone. */
+    fun dismissReview(reviewId: String, reason: String, locale: Locale = Locale.getDefault()) {
+        val message = reason.trim().take(MAX_DISMISS_REASON)
+        if (message.isEmpty() || _uiState.value.dismissingReviewId != null) return
+        _uiState.update { it.copy(dismissingReviewId = reviewId) }
+        scope.launch(dispatcher) {
+            try {
+                val ref = target.ref.let { it.copy(host = it.host ?: changeRequestHost(currentDetail.url)) }
+                val result = pullRequestForgeCallsFor(coreClient)?.runAction(ref, PullRequestForgeAction.DismissReview(reviewId, message))
+                    ?: hostCallNotAttached()
+                if (result is CoreValueResult.Failure) _uiState.update {
+                    it.copy(
+                        reactionErrorTitle = PullRequestForgeActionStrings.dismissFailed(locale),
+                        reactionErrorDetail = result.message.ifBlank { PullRequestForgeActionStrings.tryAgain(locale) },
+                    )
+                }
+                coreClient.invalidatePullRequests(target.environmentId, ref)
+                load()
+                PullRequestRefreshSignals.changed(target)
+            } finally {
+                _uiState.update { it.copy(dismissingReviewId = null) }
             }
         }
     }

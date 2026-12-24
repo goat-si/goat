@@ -59,7 +59,7 @@ public struct PullRequestsListContentView: View {
         VStack(spacing: 12) {
             ProgressView()
                 .tint(palette.primary.color)
-                .accessibilityLabel("Loading pull requests")
+                .accessibilityLabel(GoatL10n.sourceText("Loading pull requests", locale: effectiveLocale))
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 48)
@@ -68,11 +68,11 @@ public struct PullRequestsListContentView: View {
     private var emptyBody: some View {
         let reason = viewModel.emptyReason
         return VStack(spacing: 8) {
-            Text(reason.title)
+            Text(reason.title(effectiveLocale))
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(palette.foreground.color)
                 .multilineTextAlignment(.center)
-            Text(reason.detail)
+            Text(reason.detail(effectiveLocale))
                 .font(.system(size: 15, weight: .regular))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)
@@ -120,7 +120,7 @@ public struct PullRequestsListContentView: View {
                 Spacer()
                 ProgressView()
                     .tint(palette.primary.color)
-                    .accessibilityLabel("Loading more pull requests")
+                    .accessibilityLabel(GoatL10n.sourceText("Loading more pull requests", locale: effectiveLocale))
                 Spacer()
             }
             .padding(.vertical, 20)
@@ -133,7 +133,7 @@ public struct PullRequestsListContentView: View {
                 GoatSecondaryButton(GoatL10n.string(.actionRetry, locale: effectiveLocale)) {
                     Task { await viewModel.loadMore(retry: true) }
                 }
-                .accessibilityLabel("Retry loading more pull requests")
+                .accessibilityLabel(GoatL10n.sourceText("Retry loading more pull requests", locale: effectiveLocale))
             }
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 24)
@@ -144,7 +144,7 @@ public struct PullRequestsListContentView: View {
                 GoatSecondaryButton(GoatL10n.string(.threadsLoadMore, locale: effectiveLocale)) {
                     Task { await viewModel.loadMore() }
                 }
-                .accessibilityLabel("Load more pull requests")
+                .accessibilityLabel(GoatL10n.sourceText("Load more pull requests", locale: effectiveLocale))
                 Spacer()
             }
             .padding(.vertical, 16)
@@ -208,11 +208,11 @@ public struct PullRequestsView: View {
         .searchable(
             text: $viewModel.searchQuery,
             placement: .navigationBarDrawer(displayMode: .automatic),
-            prompt: "Search pull requests"
+            prompt: GoatL10n.sourceText("Search pull requests", locale: effectiveLocale)
         )
         .navigationBarTitleDisplayMode(.inline)
         #else
-        .searchable(text: $viewModel.searchQuery, prompt: "Search pull requests")
+        .searchable(text: $viewModel.searchQuery, prompt: GoatL10n.sourceText("Search pull requests", locale: effectiveLocale))
         #endif
         .navigationTitle(GoatL10n.string(.prTitle, locale: effectiveLocale))
         .toolbar {
@@ -285,7 +285,7 @@ public struct PullRequestsView: View {
                     pending.actionTitle,
                     role: pending.isDestructive ? .destructive : nil
                 ) {
-                    Task { await viewModel.confirmPendingAction() }
+                    Task { await viewModel.confirmPendingAction(pending) }
                 }
                 Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) {
                     viewModel.cancelConfirmation()
@@ -303,7 +303,7 @@ public struct PullRequestsView: View {
                 set: { if !$0 { viewModel.activeAlert = nil } }
             )
         ) {
-            Button("OK", role: .cancel) { viewModel.activeAlert = nil }
+            Button(GoatL10n.sourceText("OK", locale: effectiveLocale), role: .cancel) { viewModel.activeAlert = nil }
         } message: {
             Text(viewModel.activeAlert?.message ?? "")
         }

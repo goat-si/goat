@@ -10,10 +10,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.ffi.InboxPhase
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.responseCapability
 
@@ -36,10 +38,15 @@ data class InboxActionState(
     val drafts: Map<InboxDraftKey, Map<String, InboxQuestionDraft>> = emptyMap(),
     val decisionDrafts: Map<InboxDraftKey, String> = emptyMap(),
     val openedHandoffs: Map<String, InboxHandoffHuman> = emptyMap(),
+    /** Which request each of [openedHandoffs] belongs to. Another one can come under the same item id. */
+    val openedHandoffRequests: Map<String, String> = emptyMap(),
     val errors: Map<String, String> = emptyMap(),
     /** Requests refused because their machine runs an older GOAT 2. */
     val outdated: Set<String> = emptySet(),
-)
+) {
+    /** What the person sees of a handoff they took over, or null when this request was not taken over. */
+    fun openedHandoff(item: InboxQueueItem): InboxHandoffHuman? = openedHandoffs[item.id]?.takeIf { openedHandoffRequests[item.id] == item.requestId }
+}
 
 /** Process-level biometric authorizer passed from [si.goat.mobile.app.MainActivity] into Inbox & Decisions (`S4-02`). */
 val LocalInboxBiometricAuthorizer = staticCompositionLocalOf<InboxBiometricAuthorizer> {
@@ -60,6 +67,7 @@ class InboxQueueViewModel(
     val presentation = presentationState.asStateFlow()
     private val timers = mutableMapOf<String, Job>()
     private val sends = mutableSetOf<Job>()
+    private val closing = mutableMapOf<String, Job>()
     private val handoffGenerations = mutableMapOf<String, Long>()
     @Volatile private var handoffClipboard: HandoffExpiringClipboard? = null
 
@@ -73,32 +81,36 @@ class InboxQueueViewModel(
     fun clearOpenedHandoffs(clearClipboard: Boolean = true) {
         val ids = (handoffGenerations.keys + state.value.openedHandoffs.keys).toList()
         ids.forEach { id -> handoffGenerations[id] = (handoffGenerations[id] ?: 0L) + 1L }
-        state.update { it.copy(openedHandoffs = emptyMap()) }
+        state.update { it.copy(openedHandoffs = emptyMap(), openedHandoffRequests = emptyMap()) }
         if (clearClipboard) handoffClipboard?.clearNow()
     }
 
     init {
         scope.launch {
             client.inboxQueue.collect { queue ->
-                val items = InboxFleetFanInDedup.deduplicateQueueItems(queue.items) + listOfNotNull(queue.checkingItem)
+                val items = queue.items + listOfNotNull(queue.checkingItem)
                 val live = items.map(::draftKey).toSet()
                 val liveIds = items.map { it.id }.toSet()
                 val removedHandoff = state.value.openedHandoffs.keys.any { it !in liveIds }
                 state.update {
                     val mergedHandoffs = LinkedHashMap<String, InboxHandoffHuman>()
+                    val handoffRequests = it.openedHandoffRequests.filterKeys { id -> id in liveIds }.toMutableMap()
                     for ((id, human) in it.openedHandoffs) {
                         if (id in liveIds) mergedHandoffs[id] = human
                     }
                     for (item in items) {
-                        val liveHuman = item.handoffHuman
+                        // An update from before the answer can arrive after it. What only this person may see must not come back with it.
+                        val liveHuman = item.handoffHuman?.takeIf { item.requestState == InboxPhase.READY }
                         if (liveHuman != null) {
                             mergedHandoffs[item.id] = liveHuman
+                            handoffRequests[item.id] = item.requestId.orEmpty()
                         }
                     }
                     it.copy(
                         drafts = it.drafts.filterKeys { key -> key in live },
                         decisionDrafts = it.decisionDrafts.filterKeys { key -> key in live },
                         openedHandoffs = mergedHandoffs,
+                        openedHandoffRequests = handoffRequests,
                         errors = it.errors.filterKeys { id -> id in liveIds },
                         outdated = it.outdated.filterTo(HashSet()) { id -> id in liveIds },
                     )
@@ -116,7 +128,7 @@ class InboxQueueViewModel(
 
     private fun current(item: InboxQueueItem): InboxQueueItem? {
         val ref = item.requestRef() ?: return null
-        return InboxFleetFanInDedup.deduplicateQueueItems(client.inboxQueue.value.items).find {
+        return client.inboxQueue.value.items.find {
             it.kind == item.kind && it.requestRef() == ref
         }
     }
@@ -128,7 +140,7 @@ class InboxQueueViewModel(
     fun approve(item: InboxQueueItem, decision: String, grouped: Boolean): Boolean {
         val live = current(item) ?: return false
         val options = if (grouped) live.groupedApprovalOptions else inboxFocusApprovalOptions(live)
-        val capability = InboxFleetFanInDedup.isApprovalResumable(live, grouped = grouped)
+        val capability = live.isApprovalLive(grouped)
         if (live.kind != InboxQueueKind.APPROVAL || !enabled(live, allowPending = !grouped) || !capability ||
             options.none { it.decision == decision } || live.groupedApprovalOptions.none { it.decision == decision }) return false
         if (!grouped) {
@@ -150,8 +162,9 @@ class InboxQueueViewModel(
     private fun commit(id: String) {
         val pending = state.value.pending[id] ?: return
         timers.remove(id)
-        state.update { it.copy(pending = it.pending - id) }
+        // Marks the request busy before it is no longer pending, so nobody takes it for finished in between.
         sendApproval(pending.item, pending.decision, grouped = true)
+        state.update { it.copy(pending = it.pending - id) }
     }
 
     private fun sendApproval(item: InboxQueueItem, decision: String, grouped: Boolean) {
@@ -186,7 +199,7 @@ class InboxQueueViewModel(
     /** RN userInputDraft.ts:109-181; choosing an option edits a draft, never submits. */
     fun select(item: InboxQueueItem, question: InboxQuestion, value: String) {
         val live = current(item) ?: return
-        if (!enabled(live) || !InboxFleetFanInDedup.isQuestionResumable(live) ||
+        if (!enabled(live) || !live.isRequestLive() ||
             live.questions.none { it == question } || question.options.none { it.answerValue() == value }) return
         val previous = draft(item, question)
         val selected = if (!question.multiSelect) listOf(value) else if (value in previous.selected)
@@ -196,7 +209,7 @@ class InboxQueueViewModel(
 
     fun custom(item: InboxQueueItem, question: InboxQuestion, value: String) {
         val live = current(item) ?: return
-        if (!enabled(live) || !InboxFleetFanInDedup.isQuestionResumable(live) ||
+        if (!enabled(live) || !live.isRequestLive() ||
             live.questions.none { it == question } || !question.allowCustomAnswer) return
         val previous = draft(item, question)
         putDraft(item, question.id, previous.copy(selected = if (value.isNotBlank() || question.initialAnswer != null) emptyList() else previous.selected, custom = value))
@@ -239,7 +252,7 @@ class InboxQueueViewModel(
     /** Sends the answers. A "/side ..." answer opens the side chat through [onOpenThread] and leaves the question pending. */
     fun submit(item: InboxQueueItem, onOpenThread: ((threadId: String) -> Unit)? = null) {
         val live = current(item) ?: return
-        if (live.kind != InboxQueueKind.QUESTION || !enabled(live) || !InboxFleetFanInDedup.isQuestionResumable(live)) return
+        if (live.kind != InboxQueueKind.QUESTION || !enabled(live) || !live.isRequestLive()) return
         val command = if (onOpenThread == null) null else sideChatCommand(live)
         if (sideChats != null && command != null && onOpenThread != null) {
             perform(live.id) {
@@ -258,7 +271,7 @@ class InboxQueueViewModel(
         perform(live.id) {
             val latest = current(live)
             val result = if (latest == null || !latest.canOperate || latest.paused || latest.responding ||
-                !InboxFleetFanInDedup.isQuestionResumable(latest) || latest.questions != live.questions) {
+                !latest.isRequestLive() || latest.questions != live.questions) {
                 CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
             } else client.answerInboxQuestions(requireNotNull(latest.requestRef()), answers)
             if (result == CoreActionResult.Accepted) state.update { it.copy(drafts = it.drafts - draftKey(live)) }
@@ -266,14 +279,28 @@ class InboxQueueViewModel(
         }
     }
 
+    /** Closes a question without an answer. The host takes "cancel" for it, as from the thread's own card. */
+    fun dismissQuestion(item: InboxQueueItem) {
+        val live = current(item) ?: return
+        if (!live.isDismissibleQuestion() || !enabled(live)) return
+        perform(live.id) {
+            val latest = current(live)
+            val result = if (latest == null || !latest.canOperate || latest.paused || latest.responding || !latest.isDismissibleQuestion()) {
+                CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
+            } else client.respondInboxApproval(requireNotNull(latest.requestRef()), "cancel")
+            if (result == CoreActionResult.Accepted) state.update { it.copy(drafts = it.drafts - draftKey(live)) }
+            result
+        }
+    }
+
     fun answerDecision(item: InboxQueueItem, optionId: String) {
         val live = current(item) ?: return
-        if (live.kind != InboxQueueKind.DECISION || !enabled(live) || !InboxFleetFanInDedup.isDecisionResumable(live) ||
+        if (live.kind != InboxQueueKind.DECISION || !enabled(live) || !live.isRequestLive() ||
             live.decisionOptions.none { it.id == optionId }) return
         perform(live.id) {
             val latest = current(live)
             if (latest == null || !latest.canOperate || latest.paused || latest.responding ||
-                !InboxFleetFanInDedup.isDecisionResumable(latest) || latest.decisionOptions.none { it.id == optionId })
+                !latest.isRequestLive() || latest.decisionOptions.none { it.id == optionId })
                 CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
             else client.answerInboxDecision(requireNotNull(latest.requestRef()), optionId)
         }
@@ -283,24 +310,23 @@ class InboxQueueViewModel(
 
     fun chooseDecision(item: InboxQueueItem, optionId: String) {
         val live = current(item) ?: return
-        if (live.kind != InboxQueueKind.DECISION || !enabled(live) || !InboxFleetFanInDedup.isDecisionResumable(live) ||
+        if (live.kind != InboxQueueKind.DECISION || !enabled(live) || !live.isRequestLive() ||
             live.decisionOptions.none { it.id == optionId }) return
         state.update { it.copy(decisionDrafts = it.decisionDrafts + (draftKey(live) to optionId)) }
     }
 
     fun handoff(item: InboxQueueItem, action: InboxHandoffAction) {
         val rawLive = current(item) ?: return
-        val live = if (rawLive.id in state.value.openedHandoffs && !rawLive.handoffOpened) {
-            rawLive.copy(handoffOpened = true, handoffHuman = state.value.openedHandoffs[rawLive.id])
-        } else rawLive
+        fun withOpened(item: InboxQueueItem): InboxQueueItem {
+            val human = state.value.openedHandoff(item)
+            return if (human == null || item.handoffOpened) item else item.copy(handoffOpened = true, handoffHuman = human)
+        }
+        val live = withOpened(rawLive)
         if (!enabled(live) || !live.allowsHandoff(action)) return
         val gen = (handoffGenerations[live.id] ?: 0L) + 1L
         handoffGenerations[live.id] = gen
         perform(live.id) {
-            val latestRaw = current(live)
-            val latest = if (latestRaw != null && latestRaw.id in state.value.openedHandoffs && !latestRaw.handoffOpened) {
-                latestRaw.copy(handoffOpened = true, handoffHuman = state.value.openedHandoffs[latestRaw.id])
-            } else latestRaw
+            val latest = current(live)?.let(::withOpened)
             if (latest == null || !latest.allowsHandoff(action)) {
                 CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
             } else try {
@@ -309,7 +335,10 @@ class InboxQueueViewModel(
                         is CoreValueResult.Success -> {
                             val resolved = current(live)?.handoffHuman ?: opened.value
                             if (handoffGenerations[live.id] == gen && current(live) != null) {
-                                state.update { it.copy(openedHandoffs = it.openedHandoffs + (live.id to resolved)) }
+                                state.update { it.copy(
+                                    openedHandoffs = it.openedHandoffs + (live.id to resolved),
+                                    openedHandoffRequests = it.openedHandoffRequests + (live.id to live.requestId.orEmpty()),
+                                ) }
                             }
                             CoreActionResult.Accepted
                         }
@@ -322,7 +351,7 @@ class InboxQueueViewModel(
                     when (val res = client.respondInboxHandoff(requireNotNull(latest.requestRef()), action)) {
                         CoreActionResult.Accepted -> {
                             handoffGenerations[live.id] = (handoffGenerations[live.id] ?: 0L) + 1L
-                            state.update { it.copy(openedHandoffs = it.openedHandoffs - live.id) }
+                            state.update { it.copy(openedHandoffs = it.openedHandoffs - live.id, openedHandoffRequests = it.openedHandoffRequests - live.id) }
                             handoffClipboard?.clearNow()
                             CoreActionResult.Accepted
                         }
@@ -344,7 +373,7 @@ class InboxQueueViewModel(
         val ref = item.requestRef() ?: return
         scope.launch {
             val latest = current(item) ?: return@launch
-            if (latest.kind != InboxQueueKind.SECRET || !enabled(latest) || !latest.secretCanAnswer ||
+            if (latest.kind != InboxQueueKind.SECRET || !enabled(latest) || !latest.secretCanAnswer || !latest.isRequestLive() ||
                 !latest.secretPendingHandoff) return@launch
             try {
                 if (client.openInboxSecret(ref) != CoreActionResult.Accepted && current(item) != null)
@@ -377,7 +406,7 @@ class InboxQueueViewModel(
 
     private fun perform(id: String, operation: suspend () -> CoreActionResult) {
         if (id in state.value.busy) return
-        state.update { it.copy(busy = it.busy + id, errors = it.errors - id, outdated = it.outdated - id) }
+        state.update { it.copy(busy = it.busy + id, pending = it.pending - id, errors = it.errors - id, outdated = it.outdated - id) }
         val job = scope.launch {
             try {
                 val result = operation()
@@ -398,13 +427,37 @@ class InboxQueueViewModel(
         job.invokeOnCompletion { sends -= job }
     }
 
+    /** Reads the request of an open card. A card that is complete needs nothing. */
+    fun openRequest(item: InboxQueueItem) {
+        closing.remove(item.id)?.cancel()
+        client.openInboxRequest(item.id)
+    }
+
+    /** The card closed. An answer that can still be undone, or is on its way, needs its request until it is sent. */
+    fun closeRequest(item: InboxQueueItem) {
+        val id = item.id
+        closing.remove(id)?.cancel()
+        fun isInUse(state: InboxActionState) = id in state.pending || id in state.busy
+        if (!isInUse(state.value)) return client.closeInboxRequest(id)
+        val job = scope.launch { state.first { !isInUse(it) } }
+        closing[id] = job
+        // Also when the page goes away first and takes this scope along. A card that opened again removed the job.
+        job.invokeOnCompletion {
+            if (closing[id] === job) {
+                closing.remove(id)
+                client.closeInboxRequest(id)
+            }
+        }
+    }
+
+    fun retryRequest(item: InboxQueueItem) = client.retryInboxRequest(item.id)
+
     /** Forgets a refusal so the request can be answered again. */
     fun clearError(id: String) = state.update { it.copy(errors = it.errors - id, outdated = it.outdated - id) }
 
     private fun setError(id: String, error: String?) {
         val queue = client.inboxQueue.value
-        val deduped = InboxFleetFanInDedup.deduplicateQueueItems(queue.items)
-        val stillPresent = deduped.any { it.id == id } || queue.checkingItem?.id == id
+        val stillPresent = queue.items.any { it.id == id } || queue.checkingItem?.id == id
         state.update { it.copy(errors = if (error == null || !stillPresent) it.errors - id else it.errors + (id to error)) }
     }
 
@@ -418,7 +471,7 @@ class InboxQueueViewModel(
     fun close() {
         flush()
         clearOpenedHandoffs()
-        scope.launch { sends.toList().joinAll(); scope.cancel() }
+        scope.launch { (sends + closing.values).toList().joinAll(); scope.cancel() }
     }
 }
 

@@ -81,7 +81,10 @@ fn redact(host: &Host, text: &str) -> String {
 
 /// Redact strings inside typed objects before encoding. Abort on secret map keys
 /// rather than silently coalescing two independent receipts.
-fn clean<T: Serialize + serde::de::DeserializeOwned>(host: &Host, object: &T) -> ResultOf<T> {
+pub(super) fn clean<T: Serialize + serde::de::DeserializeOwned>(
+    host: &Host,
+    object: &T,
+) -> ResultOf<T> {
     fn walk(host: &Host, v: &mut serde_json::Value) -> ResultOf<()> {
         use serde_json::Value;
         match v {

@@ -15,12 +15,13 @@ import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
 import si.goat.mobile.features.threads.detail.ComposerContextWireContext
 import si.goat.mobile.features.threads.detail.ComposerDispatchMode
 import si.goat.mobile.features.threads.detail.ComposerDispatchModeContext
+import si.goat.mobile.features.threads.detail.SentRequests
+import si.goat.mobile.features.threads.detail.ThreadDraftHandOver
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.threads.InlineDecisionState
 import si.goat.mobile.core.media.LiveAttachmentUpload
-import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
 import si.goat.mobile.core.ffi.NativeClientBridge
 import si.goat.mobile.core.ffi.NativeOutboxKind
 import si.goat.mobile.core.transport.PersistedPairedHost
@@ -50,63 +51,12 @@ internal class LiveGoatCoreClientActions(
         runtime.outboxSync.attachmentUploader = uploader
         runtime.outboxSync.onAttachmentBoundToLogicalEnv = onAttachmentBoundToLogicalEnv
     }
-    suspend fun respondToInboxItem(itemId: String, approve: Boolean): CoreActionResult {
-        val meta = runtime.inboxResolutionMeta(itemId)
-        val threadTarget = if (meta == null) runtime.threadRequestTarget(itemId) else null
-        val fallbackScoped = workspaceFlow.value.inboxItems.firstOrNull { it.id == itemId }?.threadId?.let(runtime::resolveScopedThreadId)
-        val envId = meta?.environmentId?.ifBlank { null } ?: threadTarget?.first?.ifBlank { null } ?: fallbackScoped?.environmentId?.ifBlank { null }
-        val rawThreadId = meta?.threadId?.takeIf { it.isNotEmpty() } ?: threadTarget?.second?.takeIf { it.isNotEmpty() } ?: fallbackScoped?.threadId?.takeIf { it.isNotEmpty() }
-            ?: return CoreActionResult.Rejected("Cannot resolve approval: thread context is unavailable.")
-        val requestId = meta?.requestId?.takeIf { it.isNotEmpty() } ?: itemId
-        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(
-            targetEnvironmentId = envId,
-            remoteMachineNodeId = meta?.remoteMachineNodeId,
-            remoteMachineName = meta?.remoteMachineName,
-            wireRemoteMachineNodeId = meta?.wireRemoteMachineNodeId,
-        )
-        val params = JSONObject().apply {
-            put("threadId", rawThreadId); put("requestId", requestId); put("outcome", if (approve) "accept" else "decline")
-            machineRef?.let { put("machine", it) }
-        }
-        return resolveRequestOrQueue(transportEnv, rawThreadId, params)
-    }
-
-    suspend fun answerInboxQuestion(itemId: String, answer: String): CoreActionResult {
-        val trimmed = answer.trim()
-        if (trimmed.isEmpty()) return CoreActionResult.Rejected("Enter an answer before submitting.")
-        val meta = runtime.inboxResolutionMeta(itemId)
-        val threadTarget = if (meta == null) runtime.threadRequestTarget(itemId) else null
-        val fallbackScoped = workspaceFlow.value.inboxItems.firstOrNull { it.id == itemId }?.threadId?.let(runtime::resolveScopedThreadId)
-        val envId = meta?.environmentId?.ifBlank { null } ?: threadTarget?.first?.ifBlank { null } ?: fallbackScoped?.environmentId?.ifBlank { null }
-        val rawThreadId = meta?.threadId?.takeIf { it.isNotEmpty() } ?: threadTarget?.second?.takeIf { it.isNotEmpty() } ?: fallbackScoped?.threadId?.takeIf { it.isNotEmpty() }
-            ?: return CoreActionResult.Rejected("Cannot answer question: thread context is unavailable.")
-        val requestId = meta?.requestId?.takeIf { it.isNotEmpty() } ?: itemId
-        val matchedOptionId = meta?.options?.firstOrNull { (id, label) ->
-            id.equals(trimmed, ignoreCase = true) || label.equals(trimmed, ignoreCase = true)
-        }?.first
-        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(
-            targetEnvironmentId = envId,
-            remoteMachineNodeId = meta?.remoteMachineNodeId,
-            remoteMachineName = meta?.remoteMachineName,
-            wireRemoteMachineNodeId = meta?.wireRemoteMachineNodeId,
-        )
-        val params = JSONObject().apply {
-            put("threadId", rawThreadId)
-            put("requestId", requestId)
-            machineRef?.let { put("machine", it) }
-            if (meta?.source == "decision" && matchedOptionId != null) {
-                put("outcome", "decided")
-                put("optionId", matchedOptionId)
-                put("text", trimmed)
-            } else {
-                put("outcome", "answered")
-                put("text", trimmed)
-                if (!meta?.firstQuestionId.isNullOrBlank()) {
-                    put("answers", JSONObject().apply { put(meta!!.firstQuestionId!!, trimmed) })
-                }
-            }
-        }
-        return resolveRequestOrQueue(transportEnv, rawThreadId, params)
+    /** Answers a request that only its thread shows. An id that several computers or threads use says nothing about which one is meant. */
+    suspend fun respondToThreadRequest(requestId: String, outcome: String, content: JSONObject.() -> Unit = {}): CoreActionResult {
+        val (environmentId, rawThreadId) = runtime.threadRequestTarget(requestId)
+            ?: return CoreActionResult.Rejected("Cannot resolve the request: thread context is unavailable.")
+        val params = JSONObject().put("threadId", rawThreadId).put("requestId", requestId).put("outcome", outcome).apply(content)
+        return resolveRequestOrQueue(environmentId.ifBlank { null }, rawThreadId, params)
     }
 
     suspend fun respondToInlineApproval(threadId: String, approvalId: String, approve: Boolean): CoreActionResult {
@@ -180,8 +130,8 @@ internal class LiveGoatCoreClientActions(
         return result
     }
 
-    suspend fun rpcToAction(envId: String?, method: String, params: JSONObject): CoreActionResult =
-        when (val res = runtime.performRoutedRpc(envId, method, params, UUID.randomUUID().toString())) {
+    suspend fun rpcToAction(envId: String?, method: String, params: JSONObject, clientRequestId: String? = null): CoreActionResult =
+        when (val res = runtime.performRoutedRpc(envId, method, params, clientRequestId ?: UUID.randomUUID().toString())) {
             is CoreValueResult.Success -> CoreActionResult.Accepted
             is CoreValueResult.Failure -> if (res.isUnavailable) {
                 CoreActionResult.Unavailable(res.message)
@@ -190,7 +140,9 @@ internal class LiveGoatCoreClientActions(
             }
         }
 
-    suspend fun resolveRequestOrQueue(environmentId: String?, rawThreadId: String, params: JSONObject): CoreActionResult {
+    suspend fun resolveRequestOrQueue(
+        environmentId: String?, rawThreadId: String, params: JSONObject, cid: String = "crq-${UUID.randomUUID()}",
+    ): CoreActionResult {
         val (resolvedTransport, inferredMachine) = if (params.has("machine")) {
             environmentId to null
         } else {
@@ -202,14 +154,13 @@ internal class LiveGoatCoreClientActions(
             params
         }
         val envId = resolvedTransport ?: runtime.activeEnvironmentId.orEmpty()
-        val cid = "crq-${UUID.randomUUID()}"
         if (envId.isNotEmpty() && !runtime.isConnected(envId)) {
             val outboxId = "approval-${UUID.randomUUID()}"
             val payload = JSONObject().apply { put("rpcMethod", LiveGoatCoreClient.METHOD_RESOLVE_REQUEST); put("params", wireParams) }.toString()
-            bridge.enqueueOutboxMessage(outboxId, cid, envId, rawThreadId, payload, clockMs(), NativeOutboxKind.OFFLINE_APPROVAL)
-            return CoreActionResult.QueuedOffline(outboxId, "Queued offline approval; will deliver on reconnect.")
+            val saved = bridge.enqueueOutboxMessage(outboxId, cid, envId, rawThreadId, payload, clockMs(), NativeOutboxKind.OFFLINE_APPROVAL)
+            return runtime.queuedAnswer(saved, outboxId, envId, rawThreadId, wireParams)
         }
-        return rpcToAction(resolvedTransport, LiveGoatCoreClient.METHOD_RESOLVE_REQUEST, wireParams)
+        return rpcToAction(resolvedTransport, LiveGoatCoreClient.METHOD_RESOLVE_REQUEST, wireParams, cid)
     }
 
     suspend fun sendMessageWithOptions(
@@ -255,31 +206,15 @@ internal class LiveGoatCoreClientActions(
         var encodedAttachments: JSONArray? = null
         var pendingOfflineAttachments: JSONArray? = null
         if (attachments.isNotEmpty()) {
-            val socket = runtime.resolveAttachedSocket(transportEnvId)
-            if (socket == null) {
-                if (uploader == null && attachments.any { it.uriString != null }) {
-                    return CoreActionResult.Unavailable("Connect this computer before sending attachments.")
-                }
-                when (val offline = OutboxAttachmentUploadHelper.encodeOfflineAttachments(attachments)) {
-                    is CoreValueResult.Failure -> return CoreActionResult.Rejected(offline.message)
-                    is CoreValueResult.Success -> {
-                        if (offline.value.uploadedWire.length() > 0) encodedAttachments = offline.value.uploadedWire
-                        if (offline.value.pendingLocal.length() > 0) pendingOfflineAttachments = offline.value.pendingLocal
-                    }
-                }
-            } else {
-                when (
-                    val uploaded = OutboxAttachmentUploadHelper.uploadOnlineAttachments(
-                        attachments, envId, transportEnvId, scoped.threadId, socket.socketId, remoteMachine,
-                        { runtime.resolveAttachedSocket(transportEnvId) == socket }, uploader, onAttachmentBoundToLogicalEnv,
-                    )
-                ) {
-                    is CoreValueResult.Failure -> return if (uploaded.isUnavailable) {
-                        CoreActionResult.Unavailable(uploaded.message)
-                    } else {
-                        CoreActionResult.Rejected(uploaded.message, reason = uploaded.errorCode)
-                    }
-                    is CoreValueResult.Success -> encodedAttachments = uploaded.value
+            if (uploader == null && attachments.any { it.uriString != null }) {
+                return CoreActionResult.Unavailable("Connect this computer before sending attachments.")
+            }
+            // The message is saved with the files on this phone, connected or not. It shows at once, and the outbox uploads them.
+            when (val saved = OutboxAttachmentUploadHelper.encodeOfflineAttachments(attachments)) {
+                is CoreValueResult.Failure -> return CoreActionResult.Rejected(saved.message)
+                is CoreValueResult.Success -> {
+                    if (saved.value.uploadedWire.length() > 0) encodedAttachments = saved.value.uploadedWire
+                    if (saved.value.pendingLocal.length() > 0) pendingOfflineAttachments = saved.value.pendingLocal
                 }
             }
         }
@@ -323,10 +258,13 @@ internal class LiveGoatCoreClientActions(
             kind = NativeOutboxKind.THREAD_MESSAGE,
         )
         if (!saved) return CoreActionResult.Rejected("Could not save the message.")
+        SentRequests.note(clientRequestId)
+        // A message sent before the first page has a thread to show in, too.
+        threadFlows.getOrPut(scoped.compositeId) { MutableStateFlow(null) }.update { it ?: runtime.outboxSync.defaultThreadSnapshot(scoped.compositeId) }
+        // Before the composer lets go of the text, so the message is always in one of the two places.
         runtime.refreshOutboxSnapshots()
-        val attached = runtime.resolveAttachedSocket(transportEnvId)
-            ?: return CoreActionResult.QueuedOffline(entryId, "Queued in offline outbox; will send when host reconnects.")
-        return runtime.dispatchReadyOutbox(attached, targetClientRequestId = clientRequestId, targetEntryId = entryId)
+        currentCoroutineContext()[ThreadDraftHandOver]?.onOutboxAccepted(releasesComposer = pendingOfflineAttachments != null)
+        return runtime.deliverSavedMessage(transportEnvId, clientRequestId, entryId, scoped.compositeId)
     }
 
     suspend fun respondToResend(threadId: String, requestId: String, resend: Boolean): CoreActionResult {
@@ -443,6 +381,7 @@ internal class LiveGoatCoreClientActions(
         threadId: String,
         targetRunId: String,
         newText: String? = null,
+        clientRequestId: String? = null,
     ): CoreActionResult {
         val cleanRunId = targetRunId.trim()
         if (cleanRunId.isEmpty()) return CoreActionResult.Rejected("Target run ID is required.")
@@ -451,7 +390,7 @@ internal class LiveGoatCoreClientActions(
             .put("threadId", scoped.threadId)
             .put("targetRunId", cleanRunId)
             .apply { newText?.takeIf { it.isNotBlank() }?.let { put("newText", it.trim()) } }
-        return rpcToAction(scoped.environmentId.ifBlank { null }, "rewind_branch", params)
+        return rpcToAction(scoped.environmentId.ifBlank { null }, "rewind_branch", params, clientRequestId)
     }
 
     suspend fun switchThreadBranch(threadId: String, targetRunId: String): CoreActionResult {
@@ -762,10 +701,9 @@ internal class LiveGoatCoreClientActions(
         val scoped = runtime.resolveScopedThreadId(threadId)
         bridge.retryOutboxEntry(outboxId, clockMs())
         runtime.refreshOutboxSnapshots()
-        val route = runtime.resolveRouteTarget(scoped.environmentId.ifBlank { null })
-        val attached = runtime.resolveAttachedSocket(route?.transportEnvironmentId ?: scoped.environmentId.ifBlank { null })
-            ?: return CoreActionResult.QueuedOffline(outboxId, "Queued for retry once host reconnects.")
-        return runtime.dispatchReadyOutbox(attached, targetClientRequestId = null, targetEntryId = outboxId)
+        val carrier = bridge.listOutboxEntries(null).firstOrNull { it.entryId == outboxId }?.environmentId // Only this computer can send it.
+            ?: runtime.resolveRouteTarget(scoped.environmentId.ifBlank { null })?.transportEnvironmentId ?: scoped.environmentId.ifBlank { null }
+        return runtime.deliverSavedMessage(carrier, clientRequestId = null, outboxId, scoped.compositeId)
     }
 
     suspend fun cancelOutboxItem(threadId: String, outboxId: String): CoreActionResult {
@@ -786,9 +724,7 @@ internal class LiveGoatCoreClientActions(
             }
             return result
         }
-        bridge.cancelOutboxEntry(outboxId, clockMs())
-        runtime.refreshOutboxSnapshots()
-        return CoreActionResult.Accepted
+        return runtime.cancelSavedMessage(outboxId)
     }
 
     private fun updateThreadItems(scopedCompositeId: String, transform: (ThreadFeedItem) -> ThreadFeedItem) {

@@ -42,11 +42,17 @@ impl Providers {
                 return Err(ProviderRefusal::Invalid(refusal));
             }
         }
-        let _writer = self.writer.lock().expect("provider settings writer");
+        let _writer = self
+            .writer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.ensure_secrets_wal_clear()
             .map_err(ProviderRefusal::Internal)?;
-        let (instances, secrets, secrets_changed, full_config, version) = {
-            let state = self.state.lock().expect("providers");
+        let (instances, secrets, secrets_changed, row_stays, full_config, version) = {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             // Ids name folders, and macOS folders ignore case: two ids that differ only in
             // case would share one home (and its credentials).
             if let Some(other) = state.instances.iter().find(|i| {
@@ -139,8 +145,13 @@ impl Providers {
             let (_, existing_env) = existing_secrets
                 .map(partition_instance_secrets)
                 .unwrap_or_default();
-            let env_values = settings::apply_environment(&existing_env, environment)
+            let env_values = settings::apply_environment(&next, &existing_env, environment)
                 .map_err(ProviderRefusal::Invalid)?;
+            next.own_data_home = match instances.iter().find(|i| i.instance_id == next.instance_id)
+            {
+                Some(existing) => existing.own_data_home,
+                None => cloud_accounts::needs_own_data_home(&next, &instances),
+            };
             // Fail closed when `sensitive` is omitted (`None`): every environment variable is
             // persisted in provider-secrets.json unless explicitly marked `sensitive: Some(false)`.
             for change in environment {
@@ -157,6 +168,10 @@ impl Providers {
                 .into_iter()
                 .filter(|name| env_values.contains_key(name))
                 .collect();
+            let row_stays = instances
+                .iter()
+                .find(|i| i.instance_id == next.instance_id)
+                .is_some_and(|now| only_auto_compact_window_differs(now, &next));
             match instances
                 .iter_mut()
                 .find(|i| i.instance_id == next.instance_id)
@@ -179,6 +194,7 @@ impl Providers {
                 instances,
                 secrets,
                 changed,
+                row_stays && !changed,
                 full_config,
                 state.settings_version,
             )
@@ -194,9 +210,11 @@ impl Providers {
         save(&self.path, &instances)
             .map_err(|e| ProviderRefusal::Internal(format!("provider instances not saved: {e}")))?;
         {
-            let mut state = self.state.lock().expect("providers");
-            self.apply_settings(&mut state, version, instances, secrets);
-            invalidate_probes(&mut state, &next.instance_id);
+            let mut state = self.locked();
+            let changed = self.apply_settings(&mut state, version, instances, secrets);
+            if !row_stays {
+                restart_row(&mut state, &next.instance_id, &changed);
+            }
             if next.driver == ACP_REGISTRY
                 && let Some(registry) = self.registry.get()
             {
@@ -263,11 +281,17 @@ impl Providers {
                 .0
                 .insert(settings::CODE_MODE.to_owned(), Some(val.to_owned()));
         }
-        let _writer = self.writer.lock().expect("provider settings writer");
+        let _writer = self
+            .writer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.ensure_secrets_wal_clear()
             .map_err(ProviderRefusal::Internal)?;
         let (next, instances, secrets, full_config, version, effective_code_mode) = {
-            let state = self.state.lock().expect("providers");
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut instances = state.instances.clone();
             let Some(existing_idx) = instances.iter().position(|i| i.instance_id == instance_id)
             else {
@@ -316,9 +340,9 @@ impl Providers {
         save(&self.path, &instances)
             .map_err(|e| ProviderRefusal::Internal(format!("provider instances not saved: {e}")))?;
         {
-            let mut state = self.state.lock().expect("providers");
-            self.apply_settings(&mut state, version, instances, secrets);
-            invalidate_probes(&mut state, &next.instance_id);
+            let mut state = self.locked();
+            let changed = self.apply_settings(&mut state, version, instances, secrets);
+            restart_row(&mut state, &next.instance_id, &changed);
             if next.driver == ACP_REGISTRY
                 && let Some(registry) = self.registry.get()
             {
@@ -368,6 +392,54 @@ impl Providers {
         Ok((next.enabled, effective_code_mode))
     }
 
+    /// Names an existing account of driver, or clears its name, and changes nothing else of it. Whether GOAT
+    /// still decides if the slot is on stays as it was. Written under the same lock as every other change of the
+    /// instances file, so a concurrent edit of another account stays.
+    pub fn set_display_name(
+        &self,
+        host: &dyn ProvidersHost,
+        driver: &str,
+        instance_id: &str,
+        display_name: Option<String>,
+    ) -> Result<(), ProviderRefusal> {
+        let _writer = self.writer.lock().expect("provider settings writer");
+        self.ensure_secrets_wal_clear()
+            .map_err(ProviderRefusal::Internal)?;
+        let (instances, secrets, version) = {
+            let state = self.state.lock().expect("providers");
+            let mut instances = state.instances.clone();
+            let Some(account) = instances
+                .iter_mut()
+                .find(|i| i.instance_id == instance_id && i.driver == driver)
+            else {
+                return Err(ProviderRefusal::NotFound(format!(
+                    "No provider instance named '{instance_id}'."
+                )));
+            };
+            if account.display_name == display_name {
+                return Ok(());
+            }
+            account.display_name = display_name;
+            (instances, state.secrets.clone(), state.settings_version)
+        };
+        save(&self.path, &instances)
+            .map_err(|e| ProviderRefusal::Internal(format!("provider instances not saved: {e}")))?;
+        {
+            let mut state = self.state.lock().expect("providers");
+            self.apply_settings(&mut state, version, instances, secrets);
+        }
+        self.publish(host);
+        for card in host
+            .store()
+            .cards()
+            .into_iter()
+            .filter(|card| card.engine.provider_instance_id.as_str() == instance_id)
+        {
+            host.publish_refreshed(&card.id);
+        }
+        Ok(())
+    }
+
     /// Import sanitized `ProviderInstance` entries into `<dataDir>/provider-instances.json` only
     /// when no `provider-instances.json` file exists yet on disk (never overwriting an existing
     /// file, never importing secrets or provider login homes).
@@ -379,12 +451,20 @@ impl Providers {
         host: &dyn ProvidersHost,
         imported: Vec<ProviderInstance>,
     ) -> Result<Option<u32>, ProviderRefusal> {
-        let _writer = self.writer.lock().expect("provider settings writer");
+        let _writer = self
+            .writer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if std::fs::symlink_metadata(&self.path).is_ok() {
             return Ok(None);
         }
         let imported_count = u32::try_from(imported.len()).unwrap_or(u32::MAX);
-        let mut next_instances = imported;
+        let mut next_instances: Vec<ProviderInstance> = Vec::with_capacity(imported.len());
+        for mut instance in imported {
+            instance.own_data_home =
+                cloud_accounts::needs_own_data_home(&instance, &next_instances);
+            next_instances.push(instance);
+        }
         // Keep a default instance for every built-in factory not explicitly listed in Dev.
         for driver in self.factories.keys() {
             if !next_instances.iter().any(|i| &i.instance_id == driver) {
@@ -392,7 +472,10 @@ impl Providers {
             }
         }
         let (secrets, version) = {
-            let state = self.state.lock().expect("providers");
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             (state.secrets.clone(), state.settings_version)
         };
         let wrote = settings::save_private_if_absent(&self.path, &for_file(&next_instances))
@@ -401,10 +484,10 @@ impl Providers {
             return Ok(None);
         }
         let refresh_targets = {
-            let mut state = self.state.lock().expect("providers");
-            self.apply_settings(&mut state, version, next_instances.clone(), secrets);
+            let mut state = self.locked();
+            let changed = self.apply_settings(&mut state, version, next_instances.clone(), secrets);
             for instance in &next_instances {
-                invalidate_probes(&mut state, &instance.instance_id);
+                restart_row(&mut state, &instance.instance_id, &changed);
                 if instance.driver == ACP_REGISTRY
                     && let Some(registry) = self.registry.get()
                 {
@@ -473,11 +556,17 @@ impl Providers {
                 "instanceId must start with a letter and use only letters, digits, '_' or '-' (at most 64)".into(),
             ));
         }
-        let _writer = self.writer.lock().expect("provider settings writer");
+        let _writer = self
+            .writer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.ensure_secrets_wal_clear()
             .map_err(ProviderRefusal::Internal)?;
         let (removed, instances, secrets, secrets_changed, version) = {
-            let state = self.state.lock().expect("providers");
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(pos) = state
                 .instances
                 .iter()
@@ -510,14 +599,19 @@ impl Providers {
                 ProviderRefusal::Internal(format!("provider environment not saved: {e}"))
             })?;
         }
+        self.forget_account_settings(&removed.driver, instance_id);
         let home = self.homes.join(instance_id);
         {
-            let mut state = self.state.lock().expect("providers");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.apply_settings(&mut state, version, instances, secrets);
             // Keep `state.gens` monotonically bumped (via `invalidate_probes`) so an in-flight
             // probe for the deleted instance cannot land as fresh if the same id is re-added.
             invalidate_probes(&mut state, instance_id);
             state.probes.remove(instance_id);
+            state.health.set_kind(instance_id, None);
             state.auth.remove(instance_id);
             state.row_gens.remove(instance_id);
             self.auto_refresh.remove(instance_id);
@@ -582,13 +676,14 @@ impl Providers {
 impl Providers {
     /// The in-memory half of a settings write, after both files are saved. The writer read
     /// `version` under the same writer mutex it still holds, so no other write came between.
+    /// Returns the instances that may be signed in as someone else afterwards.
     pub(super) fn apply_settings(
         &self,
         state: &mut State,
         version: u64,
         instances: Vec<ProviderInstance>,
         secrets: BTreeMap<String, BTreeMap<String, String>>,
-    ) {
+    ) -> Vec<String> {
         debug_assert_eq!(
             state.settings_version, version,
             "a provider settings write ran without the writer mutex"
@@ -607,8 +702,59 @@ impl Providers {
                 next.enabled = current.enabled;
             }
         }
+        let sign_in_may_change: Vec<String> = instances
+            .iter()
+            .filter(|next| sign_in_may_differ(state, next, &secrets))
+            .map(|next| next.instance_id.clone())
+            .collect();
+        for id in &sign_in_may_change {
+            account_select::kind_may_change(state, id);
+        }
         state.instances = instances;
         state.secrets = secrets;
+        sign_in_may_change
+    }
+}
+
+/// Whether next and its secrets can be signed in as someone else than the instance is now.
+fn sign_in_may_differ(
+    state: &State,
+    next: &ProviderInstance,
+    secrets: &BTreeMap<String, BTreeMap<String, String>>,
+) -> bool {
+    let id = &next.instance_id;
+    let Some(now) = state.instances.iter().find(|i| i.instance_id == *id) else {
+        return true;
+    };
+    let config = |i: &ProviderInstance| -> BTreeMap<String, String> {
+        let mut config = i.config.clone();
+        config.retain(|key, _| settings::may_change_sign_in(key));
+        config
+    };
+    config(now) != config(next)
+        || now.environment != next.environment
+        || state.secrets.get(id) != secrets.get(id)
+}
+
+/// Whether a write changes nothing but where Claude compacts. No check reads that window, so what the last one found
+/// (models, commands, sign-in) still describes the instance, and the composer that offers the window keeps reading it.
+fn only_auto_compact_window_differs(now: &ProviderInstance, next: &ProviderInstance) -> bool {
+    let without_window = |instance: &ProviderInstance| {
+        let mut instance = instance.clone();
+        instance.config.remove(settings::AUTO_COMPACT_WINDOW);
+        instance.auto_enabled = None;
+        instance
+    };
+    now.config.get(settings::AUTO_COMPACT_WINDOW) != next.config.get(settings::AUTO_COMPACT_WINDOW)
+        && without_window(now) == without_window(next)
+}
+
+/// The instance's row starts over after a settings write, and its account too when that may be another one now.
+fn restart_row(state: &mut State, instance_id: &str, sign_in_may_change: &[String]) {
+    if sign_in_may_change.iter().any(|id| id == instance_id) {
+        invalidate_probes(state, instance_id);
+    } else {
+        refresh::invalidate_row(state, instance_id);
     }
 }
 

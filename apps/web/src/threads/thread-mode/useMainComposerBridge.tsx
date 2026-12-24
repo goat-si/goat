@@ -1,3 +1,4 @@
+import { noteSentSecrets } from "../../composer/composerSecretUi.ts";
 import { useLatestRef } from "../../lib/useLatest.ts";
 // The link between a main thread's composer and its side chat (split from ThreadMode.tsx).
 import { useEffect, useState } from "react";
@@ -108,6 +109,7 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
     await (async () => {
       if (await mainComposer.send(`${FROM_SIDE_CHAT_PREFIX} ${text}`, snapshot.contextRecords.length > 0 ? { contextRecords: snapshot.contextRecords } : undefined)) {
         setError(null);
+        void noteSentSecrets(threadKey(sideChatOf.id, sideChatOf.machine), text).catch(() => undefined);
         composer.clearAfterSend(snapshot.text, snapshot.largePastes);
       }
     })().finally(() => { if (mounted.current) setSendingToMain(false); });

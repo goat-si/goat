@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 extension LiveGoatCoreClient {
     public func selectMachine(id: String) async throws -> WorkspaceSnapshot {
@@ -62,6 +65,11 @@ extension LiveGoatCoreClient {
     }
 
     public func removeMachine(id: String) async throws -> WorkspaceSnapshot {
+        // The check goes first. A record without one is safe, a check without its record is not.
+        guard machinePins.remove(environmentID: id, nodeID: lock.withLock { pairedMachines[id]?.nodeID }) else {
+            throw GoatCoreError.rpcFailure(message: SecretVaultL10n.pick("이 컴퓨터를 지우지 못했어요. 폰 잠금을 풀고 다시 시도해 주세요.",
+                                                                        "This computer could not be removed. Unlock the phone and try again."))
+        }
         let oldSockets: [String] = lock.withLock {
             pairedMachines.removeValue(forKey: id)
             machineOrder.removeAll { $0 == id }
@@ -100,23 +108,14 @@ extension LiveGoatCoreClient {
         for oldSocket in oldSockets {
             bridge.closeManagedSocket(socketID: oldSocket, reason: "removed")
         }
-        frames.clearEnvironment(id)
-        historyPages.clearEnvironment(id)
-        clearCachedTerminals(environmentID: id)
-        notifyTerminalsChanged()
-        fileTreeCache.clearEnvironment(id)
-        presenceAndPush.clearEnvironment(id)
+        clearLoadedData(environmentID: id)
+        sealedPush.forget(pairedAs: id)
+        await GoatClientCacheStorage.live.removeMachineFiles(environmentID: id)
+        await clearCachedArtifacts(machineID: id)
+        BotRosterDiskCache.shared.removeMachine(id)
+        await BotKnownFaces.shared.removeMachine(id)
+        dropFromSavedShell(environmentID: id)
         let replacementHomeID: String? = lock.withLock {
-            cachedUsageLedgerByEnv.removeValue(forKey: id)
-            cachedPRListPagesByKey.removeAll()
-            cachedPRStatsByKey.removeAll()
-            if let existingHotShell = cachedHotShellSnapshot {
-                let pruned = existingHotShell.removingMachine(id: id)
-                cachedHotShellSnapshot = pruned
-                hotShellLastPersistKey = ""
-                hotShellLastPreBuildKey = ""
-                hotShellStore.writeAsync(pruned)
-            }
             // If activeMachineID pointed to a fleet peer whose only transport was the removed hub, reset it.
             if let active = activeMachineID, pairedMachines[active] == nil,
                frames.catalog.fleetPeer(nodeID: active, connectedTransports: Set(socketIDByEnv.keys)) == nil {
@@ -133,6 +132,7 @@ extension LiveGoatCoreClient {
         }
         pruneStaleRemotePoolBots()
         failPendingRPCs(for: id, error: GoatCoreError.environmentOffline(environmentID: id))
+        await discardOwnedData(ofRemovedMachine: id)
         persistMachinesSnapshot()
         let persistedActive = lock.withLock { activeMachineID.flatMap { pairedMachines[$0] != nil ? $0 : nil } }
         machineStore.saveActiveMachineID(persistedActive)
@@ -140,7 +140,7 @@ extension LiveGoatCoreClient {
     }
 
     public func pairMachine(input: PairingMethodInput) async throws -> MachineSummary {
-        try await pairMachineInternal(input: input, externalIsCurrent: nil, onVerificationCode: nil)
+        try await pairMachineInternal(input: input, context: .link, externalIsCurrent: nil, onVerificationCode: nil)
     }
 
     public func pairPenLink(
@@ -148,7 +148,16 @@ extension LiveGoatCoreClient {
         isCurrent: (@Sendable () -> Bool)? = nil,
         onVerificationCode: @escaping @Sendable (String) -> Void
     ) async throws -> MachineSummary {
-        try await pairMachineInternal(input: .pairingURI(link), externalIsCurrent: isCurrent, onVerificationCode: onVerificationCode)
+        try await pairPenLink(link, context: .link, isCurrent: isCurrent, onVerificationCode: onVerificationCode)
+    }
+
+    public func pairPenLink(
+        _ link: String,
+        context: PenPairingContext,
+        isCurrent: (@Sendable () -> Bool)?,
+        onVerificationCode: @escaping @Sendable (String) -> Void
+    ) async throws -> MachineSummary {
+        try await pairMachineInternal(input: .pairingURI(link), context: context, externalIsCurrent: isCurrent, onVerificationCode: onVerificationCode)
     }
 
     private func enqueueCancelAndClosePairingHandle(_ handleID: String) {
@@ -258,10 +267,13 @@ extension LiveGoatCoreClient {
 
     private func pairMachineInternal(
         input: PairingMethodInput,
+        context: PenPairingContext,
         externalIsCurrent: (@Sendable () -> Bool)?,
         onVerificationCode: (@Sendable (String) -> Void)?
     ) async throws -> MachineSummary {
         let attemptGen = try beginPairingAttempt(externalIsCurrent: externalIsCurrent)
+        // While the saved computers cannot be read, a computer that looks new may be one of them.
+        let knowsSavedMachines = !hasPendingHydrationRetry
         let rawInput: String
         switch input {
         case .qrPayload(let value), .pairingURI(let value), .manualCode(let value):
@@ -276,6 +288,7 @@ extension LiveGoatCoreClient {
             final class CommitEvictions: @unchecked Sendable {
                 var evictedEnvIDs: [String] = []
                 var evictedSockets: [String] = []
+                var isNewMachine = false
             }
             let evictions = CommitEvictions()
             let record = try await withTaskCancellationHandler {
@@ -286,6 +299,8 @@ extension LiveGoatCoreClient {
                                 qr: qr,
                                 bridge: bridgeRef,
                                 store: storeRef,
+                                approvalKey: self.approvalKey,
+                                nameFor: { self.pairedName(of: $0, source: context.source) },
                                 onSasCode: { code in
                                     guard self.isPairingAttemptCurrent(attemptGen, externalIsCurrent: externalIsCurrent) else { return }
                                     onVerificationCode?(code)
@@ -300,6 +315,11 @@ extension LiveGoatCoreClient {
                                 },
                                 onHandleClosed: { handleID in
                                     self.clearOpenedPairingHandle(handleID, generation: attemptGen)
+                                },
+                                onReview: { record in
+                                    try self.askBeforeReplacingCheckedMachine(record, context: context) {
+                                        self.isPairingAttemptCurrent(attemptGen, externalIsCurrent: externalIsCurrent)
+                                    }
                                 },
                                 onCommitRecord: { record in
                                     // Commit atomically under `lock` while the pairing Noise stream is still open:
@@ -335,6 +355,7 @@ extension LiveGoatCoreClient {
                                             if let oldActive = self.socketIDByEnv.removeValue(forKey: record.environmentID) { closedSockets.append(oldActive) }
                                             if let oldPending = self.pendingSocketIDByEnv.removeValue(forKey: record.environmentID) { closedSockets.append(oldPending) }
                                         }
+                                        evictions.isNewMachine = self.pairedMachines[record.environmentID] == nil
                                         self.pairedMachines[record.environmentID] = record
                                         if !self.machineOrder.contains(record.environmentID) {
                                             self.machineOrder.append(record.environmentID)
@@ -364,6 +385,7 @@ extension LiveGoatCoreClient {
             } onCancel: {
                 self.cancelPairingAttemptIfCurrent(attemptGen)
             }
+            notePairing(record, source: context.source)
             let evictedEnvIDs = evictions.evictedEnvIDs
             let evictedSockets = evictions.evictedSockets
             await waitForPendingPairingCancels()
@@ -373,14 +395,16 @@ extension LiveGoatCoreClient {
             for oldEnv in evictedEnvIDs {
                 frames.clearEnvironment(oldEnv)
             }
+            // This computer may have removed the phone moments ago.
+            await LiveRevokedMachinePurges.shared.wait(client: self, environmentID: record.environmentID)
+            let lostEarlierPairing = LiveRemovedMachines.shared.contains(client: self, environmentID: record.environmentID)
+            LiveRemovedMachines.shared.forget(client: self, environmentID: record.environmentID)
+            // Messages from an earlier pairing: Build 23 kept them, and the app can stop before a removal is done.
+            if (evictions.isNewMachine && knowsSavedMachines) || lostEarlierPairing { discardOutbox(environmentID: record.environmentID) }
             persistMachinesSnapshot()
             machineStore.saveActiveMachineID(record.environmentID)
             lock.withLock { workspaceStateGeneration &+= 1 }
-            if socketGovernor.currentHomeEnvironmentID == nil {
-                let newlyPairedHomeEvictions = socketGovernor.setHomeEnvironmentID(record.environmentID)
-                applyGovernorEvictions(newlyPairedHomeEvictions)
-                bridge.syncSupervisorHomeHost(record.environmentID)
-            }
+            makeHomeAfterPairing(record.environmentID)
             try connectMachineSocket(record, demand: .explicitDirect)
             notifyWorkspaceChangedCoalesced(urgent: true)
             let liveStatus = lock.withLock { connectionStatusByEnv[record.environmentID] ?? .connecting }
@@ -391,5 +415,137 @@ extension LiveGoatCoreClient {
                 reason: "Scan or paste a GOAT Pen QR pairing link (`goat2://pair?pen=...`) to pair with a real host."
             )
         }
+    }
+
+    /// Pairing makes the new machine the active one. An older home that does not answer gives its place to it, because the failover
+    /// would otherwise go on with that home or its standby and make one of them the active machine again. A home that is connected
+    /// keeps its place and its socket, and so does a hub picked in Settings.
+    private func makeHomeAfterPairing(_ id: String) {
+        let overrides = machineStore.currentOverrides()
+        if let home = socketGovernor.currentHomeEnvironmentID {
+            let keepsHome = lock.withLock {
+                func isUsable(_ hub: String) -> Bool { pairedMachines[hub] != nil && !revokedEnvIDs.contains(hub) && !overrides.isDisabled(hub) }
+                return socketIDByEnv[home] != nil || overrides.selectedHubID.map { $0 != id && isUsable($0) } == true || !isUsable(id)
+            }
+            if keepsHome { return }
+        }
+        // The core promotes only a machine from its own list.
+        syncHubFailoverCatalog(overrides: overrides)
+        applyGovernorEvictions(socketGovernor.promoteStandbyHub(environmentID: id).evicted)
+        bridge.syncSupervisorHomeHost(id)
+    }
+}
+
+/// Machines removed in this run. A message being sent when its machine goes away can only be discarded once the send ends.
+final class LiveRemovedMachines: @unchecked Sendable {
+    static let shared = LiveRemovedMachines()
+    private struct Key: Hashable { let client: ObjectIdentifier; let environmentID: String }
+    private let lock = NSLock()
+    private var removed: Set<Key> = []
+
+    func note(client: LiveGoatCoreClient, environmentID: String) {
+        lock.withLock { _ = removed.insert(Key(client: ObjectIdentifier(client), environmentID: environmentID)) }
+    }
+
+    func forget(client: LiveGoatCoreClient, environmentID: String) {
+        lock.withLock { _ = removed.remove(Key(client: ObjectIdentifier(client), environmentID: environmentID)) }
+    }
+
+    func contains(client: LiveGoatCoreClient, environmentID: String) -> Bool {
+        lock.withLock { removed.contains(Key(client: ObjectIdentifier(client), environmentID: environmentID)) }
+    }
+}
+
+// MARK: - What a removed machine leaves on this phone (RN `environment-owned-data-cleanup.ts`)
+
+extension LiveGoatCoreClient {
+    /// Discards the unsent messages, drafts and thread copies of a machine that was removed here or that removed this phone,
+    /// so that nothing old is sent or shown when it is paired again. Each part goes on when another one fails.
+    func discardOwnedData(ofRemovedMachine id: String) async {
+        LiveRemovedMachines.shared.note(client: self, environmentID: id)
+        discardOutbox(environmentID: id)
+        RefusedOfflineApprovalStore.shared.forget(environmentID: id)
+        ComposerDraftStore.live.removeDrafts(environmentID: id)
+        for task in NewTaskDraftStore.live.records where task.environmentId == id { NewTaskDraftStore.live.remove(task.draftId) }
+        do {
+            for draft in try listPersistedComposerDrafts() where draft.environmentID == id {
+                _ = try clearPersistedComposerDraft(environmentID: id, scopeID: draft.scopeID)
+            }
+        } catch GoatCoreError.coreBindingNotAttached {
+            // Only the Rust core keeps these drafts.
+        } catch {
+            GoatCoreLog.warning("Drafts of a removed machine could not be cleared env=\(id): \(error)")
+        }
+        removeThreadCopies(environmentID: id)
+        do { try ThreadWorkLocallyJournal.shared.discardStarts(environmentID: id) } catch {
+            GoatCoreLog.warning("Local starts of a removed machine could not be cleared env=\(id): \(error)")
+        }
+        await FileDraftStore.shared.removeDrafts(environmentID: id)
+        // An unread list of saved machines would read as "every other machine is gone" and take their messages too.
+        guard !hasPendingHydrationRetry else { return }
+        let paired = lock.withLock { Set(pairedMachines.keys) }.subtracting([id])
+        await MainActor.run {
+            let outbox = GoatBotOutbox.shared
+            outbox.attach(self)
+            // The outbox deletes for machines it has seen paired, and it may not have looked since this one was.
+            outbox.keepOnly(paired: paired.union([id]))
+            outbox.keepOnly(paired: paired)
+        }
+    }
+
+    /// Deletes every queued message and approval of a machine. The Rust core refuses this for one that is being sent;
+    /// `drainPendingOutbox` calls again when that send has ended.
+    func discardOutbox(environmentID envID: String) {
+        LiveOutboxRetryTimers.shared.cancel(client: self, environmentID: envID)
+        let journal = UploadingSendJournal.shared
+        journal.discard(environmentID: envID)
+        let records: [NativeOutboxEntryRecord]
+        do { records = try bridge.listOutbox(environmentID: envID, scopeID: "") }
+        catch { GoatCoreLog.warning("Outbox of a removed machine could not be read env=\(envID): \(error)"); return }
+        for record in records {
+            do {
+                _ = try bridge.cancelOutbox(entryID: record.entryID)
+                Self.removeLocalOutboxAttachmentPaths(for: record.entryID)
+                journal.finish(record.entryID)
+            } catch {
+                GoatCoreLog.info("Queued message of a removed machine is still being sent entry=\(record.entryID)")
+            }
+        }
+        lock.withLock {
+            outboxScopeByEntryID = outboxScopeByEntryID.filter { $0.value.environmentID != envID }
+            newThreadEnqueuedByMessageID = newThreadEnqueuedByMessageID.filter { $0.value.environmentId != envID }
+            outboxEmptyConfirmedEnvs.remove(envID)
+            outboxGenerationByEnv[envID] = (outboxGenerationByEnv[envID] ?? 0) &+ 1
+        }
+        if !records.isEmpty { notifyPendingOutboxChanged(environmentID: envID) }
+    }
+
+    /// Deletes the saved conversations and thread rows of one machine. `clear_machine_cache` would also drop the card
+    /// cursor of every other machine and keep it off until `card_sync_restarted`, so only this machine's rows go here.
+    private func removeThreadCopies(environmentID envID: String) {
+        #if canImport(GoatClientCore)
+        guard let native = bridge as? UniFFINativeClientBridge else { return }
+        // Ids may hold colons, so a scope belongs to the longest machine id it starts with.
+        let longerIDs = lock.withLock { machineOrder.filter { $0.hasPrefix("\(envID):") } }
+        do {
+            let conversations = native.conversationCache, generation = conversations.generation()
+            let scopes = try conversations.listScopes(generation: generation, kind: .required).filter { scope in
+                scope.hasPrefix("\(envID):") && !longerIDs.contains { scope.hasPrefix("\($0):") }
+            }
+            for start in stride(from: 0, to: scopes.count, by: 256) {
+                _ = try conversations.writeBatch(
+                    generation: generation, kind: .essential,
+                    ops: scopes[start..<min(start + 256, scopes.count)].map { .removeScope(scope: $0) }
+                )
+            }
+            _ = try conversations.clearShellMachine(generation: generation, kind: .essential, machineId: envID)
+            let shell = native.shellCache
+            _ = try shell.cardsSyncEnvironment(
+                generation: shell.generation(), class: .essential, environmentId: envID, kindFilter: nil, cards: []
+            )
+        } catch {
+            GoatCoreLog.warning("Saved threads of a removed machine could not be deleted env=\(envID): \(error)")
+        }
+        #endif
     }
 }

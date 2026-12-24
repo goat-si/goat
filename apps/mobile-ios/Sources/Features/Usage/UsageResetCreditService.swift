@@ -5,6 +5,13 @@ extension LiveGoatCoreClient {
     /// (`packages/contracts/src/rpc.ts:575`, Android `LiveCloudAndNewTaskCalls.kt:444`).
     public static let providerConsumeResetCreditMethod = "provider.consumeResetCredit"
 
+    /// Capability a host lists in \`phone_hello\` once it handles \`providerConsumeResetCreditMethod\`. No GOAT 2 host does yet.
+    public static let resetCreditCapability = "provider.consumeResetCredit"
+
+    func supportsResetCredits(environmentID: String) -> Bool {
+        frames.livePreview.hasCapability(Self.resetCreditCapability, for: environmentID)
+    }
+
     /// Redeems a provider usage rate-limit reset credit over the live Pen WebSocket.
     public func consumeUsageResetCredit(
         environmentID: String?,
@@ -27,6 +34,12 @@ extension LiveGoatCoreClient {
             resolvedEnvID = explicit
         } else {
             resolvedEnvID = try resolveEnvironmentID(explicit: nil)
+        }
+
+        guard supportsResetCredits(environmentID: resolvedEnvID) else {
+            throw GoatCoreError.rpcFailure(message: GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
+                ? "초기화 크레딧을 사용하려면 데스크톱의 GOAT가 더 새로운 버전이어야 해요."
+                : "Using a reset credit needs a newer version of GOAT on your desktop.")
         }
 
         var params: [String: Any] = [:]
@@ -165,11 +178,13 @@ extension LiveGoatCoreClient {
     }
 
     /// Hydrates environment/manageability context onto limits merged from `LiveProviderAccountsStore`
-    /// so connected environments can redeem banked reset credits on iOS without editing sibling-owned files.
+    /// so a connected host that advertises \`resetCreditCapability\` can redeem banked reset credits. Any other host shows the
+    /// balance only, whatever its limits payload says.
     static func hydrateResetCreditContext(
         _ limits: [UsageLimitAccount],
         environmentID: String,
-        connected: Bool
+        connected: Bool,
+        supportsResetCredits: Bool = false
     ) -> [UsageLimitAccount] {
         limits.map { account in
             guard var credits = account.resetCredits else { return account }
@@ -180,9 +195,7 @@ extension LiveGoatCoreClient {
             if credits.providerInstanceID == nil || credits.providerInstanceID?.isEmpty == true {
                 credits.providerInstanceID = account.id
             }
-            if connected && credits.availableCount > 0 && !credits.canManage {
-                credits.canManage = true
-            }
+            credits.canManage = connected && supportsResetCredits && (credits.canManage || credits.availableCount > 0)
             updated.resetCredits = credits
             return updated
         }

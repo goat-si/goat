@@ -4,6 +4,7 @@
 // The composer and whole-screen declarations live in surfaces.composer.types.ts and surfaces.screens.types.ts.
 import type { ReactNode, ComponentType, HTMLAttributes, Ref, KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { El } from "./paper/parts";
+import type { WebTranslationKey } from "./i18n/index.ts";
 import type { ProviderPortShape } from "./providers/providerPortTypes.ts";
 import type { CuaLocale } from "./surfaces.screens.types.ts";
 export * from "./surfaces.composer.types.ts";
@@ -244,6 +245,8 @@ export declare function writePersistedLastUsedModel(selection: PersistedModelSel
 export declare function useLastUsedModelSelection(): PersistedModelSelection | null;
 export declare function firstHealthyProviderSelection(
   entries: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null | undefined,
+  view?: import("./providers/accounts.ts").AccountView,
+  remembered?: string | null,
 ): PersistedModelSelection | null;
 export declare function resetNewThreadWorkspace(): void;
 export declare function targetNewThreadMachine(machine: import("@goat2/contracts-rs").MachineRef | null): void;
@@ -405,6 +408,8 @@ export interface DeveloperDiagnosticsData {
     readonly authStatus: "authenticated" | "unauthenticated" | "unknown" | (string & {});
   }> | null;
   readonly providersUnavailable: boolean;
+  /** This machine's Pen, on screen only (its detail can name file paths, so the copied snapshot leaves it out). */
+  readonly pen?: { readonly program: string; readonly noteKey: WebTranslationKey | null; readonly detail: string | null } | null | undefined;
   readonly sessionUptimeMs?: number | undefined;
   readonly capturedAt?: string | undefined;
 }
@@ -741,7 +746,7 @@ export declare const V1ThreadRightPanel: ComponentType<{
   /** Opens a store key a surface already resolved (a space's thread, spaceThreadKey) as it is; onOpenThread when absent. */
   readonly onOpenThreadKey?: ((threadKey: string) => void) | undefined;
   readonly agentsCount?: number | undefined;
-  readonly agentsSurface?: ((selectedAgentKey: string | undefined, selectionRevision: number | undefined) => ReactNode) | undefined;
+  readonly agentsSurface?: ((selectedAgentKey: string | undefined, selectionRevision: number | undefined, sourceThreadId: string | undefined) => ReactNode) | undefined;
   /** Cycle 06: the thread's Board tab page (visible false while the panel is closed or closing); absent: no Board offered. */
   readonly boardSurface?: ((visible: boolean) => ReactNode) | undefined;
   /** Cycle 06: the Board tab's needs-you count; id is the element the tab names in aria-describedby. */
@@ -762,7 +767,7 @@ export declare function useThreadRightPanel(threadId: string | null): {
   readonly toggle: () => void;
   readonly toggleMaximized: () => void;
   readonly close: () => void;
-  readonly openAgents: (selectedAgentKey?: string) => void;
+  readonly openAgents: (selectedAgentKey?: string, sourceThreadId?: string) => void;
 };
 /** ART-UX: opens an artifact's tab (that version, else the latest) in a thread's right panel (or the Artifacts page's
  * own panel, by its page key) and shows the panel. */

@@ -7,6 +7,9 @@ use goat2_contracts::{DiffListState, DiffScope, RunId, ThreadId};
 use super::diff::{CHECKPOINT_DIFF_TRUNCATED_MARKER, capped_patch, checkpoint_ref};
 use super::*;
 
+#[path = "shared_lists_tests.rs"]
+mod shared_lists;
+
 fn git(cwd: &Path, args: &[&str]) -> String {
     let out = goat2_host_testkit::git()
         .args([
@@ -3755,6 +3758,7 @@ async fn an_unindexed_latest_run_whose_seal_is_pending_reads_as_waiting() {
         fx.thread.clone(),
         Pending {
             run_id: run2.clone(),
+            folder: fx.repo.clone(),
             sealed,
             abort: seal.abort_handle(),
         },

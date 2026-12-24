@@ -41,7 +41,7 @@ public final class ArtifactViewerModel {
         case ready(text: String, source: ArtifactSource)
         case unavailable(message: String?)
     }
-    public enum Sheet: String, Identifiable, Sendable { case more, versions, share; public var id: String { rawValue } }
+    public enum Sheet: String, Identifiable, Sendable { case more, versions, share, edit; public var id: String { rawValue } }
 
     public let route: ArtifactViewerRoute
     public private(set) var gateStatus: GateStatus = .loading
@@ -61,12 +61,14 @@ public final class ArtifactViewerModel {
     public private(set) var renameError = false
     public var confirmDelete = false
     public private(set) var actionBusy = false
+    /// The text being edited (ArtifactViewerModel+Editing.swift).
+    public internal(set) var draft: ArtifactDraft?
     public var actionError: String?
     public private(set) var connected = false
     public private(set) var connecting = false
     public private(set) var cacheEpoch: UInt64 = 0
 
-    private let client: any GoatArtifactsClientProtocol
+    let client: any GoatArtifactsClientProtocol
     private var openGeneration: UInt64 = 0
     private var readGeneration: UInt64 = 0
     private var startGeneration: UInt64 = 0
@@ -81,7 +83,7 @@ public final class ArtifactViewerModel {
         self.selectedVersion = route.version
     }
 
-    public var title: String { artifact?.title ?? "Artifact" }
+    public var title: String { artifact?.title ?? GoatL10n.sourceText("Artifact") }
     public var versions: [ArtifactVersionRecord] { detail?.versions ?? [] }
     public var currentVersion: ArtifactVersionRecord? {
         guard let version else { return nil }
@@ -107,8 +109,9 @@ public final class ArtifactViewerModel {
         guard let artifact else { return "" }
         let shown = version ?? artifact.latestVersion
         let count = artifact.versionCount ?? versions.count
-        let latest = version == artifact.latestVersion ? " · Latest" : ""
-        return "v\(shown) of \(count)\(latest) · \(route.machineLabel)"
+        let position = version == artifact.latestVersion
+            ? GoatL10n.sourceText("v\(shown) of \(count) · Latest") : GoatL10n.sourceText("v\(shown) of \(count)")
+        return "\(position) · \(route.machineLabel)"
     }
 
     // MARK: - Route gate
@@ -170,6 +173,7 @@ public final class ArtifactViewerModel {
         case .denied:
             openGeneration &+= 1
             readGeneration &+= 1
+            draft = nil
             lastSelfWrittenVersion = nil
             sheet = nil
             artifact = nil
@@ -346,9 +350,9 @@ public final class ArtifactViewerModel {
             if case .denied = classified { _ = stop(after: classified); return }
             guard generation == openGeneration else { return }
             if case .pinLimit = classified {
-                pinMessage = "This artifact already has \(ArtifactsModel.maxPinnedVersions) pinned versions. Unpin one first."
+                pinMessage = GoatL10n.sourceText("This artifact already has \(ArtifactsModel.maxPinnedVersions) pinned versions. Unpin one first.")
             } else {
-                pinMessage = classified.hostMessage ?? "Could not change the pin."
+                pinMessage = classified.hostMessage ?? GoatL10n.sourceText("Could not change the pin.")
             }
         }
     }
@@ -372,7 +376,7 @@ public final class ArtifactViewerModel {
             return
         }
         let title = renameValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        await mutate(fallback: "Could not rename artifact.") {
+        await mutate(fallback: GoatL10n.sourceText("Could not rename artifact.")) {
             try await self.client.renameArtifact(machineID: self.route.machineID, artifactID: artifact.artifactId, title: title)
         } onSuccess: { value in
             self.renameOpen = false
@@ -383,7 +387,7 @@ public final class ArtifactViewerModel {
     /// RN `performStar` (`ArtifactsBrowser.tsx:509-516`).
     public func performStar() async {
         guard let artifact, !actionBusy, !pinBusy else { return }
-        await mutate(fallback: "Could not change the star.") {
+        await mutate(fallback: GoatL10n.sourceText("Could not change the star.")) {
             try await self.client.setArtifactStarred(
                 machineID: self.route.machineID, artifactID: artifact.artifactId, starred: !artifact.starred
             )
@@ -431,7 +435,7 @@ public final class ArtifactViewerModel {
             let classified = ArtifactsClientError.classify(error)
             if case .denied = classified { _ = stop(after: classified); return false }
             if generation == openGeneration {
-                actionError = classified.hostMessage ?? "Could not delete artifact."
+                actionError = classified.hostMessage ?? GoatL10n.sourceText("Could not delete artifact.")
             }
             return false
         }
@@ -460,15 +464,15 @@ public final class ArtifactViewerModel {
             } catch {
                 let classified = ArtifactsClientError.classify(error)
                 if case .denied = classified { _ = stop(after: classified); return }
-                actionError = classified.hostMessage ?? "Could not load versions."
+                actionError = classified.hostMessage ?? GoatL10n.sourceText("Could not load versions.")
             }
         } catch {
             let classified = ArtifactsClientError.classify(error)
             if case .denied = classified { _ = stop(after: classified); return }
             if case .versionConflict = classified {
-                actionError = "This artifact changed. Refresh and try again."
+                actionError = GoatL10n.sourceText("This artifact changed. Refresh and try again.")
             } else {
-                actionError = classified.hostMessage ?? "Could not restore this version."
+                actionError = classified.hostMessage ?? GoatL10n.sourceText("Could not restore this version.")
             }
         }
     }
@@ -484,7 +488,8 @@ public final class ArtifactViewerModel {
             if event.deleted {
                 openGeneration &+= 1
                 readGeneration &+= 1
-                sheet = nil
+                // Unsaved text stays in the editor, so the person can still copy it.
+                if draft == nil { sheet = nil }
                 closedMessage = ""
                 return
             }
@@ -518,10 +523,24 @@ public final class ArtifactViewerModel {
     /// Updates the viewed artifact text with optimistic concurrency (`expectedVersion`).
     @discardableResult
     public func performUpdate(text newText: String) async -> Bool {
-        guard let artifact, !actionBusy, !pinBusy else { return false }
+        guard let artifact else { return false }
+        actionError = nil
+        switch await writeText(newText, expectedVersion: artifact.latestVersion, requestKey: UUID().uuidString) {
+        case .success:
+            return true
+        case .failure(.versionConflict):
+            actionError = GoatL10n.sourceText("This artifact changed. Refresh and try again.")
+        case .failure(let error):
+            actionError = error.hostMessage ?? GoatL10n.sourceText("Could not update artifact.")
+        }
+        return false
+    }
+
+    /// Writes a new version over `expectedVersion` and shows it.
+    func writeText(_ newText: String, expectedVersion: Int, requestKey: String) async -> Result<Void, ArtifactsClientError> {
+        guard let artifact, !actionBusy, !pinBusy else { return .failure(.unavailable) }
         actionBusy = true
         isWritingVersion = true
-        actionError = nil
         defer {
             isWritingVersion = false
             actionBusy = false
@@ -530,8 +549,9 @@ public final class ArtifactViewerModel {
             let write = try await client.updateArtifact(
                 machineID: route.machineID,
                 artifactID: artifact.artifactId,
-                expectedVersion: artifact.latestVersion,
-                text: newText
+                expectedVersion: expectedVersion,
+                text: newText,
+                requestKey: requestKey
             )
             lastSelfWrittenVersion = write.version.version
             cacheEpoch = max(cacheEpoch &+ 1, client.artifactCacheEpoch(machineID: route.machineID))
@@ -544,16 +564,11 @@ public final class ArtifactViewerModel {
                 detailSource = .live
                 version = write.version.version
             }
-            return true
+            return .success(())
         } catch {
             let classified = ArtifactsClientError.classify(error)
-            if case .denied = classified { _ = stop(after: classified); return false }
-            if case .versionConflict = classified {
-                actionError = "This artifact changed. Refresh and try again."
-            } else {
-                actionError = classified.hostMessage ?? "Could not update artifact."
-            }
-            return false
+            if case .denied = classified { _ = stop(after: classified) }
+            return .failure(classified)
         }
     }
 
@@ -561,7 +576,7 @@ public final class ArtifactViewerModel {
     public var exportDescriptor: ArtifactExportDescriptor? {
         guard case .ready(let content, _) = text else { return nil }
         return ArtifactsModel.exportDescriptor(
-            title: artifact?.title ?? "Artifact",
+            title: artifact?.title ?? GoatL10n.sourceText("Artifact"),
             kind: artifact?.kind ?? "code",
             text: content
         )

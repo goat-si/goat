@@ -33,26 +33,24 @@ final class ThreadFeedPass9AuditTests: XCTestCase {
         XCTAssertEqual(try page("https://x.dev/data.csv"), .table(delimiter: ","))
         XCTAssertEqual(try page("https://x.dev/data.tsv"), .table(delimiter: "\t"))
         XCTAssertEqual(try page("https://x.dev/memo.docx"), .webView)
-        XCTAssertEqual(try page("https://x.dev/logo.svg"), .webView)
+        XCTAssertEqual(try page("https://x.dev/logo.svg"), .svg, "drawn without scripts")
         XCTAssertEqual(try page("https://x.dev/report.pdf"), .pdf)
         XCTAssertEqual(try page("https://x.dev/take.mp3"), .audio)
         XCTAssertEqual(try page("https://x.dev/chart.png"), .image)
     }
 
-    /// RN's copy-image rule skips SVG (state/mediaActions.ts:31); a web view never reports an image load, so its actions do
-    /// not wait for one.
-    func testSVGActionsSkipCopyImageAndDoNotWaitForADecode() throws {
+    /// RN's copy-image rule skips SVG (state/mediaActions.ts:31). A remote SVG is downloaded first, so sharing waits for it.
+    func testSVGActionsSkipCopyImageAndWaitForTheDownload() throws {
         let svg = try XCTUnwrap(ThreadMediaItem.webPreview(for: web("https://x.dev/logo.svg")))
         XCTAssertEqual(svg.actions(workspaceRoot: nil, canOpenFile: true), [.copyURL("https://x.dev/logo.svg"), .saveOrShare])
         let loader = ThreadMediaLoader(loadWorkspace: nil)
-        XCTAssertEqual(loader.actionURL(for: svg), web("https://x.dev/logo.svg"))
+        XCTAssertNil(loader.actionURL(for: svg))
         let csv = try XCTUnwrap(ThreadMediaItem.webPreview(for: web("https://x.dev/data.csv")))
         XCTAssertEqual(loader.actionURL(for: csv), web("https://x.dev/data.csv"))
     }
 
-    /// RN markdownFileEmbedLabel: an embedded document is a file row; native draws an embedded SVG as a row too (the
-    /// thumbnail cannot decode it).
-    func testEmbeddedDocumentsAndSVGAreFileRows() {
+    /// RN markdownFileEmbedLabel: an embedded document is a file row. An embedded SVG draws in place, as RN draws it.
+    func testEmbeddedDocumentsAreFileRowsAndImagesDraw() {
         let images = [
             ThreadMarkdownImage(alt: "data", source: "https://x.dev/data.csv"),
             ThreadMarkdownImage(alt: "logo", source: "https://x.dev/logo.svg"),
@@ -60,7 +58,7 @@ final class ThreadFeedPass9AuditTests: XCTestCase {
         ]
         let items = ThreadMediaItem.gallery(images, canLoadWorkspace: false)
         XCTAssertEqual(items.map(\.kind), [.document, .image, .image])
-        XCTAssertEqual(items.map(\.drawsAsFileRow), [true, true, false])
+        XCTAssertEqual(items.map(\.drawsAsFileRow), [true, false, false])
     }
 
     /// A workspace document is a plain file in RN (markdownMedia.ts:79-86 kind "file"), so it keeps the file screen.

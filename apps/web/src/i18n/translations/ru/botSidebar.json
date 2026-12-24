@@ -58,6 +58,7 @@
   "botSidebar.pinnedLabel": "Закреплённые боты",
   "botSidebar.pinnedShowLess": "Показать меньше",
   "botSidebar.pinnedShowMore": "Показать ещё {count}",
+  "botSidebar.proactiveUnread": "Новое проактивное сообщение",
   "botSidebar.returnDismiss": "Скрыть",
   "botSidebar.returnTo": "Назад к {name}",
   "botSidebar.returnToLabel": "Назад к чату с {name}",

@@ -151,7 +151,8 @@ async fn fill_secret_sends_the_target_ref_and_snapshot_and_keeps_the_targetless_
             json!({ "handle": "iphone.passcode", "mode": "text", "refId": "@e2", "snapshotId": "snap-1" }),
             json!({ "handle": "iphone.passcode", "mode": "ax_press", "refId": "@e1", "snapshotId": "snap-1" }),
             json!({ "handle": "iphone.passcode", "mode": "text", "refId": "@e2", "snapshotId": "snap-1" }),
-            json!({ "handle": "iphone.passcode", "mode": "keypad", "snapshotId": "snap-1" }),
+            // No mode given: the host picks it.
+            json!({ "handle": "iphone.passcode", "snapshotId": "snap-1" }),
         ]
     );
 }

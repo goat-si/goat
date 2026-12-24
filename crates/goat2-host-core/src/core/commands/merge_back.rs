@@ -34,7 +34,6 @@ pub(super) fn box_merge_back_admission<'a>(
                             host: &owned_host,
                             key: &key,
                             answered: Some(answered),
-                            issue_write: false,
                             persist_unknown_on_drop: false,
                             unknown_on_drop: true,
                         };
@@ -138,6 +137,19 @@ pub(super) async fn handle_merge_back_pre_lock<'a>(
     restrict_workspace: bool,
     rest: &mut Option<LockedRest<'a>>,
 ) -> PreLockOutcome {
+    // This path does not know the sender (commands/secret_intake.rs has its own way in).
+    if matches!(
+        frame,
+        Command::OpenSecretIntake { .. }
+            | Command::AnswerSecretEnvelope { .. }
+            | Command::RemoteVault { .. }
+            | Command::MachineCheck { .. }
+    ) {
+        return Ok(Box::new(Err(command_error(
+            Reason::NotAvailable,
+            "Secret intake is not available",
+        ))));
+    }
     let command_label = crate::core::command_lock::command_label(&frame);
     if caller_run.is_none()
         && let Err(error) = require_local_thread_for_command(host, &frame)
@@ -273,6 +285,10 @@ pub(super) async fn handle_merge_back_pre_lock<'a>(
         ..
     } = frame
     {
+        let person = match secrets::NotFromRun::check(caller_run.as_ref()) {
+            Ok(person) => person,
+            Err(refused) => return Ok(Box::new(Err(refused))),
+        };
         if client_request_id.is_empty() {
             return Ok(Box::new(Err(command_error(
                 Reason::InvalidRequest,
@@ -281,7 +297,7 @@ pub(super) async fn handle_merge_back_pre_lock<'a>(
         }
         return Ok(hand_on(
             rest,
-            box_answer_secret_request(host, thread_id, request_id, answer),
+            box_answer_secret_request(host, person, thread_id, request_id, answer),
         ));
     }
     let Some(key) = frame.client_request_id().map(str::to_owned) else {

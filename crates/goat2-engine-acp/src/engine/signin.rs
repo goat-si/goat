@@ -1,5 +1,7 @@
 //! [SigninPending]: a start that failed after the agent sent a sign-in link.
 
+use std::sync::PoisonError;
+
 use super::*;
 
 /// A start that failed after the agent sent the person a sign-in link (final review finding 7).
@@ -61,7 +63,10 @@ impl SigninPending {
     }
 
     pub(super) fn live(&self) -> Option<Arc<AcpSession>> {
-        self.live.lock().expect("live").clone()
+        self.live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// [EngineSession::start_turn]; P0-01.8: the start goes through the session's gate (a
@@ -86,7 +91,12 @@ impl SigninPending {
                 .start_turn_stoppable(inputs, settings, gate, Some(&self.start_stopped))
                 .await;
         }
-        if let Some(reason) = self.error.lock().expect("error").take() {
+        if let Some(reason) = self
+            .error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
             return TurnStartResult::Declined { reason };
         }
         match self
@@ -96,7 +106,7 @@ impl SigninPending {
         {
             Ok(started) => {
                 let live = Arc::new(started.session);
-                *self.live.lock().expect("live") = Some(Arc::clone(&live));
+                *self.live.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&live));
                 let mut agent_events = started.events;
                 let events = self.events.clone();
                 tokio::spawn(async move {

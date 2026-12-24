@@ -37,8 +37,8 @@ public protocol ClientStorageServing: AnyObject {
     func clearEnvironment(_ id: String) async throws -> ClientStorageSnapshot
 }
 
-/// The native client reports one device-wide cache breakdown (GoatCoreClientProtocol.loadLibrarySettings), not a
-/// per-environment one, so there are no environment rows; the volatile bytes are the clearable total.
+/// The native client reports one device-wide cache breakdown (GoatCoreClientProtocol.loadLibrarySettings), so there are
+/// no environment rows. The volatile bytes are measured on disk (GoatClientCacheStorage) and are what a clear can free.
 public enum LibraryStorageMapping {
     public static func snapshot(from storage: StorageCacheBreakdown) -> ClientStorageSnapshot {
         ClientStorageSnapshot(
@@ -50,7 +50,8 @@ public enum LibraryStorageMapping {
     }
 }
 
-/// Production storage over the client's library settings and clearVolatileCache.
+/// Production storage over the client's library settings and clearVolatileCache, which deletes the cache files and
+/// measures again, so the size shown after a clear is what is still on disk.
 @MainActor
 public final class LibraryClientStorageService: ClientStorageServing {
     public struct PerEnvironmentClearUnsupported: Error {}
@@ -108,10 +109,7 @@ public final class SettingsClientStorageViewModel {
     public private(set) var isClearing = false
     public private(set) var clearFailed = false
     public private(set) var alert: SettingsDeviceAlert?
-    @ObservationIgnored private var pendingClear: PendingClear?
     @ObservationIgnored private let service: any ClientStorageServing
-
-    private enum PendingClear { case all, environment(String) }
 
     public let sectionTitle = "Environment caches"
     public let actionsTitle = "Actions"
@@ -212,7 +210,6 @@ public final class SettingsClientStorageViewModel {
 
     public func requestClearAll(locale: Locale? = nil) {
         let effectiveLocale = locale ?? GoatL10n.activeLocale
-        pendingClear = .all
         alert = SettingsDeviceAlert(
             title: SettingsL10n.pair(en: "Clear all client caches?", ko: "모든 클라이언트 캐시를 지울까요?", locale: effectiveLocale),
             message: SettingsL10n.pair(
@@ -222,7 +219,8 @@ public final class SettingsClientStorageViewModel {
             ),
             cancel: GoatL10n.string(.actionCancel, locale: effectiveLocale),
             confirm: SettingsL10n.pair(en: "Clear All Caches", ko: "모든 캐시 지우기", locale: effectiveLocale),
-            confirmIsDestructive: true
+            confirmIsDestructive: true,
+            action: .clearAllCaches
         )
     }
 
@@ -230,7 +228,6 @@ public final class SettingsClientStorageViewModel {
         let effectiveLocale = locale ?? GoatL10n.activeLocale
         let fallbackLabel = SettingsL10n.pair(en: "Saved machine", ko: "저장된 기기", locale: effectiveLocale)
         let label = summary?.environments.first { $0.id == environmentID }?.label ?? fallbackLabel
-        pendingClear = .environment(environmentID)
         alert = SettingsDeviceAlert(
             title: SettingsL10n.pair(en: "Clear cache for \(label)?", ko: "\(label) 캐시를 지울까요?", locale: effectiveLocale),
             message: SettingsL10n.pair(
@@ -240,25 +237,25 @@ public final class SettingsClientStorageViewModel {
             ),
             cancel: GoatL10n.string(.actionCancel, locale: effectiveLocale),
             confirm: SettingsL10n.pair(en: "Clear Cache", ko: "캐시 지우기", locale: effectiveLocale),
-            confirmIsDestructive: true
+            confirmIsDestructive: true,
+            action: .clearCache(environmentID: environmentID)
         )
     }
 
-    public func dismissAlert() {
-        alert = nil
-        pendingClear = nil
-    }
+    public func dismissAlert() { alert = nil }
 
-    public func acceptAlert() async {
-        guard let pending = pendingClear else { return }
+    /// Takes the alert that was shown: closing it clears `alert` before its button's task runs.
+    public func acceptAlert(_ shown: SettingsDeviceAlert) async {
+        guard !isClearing, let action = shown.action else { return }
         dismissAlert()
         isClearing = true
         clearFailed = false
         defer { isClearing = false }
         do {
-            switch pending {
-            case .all: summary = try await service.clearAll()
-            case .environment(let id): summary = try await service.clearEnvironment(id)
+            switch action {
+            case .clearAllCaches: summary = try await service.clearAll()
+            case .clearCache(let environmentID): summary = try await service.clearEnvironment(environmentID)
+            case .openSystemSettings: break
             }
         } catch {
             clearFailed = true

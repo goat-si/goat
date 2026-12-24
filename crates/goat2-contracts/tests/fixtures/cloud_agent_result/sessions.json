@@ -1,0 +1,16 @@
+{
+  "kind": "sessions",
+  "sessions": [
+    {
+      "id": "s-2",
+      "providerId": "codexCloud",
+      "providerInstanceId": "codex",
+      "lifecycle": "unknown",
+      "url": "https://chatgpt.com/codex",
+      "repository": "github.com/acme/app",
+      "createdAt": "2026-12-24T00:00:00Z",
+      "updatedAt": "2026-12-24T00:00:20Z"
+    }
+  ],
+  "nextCursor": "2026-12-24T00:00:00Z|s-2"
+}

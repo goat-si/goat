@@ -16,10 +16,13 @@ use crate::connect::{
 use super::service_cmd::{ServicePlatform, validate_label};
 
 mod access;
+mod accounts;
 mod board;
+mod cloud;
 mod connect;
 mod domains;
 mod history;
+mod host;
 mod provider;
 mod repl;
 mod service;
@@ -28,11 +31,16 @@ mod storage;
 mod thread;
 
 use access::*;
+use accounts::parse_provider_accounts;
+pub use accounts::{PolicyChange, ProviderCommand, SignInHandoff, provider_help};
 pub use board::BoardCommand;
 use board::*;
+pub use cloud::CloudCommand;
+use cloud::*;
 use connect::*;
 use domains::*;
 use history::*;
+use host::*;
 use provider::*;
 use repl::*;
 use service::*;
@@ -72,7 +80,16 @@ Commands:
   settings set <key> <value>
   config keys
   config export
-  provider list
+  provider list [--all-hosts] [--host <host>]
+  provider add <driver> --alias <name> [--login] [--host <host>]
+  provider login <id|driver:alias> [--handoff browser|aside] [--host <host>]
+  provider logout <id|driver:alias> [--host <host>]
+  provider use <driver> <id|alias> [--host <host>]
+  provider pause <id|driver:alias> --on|--off [--host <host>]
+  provider rename <id|driver:alias> <new-name> [--host <host>]
+  provider order <driver> <id1,id2,...> [--host <host>]
+  provider remove <id|driver:alias> [--yes] [--host <host>]
+  provider policy [--auto-switch on|off] [--exclude-api-keys on|off] [--codex-credits on|off] [--passive-only on|off] [--session-switch ask|restart|keep] [--host <host>]    (goat2 provider policy --help says what each does)
   provider enable <instance_id>
   provider disable <instance_id>
   provider update <instance_id> [--code-mode auto|off] [--enabled true|false]
@@ -91,6 +108,7 @@ Commands:
   service install [--dry-run] [--platform launchd|systemd] [--host-bin <path>] [--label <label>]
   service uninstall [--dry-run] [--platform launchd|systemd] [--label <label>]
   service status [--platform launchd|systemd] [--label <label>]
+  host restart [--force]    (stops this machine's host and waits for the next one; refuses while threads work, --force interrupts them)
   update [check] [--version <ver>] [--base-url <url>] [--prefix <path>]
   update apply [--archive <path>] [--sha256 <hex>] [--base-url <url>] [--version <ver>] [--prefix <path>] [--stage-only] [--yes]
   mcp list
@@ -118,6 +136,15 @@ Commands:
   ssh forget <alias>
   channel list
   channel status
+  cloud capabilities
+  cloud preflight --provider <id> --repo <url> [--branch <name>]... [--account <id>] [--refresh] [--alternatives]
+  cloud start --provider <id> (--prompt <text> | --prompt-file <path>) [--repo <url> [--branch <name>]]... [--account <id>] [--title <text>] [--model <id>] [--effort <level>] [--vm <id>] [--os <name>] [--max-cost-cents <n>] [--request-id <id>]
+  cloud list [--limit <n>] [--cursor <cursor>]
+  cloud status [<session_id> [--refresh]]
+  cloud sleep|stop <session_id> [--request-id <id>]
+  cloud wake <session_id> --allow-wake [--request-id <id>]
+  cloud keep-awake <session_id> [--off] [--request-id <id>]
+  cloud raise-budget <session_id> --max-cost-cents <n> --allow-wake [--request-id <id>]
   doctor --reindex-threads    (GOAT 2 must not be running on the data folder)
   doctor --storage [--dry-run] [--days <n>]
   storage audit [--days <n>] [--cache-dir <path>]
@@ -365,7 +392,8 @@ pub enum CliCommand {
         key: String,
         value: String,
     },
-    ProviderList,
+    /// `goat2 provider` commands about accounts.
+    Provider(ProviderCommand),
     ProviderEnable {
         instance_id: String,
     },
@@ -427,6 +455,10 @@ pub enum CliCommand {
         window: UsageLedgerWindow,
         refresh: bool,
     },
+    /// `goat2 host restart` (#7237).
+    HostRestart {
+        force: bool,
+    },
     ServiceInstall {
         dry_run: bool,
         platform: Option<ServicePlatform>,
@@ -465,6 +497,8 @@ pub enum CliCommand {
     Schedule(ScheduleCommand),
     Ssh(SshCommand),
     Channel(ChannelCommand),
+    /// `goat2 cloud`: agents on a provider's machines.
+    Cloud(CloudCommand),
     Auth(AuthCommand),
     Repl(ReplCommand),
     ThreadWait(ThreadWaitArgs),
@@ -589,6 +623,18 @@ where
         }
     }
 
+    if help
+        && let Some((head, tail)) = rest.split_first()
+        && matches!(head.as_str(), "provider" | "providers")
+    {
+        return Ok(ParsedCli {
+            json,
+            data_dir,
+            command: CliCommand::Provider(ProviderCommand::Help {
+                topic: tail.first().cloned(),
+            }),
+        });
+    }
     if help {
         return Ok(ParsedCli {
             json,
@@ -661,6 +707,7 @@ fn parse_command(
         "computer-use" => parse_computer_use(tail, json),
         "usage" => parse_usage(tail, json),
         "service" => parse_service(tail, json),
+        "host" => parse_host(tail, json),
         "update" => parse_update(tail, json),
         "slot" => parse_slot(tail, None, json),
         "mcp" => parse_mcp(tail, json),
@@ -674,6 +721,7 @@ fn parse_command(
         "board" | "boards" => parse_board(tail, json),
         "doctor" => parse_doctor(tail, json),
         "storage" => parse_storage(tail, json),
+        "cloud" => parse_cloud(tail, json),
         "import" | "migrate" => parse_import(tail, json),
         other if other.starts_with('-') => Err(ParseError::new(
             "invalid_arguments",

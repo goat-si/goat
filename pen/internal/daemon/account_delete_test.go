@@ -317,7 +317,7 @@ func TestDeleteAccountDurableIntentPartialFailureRetryNotFoundAndAdmissionFreeze
 	if _, _, err := a.d.createInvite(0); err == nil || !strings.Contains(err.Error(), "deletion is in progress") {
 		t.Fatalf("createInvite during delete = %v", err)
 	}
-	if err := a.d.join(ctx, "tok", "b"); err == nil || !strings.Contains(err.Error(), "deletion is in progress") {
+	if _, err := a.d.join(ctx, "tok", "b"); err == nil || !strings.Contains(err.Error(), "deletion is in progress") {
 		t.Fatalf("join during delete = %v", err)
 	}
 	if err := a.d.adopt(ctx); err == nil || !strings.Contains(err.Error(), "deletion is in progress") {

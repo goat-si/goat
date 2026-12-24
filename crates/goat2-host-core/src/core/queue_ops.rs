@@ -26,6 +26,10 @@ pub async fn queue_effect(
         k.map(|k| key(k))
             .unwrap_or_else(|| crate::util::new_id(prefix))
     };
+    if card.archived_at.is_some() && call.starts_queue() {
+        let why = "the thread is archived; only the person can start its queue";
+        return SurfaceResult::err(ErrorCode::PermissionDenied, "not_allowed", why, false);
+    }
     let fold = || host.store().fold(&card.id).unwrap_or_default();
     let not_found = |id: &InputId| {
         SurfaceResult::err(

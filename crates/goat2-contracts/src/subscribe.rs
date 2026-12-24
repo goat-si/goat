@@ -59,9 +59,15 @@ mod client_frame_host_settings;
 #[macro_use]
 mod client_frame_providers_bots;
 #[macro_use]
+mod client_frame_secret_intake;
+#[macro_use]
 mod client_frame_threads_git;
 #[macro_use]
+mod client_frame_thread_reads;
+#[macro_use]
 mod client_frame_forge_search;
+#[macro_use]
+mod client_frame_workspace_files;
 #[macro_use]
 mod client_frame_workspace_turns;
 #[macro_use]
@@ -74,6 +80,8 @@ mod client_frame_remote_access;
 mod client_frame_pull_request_writes;
 #[macro_use]
 mod client_frame_queue_precompact;
+#[macro_use]
+mod client_frame_cloud_agent;
 #[macro_use]
 mod client_frame_board;
 mod client_frame_impl;
@@ -216,6 +224,7 @@ macro_rules! closed_frame {
 
 mod closed_forge;
 mod closed_frames;
+mod closed_frames_remote_ops;
 mod closed_git;
 mod closed_projects_threads;
 mod closed_workspace;
@@ -225,6 +234,7 @@ use closed_frames::*;
 pub(crate) use closed_frames::{
     ClosedMachineRef, client_frame_id, closed_optional_machine_ref, present_client_frame_id,
 };
+use closed_frames_remote_ops::*;
 use closed_git::*;
 use closed_projects_threads::*;
 use closed_workspace::*;

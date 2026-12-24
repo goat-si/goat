@@ -356,16 +356,36 @@ struct LaunchStateDot: View {
     }
 }
 
+/// One line of a launch fold: RN's 30pt line (`thread-list-v2-group-rows.tsx:63-67`) at the top of a 44pt target.
+private struct LaunchFoldLine: ViewModifier {
+    let depth: Int
+    /// Past the 20pt that every thread row starts at.
+    let inset: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.leading, 20 + inset + CGFloat(min(max(depth, 0), LaunchFoldConstants.maxIndent) * LaunchFoldConstants.indent))
+            .padding(.trailing, 20)
+            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+            .frame(minHeight: GoatTokens.Layout.minTouchTarget, alignment: .top)
+            .contentShape(Rectangle())
+    }
+}
+
+extension View {
+    func launchFoldLine(depth: Int, inset: CGFloat = 0) -> some View { modifier(LaunchFoldLine(depth: depth, inset: inset)) }
+}
+
+/// RN `ThreadListV2LaunchGroupRow`: the threads a row launched, folded to one thin line under it. A chevron, their
+/// count and a dot for each at the trailing edge, with no fill, border or divider.
 public struct ThreadLaunchGroupRowView: View {
     @Environment(\.goatPalette) private var palette
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
     private let label: String
     private let states: [LaunchChildState]
     private let depth: Int
     private let expanded: Bool
     private let disabled: Bool
-    private let showsTrailingDivider: Bool
     private let onToggle: () -> Void
 
     public init(
@@ -374,8 +394,6 @@ public struct ThreadLaunchGroupRowView: View {
         depth: Int,
         expanded: Bool,
         disabled: Bool = false,
-        showsTrailingDivider: Bool = false,
-        soleChildKind: ThreadChildKind? = nil,
         onToggle: @escaping () -> Void
     ) {
         self.label = label
@@ -383,92 +401,56 @@ public struct ThreadLaunchGroupRowView: View {
         self.depth = depth
         self.expanded = expanded
         self.disabled = disabled
-        self.showsTrailingDivider = showsTrailingDivider
-        _ = soleChildKind
         self.onToggle = onToggle
     }
 
-    private var clampedDepth: Int {
-        min(max(depth, 0), LaunchFoldConstants.maxIndent)
-    }
-
-    private var effectiveLocale: Locale {
-        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-    }
-
     public var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
-        VStack(spacing: 0) {
-            Button(action: onToggle) {
-                HStack(spacing: 0) {
-                    if clampedDepth > 0 {
-                        LaunchIndentGuideView(depth: clampedDepth)
+        Button(action: onToggle) {
+            HStack(spacing: 6) {
+                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .frame(width: 10)
+                Text(label)
+                    .agentText(size: 12, relativeTo: .caption, digits: true)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                HStack(spacing: 2) {
+                    ForEach(Array(states.enumerated()), id: \.offset) { _, state in
+                        LaunchStateDot(state: state)
                     }
-                    HStack(spacing: 6) {
-                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(palette.iconMuted.color)
-                            .frame(width: 11)
-                        Text(label)
-                            .font(GoatL10n.font(size: 12, weight: .medium, locale: effectiveLocale))
-                            .monospacedDigit()
-                            .foregroundStyle(palette.foregroundMuted.color)
-                            .lineLimit(1)
-                        if !states.isEmpty {
-                            HStack(spacing: 3) {
-                                ForEach(Array(states.enumerated()), id: \.offset) { _, state in
-                                    LaunchStateDot(state: state)
-                                }
-                            }
-                            .padding(.leading, 2)
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(palette.groupedCard.color, in: Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
-                    )
-                    Spacer(minLength: 0)
                 }
-                .padding(.leading, 20)
-                .padding(.trailing, 20)
-                .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .disabled(disabled)
-            .opacity(disabled ? 0.5 : 1)
-            .accessibilityLabel(foldAccessibilityLabel(isKo: isKo))
-            .accessibilityValue(isKo ? (expanded ? "펼쳐짐" : "접힘") : (expanded ? "Expanded" : "Collapsed"))
-            .accessibilityHint(foldAccessibilityHint(isKo: isKo))
-
-            if showsTrailingDivider {
-                Rectangle()
-                    .fill(palette.hairlineColor)
-                    .frame(height: GoatTokens.Layout.hairlineWidth)
-                    .padding(.leading, 20 + CGFloat(clampedDepth * LaunchFoldConstants.indent))
-            }
+            .launchFoldLine(depth: depth)
         }
-    }
-
-    private func foldAccessibilityLabel(isKo: Bool) -> String {
-        isKo ? "실행된 스레드: \(label)" : "Launched threads: \(label)"
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.5 : 1)
+        .accessibilityLabel(isKo ? "시작한 스레드: \(label)" : "Launched threads: \(label)")
+        .accessibilityValue(isKo ? (expanded ? "펼쳐짐" : "접힘") : (expanded ? "Expanded" : "Collapsed"))
+        .accessibilityHint(foldAccessibilityHint(isKo: isKo))
     }
 
     private func foldAccessibilityHint(isKo: Bool) -> String {
         isKo
-            ? (expanded ? "이 스레드에서 실행한 스레드를 접습니다." : "이 스레드에서 실행한 스레드를 펼칩니다.")
+            ? (expanded ? "이 스레드에서 시작한 스레드를 접습니다." : "이 스레드에서 시작한 스레드를 펼칩니다.")
             : (expanded ? "Collapses the threads this thread launched." : "Expands the threads this thread launched.")
     }
 }
 
+/// RN `ThreadListV2LaunchMoreRow`: "+N more" under an open fold, one page a tap, in line with the fold's label.
 public struct ThreadLaunchMoreRowView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     private let hidden: Int
     private let depth: Int
     private let onShowMore: () -> Void
+
+    /// RN `(depth + 1) * 16 + 18`, less the 20pt of a row.
+    static let inset: CGFloat = 14
 
     public init(hidden: Int, depth: Int, onShowMore: @escaping () -> Void) {
         self.hidden = hidden
@@ -476,54 +458,16 @@ public struct ThreadLaunchMoreRowView: View {
         self.onShowMore = onShowMore
     }
 
-    private var clampedDepth: Int {
-        min(max(depth, 0), LaunchFoldConstants.maxIndent)
-    }
-
     public var body: some View {
-        let label = launchMoreLabel(hidden: hidden)
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let label = launchMoreLabel(hidden: hidden, locale: effectiveLocale)
         Button(action: onShowMore) {
-            HStack(spacing: 0) {
-                LaunchIndentGuideView(depth: clampedDepth + 1)
-                Text(label.text)
-                    .agentText(size: 12, weight: .medium, relativeTo: .caption, digits: true)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .padding(.leading, 4)
-                Spacer(minLength: 0)
-            }
-            .padding(.leading, 20)
-            .padding(.trailing, 20)
-            .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
-            .contentShape(Rectangle())
+            Text(label.text)
+                .agentText(size: 12, relativeTo: .caption, digits: true)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .launchFoldLine(depth: depth, inset: Self.inset)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label.accessibility)
-    }
-}
-
-/// Subtle vertical 0.5pt guide hairlines drawn in the leading gutter of nested child rows.
-public struct LaunchIndentGuideView: View {
-    @Environment(\.goatPalette) private var palette
-    public let depth: Int
-
-    public init(depth: Int) {
-        self.depth = depth
-    }
-
-    public var body: some View {
-        let levels = min(max(depth, 0), LaunchFoldConstants.maxIndent)
-        HStack(spacing: 0) {
-            ForEach(0..<levels, id: \.self) { _ in
-                HStack(spacing: 0) {
-                    Rectangle()
-                        .fill(palette.hairlineColor)
-                        .frame(width: GoatTokens.Layout.hairlineWidth)
-                        .padding(.leading, 5)
-                    Spacer(minLength: 0)
-                }
-                .frame(width: CGFloat(LaunchFoldConstants.indent))
-            }
-        }
-        .accessibilityHidden(true)
     }
 }

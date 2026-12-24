@@ -219,6 +219,30 @@ pub fn prune_and_read_delete_receipts_locked(
         })
 }
 
+/// Removes the recovery copies of `receipt_ids` and their receipts, for a confirmed connector
+/// disconnect: the conversations can then no longer be restored. A receipt that is already gone is
+/// done. One whose delete or restore is running is an error, and the caller tries again.
+pub fn drop_recovery_copies(data_dir: &Path, receipt_ids: &[String]) -> Result<(), String> {
+    if receipt_ids.is_empty() {
+        return Ok(());
+    }
+    let _guard = RECEIPTS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let receipts = read_delete_receipts(data_dir).map_err(|e| format!("delete receipts: {e}"))?;
+    let (drop, kept): (Vec<_>, Vec<_>) = receipts
+        .into_iter()
+        .partition(|receipt| receipt_ids.contains(&receipt.receipt_id));
+    for receipt in &drop {
+        if is_receipt_op_active(&receipt.receipt_id) {
+            return Err("a deleted conversation is being restored".to_owned());
+        }
+        if !receipt.snapshot_purged {
+            remove_snapshot_checked(data_dir, &receipt.snapshot_dir, &receipt.receipt_id)
+                .map_err(|refusal| refusal.message)?;
+        }
+    }
+    write_delete_receipts(data_dir, &kept).map_err(|e| format!("delete receipts: {e}"))
+}
+
 /// Permanently removes a soft-delete recovery receipt and every sibling snapshot for the
 /// same thread from `data_dir`. Caller must hold [`RECEIPTS_LOCK`] and have reconciled the
 /// host's receipt ledger beforehand.

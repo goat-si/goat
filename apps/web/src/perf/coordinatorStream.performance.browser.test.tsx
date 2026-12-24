@@ -15,7 +15,11 @@ import { memoryStorage } from '../host/outbox'
 import type { Transport } from '../host/transport'
 import type { HostFrame, LogLine, TurnItem } from '../host/wire'
 import { UiStore } from '../ui-state/uiState'
-import { buildLiveStreamingScript, makeLongThreadHostDouble, type LiveStreamingStep } from '../../../../packages/client-runtime/src/goat2/testing/longThreadFixture'
+import {
+  buildLiveStreamingScript,
+  makeLongThreadHostDouble,
+  type LiveStreamingStep,
+} from '~/perf/testing/longThreadFixture.ts';
 import { delta, quiet, rendererMetrics, until } from './ownerLoadProbe'
 import { frames, longTaskRecorder, startProfile } from './mainThreadProbe'
 import { rememberTimelinePosition } from '../components/chat/timelineScrollAnchoring'

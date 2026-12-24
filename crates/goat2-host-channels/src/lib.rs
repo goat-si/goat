@@ -11,6 +11,7 @@ mod channel_tools;
 pub mod discord;
 pub mod discord_passive;
 pub mod email_trigger;
+mod live_progress;
 pub mod sidecar;
 pub mod sidecar_bridge;
 pub mod slack;
@@ -23,6 +24,8 @@ pub mod slack_transport;
 pub mod telegram;
 pub mod unified_manager;
 pub mod unified_runtime;
+mod util;
+pub mod watch;
 
 // The old in-crate paths `crate::secrets::...` and `crate::http_guard::...` keep resolving.
 pub(crate) use goat2_host_kit::http_guard;

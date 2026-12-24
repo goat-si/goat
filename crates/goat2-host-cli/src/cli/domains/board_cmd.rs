@@ -77,28 +77,6 @@ pub async fn execute_output(data_dir: &Path, cmd: &BoardCommand, json_mode: bool
     result
 }
 
-async fn resolve_machine(
-    client: &mut HostClient,
-    target: Option<&str>,
-) -> Result<Option<MachineRef>, CliOutcome> {
-    let Some(raw) = target.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(None);
-    };
-    let fleet = client.get_fleet().await?;
-    if let Some(m) = fleet.machines.iter().find(|m| {
-        m.status.machine.node_id == raw || m.status.machine.name.eq_ignore_ascii_case(raw)
-    }) {
-        return Ok(Some(m.status.machine.clone()));
-    }
-    Err(CliOutcome::error(
-        "machine_not_found",
-        format!(
-            "no fleet machine matching '{}'",
-            client::scrub_text(raw, client.secrets())
-        ),
-    ))
-}
-
 async fn fetch_status(
     client: &mut HostClient,
     board_id: &str,
@@ -137,7 +115,7 @@ pub(crate) async fn execute_status_with_client(
     board_id: &str,
     machine: Option<&str>,
 ) -> CliOutcome {
-    let resolved = match resolve_machine(client, machine).await {
+    let resolved = match client::resolve_host_target(client, machine).await {
         Ok(m) => m,
         Err(err) => return err,
     };
@@ -160,7 +138,7 @@ pub(crate) async fn execute_wake_with_client(
     urgent: bool,
     machine: Option<&str>,
 ) -> CliOutcome {
-    let resolved = match resolve_machine(client, machine).await {
+    let resolved = match client::resolve_host_target(client, machine).await {
         Ok(m) => m,
         Err(err) => return err,
     };
@@ -205,7 +183,7 @@ pub(crate) async fn execute_watch_with_client_and_writer<W: Write>(
     json_mode: bool,
     writer: &mut W,
 ) -> CliOutput {
-    let resolved = match resolve_machine(client, machine).await {
+    let resolved = match client::resolve_host_target(client, machine).await {
         Ok(m) => m,
         Err(err) => {
             return output::format_outcome(&err, None, json_mode);

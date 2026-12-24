@@ -1,0 +1,8 @@
+{
+  "type": "machine_check_code",
+  "subId": "p1",
+  "runId": "run_1",
+  "phoneName": "Phone",
+  "code": "012345",
+  "expiresAt": 1797900600000
+}

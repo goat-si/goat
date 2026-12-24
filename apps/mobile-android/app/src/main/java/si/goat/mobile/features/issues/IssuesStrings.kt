@@ -46,6 +46,41 @@ object IssuesStrings {
     fun reopenIssue(locale: Locale = Locale.getDefault()): String =
         if (isKorean(locale)) "다시 열기" else "Reopen issue"
 
+    fun editIssue(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "이슈 수정" else "Edit issue"
+
+    fun edit(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "수정" else "Edit"
+
+    fun save(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "저장" else "Save"
+
+    fun labels(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "라벨" else "Labels"
+
+    fun assignees(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "담당자" else "Assignees"
+
+    fun searchLabelsAndPeople(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "라벨과 담당자 검색" else "Search labels and people"
+
+    fun partOfTheList(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "일부만 표시됩니다. 검색해서 찾아보세요." else "Showing part of the list. Search to find more."
+
+    fun longDescriptionLocked(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "설명이 길어서 여기에는 일부만 표시돼요. 뒷부분이 지워지지 않도록 설명은 저장소에서 수정해 주세요."
+        else "Only the start of this long description is loaded here. Edit it on the forge so the rest is not lost."
+
+    fun closeReason(locale: Locale = Locale.getDefault()): String =
+        if (isKorean(locale)) "닫는 이유 선택" else "Choose a close reason"
+
+    fun closeAs(reason: IssueStateReason, locale: Locale = Locale.getDefault()): String =
+        if (reason == IssueStateReason.NOT_PLANNED) {
+            if (isKorean(locale)) "진행하지 않음으로 닫기" else "Close as not planned"
+        } else {
+            if (isKorean(locale)) "완료로 닫기" else "Close as completed"
+        }
+
     fun loadMore(locale: Locale = Locale.getDefault()): String =
         if (isKorean(locale)) "더 불러오기" else "Load more"
 

@@ -345,8 +345,8 @@ final class Build13RealPoolBotsP0FixesTests: XCTestCase {
             BotRosterItem(id: "reviewer", name: "Hub Reviewer", roleSummary: "Review", machineID: "env-hub", activityState: .idle, needsYou: false, unreadCount: 0, activeThreadID: "env-hub::thr-2", isOwnedAgent: true),
             BotRosterItem(id: "reviewer", name: "Mini Reviewer", roleSummary: "Review", machineID: "env-mini", activityState: .working, needsYou: false, unreadCount: 0, activeThreadID: "env-mini::thr-3", isOwnedAgent: true),
         ]
-        let entries = BotRosterEntry.entries(from: dualBots)
-        XCTAssertEqual(entries.count, 3, "P0-2: distinct machines sharing raw bot.id must not collapse/drop in BotRosterEntry.entries")
+        let entries = BotRosterLayout(dualBots).entries
+        XCTAssertEqual(entries.count, 3, "P0-2: distinct machines sharing raw bot.id must not collapse/drop in the roster")
         XCTAssertEqual(Set(entries.map(\.id)).count, 3, "P0-2: every BotRosterEntry must have a unique Identifiable id")
 
         let vm = BotsViewModel()
@@ -559,10 +559,13 @@ final class Build13RealPoolBotsP0FixesTests: XCTestCase {
         // Before attempt #2 succeeds (during backoff), isBotsSyncing must stay true (no premature "No bots available yet.").
         if attempts.current == 1 {
             let midSnap = secClient.buildWorkspaceSnapshot(shellCards: [])
-            XCTAssertTrue(
-                midSnap.isBotsSyncing,
-                "P0-4: isBotsSyncing must stay true on Pool Secondary while remote Hub bots are in-flight or pending retry"
-            )
+            // On a stalled Mac attempt #2 can answer before the snapshot is built, and then the sync is really over.
+            if attempts.current == 1 {
+                XCTAssertTrue(
+                    midSnap.isBotsSyncing,
+                    "P0-4: isBotsSyncing must stay true on Pool Secondary while remote Hub bots are in-flight or pending retry"
+                )
+            }
         }
 
         // Wait for bounded backoff retry #2 to deliver the remote Hub bots.

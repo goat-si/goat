@@ -168,7 +168,7 @@ final class GoatTokensAndNavigationTests: XCTestCase {
         let cutover = GoatAppIdentity.from(
             infoDictionary: [
                 "CFBundleIdentifier": "si.goat.goat2.mobile",
-                "CFBundleDisplayName": "GOAT 2",
+                "CFBundleDisplayName": "GOAT2",
                 "GOATURLScheme": "goat2",
                 "GOATPenChannel": "release",
                 "GOATKeychainAccessGroup": "U9ATA49N28.si.goat.goat2.mobile",
@@ -271,12 +271,12 @@ final class GoatTokensAndNavigationTests: XCTestCase {
         XCTAssertEqual(vm1.draftText, "Retry me")
         XCTAssertEqual(vm1.sendErrorMessage, "Temporary disconnect")
 
-        // Verify machine switch clears stale selectedThreadID and cancelled refresh resets .loading -> .idle
+        // A machine switch keeps the open thread (Build 28, P0-1), and a cancelled refresh resets .loading -> .idle
         client.forcedError = nil
         workspaceVM.openThread(id: "thr-ios-scaffold")
         XCTAssertEqual(workspaceVM.selectedThreadID, "thr-ios-scaffold")
         await workspaceVM.selectMachine(id: "cc-linux-01")
-        XCTAssertNil(workspaceVM.selectedThreadID)
+        XCTAssertEqual(workspaceVM.selectedThreadID, "thr-ios-scaffold")
 
         let lockedProvider = FakeProtectedDataProvider(available: false)
         let lockedGate = ProtectedDataGate(provider: lockedProvider)

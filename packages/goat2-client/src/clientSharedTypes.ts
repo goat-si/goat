@@ -6,6 +6,7 @@ import type {
   ClientAppearanceSettings,
   CommandError,
   DecisionItem,
+  AppearanceLayoutSlots,
   AppearanceThemeAction,
   EnvironmentThemeRecord,
   FleetSnapshot,
@@ -105,6 +106,8 @@ export type AppearanceSettingsPatch = {
   readonly customThemes?: ReadonlyArray<EnvironmentThemeRecord>;
   /** Keep, undo, restore or reset (host_status.appearanceReview hosts only). */
   readonly themeAction?: AppearanceThemeAction;
+  /** The person's own layout slots (host_status.themeStudio hosts only). Slots left out stay as they are. */
+  readonly layout?: AppearanceLayoutSlots;
 };
 export type AppearanceReadAnswer =
   | { readonly ok: true; readonly value: ClientAppearanceSettings }
@@ -134,6 +137,11 @@ export interface CacheSnapshot extends Pick<HostState, "cards" | "bots"> {
 export interface CacheStorage {
   load(): CacheSnapshot | null;
   save(snapshot: CacheSnapshot): void;
+  /** A save that can wait: the last build asked for runs once per window, or on flush. It answers null while there is
+   * nothing whole to keep: the stored copy stays, and the catch-up that makes the state whole asks again. */
+  saveLazily?(build: () => CacheSnapshot | null): void;
+  /** Writes what is waiting now. */
+  flush?(): void;
   /** Drops what is cached (a host that refused this device, P1-01.5). */
   clear?(): void;
   /** The refusal remembered across restarts, offline too, until the host accepts this device again. */
@@ -200,6 +208,8 @@ export type TerminalWatch = {
   terminalId: string;
   grid: TerminalGrid;
   after?: TerminalCursor;
+  /** The attach that ended on this subscription: its epoch and the number of its end. */
+  ended?: { readonly epoch: number; readonly finalSeq: number } | null;
   subId: string | null;
   scope?: WorkspaceFileScope;
   receive: (frame: TerminalFrame) => void;

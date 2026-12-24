@@ -1,5 +1,109 @@
 import SwiftUI
 
+/// One date for each second while something runs, and a single date otherwise.
+struct ThreadSecondSchedule: TimelineSchedule {
+    let isRunning: Bool
+
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> Entries {
+        Entries(upcoming: startDate, isRunning: isRunning)
+    }
+
+    struct Entries: Sequence, IteratorProtocol {
+        fileprivate var upcoming: Date?
+        fileprivate let isRunning: Bool
+
+        mutating func next() -> Date? {
+            defer { upcoming = isRunning ? upcoming?.addingTimeInterval(1) : nil }
+            return upcoming
+        }
+    }
+}
+
+/// Draws its content again each second while `isRunning`, but only on screen and in the active app. It catches up at once when
+/// it comes back.
+struct ThreadSecondTicker<Content: View>: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isOnScreen = false
+    let isRunning: Bool
+    @ViewBuilder let content: (Date) -> Content
+
+    static func shouldTick(isRunning: Bool, isOnScreen: Bool, scenePhase: ScenePhase) -> Bool {
+        isRunning && isOnScreen && scenePhase == .active
+    }
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            // Appears even when the content draws nothing yet.
+            Color.clear
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+                .onAppear { isOnScreen = true }
+                .onDisappear { isOnScreen = false }
+            TimelineView(ThreadSecondSchedule(
+                isRunning: Self.shouldTick(isRunning: isRunning, isOnScreen: isOnScreen, scenePhase: scenePhase)
+            )) { context in
+                content(context.date)
+            }
+        }
+    }
+}
+
+/// The words of the work log's header rows.
+enum ThreadWorkLogCopy {
+    static func disclosure(isExpanded: Bool, _ locale: Locale) -> String {
+        isExpanded ? GoatL10n.sourceText("Expanded", ko: "펼쳐짐", locale: locale)
+            : GoatL10n.sourceText("Collapsed", ko: "접힘", locale: locale)
+    }
+
+    static func toggleHint(isExpanded: Bool, count: Int, _ locale: Locale) -> String {
+        switch (isExpanded, count == 1) {
+        case (true, true): GoatL10n.sourceText("Double tap to hide 1 tool call.", ko: "두 번 탭하면 도구 호출 1개를 숨깁니다.", locale: locale)
+        case (false, true): GoatL10n.sourceText("Double tap to show 1 tool call.", ko: "두 번 탭하면 도구 호출 1개를 표시합니다.", locale: locale)
+        case (true, false):
+            GoatL10n.sourceText("Double tap to hide \(count) tool calls.", ko: "두 번 탭하면 도구 호출 \(count)개를 숨깁니다.", locale: locale)
+        case (false, false):
+            GoatL10n.sourceText("Double tap to show \(count) tool calls.", ko: "두 번 탭하면 도구 호출 \(count)개를 표시합니다.", locale: locale)
+        }
+    }
+
+    static func lineCounts(added: Int, removed: Int, _ locale: Locale) -> String {
+        added == 1
+            ? GoatL10n.sourceText("1 line added, \(removed) removed", ko: "1줄 추가, \(removed)줄 삭제", locale: locale)
+            : GoatL10n.sourceText("\(added) lines added, \(removed) removed", ko: "\(added)줄 추가, \(removed)줄 삭제", locale: locale)
+    }
+
+    static func toolCallFailed(_ locale: Locale) -> String {
+        GoatL10n.sourceText("tool call failed", ko: "도구 호출 실패", locale: locale)
+    }
+
+    static func filesChanged(_ checkpoint: ThreadFeedCheckpoint, opensReview: Bool, _ locale: Locale) -> String {
+        let files = checkpoint.fileCount, added = checkpoint.additions, removed = checkpoint.deletions
+        let changes = files == 1
+            ? GoatL10n.sourceText("1 file changed, \(added) additions, \(removed) deletions",
+                                  ko: "파일 1개 변경, 추가 \(added)줄, 삭제 \(removed)줄", locale: locale)
+            : GoatL10n.sourceText("\(files) files changed, \(added) additions, \(removed) deletions",
+                                  ko: "파일 \(files)개 변경, 추가 \(added)줄, 삭제 \(removed)줄", locale: locale)
+        return opensReview ? GoatL10n.sourceText("Review \(changes)", ko: "검토: \(changes)", locale: locale) : changes
+    }
+
+    static func working(for duration: String?, _ locale: Locale) -> String {
+        guard let duration else { return GoatL10n.sourceText("Working", ko: "작업 중", locale: locale) }
+        return GoatL10n.sourceText("Working for \(duration)", ko: "작업 중 \(duration)", locale: locale)
+    }
+
+    static func subagents(_ count: Int, _ locale: Locale) -> String {
+        GoatL10n.sourceText("\(count) subagents", ko: "서브에이전트 \(count)개", locale: locale)
+    }
+
+    static func providerManaged(_ locale: Locale) -> String {
+        GoatL10n.sourceText("Provider-managed agent", ko: "프로바이더가 관리하는 에이전트", locale: locale)
+    }
+
+    static func opensAgentThread(_ locale: Locale) -> String {
+        GoatL10n.sourceText("Opens this agent's thread", ko: "이 에이전트의 스레드를 엽니다", locale: locale)
+    }
+}
+
 /// Group header (RN `ThreadWorkGroupToggle`, `features/threads/thread-work-log.tsx:1572-1693`).
 public struct ThreadWorkToggleRowView: View {
     @Environment(\.goatPalette) private var palette
@@ -24,14 +128,17 @@ public struct ThreadWorkToggleRowView: View {
                 HStack(alignment: .top, spacing: ThreadWorkLogMetrics.iconGap) {
                     ThreadWorkLogGlyphView(.thought, color: iconColor)
                         .frame(width: ThreadWorkLogMetrics.iconSlot, height: ThreadWorkLogMetrics.iconSlot)
-                    Text(thought)
-                        .font(ThreadWorkLogMetrics.labelFont)
-                        .lineSpacing(GoatTypography.hangulLineSpacing(for: thought, locale: effectiveLocale))
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .lineLimit(4)
-                        .truncationMode(.tail)
-                        .padding(.vertical, 2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    ThreadLiveReasoningText(liveItemID: model.liveThoughtItemID, text: thought) { text in
+                        let line = model.liveThoughtItemID == nil ? text : ThreadWorkLogText.liveThought(text)
+                        Text(line)
+                            .font(ThreadWorkLogMetrics.labelFont)
+                            .lineSpacing(GoatTypography.hangulLineSpacing(for: line, locale: effectiveLocale))
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .lineLimit(4)
+                            .truncationMode(.tail)
+                            .padding(.vertical, 2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
                 .padding(.horizontal, 2)
                 .contentShape(Rectangle())
@@ -64,8 +171,8 @@ public struct ThreadWorkToggleRowView: View {
                 }
                 .buttonStyle(ThreadWorkLogRowButtonStyle())
                 .accessibilityLabel(accessibilityLabel)
-                .accessibilityValue(model.isExpanded ? "Expanded" : "Collapsed")
-                .accessibilityHint("Double tap to \(model.isExpanded ? "hide" : "show") \(model.itemCount) tool \(model.itemCount == 1 ? "call" : "calls").")
+                .accessibilityValue(ThreadWorkLogCopy.disclosure(isExpanded: model.isExpanded, effectiveLocale))
+                .accessibilityHint(ThreadWorkLogCopy.toggleHint(isExpanded: model.isExpanded, count: model.itemCount, effectiveLocale))
                 if let checkpoint = model.checkpoint {
                     ThreadTurnDiffStatView(checkpoint: checkpoint, onOpen: onOpenTurnDiff)
                 }
@@ -76,16 +183,16 @@ public struct ThreadWorkToggleRowView: View {
     private var accessibilityLabel: String {
         var label = model.summary
         if let counts = model.lineCounts {
-            label += ", \(counts.additions) \(counts.additions == 1 ? "line" : "lines") added, \(counts.deletions) removed"
+            label += ", " + ThreadWorkLogCopy.lineCounts(added: counts.additions, removed: counts.deletions, effectiveLocale)
         }
-        if model.hasFailure { label += ", tool call failed" }
+        if model.hasFailure { label += ", " + ThreadWorkLogCopy.toolCallFailed(effectiveLocale) }
         if let thought = model.thought { label = "\(thought) \(label)" }
         return label
     }
 
     private func toggle() {
         haptics?.selectionTick()
-        withAnimation(ThreadWorkLogMetrics.disclosureAnimation) { onToggle() }
+        onToggle()
     }
 }
 
@@ -104,10 +211,12 @@ struct ThreadWorkLogRowButtonStyle: ButtonStyle {
 /// "+N −N ›" that opens the turn's review (RN `TurnDiffStat`, `features/threads/TurnDiffStat.tsx:8-32`).
 public struct ThreadTurnDiffStatView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     public let checkpoint: ThreadFeedCheckpoint
     public let onOpen: ((ThreadFeedCheckpoint) -> Void)?
 
     public var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         if let onOpen {
             Button {
                 onOpen(checkpoint)
@@ -116,13 +225,13 @@ public struct ThreadTurnDiffStatView: View {
             }
             .buttonStyle(ThreadWorkLogRowButtonStyle())
             .fixedSize()
-            .accessibilityLabel("Review \(checkpoint.fileCount) \(checkpoint.fileCount == 1 ? "file" : "files") changed, \(checkpoint.additions) additions, \(checkpoint.deletions) deletions")
+            .accessibilityLabel(ThreadWorkLogCopy.filesChanged(checkpoint, opensReview: true, effectiveLocale))
         } else {
             // No review screen can open, so the stat only informs: no chevron, no tap.
             stat(showsChevron: false)
                 .fixedSize()
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(checkpoint.fileCount) \(checkpoint.fileCount == 1 ? "file" : "files") changed, \(checkpoint.additions) additions, \(checkpoint.deletions) deletions")
+                .accessibilityLabel(ThreadWorkLogCopy.filesChanged(checkpoint, opensReview: false, effectiveLocale))
         }
     }
 
@@ -134,10 +243,11 @@ public struct ThreadTurnDiffStatView: View {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(palette.foregroundMuted.color)
+                    .accessibilityHidden(true)
             }
         }
-        .font(.caption.weight(.medium))
-        .monospacedDigit()
+        .goatFont(.workLog, tabularDigits: true)
+        .fontWeight(.medium)
         .padding(.horizontal, 8)
         .frame(minHeight: ThreadWorkLogMetrics.expandableRowMinHeight)
         .contentShape(Rectangle())
@@ -148,9 +258,12 @@ public struct ThreadTurnDiffStatView: View {
 public struct ThreadRunFoldRowView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.goatHaptics) private var haptics
+    @Environment(\.locale) private var locale
     public let model: ThreadRunFoldModel
     public let onToggle: () -> Void
     public let onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Void)?
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     public init(model: ThreadRunFoldModel, onToggle: @escaping () -> Void, onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Void)?) {
         self.model = model
@@ -167,7 +280,7 @@ public struct ThreadRunFoldRowView: View {
             } else {
                 Button {
                     haptics?.selectionTick()
-                    withAnimation(ThreadWorkLogMetrics.disclosureAnimation) { onToggle() }
+                    onToggle()
                 } label: {
                     HStack(spacing: 8) {
                         Text(model.label)
@@ -187,7 +300,8 @@ public struct ThreadRunFoldRowView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityValue(model.isExpanded ? "Expanded" : "Collapsed")
+                .accessibilityLabel(model.label)
+                .accessibilityValue(ThreadWorkLogCopy.disclosure(isExpanded: model.isExpanded, effectiveLocale))
             }
             if let checkpoint = model.checkpoint {
                 ThreadTurnDiffStatView(checkpoint: checkpoint, onOpen: onOpenTurnDiff)
@@ -206,15 +320,15 @@ public struct ThreadRunFoldRowView: View {
     @ViewBuilder
     private var workingLabel: some View {
         if let since = model.workingSince {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                Text("Working for \(ThreadWorkLogText.formatDuration(from: since, to: context.date))")
+            ThreadSecondTicker(isRunning: true) { now in
+                Text(ThreadWorkLogCopy.working(for: ThreadWorkLogText.formatDuration(from: since, to: now), effectiveLocale))
                     .font(ThreadWorkLogMetrics.labelFont.weight(.medium))
                     .monospacedDigit()
                     .foregroundStyle(palette.foregroundMuted.color)
                     .lineLimit(1)
             }
         } else {
-            Text("Working")
+            Text(ThreadWorkLogCopy.working(for: nil, effectiveLocale))
                 .font(ThreadWorkLogMetrics.labelFont.weight(.medium))
                 .foregroundStyle(palette.foregroundMuted.color)
         }
@@ -243,27 +357,33 @@ public struct ThreadSubagentGroupView: View {
     public let isExpanded: Bool
     public let onToggle: () -> Void
     public let onOpenThread: ((String) -> Void)?
+    /// The recorded work of an agent that has no thread to open.
+    var transcript: ((ThreadFeedSubagent) -> ThreadSubagentTranscriptModel?)? = nil
+    @State private var openTranscript: ThreadSubagentTranscriptModel?
 
     private var effectiveLocale: Locale {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
     public var body: some View {
-        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
+        rows.sheet(item: $openTranscript) { ThreadSubagentTranscriptSheet(model: $0).environment(\.goatPalette, palette) }
+    }
+
+    private var rows: some View {
         VStack(alignment: .leading, spacing: 0) {
             if model.subagents.count > 1 {
                 Button {
                     haptics?.selectionTick()
-                    withAnimation(ThreadWorkLogMetrics.disclosureAnimation) { onToggle() }
+                    onToggle()
                 } label: {
                     HStack(spacing: 12) {
                         avatars
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(isKo ? "서브에이전트 \(model.subagents.count)개" : "\(model.subagents.count) subagents")
+                            Text(ThreadWorkLogCopy.subagents(model.subagents.count, effectiveLocale))
                                 .font(GoatL10n.font(size: 14, weight: .medium, locale: effectiveLocale))
                                 .tracking(GoatL10n.tracking(for: 0, locale: effectiveLocale))
                                 .foregroundStyle(palette.foreground.color)
-                            Text(Self.statusSummary(model.subagents.map(\.status)))
+                            Text(Self.statusSummary(model.subagents.map(\.status), locale: effectiveLocale))
                                 .goatFont(.workLog)
                                 .foregroundStyle(summaryInk)
                         }
@@ -273,18 +393,23 @@ public struct ThreadSubagentGroupView: View {
                         Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(ThreadRNFeedStyle.footerIconSubtle(for: palette).color)
+                            .accessibilityHidden(true)
                     }
                     .padding(.vertical, 8)
                     .frame(minHeight: 56)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(ThreadWorkLogRowButtonStyle())
-                .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+                .accessibilityLabel(Self.accessibilityLabel(model.subagents, now: .now, locale: effectiveLocale))
+                .accessibilityValue(ThreadWorkLogCopy.disclosure(isExpanded: isExpanded, effectiveLocale))
             }
             if model.subagents.count == 1 || isExpanded {
                 VStack(spacing: 1) {
                     ForEach(model.subagents, id: \.id) { subagent in
-                        ThreadSubagentRowView(subagent: subagent, onOpenThread: onOpenThread)
+                        ThreadSubagentRowView(
+                            subagent: subagent, onOpenThread: onOpenThread,
+                            onOpenTranscript: transcript.map { make in { openTranscript = make(subagent) } }
+                        )
                     }
                 }
                 .padding(4)
@@ -332,8 +457,17 @@ public struct ThreadSubagentGroupView: View {
         .accessibilityHidden(true)
     }
 
+    /// What VoiceOver reads for the collapsed or expanded header.
+    static func accessibilityLabel(_ subagents: [ThreadFeedSubagent], now: Date, locale: Locale) -> String {
+        [
+            ThreadWorkLogCopy.subagents(subagents.count, locale),
+            statusSummary(subagents.map(\.status), locale: locale).replacingOccurrences(of: " · ", with: ", "),
+            ThreadSubagentElapsedView.elapsed(subagents, now: now) ?? "",
+        ].filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
     /// RN `summarizeSubagentStatuses` (`packages/client-runtime/src/state/subagentDisplay.ts:27-42`).
-    public static func statusSummary(_ statuses: [ThreadFeedSubagentStatus]) -> String {
+    public static func statusSummary(_ statuses: [ThreadFeedSubagentStatus], locale: Locale = GoatL10n.activeLocale) -> String {
         var working = 0, done = 0, failed = 0, stopped = 0, idle = 0
         for status in statuses {
             switch status {
@@ -344,10 +478,13 @@ public struct ThreadSubagentGroupView: View {
             case .cancelled, .interrupted: stopped += 1
             }
         }
-        return [("working", working), ("done", done), ("failed", failed), ("stopped", stopped), ("idle", idle)]
-            .filter { $0.1 > 0 }
-            .map { "\($0.1) \($0.0)" }
-            .joined(separator: " · ")
+        var parts: [String] = []
+        if working > 0 { parts.append(GoatL10n.sourceText("\(working) working", ko: "\(working)개 작업 중", locale: locale)) }
+        if done > 0 { parts.append(GoatL10n.sourceText("\(done) done", ko: "\(done)개 완료", locale: locale)) }
+        if failed > 0 { parts.append(GoatL10n.sourceText("\(failed) failed", ko: "\(failed)개 실패", locale: locale)) }
+        if stopped > 0 { parts.append(GoatL10n.sourceText("\(stopped) stopped", ko: "\(stopped)개 중지", locale: locale)) }
+        if idle > 0 { parts.append(GoatL10n.sourceText("\(idle) idle", ko: "\(idle)개 대기", locale: locale)) }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -355,8 +492,17 @@ struct ThreadSubagentRowView: View {
     @Environment(\.goatPalette) private var palette
     let subagent: ThreadFeedSubagent
     let onOpenThread: ((String) -> Void)?
+    var onOpenTranscript: (() -> Void)? = nil
 
-    var body: some View { ThreadSubagentRowContent(subagent: subagent, onOpenThread: onOpenThread) }
+    var body: some View {
+        ThreadSubagentRowContent(subagent: subagent, onOpenThread: onOpenThread, onOpenTranscript: onOpenTranscript)
+    }
+
+    /// The agent's latest words. A worker told to stay silent answers with a marker such as NO_REPLY, which is not one.
+    static func detail(_ raw: String?) -> String? {
+        guard let detail = subagentCardDetail(raw), !MobileWireFeedBridge.isNoReplySuppressed(detail) else { return nil }
+        return detail
+    }
 }
 
 /// Provider mark of an agent, or RN's two-people fallback when the provider is unknown (`SubagentRow.tsx:207-211`).
@@ -382,16 +528,19 @@ private struct ThreadSubagentRowContent: View {
     @Environment(\.locale) private var locale
     let subagent: ThreadFeedSubagent
     let onOpenThread: ((String) -> Void)?
+    let onOpenTranscript: (() -> Void)?
 
+    /// Only an agent without a thread has a transcript to open.
+    private var opensTranscript: Bool { subagent.childThreadID == nil && onOpenTranscript != nil }
     /// The child thread a tap opens, when there is one and a thread screen can open it.
     private var openableChild: String? { onOpenThread == nil ? nil : subagent.childThreadID }
     private var displayTitle: String { formatSubagentDisplayTitle(subagent.title) }
-    private var displayDetail: String? { subagentCardDetail(subagent.detail) }
+    private var displayDetail: String? { ThreadSubagentRowView.detail(subagent.detail) }
     private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     var body: some View {
         Button {
-            if let child = openableChild { onOpenThread?(child) }
+            if let child = openableChild { onOpenThread?(child) } else if opensTranscript { onOpenTranscript?() }
         } label: {
             HStack(alignment: .top, spacing: 12) {
                 // RN `SubagentStatusDot` (`placement="sheet"` = `h-2 w-2` = 8pt circle, `SubagentStatusDot.tsx:28`).
@@ -406,24 +555,26 @@ private struct ThreadSubagentRowContent: View {
                                 .font(ThreadWorkLogMetrics.labelFont.weight(.medium))
                                 .foregroundStyle(palette.foreground.color)
                                 .lineLimit(1)
-                            Text("·").font(.caption).foregroundStyle(palette.foregroundMuted.color)
+                            Text("·").goatFont(.workLog).foregroundStyle(palette.foregroundMuted.color)
                             Text(subagent.statusLabel)
-                                .font(.caption.weight(.medium))
+                                .goatFont(.workLog)
+                                .fontWeight(.medium)
                                 .foregroundStyle(dotColor)
                                 .fixedSize()
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         ThreadSubagentElapsedView(subagents: [subagent])
-                        if openableChild != nil {
+                        if openableChild != nil || opensTranscript {
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(ThreadRNFeedStyle.footerIconSubtle(for: palette).color)
+                                .accessibilityHidden(true)
                         }
                     }
                     if let model = subagent.modelLabel {
                         HStack(spacing: 6) {
                             ThreadSubagentProviderMark(providerID: subagent.providerID, size: 12)
-                            Text(model).font(.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
+                            Text(model).goatFont(.workLog).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
                         }
                     }
                     if let detail = displayDetail {
@@ -440,8 +591,14 @@ private struct ThreadSubagentRowContent: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(ThreadWorkLogRowButtonStyle())
-        .disabled(openableChild == nil)
-        .accessibilityHint(subagent.childThreadID == nil ? "Provider-managed agent" : openableChild == nil ? "" : "Opens this agent's thread")
+        .disabled(openableChild == nil && !opensTranscript)
+        .accessibilityHint(accessibilityHint)
+    }
+
+    private var accessibilityHint: String {
+        if opensTranscript { return ThreadConversationL10n.agentOpens(effectiveLocale) }
+        if subagent.childThreadID == nil { return ThreadWorkLogCopy.providerManaged(effectiveLocale) }
+        return openableChild == nil ? "" : ThreadWorkLogCopy.opensAgentThread(effectiveLocale)
     }
 
     private var dotColor: Color {
@@ -458,19 +615,17 @@ struct ThreadSubagentElapsedView: View {
     let subagents: [ThreadFeedSubagent]
 
     var body: some View {
-        if subagents.contains(where: { $0.status.isActive }) {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                label(now: context.date)
-            }
-        } else {
-            label(now: .now)
+        let isActive = subagents.contains { $0.status.isActive }
+        // A finished agent without a time takes no room in the row.
+        if isActive || Self.elapsed(subagents, now: .now) != nil {
+            ThreadSecondTicker(isRunning: isActive) { label(now: $0) }
         }
     }
 
     @ViewBuilder
     private func label(now: Date) -> some View {
         if let text = Self.elapsed(subagents, now: now) {
-            Text(text).font(.caption).monospacedDigit().foregroundStyle(palette.foregroundMuted.color)
+            Text(text).goatFont(.workLog, tabularDigits: true).foregroundStyle(palette.foregroundMuted.color)
         }
     }
 

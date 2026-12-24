@@ -91,6 +91,7 @@ pub fn require_local_thread_for_command(
         | Command::CheckpointRedo { thread_id, .. }
         | Command::ChangeThreadWorkspace { thread_id, .. }
         | Command::HandoffWorktree { thread_id, .. }
+        | Command::OffloadThread { thread_id, .. }
         | Command::ThreadPullRequest { thread_id, .. }
         | Command::LinkThreadPullRequest { thread_id, .. }
         | Command::UnlinkThreadPullRequest { thread_id, .. }
@@ -136,6 +137,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::ComputerUsePermissions { .. }
         | Command::ListComputerUseApps { .. }
         | Command::DeviceSettings { .. }
+        | Command::CloudAgent { .. }
         | Command::FleetRouting { .. }
         | Command::ListBots { .. }
         | Command::ListDesktopApps { .. }
@@ -244,6 +246,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::DeleteProject { .. }
         | Command::GetTurnItem { .. }
         | Command::HandoffWorktree { .. }
+        | Command::OffloadThread { .. }
         | Command::MarkRead { .. }
         | Command::OpenProjectFolder { .. }
         | Command::RetryThread { .. }
@@ -255,6 +258,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         Command::ClientSettingsUpdate { .. }
         | Command::RemoveMcpServer { .. }
         | Command::PatchMcpServer { .. }
+        | Command::PatchProviderAccounts { .. }
         | Command::RescanGlobalSkills { .. }
         | Command::UpdateSettings { .. }
         | Command::UpsertMcpServer { .. } => 9,
@@ -305,6 +309,11 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribeHostStatus { .. }
         | Command::SubscribeMemory { .. }
         | Command::AnswerSecretRequest { .. }
+        | Command::OpenSecretIntake { .. }
+        | Command::AnswerSecretEnvelope { .. }
+        | Command::RemoteVault { .. }
+        | Command::MachineCheck { .. }
+        | Command::SecretProviders { .. }
         | Command::ListSecrets { .. }
         | Command::CreateSecret { .. }
         | Command::RotateSecret { .. }
@@ -319,6 +328,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribeThread { .. }
         | Command::Unsubscribe { .. }
         | Command::ReadPage { .. }
+        | Command::PushSealKey { .. }
         | Command::HistoryBackfill { .. }
         | Command::FindInThread { .. }
         | Command::ResyncItem { .. }
@@ -383,6 +393,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::WorkspaceSearchContents { .. }
         | Command::SubscribeWorkspace { .. }
         | Command::Pong { .. }
+        | Command::ClientPing { .. }
         | Command::MergeBack { .. }
         | Command::HandoffTakeOver { .. }
         | Command::DesktopScreenAttach { .. }

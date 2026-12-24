@@ -36,7 +36,6 @@
     "@goat2/agent-cursor": "workspace:*",
     "@goat2/bot-face": "workspace:*",
     "@goat2/client": "workspace:*",
-    "@goat2/client-runtime": "workspace:*",
     "@goat2/contracts": "workspace:*",
     "@goat2/contracts-rs": "workspace:*",
     "@goat2/features": "workspace:*",
@@ -102,6 +101,7 @@
     "zustand": "5.1.0"
   },
   "devDependencies": {
+    "@goat2/desktop": "workspace:*",
     "@playwright/test": "catalog:",
     "@tailwindcss/postcss": "4.3.5",
     "@types/css-tree": "3.2.0",

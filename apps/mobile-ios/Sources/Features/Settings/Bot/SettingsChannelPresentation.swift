@@ -55,6 +55,12 @@ enum SettingsChannelPresentation {
         }
         return "Everyone in the workspace: \(mode)"
     }
+    /// Why the list could not be read: what the computer said, without tokens or transport details.
+    static func loadFailure(_ error: any Error) -> String {
+        let general = "The action could not be completed. Try again."
+        guard error is GoatCoreError else { return general }
+        return redact(GoatCoreError.userFacingMessage(for: error, fallback: general))
+    }
     static func slackError(_ error: String) -> String {
         switch error.trimmingCharacters(in: .whitespacesAndNewlines) {
         case "token_revoked": "Slack revoked the token. Paste a new one."

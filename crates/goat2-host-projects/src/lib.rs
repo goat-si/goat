@@ -15,6 +15,7 @@ pub use projects::*;
 pub mod sandbox;
 mod sandbox_capture;
 // H-28: Dynamic workflow OS sandbox confinement + SHA-256 TOCTOU verification + 1 MiB cap.
+pub mod workflow_access;
 pub mod workflow_sandbox;
 
 // The old in-crate paths `crate::worktree::...` and `crate::files::...` keep resolving.

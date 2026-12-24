@@ -70,12 +70,17 @@ pub fn is_trusted_proxy(cfg: &PolicyConfig, a: GoAddr) -> bool {
 
 /// `clientSourceKey` for a request from `peer`.
 pub fn client_source_key(cfg: &PolicyConfig, peer: SocketAddr, headers: &HeaderMap) -> String {
+    addr_source_key(client_addr(cfg, peer, headers))
+}
+
+/// The address behind [`client_source_key`].
+pub fn client_addr(cfg: &PolicyConfig, peer: SocketAddr, headers: &HeaderMap) -> GoAddr {
     let peer = unmap(GoAddr {
         ip: peer.ip(),
         zoned: false,
     });
     if !is_trusted_proxy(cfg, peer) {
-        return addr_source_key(peer);
+        return peer;
     }
     if cfg.trust_cf_connecting_ip {
         let cf = lossy(header(headers, "cf-connecting-ip"));
@@ -83,7 +88,7 @@ pub fn client_source_key(cfg: &PolicyConfig, peer: SocketAddr, headers: &HeaderM
         if !cf.is_empty()
             && let Some(a) = parse_addr(cf)
         {
-            return addr_source_key(a);
+            return a;
         }
     }
     let vals: Vec<String> = headers
@@ -101,14 +106,14 @@ pub fn client_source_key(cfg: &PolicyConfig, peer: SocketAddr, headers: &HeaderM
             let a = unmap(a);
             leftmost = Some(a);
             if !is_trusted_proxy(cfg, a) {
-                return addr_source_key(a);
+                return a;
             }
         }
         if let Some(a) = leftmost {
-            return addr_source_key(a);
+            return a;
         }
     }
-    addr_source_key(peer)
+    peer
 }
 
 #[cfg(test)]

@@ -3,10 +3,10 @@ import Foundation
 /// Marketing-site legal documents (lib/legal-document-url.ts). Query and hash are ignored.
 /// A trailing slash does not change the identity.
 public enum LegalDocumentURL {
-    public static let legal = URL(string: "https://goat-si.github.io/goat/legal")!
-    public static let privacy = URL(string: "https://goat-si.github.io/goat/privacy-policy")!
-    public static let terms = URL(string: "https://goat-si.github.io/goat/terms-of-service")!
-    public static let security = URL(string: "https://goat-si.github.io/goat/security-policy")!
+    public static let legal = URL(string: "https://trygoat.ai/legal/")!
+    public static let privacy = URL(string: "https://trygoat.ai/privacy-policy/")!
+    public static let terms = URL(string: "https://trygoat.ai/terms-of-service/")!
+    public static let security = URL(string: "https://trygoat.ai/security-policy/")!
 
     public static func isAllowed(_ url: URL) -> Bool {
         guard let identity = identity(of: url) else { return false }

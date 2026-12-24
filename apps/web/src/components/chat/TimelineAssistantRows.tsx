@@ -5,7 +5,7 @@ import { type RunId, type ThreadId, type TurnItemId } from "@goat2/contracts";
 import {
   assistantReplyStatusBadge,
   canForkProjectedAssistantItem,
-} from "@goat2/client-runtime/state/thread-workflows";
+} from "@goat2/client/runtime/state/threadWorkflows";
 import { memo, use, useState } from "react";
 import {
   isFileAttachment,

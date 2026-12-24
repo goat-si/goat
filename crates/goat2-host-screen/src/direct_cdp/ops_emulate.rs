@@ -1,6 +1,7 @@
 //! emulate (parity with the retired Node helper's tabExtraActions.ts) and pdf (the desktop's printPdf
 //! contract: refused when the page shows a secret or embeds a frame from another origin).
 
+use super::dynamic_secrets::{DynamicSecretRedactor, DynamicSecrets};
 use super::outcome::{dispatched_ok, lost_channel, ok_value, refused};
 use super::tab::{DEFAULT_VIEWPORT, OpError, TabHandle};
 use serde_json::{Map, Value, json};
@@ -238,7 +239,25 @@ fn has_foreign_frame(tree: &Value) -> bool {
     walk(tree, &top, &origin)
 }
 
-fn holds_secret(text: &str, known: &[String]) -> bool {
+/// What the printed text is checked against. Field values under four characters are left out: they are
+/// everyday words and digits, and one of them on a page would refuse every print.
+struct PrintSecrets {
+    values: Vec<String>,
+    redactor: Option<DynamicSecretRedactor>,
+}
+
+impl PrintSecrets {
+    fn new(known: DynamicSecrets) -> Self {
+        let mut known = known;
+        known.sensitive_values.retain(|v| v.chars().count() >= 4);
+        Self {
+            redactor: DynamicSecretRedactor::strict(&known),
+            values: known.sensitive_values,
+        }
+    }
+}
+
+fn holds_secret(text: &str, known: &PrintSecrets) -> bool {
     // Checked strings are joined by newlines; text rendered side by side from separate nodes is
     // checked joined with a space and with nothing between the parts too.
     [
@@ -250,12 +269,11 @@ fn holds_secret(text: &str, known: &[String]) -> bool {
     .any(|joined| holds_secret_in(joined, known))
 }
 
-fn holds_secret_in(text: &str, known: &[String]) -> bool {
+fn holds_secret_in(text: &str, known: &PrintSecrets) -> bool {
     super::redact::redact_observed_text(text) != text
         || super::redact::contains_luhn_card_number(text)
-        || known
-            .iter()
-            .any(|k| k.chars().count() >= 4 && text.contains(k.as_str()))
+        || known.values.iter().any(|k| text.contains(k.as_str()))
+        || known.redactor.as_ref().is_some_and(|r| r.contains(text))
 }
 
 async fn pdf(handle: &TabHandle, request: &Map<String, Value>) -> Value {
@@ -359,6 +377,7 @@ async fn checked_print(
     let Some(known) = super::ops::known_secrets(handle).await else {
         return refused("unavailable");
     };
+    let known = PrintSecrets::new(known);
     // Each stream on its own (printed text in document order, attribute text, generated content),
     // then everything together: an attribute or another stream never splits what prints.
     let all = [

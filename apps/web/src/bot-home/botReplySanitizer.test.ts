@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { projectGoat2Thread } from "../timeline/projectThread.ts";
+import { projectGoat2Thread } from "../timeline/testing/projectGoat2Thread.ts";
 import {
   couldBeSuppressedBotAssistantReplyPrefix,
   isSuppressedBotAssistantReply,

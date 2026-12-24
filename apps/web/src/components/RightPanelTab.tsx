@@ -10,11 +10,11 @@ import { GalleryIcon } from "../media-gen/GalleryIcon.tsx";
 import { scopeProjectRef } from "@goat2/client/scoped-refs";
 import { ProjectId, type SourceControlProviderKind } from "@goat2/contracts";
 import { pullRequestTabReference } from "./pullRequestTabReference";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { useProject, useServerConfig, useThreadShells } from "~/state/entities";
 import { visibleThreadPullRequests } from "../forge/visibleThreadPullRequests";
 import { isImeComposingEvent, type ImeKeyEventLike } from "../ui-state/ime.ts";
-import { threadPullRequestKeysEqual } from "@goat2/client-runtime/thread-pull-requests";
+import { threadPullRequestKeysEqual } from "@goat2/client/runtime/threadPullRequests";
 import type {
   EnvironmentId,
   PreviewSessionSnapshot,

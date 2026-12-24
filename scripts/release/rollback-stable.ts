@@ -35,6 +35,7 @@ import {
   type RemoteReleaseAssetInfo,
   type RemoteReleaseRecord,
 } from "./promotion-ladder.ts";
+import { downloadReleaseFiles } from "./promotion-verify.ts";
 import { compareSemverVersions, createGitHubReleasesClient } from "./publish-release.ts";
 import { normalizeEd25519PublicKeyPem, verifyEd25519Base64, type ReleaseManifest, type UpdateFeedManifest } from "./release-types.ts";
 
@@ -318,10 +319,10 @@ export async function planStableRollback(
     throw new RollbackError(`Prior-known-good release "${targetTag}" is a prerelease; Stable rollback requires a published Stable PKG.`);
   }
 
-  const pkgFiles = new Map<string, Uint8Array>();
-  for (const asset of pkgRelease.assets) {
-    pkgFiles.set(asset.name, await ports.downloadReleaseAsset(pkgRelease.id, asset.name));
-  }
+  const { files: pkgFiles, patchDigests } = await downloadReleaseFiles(
+    pkgRelease.assets.map((asset) => asset.name),
+    (name) => ports.downloadReleaseAsset(pkgRelease.id, name),
+  );
 
   const pkgHasMldsa65 = pkgFiles.has(SHA256SUMS_MLDSA65_SIG_FILE);
   if (brokenHasMldsa65 && !pkgHasMldsa65) {
@@ -346,6 +347,7 @@ export async function planStableRollback(
     expectedChannel: "stable",
     expectedVersion: pkgVersion,
     files: pkgFiles,
+    patchDigests,
     trustedPublicKeyPem: input.trustedPublicKeyPem,
     trustedMldsa65PublicKeyPem: input.trustedMldsa65PublicKeyPem,
     requireMldsa65: brokenHasMldsa65,

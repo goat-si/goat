@@ -14,6 +14,7 @@ import { effectiveWritableThreadCwd } from "../host/threadCwd.ts";
 import type { ScopedThreadRef, ThreadId, ResolvedKeybindingsConfig } from "@goat2/contracts";
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { useWindowListener } from "../hooks/useGlobalListener.ts";
 import type { TerminalSummary } from "../host/wire.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import ThreadTerminalDrawer from "./ThreadTerminalDrawer";
@@ -54,6 +55,12 @@ interface Props {
   onAddTerminalContext: (selection: TerminalContextSelection) => void;
 }
 
+/** `owner` keeps the host watch of `terminalIds` while mounted; the same ids in a new array keep it without a new watch. */
+function useKeptTerminals(registry: ReturnType<typeof useThreadTerminals>["registry"], owner: string, terminalIds: ReadonlyArray<string>) {
+  const keptKey = terminalIds.join("\0");
+  useLayoutEffect(() => registry?.keep(owner, keptKey === "" ? [] : keptKey.split("\0")), [registry, owner, keptKey]);
+}
+
 const currentLayout = (threadRef: ScopedThreadRef) =>
   selectThreadTerminalUiState(useTerminalUiStateStore.getState().terminalUiStateByThreadKey, threadRef);
 
@@ -61,7 +68,7 @@ const currentLayout = (threadRef: ScopedThreadRef) =>
 function useTerminalChords(owner: TerminalFocusOwner, enabled: boolean, keybindings: ResolvedKeybindingsConfig, actions: {
   split: (direction: "horizontal" | "vertical") => void; create: () => void; close: () => void;
 }) {
-  const handle = useEffectEvent((event: KeyboardEvent) => {
+  useWindowListener("keydown", (event) => {
     if (event.repeat || isImeComposingEvent(event) || getTerminalFocusOwner() !== owner) return;
     // A Space terminal pane (MUX-3): the multiplexer splits it into a new pane and Cmd+W detaches the pane. A chat
     // pane's own drawer keeps v1's chords.
@@ -73,13 +80,7 @@ function useTerminalChords(owner: TerminalFocusOwner, enabled: boolean, keybindi
     else if (isTerminalCloseShortcut(event, keybindings, options)) actions.close();
     else return;
     event.preventDefault();
-  });
-  useEffect(() => {
-    if (!enabled) return;
-    const onKey = (event: KeyboardEvent) => handle(event);
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [enabled]);
+  }, { capture: true, enabled });
 }
 
 export function PersistentThreadTerminalDrawer({
@@ -145,8 +146,7 @@ export function PersistentThreadTerminalDrawer({
   };
 
   // The saved layout's terminals keep their host watch while the drawer is mounted, finished ones included.
-  const keptKey = layout.terminalIds.join("\0");
-  useLayoutEffect(() => registry?.keep(owner, keptKey === "" ? [] : keptKey.split("\0")), [registry, owner, keptKey]);
+  useKeptTerminals(registry, owner, layout.terminalIds);
 
   // The server owns the IDs. Keep v1's order and split layout for the IDs it still serves, minus the ones a panel tab
   // holds, and adopt only live terminals (adoptDrawerTerminalIds). Runs for each host list, also one the registry made
@@ -269,8 +269,7 @@ export function PersistentThreadTerminalPanel({
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const owner = `panel:${surface.id}:${useId()}`;
   // The tab's terminals keep their host watch while it is mounted, finished ones included (a tab never adopts).
-  const keptKey = surface.terminalIds.join("\0");
-  useLayoutEffect(() => registry?.keep(owner, keptKey === "" ? [] : keptKey.split("\0")), [registry, owner, keptKey]);
+  useKeptTerminals(registry, owner, surface.terminalIds);
   const shownKey = visible ? terminalIds.join("\0") : "";
   useLayoutEffect(() => {
     setTerminalsVisible(threadId, owner, shownKey === "" ? [] : shownKey.split("\0"));

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b24f_retry">再試行</string>
+    <string name="b24f_retrying">再試行中…</string>
+    <string name="b24f_continue_without_setup">セットアップなしで続行</string>
+    <string name="b24f_preparation_failed">ワークスペースの準備に失敗しました</string>
+    <string name="b24f_run_failed">実行に失敗しました。</string>
+    <string name="b24f_run_interrupted">実行が中断されました</string>
+    <string name="b24f_run_stopped">実行は停止されました。</string>
+    <string name="b24f_run_no_result">実行は結果なしで終了しました。</string>
+    <string name="b24f_plan_approved">プランを承認しました。</string>
+    <string name="b24f_plan_revision_sent">修正を依頼しました。</string>
+    <string name="b24f_plan_rejected">プランを却下しました。</string>
+    <string name="b24f_calls_shown">%2$d件中%1$d件の呼び出しを表示</string>
+    <string name="b24f_step_done">完了</string>
+    <string name="b24f_step_running">実行中</string>
+    <string name="b24f_step_pending">保留中</string>
+    <string name="b24f_call_failed">失敗</string>
+    <string name="b24f_call_needs_you">確認が必要</string>
+    <string name="b24f_call_stopped">停止</string>
+    <string name="b24f_subagent_open">このエージェントの作業を開く</string>
+    <string name="b24f_subagent_task">タスク</string>
+    <string name="b24f_subagent_work">作業</string>
+    <string name="b24f_subagent_result">結果</string>
+    <string name="b24f_subagent_loading">作業を読み込み中…</string>
+    <string name="b24f_subagent_truncated">以前のステップは表示されません。</string>
+    <string name="b24f_subagent_no_steps">このエージェントの記録されたステップはコンピュータにありません。</string>
+    <string name="b24f_tool_output">ツールの出力</string>
+    <string name="b24f_tool_failed">ツールの失敗</string>
+    <string name="b24f_history_incomplete">以前の会話の一部はコンピュータに残っていません。</string>
+    <string name="b24f_draft_first">先に下書きを送信するか消去してください。</string>
+    <string name="b24f_follow_up_waits">下書きに追加しました。先に未対応の確認に回答してください。</string>
+</resources>

@@ -17,7 +17,7 @@ public struct ThreadReviewSectionKey: Sendable, Hashable {
 @Observable
 public final class ThreadReviewSelectionStore {
     public static let shared = ThreadReviewSelectionStore()
-    public static let defaultChangesSectionID = "git:branch-range"
+    public nonisolated static let defaultChangesSectionID = "git:branch-range"
 
     public private(set) var selectedSectionIDByThread: [GoatThreadRef: String] = [:]
     public private(set) var collapsedFileIDsBySection: [ThreadReviewSectionKey: Set<String>] = [:]
@@ -29,12 +29,13 @@ public final class ThreadReviewSelectionStore {
 
     /// Hydrates the Rust `DiffReadStoreHandle` for `(thread, sectionID)` so reviewed-file toggles
     /// and diff reads stay backed by Rust, reconciling any pre-viewed paths and clearing stale state.
-    public func syncDiff(_ rawDiff: String?, thread: GoatThreadRef, sectionID: String) {
+    /// Marks on files that are not loaded yet stay: only the diff's own files are reconciled.
+    public func syncDiff(_ rawDiff: String?, thread: GoatThreadRef, sectionID: String, unloadedPaths: Set<String> = []) {
         let key = ThreadReviewSectionKey(thread: thread, sectionID: sectionID)
         guard let rawDiff, !rawDiff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             diffStoresBySection[key]?.clearScope(.workingTree)
             diffStoresBySection.removeValue(forKey: key)
-            viewedFileIDsBySection.removeValue(forKey: key)
+            viewedFileIDsBySection[key] = viewedFileIDsBySection[key].map { $0.intersection(unloadedPaths) }
             return
         }
         let store = diffStoresBySection[key] ?? {
@@ -54,10 +55,12 @@ public final class ThreadReviewSelectionStore {
                 }
             }
         }
-        viewedFileIDsBySection[key] = syncedPaths
+        viewedFileIDsBySection[key] = syncedPaths.union(priorPaths.intersection(unloadedPaths))
     }
 
     private static func diffPath(from fileID: String, sectionID: String) -> String {
+        let pending = ReviewRenderableFile.pendingIDPrefix(sectionID)
+        if fileID.hasPrefix(pending) { return String(fileID.dropFirst(pending.count)) }
         let prefix = "\(sectionID):f"
         guard fileID.hasPrefix(prefix) else { return fileID }
         let afterPrefix = fileID.dropFirst(prefix.count)

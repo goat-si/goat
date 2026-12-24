@@ -75,7 +75,9 @@ impl Browser {
                     return None;
                 }
                 // The slot is held from here until the popup is registered or discarded.
-                state.adopting.insert(target_id.clone(), thread.clone());
+                state
+                    .adopting
+                    .insert(target_id.clone(), (thread.clone(), context_id.clone()));
                 let opener = opener_target.as_deref().and_then(|opener| {
                     state
                         .tabs
@@ -98,6 +100,7 @@ impl Browser {
                 Some((context, thread, tab_id, opener))
             })
         };
+        let mut unregistered = None;
         if let Some((context, thread, tab_id, opener)) = planned {
             let popup = PopupOf {
                 opener,
@@ -122,8 +125,14 @@ impl Browser {
             if adopted.is_ok() {
                 return;
             }
+            unregistered = Some(context);
         }
         self.discard_popup(&session, &target_id).await;
+        // The page may have been the last thing its context was kept for.
+        if let Some(context) = unregistered {
+            self.release_context(&context, Instant::now() + ADOPT_BUDGET)
+                .await;
+        }
     }
 
     /// Lets a popup that was not adopted run with interception on (the guard fails every request

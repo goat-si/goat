@@ -173,7 +173,8 @@ async fn explicit_shrink_crash_recovery_and_pre_joint_invalidation_cancellation(
     // Stale pre-joint intent blocks add_learner until durably cancelled.
     assert!(a.auto_has_pending_voters().await);
     assert!(a.add_learner(4, "D").await.is_err());
-    assert!(a.auto_resume_voters().await.unwrap().is_none());
+    // The Hub's pass looks at the local view first and still finds it.
+    assert!(a.auto_resume_pending_voters().await.unwrap().is_none());
     assert!(!a.auto_has_pending_voters().await);
     assert_eq!(a.metrics_view().voters, ["A", "B", "C"]);
 
@@ -222,7 +223,7 @@ async fn explicit_shrink_crash_recovery_and_pre_joint_invalidation_cancellation(
         .unwrap()
         .unwrap();
     // Simulate leader crash after joint append before acks/finish: resume recovers challenges + delta.
-    let resumed = a.auto_resume_voters().await.unwrap().unwrap();
+    let resumed = a.auto_resume_pending_voters().await.unwrap().unwrap();
     assert_eq!(
         resumed.keys().map(String::as_str).collect::<Vec<_>>(),
         ["A", "B", "D"]
@@ -330,4 +331,18 @@ async fn explicit_swap_3_to_3_requires_all_new_voter_acks_and_refuses_workers() 
     assert_eq!(a.metrics_view().learners, ["C"]);
     d.shutdown().await;
     shutdown(&network, [a, b, c]).await;
+}
+
+/// A node whose own view cannot tell (here: no record yet) does not take that for "nothing
+/// pending": it goes on to the leadership check, whose error the caller sees.
+#[tokio::test]
+async fn an_unreadable_view_is_not_taken_for_nothing_pending() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = ControlDir::open(data.path()).unwrap();
+    let network = Arc::new(Network::default());
+    let blank = network.start(&dir, 1).await;
+    assert!(!blank.auto_has_pending_voters().await);
+    let resumed = blank.auto_resume_pending_voters().await;
+    blank.shutdown().await;
+    assert!(resumed.is_err(), "{resumed:?}");
 }

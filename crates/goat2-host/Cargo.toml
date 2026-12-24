@@ -97,6 +97,7 @@ goat2-host-mcp-catalog.workspace = true
 goat2-host-ports.workspace = true
 goat2-host-core.workspace = true
 goat2-host-bot.workspace = true
+goat2-host-cloud.workspace = true
 goat2-host-control-runtime.workspace = true
 goat2-host-scheduler.workspace = true
 goat2-host-slack.workspace = true
@@ -153,6 +154,8 @@ windows-sys = { workspace = true, features = ["Win32_System_Console"] }
 windows-sys = { workspace = true, features = ["Win32_System_Diagnostics_ToolHelp"] }
 
 [dev-dependencies]
+# Seals an answer as a phone does (tests/remote_thread_view/sealed_answers.rs).
+goat2-pen-proto.workspace = true
 goat2-host-testkit.workspace = true
 goat2-host-peer = { workspace = true, features = ["test-support"] }
 goat2-host-store = { workspace = true, features = ["test-support"] }

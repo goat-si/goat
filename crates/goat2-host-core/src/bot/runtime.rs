@@ -10,8 +10,8 @@ use goat2_contracts::pool_replica::{PoolReplica, PoolReplicaAck};
 use goat2_contracts::{
     BotChatTabAction, BotId, BotProfile, BotProposal, CacheKeepWarmStatus, CommandError,
     CommandValue, EngineRef, InputId, InputSource, LogLine, ModelSelection, NotifyKind,
-    PoolBrainStatus, PoolMainBot, PoolPrimaryResult, QueuedInput, RunId, RunOutcome, ThreadCard,
-    ThreadId, ThreadKind,
+    PoolBrainStatus, PoolMainBot, PoolPrimaryResult, ProactiveAction, ProactiveStatusSnapshot,
+    QueuedInput, RunId, RunOutcome, ThreadCard, ThreadId, ThreadKind,
 };
 use goat2_host_ports::bot::fast_route::FastPick;
 
@@ -354,15 +354,12 @@ pub trait BotRuntime: Send + Sync + 'static {
         bot_id: &BotId,
         action: BotChatTabAction,
     ) -> CommandReply;
-    async fn proactive_action(
-        &self,
-        _host: &Host,
-        _action: goat2_contracts::ProactiveAction,
-    ) -> CommandReply {
-        Err(crate::api::command_error(
-            crate::api::Reason::NotAvailable,
-            "proactive bot runtime is not running",
-        ))
+    async fn proactive_action(&self, _: &Host, _: ProactiveAction) -> CommandReply {
+        use crate::api::{Reason::NotAvailable, command_error};
+        Err(command_error(NotAvailable, "proactive bot is not running"))
+    }
+    fn proactive_status(&self, _: &Host) -> Option<Arc<ProactiveStatusSnapshot>> {
+        None
     }
 
     /// The no-bot harness still exercises local freeze and drain semantics.

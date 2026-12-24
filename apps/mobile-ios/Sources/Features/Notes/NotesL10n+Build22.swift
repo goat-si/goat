@@ -3,8 +3,9 @@ import Foundation
 /// Text for saved note drafts, note files and linked threads. English matches RN `NoteRouteScreen.tsx`, `useNoteFiles.ts`
 /// and `NoteLinkedThread.tsx`.
 public extension NotesL10n {
-    private static func text(_ en: String, _ ko: String, _ locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
+    /// Text looked up by its English source.
+    private static func text(_ en: GoatL10nSourceText, _ ko: String, _ locale: Locale) -> String {
+        GoatL10n.sourceText(en, ko: ko, locale: locale)
     }
 
     // MARK: Saved drafts

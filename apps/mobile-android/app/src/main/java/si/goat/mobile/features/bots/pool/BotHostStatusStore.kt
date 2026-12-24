@@ -18,6 +18,7 @@ import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
  */
 internal object BotHostStatusStore {
     private val _statuses = MutableStateFlow<Map<String, BotHostStatus>>(emptyMap())
+    val statuses: StateFlow<Map<String, BotHostStatus>> = _statuses.asStateFlow()
     private val listener: (String, JSONObject) -> Unit = { environmentId, frame ->
         // A frame about another machine says nothing about the computer that relayed it.
         if (frame.optString("type") == "host_status" && frame.isNull("machine")) {

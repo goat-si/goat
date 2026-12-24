@@ -331,6 +331,7 @@ private fun menuItemIcon(id: String, title: String): ImageVector? = when {
     id.startsWith("project-script:") || title.startsWith("Run ") -> Icons.Rounded.PlayArrow
     id == "side-chat-open" || title == "Open side chat" -> Icons.AutoMirrored.Rounded.Chat
     id == "side-chat-back" || title == "Back to main thread" -> Icons.AutoMirrored.Rounded.ArrowBack
+    id == "open-parent" -> Icons.AutoMirrored.Rounded.ArrowBack
     id == "side-chat-archive" || title == "Archive side chat" -> Icons.Rounded.Archive
     id == "input-history" || title == "Computer use history" -> Icons.Rounded.History
     id == "bot-follow" || id == "bot-stop-following" ||

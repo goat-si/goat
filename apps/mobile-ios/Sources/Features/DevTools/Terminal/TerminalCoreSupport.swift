@@ -14,6 +14,7 @@ func terminalRuntimeConfig(userdata: UnsafeMutableRawPointer) -> ghostty_runtime
     action_cb: { _, target, action in recordHoveredTerminalLink(target: target, action: action) },
     read_clipboard_cb: { _, _, _, _, _, _ in GHOSTTY_CLIPBOARD_READ_UNSUPPORTED },
     confirm_read_clipboard_cb: { _, _, _, _ in },
+    // A program's copy (OSC 52) is taken from its output instead, with the web limits (TerminalOSC52.swift).
     write_clipboard_cb: { _, _, _, _, _ in },
     close_surface_cb: { _, _ in }
   )
@@ -34,14 +35,12 @@ private func recordHoveredTerminalLink(target: ghostty_target_s, action: ghostty
   return true
 }
 
-func installTerminalWriteCallback(surface: ghostty_surface_t, userdata: UnsafeMutableRawPointer) {
+/// The surface does not retain the sink: keep it until the surface is freed.
+func installTerminalWriteCallback(surface: ghostty_surface_t, sink: TerminalReplySink) {
   ghostty_surface_set_write_callback(surface, { userdata, data, len in
     guard let userdata, let data, len > 0 else { return }
-    let view = Unmanaged<GoatTerminalCoreView>.fromOpaque(userdata).takeUnretainedValue()
-    let bytes = Data(bytes: data, count: len)
-    guard let input = String(data: bytes, encoding: .utf8), !input.isEmpty else { return }
-    DispatchQueue.main.async { view.emitInput(input) }
-  }, userdata)
+    Unmanaged<TerminalReplySink>.fromOpaque(userdata).takeUnretainedValue().receive(Data(bytes: data, count: len))
+  }, Unmanaged.passUnretained(sink).toOpaque())
 }
 
 @MainActor enum GhosttyRuntime {

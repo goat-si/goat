@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": "start",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "The phone's number. A run takes one.",
+      "properties": {
+        "nonce": {
+          "type": "string"
+        },
+        "op": {
+          "const": "reveal",
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "runId",
+        "nonce"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "The phone or the machine's window is done with the run, whatever the person said.",
+      "properties": {
+        "op": {
+          "const": "end",
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "runId"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "MachineCheckRequest"
+}

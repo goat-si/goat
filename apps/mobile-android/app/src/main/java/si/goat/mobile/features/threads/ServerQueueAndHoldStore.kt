@@ -8,8 +8,11 @@ import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
+import si.goat.mobile.core.rpc.LiveGoatCoreClientItemParser
 import si.goat.mobile.features.threads.detail.ThreadControlCoordinator
 import si.goat.mobile.features.threads.detail.ThreadHeldInputPreview
+import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
 
 /**
  * Projected `ThreadCard.startHold` (`crates/goat2-contracts/src/card.rs:546-563,724`):
@@ -373,13 +376,7 @@ internal object ServerQueueAndHoldStore {
         return when (tag) {
             "input.accepted" -> {
                 if (inputId.isEmpty() || !ThreadControlCoordinator.isServerQueuedInputId(inputId)) return false
-                val item = OutboxMessageItem(
-                    id = inputId,
-                    threadId = scopedThreadId,
-                    text = line.optNonNull("text"),
-                    status = OutboxStatus.QUEUED,
-                    intent = mapWireIntent(line.optNonNull("mode")),
-                )
+                val item = queuedItem(line, inputId, scopedThreadId)
                 if (line.optBoolean("startsRun", false)) {
                     startingIds.add(inputId)
                     startingItems[inputId] = item
@@ -529,21 +526,36 @@ internal object ServerQueueAndHoldStore {
         }
     }
 
+    private fun queuedItem(input: JSONObject, id: String, scopedThreadId: String): OutboxMessageItem {
+        val byPerson = LiveGoatCoreClientItemParser.isHumanInputAccepted(input)
+        return OutboxMessageItem(
+            id = id,
+            threadId = scopedThreadId,
+            text = input.optNonNull("text"),
+            attachments = ThreadRequestWireParser.parseMessageAttachments(input),
+            status = OutboxStatus.QUEUED,
+            intent = mapWireIntent(input.optNonNull("mode")),
+            isInternalDelivery = !byPerson,
+            delivery = if (byPerson) null else queuedDelivery(input, id),
+        )
+    }
+
+    /** The feed item a queued child report or board wake becomes once it is delivered. */
+    private fun queuedDelivery(input: JSONObject, id: String): ThreadFeedItem? {
+        val line = JSONObject(input.toString()).put("type", "input.accepted").put("inputId", id)
+        val sender = input.optJSONObject("source") ?: input.optJSONObject("from")
+        val childId = sender?.takeIf { it.optNonNull("kind") == "child" }?.optNonNull("threadId").orEmpty()
+        if (childId.isNotEmpty() && line.optNonNull("senderThreadId").isEmpty()) line.put("senderThreadId", childId)
+        return LiveGoatCoreClientFeedParser.parseLogLine(line, 0)?.copy(id = id)
+    }
+
     private fun parseQueuedArray(arr: JSONArray, scopedThreadId: String): List<OutboxMessageItem> =
         buildList(arr.length()) {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val id = obj.optNonNull("inputId").trim().ifEmpty { obj.optNonNull("id").trim() }
                 if (id.isEmpty() || !ThreadControlCoordinator.isServerQueuedInputId(id)) continue
-                add(
-                    OutboxMessageItem(
-                        id = id,
-                        threadId = scopedThreadId,
-                        text = obj.optNonNull("text"),
-                        status = OutboxStatus.QUEUED,
-                        intent = mapWireIntent(obj.optNonNull("mode")),
-                    ),
-                )
+                add(queuedItem(obj, id, scopedThreadId))
             }
         }
 

@@ -1,6 +1,8 @@
 import "../i18n/groups/boardTab.ts";
 import { webT } from "../i18n/index";
 import { ArtifactPanelSurface } from "./ArtifactPanelSurface.tsx";
+import { AttachmentPanelSurface } from "./AttachmentPanelSurface.tsx";
+import { PanelThreadContext } from "./panelThreadContext.ts";
 import { MediaPanelSurface } from "../media-gen/MediaPanelSurface.tsx";
 import { findThreadCard } from "../host/threadIdentity.ts";
 import { withBoardSurface } from "../board/boardPanel.ts";
@@ -19,7 +21,7 @@ import type { PreviewSessionSnapshot } from "@goat2/contracts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { closeHostBrowserTabs } from "../browser/hostBrowserTabClose.ts";
-import { worktreeNotReadyReason } from "../host/threadCwd.ts";
+import { effectiveThreadCwd, worktreeNotReadyReason } from "../host/threadCwd.ts";
 import { useWebT } from "../i18n/index.ts";
 import { browserRecoveryRoute, LazyRouteBoundary, LazyRouteLoaded } from "../components/LazyRouteBoundary.tsx";
 import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
@@ -173,7 +175,7 @@ export interface V1ThreadRightPanelProps {
    * a remote thread keeps its raw (local) key. onOpenThread when absent. */
   readonly onOpenThreadKey?: ((threadKey: string) => void) | undefined;
   readonly agentsCount?: number | undefined;
-  readonly agentsSurface?: ((selectedAgentKey: string | undefined, selectionRevision: number | undefined) => ReactNode) | undefined;
+  readonly agentsSurface?: ((selectedAgentKey: string | undefined, selectionRevision: number | undefined, sourceThreadId: string | undefined) => ReactNode) | undefined;
   /** The thread's Board tab page (the lazy board, Cycle 06); visible is false while the panel is closed or closing. Absent
    * when the host cannot serve boards for this thread: the launcher then offers no Board. */
   readonly boardSurface?: ((visible: boolean) => ReactNode) | undefined;
@@ -279,6 +281,11 @@ function PresentRightPanel(
     !hasWorkspace && client && props.threadId
       ? worktreeNotReadyReason(findThreadCard(client.getSnapshot().state.cards, props.threadId))
       : null;
+  // A tab another thread opened reads that thread's folder: an agent can run in its own worktree.
+  const sourceCwd = (threadId: string | undefined) => {
+    const source = threadId !== undefined && client ? findThreadCard(client.getSnapshot().state.cards, threadId) : null;
+    return source ? effectiveThreadCwd(source) : props.cwd;
+  };
   const { port: forgePort, enabled: forgeEnabled, reconnecting, version: forgeVersion } = useForgePort(client);
   const showForge = forgeEnabled || reconnecting;
   const linkedPrScope = `${props.threadId ?? ""}\u0000${props.cwd ?? ""}`;
@@ -549,7 +556,7 @@ function PresentRightPanel(
   const unreadSurfaceIds = useSideChatUnread(sideChatTabs, open ? activeSideChat : null, props.sideChatParent?.cards ?? NO_CARDS);
   // The terminal tab runs the drawer's atom commands (write, resize) in the app registry.
   const content = activeSurface === null ? null : activeSurface.kind === "agents" ? (
-    open ? props.agentsSurface?.(activeSurface.selectedAgentKey, activeSurface.selectionRevision) ?? null : null
+    open ? props.agentsSurface?.(activeSurface.selectedAgentKey, activeSurface.selectionRevision, activeSurface.threadId) ?? null : null
   ) : activeSurface.kind === "side-chat" ? (
     props.sideChat && activeSideChat !== null
       ? (
@@ -565,6 +572,7 @@ function PresentRightPanel(
       : <UnavailableSurface surface={activeSurface} />
   ) : activeSurface.kind === "media" ? <MediaPanelSurface key={activeSurface.id} threadId={activeSurface.threadId} attachmentId={activeSurface.attachmentId} />
   : activeSurface.kind === "artifact" ? <ArtifactPanelSurface key={activeSurface.id} artifactId={activeSurface.artifactId} machine={activeSurface.machine} version={activeSurface.version} openedAt={activeSurface.openedAt} onClose={props.fullPane && state.surfaces.length === 1 ? () => { closeThreadRightPanelTab(props.threadId); } : undefined} />
+  : activeSurface.kind === "file" && activeSurface.attachment ? <AttachmentPanelSurface key={activeSurface.id} attachment={activeSurface.attachment} threadId={activeSurface.threadId ?? ref.threadId} />
   : worktreeNotice !== null &&
     (activeSurface.kind === "files" ||
       activeSurface.kind === "file" ||
@@ -636,7 +644,8 @@ function PresentRightPanel(
   ) : activeSurface.kind === "diff" && props.threadId !== null ? (
     // P3-D: the Changes tab (seam goat2/changes/V1ChangesSurface.tsx).
     <div data-right-panel="diff" className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <V1ChangesSurface threadId={props.threadId} cwd={props.cwd} visible={open} />
+      {/* A diff opened from a Side Chat reads that thread, whose runs and checkpoints the main thread does not have. */}
+      <V1ChangesSurface key={activeSurface.threadId ?? props.threadId} threadId={activeSurface.threadId ?? props.threadId} cwd={sourceCwd(activeSurface.threadId)} panelCwd={props.cwd} visible={open} />
     </div>
   ) : showForge && activeSurface.kind === "pull-requests" ? (
     // P3-G / S12: the Pull Requests list tab (gated on host forge capability).
@@ -683,6 +692,8 @@ function PresentRightPanel(
   ) : (
     <UnavailableSurface surface={activeSurface} />
   );
+  // Whatever a tab draws (a side chat, an agent's transcript, a document) opens its links in this panel.
+  const page = content === null ? null : <PanelThreadContext value={ref.threadId}>{content}</PanelThreadContext>;
   // P3-T: side chat tabs among the closed ones are archived (onCloseSideChats removes each tab once its side chat is);
   // the others close through terminalSurfaceCloses (terminal tabs close their host terminals; other kinds use v1's own
   // store closes). Without a side chat among them, closeOthers is the whole close (a single terminal tab asks first).
@@ -860,7 +871,7 @@ function PresentRightPanel(
         />
       }
     >
-      {content}
+      {page}
     </RightPanelTabs>
   );
   // v1 ChatRightPanel.tsx:19-50: inline beside the chat column, or a sheet below 980px.
@@ -873,7 +884,7 @@ function PresentRightPanel(
         data-workspace-focus-key={`panel:${ref.environmentId}:${activeSurface.id}`}
         className="flex min-h-0 min-w-0 flex-1 flex-col outline-none"
       >
-        {content}
+        {page}
       </div>
     );
   }

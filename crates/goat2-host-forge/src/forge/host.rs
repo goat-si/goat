@@ -282,6 +282,7 @@ impl ForgeHost {
 
 mod activity_harvest;
 mod config;
+mod credential_sweep;
 mod discovery;
 mod gh_cli;
 mod git_ops;
@@ -297,6 +298,7 @@ mod vcs_status;
 
 pub use activity_harvest::*;
 pub use config::*;
+pub use credential_sweep::ForgeCredentialSweep;
 pub use discovery::*;
 pub use gh_cli::*;
 pub(super) use origin::parse_origin;

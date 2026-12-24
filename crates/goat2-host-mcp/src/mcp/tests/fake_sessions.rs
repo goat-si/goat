@@ -2,6 +2,20 @@ impl_fake_host! {
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         self.dir.clone()
     }
+    fn write_tool_output(
+        &self,
+        thread: &ThreadId,
+        name: &str,
+        text: &str,
+    ) -> Option<std::path::PathBuf> {
+        let folder = self.dir.as_ref()?.join("threads").join(thread.as_str());
+        goat2_engine_api::output_cap::write_spill(&folder, name, text.as_bytes()).ok()
+    }
+    fn redact_untrusted_value(&self, value: &mut Value) {
+        if let Some(text) = value.pointer_mut("/value/live") {
+            *text = json!("[redacted]");
+        }
+    }
     fn keys(&self) -> Option<keys::KeysHandle> {
         self.keys.lock().unwrap().clone()
     }
@@ -635,6 +649,14 @@ impl_fake_host! {
         self.routes.lock().unwrap().push("bot.propose");
         SurfaceResult::ok(json!({"proposalId": "proposal"}))
     }
+    async fn bot_proactive_update(
+        &self,
+        _: &api::Caller,
+        _: api::BotProactiveUpdateArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("bot.proactive_update");
+        SurfaceResult::ok(json!({}))
+    }
     async fn bot_notes_change(&self, _: &api::Caller, _: api::BotNotesChangeArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("bot.notes_change");
         SurfaceResult::ok(json!({}))
@@ -828,6 +850,15 @@ impl_fake_host! {
             }
             "review_findings.record" => "review_findings.record",
             "review_findings.export" => "review_findings.export",
+            "cloud.capabilities" => "cloud.capabilities",
+            "cloud.preflight" => "cloud.preflight",
+            "cloud.status" => "cloud.status",
+            "cloud.start" => "cloud.start",
+            "cloud.sleep" => "cloud.sleep",
+            "cloud.wake" => "cloud.wake",
+            "cloud.keep_awake" => "cloud.keep_awake",
+            "cloud.raise_budget" => "cloud.raise_budget",
+            "cloud.stop" => "cloud.stop",
             "computer_use.request" => "computer_use.request",
             "computer_use.update" => "computer_use.update",
             "queue.list" => "queue.list",
@@ -864,6 +895,8 @@ impl_fake_host! {
             "skill.list" => "skill.list",
             "skill.set_enabled" => "skill.set_enabled",
             "secret.list" => "secret.list",
+            "secret.fetch" => "secret.fetch",
+            "secret.locate_peer_vault" => "secret.locate_peer_vault",
             "channel.list" => "channel.list",
             "channel.status" => "channel.status",
             "device.list" => "device.list",
@@ -900,6 +933,11 @@ impl_fake_host! {
             _ => return None,
         };
         self.routes.lock().unwrap().push(leaked);
+        if path == "secret.fetch"
+            && let Some(result) = self.create_result.lock().unwrap().take()
+        {
+            return Some(result);
+        }
         Some(SurfaceResult::ok(json!({})))
     }
     async fn dispatch_part5(&self, _: &api::Caller, path: &str, _: Value) -> Option<SurfaceResult> {

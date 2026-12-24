@@ -43,8 +43,8 @@ final class WaveParityExtensionTargetsTests: XCTestCase {
         let root = Self.mobileIOSRoot()
         let projectYML = try String(contentsOf: root.appendingPathComponent("project.yml"), encoding: .utf8)
 
-        // Existing Build 7 invariants must remain intact.
-        XCTAssertTrue(projectYML.contains(#"CURRENT_PROJECT_VERSION: "7""#))
+        // One build number for every target, never lower than the first native TestFlight builds.
+        XCTAssertGreaterThanOrEqual(try declaredProjectBuildNumber(in: projectYML), 7)
         XCTAssertEqual(
             projectYML.components(separatedBy: "Resources/Localizable.xcstrings").count - 1,
             4,

@@ -1,6 +1,7 @@
 //! This part's control ops, each answered in Go's shape (`{"error":...}` on failure): `login-bind`,
 //! `account-unbind`, `pending`, `account.pending`, `pending.watch`, `account.pending.watch`, `approve`,
-//! `account.approve`, `deny`, `account.deny`, `account.qr.inspect` and `account.qr.approve`.
+//! `account.approve`, `deny`, `account.deny`, `account.denied`, `account.undeny`, `account.qr.inspect` and
+//! `account.qr.approve`.
 //!
 //! Owner: lane P2-G (account), part `admission`. Ports the cases of `pen/internal/daemon/control.go:291-590` for these
 //! ops (`handleControl`'s `pending.watch`, `do`'s cases) and `pending.go:412-455` (`watchPending`).
@@ -8,8 +9,8 @@
 use std::sync::Arc;
 
 use goat2_pen_proto::control::answers::{
-    ApproveResult as ApproveReply, BindReply, DeniedReply, Pending as PendingJson, PendingReply,
-    RequestsReply,
+    ApproveResult as ApproveReply, BindReply, ClearedReply, DeniedReply, Pending as PendingJson,
+    PendingReply, RequestsReply,
 };
 use goat2_pen_proto::control::goencode::encoder_line;
 use goat2_pen_proto::control::request::Account as RequestAccount;
@@ -40,6 +41,8 @@ pub(crate) const OPS: &[&str] = &[
     "account.approve",
     "deny",
     "account.deny",
+    "account.denied",
+    "account.undeny",
     "account.qr.inspect",
     "account.qr.approve",
 ];
@@ -118,7 +121,7 @@ pub(crate) fn mesh_account(a: &RequestAccount) -> MeshAccount {
     }
 }
 
-/// `subject`, else `id` (`approve`, `account.approve`, `account.deny`).
+/// `subject`, else `id` (`approve`, `account.approve`, `account.deny`, `account.undeny`).
 fn subject_or_id(req: &Request) -> &str {
     if req.subject.is_empty() {
         &req.id
@@ -154,6 +157,14 @@ async fn serve(acct: Arc<Account>, mut call: OpCall) {
                 denied: pending_view(&p),
             })
         }),
+        "account.denied" => crate::account::local::reject_remote_self_lockout(&req).map(|()| {
+            encoder_line(&DeniedReply {
+                denied: acct.admission.pending.denied_views(now),
+            })
+        }),
+        "account.undeny" => crate::account::local::reject_remote_self_lockout(&req)
+            .and_then(|()| acct.admission.pending.undeny(subject_or_id(&req), now))
+            .map(|cleared| encoder_line(&ClearedReply { cleared })),
         "account.qr.inspect" => acct.inspect_account_qr(&req).map(|r| encoder_line(&r)),
         "account.qr.approve" => acct.approve_account_qr(&req).await.map(approve_line),
         op => Err(unknown_op_message(op)),

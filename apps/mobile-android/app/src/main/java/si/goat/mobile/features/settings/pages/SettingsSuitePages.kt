@@ -61,6 +61,8 @@ sealed interface SettingsControl {
         val destructive: Boolean = false,
         val enabled: Boolean = true,
         val effect: SettingsActionEffect = SettingsActionEffect.Mutate,
+        /** The label is a name someone gave (a thread, a computer), so it is never translated. */
+        val labelIsName: Boolean = false,
     ) : SettingsControl
 
     data class Info(
@@ -68,6 +70,9 @@ sealed interface SettingsControl {
         val label: String,
         val value: String,
         val subtitle: String? = null,
+        val labelIsName: Boolean = false,
+        /** The first part of [subtitle] when an agent or a person wrote it, so it is never translated. */
+        val quoted: String? = null,
     ) : SettingsControl
 
     data class Navigate(
@@ -82,6 +87,7 @@ sealed interface SettingsControl {
         val label: String,
         val value: Int,
         val range: IntRange,
+        val enabled: Boolean = true,
     ) : SettingsControl
 
     data class TextInput(
@@ -192,6 +198,8 @@ object SettingsControlIds {
     const val APPEARANCE_DARK_THEME = "appearance.darkTheme"
     const val APPEARANCE_BOTH_THEMES = "appearance.bothThemes"
     const val APPEARANCE_TERMINAL_SIZE_HALF = "appearance.terminalFontHalf"
+    const val APPEARANCE_HIGH_CONTRAST = "appearance.highContrast"
+    const val APPEARANCE_DIFF_COLORS = "appearance.diffColors"
     const val APPEARANCE_AGENT_RESET = "appearance.agentReset"
     const val KEYBOARD_RETURN_KEY = "keyboard.returnKey"
     const val KEYBOARD_PROMPT_SUGGESTIONS = "keyboard.promptSuggestions"
@@ -236,10 +244,12 @@ object SettingsControlIds {
     const val ACCOUNT_SIGN_OUT = "account.signOut"
     const val ACCOUNT_UNBIND = "account.unbind"
     const val ACCOUNT_DELETE = "account.delete"
+    const val ACCOUNT_DELETE_WEBSITE = "account.delete.website"
     const val STORAGE_CLEAR_ALL = "storage.clearAll"
     const val DECISIONS_SHOW_ANSWERED = "decisions.showAnswered"
     const val DECISIONS_REFRESH = "decisions.refresh"
-    const val GOAT_BOT_SESSION_ROUTING = "goatBot.sessionRouting"
+    const val GOAT_BOT_FAST_REPLIES = "goatBot.fastReplies"
+    const val GOAT_BOT_ALERTS = "goatBot.alerts"
     const val GOAT_BOT_MODEL_PICKER = "goatBot.modelPicker"
     const val GOAT_BOT_HOME_PREFIX = "goatBot.home."
     const val GOAT_BOT_BACKUP_ADD_PREFIX = "goatBot.backup.add."
@@ -256,6 +266,10 @@ object SettingsControlIds {
     const val CONNECTOR_RECONSENT_PREFIX = "connector.reconsent."
     const val CONNECTOR_OAUTH_LOGIN_PREFIX = "connector.oauth.login."
     const val CONNECTOR_BOT_SELECT_PREFIX = "connector.bot."
+    const val CONNECTOR_ALWAYS_TARGET_PREFIX = "connector.alwaysTarget."
+    const val CONNECTOR_ALWAYS_BOT_PREFIX = "connector.alwaysBot."
+    const val CONNECTOR_SIGN_OUT_PREFIX = "connector.signOut."
+    const val CONNECTOR_GRANT_REVOKE_PREFIX = "connector.grantRevoke."
     const val ARCHIVED_REFRESH = "archived.refresh"
     const val ARCHIVED_UNARCHIVE_PREFIX = "archived.unarchive."
     const val PROVIDERS_REFRESH_PREFIX = "providers.refresh."

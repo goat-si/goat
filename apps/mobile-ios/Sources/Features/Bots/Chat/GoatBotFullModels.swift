@@ -51,7 +51,7 @@ public struct GoatBotArtifactRef: Sendable, Equatable, Hashable {
     }
 
     /// RN accessibilityLabel "Open {title}" (TurnArtifactChip.tsx:22).
-    public var accessibilityLabel: String { "Open \(title)" }
+    public var accessibilityLabel: String { BotL10n.openItem(title, GoatL10n.activeLocale) }
 }
 
 // MARK: - Chat rows (client-runtime goatBot/rows.ts, GoatBotMessageParts.tsx)
@@ -63,11 +63,11 @@ public enum GoatBotRejection: Sendable, Equatable, Hashable {
     case attachmentExpired
     case other(String)
 
-    public func text(botName: String) -> String {
+    public func text(botName: String, locale: Locale = GoatL10n.activeLocale) -> String {
         switch self {
-        case .notAccepted: return "\(botName) did not accept this message"
-        case .tooLarge: return "Message is larger than 64 KB. Shorten it and send again."
-        case .attachmentExpired: return "Attachment expired. Please re-attach the file."
+        case .notAccepted: return BotL10n.chatRejectionNotAccepted(botName, locale)
+        case .tooLarge: return BotL10n.chatRejectionTooLarge(locale)
+        case .attachmentExpired: return BotL10n.chatRejectionAttachmentExpired(locale)
         case .other(let reason): return reason
         }
     }
@@ -81,13 +81,15 @@ public enum GoatBotFailureReason: Sendable, Equatable, Hashable {
     case rejected
     case unknownDelivery
 
-    public var text: String {
+    public var text: String { localizedText(locale: GoatL10n.activeLocale) }
+
+    public func localizedText(locale: Locale) -> String {
         switch self {
-        case .connection: return "Lost connection to the computer."
-        case .preparing: return "The bot is still getting ready."
-        case .provider: return "The provider is unavailable."
-        case .rejected: return "The computer rejected the message."
-        case .unknownDelivery: return "Could not confirm delivery."
+        case .connection: return BotL10n.chatFailureConnection(locale)
+        case .preparing: return BotL10n.chatFailurePreparing(locale)
+        case .provider: return BotL10n.chatFailureProvider(locale)
+        case .rejected: return BotL10n.chatFailureRejected(locale)
+        case .unknownDelivery: return BotL10n.chatFailureUnknownDelivery(locale)
         }
     }
 }
@@ -118,6 +120,12 @@ public enum GoatBotChatRowKind: Sendable, Equatable, Hashable {
     case proposal(GoatBotProposal)
     /// A page the bot made with `html.render` (GoatBotHtmlRender.tsx).
     case htmlRender(GoatBotHtmlRenderRef)
+    /// Work of the bot that ended, reported by its computer.
+    case workResult(GoatBotWorkResult)
+    /// The conversation started over here. The row id says who cleared it (SessionClearedDividerRow.tsx).
+    case sessionCleared
+    /// What another bot wrote into this chat.
+    case peer(GoatBotPeerUpdate)
 }
 
 public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
@@ -133,8 +141,12 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
     public var delivery: GoatBotDelivery
     /// Inline quick-reply choices attached to a bot question row (RN `GoatBotQuestionCard`).
     public let options: [String]
+    /// The raw words of the error this row says in a sentence.
+    public let failureDetail: String?
     /// Photos, videos and files the person sent with this message (GoatBotUserAttachments.tsx).
     public var attachments: [ThreadMessageAttachment]
+    /// The host wrote this line for work whose report is not known yet.
+    let isHostLine: Bool
 
     public init(
         id: String,
@@ -144,10 +156,13 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
         isStreaming: Bool = false,
         isProactive: Bool = false,
         isFailure: Bool = false,
+        failureDetail: String? = nil,
         delivery: GoatBotDelivery = .sent,
         options: [String] = [],
-        attachments: [ThreadMessageAttachment] = []
+        attachments: [ThreadMessageAttachment] = [],
+        isHostLine: Bool = false
     ) {
+        self.isHostLine = isHostLine
         self.id = id
         self.kind = kind
         self.text = text
@@ -155,18 +170,22 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
         self.isStreaming = isStreaming
         self.isProactive = isProactive
         self.isFailure = isFailure
+        self.failureDetail = failureDetail
         self.delivery = delivery
         self.options = options
         self.attachments = attachments
     }
 
     /// A message of only attachments carries their names as text, for search and copy; the previews replace that text.
-    var showsText: Bool { attachments.isEmpty || (!text.isEmpty && text != GoatBotPageProjection.attachmentFallbackText(attachments)) }
+    var showsText: Bool {
+        attachments.isEmpty || (!text.isEmpty && text != GoatBotPageProjection.attachmentFallbackText(attachments)
+            && text != attachments.map(\.name).joined(separator: ", "))
+    }
 
     /// What the bot said counts as unread, a page it made included (rows.ts).
     var countsAsUnread: Bool {
         if case .htmlRender = kind { return true }
-        return kind == .bot
+        return isBotMessage
     }
 
     var isPersonSide: Bool { kind == .user }
@@ -203,12 +222,15 @@ public enum GoatBotChatListItem: Identifiable, Sendable, Equatable {
     case dayStamp(id: String, at: Date)
     case unreadDivider(id: String, count: Int)
     case row(GoatBotChatRow, GoatBotGroupPosition)
+    /// Results that follow each other, under the id of the first one.
+    case workResults([GoatBotChatRow], GoatBotGroupPosition)
 
     public var id: String {
         switch self {
         case .dayStamp(let id, _): return id
         case .unreadDivider(let id, _): return id
         case .row(let row, _): return row.id
+        case .workResults(let rows, _): return rows.first?.id ?? "work-results"
         }
     }
 }
@@ -238,6 +260,8 @@ public func goatBotFeedItems(_ rows: [GoatBotChatRow], calendar: Calendar) -> [G
         let proactiveStart = row.kind == .bot && row.isProactive && !(previous.kind == .bot && previous.isProactive)
         let first = stamp
             || previous.isPersonSide != row.isPersonSide
+            || previous.kind == .sessionCleared || row.kind == .sessionCleared
+            || previous.isPeer || row.isPeer
             || !(gap <= GoatBotFeedRules.groupGap)
             || proactiveStart
         breaks.append((stamp, first))
@@ -262,7 +286,8 @@ public func goatBotChatListItems(
     unreadFirstRowID: String? = nil,
     unreadCount: Int = 0
 ) -> [GoatBotChatListItem] {
-    let base = goatBotFeedItems(rows, calendar: calendar)
+    let folded = goatBotFoldingPeerRows(rows, calendar: calendar, unreadFirstRowID: unreadCount > 0 ? unreadFirstRowID : nil)
+    let base = goatBotFeedItems(folded, calendar: calendar)
     var out: [GoatBotChatListItem] = []
     out.reserveCapacity(base.count + (unreadFirstRowID != nil && unreadCount > 0 ? 1 : 0))
     for item in base {
@@ -273,20 +298,32 @@ public func goatBotChatListItems(
             if let unreadFirstRowID, unreadCount > 0, row.id == unreadFirstRowID {
                 out.append(.unreadDivider(id: GoatBotFeedRules.unreadDividerID, count: unreadCount))
             }
-            out.append(.row(row, position))
+            // Results that follow each other are one line. A day stamp or the New line between them keeps them apart.
+            if row.workResult == nil {
+                out.append(.row(row, position))
+            } else if case .workResults(let earlier, let first) = out.last {
+                let isFirst = first == .first || first == .single, isLast = position == .last || position == .single
+                out[out.count - 1] = .workResults(earlier + [row], isFirst ? (isLast ? .single : .first) : (isLast ? .last : .middle))
+            } else {
+                out.append(.workResults([row], position))
+            }
         }
     }
     return out
 }
 
 /// RN goatBotReceiptLabel (client-runtime goatBot/labels.ts:25-46) for a sent-side caption.
-public func goatBotReceiptText(_ delivery: GoatBotDelivery, clock: GoatBotClock) -> String? {
+public func goatBotReceiptText(
+    _ delivery: GoatBotDelivery,
+    clock: GoatBotClock,
+    locale: Locale = GoatL10n.activeLocale
+) -> String? {
     switch delivery {
-    case .queued: return "Waiting to send"
-    case .sending: return "Sending…"
-    case .sent: return "Sent"
-    case .delivered: return "Delivered"
-    case .read(let at): return "Read \(clock.time(at))"
+    case .queued: return BotL10n.chatReceiptQueued(locale)
+    case .sending: return BotL10n.chatReceiptSending(locale)
+    case .sent: return BotL10n.chatReceiptSent(locale)
+    case .delivered: return BotL10n.chatReceiptDelivered(locale)
+    case .read(let at): return BotL10n.chatReceiptRead(clock.time(at), locale)
     case .waitingForConnection, .failed: return nil
     }
 }
@@ -330,9 +367,11 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
     public let id: String
     public let name: String
     public let machineName: String
-    public let isConnected: Bool
+    public internal(set) var isConnected: Bool
     /// Open chats, first is the bot's main chat (it cannot be closed).
     public let chats: [GoatBotChat]
+    /// Closed chats, the most recently closed first. Their threads are kept, so each can be reopened.
+    public let closedChats: [GoatBotChat]
     /// Host capability goatBotChatTabs.
     public let chatTabsSupported: Bool
     /// The main GOAT Bot (not a member bot); only it shows the proactive briefing.
@@ -357,6 +396,7 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
         machineID: String? = nil,
         isConnected: Bool,
         chats: [GoatBotChat],
+        closedChats: [GoatBotChat] = [],
         chatTabsSupported: Bool = true,
         isMain: Bool = false,
         acceptsAttachments: Bool = true,
@@ -371,6 +411,7 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
         self.machineID = machineID
         self.isConnected = isConnected
         self.chats = chats
+        self.closedChats = closedChats
         self.chatTabsSupported = chatTabsSupported
         self.isMain = isMain
         self.acceptsAttachments = acceptsAttachments
@@ -379,57 +420,6 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
         self.modelState = modelState
         self.isHubHosted = isHubHosted
     }
-}
-
-public enum GoatBotChatCopy {
-    /// RN unresolved roster with a retry (GoatBotRouteScreen.tsx:270-285).
-    public static let rosterSyncing = "Syncing your bots and recent activity."
-    public static let tryAgain = "Try again"
-
-    public static func localizedRosterSyncing(locale: Locale = GoatL10n.activeLocale) -> String {
-        MobileFeatureL10n.string(.botsSyncingActivity, locale: locale)
-    }
-
-    public static func localizedTryAgain(locale: Locale = GoatL10n.activeLocale) -> String {
-        MobileFeatureL10n.string(.actionTryAgain, locale: locale)
-    }
-    /// RN named member missing from the roster (GoatBotRouteScreen.tsx:272).
-    public static let botUnavailable = "This bot isn't available."
-    /// RN close confirmation (MobileBotChatSwitcher.tsx:177-181).
-    public static let closeTitle = "Close this chat?"
-    public static let closeMessage = "You can reopen it later."
-    public static let closeConfirm = "Close chat"
-    public static let cancel = "Cancel"
-    public static let sendsWhenBackOnline = "Sends when back online"
-    public static let notDelivered = "Not Delivered"
-
-    public static let addToMessage = "Add to message"
-    public static let addDisabledHint = "Opens once this chat can send messages again."
-    public static let photoLibrary = "Photo Library"
-    public static let takePhoto = "Take Photo"
-    public static let chooseFiles = "Choose Files"
-    public static let resetSession = "Reset session"
-    public static let resetBotMemory = "Reset bot memory"
-    public static let takePhotoFailed = "Could not take photo"
-    /// RN showComposerCameraRefusal, no camera (threads/composerCameraRefusal.ts:31-34).
-    public static let cameraUnavailableTitle = "Camera unavailable"
-    public static let cameraUnavailableMessage =
-        "This device has no camera to take a photo with. Choose one from your Photo Library instead."
-    public static let attachFailed = "Could not attach file"
-    public static let resetSessionFailed = "Could not reset the bot session"
-    public static let resetMemoryDone = "Bot memory reset. Active sessions will start fresh without prior memory."
-    public static let keptOnMemoryReset =
-        "Keeps bot configuration, instructions, routines, shared global memory, other bots' memory, and your chat transcript."
-
-    /// RN confirmResetMobileBotMemory (GoatBotScreen.tsx:1348-1366).
-    public static func resetMemoryTitle(_ name: String) -> String { "Reset \(name)'s memory?" }
-    public static func resetMemoryMessage(_ name: String) -> String {
-        "Wipes \(name)'s MEMORY.md, bot-scoped episodic and semantic memory records, search index entries, and live injected memory.\n\n\(keptOnMemoryReset)"
-    }
-    public static func removeAttachment(_ name: String) -> String { "Remove \(name)" }
-    public static func placeholder(_ title: String) -> String { "Message \(title)" }
-    public static func stop(_ title: String) -> String { "Stop \(title)'s current turn" }
-    public static func stopping(_ title: String) -> String { "Stopping \(title)'s current turn" }
 }
 
 // MARK: - Streaming and service data
@@ -477,15 +467,17 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
 
     public let botID: String
     public let chatID: String
-    public let rows: [GoatBotChatRow]
+    public internal(set) var rows: [GoatBotChatRow]
     public let approvals: [GoatBotApproval]
     /// Pending structured question cards projected from `request.opened` (`question`/`decision`) and `user_input_request`.
     public let questions: [GoatBotQuestionRequest]
+    /// Open requests only the person can finish: secrets, handoffs and messages held for a resend.
+    public let personRequests: [GoatBotPersonRequest]
     /// Pending bot proposals from `list_bot_proposals` (deduplicated against inline `.proposal` rows).
     public let proposals: [GoatBotProposal]
     /// Whether this phone pairing holds `orchestration:operate` to resolve proposals (`P2-3`).
     public let canResolveProposals: Bool
-    public let liveStatus: GoatBotLivePhase?
+    public internal(set) var liveStatus: GoatBotLivePhase?
     public let turnRunning: Bool
     /// The unread proactive briefing; only the main bot's main chat has one.
     public let briefing: GoatBotBriefing?
@@ -505,6 +497,11 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     public let hasUnreadAtOpen: Bool
     /// Real collapsible tool-step stretches placed above bot replies or trailing at the bottom.
     public let activityPlacement: GoatBotActivityPlacement
+    /// The run has given its answer, so the text the agent still writes is not shown.
+    public let hidesLiveReply: Bool
+    /// What workers reported up to the end of this page.
+    public let workReports: [GoatBotWorkReport]
+    public let lastRunEnd: GoatBotRunEnd?
 
     public init(
         botID: String,
@@ -524,10 +521,18 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
         activeWork: [GoatBotActiveWorkItem] = [],
         lastVisitedAt: Date? = nil,
         hasUnreadAtOpen: Bool = false,
-        activityPlacement: GoatBotActivityPlacement = .empty
+        activityPlacement: GoatBotActivityPlacement = .empty,
+        personRequests: [GoatBotPersonRequest] = [],
+        hidesLiveReply: Bool = false,
+        workReports: [GoatBotWorkReport] = [],
+        lastRunEnd: GoatBotRunEnd? = nil
     ) {
+        self.workReports = workReports
+        self.lastRunEnd = lastRunEnd
+        self.hidesLiveReply = hidesLiveReply
         self.botID = botID
         self.chatID = chatID
+        self.personRequests = personRequests
         self.rows = rows
         self.approvals = approvals
         self.questions = questions

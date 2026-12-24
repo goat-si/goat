@@ -20,22 +20,40 @@ pub mod aws_secrets_manager;
 pub mod blocked_hosts;
 /// The host's reader: `op://` to 1Password, `aws://` to AWS Secrets Manager.
 pub mod host_reader;
+/// Where the vault's master keys live: the system keyring or a configured backend.
+pub mod keyring;
+#[cfg(target_os = "linux")]
+mod keyring_linux;
+#[cfg(target_os = "macos")]
+mod keyring_macos;
+#[cfg(windows)]
+mod keyring_windows;
+mod keyring_wrapped;
 pub mod mcp_oauth_sealed;
 pub mod mcp_oauth_store;
+/// Plaintext to sealed records, and one master key to the next.
+mod migration;
 pub mod one_password;
 mod outbound_upload_archive;
 mod outbound_upload_binary;
 pub mod outbound_upload_guard;
 mod outbound_upload_zip_meta;
 pub mod passkeys;
+/// Core dumps, debuggers and swap.
+pub mod process_hardening;
 /// Project secrets: validation, process-start resolution and the per-host check (P15-PR5).
 pub mod project_env;
+/// The 1Password accounts that a person edits in Settings.
+pub mod provider_accounts;
 mod public_suffix;
 /// Reads with options (budget, profile, account, vault) and value-free reasons.
 pub mod read_options;
 /// The single redaction ruleset (crates/goat2-secret-redaction over packages/secret-redaction).
 pub mod redact;
 pub mod requests;
+/// The person's Vault items that fit a secret request.
+pub mod saved_items;
+pub mod secret_fetch;
 pub mod store;
 mod value_cache;
 pub mod vault;
@@ -46,6 +64,10 @@ pub mod vault;
 use crate as secrets;
 #[cfg(all(test, unix))]
 use goat2_host_testkit::test_self_exe;
+
+// Every platform's test binary needs the testkit's isolation (no real keyring).
+#[cfg(test)]
+use goat2_host_testkit as _;
 
 #[cfg(test)]
 mod tests;
@@ -58,10 +80,11 @@ pub use blocked_hosts::{
     evaluate_url, is_blocked_host,
 };
 pub use host_reader::{HostReferenceReader, SecretSource};
+pub use keyring::{VaultBackend, VaultMasterKey};
 pub use mcp_oauth_sealed::{
     MCP_OAUTH_SEALED_FILENAME, SealedMcpOAuthStore, open_oauth_bundle, seal_oauth_bundle,
 };
-pub use one_password::OnePasswordReader;
+pub use one_password::{OnePasswordReader, UNNAMED_PROVIDER};
 pub use outbound_upload_guard::{
     ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED, OutboundUploadFindingKind, OutboundUploadLocation,
     OutboundUploadViolation, check_outbound_upload_bytes, check_outbound_upload_file,
@@ -80,22 +103,32 @@ pub use passkeys::{
     validate_assertion_request, validate_assertion_response, validate_registration_request,
     validate_registration_response,
 };
+pub use process_hardening::{HardeningReport, harden_process};
 pub use project_env::{
     LiveSecrets, ProjectSecretCheck, ProjectSecretEnv, ProjectSecretsNotReady, SecretCheckStatus,
     check_project_secrets, resolve_project_env, validate_project_secrets,
 };
+pub use provider_accounts::{ProviderAccountList, ProviderAccounts, ProviderAccountsError};
 pub use read_options::{
     GatedReader, PROCESS_START_BUDGET, ReadBudget, ReadFailure, ReadFailureCode, ReadOptions,
     read_reference_with,
 };
 pub use requests::{
     AppLoginSecret, Clock, FillTarget, LedgerError, LedgerRequest, LoginDelivery, LoginItem,
-    ReferenceReader, SECRET_REF_TTL_MS, SecretRef, SecretRequestError, SecretRequestLedger,
-    SecretRequests, SecretValue, UseError, ZeroizingString, normalize_secret_origin,
-    read_reference, system_clock,
+    ReferenceReader, SECRET_FILE_TTL_MS, SECRET_REF_TTL_MS, SecretRef, SecretRequestError,
+    SecretRequestLedger, SecretRequests, SecretValue, UseError, ZeroizingString,
+    normalize_secret_origin, other_vault_scope, read_reference, system_clock,
+};
+pub use saved_items::{Offer, SavedItems, ThreadMayUseVault};
+pub use secret_fetch::{
+    HostResolver, ManagedSecretsVaultAdapter, SecretBinding, SecretFetchError, SecretFetchRequest,
+    SecretFetchResponse, SecretFetchVault, SystemHostResolver, fetch_secret,
 };
 pub use store::{FileSecretStore, SecretStore, StoreError};
-pub use vault::{CreateManagedSecretInput, MAX_MANAGED_SECRETS, ManagedSecretsVault, VaultError};
+pub use vault::{
+    CreateManagedSecretInput, MAX_MANAGED_SECRETS, ManagedSecretsVault, ResolveSecretError,
+    VaultError, VaultStatus,
+};
 
 /// Command input and output an engine reports are text an agent ran, and can quote a credential:
 /// a process listing shows another program's argv tokens, a curl line its Authorization header

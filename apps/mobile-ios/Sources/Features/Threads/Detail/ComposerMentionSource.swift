@@ -74,6 +74,7 @@ public enum ComposerMentionSource {
             let safeName = app.name
                 .replacingOccurrences(of: "[", with: "(")
                 .replacingOccurrences(of: "]", with: ")")
+                .replacingOccurrences(of: "`", with: "'")
             var subtitleParts: [String] = []
             if app.running {
                 subtitleParts.append(isKo ? "실행 중" : "Running")
@@ -106,19 +107,20 @@ public enum ComposerMentionSource {
         _ threads: [ThreadSummary],
         excludingThreadID: String? = nil
     ) -> [ComposerTriggerCandidate] {
+        let here = excludingThreadID.flatMap(HostScopedThreadID.environmentID(from:))
         let excludedRaw = excludingThreadID.map { ComposerRemoteThreadIDParser.parse($0).rawThreadID }
         return threads.compactMap { thread in
             let parsed = ComposerRemoteThreadIDParser.parse(thread.id)
             let rawID = parsed.rawThreadID
             guard !rawID.isEmpty, rawID != excludedRaw else { return nil }
-            let title = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            let displayTitle = title.isEmpty ? rawID : title
+            let displayTitle = GoatThreadTitle.display(thread.title)
             let project = thread.projectLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let machine = thread.machineName.trimmingCharacters(in: .whitespacesAndNewlines)
             let subtitle = [project, machine]
                 .filter { !$0.isEmpty }
                 .joined(separator: " · ")
             let safeLabel = displayTitle.replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")")
+                .replacingOccurrences(of: "`", with: "'")
             let resolvedMachineID = parsed.remoteNodeID
                 ?? (thread.machineID.isEmpty ? parsed.scopedEnvironmentID : thread.machineID)
             ComposerThreadMentionRegistry.shared.register(
@@ -127,6 +129,9 @@ public enum ComposerMentionSource {
                 machineID: resolvedMachineID,
                 machineName: machine.isEmpty ? nil : machine
             )
+            // The link names another computer itself, because the registry is empty after a restart.
+            let node = parsed.remoteNodeID ?? resolvedMachineID.flatMap { here == nil || here == $0 ? nil : $0 }
+            let target = node.map { "goat2-remote:\($0):\(rawID)" } ?? rawID
             return ComposerTriggerCandidate(
                 id: "thread:\(thread.id)",
                 kind: .thread,
@@ -134,7 +139,7 @@ public enum ComposerMentionSource {
                 subtitle: subtitle.isEmpty ? nil : subtitle,
                 symbol: "text.bubble",
                 aliases: [rawID, project, machine].filter { !$0.isEmpty },
-                action: .insert("[\(safeLabel)](goat-thread://v1/\(rawID))")
+                action: .insert("[\(safeLabel)](goat-thread://v1/\(target))")
             )
         }
     }
@@ -432,6 +437,7 @@ final class ComposerMentionSearch {
 /// Mounts `ComposerTriggerMenuView` above the capsule while an `@` trigger is active.
 struct ComposerMentionMenu: View {
     @Environment(\.locale) private var locale
+    @Environment(WorkspaceViewModel.self) private var workspace: WorkspaceViewModel?
     @Bindable var viewModel: ThreadDetailViewModel
     let skillCatalog: ComposerSkillCatalogController
     let cursorUTF16: Int
@@ -497,7 +503,7 @@ struct ComposerMentionMenu: View {
     }
 
     private var trigger: ComposerTrigger? {
-        ComposerMentionSource.mentionTrigger(text: viewModel.draftText, cursorUTF16: cursorUTF16)
+        ComposerMentionSource.mentionTrigger(text: viewModel.composerTriggerText, cursorUTF16: cursorUTF16)
     }
 
     private var effectiveComputerUnavailableReason: String? {
@@ -512,11 +518,18 @@ struct ComposerMentionMenu: View {
     var body: some View {
         Group {
             if let trigger, trigger.rangeStart != dismissedStart {
-                let allCandidates = ComposerMentionSource.capabilityCandidates(
+                let allCandidates = ComposerMentionSource.botCandidates(
+                    workspace?.bots ?? [], environmentID: viewModel.resolvedComposerEnvironmentID, excludingThreadID: viewModel.threadID
+                )
+                + ComposerMentionSource.capabilityCandidates(
                     computerUnavailableReason: effectiveComputerUnavailableReason
                 )
                 + skillCatalog.skills.filter(\.isMenuEligible).map { $0.triggerCandidate(locale: locale) }
                 + search.candidates
+                + ComposerModelMentions.candidates(
+                    query: trigger.query, models: viewModel.availableModels,
+                    accounts: viewModel.modelAvailability.environment
+                )
                 let rows = ComposerMentionSource.rows(trigger: trigger, candidates: allCandidates)
                 ComposerTriggerMenuView(
                     kind: trigger.kind,
@@ -524,12 +537,13 @@ struct ComposerMentionMenu: View {
                     emptyMessage: search.emptyMessage(for: trigger),
                     errorMessage: rows.isEmpty ? nil : search.errorMessage,
                     onSelect: { row in
-                        let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: viewModel.draftText)
+                        let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: viewModel.composerText)
                         onApply(applied.text, applied.cursorUTF16)
                     },
                     onDismiss: { dismissedStart = trigger.rangeStart },
                     onRetry: search.canRetry ? { Task { await search.retry() } } : nil
                 )
+                .environment(\.crossThreadBotAvatar, workspace?.botAvatarLoader)
                 .task(id: MentionCatalogKey(
                     environmentID: viewModel.resolvedComposerEnvironmentID,
                     workspaceRoot: viewModel.resolvedWorkspaceRoot,

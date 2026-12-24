@@ -19,8 +19,10 @@ pub mod config;
 pub mod decommission;
 pub mod group_feed;
 pub mod host_process;
+pub mod host_restart;
 pub(crate) mod lock_retry;
 pub mod offload;
+pub mod offload_fleet;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod process_identity;
 pub mod service;

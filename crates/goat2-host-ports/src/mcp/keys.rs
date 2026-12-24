@@ -738,7 +738,8 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
 /// Fail closed (R2): an existing store is used only when its folder reads back as this host
 /// made it (the exact descriptor), its database is there, and the database and SQLite side files
 /// (-wal, -shm, -journal: a leftover one holds pages SQLite reads or replays on open) are
-/// owner-only: they name no other account, and are made exact before SQLite opens them. A file
+/// owner-only: they name no other account, and are made exact before SQLite opens them (a side file
+/// may be owned by Administrators, as an elevated GOAT leaves it, #7004). A file
 /// another program holds open (a sharing or lock violation) is not recorded and is tried again on
 /// the next keyed call. Anything else (permissions changed by a backup/restore or by hand, a junction, a
 /// folder without its database) is never renamed, reset or reused: the store is unavailable,

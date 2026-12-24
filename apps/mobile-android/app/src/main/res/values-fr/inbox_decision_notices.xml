@@ -3,7 +3,7 @@
     <string name="decisions_target_notice">Depuis votre notification</string>
     <string name="decisions_target_missing">Cette demande n’est plus en attente ou son ordinateur est indisponible.</string>
     <string name="decisions_target_open_task">Ouvrir la tâche</string>
-    <string name="decisions_notice_update_machine">Mettez à jour GOAT 2 sur %1$s</string>
+    <string name="decisions_notice_update_machine">Mettez à jour GOAT2 sur %1$s</string>
     <string name="decisions_notice_machine_settings">Réglages de la machine</string>
     <string name="decisions_notice_check_again">Vérifier à nouveau</string>
     <string name="decisions_notice_unreadable">%1$s n’a pas pu lire les demandes de ce fil.</string>

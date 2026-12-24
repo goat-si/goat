@@ -208,6 +208,11 @@ impl GhCliPrDriver {
         cmd.args(args)
             .current_dir(cwd)
             .env("GH_PROMPT_DISABLED", "1")
+            // For the git that gh runs: never a repository laid out in the folder itself, which a
+            // sandboxed program can make and whose config runs commands.
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "safe.bareRepository")
+            .env("GIT_CONFIG_VALUE_0", "explicit")
             .env("NO_COLOR", "1")
             .stdin(if stdin_body.is_some() {
                 Stdio::piped()
@@ -242,8 +247,12 @@ impl GhCliPrDriver {
                 let _ = stdin.write_all(owned.as_bytes()).await;
             });
         }
-        let mut stdout = child.stdout.take().expect("piped stdout");
-        let mut stderr = child.stderr.take().expect("piped stderr");
+        let mut stdout = child.stdout.take().ok_or_else(|| {
+            GitActionError::Unavailable("Forge CLI stdout was not piped.".to_owned())
+        })?;
+        let mut stderr = child.stderr.take().ok_or_else(|| {
+            GitActionError::Unavailable("Forge CLI stderr was not piped.".to_owned())
+        })?;
         let mut read_out = tokio::spawn(async move {
             let mut buf = Vec::new();
             (&mut stdout)

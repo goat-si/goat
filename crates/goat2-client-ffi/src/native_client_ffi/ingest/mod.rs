@@ -1,7 +1,5 @@
 //! Zero-ping-pong raw frame ingress, OPT-7 coalescing, sibling SQLite sync, and `64 KiB` drain.
 
-use std::sync::atomic::Ordering;
-
 use goat2_client_core::contracts::DEFAULT_DRAIN_BATCH_BYTES;
 use goat2_client_core::pipeline::types::ParsedPipelineFrame;
 
@@ -268,22 +266,9 @@ impl MegazordInner {
             self.apply_stream_lifecycle_action(action)?;
         }
 
-        // Step 8: Persist active visible thread checkpoint into conversations.sqlite when Active.
-        // R-17B: ALWAYS route asynchronously onto `db_worker` (even when called off-Tokio from
-        // Swift GCD / Kotlin IO) so conversation SQLite locks never stall native callback threads.
-        if decision.is_visible_thread
-            && self.cache_writes_enabled.load(Ordering::Acquire)
-            && let Some(ref persist) = decision.persist_delta_text
-        {
-            let conv_gen = self.conversation_cache.generation();
-            self.db_worker.enqueue_conversation_baseline(
-                &self.self_weak,
-                persist.scope_key.clone(),
-                conv_gen,
-                persist.seq,
-                persist.payload_json.as_bytes().to_vec(),
-            );
-        }
+        // Step 8 (SN-R1): streamed text never writes the `env:thread` baseline. That row holds the whole
+        // thread page the native apps save and read back on a cold open, so only
+        // `ConversationCache::save_thread_baseline` may replace it.
 
         // Step 10: Single coalesced wake outside all locks.
         let wake = {

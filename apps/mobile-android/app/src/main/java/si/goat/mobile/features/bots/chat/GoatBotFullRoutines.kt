@@ -50,6 +50,8 @@ data class GoatBotRoutine(
     val lastError: String?,
     val workTrigger: Boolean = false,
     val recentRuns: List<GoatBotRoutineRecentRun> = emptyList(),
+    /** The host could not read this routine's run history, so [recentRuns] may miss some. */
+    val recentRunsIncomplete: Boolean = false,
 )
 
 data class GoatBotRunConfirmation(

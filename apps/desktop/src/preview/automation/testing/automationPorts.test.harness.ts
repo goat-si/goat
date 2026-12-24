@@ -1,6 +1,7 @@
 // Shared fake tab source, renderer and fixtures for the automation port tests (AutomationPorts.test.ts,
 // AutomationPortsObserve.test.ts).
 import type { DesktopPreviewTabState } from "../../previewContracts.ts";
+import type { ManagedPopupTabRecord } from "../../PopupLifecycle.ts";
 import { DispatchExpiredError, type AgentTabRef } from "../AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "../AutomationPorts.ts";
 
@@ -41,7 +42,13 @@ export function harness(
   openCommitWaitMs = 5_000,
   opts: {
     readonly now?: () => number;
-    readonly partition?: string | null | (() => string | null);
+    readonly partition?: string | null | ((id: string) => string | null);
+    /** Managed popups of any tab, read on every call. */
+    readonly popups?: () => ReadonlyArray<ManagedPopupTabRecord>;
+    readonly evaluateExpression?: Parameters<typeof createAutomationPorts>[0]["tabs"]["evaluateExpression"];
+    readonly egress?: Parameters<typeof createAutomationPorts>[0]["egress"];
+    /** Answers fillSecret; without it the build has none. */
+    readonly fillSecretField?: Parameters<typeof createAutomationPorts>[0]["tabs"]["fillSecretField"];
     readonly onOpen?: (request: { threadKey: string; tabId: string; url: string }) => void;
   } = {},
 ) {
@@ -62,6 +69,11 @@ export function harness(
   let sourcesReads = 0;
   /** The tab source's navigate waits past the caller's deadline (a busy page) and does not act. */
   let navigateExpires = false;
+  let navigateFails = false;
+  /** Runs inside the fake debugger's send; a returned promise is the command's answer. */
+  let onSend: ((method: string) => Promise<unknown> | void) | undefined;
+  /** Runs while a page helper reads which document the tab shows. */
+  let onDocRead: (() => void) | undefined;
   /** Main drops the renderer request: its deadline passed before it could be sent (Manager.rendererDeadline). */
   let rendererLate = false;
   let next = 0;
@@ -71,6 +83,7 @@ export function harness(
     openWaitMs,
     openCommitWaitMs,
     ...(opts.now ? { now: opts.now } : {}),
+    ...(opts.egress ? { egress: opts.egress } : {}),
     renderer: {
       open: (request) => {
         if (rendererLate) return false;
@@ -99,6 +112,8 @@ export function harness(
                 send: async (method, params) => {
                   sent.push([id, method, params]);
                   if (sendFails) throw new Error("detached");
+                  const answer = onSend?.(method);
+                  if (answer !== undefined) return answer;
                   if (method === "DOM.getDocument" && sendResult && typeof sendResult === "object" && !("root" in sendResult)) {
                     return { root: { nodeId: 1 } };
                   }
@@ -113,11 +128,19 @@ export function harness(
       subscribe: (listener) => (listeners.add(listener), () => listeners.delete(listener)),
       navigate: async (id, url) => {
         if (navigateExpires) throw new DispatchExpiredError();
+        if (navigateFails) throw new Error("the guest went away");
         calls.push(`navigate ${id} ${url}`);
       },
       goBack: async (id) => void calls.push(`back ${id}`),
       goForward: async (id) => void calls.push(`forward ${id}`),
-      ...("partition" in opts ? { guestPartition: () => (typeof opts.partition === "function" ? opts.partition() : opts.partition ?? null) } : {}),
+      listLiveTabs: () => [...tabs.keys()],
+      wakeGuest: async (id) => void calls.push(`wakeGuest ${id}`),
+      giveDialogsBack: (id) => void calls.push(`dialogs ${id}`),
+      restoreForPerson: (id) => void calls.push(`restore ${id}`),
+      ...(opts.popups ? { listPopups: (opener) => (opts.popups?.() ?? []).filter((popup) => opener === undefined || popup.openerTabId === opener), getPopup: (id) => opts.popups?.().find((popup) => popup.tabId === id) } : {}),
+      ...(opts.evaluateExpression ? { evaluateExpression: opts.evaluateExpression, mainFrameLoaderId: async () => { await flush(); onDocRead?.(); return "loader"; }, mainFrameHistoryEntryId: async () => 1 } : {}),
+      ...(opts.fillSecretField ? { fillSecretField: opts.fillSecretField } : {}),
+      ...("partition" in opts ? { guestPartition: (id) => (typeof opts.partition === "function" ? opts.partition(id) : opts.partition ?? null) } : {}),
     },
   });
   const set = (id: string, s: DesktopPreviewTabState) => {
@@ -157,6 +180,9 @@ export function harness(
     setSourcesThrow: (value: boolean) => (sourcesThrow = value),
     sourcesReads: () => sourcesReads,
     setNavigateExpires: (value: boolean) => (navigateExpires = value),
+    setNavigateFails: (value: boolean) => (navigateFails = value),
+    setOnSend: (value: typeof onSend) => (onSend = value),
+    setDocRead: (value: typeof onDocRead) => (onDocRead = value),
     setRendererLate: (value: boolean) => (rendererLate = value),
   };
 }

@@ -1,0 +1,143 @@
+diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
+index b5185f0..b217960 100644
+--- a/src/terminal/Screen.zig
++++ b/src/terminal/Screen.zig
+@@ -1465,8 +1465,14 @@ pub inline fn scroll(self: *Screen, behavior: Scroll) void {
+ pub inline fn scrollClear(self: *Screen) !void {
+     defer self.assertIntegrity();
+ 
+-    try self.pages.scrollClear();
++    // The scroll can leave the cursor on another page, or prune the page
++    // it was on. Style and hyperlink ids only mean something in the page
++    // that holds them, so we take them out first and add them again after.
++    const refs = self.cursorDetachRefs();
++    const result = self.pages.scrollClear();
+     self.cursorReload();
++    self.cursorAttachRefs(refs);
++    try result;
+ 
+     if (comptime build_options.kitty_graphics) {
+         // No matter what, scrolling marks our image state as dirty since
+@@ -1498,8 +1504,66 @@ pub inline fn eraseActive(
+     y: size.CellCountInt,
+ ) void {
+     defer self.assertIntegrity();
++    // See scrollClear: erasing can remove the page the cursor was on.
++    const refs = self.cursorDetachRefs();
+     self.pages.eraseActive(y);
+     self.cursorReload();
++    self.cursorAttachRefs(refs);
++}
++
++/// The cursor state that is reference counted in the cursor's page.
++const CursorRefs = struct {
++    style: ?style.Style,
++    hyperlink: ?*hyperlink.Hyperlink,
++};
++
++/// Release the cursor's references into its current page before an operation
++/// that may move the cursor to another page or free the page. The page must
++/// still be valid. Pair with cursorAttachRefs.
++fn cursorDetachRefs(self: *Screen) CursorRefs {
++    const page: *Page = &self.cursor.page_pin.node.data;
++    const refs: CursorRefs = .{
++        .style = if (self.cursor.style_id == style.default_id)
++            null
++        else
++            self.cursor.style,
++        .hyperlink = self.cursor.hyperlink,
++    };
++    if (refs.style != null) {
++        page.styles.release(page.memory, self.cursor.style_id);
++        self.cursor.style = .{};
++        self.cursor.style_id = style.default_id;
++    }
++    if (refs.hyperlink != null) {
++        page.hyperlink_set.release(page.memory, self.cursor.hyperlink_id);
++        self.cursor.hyperlink = null;
++        self.cursor.hyperlink_id = 0;
++    }
++    return refs;
++}
++
++/// Add detached references to the page the cursor is on now. If we are out
++/// of memory the cursor degrades to no style or no hyperlink, never to an id
++/// of another page.
++fn cursorAttachRefs(self: *Screen, refs: CursorRefs) void {
++    if (refs.style) |cursor_style| {
++        self.cursor.style = cursor_style;
++        self.manualStyleUpdate() catch |err| {
++            log.err("failed to update style after cursor page change err={}", .{err});
++            self.cursor.style = .{};
++            self.cursor.style_id = style.default_id;
++        };
++    }
++    if (refs.hyperlink) |link| {
++        self.startHyperlink(link.uri, switch (link.id) {
++            .explicit => |v| v,
++            .implicit => null,
++        }) catch |err| {
++            log.err("failed to update hyperlink after cursor page change err={}", .{err});
++        };
++        link.deinit(self.alloc);
++        self.alloc.destroy(link);
++    }
+ }
+ 
+ // Clear the region specified by tl and bl, inclusive. Cleared cells are
+diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
+index 3abc353..07b0603 100644
+--- a/src/terminal/Terminal.zig
++++ b/src/terminal/Terminal.zig
+@@ -11884,6 +11884,51 @@ test "Terminal: eraseDisplay complete separates scrollback" {
+     try testing.expectEqual([2]bool{ false, false }, testWrapFlags(&t, 0));
+ }
+ 
++test "Terminal: scroll clear moves the cursor hyperlink and style to the new page" {
++    const alloc = testing.allocator;
++    var t = try init(alloc, .{ .rows = 24, .cols = 80, .max_scrollback = 1_000_000 });
++    defer t.deinit(alloc);
++    const screen = t.screens.active;
++
++    // Fill the first page so the scroll clear has to continue on a new one.
++    const page_rows = screen.pages.pages.first.?.data.capacity.rows;
++    for (0..page_rows - 1) |_| {
++        try t.print('x');
++        t.carriageReturn();
++        try t.linefeed();
++    }
++    try testing.expect(screen.pages.pages.first == screen.pages.pages.last);
++
++    // Several links, so a stale id would name another link or none.
++    try screen.startHyperlink("https://example.com/other", "other");
++    try t.print('o');
++    try screen.startHyperlink("https://example.com/kept", "kept");
++    try t.setAttribute(.{ .bold = {} });
++    try t.print('k');
++    const old_node = screen.cursor.page_pin.node;
++
++    t.eraseDisplay(.scroll_complete, false);
++    try testing.expect(screen.cursor.page_pin.node != old_node);
++
++    const page = &screen.cursor.page_pin.node.data;
++    const id = screen.cursor.hyperlink_id;
++    try testing.expect(id != 0);
++    try testing.expectEqual(@as(usize, 1), page.hyperlink_set.count());
++    try testing.expectEqualStrings(
++        "https://example.com/kept",
++        page.hyperlink_set.get(page.memory, id).uri.slice(page.memory),
++    );
++    try testing.expectEqual(
++        @as(usize, 1),
++        page.styles.refCount(page.memory, screen.cursor.style_id),
++    );
++
++    try t.print('n');
++    const cell = screen.pages.getCell(.{ .active = .{} }).?;
++    const cell_id = cell.node.data.lookupHyperlink(cell.cell).?;
++    try testing.expectEqual(id, cell_id);
++}
++
+ test "Terminal: eraseLine right preserves background sgr" {
+     const alloc = testing.allocator;
+     var t = try init(alloc, .{ .rows = 5, .cols = 5 });

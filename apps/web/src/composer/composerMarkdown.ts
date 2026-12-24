@@ -19,7 +19,7 @@ import {
   type TabChipAttrs,
 } from "./composerChipNodes.tsx";
 import { unescapeReadableLinkLabel } from "./composerChipLinks.ts";
-import { matchTabRecordForMarkdownLink } from "./composerContextRecords.ts";
+import { matchTabRecordForMarkdownLink, threadRecordBotId } from "./composerContextRecords.ts";
 import { scanInlineChips } from "./composerMarkdownLinear.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 
@@ -104,21 +104,6 @@ export function resolveComposerEnterSubmission(input: {
     return null;
   }
   return { alternateModifier: false };
-}
-
-/**
- * Decides whether an Enter keydown inside the composer should submit the prompt or insert a newline.
- * Honors ClientSettings["sendShortcut"] ("enter" | "mod-enter-multiline" | "mod-enter") and guards IME composition.
- * Adapted from GOAT v1 apps/web/src/composer-logic.ts:51-93.
- */
-export function shouldSubmitComposerOnEnter(input: {
-  readonly event: ComposerEnterEventLike;
-  readonly sendShortcut: ComposerSendShortcut | undefined;
-  readonly prompt: string;
-  readonly macPlatform: boolean;
-  readonly inMultilineBlock?: boolean;
-}): boolean {
-  return resolveComposerEnterSubmission({ ...input, isRunning: false }) !== null;
 }
 
 const MARK_ORDER = ["strike", "bold", "italic", "code"] as const;
@@ -325,6 +310,15 @@ function tryChipFromMarkdownLink(
     return {
       type: "composer-capability",
       attrs: createCapabilityChipAttrs("phone"),
+    };
+  }
+  // Bot chip: [Bot: <name>](thread:<session thread id>)
+  if (href.startsWith("thread:") && /^Bot:\s+/.test(rawLabel) && href.length > "thread:".length) {
+    const threadId = safeDecodeURIComponent(href.slice("thread:".length));
+    const saved = tabRecords?.find((record) => record.kind === "thread" && record.threadId === threadId);
+    return {
+      type: "composer-bot",
+      attrs: { botId: threadRecordBotId(saved) ?? "", threadId, name: unescapeReadableLinkLabel(rawLabel.replace(/^Bot:\s+/, "")), source: fullMatch },
     };
   }
   // Thread chip: [Thread: <title>](thread:<id>) or [Thread: <title>](thread:<host>:<id>)

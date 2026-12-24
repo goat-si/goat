@@ -46,7 +46,10 @@ fn parses_all_subcommands_cleanly() {
     );
     assert_eq!(
         parse_slice(&["provider", "list"]).unwrap().command,
-        CliCommand::ProviderList
+        CliCommand::Provider(super::args::ProviderCommand::List {
+            host: None,
+            all_hosts: false,
+        })
     );
     assert_eq!(
         parse_slice(&["provider", "enable", "codex"])
@@ -2894,11 +2897,13 @@ fn sample_task_record(
         creator_model_selection: None,
         creator_runtime_mode: None,
         creator_cwd: None,
+        creator_project_id: None,
         gate_script: None,
         gate_timeout_ms: None,
         timing: Default::default(),
         created_at_ms: 1_700_000_000_000,
         updated_at_ms: 1_700_000_000_000,
+        expires_at_ms: None,
     }
 }
 
@@ -3734,4 +3739,28 @@ fn join_qr_without_a_terminal_names_no_command_to_get_the_code() {
         decoded,
         json!({"status": "ok", "state": "pending_approval", "shownOnTerminal": false})
     );
+}
+
+#[test]
+fn host_restart_takes_only_force() {
+    let command = |args: &[&str]| parse_slice(args).map(|parsed| parsed.command);
+    assert_eq!(
+        command(&["host", "restart"]),
+        Ok(CliCommand::HostRestart { force: false })
+    );
+    assert_eq!(
+        command(&["host", "restart", "--force", "--json"]),
+        Ok(CliCommand::HostRestart { force: true })
+    );
+    for bad in [
+        &["host"][..],
+        &["host", "stop"],
+        &["host", "restart", "--now"],
+    ] {
+        assert_eq!(
+            command(bad).unwrap_err().code,
+            "invalid_arguments",
+            "{bad:?}"
+        );
+    }
 }

@@ -111,6 +111,8 @@ pub fn deadline_for(method: &str) -> Option<Duration> {
         | "thread/unsubscribe"
         | "thread/goal/set"
         | "thread/goal/clear"
+        | "thread/memoryMode/set"
+        | "thread/delete"
         | "thread/settings/update"
         | "thread/compact/start"
         | "thread/realtime/start"

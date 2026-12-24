@@ -254,6 +254,61 @@ fn a_dry_run_counts_and_a_stopped_pass_leaves_the_rest() {
     );
 }
 
+/// After a host start every finished thread used to be a candidate again, ahead of newer ones, and
+/// used up the tick's thread limit: a host that restarts often never reached a thread that still
+/// needed packing.
+#[test]
+fn finished_threads_do_not_keep_a_tick_from_new_work_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        for n in 0..COLD_TICK_MAX_THREADS + 5 {
+            fill(&store, &ThreadId::new(format!("done-{n:02}")), 1, false);
+        }
+        let first = run_cold_pass(
+            &store,
+            &now_policy(),
+            ColdPassLimits::unbounded(),
+            false,
+            &mut ColdBackoff::default(),
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(first.remaining, 0, "{first:?}");
+        assert_eq!(loose_blobs(dir.path(), "done-00"), 0);
+    }
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    // Finished threads are remembered across starts: none is a candidate again until it changes.
+    assert!(store.cold_candidates(&now_policy()).is_empty());
+    // The limit holds without that memory as well (a lost or older file).
+    drop(store);
+    std::fs::remove_file(dir.path().join("cold-threads-v1.jsonl")).unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    assert_eq!(
+        store.cold_candidates(&now_policy()).len(),
+        COLD_TICK_MAX_THREADS + 5
+    );
+    fill(&store, &ThreadId::new("z-new"), 1, false);
+    assert_eq!(loose_blobs(dir.path(), "z-new"), 4);
+
+    // No deadline: only the thread limit is under test, not the speed of this machine.
+    let limits = ColdPassLimits {
+        max_threads: COLD_TICK_MAX_THREADS,
+        deadline: None,
+    };
+    let totals = run_cold_pass(
+        &store,
+        &now_policy(),
+        limits,
+        false,
+        &mut ColdBackoff::default(),
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(loose_blobs(dir.path(), "z-new"), 0, "{totals:?}");
+    assert_eq!(totals.remaining, 0, "{totals:?}");
+}
+
 /// [LaneAStore] whose cold storage fails for thread "bad".
 struct FailingCold {
     inner: LaneAStore,
@@ -332,6 +387,28 @@ impl ThreadStore for FailingCold {
     }
 }
 
+/// A new thread under a finished one's id, at the same head, is not finished, also after a restart.
+#[test]
+fn a_thread_that_takes_a_finished_ones_id_is_compacted() {
+    for restart in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _) = LaneAStore::open(dir.path()).unwrap();
+        let id = ThreadId::new("t");
+        fill(&store, &id, 1, false);
+        let head = store.card(&id).unwrap().applied_seq;
+        ThreadStore::compact_cold_thread(&store, &id, &now_policy()).unwrap();
+        assert!(store.cold_candidates(&now_policy()).is_empty());
+        store.delete(&id).unwrap();
+        fill(&store, &id, 1, false);
+        assert_eq!(store.card(&id).unwrap().applied_seq, head);
+        if restart {
+            drop(store);
+            store = LaneAStore::open(dir.path()).unwrap().0;
+        }
+        assert_eq!(store.cold_candidates(&now_policy()), [id]);
+    }
+}
+
 #[test]
 fn a_failing_thread_is_held_back_and_not_retried_each_tick() {
     let dir = tempfile::tempdir().unwrap();
@@ -370,20 +447,25 @@ async fn the_background_loop_packs_on_a_quiet_tick_and_ends_when_the_host_is_gon
     fill(&*store, &ThreadId::new("idle"), 3, false);
     fill(&*store, &ThreadId::new("busy"), 1, true);
     // Each gate answer in turn: busy, quiet, then the host is gone.
-    let answers = Arc::new(Mutex::new(vec![None, Some(false), Some(true)]));
+    let answers = Arc::new(Mutex::new(vec![
+        None,
+        Some(ColdHold::Clear),
+        Some(ColdHold::Always),
+    ]));
     let asked = Arc::new(AtomicUsize::new(0));
     let gate = {
         let (store, answers, asked) = (store.clone(), answers.clone(), asked.clone());
         move || {
             asked.fetch_add(1, Ordering::SeqCst);
-            let busy = answers.lock().unwrap().pop().flatten()?;
-            Some((store.clone(), busy))
+            let hold = answers.lock().unwrap().pop().flatten()?;
+            Some((store.clone(), hold))
         }
     };
     let task = super::cold_loop::spawn_cold_maintenance_with(
         Duration::from_millis(20),
         now_policy(),
         gate,
+        |_| {},
     );
     tokio::time::timeout(Duration::from_secs(30), task)
         .await
@@ -394,6 +476,45 @@ async fn the_background_loop_packs_on_a_quiet_tick_and_ends_when_the_host_is_gon
     assert_eq!(loose_blobs(dir.path(), "busy"), 5);
 }
 
+/// Runs the loop on one idle thread with the same gate answer `ticks` times, then ends it.
+/// Returns the thread's loose files afterwards (12: never packed).
+async fn loose_after_held_ticks(hold: ColdHold, ticks: u32) -> usize {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let store: Arc<dyn ThreadStore> = Arc::new(store);
+    fill(&*store, &ThreadId::new("idle"), 3, false);
+    let mut asked = 0;
+    let gate = move || {
+        asked += 1;
+        (asked <= ticks).then(|| (store.clone(), hold))
+    };
+    let every = Duration::from_millis(5);
+    let task = super::cold_loop::spawn_cold_maintenance_with(every, now_policy(), gate, |_| {});
+    tokio::time::timeout(Duration::from_secs(30), task)
+        .await
+        .expect("the loop ends once the gate answers None")
+        .unwrap();
+    loose_blobs(dir.path(), "idle")
+}
+
+/// A hub that is always over the load threshold still compacts, once an hour; a machine out of
+/// memory never does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn load_holds_a_bounded_number_of_ticks_and_critical_pressure_holds_all() {
+    let limit = COLD_MAX_HELD_TICKS;
+    assert_eq!(loose_after_held_ticks(ColdHold::Bounded, limit).await, 12);
+    assert_eq!(
+        loose_after_held_ticks(ColdHold::Bounded, limit + 1).await,
+        0
+    );
+    assert_eq!(
+        loose_after_held_ticks(ColdHold::Always, limit * 3).await,
+        12
+    );
+    // A low disk outweighs load at once.
+    assert_eq!(loose_after_held_ticks(ColdHold::Urgent, 1).await, 0);
+}
+
 #[test]
 fn only_resource_pressure_holds_a_tick() {
     use goat2_host_kit::pressure::{Level, Reason, Signal};
@@ -402,16 +523,31 @@ fn only_resource_pressure_holds_a_tick() {
         level,
         message: String::new(),
     };
-    assert!(!cold_tick_held_by(&[]));
-    assert!(!cold_tick_held_by(&[reason(Signal::Disk, Level::Critical)]));
-    assert!(cold_tick_held_by(&[reason(
-        Signal::Memory,
-        Level::Elevated
-    )]));
-    assert!(cold_tick_held_by(&[
-        reason(Signal::Disk, Level::Critical),
-        reason(Signal::Cpu, Level::Critical)
-    ]));
+    let held = |reasons: &[Reason]| cold_tick_held_by(reasons);
+    assert_eq!(held(&[]), ColdHold::Clear);
+    assert_eq!(
+        held(&[reason(Signal::Disk, Level::Critical)]),
+        ColdHold::Urgent
+    );
+    assert_eq!(
+        held(&[reason(Signal::Load, Level::Elevated)]),
+        ColdHold::Bounded
+    );
+    assert_eq!(
+        held(&[
+            reason(Signal::Disk, Level::Critical),
+            reason(Signal::Cpu, Level::Critical)
+        ]),
+        ColdHold::Urgent
+    );
+    for signal in [Signal::Memory, Signal::Thermal, Signal::EventLoop] {
+        for level in [Level::Elevated, Level::Critical] {
+            assert_eq!(
+                held(&[reason(Signal::Load, Level::Elevated), reason(signal, level)]),
+                ColdHold::Always
+            );
+        }
+    }
 }
 
 #[test]

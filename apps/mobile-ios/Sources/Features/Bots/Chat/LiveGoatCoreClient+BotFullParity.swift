@@ -67,6 +67,7 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
             let machines = botSettingsMachineSnapshot()
             guard machines.records[home] != nil, machines.statuses[home] != .online else { return state }
             state.isHomeOffline = true
+            state.isHomeConnecting = machines.statuses[home] == .connecting
             state.homeMove = homeMove(from: home, machines: machines)
             return state
         }
@@ -76,12 +77,18 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
             state.pool = brain
             state.machines = parityMachines(environmentID: host)
         }
+        if isMain, chatID == target.sessionThreadID { state.briefing = pushedBriefing(environmentID: host, rawBotID: target.rawBotID) }
         state.canEditMember = !isMain && target.remoteMachine == nil
             && frames.botSettings.snapshot(for: host).canOperate(connected: true)
         state.childApprovals = childApprovals(chatID: chatID, target: target)
         state.isQueueHeld = isQueueHeld(chatID: chatID, target: target)
+        let turn = frames.botSettings.botTurns.turn(environmentID: host, threadID: chatID)
+        state.runStop = turn.stop
+        state.collectsFollowUps = turn.collectsFollowUps
         state.unavailableModel = await unavailableModel(target)
         state.canSendDrafts = frames.botSettings.snapshot(for: host).canWriteSettings(connected: true)
+        state.offersBoard = !target.sessionThreadID.isEmpty
+            && frames.botSettings.botWork.offersBoards(environmentID: host, isRelayed: target.remoteMachine != nil)
         return state
     }
 
@@ -105,6 +112,7 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
         machines.order.first { id in
             let snapshot = frames.botSettings.snapshot(for: id)
             return id != home && machines.statuses[id] == .online && snapshot.poolBrainSupported && snapshot.canWriteSettings(connected: true)
+                && frames.botSettings.botWork.poolBrain(environmentID: id)?.isAutomaticHub != true
         }.map { GoatBotHomeMove(environmentID: $0, label: botSettingsDisplayName(for: $0, record: machines.records[$0])) }
     }
 
@@ -118,7 +126,7 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
         return waiting.compactMap { item in
             guard let thread = threads[item.threadID], HostScopedThreadID.rawThreadID(from: thread.id) != chatID else { return nil }
             guard lineage.isStarted(thread, by: [chatID]), seen.insert(item.id).inserted else { return nil }
-            return GoatBotChildApproval(item: item, title: thread.title)
+            return GoatBotChildApproval(item: item, title: BotL10n.threadTitle(thread.title, GoatL10n.activeLocale))
         }
     }
 
@@ -193,6 +201,7 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
         let action: InboxDecisionAction = switch decision {
         case .accept: .approve
         case .acceptForSession: .approveForSession
+        case .acceptAlways: .approveAlways
         case .decline: .deny
         case .cancel: .cancel
         }
@@ -202,7 +211,7 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
     public func goatBotResumeQueue(botID: String, chatID: String) async throws {
         let target = try confirmedBotTarget(botID, thread: chatID)
         let host = try requireOperableBotSettingsEnvironment(
-            target.transportEnvironmentID, message: "Permission required to send queued messages."
+            target.transportEnvironmentID, message: BotL10n.sendQueuedDenied(GoatL10n.activeLocale)
         )
         var params: [String: Any] = ["threadId": chatID]
         if let machine = target.remoteMachine?.wireObject { params["machine"] = machine }
@@ -295,13 +304,18 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
             profile: GoatBotMemberProfile(wire: target.profile),
             environmentID: target.botEnvironmentID,
             machines: parityMachines(environmentID: target.transportEnvironmentID),
-            canChooseMachine: frames.botSettings.botWork.keepsWorkMachines(environmentID: target.transportEnvironmentID)
+            canChooseMachine: frames.botSettings.botWork.keepsWorkMachines(environmentID: target.transportEnvironmentID),
+            canSetFastReplies: frames.botSettings.botWork.keepsFastReplies(environmentID: target.transportEnvironmentID)
         )
     }
 
     public func goatBotSaveMember(botID: String, from saved: GoatBotMemberProfile, to edited: GoatBotMemberProfile) async throws {
         let target = try editableMember(botID)
         var params = edited.changes(from: saved)
+        if edited.fastReplies != saved.fastReplies {
+            // From the profile as it is now, so a fast model picked elsewhere since the editor opened stays.
+            params["fastRouting"] = Self.fastRouting(target.profile["fastRouting"], isOn: edited.fastReplies)
+        }
         guard !params.isEmpty else { return }
         guard (params["name"] as? String)?.isEmpty != true else {
             throw GoatCoreError.rpcFailure(message: "Bot name cannot be empty.")

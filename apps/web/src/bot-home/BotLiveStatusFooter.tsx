@@ -11,6 +11,7 @@ import type { BotRowData } from "../host/store.ts";
 import { useBotHomeCopy } from "./copy.ts";
 import { useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { prefersReducedMotion } from "~/lib/reducedMotion.ts";
 
 const noSubscribe = () => () => {};
 
@@ -95,14 +96,6 @@ export function deriveBotLiveStatus(input: BotLiveStatusInput): BotLiveStatus {
     return { kind: "thinking" };
   }
   return { kind: "quiet" };
-}
-
-function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  );
 }
 
 function TypingDots() {

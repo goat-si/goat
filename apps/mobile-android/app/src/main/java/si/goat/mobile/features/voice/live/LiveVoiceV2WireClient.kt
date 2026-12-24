@@ -25,6 +25,8 @@ sealed interface LiveVoiceWsFrame {
 }
 
 interface LiveVoiceWebSocketConnection {
+    /** False when this connection cannot bring the host's work cards, so nothing may wait for an answer on one. */
+    val showsWork: Boolean get() = true
     val incomingFrames: Flow<LiveVoiceWsFrame>
     suspend fun sendText(payload: String): Boolean
     suspend fun sendAudio(pcm16Bytes: ByteArray): Boolean
@@ -155,6 +157,9 @@ object LiveVoiceV2Codec {
         val links = o.optJSONArray("links")
         val actions = o.optJSONArray("actions")
         if ((links?.length() ?: 0) > LIVE_V2_MAX_CARDS || (actions?.length() ?: 0) > LIVE_V2_MAX_CARDS) return null
+        val threads = (0 until (links?.length() ?: 0)).mapNotNull { i ->
+            links?.optJSONObject(i)?.takeIf { it.optStringOrNull("kind") == "thread" }
+        }
         return LiveV2WorkNotice(
             jobId = validId(o.optStringOrNull("jobId")) ?: return null,
             revision = optU32(o, "revision") ?: return null,
@@ -163,10 +168,8 @@ object LiveVoiceV2Codec {
             title = validText(o.optStringOrNull("title"))?.takeIf { it.isNotBlank() } ?: return null,
             activity = LiveV2Activity.fromWire(o.optStringOrNull("activity")),
             summary = summary,
-            threadLabel = (0 until (links?.length() ?: 0)).firstNotNullOfOrNull { i ->
-                links?.optJSONObject(i)?.takeIf { it.optStringOrNull("kind") == "thread" }
-                    ?.let { validText(it.optStringOrNull("label")) }?.takeIf { it.isNotBlank() }
-            },
+            threadLabel = threads.firstNotNullOfOrNull { validText(it.optStringOrNull("label"))?.takeIf(String::isNotBlank) },
+            threadId = threads.firstNotNullOfOrNull { validId(it.optStringOrNull("targetRef"))?.let(::liveVoiceThreadId) },
             requestId = optValidId(o, "requestId") { return null },
             canApprove = (0 until (actions?.length() ?: 0)).any { actions?.optStringOrNull(it) == "approve" },
         )
@@ -225,6 +228,7 @@ object LiveVoiceV2Codec {
             is LiveV2ClientControl.Decide -> "decide" to JSONObject().put("requestId", validId(control.requestId) ?: return null).put("approve", control.approve)
             is LiveV2ClientControl.CancelJob -> "cancel_job" to JSONObject().put("jobId", validId(control.jobId) ?: return null)
             is LiveV2ClientControl.Playback -> if (control.heardMs in 0L..MAX_U32) "playback" to JSONObject().put("outputGeneration", validId(control.outputGeneration) ?: return null).put("heardMs", control.heardMs) else return null
+            is LiveV2ClientControl.ProviderEvent -> "provider_event" to (encodeLiveV2ProviderEvent(control.event) ?: return null)
         }
         return JSONObject().put("sessionId", binding.sessionId).put("epoch", binding.epoch).put("scopeRevision", binding.scopeRevision)
             .put("clientEventId", clientEventId).put("kind", kind).put("args", args)

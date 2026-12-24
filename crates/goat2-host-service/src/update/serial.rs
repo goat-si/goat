@@ -54,6 +54,14 @@ pub fn admit_feed_serial(
     }
 }
 
+/// The highest serial this install accepted for `channel`, read without recording anything.
+pub fn feed_serial_floor(versions: &Path, channel: &str) -> Result<Option<u64>, String> {
+    let record_path = versions.join(FEED_SERIAL_FILE);
+    refuse_non_regular(&record_path, true)?;
+    let floor = read_record(&record_path)?.channels.get(channel).copied();
+    Ok(floor.filter(|floor| *floor > 0))
+}
+
 /// Records `serial` for `channel` when it is not below the stored floor.
 ///
 /// Equal to the floor is idempotent (the same signed feed again). Greater advances the floor.

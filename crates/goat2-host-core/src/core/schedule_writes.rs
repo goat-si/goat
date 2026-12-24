@@ -103,7 +103,9 @@ impl Host {
                         .map(|()| tasks.list_deliveries(&a.scheduled_task_id, None))
                     {
                         Ok(Ok(deliveries)) => {
-                            SurfaceResult::ok(json!({ "deliveries": deliveries }))
+                            let seen: Vec<_> =
+                                deliveries.into_iter().map(|d| d.for_agent()).collect();
+                            SurfaceResult::ok(json!({ "deliveries": seen }))
                         }
                         Ok(Err(e)) => schedule_error_to_surface(e),
                         Err(msg) => err(ErrorCode::InvalidRequest, "invalid_params", msg),
@@ -159,25 +161,15 @@ impl Host {
                     .unwrap_or_default()
                     .trim()
                     .to_owned();
-                let project = self
-                    .inner
-                    .forge
-                    .projects()
-                    .as_ref()
-                    .ok()
-                    .and_then(|p| p.get(&goat2_contracts::ProjectId::new(id.as_str()), false));
-                let Some(project) = project else {
-                    return err(
-                        ErrorCode::NotFound,
-                        "project_not_found",
-                        format!("project '{id}' not found"),
-                    );
+                let project = match self.schedule_project(&id) {
+                    Ok(project) => project,
+                    Err(refused) => return *refused,
                 };
-                let creator = (
-                    project.default_model_selection.clone(),
-                    Some(ceiling),
-                    Some(project.workspace_root.as_str().to_owned()),
-                );
+                let creator = ScheduleCreator {
+                    model_selection: project.default_model_selection,
+                    runtime_mode: Some(ceiling),
+                    ..Default::default()
+                };
                 match self.schedule_create_as(a, id, None, creator) {
                     Ok(view) => SurfaceResult::ok(view),
                     Err(e) => schedule_error_to_surface(e),
@@ -190,7 +182,7 @@ impl Host {
                     Some(refused) => refused,
                     None => {
                         self.peer_schedule_effect(&a.scheduled_task_id.clone(), async {
-                            self.schedule_update_as(a, None, ceiling, None)
+                            self.schedule_update_as(a, None, ceiling, None, false)
                         })
                         .await
                     }
@@ -202,7 +194,9 @@ impl Host {
                     Ok(()) => {
                         self.peer_schedule_effect(&a.scheduled_task_id, async {
                             let deleted = (self.inner.bot.scheduled_tasks())
-                                .delete_task_with_wakes(&a.scheduled_task_id, None);
+                                .delete_task_with_wakes(&a.scheduled_task_id, None, |task| {
+                                    allow_event_routine(task, false)
+                                });
                             self.schedule_deleted(&a.scheduled_task_id, deleted).await
                         })
                         .await
@@ -219,6 +213,22 @@ impl Host {
         }
     }
 
+    /// The project a schedule names, as registered on this machine.
+    pub fn schedule_project(
+        &self,
+        id: &str,
+    ) -> Result<goat2_contracts::Project, Box<SurfaceResult>> {
+        let projects = (self.inner.forge.projects().as_ref())
+            .map_err(|why| Box::new(crate::mcp::remote_dispatch::projects_unavailable(why)))?;
+        (projects.get(&goat2_contracts::ProjectId::new(id), false)).ok_or_else(|| {
+            Box::new(err(
+                ErrorCode::NotFound,
+                "project_not_found",
+                format!("project '{id}' not found"),
+            ))
+        })
+    }
+
     /// Stores a scheduled task of `project_id` whose runs use `creator` (model, runtime mode,
     /// folder), bound to `bound_thread_id` or a fresh thread per run: the local `schedule.create`
     /// and a full peer's ([Host::peer_schedule_write]) build the same request.
@@ -230,8 +240,7 @@ impl Host {
         creator: ScheduleCreator,
     ) -> Result<goat2_host_ports::scheduled_tasks::TaskView, crate::scheduled_tasks::ScheduleError>
     {
-        let (creator_model_selection, creator_runtime_mode, creator_cwd) = creator;
-        args.require_gate_script_mode(creator_runtime_mode.as_ref())?;
+        args.require_gate_script_mode(creator.runtime_mode.as_ref())?;
         let title = args
             .title
             .as_deref()
@@ -242,6 +251,7 @@ impl Host {
         let (schedule, webhook_secret, webhook_signature_secret_ref) =
             convert_schedule_trigger(&args.schedule);
         let webhook_routing = webhook_routing_patch(&args.schedule).and_then(|p| p.apply(None));
+        let expires_at_ms = args.expires_at_ms();
         let policy = args
             .notification_policy
             .map(convert_notification_policy)
@@ -257,12 +267,14 @@ impl Host {
             notification_policy: policy,
             webhook_secret,
             webhook_signature_secret_ref,
-            creator_model_selection,
-            creator_runtime_mode,
-            creator_cwd,
+            creator_model_selection: creator.model_selection,
+            creator_runtime_mode: creator.runtime_mode,
+            creator_cwd: creator.cwd,
+            creator_project_id: creator.project_id,
             gate_script: args.gate_script,
             gate_timeout_ms: args.gate_timeout_ms,
             webhook_routing,
+            expires_at_ms,
         };
         let thread = req.bound_thread_id.as_deref().map(ThreadId::new);
         let _ticket = self.schedule_ticket(
@@ -274,12 +286,15 @@ impl Host {
 
     /// Changes a scheduled task for a caller in `caller_mode`: the local `schedule.update` (its
     /// `project` and its thread to bind) or a full peer's (any project, nothing to bind).
+    /// `person_asked`: the person asked for it in the main bot's chat, which a routine started by a
+    /// webhook or an app event needs.
     pub fn schedule_update_as(
         &self,
         args: goat2_host_ports::mcp::schedule::ScheduleUpdateArgs,
         project: Option<String>,
         caller_mode: goat2_contracts::RuntimeMode,
         bind_to: Option<&ThreadId>,
+        person_asked: bool,
     ) -> SurfaceResult {
         // Enforce privilege ceiling before modifying prompt, schedule, binding, or enabling:
         // a restricted thread must never escalate by editing a higher-privilege task.
@@ -299,15 +314,13 @@ impl Host {
             }
             Err(e) => return schedule_error_to_surface(e),
         };
-        if project.as_ref().is_some_and(|p| &existing.project_id != p) {
-            return err(
-                ErrorCode::PermissionDenied,
-                "not_allowed",
-                format!(
-                    "scheduled task '{}' belongs to a different project",
-                    args.scheduled_task_id
-                ),
-            );
+        if let Err(e) = existing.check_caller(project.as_deref()) {
+            return schedule_error_to_surface(e);
+        }
+        if args.bind_to_current_thread == Some(true)
+            && project.as_ref().is_some_and(|p| &existing.project_id != p)
+        {
+            return bind_across_projects_refusal();
         }
         let caller_project_id = project.unwrap_or_else(|| existing.project_id.clone());
 
@@ -338,6 +351,7 @@ impl Host {
             );
         }
 
+        let expires_at_ms = args.expires_at_ms();
         let title = match args.title {
             None => None,
             Some(Some(t)) => Some(t),
@@ -396,6 +410,7 @@ impl Host {
             gate_script: args.gate_script,
             gate_timeout_ms: args.gate_timeout_ms,
             webhook_routing_patch: trigger.webhook_routing_patch,
+            expires_at_ms,
             ..Default::default()
         };
         let protected = self.bot_binding(existing.bound_thread_id.as_deref())
@@ -404,7 +419,10 @@ impl Host {
             Ok(ticket) => ticket,
             Err(error) => return schedule_error_to_surface(error),
         };
-        match self.inner.bot.scheduled_tasks().update_task(req) {
+        // The stored kind is read under the store lock: it may have changed since the caller was checked.
+        let saved = (self.inner.bot.scheduled_tasks())
+            .update_task_checked(req, |stored, _| allow_event_routine(stored, person_asked));
+        match saved {
             Ok(view) => SurfaceResult::ok(view),
             Err(e) => schedule_error_to_surface(e),
         }
@@ -434,9 +452,38 @@ impl Host {
     }
 }
 
-/// The model, runtime mode and folder a scheduled task's runs use.
-pub type ScheduleCreator = (
-    Option<goat2_contracts::ModelSelection>,
-    Option<goat2_contracts::RuntimeMode>,
-    Option<String>,
-);
+/// An agent changes or deletes a routine started by a webhook or an app event only when the person asked
+/// for it in the main bot's chat.
+pub fn allow_event_routine(
+    task: &crate::scheduled_tasks::TaskRecord,
+    person_asked: bool,
+) -> Result<(), crate::scheduled_tasks::ScheduleError> {
+    if task.schedule.is_event_driven() && !person_asked {
+        return Err(crate::scheduled_tasks::ScheduleError::PermissionDenied(
+            EVENT_ROUTINES_ARE_THE_PERSONS.to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// The refusal an agent gets, and where the person does it instead.
+pub const EVENT_ROUTINES_ARE_THE_PERSONS: &str = "Routines started by a webhook or an app event are set up by the person: in Settings > Scheduled Tasks, or by asking the main bot in its own chat.";
+
+/// A task of one project never posts into the calling thread of another, at creation or by a change.
+pub fn bind_across_projects_refusal() -> SurfaceResult {
+    err(
+        ErrorCode::InvalidRequest,
+        "invalid_params",
+        "bindToCurrentThread cannot be true when targeting another project",
+    )
+}
+
+/// What a scheduled task keeps of who makes it: the model, runtime mode and folder of its runs
+/// (no folder: the project's), and the project it is made from.
+#[derive(Default)]
+pub struct ScheduleCreator {
+    pub model_selection: Option<goat2_contracts::ModelSelection>,
+    pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
+    pub cwd: Option<String>,
+    pub project_id: Option<String>,
+}

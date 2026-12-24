@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Beta .22 lane A6: running tool rows and generated media cards (texts from RN and web translations). -->
+<resources>
+    <string name="b22_tools_view_live">Смотреть вживую</string>
+    <string name="b22_tools_open_live_view">Открыть прямую трансляцию</string>
+    <string name="b22_tools_step_running">Выполняется</string>
+    <string name="b22_tools_step_generic">Выполнить шаг браузера</string>
+    <string name="b22_tools_step_label">%1$s · %2$s</string>
+    <string name="b22_tools_step_claiming_control">Запрос управления</string>
+    <string name="b22_tools_step_clicking">Клик</string>
+    <string name="b22_tools_step_filling">Заполнение формы</string>
+    <string name="b22_tools_step_focusing">Фокус на окне</string>
+    <string name="b22_tools_step_navigating">Переход</string>
+    <string name="b22_tools_step_observing">Наблюдение</string>
+    <string name="b22_tools_step_opening_app">Открытие приложения</string>
+    <string name="b22_tools_step_pressing_key">Нажатие клавиши</string>
+    <string name="b22_tools_step_reading">Чтение</string>
+    <string name="b22_tools_step_reloading">Обновление</string>
+    <string name="b22_tools_step_scrolling">Прокрутка</string>
+    <string name="b22_tools_step_swiping">Свайп</string>
+    <string name="b22_tools_step_tapping">Касание</string>
+    <string name="b22_tools_step_typing">Ввод текста</string>
+    <string name="b22_tools_step_waiting">Ожидание</string>
+    <string name="b22_tools_media_failed">Ошибка генерации</string>
+    <string name="b22_tools_media_interrupted">Генерация прервана</string>
+    <string name="b22_tools_media_generating_video">Генерация видео…</string>
+    <string name="b22_tools_media_editing_image">Редактирование изображения…</string>
+    <string name="b22_tools_media_generating_image">Генерация изображения…</string>
+    <string name="b22_tools_media_generated_video">Сгенерированное видео</string>
+    <string name="b22_tools_media_edited_image">Отредактированное изображение</string>
+    <string name="b22_tools_media_generated_image">Сгенерированное изображение</string>
+    <string name="b22_tools_media_ref_one">Референсов: 1</string>
+    <string name="b22_tools_media_refs">Референсов: %1$d</string>
+    <string name="b22_tools_media_keyframe_one">Ключевых кадров: 1</string>
+    <string name="b22_tools_media_keyframes">Ключевых кадров: %1$d</string>
+    <string name="b22_tools_media_audio">Аудио</string>
+    <string name="b22_tools_media_alpha">Альфа</string>
+    <string name="b22_tools_media_loading">Загрузка изображения…</string>
+    <string name="b22_tools_media_unavailable">Предпросмотр недоступен</string>
+    <string name="b22_tools_media_retry">Повторить</string>
+</resources>

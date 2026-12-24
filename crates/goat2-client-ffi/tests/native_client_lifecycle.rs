@@ -78,6 +78,24 @@ fn wait_both_pools_committed(
     })
 }
 
+/// Wait until a conversation write has been stuck behind an external SQLite lock for 100 ms.
+///
+/// The active count rises just before SQLite runs `BEGIN IMMEDIATE`. An interrupt that lands while SQLite
+/// starts that statement can end the write at once and really close the pool. Once SQLite waits for the lock,
+/// interrupts have no effect until the busy timeout ends, which is the unfinished drain these tests need.
+fn wait_conversation_write_stuck(handle: &NativeClientHandle) -> bool {
+    use std::time::{Duration, Instant};
+
+    let mut active_since: Option<Instant> = None;
+    wait_until(Duration::from_secs(2), || {
+        if handle.conversation_cache().active_transaction_count() == 0 {
+            active_since = None;
+            return false;
+        }
+        active_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(100)
+    })
+}
+
 fn make_test_handle(dir: &tempfile::TempDir) -> Arc<NativeClientHandle> {
     let conv_path = dir.path().join("conversations.sqlite");
     let mut cfg: FfiNativeClientConfig =
@@ -85,6 +103,67 @@ fn make_test_handle(dir: &tempfile::TempDir) -> Arc<NativeClientHandle> {
     cfg.conversation_cache = default_conversation_cache_config();
     cfg.shell_cache = default_cache_shell_config();
     NativeClientHandle::new(cfg).expect("construct NativeClientHandle")
+}
+
+/// The `thread.read_page` JSON shape both native apps save and later parse as a whole page.
+fn thread_page_json(seq: u64, text: &str) -> Vec<u8> {
+    serde_json::json!({
+        "lines": [
+            { "seq": seq, "event": { "type": "item.completed", "itemId": format!("m-{seq}"), "text": text } }
+        ],
+        "hasMore": true
+    })
+    .to_string()
+    .into_bytes()
+}
+
+/// Save a page the way the native apps do, returning the exact stored bytes.
+fn save_thread_page(
+    handle: &NativeClientHandle,
+    environment_id: &str,
+    thread_id: &str,
+    seq: u64,
+    text: &str,
+) -> Vec<u8> {
+    let page = thread_page_json(seq, text);
+    let cache = handle.conversation_cache();
+    cache
+        .save_thread_baseline(
+            cache.generation(),
+            goat2_client_ffi::CacheWriteClass::Essential,
+            environment_id.to_owned(),
+            thread_id.to_owned(),
+            seq,
+            page.clone(),
+        )
+        .expect("save thread page");
+    page
+}
+
+#[track_caller]
+fn assert_stored_thread_page(
+    handle: &NativeClientHandle,
+    environment_id: &str,
+    thread_id: &str,
+    seq: u64,
+    page: &[u8],
+) {
+    let cache = handle.conversation_cache();
+    let stored = cache
+        .load_thread_baseline(
+            cache.generation(),
+            goat2_client_ffi::CacheReadClass::Required,
+            environment_id.to_owned(),
+            thread_id.to_owned(),
+        )
+        .expect("load thread page")
+        .expect("thread page still stored");
+    assert_eq!(
+        String::from_utf8_lossy(&stored.baseline),
+        String::from_utf8_lossy(page),
+        "the saved thread page must be the last page saved, never streamed text"
+    );
+    assert_eq!(stored.baseline_seq, seq);
 }
 
 #[test]
@@ -124,7 +203,8 @@ fn dual_sqlite_0xdead10cc_quiesce_resume_and_memory_trim_coordinates_both_pools(
         )
         .expect("focus active thread");
 
-    // Ingest a frame so BOTH conversations.sqlite and shell-store.sqlite open real WAL connections.
+    // Save a page and ingest a frame so BOTH conversations.sqlite and shell-store.sqlite open real WAL connections.
+    let page = save_thread_page(&handle, &env_id, "thr-active", 1, "before suspend");
     let frame = serde_json::json!({
         "type": "text_append",
         "subId": rpc_sub_id,
@@ -149,7 +229,7 @@ fn dual_sqlite_0xdead10cc_quiesce_resume_and_memory_trim_coordinates_both_pools(
 
     assert!(
         wait_both_pools_committed(&handle, 1, 1),
-        "both conversations.sqlite and shell-store.sqlite must open and commit after async active write"
+        "both conversations.sqlite and shell-store.sqlite must open and commit after a page save and an async card write"
     );
 
     // 1. willResignActive -> Quiescing across both caches + supervisor.
@@ -192,6 +272,20 @@ fn dual_sqlite_0xdead10cc_quiesce_resume_and_memory_trim_coordinates_both_pools(
             220,
         )
         .expect("bg ingest must not fail or reopen SQLite");
+    let cache = handle.conversation_cache();
+    assert!(
+        cache
+            .save_thread_baseline(
+                cache.generation(),
+                goat2_client_ffi::CacheWriteClass::Essential,
+                env_id.clone(),
+                "thr-active".into(),
+                2,
+                thread_page_json(2, "saved while suspended"),
+            )
+            .is_err(),
+        "a page save while suspended must be refused"
+    );
     assert_eq!(handle.conversation_cache().open_connection_count(), 0);
     assert_eq!(handle.shell_cache().open_connection_count(), 0);
 
@@ -201,7 +295,9 @@ fn dual_sqlite_0xdead10cc_quiesce_resume_and_memory_trim_coordinates_both_pools(
     assert_eq!(resumed.conversations_phase, CachePhase::Resuming);
     assert_eq!(resumed.shell_store_phase, CachePhase::Resuming);
 
-    // Ingest again after resume -> both pools reopen cleanly on the new generation.
+    // The page saved before suspension is intact, and both pools reopen cleanly on the new generation.
+    assert_stored_thread_page(&handle, &env_id, "thr-active", 1, &page);
+    let page = save_thread_page(&handle, &env_id, "thr-active", 3, "after resume");
     let post_resume_frame = serde_json::json!({
         "type": "text_append",
         "subId": rpc_sub_id,
@@ -233,6 +329,13 @@ fn dual_sqlite_0xdead10cc_quiesce_resume_and_memory_trim_coordinates_both_pools(
     let shut = handle.shutdown(400).expect("shutdown");
     assert!(shut.safe_to_suspend);
     assert_eq!(shut.total_open_connections_after, 0);
+
+    // The last page saved before shutdown is what the next launch reads.
+    drop(cache);
+    drop(handle);
+    let relaunched = make_test_handle(&dir);
+    assert_stored_thread_page(&relaunched, &env_id, "thr-active", 3, &page);
+    let _ = relaunched.shutdown(500);
 }
 
 #[test]
@@ -302,6 +405,7 @@ fn background_time_expiring_from_active_and_zero_deadline_quiesce_close_both_poo
         )
         .expect("surface");
 
+    save_thread_page(&handle, &env_id, "thr-exp", 1, "open");
     let frame = serde_json::json!({
         "type": "text_append",
         "threadId": "thr-exp",
@@ -335,6 +439,7 @@ fn background_time_expiring_from_active_and_zero_deadline_quiesce_close_both_poo
 
     // Resume, reopen, and verify quiesce_and_close(0, ...) closes immediately with 0 open FDs.
     let _ = handle.resume_writes(200).expect("resume");
+    save_thread_page(&handle, &env_id, "thr-exp", 2, "reopen");
     let frame2 = serde_json::json!({
         "type": "text_append",
         "threadId": "thr-exp",
@@ -656,7 +761,8 @@ fn background_time_expiring_does_not_block_behind_quiesce_lifecycle_lock() {
     let handle = make_test_handle(&dir);
     let conv_path = dir.path().join("conversations.sqlite");
 
-    // Open conversations.sqlite via active write.
+    // Open conversations.sqlite via a page save.
+    save_thread_page(&handle, "env-bg", "thr-bg", 1, "open");
     let attach = handle
         .attach_socket("env-bg".into(), "sock-bg".into(), 100)
         .expect("attach");
@@ -784,6 +890,7 @@ fn ingest_from_tokio_worker_offloads_sqlite_writes_without_stalling_runtime() {
             105,
         )
         .expect("surface");
+    save_thread_page(&handle, "env-off", "thr-off", 1, "seed");
     let seed = serde_json::json!({
         "type": "text_append",
         "threadId": "thr-off",
@@ -1112,6 +1219,7 @@ fn background_time_expiring_with_long_busy_timeout_bounds_wait_and_returns_unsaf
             105,
         )
         .expect("surface");
+    save_thread_page(&handle, "env-bt", "thr-bt", 1, "seed");
     let seed = serde_json::json!({
         "type": "text_append",
         "threadId": "thr-bt",
@@ -1150,9 +1258,7 @@ fn background_time_expiring_with_long_busy_timeout_bounds_wait_and_returns_unsaf
         );
     });
     assert!(
-        wait_until(Duration::from_secs(2), || {
-            handle.conversation_cache().active_transaction_count() > 0
-        }),
+        wait_conversation_write_stuck(&handle),
         "writer never entered active transaction"
     );
 
@@ -1175,15 +1281,96 @@ fn background_time_expiring_with_long_busy_timeout_bounds_wait_and_returns_unsaf
     );
 }
 
+/// SN-R1: a saved thread page must survive live streaming into the same visible thread, so the
+/// next cold open can show it before the network answers.
 #[test]
-fn delayed_offloaded_baseline_never_regresses_newer_sync_baseline() {
+fn streaming_text_append_never_overwrites_saved_thread_page() {
     let dir = tempfile::tempdir().expect("tempdir");
+    let env_id = "env-page".to_owned();
+    let thread_id = "thr-page".to_owned();
     let handle = make_test_handle(&dir);
-    let shell_path = dir.path().join("shell-store.sqlite");
+    let saved_page = save_thread_page(&handle, &env_id, &thread_id, 42, "saved answer");
 
-    let attach = handle
+    let epoch = handle
+        .attach_socket(env_id.clone(), "sock-page".into(), 100)
+        .expect("attach")
+        .attachment_epoch;
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: env_id.clone(),
+                thread_id: thread_id.clone(),
+            },
+            105,
+        )
+        .expect("focus thread");
+    let _ = handle.drain_changes(0).expect("drain setup");
+
+    for (offset, text, is_final, now_ms) in [
+        (0, "live ", false, 110),
+        (5, "reply", false, 120),
+        (10, "", true, 130),
+    ] {
+        let frame = serde_json::json!({
+            "type": "text_append",
+            "threadId": thread_id,
+            "itemId": "m-43",
+            "offset": offset,
+            "text": text,
+            "isFinal": is_final
+        })
+        .to_string();
+        handle
+            .ingest_raw_frame(env_id.clone(), "sock-page".into(), epoch, frame, now_ms)
+            .expect("stream text_append");
+    }
+
+    // The live path still delivers every streamed character to the visible thread.
+    handle.flush_coalesced(300).expect("flush");
+    let streamed: String = handle
+        .drain_changes(0)
+        .expect("drain stream")
+        .changes
+        .iter()
+        .filter_map(|change| match change {
+            FfiNativeClientChange::VisibleThreadDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(streamed, "live reply");
+
+    // Finish all background writes, close the database, then open it again as a cold start does.
+    let quiesced = handle.quiesce_and_close(4_000, 400).expect("quiesce");
+    assert!(quiesced.safe_to_suspend, "{quiesced:?}");
+    let _ = handle.shutdown(410).expect("shutdown");
+    drop(handle);
+
+    let reopened = make_test_handle(&dir);
+    assert_stored_thread_page(&reopened, &env_id, &thread_id, 42, &saved_page);
+    let _ = reopened.shutdown(500);
+}
+
+#[test]
+fn delayed_offloaded_writes_never_regress_newer_saved_page_or_card() {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut cfg = default_native_client_config(
+        dir.path()
+            .join("conversations.sqlite")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    cfg.conversation_cache = default_conversation_cache_config();
+    cfg.shell_cache = default_cache_shell_config();
+    // Long enough for the offloaded card write to still be pending when the newer writes arrive.
+    cfg.shell_cache.busy_timeout_ms = 1_000;
+    let handle = NativeClientHandle::new(cfg).expect("handle");
+
+    let epoch = handle
         .attach_socket("env-ord".into(), "sock-ord".into(), 100)
-        .expect("attach");
+        .expect("attach")
+        .attachment_epoch;
     handle
         .set_active_surface(
             FfiClientSurface::Thread {
@@ -1193,101 +1380,91 @@ fn delayed_offloaded_baseline_never_regresses_newer_sync_baseline() {
             105,
         )
         .expect("surface");
+    let frame = |offset: u64, text: &str, title: &str| {
+        serde_json::json!({
+            "type": "text_append",
+            "threadId": "thr-ord",
+            "itemId": "item-ord",
+            "offset": offset,
+            "text": text,
+            "isFinal": true,
+            "title": title
+        })
+        .to_string()
+    };
 
-    // Seed seq 1 so both SQLite DBs exist.
-    let f1 = serde_json::json!({
-        "type": "text_append",
-        "threadId": "thr-ord",
-        "itemId": "item-ord",
-        "offset": 0,
-        "text": "v1",
-        "isFinal": true,
-        "title": "v1"
-    })
-    .to_string();
+    // Seed so both SQLite DBs exist.
+    save_thread_page(&handle, "env-ord", "thr-ord", 1, "page v1");
     handle
         .ingest_raw_frame(
             "env-ord".into(),
             "sock-ord".into(),
-            attach.attachment_epoch,
-            f1,
+            epoch,
+            frame(0, "v1", "v1"),
             110,
         )
-        .expect("seed seq 1");
+        .expect("seed frame");
     assert!(
         wait_both_pools_committed(&handle, 1, 1),
-        "seed seq 1 async writes must initialize both SQLite files before external lock"
+        "seed writes must initialize both SQLite files before external lock"
     );
 
-    // Lock shell-store.sqlite so the offloaded DB worker blocks on dirty card flush before
-    // processing Tokio's queued conversation baseline (seq 2).
-    let lock_shell = rusqlite::Connection::open(&shell_path).expect("open shell");
+    // Lock shell-store.sqlite so the offloaded card write from Tokio is held inside SQLite.
+    let lock_shell =
+        rusqlite::Connection::open(dir.path().join("shell-store.sqlite")).expect("open shell");
     lock_shell
         .execute_batch("BEGIN IMMEDIATE;")
         .expect("lock shell");
-
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
         .build()
         .expect("rt");
     let h = Arc::clone(&handle);
-    let epoch = attach.attachment_epoch;
+    let stale = frame(2, "v2-stale", "v2");
     rt.block_on(async move {
-        let f2 = serde_json::json!({
-            "type": "text_append",
-            "threadId": "thr-ord",
-            "itemId": "item-ord",
-            "offset": 2,
-            "text": "v2-stale",
-            "isFinal": true,
-            "title": "v2"
-        })
-        .to_string();
-        h.ingest_raw_frame("env-ord".into(), "sock-ord".into(), epoch, f2, 120)
-            .expect("tokio seq 2");
+        h.ingest_raw_frame("env-ord".into(), "sock-ord".into(), epoch, stale, 120)
+            .expect("tokio frame");
     });
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            handle.shell_cache().active_transaction_count() > 0
+        }),
+        "offloaded card write never entered the blocked shell SQLite transaction"
+    );
 
-    // Now synchronously ingest a newer frame (seq 3) outside Tokio.
-    let f3 = serde_json::json!({
-        "type": "text_append",
-        "threadId": "thr-ord",
-        "itemId": "item-ord",
-        "offset": 10,
-        "text": "v3-newest",
-        "isFinal": true,
-        "title": "v3"
-    })
-    .to_string();
+    // While it is held, save a newer page and ingest a newer frame.
+    let newest_page = save_thread_page(&handle, "env-ord", "thr-ord", 3, "page v3-newest");
     handle
         .ingest_raw_frame(
             "env-ord".into(),
             "sock-ord".into(),
-            attach.attachment_epoch,
-            f3,
+            epoch,
+            frame(10, "v3-newest", "v3"),
             130,
         )
-        .expect("sync seq 3");
+        .expect("newer frame");
 
-    // Release shell lock and deterministically drain the offloaded DB worker via quiesce + resume.
-    let _ = lock_shell.execute_batch("ROLLBACK;");
-    let _ = handle
-        .quiesce_and_close(500, 140)
-        .expect("drain offloaded worker");
+    // Release the lock, drain every offloaded write in order, then read back.
+    lock_shell.execute_batch("ROLLBACK;").expect("unlock shell");
+    let drained = handle.quiesce_and_close(8_000, 140).expect("drain writes");
+    assert!(drained.safe_to_suspend, "{drained:?}");
     let _ = handle.resume_writes(150).expect("resume after drain");
 
-    let g = handle.conversation_cache().generation();
-    let scope = "env-ord:thr-ord".to_owned();
-    let loaded = handle
-        .conversation_cache()
-        .load_scope(g, goat2_client_ffi::CacheReadClass::Required, scope)
-        .expect("load scope")
-        .expect("baseline present");
-    let text = String::from_utf8_lossy(&loaded.baseline);
-    assert!(
-        loaded.baseline_seq >= 3 && text.contains("v3-newest"),
-        "delayed offloaded seq 2 must NEVER regress stored baseline from v3-newest (seq={}): {text}",
-        loaded.baseline_seq
+    assert_stored_thread_page(&handle, "env-ord", "thr-ord", 3, &newest_page);
+    let shell = handle.shell_cache();
+    let card = shell
+        .cards_get(
+            shell.generation(),
+            goat2_client_ffi::CacheReadClass::Required,
+            "env-ord".into(),
+            "thr-ord".into(),
+        )
+        .expect("load card")
+        .expect("card present");
+    assert_eq!(
+        card.title, "v3",
+        "the delayed offloaded card write must land before the newer one"
     );
     let _ = handle.shutdown(200);
 }
@@ -1317,6 +1494,7 @@ fn background_time_expiring_during_blocked_shutdown_reports_unsafe_until_closed(
             105,
         )
         .expect("surface");
+    save_thread_page(&handle, "env-sd", "thr-sd", 1, "seed");
     let seed = serde_json::json!({
         "type": "text_append",
         "threadId": "thr-sd",
@@ -1355,9 +1533,7 @@ fn background_time_expiring_during_blocked_shutdown_reports_unsafe_until_closed(
         );
     });
     assert!(
-        wait_until(Duration::from_secs(2), || {
-            handle.conversation_cache().active_transaction_count() > 0
-        }),
+        wait_conversation_write_stuck(&handle),
         "writer never entered active transaction before shutdown"
     );
 
@@ -1460,7 +1636,7 @@ fn background_time_expiring_does_not_block_behind_first_open_under_exclusive_loc
 }
 
 #[test]
-fn quiesce_shares_single_deadline_across_db_worker_and_pool_drain() {
+fn quiesce_shares_single_deadline_across_shell_writer_and_pool_drain() {
     use std::time::{Duration, Instant};
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1484,6 +1660,7 @@ fn quiesce_shares_single_deadline_across_db_worker_and_pool_drain() {
             105,
         )
         .expect("surface");
+    save_thread_page(&handle, "env-dl", "thr-dl", 1, "seed");
     let seed = serde_json::json!({
         "type": "text_append",
         "threadId": "thr-dl",
@@ -1505,7 +1682,7 @@ fn quiesce_shares_single_deadline_across_db_worker_and_pool_drain() {
         .expect("seed");
     assert!(
         wait_both_pools_committed(&handle, 1, 1),
-        "seed async writes must initialize both SQLite files before external lock"
+        "seed writes must initialize both SQLite files before external lock"
     );
 
     let lock_shell = rusqlite::Connection::open(&shell_path).expect("open shell");
@@ -1535,12 +1712,12 @@ fn quiesce_shares_single_deadline_across_db_worker_and_pool_drain() {
             .expect("tokio ingest");
     });
 
-    // Wait deterministically until the offloaded DB worker enters the blocked shell SQLite tx.
+    // Wait deterministically until the offloaded shell writer enters the blocked shell SQLite tx.
     assert!(
         wait_until(Duration::from_secs(2), || {
             handle.shell_cache().active_transaction_count() > 0
         }),
-        "offloaded DB worker never entered blocked shell SQLite transaction"
+        "offloaded shell writer never entered blocked shell SQLite transaction"
     );
 
     let start = Instant::now();
@@ -1550,7 +1727,7 @@ fn quiesce_shares_single_deadline_across_db_worker_and_pool_drain() {
     let _ = lock_shell.execute_batch("ROLLBACK;");
     assert!(
         elapsed < Duration::from_millis(300),
-        "quiesce(150) must share ONE deadline across db_worker + pool drains (took {elapsed:?}, expected ~200ms not 350ms+)"
+        "quiesce(150) must share ONE deadline across shell writer + pool drains (took {elapsed:?}, expected ~200ms not 350ms+)"
     );
     assert!(
         !rep.safe_to_suspend,

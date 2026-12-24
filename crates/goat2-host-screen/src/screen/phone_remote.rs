@@ -19,7 +19,8 @@ use base64::Engine as _;
 use goat2_contracts::live_access::{LiveAccessMode, LiveAccessSurface};
 use goat2_contracts::remote_phone::{
     REMOTE_PHONE_TIMEOUT_MAX_MS, RemoteDeviceClass, RemotePhoneEffect, RemotePhoneImage,
-    RemotePhoneMethod, RemotePhoneOutcome, RemotePhoneRequest,
+    RemotePhoneInvalid, RemotePhoneMethod, RemotePhoneOutcome, RemotePhoneRequest,
+    SKIP_UNCHANGED_KEYS,
 };
 use goat2_contracts::{RunId, ThreadId};
 use goat2_host_kit::live_access::LiveAccessFence;
@@ -168,10 +169,26 @@ impl RoutingPhoneEngine {
                 "This phone call cannot be sent to another machine as given; nothing was sent.",
             ));
         }
-        let outcome = transport
+        // An owner older than skipUnchanged refuses the call for naming it, before running anything.
+        // It is only a wish for less data, so ask again without it.
+        let mut plain_args = request.args.clone();
+        let plain = drop_skip_unchanged(&mut plain_args).then(|| RemotePhoneRequest {
+            args: plain_args,
+            ..request.clone()
+        });
+        let mut outcome = transport
             .call(peer, &ctx.thread, request, ctx.deadline)
             .await
             .map_err(|failure| transport_error(failure, remote))?;
+        if let (Some(plain), RemotePhoneOutcome::Refused { code, effect, .. }) = (plain, &outcome)
+            && code == RemotePhoneInvalid::UnknownArg.reason()
+            && *effect == RemotePhoneEffect::NotSent
+        {
+            outcome = transport
+                .call(peer, &ctx.thread, plain, ctx.deadline)
+                .await
+                .map_err(|failure| transport_error(failure, remote))?;
+        }
         let mut reply = outcome_reply(outcome)?;
         if let Some(obj) = reply.value.as_object_mut() {
             obj.insert("host".into(), json!(peer));
@@ -197,8 +214,29 @@ impl RoutingPhoneEngine {
     }
 }
 
+/// Takes the skipUnchanged wish out of a call and out of the steps of a batch. True when there was one.
+fn drop_skip_unchanged(args: &mut serde_json::Map<String, Value>) -> bool {
+    let mut found = false;
+    for key in SKIP_UNCHANGED_KEYS {
+        found |= args.remove(key).is_some();
+    }
+    let steps = args.get_mut("steps").and_then(Value::as_array_mut);
+    for step in steps.into_iter().flatten() {
+        if let Some(step) = step.get_mut("args").and_then(Value::as_object_mut) {
+            found |= drop_skip_unchanged(step);
+        }
+    }
+    found
+}
+
 #[async_trait]
 impl PhoneEngine for RoutingPhoneEngine {
+    fn finish_run(&self, run_id: &str) {
+        if let Some(local) = self.local.as_ref() {
+            local.finish_run(run_id);
+        }
+    }
+
     /// This host's readiness gates the cell only while it has no remote route: with one, every
     /// local call checks it again ([Self::call_local]) and a remote call is the owner's to admit.
     async fn readiness(&self, thread: &ThreadId) -> PhoneReadiness {
@@ -334,6 +372,23 @@ impl PhoneEngine for RoutingPhoneEngine {
         self.local.as_ref().and_then(|local| local.wait_auths())
     }
 
+    fn companion_registrar(&self) -> Option<Arc<dyn goat2_phone::CompanionDriverRegistrar>> {
+        self.local
+            .as_ref()
+            .and_then(|local| local.companion_registrar())
+    }
+
+    async fn admit_companion_control(
+        &self,
+        device_id: &str,
+        thread_id: &str,
+    ) -> Result<u64, &'static str> {
+        match self.local.as_ref() {
+            Some(local) => local.admit_companion_control(device_id, thread_id).await,
+            None => Err("phone_engine_unavailable"),
+        }
+    }
+
     fn note_human_input(
         &self,
         device_id: &str,
@@ -366,6 +421,8 @@ pub fn remote_method(method: PhoneMethod) -> Result<RemotePhoneMethod, PhoneErro
         PhoneMethod::PhoneReleaseHid => RemotePhoneMethod::ReleaseHid,
         PhoneMethod::PhoneEmergencyStop => RemotePhoneMethod::EmergencyStop,
         PhoneMethod::PhoneBatch => RemotePhoneMethod::Batch,
+        PhoneMethod::PhoneListApps => RemotePhoneMethod::ListApps,
+        PhoneMethod::PhoneAssert => RemotePhoneMethod::Assert,
         PhoneMethod::PhoneFillSecret | PhoneMethod::PhoneFillLogin => {
             return Err(PhoneError::not_sent(
                 "secret_fill_remote_refused",
@@ -415,6 +472,8 @@ fn cell_method(method: RemotePhoneMethod) -> PhoneMethod {
         RemotePhoneMethod::ReleaseHid => PhoneMethod::PhoneReleaseHid,
         RemotePhoneMethod::EmergencyStop => PhoneMethod::PhoneEmergencyStop,
         RemotePhoneMethod::Batch => PhoneMethod::PhoneBatch,
+        RemotePhoneMethod::ListApps => PhoneMethod::PhoneListApps,
+        RemotePhoneMethod::Assert => PhoneMethod::PhoneAssert,
     }
 }
 
@@ -432,6 +491,15 @@ fn transport_error(failure: RemotePhoneTransportError, method: RemotePhoneMethod
         }
         "computer_use_emergency_stopped" => {
             "The person's emergency stop is active on this machine; they resume it from the stop banner before input goes to another machine's phone. Nothing was sent."
+        }
+        "remote_phone_refused"
+            if !failure.sent
+                && matches!(
+                    method,
+                    RemotePhoneMethod::ListApps | RemotePhoneMethod::Assert
+                ) =>
+        {
+            "The phone's machine runs an older GOAT 2 without this call, or does not let this machine use its phones; nothing was sent."
         }
         "remote_phone_refused" if !failure.sent => {
             "The phone's machine does not let this machine use its phones (a full peer with thread control is needed); nothing was sent."
@@ -524,6 +592,12 @@ fn refusal_text(code: &str) -> (&'static str, Option<&'static str>) {
             "That machine has no such phone booted or connected.",
             Some("Boot a simulator or emulator there, or pass another deviceId."),
         ),
+        "device_unauthorized" => (
+            "That phone has not allowed USB debugging for the machine it is attached to.",
+            Some(
+                "Ask the person there to unlock the phone and accept the \"Allow USB debugging\" prompt.",
+            ),
+        ),
         "skill_disabled" => ("Phone Use is turned off on that machine.", None),
         "device_support_disabled" | "device_agent_access_disabled" => (
             "Agent device access is off on that machine.",
@@ -532,6 +606,18 @@ fn refusal_text(code: &str) -> (&'static str, Option<&'static str>) {
         "device_paused" | "control_disabled" | "device_control_unapproved" => (
             "That machine has paused this phone or keeps it read-only.",
             Some("Ask the person there to resume or allow control in its Device panel."),
+        ),
+        "ambiguous_app" => (
+            "Several apps on that phone match the name.",
+            Some("Call phone.listApps({ query }) on that phone and pass one bundleId."),
+        ),
+        "app_not_found" => (
+            "No app on that phone has the name or bundle ID.",
+            Some("Call phone.listApps({ query }) on that phone and pass one bundleId."),
+        ),
+        "assertion_failed" => (
+            "phone.assert failed on that phone; detail names the condition.",
+            Some("Call phone.observe() to see the current screen before acting."),
         ),
         "remote_phone_unavailable" => (
             "That machine serves no remote phone calls (update GOAT 2 there).",

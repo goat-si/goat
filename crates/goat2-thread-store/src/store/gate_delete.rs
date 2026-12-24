@@ -187,7 +187,9 @@ impl Store {
         let trash = self
             .threads_dir()
             .join(format!(".trash-{}-{}", id.as_str(), random_hex(8)));
-        fs::rename(&slot.dir, &trash)?;
+        // Retried for a moment: a virus scanner or a reader may have a file in it open right now.
+        crate::fsutil::rename_durable(&slot.dir, &trash)?;
+        self.cold_log.deleted(&self.root, id);
         // From here on, anyone who was waiting for this lock must not touch the path again, and the
         // delete is a fact: the in-memory removal always completes. Durability errors after this
         // point are reported at the end; the row is already marked dirty, so a start that finds it

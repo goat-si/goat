@@ -227,6 +227,28 @@ pub(super) fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             role TEXT NOT NULL,
             created_at_ms INTEGER NOT NULL
         );
+        -- A declared URL secret (#6402), by reference into the file secret store. A table of its own, so a routine
+        -- save, which rewrites the endpoint row, leaves it alone. It goes with its endpoint.
+        CREATE TABLE IF NOT EXISTS webhook_url_secrets (
+            webhook_id TEXT PRIMARY KEY NOT NULL,
+            secret_ref TEXT NOT NULL,
+            FOREIGN KEY (webhook_id) REFERENCES webhook_endpoints(webhook_id) ON DELETE CASCADE
+        );
+        -- A webhook's public address on a relay (#6402); the token by reference. It outlives its endpoint, marked
+        -- removed, until the relay confirmed that it dropped the route.
+        CREATE TABLE IF NOT EXISTS webhook_public_routes (
+            webhook_id TEXT PRIMARY KEY NOT NULL,
+            token_ref TEXT NOT NULL,
+            host TEXT NOT NULL,
+            hub_epoch INTEGER NOT NULL,
+            max_body_bytes INTEGER NOT NULL,
+            portable INTEGER NOT NULL,
+            forward_bearer INTEGER NOT NULL,
+            removed INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TRIGGER IF NOT EXISTS webhook_public_route_removed AFTER DELETE ON webhook_endpoints BEGIN
+            UPDATE webhook_public_routes SET removed = 1 WHERE webhook_id = OLD.webhook_id;
+        END;
         CREATE TABLE IF NOT EXISTS webhook_signature_proofs (
             delivery_id TEXT PRIMARY KEY NOT NULL, verified INTEGER NOT NULL
         );",

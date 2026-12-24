@@ -446,7 +446,7 @@ pub fn sanitize_args_for_keying(path: &str, thread_id: &str, args: &Value) -> Va
 
 pub use super::provider_lifecycle_gate::{
     ParsedGateTarget, ProviderGateSpec, gate_policy_spec, parse_gate_target, pre_key_gate_target,
-    workflow_run_gate_target,
+    workflow_run_gate_target, workflow_run_gate_target_with,
 };
 
 #[cfg(test)]
@@ -591,6 +591,7 @@ mod tests {
             network: Some("loopback_only".into()),
             allow_workspace_write: Some(true),
             timeout_ms: Some(5000),
+            ..Default::default()
         };
         let target = workflow_run_gate_target(&args);
         assert!(target.contains("interp=sh"), "{target}");
@@ -608,5 +609,68 @@ mod tests {
         );
         assert!(spec.detail.contains(&target), "{}", spec.detail);
         assert!(gate_policy_spec("workflow.run", None, "settings.write").is_err());
+    }
+
+    #[test]
+    fn workflow_paths_always_need_a_person_and_bind_the_exact_call() {
+        use goat2_host_projects::sandbox::{FilesystemAskAccess, FilesystemAskRule};
+
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let ask = |access, recursive| FilesystemAskRule {
+            path: base.clone(),
+            access,
+            recursive,
+        };
+        let call = || crate::mcp::control_extended::WorkflowRunArgs {
+            client_request_id: "wf-1".into(),
+            interpreter: "sh".into(),
+            script: Some("true".into()),
+            network: Some("loopback_only".into()),
+            ..Default::default()
+        };
+        let mut asking = call();
+        asking.filesystem_ask = Some(vec![ask(FilesystemAskAccess::Write, true)]);
+        let target = workflow_run_gate_target(&asking);
+        let spec = gate_policy_spec("workflow.run", Some(&target), "settings.write").unwrap();
+        assert!(!spec.full_access_bypass && !spec.allow_session);
+        let line = format!("read and change {base:?} and everything in it");
+        assert!(spec.detail.contains(&line), "{}", spec.detail);
+        assert!(!spec.scope.contains('\n'), "{}", spec.scope);
+        let digest = spec.scope.rsplit_once("digest=").unwrap().1;
+        assert_eq!(digest.len(), 64);
+
+        // Anything that differs is another approval.
+        let mut others: Vec<_> = (0..5).map(|_| asking.clone()).collect();
+        others[0].client_request_id = "wf-2".into();
+        others[1].filesystem_ask = Some(vec![ask(FilesystemAskAccess::Read, true)]);
+        others[2].filesystem_ask = Some(vec![ask(FilesystemAskAccess::Write, false)]);
+        others[3].allow_local_ports = Some(vec![3000]);
+        others[4].script = Some("false".into());
+        for other in &others {
+            let other = workflow_run_gate_target(other);
+            let other = gate_policy_spec("workflow.run", Some(&other), "settings.write").unwrap();
+            assert_ne!(other.scope, spec.scope);
+        }
+
+        // Without paths, the policy stays as it was, and ports show.
+        let mut plain = call();
+        plain.allow_local_ports = Some(vec![3000, 5173]);
+        let target = workflow_run_gate_target(&plain);
+        assert!(
+            target.contains("net=loopback_only;ports=3000,5173;"),
+            "{target}"
+        );
+        let spec = gate_policy_spec("workflow.run", Some(&target), "settings.write").unwrap();
+        assert!(spec.full_access_bypass);
+
+        // A path cannot add a line of its own to the card.
+        let mut forged = call();
+        forged.filesystem_ask = Some(vec![FilesystemAskRule {
+            path: "/nowhere/a\nread \"/etc/hostname\"".into(),
+            access: FilesystemAskAccess::Read,
+            recursive: false,
+        }]);
+        assert_eq!(workflow_run_gate_target(&forged).lines().count(), 2);
     }
 }

@@ -14,6 +14,8 @@ public struct ThreadSecretRequestCard: Sendable, Equatable, Hashable {
     public let siteOrigin: String?
     public let canRespond: Bool
     public let resolutionLabel: String?
+    /// Saved items, connection and preview, when the host sends them.
+    public let vault: SecretVaultDetails?
 
     public init(
         decisionID: String,
@@ -24,7 +26,8 @@ public struct ThreadSecretRequestCard: Sendable, Equatable, Hashable {
         delivery: String? = nil,
         siteOrigin: String? = nil,
         canRespond: Bool = true,
-        resolutionLabel: String? = nil
+        resolutionLabel: String? = nil,
+        vault: SecretVaultDetails? = nil
     ) {
         self.decisionID = decisionID
         self.label = label
@@ -35,6 +38,7 @@ public struct ThreadSecretRequestCard: Sendable, Equatable, Hashable {
         self.siteOrigin = siteOrigin
         self.canRespond = canRespond
         self.resolutionLabel = resolutionLabel
+        self.vault = vault
     }
 
     public var isPending: Bool { resolutionLabel == nil }
@@ -58,6 +62,13 @@ public struct ThreadSecretRequestCard: Sendable, Equatable, Hashable {
         return "Stored securely, never shown to the agent"
     }
 
+    func with(vault: SecretVaultDetails?) -> ThreadSecretRequestCard {
+        ThreadSecretRequestCard(
+            decisionID: decisionID, label: label, reason: reason, placeholder: placeholder, requestKind: requestKind, delivery: delivery,
+            siteOrigin: siteOrigin, canRespond: canRespond, resolutionLabel: resolutionLabel, vault: vault
+        )
+    }
+
     public func resolved(_ outcomeLabel: String) -> ThreadSecretRequestCard {
         ThreadSecretRequestCard(
             decisionID: decisionID,
@@ -68,7 +79,8 @@ public struct ThreadSecretRequestCard: Sendable, Equatable, Hashable {
             delivery: delivery,
             siteOrigin: siteOrigin,
             canRespond: canRespond,
-            resolutionLabel: outcomeLabel
+            resolutionLabel: outcomeLabel,
+            vault: vault
         )
     }
 }
@@ -120,6 +132,11 @@ public struct ThreadHumanHandoffCard: Sendable, Equatable, Hashable {
     public let canCancel: Bool
     public let canRespond: Bool
     public let expiresAt: String?
+    /// GOAT handoff target path (`handoff.target.path`), e.g. `computer_use.grant`.
+    public let targetPath: String?
+
+    /// RN `COMPUTER_USE_GRANT_HANDOFF_PATH` (`packages/contracts/src/handoff.ts:98`).
+    public static let computerUseGrantPath = "computer_use.grant"
 
     public init(
         decisionID: String,
@@ -131,7 +148,8 @@ public struct ThreadHumanHandoffCard: Sendable, Equatable, Hashable {
         state: ThreadHumanHandoffState = .pending,
         canCancel: Bool = true,
         canRespond: Bool = true,
-        expiresAt: String? = nil
+        expiresAt: String? = nil,
+        targetPath: String? = nil
     ) {
         self.decisionID = decisionID
         self.title = title
@@ -143,9 +161,18 @@ public struct ThreadHumanHandoffCard: Sendable, Equatable, Hashable {
         self.canCancel = canCancel
         self.canRespond = canRespond
         self.expiresAt = expiresAt
+        self.targetPath = targetPath
     }
 
     public var isPending: Bool { state.isPending }
+
+    /// When an approved computer use grant ends, while it still lasts; else nil.
+    public func computerUseGrantLiveUntil(now: Date) -> Date? {
+        // RN `computerUseGrantLiveUntil` (`packages/contracts/src/handoff.ts:154-164`).
+        guard targetPath == Self.computerUseGrantPath, state == .completed,
+              let until = expiresAt.flatMap(ThreadParityTimestampFormatter.parse), until > now else { return nil }
+        return until
+    }
 
     public var targetMetaLabel: String {
         switch target {
@@ -167,7 +194,8 @@ public struct ThreadHumanHandoffCard: Sendable, Equatable, Hashable {
             state: next,
             canCancel: canCancel,
             canRespond: canRespond,
-            expiresAt: expiresAt
+            expiresAt: expiresAt,
+            targetPath: targetPath
         )
     }
 }

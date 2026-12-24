@@ -337,12 +337,8 @@ fn setup_engine(dir: &Path) -> (CuaAppEngine, PathBuf) {
     (engine, log)
 }
 
-/// Takes the screenshot whose proven basis the pixel clicks count in off macOS; macOS maps pixels
-/// to window points without one, so its path stays as it was.
-async fn prove_pixel_basis_off_mac(engine: &CuaAppEngine) {
-    if cfg!(target_os = "macos") {
-        return;
-    }
+/// Takes the screenshot whose pixels the clicks count in.
+async fn place_pixels(engine: &CuaAppEngine) {
     let mut ctx = wave90b_ctx(Some(AppBinding {
         pid: 42,
         window_id: 7,
@@ -375,7 +371,7 @@ async fn window_stack_occlusion_refuses_click_not_sent_and_redacts_peer_metadata
         excluded_occluder(),
         target_window(),
     ]));
-    prove_pixel_basis_off_mac(&engine).await;
+    place_pixels(&engine).await;
 
     let err = engine
         .call(

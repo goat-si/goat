@@ -622,7 +622,7 @@ extension LiveGoatCoreClient {
         let resolvedProjectID = indexedMeta?.projectID ?? logMeta?.projectID
         let projectTitle = resolvedProjectID.flatMap { pid in frames.catalog.liveProjects(environmentID: logicalEnv).first(where: { $0.id == pid })?.title }
         return ThreadSummary(
-            id: scoped, title: indexedMeta?.title ?? logMeta?.title ?? pureRawID, projectName: projectTitle ?? "",
+            id: scoped, title: indexedMeta?.title ?? logMeta?.title ?? "", projectName: projectTitle ?? "",
             machineName: resolvedMachineName, previewText: "", runState: .idle, unreadCount: 0,
             isPinned: fallbackPinned ?? false, isArchived: fallbackArchived ?? (logMeta?.isArchived ?? false),
             isOwnedAgent: true, machineID: logicalEnv, status: .ready, projectID: resolvedProjectID ?? "", projectTitle: projectTitle,

@@ -51,11 +51,13 @@ public enum ThreadFeedSourceResolver {
                 if message.id == "streaming-tail" || message.isStreaming { return true }
                 if case .queued = message.localTime { return true }
                 if case .sending = message.localTime { return true }
+                // Dated by this phone, whose clock may differ from the host's. The host's copy brings the real place.
+                if case .now = message.localTime, message.role == .user { return true }
                 return false
             }()
             if !isLiveOrQueuedTail,
                let msgDate = message.createdAt ?? message.updatedAt,
-               let insertIndex = entries.firstIndex(where: { entryDate($0) > msgDate })
+               let insertIndex = entries.firstIndex(where: { entryStart($0) > msgDate })
             {
                 entries.insert(
                     .message(ThreadFeedMessage(item: message, runID: nil, createdAt: msgDate, updatedAt: message.updatedAt ?? msgDate)),
@@ -173,6 +175,12 @@ public enum ThreadFeedSourceResolver {
         )
     }
 
+    /// When the entry began. A sent message goes below an answer that was already being written.
+    private static func entryStart(_ entry: ThreadFeedSourceEntry) -> Date {
+        if case .message(let message) = entry { return message.createdAt }
+        return entryDate(entry)
+    }
+
     private static func entryDate(_ entry: ThreadFeedSourceEntry) -> Date {
         switch entry {
         case .message(let message): return message.updatedAt
@@ -205,7 +213,7 @@ public final class ThreadFeedState {
 
     @ObservationIgnored private var inFlightInlineDiffItemIDs: Set<String> = []
 
-    @ObservationIgnored private var cachedResolveKey: (feed: ThreadFeedSource?, messages: [ThreadMessageItem], isStreamingActive: Bool)?
+    @ObservationIgnored private var cachedResolveKey: (feed: ThreadFeedSource?, messages: [ThreadMessageItem], isStreamingActive: Bool, steerOrder: ThreadSteerOrderFacts)?
     @ObservationIgnored private var cachedResolved: ThreadFeedSourceResolver.Resolved?
     /// A reply opened from a search. Zen shows it even when it would hide it.
     public var revealedMessageID: String?
@@ -221,22 +229,24 @@ public final class ThreadFeedState {
     /// Cached resolution of `ThreadDetailSnapshot` -> `ThreadFeedSourceResolver.Resolved` so unrelated
     /// `ThreadDetailView` re-evaluations (composer typing, scroll state, streaming tail deltas) never
     /// allocate message dictionaries or re-merge the feed.
-    public func resolved(for detail: ThreadDetailSnapshot) -> ThreadFeedSourceResolver.Resolved {
+    func resolved(for detail: ThreadDetailSnapshot, steerOrder: ThreadSteerOrderFacts = .empty) -> ThreadFeedSourceResolver.Resolved {
         if let cachedResolveKey,
            let cachedResolved,
            cachedResolveKey.isStreamingActive == detail.isStreamingActive,
+           cachedResolveKey.steerOrder == steerOrder,
            cachedResolveKey.feed == detail.feed,
            cachedResolveKey.messages == detail.messages
         {
             return cachedResolved
         }
         perfResolveCount &+= 1
-        let next = ThreadFeedSourceResolver.resolve(
+        let merged = ThreadFeedSourceResolver.resolve(
             feed: detail.feed,
             messages: detail.messages,
             isStreamingActive: detail.isStreamingActive
         )
-        cachedResolveKey = (feed: detail.feed, messages: detail.messages, isStreamingActive: detail.isStreamingActive)
+        let next = ThreadFeedSourceResolver.Resolved(source: steerOrder.ordering(merged.source), timingKnown: merged.timingKnown)
+        cachedResolveKey = (feed: detail.feed, messages: detail.messages, isStreamingActive: detail.isStreamingActive, steerOrder: steerOrder)
         cachedResolved = next
         return next
     }
@@ -344,6 +354,24 @@ public final class ThreadFeedState {
         disclosure.expandedRunIDs.insert(runID)
     }
 
+    /// Shows a message a search opened: in Zen, and inside a folded turn.
+    func reveal(_ messageID: String) {
+        if revealedMessageID != messageID { revealedMessageID = messageID }
+        guard let source = (cachedInput?.0 ?? cachedResolved)?.source, let runID = Self.foldRunID(hiding: messageID, in: source),
+              !disclosure.expandedRunIDs.contains(runID) else { return }
+        expandRun(runID)
+    }
+
+    /// The fold that hides this entry when it is closed. Folds are derived as `ThreadFeedPresenter` derives them.
+    static func foldRunID(hiding entryID: String, in source: ThreadFeedSource) -> String? {
+        let feed = ThreadFeedGrouping.groupAdjacentActivities(source.entries)
+        let isWorking = source.activeWorkStartedAt != nil && source.latestRun?.status != .preparing
+        return ThreadFeedRunFolds.derive(
+            feed, latestRun: source.latestRun, runlessWorkActive: isWorking && source.runlessWorkActive,
+            failedRunIDs: ThreadFeedRunFolds.failedRunIDs(feed, latestRun: source.latestRun), timingKnown: false
+        ).values.first { $0.hiddenEntryIDs.contains(entryID) }?.runID
+    }
+
     // MARK: - Inline File Diff Cache
 
     public func inlineFileDiffState(for itemID: String) -> ThreadInlineFileDiffState? {
@@ -401,13 +429,9 @@ extension ThreadMessageItem {
     /// The item with the feed message's times where it has none of its own; the host's own times stay.
     func withFeedDates(createdAt: Date, updatedAt: Date) -> ThreadMessageItem {
         guard self.createdAt == nil || self.updatedAt == nil else { return self }
-        return ThreadMessageItem(
-            id: id, role: role, authorLabel: authorLabel, body: body, timestampLabel: timestampLabel, isStreaming: isStreaming,
-            createdAt: self.createdAt ?? createdAt, updatedAt: self.updatedAt ?? updatedAt, localTime: localTime,
-            toolCalls: toolCalls, diffPreview: diffPreview, inlineApproval: inlineApproval, askRequest: askRequest,
-            secretRequest: secretRequest, humanHandoff: humanHandoff, usageLimitRecovery: usageLimitRecovery, proposedPlan: proposedPlan,
-            attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs,
-            inputAttribution: inputAttribution, scheduledTaskId: scheduledTaskId
-        )
+        var copy = self
+        copy.createdAt = self.createdAt ?? createdAt
+        copy.updatedAt = self.updatedAt ?? updatedAt
+        return copy
     }
 }

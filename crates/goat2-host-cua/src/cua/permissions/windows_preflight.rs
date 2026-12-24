@@ -32,6 +32,9 @@ pub struct WindowsPreflightSnapshot {
     pub input_desktop: Option<String>,
     /// WTS session connect state (e.g. `"active"`, `"disconnected"`). `"disconnected"` blocks.
     pub connect_state: Option<String>,
+    /// True when the latest driver start was refused because another account can change the driver's
+    /// state folder or the folder that holds it.
+    pub state_dir_foreign_control: bool,
 }
 
 pub(crate) fn windows_preflight_next_step(code: &str) -> Option<&'static str> {
@@ -47,6 +50,9 @@ pub(crate) fn windows_preflight_next_step(code: &str) -> Option<&'static str> {
         "windows_disconnected" => "Reconnect to your Windows desktop session, then check again.",
         "windows_secure_desktop" => {
             "Unlock the Windows screen or dismiss the Windows security prompt, then check again."
+        }
+        "windows_token_parent_foreign_control" => {
+            "Remove other accounts' permission to change GOAT's data folder and the folder that holds it (Properties, Security), then check again."
         }
         "windows_uia_unavailable" => {
             "Ensure your Windows desktop session is active and retry computer use."
@@ -108,6 +114,14 @@ pub fn evaluate_windows_preflight(
             "Windows input desktop is '{desktop}' (lock screen or UAC secure desktop); computer use is paused until the normal Default desktop returns."
         ));
         out.blocking_code.get_or_insert("windows_secure_desktop");
+    }
+    if snapshot.state_dir_foreign_control {
+        out.blocking_issues.push(
+            "Another Windows account can change GOAT's computer use folder or the folder that holds it, so the driver was not started."
+                .to_owned(),
+        );
+        out.blocking_code
+            .get_or_insert(goat2_engine_api::private_fs::ForeignControl::CODE);
     }
     if snapshot.uia_available == Some(false) {
         out.blocking_issues
@@ -343,6 +357,7 @@ pub fn probe_windows_preflight_with_status(
         uia_available,
         input_desktop,
         connect_state,
+        state_dir_foreign_control: crate::cua::driver::win_token_guard::refused(),
     })
 }
 

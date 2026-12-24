@@ -122,6 +122,7 @@ async fn launch(host: &Host, fake: &FakeEngine, root: &Agent, key: &str) -> Agen
                 workspace_strategy: None,
                 message: Some("go".into()),
                 notify_on_completion: Some(false),
+                linked: None,
                 report_delivery: None,
                 client_request_id: Some(key.into()),
                 bot_work_kind: None,

@@ -43,9 +43,14 @@ use crate::policy::jwt::JwtVerifier;
 use crate::policy::sockets::{EntitlementMatch, SocketMatch};
 use crate::policy::verifier::EntitlementVerifier;
 use crate::room::{Room, RoomEnv, RoomHost, Sock, SockId};
+use crate::serve::server::BuiltWebhookListener;
 use crate::serve::{LogSink, TrafficWriter};
 use crate::service::{Body, MemoryPressure, Peer, RelayService};
 use crate::transport::TransportConfig;
+use crate::webhook_ingress::{
+    IngressSettings, PenHubUplink, RouteTable, WebhookIngress, WebhookListenerConfig, WebhookRelay,
+    WebhookService,
+};
 
 /// The handles a relay runs with besides its settings (Go's non-setting fields on `relayserver.Server`).
 #[derive(Clone)]
@@ -135,6 +140,7 @@ pub(crate) struct Core {
     pub(super) env: Arc<RoomEnv>,
     pub(super) transport: TransportConfig,
     pub(super) disable_public_admin: bool,
+    webhook_ingress: Option<WebhookListenerConfig>,
     meter_cfg: Meter,
     quota_cfg: Quota,
     pool: Arc<Pool>,
@@ -196,6 +202,14 @@ impl Relay {
         ));
         let traffic = Traffic::new(Arc::clone(&clock));
         let traffic_enabled = wiring.traffic_writer.is_some() || wiring.traffic_log.is_some();
+        let webhooks = match &config.webhook_ingress {
+            None => None,
+            Some(w) => Some(Arc::new(WebhookRelay {
+                table: RouteTable::open(&w.state_file)
+                    .map_err(|e| Error::Config(format!("--webhook-state: {e}")))?,
+                public_host: w.public_host.clone(),
+            })),
+        };
         let env = Arc::new(RoomEnv {
             limits: config.limits.resolved(),
             caps: config.room,
@@ -211,11 +225,13 @@ impl Relay {
             custom_clock,
             boot_mono,
             boot_wall,
+            webhooks,
         });
         let core = Arc::new_cyclic(|me| Core {
             env,
             transport: config.transport.clone(),
             disable_public_admin: config.serve.disable_public_admin,
+            webhook_ingress: config.webhook_ingress,
             meter_cfg: config.accounting.meter,
             quota_cfg: config.accounting.quota,
             pool: Arc::new(Pool::new(&config.budget)),
@@ -251,6 +267,29 @@ impl Relay {
     pub fn listen_std(&self, ln: StdTcpListener) -> std::io::Result<CapListener> {
         ln.set_nonblocking(true)?;
         Ok(self.listen(TcpListener::from_std(ln)?))
+    }
+
+    /// The webhook listener's service and connection caps, when one is configured.
+    pub fn webhook_listener(&self) -> Result<Option<BuiltWebhookListener>, Error> {
+        let (Some(config), Some(relay)) = (&self.core.webhook_ingress, &self.core.env.webhooks)
+        else {
+            return Ok(None);
+        };
+        let settings = IngressSettings::with_store_deadline_ms(config.store_deadline_ms)
+            .map_err(|e| Error::Config(format!("--webhook-store-deadline-ms: {e}")))?;
+        let core = Arc::downgrade(&self.core);
+        let uplink = PenHubUplink::new(Arc::new(move |node: &str| core.upgrade()?.room(node)));
+        let ingress = WebhookIngress::new(
+            relay.table.clone(),
+            Arc::new(uplink),
+            Arc::clone(&self.core.env.clock),
+            settings,
+        )
+        .with_proxies(self.core.env.policy.config().clone());
+        Ok(Some(BuiltWebhookListener {
+            service: Arc::new(WebhookService(Arc::new(ingress))),
+            admission: Arc::new(CapAdmission::new(&config.caps())),
+        }))
     }
 
     /// Accept-time connection caps behind [`crate::serve::server::Admission`].

@@ -24,7 +24,7 @@ fn target_point() -> serde_json::Value {
 fn known_lists_match_the_variants_and_fallbacks_refuse_them() {
     let ops = [
         json!({"op":"open","url":"u"}),
-        json!({"op":"close","tabRef":tab()}),
+        json!({"op":"close","tabRef":tab(),"byPerson":true}),
         json!({"op":"navigate","tabRef":tab(),"url":"u"}),
         json!({"op":"history","tabRef":tab(),"direction":"forward"}),
         json!({"op":"observe","tabRef":tab(),"interactiveOnly":true,"fullPage":false,"scope":"#main"}),
@@ -72,6 +72,9 @@ fn known_lists_match_the_variants_and_fallbacks_refuse_them() {
         json!({"op":"route","tabRef":tab(),"route":{"pattern":"*/api/*","action":{"kind":"abort","errorReason":"blocked_by_client"}}}),
         json!({"op":"unroute","tabRef":tab()}),
         json!({"op":"clear_storage","tabRef":tab()}),
+        json!({"op":"claim_external_tab","engine":"builtin","tabId":"tab-1","expectedOrigin":"https://example.com","mentionId":"m-1"}),
+        json!({"op":"release_claimed_tabs","through":"0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7"}),
+        json!({"op":"dom_settle","tabRef":tab(),"quietMs":80,"noisyCeilingMs":600,"timeoutMs":1500}),
     ];
     assert_eq!(ops.len(), KNOWN_OPS.len());
     for op in ops {

@@ -183,33 +183,8 @@ public enum PairingInputClassifier {
     }
 }
 
-/// GOAT 1 hub address and code helpers (RN features/connection/pairing.ts:46-97, shared/remote.ts:144-185).
+/// Recognizes a GOAT 1 hub's address and code, so the page can say that it cannot pair one (RN pairing.ts:69-97).
 public enum PairingAddress {
-    /// A GOAT 2 computer pairs by QR or link; Address + Code is GOAT 1 only (pairing.ts:46-50).
-    public static func looksLikeGoat2Pairing(host: String, code: String) -> Bool {
-        if Regex.match("^[0-9]{3} ?[0-9]{3}$", code.trimmingCharacters(in: .whitespacesAndNewlines), caseInsensitive: false) != nil {
-            return true
-        }
-        let head = host.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: { $0 == "?" || $0 == "#" }).first.map(String.init) ?? ""
-        let port = Regex.match(":([0-9]+)/?$", head, caseInsensitive: false)?.first ?? nil
-        return port == "47021" || port == "47022"
-    }
-
-    /// The code always goes to the address shown: any query is dropped (pairing.ts:52-67).
-    public static func build(host: String, code: String) -> String {
-        let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        let c = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        if h.isEmpty { return "" }
-        if c.isEmpty { return h }
-        let withScheme = h.contains("://") ? h : "\(isIPLiteral(h) ? "http" : "https")://\(h)"
-        guard var url = components(withScheme), url.host != nil else { return "\(h)#token=\(c)" }
-        url.query = nil
-        dropDefaultPort(&url)
-        if url.path.isEmpty { url.path = "/" }
-        url.percentEncodedFragment = "token=\(formEncode(c))"
-        return url.string ?? "\(h)#token=\(c)"
-    }
-
     /// Host and code of a pairing URL; a hosted request (`?host=…#token=…`) names its hub in `host`.
     public static func parse(_ raw: String) -> (host: String, code: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)

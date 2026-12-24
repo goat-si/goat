@@ -3,10 +3,12 @@
 // listed with Remove and Revoke all others. The QR text carries the invite secret and stays in local state only.
 // Copy pairing link puts that text on the clipboard without showing it (#5622); a QR whose invite the host ended
 // (replaced by goat2 connect invite, cancelled elsewhere) or that was made before a reconnect leaves the screen (#5642).
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+// An expired QR leaves a line that says so, with a button that makes a new code.
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from "react";
 import type { PhoneInvite, PhoneRow } from "@goat2/contracts-rs";
 import { directModeOf } from "@goat2/client";
-import { confirmDialog, V1QRCodeSvg } from "../surfaces.ts";
+import { confirmDialog } from "../surfaces.ts";
+import { V1QRCodeSvg } from "../surfaces.settings.ts";
 import { useCloudAccountStore } from "../auth/cloudAccountClient.ts";
 import { writeClipboardText } from "../bot-home/useCopyFeedback.ts";
 import { useClient } from "../host/HostProvider.tsx";
@@ -16,6 +18,7 @@ import { isAnonymousIdentity, useMachineIdentity } from "../identity/machineIden
 import { SECURITY_RED } from "../fleet/machineActions.tsx";
 import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey, type WebTranslationVars } from "../i18n/index.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
+import type { HostClient } from "../host/client.ts";
 import { readLanConnections, waitForLanListener } from "./machines/lanConnectionsStore.ts";
 import { OnboardingDiagnosticsBanner } from "./onboarding/OnboardingDiagnosticsBanner.tsx";
 
@@ -32,7 +35,13 @@ const t = (size: number, line: number, color: string, weight?: number): CSSPrope
 const BUTTON: CSSProperties = { all: "unset", alignItems: "center", borderRadius: 8, boxSizing: "border-box", cursor: "pointer", display: "flex", flexShrink: 0, gap: 6, height: 30, paddingInline: 12 };
 const FRAMED: CSSProperties = { ...BUTTON, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset" };
 
-const EMPTY_PHONES: PhonesFeed = { known: false, capacity: null, phones: null, pairings: [], ended: [], endedInvites: [], connection: 0, unavailable: null };
+const EMPTY_PHONES: PhonesFeed = { known: false, capacity: null, phones: null, pairings: [], ended: [], endedInvites: [], connection: 0, machineCheck: null, unavailable: null };
+
+/** Why the last QR left the screen without a phone scanning it. */
+interface InviteNotice {
+  readonly kind: "expired" | "connectionLost" | "replaced" | "ended";
+  readonly message: string;
+}
 
 interface PhonesClient {
   watchPhones(cb: (feed: PhonesFeed) => void): () => void;
@@ -147,6 +156,15 @@ function Waiting({ pairing, busy, onAnswer }: { readonly pairing: PhonePairing; 
   );
 }
 
+/** Cancels on the host the QR still on screen, and abandons a wait for Pen's listener (Cancel and leaving the page). */
+function cancelShownInvite(client: HostClient, offerWait: RefObject<AbortController | null>, openInviteRef: RefObject<string | null>): void {
+  offerWait.current?.abort();
+  offerWait.current = null;
+  const inviteId = openInviteRef.current;
+  openInviteRef.current = null;
+  if (inviteId !== null) void client.command({ type: "cancel_phone_invite", inviteId });
+}
+
 /** The live section; `unavailable` is what shows while the host serves no phones (`host_status.phones` absent). */
 export function DevicesSection({ unavailable }: { readonly unavailable: ReactNode }) {
   const client = useClient();
@@ -172,8 +190,8 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
   // The connection the shown QR was made under: after a reconnect its invite may have ended unseen.
   const [inviteConnection, setInviteConnection] = useState(0);
   const connectionRef = useLatestRef(feed.connection);
-  // Why the last QR left the screen without a phone scanning it (replaced, ended, connection dropped).
-  const [inviteNotice, setInviteNotice] = useState<string | null>(null);
+  const [inviteNotice, setInviteNotice] = useState<InviteNotice | null>(null);
+  const sectionRef = useRef<HTMLElement>(null);
   // Copy pairing link's outcome, for the QR it was made for only.
   const [copied, setCopied] = useState<{ readonly inviteId: string; readonly ok: boolean } | null>(null);
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
@@ -194,30 +212,30 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
   if (invite !== null && (scanned || left === null || inviteEnd !== undefined || staleConnection)) {
     setInvite(null);
     const action = webT("settings.devices.pairDevice");
-    if (scanned || left === null || inviteEnd?.reason === "expired") setInviteNotice(null);
-    else if (staleConnection) setInviteNotice(webT("settings.devices.inviteConnectionLost", { action }));
-    else if (inviteEnd?.reason === "replaced") setInviteNotice(webT("settings.devices.inviteReplaced", { action }));
-    else setInviteNotice(webT("settings.devices.inviteEnded", { action }));
+    // The countdown and the host's "expired" can come in either order: the first one clears the invite.
+    if (scanned) setInviteNotice(null);
+    else if (left === null || inviteEnd?.reason === "expired") setInviteNotice({ kind: "expired", message: webT("settings.devices.inviteExpired") });
+    else if (staleConnection) setInviteNotice({ kind: "connectionLost", message: webT("settings.devices.inviteConnectionLost", { action }) });
+    else if (inviteEnd?.reason === "replaced") setInviteNotice({ kind: "replaced", message: webT("settings.devices.inviteReplaced", { action }) });
+    else setInviteNotice({ kind: "ended", message: webT("settings.devices.inviteEnded", { action }) });
   }
+  // With every place taken no new code can be made, so a line that offers one goes away.
+  if (inviteNotice !== null && feed.capacity !== null && (feed.phones?.length ?? 0) >= feed.capacity.max) setInviteNotice(null);
   // A QR still on screen and not yet scanned is cancelled on the host when the person presses Cancel or leaves the page.
   const openInviteRef = useLatestRef<string | null>(invite !== null && !scanned && left !== null && inviteEnd === undefined && !staleConnection ? invite.inviteId : null);
-  // Kept by hand: the unmount effect below depends on it, and a new identity would cancel the shown QR on a re-render
-  // wherever React Compiler does not run (the plain unit test project).
-  const cancelInvite = useCallback(() => {
-    // Leaving the page also abandons a wait for Pen's listener (the unmount cleanup below runs this).
-    offerWait.current?.abort();
-    offerWait.current = null;
-    const inviteId = openInviteRef.current;
-    openInviteRef.current = null;
-    if (inviteId !== null) void client.command({ type: "cancel_phone_invite", inviteId });
-  }, [client, openInviteRef]);
-  useEffect(() => cancelInvite, [cancelInvite]);
+  const cancelInvite = () => cancelShownInvite(client, offerWait, openInviteRef);
+  // The cleanup runs on leaving the page and on a new client only (its deps), never on a re-render.
+  useEffect(() => () => cancelShownInvite(client, offerWait, openInviteRef), [client, openInviteRef]);
   // How a pairing this view showed ended (accepted needs no line: the phone joins the list); older endings stay quiet.
   // The pairings this view has shown, and the ending it last looked at: both settled during render, before the note.
   const [shown, setShown] = useState<ReadonlySet<string>>(() => new Set(feed.pairings.map((pairing) => pairing.pairingId)));
   const unseen = feed.pairings.filter((pairing) => !shown.has(pairing.pairingId));
   const shownNow = unseen.length === 0 ? shown : new Set([...shown, ...unseen.map((pairing) => pairing.pairingId)]);
-  if (shownNow !== shown) setShown(shownNow);
+  if (shownNow !== shown) {
+    setShown(shownNow);
+    // A phone that scanned in the last second can arrive after this page's countdown ended: its code did work.
+    setInviteNotice(null);
+  }
   const lastEnd = feed.ended.at(-1);
   const [seenEnd, setSeenEnd] = useState<typeof lastEnd>(undefined);
   if (seenEnd !== lastEnd) {
@@ -325,6 +343,11 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
     await run("invite", () => createInvite(attempt.signal));
     endAttempt(attempt);
   })();
+  // The button leaves with its line, so keyboard focus moves to the section instead of falling to the page.
+  const pairAgain = () => {
+    sectionRef.current?.focus({ preventScroll: true });
+    pair();
+  };
   // The person's choice, saved as the same setting as Settings › Machines, so it outlives the pairing and the phone
   // keeps reaching this machine. The invite waits for Pen's listener: one made before names no address.
   const turnOnAndPair = () => void run("lan", async () => {
@@ -349,7 +372,7 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
     });
   };
   return (
-    <section aria-label={webT("settings.devices.title")} data-phones="" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+    <section ref={sectionRef} tabIndex={-1} aria-label={webT("settings.devices.title")} data-phones="" style={{ display: "flex", flexDirection: "column", gap: 8, outline: "none" }}>
       <div style={{ alignItems: "center", display: "flex", height: 24, justifyContent: "space-between" }}>
         <div style={{ alignItems: "baseline", display: "flex", gap: 8 }}>
           <div style={t(13, 18, INK, 600)}>{webT("settings.devices.title")}</div>
@@ -416,8 +439,14 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
           </div>
         ) : null}
         {invite === null && inviteNotice !== null ? (
-          <div role="status" data-phone-invite-notice="" style={{ ...t(12, 16, MUTED), borderBottom: "1px solid var(--goat2-line, #F0F0F0)", paddingBlock: 12, paddingInline: 14 }}>
-            {inviteNotice}
+          <div data-phone-invite-notice={inviteNotice.kind} style={{ alignItems: "center", borderBottom: "1px solid var(--goat2-line, #F0F0F0)", display: "flex", flexWrap: "wrap", gap: 12, paddingBlock: 12, paddingInline: 14 }}>
+            <div role="status" style={{ ...t(12, 16, MUTED), flex: "1 1 200px", minWidth: 0 }}>
+              {inviteNotice.kind === "expired" ? webT("settings.devices.inviteExpired") : inviteNotice.message}
+            </div>
+            {inviteNotice.kind === "expired" ? (
+              <button type="button" data-phone-invite-again="" disabled={pairing || phones.length >= max} onClick={pairAgain}
+                style={{ ...FRAMED, ...t(13, 16, INK, 500), opacity: pairing || phones.length >= max ? 0.5 : 1 }}>{webT("settings.devices.inviteGenerateNew")}</button>
+            ) : null}
           </div>
         ) : null}
         {feed.pairings.map((pairing) => (

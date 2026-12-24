@@ -19,7 +19,7 @@ pub use super::cleanup_preview::*;
 use crate::worktree::cleanup_fs::folder_ages;
 use crate::worktree::git::Git;
 use crate::worktree::inventory_core::{
-    InventoryContext, WorktreeFacts, saved_by, threads_within, with_ahead,
+    InventoryContext, ThreadPaths, WorktreeFacts, saved_by, with_ahead,
 };
 use crate::worktree::storage::RunOutcome;
 
@@ -376,8 +376,9 @@ pub async fn last_used_times(
     let by_id: HashMap<&str, &ThreadCard> = cards.iter().map(|c| (c.id.as_str(), c)).collect();
     let mut out = HashMap::new();
     let mut ownerless = Vec::new();
+    let paths = ThreadPaths::resolve(&ctx.threads).await;
     for f in facts {
-        let holders = threads_within(&ctx.threads, &f.entry.path);
+        let holders = paths.within(&ctx.threads, &f.entry.path);
         let thread_at = holders
             .iter()
             .filter_map(|t| by_id.get(t.thread_id.as_str()).copied())

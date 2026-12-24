@@ -30,6 +30,43 @@ struct SettingsBotProactiveTests {
         #expect(writes == 0)
     }
 
+    @Test func fieldsTheHostLeftOutTakeTheHostDefaults() {
+        let settings = LiveGoatCoreClientBotSettingsStore.parseProactiveSettings([:])
+        #expect(settings.enabled)
+        #expect(settings.sources.threadsEnabled)
+        #expect(settings.sources.githubEnabled)
+        #expect(!settings.sources.slackEnabled)
+        #expect(!settings.sources.discordEnabled)
+        let off = LiveGoatCoreClientBotSettingsStore.parseProactiveSettings(["enabled": false])
+        #expect(!off.enabled)
+    }
+
+    @Test(arguments: ["card_only", "chat_and_card", "a_later_mode"])
+    func deliveryModeSurvivesARoundTrip(mode: String) {
+        var settings = LiveGoatCoreClientBotSettingsStore.parseProactiveSettings(["deliveryMode": mode])
+        settings.enabled = false
+        let encoded = LiveGoatCoreClientBotSettingsStore.encodeProactiveSettings(settings)
+        #expect(encoded["deliveryMode"] as? String == mode)
+    }
+
+    @Test func absentDeliveryModeStaysAbsent() {
+        let settings = LiveGoatCoreClientBotSettingsStore.parseProactiveSettings([:])
+        #expect(LiveGoatCoreClientBotSettingsStore.encodeProactiveSettings(settings)["deliveryMode"] == nil)
+    }
+
+    @Test func unloadedSettingsCannotBeChanged() async {
+        var writes = 0
+        let sample = SettingsBotProactiveSnapshot.preview(environmentID: "home")
+        let unloaded = SettingsBotProactiveSnapshot(environmentID: "home", computer: sample.computer, connected: true,
+            canWrite: true, canOperate: true, discordTokenConfigured: false, settings: sample.settings, audit: [],
+            settingsLoaded: false)
+        let model = SettingsBotProactiveModel(load: { unloaded }, save: { _, _ in writes += 1 })
+        await model.refresh()
+        await model.update { $0.enabled = true }
+        await model.saveTime("08:30")
+        #expect(writes == 0)
+    }
+
     @Test func failedSaveReportsErrorAndLeavesLoadedValues() async {
         let model = SettingsBotProactiveModel(
             load: { .preview(environmentID: "home") },

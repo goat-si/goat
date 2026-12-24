@@ -215,6 +215,8 @@ fn b19_security_critical_host_local_mutations_remain_strictly_local_ui_only() {
         json!({"type": "memory_forget", "reqId": "r12", "clientRequestId": "c12", "sentence": "hi", "machine": machine}),
         json!({"type": "memory_remove_file", "reqId": "r13", "clientRequestId": "c13", "path": "USER.md", "machine": machine}),
         json!({"type": "mcp_app_request", "reqId": "r14", "clientRequestId": "c14", "threadId": "t1", "itemId": "i1", "request": {"op": "call_tool", "name": "n", "arguments": {}}, "machine": machine}),
+        // Cloud agents of another machine: a phone reaches that machine itself (1-hop)
+        json!({"type": "cloud_agent", "reqId": "r17", "clientRequestId": "c17", "request": {"kind": "overview"}, "machine": machine}),
         // DeviceSettings stays LocalUiOnly on WS (phone device preview uses fenced HTTP/WS routes)
         json!({"type": "device_settings", "reqId": "r15", "clientRequestId": "c15", "request": {"kind": "state"}}),
         json!({"type": "device_settings", "reqId": "r16", "clientRequestId": "c16", "request": {"kind": "phoneInput", "deviceId": "SIM-1", "input": {"type": "releaseHid"}}}),
@@ -232,5 +234,43 @@ fn b19_security_critical_host_local_mutations_remain_strictly_local_ui_only() {
             "must be denied for Owner: {raw}"
         );
         assert!(!temporary_web_frame_allowed(&frame), "{raw}");
+    }
+}
+
+#[test]
+fn cloud_agents_need_an_owner_phone_and_the_scope_of_each_step() {
+    let spawn = json!({"kind": "spawn", "input": {"providerId": "devinCloud", "prompt": "p"}});
+    let preflight =
+        json!({"kind": "preflight", "input": {"providerId": "devinCloud", "repos": [{}]}});
+    for (request, scope) in [
+        (json!({"kind": "overview"}), "orchestration:read"),
+        (preflight, "orchestration:read"),
+        (json!({"kind": "sessions"}), "orchestration:read"),
+        (json!({"kind": "session", "id": "s"}), "orchestration:read"),
+        (
+            json!({"kind": "invalidatePreflight", "reason": "refresh"}),
+            "orchestration:operate",
+        ),
+        (spawn, "orchestration:operate"),
+        (
+            json!({"kind": "control", "id": "s", "control": {"kind": "stop"}}),
+            "orchestration:operate",
+        ),
+    ] {
+        let frame = decode(
+            json!({"type": "cloud_agent", "reqId": "r", "clientRequestId": "c", "request": request}),
+        );
+        assert!(
+            phone_frame_allowed_for_grant(&frame, Owner, &[scope]),
+            "{request}"
+        );
+        let others: Vec<&str> = (goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES.iter().copied())
+            .filter(|other| *other != scope)
+            .collect();
+        assert!(
+            !phone_frame_allowed_for_grant(&frame, Owner, &others),
+            "{request}"
+        );
+        assert!(!temporary_web_frame_allowed(&frame), "{request}");
     }
 }

@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use goat2_contracts::{
@@ -320,8 +320,17 @@ impl Antigravity {
             .and_then(|l| l.installation.version.as_deref())
     }
 
+    /// The open sessions' repairs. They only correct how reads and plans are shown, so a panic
+    /// while they were locked does not stop the next update.
+    fn locked_sessions(&self) -> MutexGuard<'_, HashMap<String, SessionRepairs>> {
+        self.sessions
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn with_session<T>(&self, session_id: &str, f: impl FnOnce(&mut SessionRepairs) -> T) -> T {
-        let mut sessions = self.sessions.0.lock().expect("antigravity sessions");
+        let mut sessions = self.locked_sessions();
         // Bounded: session ids come from the agent. Past the bound a new session's repairs last
         // only for this call (round 7 part 5a.2).
         if !sessions.contains_key(session_id) && sessions.len() >= MAX_TRACKED_SESSIONS {
@@ -568,6 +577,78 @@ mod tests {
             flavor.sessions.0.lock().unwrap().len(),
             MAX_TRACKED_SESSIONS
         );
+    }
+
+    fn launched(profile: &std::path::Path, harness_path: Option<PathBuf>) -> Antigravity {
+        Antigravity {
+            launch: Some(AntigravityLaunch {
+                installation: AntigravityInstallation {
+                    executable_path: "/opt/agy".into(),
+                    harness_path,
+                    version: None,
+                    managed: true,
+                },
+                profile: AntigravityProfile::new(profile, String::new()),
+                runtime_temp_directory: Some("/data/antigravity-tmp/key".into()),
+                base_env: Some(HashMap::new()),
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// The shells of the native program filled GOAT's private temp folder, which no system cleanup
+    /// reaches. Only the Python runtime unpacks itself there.
+    #[test]
+    fn only_the_python_runtime_gets_the_private_temp_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = SessionSpec::new(
+            "t".into(),
+            serde_json::from_value(json!({
+                "providerInstanceId": "antigravity",
+                "modelSelection": {"instanceId": "antigravity", "model": "default"},
+                "runtimeMode": "full-access",
+                "cwd": "/tmp"
+            }))
+            .unwrap(),
+            goat2_engine_api::McpEndpoint {
+                url: String::new(),
+                bearer_token: String::new(),
+            },
+        );
+        let temp = |harness| {
+            let command = launched(dir.path(), harness).build_launch(&spec).unwrap();
+            let is_temp = |name: &str| matches!(name, "TMPDIR" | "TEMP" | "TMP");
+            assert!(!command.env_remove.iter().any(|name| is_temp(name)));
+            command.env.iter().filter(|(name, _)| is_temp(name)).count()
+        };
+        assert_eq!(temp(None), 0);
+        assert!(temp(Some("/opt/harness".into())) > 0);
+    }
+
+    #[test]
+    fn a_one_off_session_is_marked_beside_the_conversations() {
+        const ID: &str = "11111111-1111-4111-8111-111111111111";
+        let dir = tempfile::tempdir().unwrap();
+        let flavor = launched(dir.path(), None);
+        // No profile yet: none is made for a mark.
+        flavor.session_was_one_off(ID);
+        assert!(!dir.path().join("antigravity-acp").exists());
+        let acp = dir.path().join("antigravity-acp");
+        std::fs::create_dir(&acp).unwrap();
+        for id in [
+            ID,
+            "../../escape",
+            "s1",
+            "",
+            "11111111-1111-4111-8111-11111111111/",
+        ] {
+            flavor.session_was_one_off(id);
+        }
+        let marks: Vec<_> = std::fs::read_dir(acp.join(goat2_engine_api::ONE_OFF_SESSIONS_DIR))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(marks, [ID]);
     }
 
     /// Round 7 part 5a.6: Debug of the flavor leaves the inherited environment's values out.

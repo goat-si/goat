@@ -91,10 +91,11 @@ extension GoatRouteName {
         case .settingsEnvironmentSourceControl: return "Source control"
         case .settingsEnvironmentAgentBehavior: return "Agent behavior"
         case .settingsProviderAccounts: return "Provider accounts"
+        case .settingsSecretProviders: return SecretVaultL10n.pick("1Password 계정", "1Password accounts", locale)
         case .settingsEnvironmentMaintenance: return "Maintenance"
         case .settingsNotifications: return GoatL10n.string(.notificationsTitle, locale: locale)
         case .settingsThreads: return "Thread behavior"
-        case .settingsAbout: return "About GOAT 2"
+        case .settingsAbout: return "About GOAT2"
         case .settingsEnvironmentNew: return isKo ? GoatL10n.string(.pairingAddHost, locale: locale) : "Add Environment"
         case .settingsArchive: return GoatL10n.string(.threadsArchivedTitle, locale: locale)
         case .settingsNavigation: return "Navigation tabs"
@@ -125,7 +126,7 @@ extension GoatRouteName {
         case .settingsDecisionInbox: return "Decision inbox"
         case .settingsLegal: return "Legal"
         case .connections: return isKo ? GoatL10n.string(.machinesConnectionsTitle, locale: locale) : "Environments"
-        case .connectionsNew, .pair: return isKo ? GoatL10n.string(.actionPairMachine, locale: locale) : "Pair a machine"
+        case .connectionsNew, .pair: return GoatL10n.sourceText("Pair a computer", locale: locale)
         default: return nil
         }
     }
@@ -177,6 +178,7 @@ extension GoatRouteName {
         case .settingsEnvironmentSourceControl: return "settings/source-control"
         case .settingsEnvironmentAgentBehavior: return "settings/agent-behavior"
         case .settingsProviderAccounts: return "settings/provider-accounts"
+        case .settingsSecretProviders: return "settings/secret-providers"
         case .settingsEnvironmentMaintenance: return "settings/maintenance"
         case .settingsNotifications: return "settings/notifications"
         case .settingsThreads: return "settings/thread-preferences"

@@ -1,0 +1,15 @@
+{
+  "remoteVault.approveThere": "Abre esta solicitud en la ventana de GOAT de {host}, o en un teléfono vinculado a {host}, y envíala desde allí.",
+  "remoteVault.failed": "No funcionó y no se envió nada. Inténtalo de nuevo.",
+  "remoteVault.itemChanged": "{host} ya no tiene este elemento o no se puede usar aquí. No se envió nada.",
+  "remoteVault.outdated": "Actualiza GOAT en {host} y {machine} para usar esto.",
+  "remoteVault.requestClosed": "Esta solicitud cambió o ya está cerrada.",
+  "remoteVault.runThere": "Ejecutar en {host}",
+  "remoteVault.runningThere": "Se indicó al agente que ejecute este paso en {host}.",
+  "remoteVault.saved": "Guardado en {host}. Esta tarea se ejecuta en {machine}.",
+  "remoteVault.sendOnce": "Enviar una vez desde {host}",
+  "remoteVault.sentOnce": "Enviado una vez desde {host}. {machine} no lo guarda.",
+  "remoteVault.title": "Guardado en otro equipo",
+  "remoteVault.typeHere": "Escribirlo aquí",
+  "remoteVault.unknown": "Es posible que ya se haya enviado. Revisa la tarea antes de volver a intentarlo."
+}

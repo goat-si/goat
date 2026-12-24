@@ -17,10 +17,18 @@ import {
   type PreparedCompileCacheResult,
 } from "../../apps/desktop/scripts/prepare-compile-cache.ts";
 import { compileCacheVersionKey } from "../../apps/desktop/src/runtime/compileCache.ts";
+import { desktopChannelIdentity } from "../../apps/desktop/src/app/desktopChannel.ts";
+import { stampWindowsExeIdentity, windowsExeIdentityIssues } from "../../apps/desktop/scripts/windows-exe-identity.ts";
 import { readHostCrateVersion, resolveHostVersion, serializeBuildInfo } from "../../apps/desktop/scripts/write-build-info.ts";
 import * as rt from "./release-types.ts";
 import type { CommandRunner, CrossArch, CrossPlatform, ReleaseChannel, RuntimeManifest } from "./release-types.ts";
 import { assertDesktopFuses, fuseDesktopExecutable } from "./desktop-fuses.ts";
+import {
+  buildLinuxDesktopEntry,
+  buildLinuxDesktopWrapper,
+  linuxDesktopExeName,
+  linuxDesktopWrapperName,
+} from "./linux-desktop-launcher.ts";
 import { inspectElfArch, inspectPeMachine } from "./verify-binary-format.ts";
 import {
   buildWindowsNsisScript,
@@ -288,75 +296,12 @@ export {
   type WindowsUninstallInventory,
 } from "./windows-nsis-script.ts";
 
-/** The Linux desktop executable, and the base name of its .desktop file. */
-export function linuxDesktopExeName(channel: ReleaseChannel): string {
-  return channel === "nightly" ? "goat2-desktop-nightly" : "goat2-desktop";
-}
-
-export function linuxDesktopWrapperName(channel: ReleaseChannel): string {
-  return channel === "nightly" ? "goat2-desktop-nightly.sh" : "goat2-desktop.sh";
-}
-
-export function buildLinuxDesktopWrapper(exeName: string): string {
-  return [
-    "#!/usr/bin/env sh",
-    'script="$0"',
-    'while [ -L "$script" ]; do',
-    '  dir=$(CDPATH= cd "$(dirname "$script")" && pwd)',
-    '  target=$(readlink "$script")',
-    '  case "$target" in /*) script="$target" ;; *) script="$dir/$target" ;; esac',
-    "done",
-    'dir=$(CDPATH= cd "$(dirname "$script")" && pwd) || exit 1',
-    'if command -v ldd >/dev/null 2>&1; then',
-    `  missing=$(LC_ALL=C ldd "$dir/${exeName}" 2>/dev/null | awk '$2 == "=>" && $3 == "not" && $4 == "found" { print $1 }' | sort -u)`,
-    '  if [ -n "$missing" ]; then',
-    "    printf 'GOAT 2: Missing Linux runtime libraries:\\n%s\\n' \"$missing\" >&2",
-    '    echo "Install the runtime packages for your Ubuntu version: https://github.com/goat-si/goat/blob/goat2/docs/RELEASE.md#start-the-linux-desktop" >&2',
-    '    exit 127',
-    '  fi',
-    'fi',
-    'helper="$dir/chrome-sandbox"',
-    // Match GOAT 1's helper check. Probe as the invoking user because sysctls alone miss per-process restrictions.
-    'if ! { [ -f "$helper" ] && [ -x "$helper" ] && [ "$(stat -Lc %u:%a -- "$helper" 2>/dev/null)" = 0:4755 ]; }; then',
-    '  if command -v unshare >/dev/null && ! unshare --user --map-root-user /bin/true 2>/dev/null; then',
-    '    echo "GOAT 2: chrome-sandbox is not configured and user namespaces are restricted. Starting Electron with --no-sandbox." >&2',
-    '    set -- --no-sandbox "$@"',
-    '  fi',
-    'fi',
-    `exec "$dir/${exeName}" "$@"`,
-    "",
-  ].join("\n");
-}
-
-export function buildLinuxDesktopEntry(params: {
-  readonly appName: string;
-  readonly exeName: string;
-  readonly channel: ReleaseChannel;
-}): string {
-  const wrapperName = linuxDesktopWrapperName(params.channel);
-  // Match desktopChannel.ts `runtimeAppName` (passed to `app.setName`) and `scheme` so GNOME/KDE
-  // associate notifications, windows, and xdg-open deep links with this desktop entry.
-  const runtimeAppName = params.channel === "nightly" ? "GOAT 2 Nightly" : "GOAT 2";
-  const scheme = params.channel === "nightly" ? "goat2-nightly" : "goat2";
-  return [
-    `# Extract the tarball and add its directory to PATH, or replace Exec=/TryExec= with the full path to ${wrapperName}.`,
-    "[Desktop Entry]",
-    "Type=Application",
-    `Name=${params.appName}`,
-    "Comment=GOAT 2 Desktop",
-    `Exec=${wrapperName} %U`,
-    `TryExec=${wrapperName}`,
-    "Icon=icon",
-    "Terminal=false",
-    "Categories=Development;Utility;",
-    `MimeType=x-scheme-handler/${scheme};`,
-    `StartupWMClass=${runtimeAppName}`,
-    "X-GNOME-UsesNotifications=true",
-    `X-GOAT2-Binary=${params.exeName}`,
-    `X-GOAT2-Channel=${params.channel}`,
-    "",
-  ].join("\n");
-}
+export {
+  buildLinuxDesktopEntry,
+  buildLinuxDesktopWrapper,
+  linuxDesktopExeName,
+  linuxDesktopWrapperName,
+} from "./linux-desktop-launcher.ts";
 
 async function assertNoSymlinks(root: string, label: string): Promise<void> {
   const walk = async (dir: string): Promise<void> => {
@@ -525,6 +470,14 @@ async function buildPlatformHostArchive(
       await copyFile(penSrc, join(stageDir, penRel));
       if (options.platform === "linux") await chmod(join(stageDir, penRel), 0o755);
     }
+    const sandboxRels = rt.serverSandboxRelPaths(options.platform);
+    for (const rel of sandboxRels) {
+      const src = join(options.binDir, rel);
+      await assertRegularFile(src, `sandbox launcher ${rel} (build it with cargo build --release -p goat2-sandbox)`);
+      await assertPlatformBinaryArch(src, options.platform, options.arch, `sandbox launcher ${rel}`);
+      await copyFile(src, join(stageDir, rel));
+      await chmod(join(stageDir, rel), 0o755);
+    }
 
     for (const legalFile of ["LICENSE", "NOTICE"] as const) {
       const srcLegal = join(options.repoRoot, legalFile);
@@ -539,7 +492,7 @@ async function buildPlatformHostArchive(
       commit: options.sha,
       platform: options.platform,
       arch: options.arch,
-      binaries: [...expectedBins, ...penRels],
+      binaries: [...expectedBins, ...penRels, ...sandboxRels],
     };
     await writeFile(
       join(stageDir, "runtime-manifest.json"),
@@ -635,7 +588,7 @@ export async function packagePlatformRelease(
   const electronDistDir = await resolveElectronDistDir(repoRoot, options.electronDist);
   const desktopFileName = rt.desktopPackageFileName(options.channel, version, shortSha, platform, arch);
   const desktopPackagePath = join(outputDir, desktopFileName);
-  const appName = options.channel === "nightly" ? "GOAT 2 (Nightly)" : "GOAT 2";
+  const appName = desktopChannelIdentity(options.channel).displayName;
   const expectedBins = expectedBinariesForPlatform(platform);
   const keptStageRoot = await prepareWindowsStageDir(options.windowsStageDir);
 
@@ -743,6 +696,14 @@ export async function packagePlatformRelease(
       await assertPlatformBinaryArch(penDest, platform, arch, `desktop resource ${penName}`);
       if (platform === "linux") await chmod(penDest, 0o755);
     }
+    for (const rel of rt.serverSandboxRelPaths(platform)) {
+      const src = join(binDir, rel);
+      await assertRegularFile(src, `desktop resource ${rel}`);
+      const dest = join(resBinDir, rel);
+      await copyFile(src, dest);
+      await assertPlatformBinaryArch(dest, platform, arch, `desktop resource ${rel}`);
+      await chmod(dest, 0o755);
+    }
     await copyLinkFreeHelperTree(join(runtimeDir, "herdr-core"), join(resourcesDir, "herdr-core"), runtimeDir, "desktop herdr-core");
     if (platform === "windows") {
       await copyLinkFreeHelperTree(join(runtimeDir, "conpty"), join(resBinDir, "conpty"), runtimeDir, "desktop conpty");
@@ -830,10 +791,15 @@ export async function packagePlatformRelease(
       await assertRegularFile(electronExe, "Electron Windows executable");
       await assertPlatformBinaryArch(electronExe, "windows", arch, "Electron Windows executable");
       await rename(electronExe, join(appDir, winExe));
+      // Before the fuses (and any signing): Electron names its notification shortcut after ProductName (#7235).
+      const exeIdentity = { displayName: appName, version, iconPath: join(repoRoot, "assets", "goat2", "goat2-windows.ico") };
+      await stampWindowsExeIdentity(join(appDir, winExe), exeIdentity);
       // Integrity resource + the macOS fuse policy, read back before NSIS packs the folder (its payload is compressed,
       // so verify-release-artifacts checks the installed folder again).
       await fuseDesktopExecutable(platform, appDir, join(appDir, winExe));
       await assertDesktopFuses(platform, appDir, join(appDir, winExe), desktopFileName);
+      const identityIssues = await windowsExeIdentityIssues(join(appDir, winExe), exeIdentity);
+      if (identityIssues.length > 0) throw new Error(`${desktopFileName}: ${identityIssues.join("; ")}`);
       await prepareCompileCache(winExe);
       await writeFile(
         join(appDir, ...WINDOWS_UNINSTALL_CLOSE_SCRIPT.split("\\")),

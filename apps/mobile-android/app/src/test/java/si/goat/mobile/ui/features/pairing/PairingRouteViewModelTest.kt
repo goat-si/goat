@@ -31,7 +31,6 @@ import si.goat.mobile.features.pairing.pairing.PenPairingView
 import si.goat.mobile.features.pairing.pairing.SavedEnvironment
 import si.goat.mobile.features.pairing.flow.ClassifiedPairingInput
 import si.goat.mobile.features.pairing.flow.ClipboardRead
-import si.goat.mobile.features.pairing.flow.GOAT2_ADDRESS_COPY
 import si.goat.mobile.features.pairing.flow.PairingDialog
 import si.goat.mobile.features.pairing.flow.PairingEffect
 import si.goat.mobile.features.pairing.flow.PairingRouteParams
@@ -90,6 +89,18 @@ private class FakePairingHost(loaded: Boolean = true, environments: List<SavedEn
         return penGate.await()
     }
 
+    val scannedFlags = mutableListOf<Boolean>()
+    var changedMachine: String? = null
+    val newKeyAnswers = mutableListOf<Boolean>()
+
+    override suspend fun runPenPairing(
+        request: PenPairingRequest, scanned: Boolean, confirmNewKeys: suspend (machine: String) -> Boolean, onView: (PenPairingView) -> Unit,
+    ): PenPairingOutcome {
+        scannedFlags += scanned
+        changedMachine?.let { newKeyAnswers += confirmNewKeys(it) }
+        return runPenPairing(request, onView)
+    }
+
     override suspend fun awaitPenIdentity(): PenIdentityOutcome = PenIdentityOutcome.COMPLETED
 
     override suspend fun cancelPenPairing(discardPending: Boolean) {
@@ -145,9 +156,7 @@ class PairingRouteViewModelTest {
         val host = FakePairingHost(environments = listOf(hub)).apply { dependentsNotice = "2 machines go with it." }
         val vm = viewModel(host)
         assertEquals(ConnectHubIntent.CHANGE_HUB, vm.state.value.intent)
-        vm.onHostChange("https://new.example.com")
-        vm.onCodeChange("tok")
-        vm.onHubSubmit()
+        vm.onQrScanned("https://new.example.com/#token=tok")
         runCurrent()
         assertEquals(PairingDialog.RemoveOldHub("Old Mac", "2 machines go with it."), vm.state.value.dialog)
         vm.onConfirmRemoveOldHub(false)
@@ -160,23 +169,51 @@ class PairingRouteViewModelTest {
     fun changeHubRemovesTheOldHubWithoutAskingWhenNothingDependsOnIt() = runTest {
         val host = FakePairingHost(environments = listOf(hub))
         val vm = viewModel(host)
-        vm.onHostChange("https://new.example.com")
-        vm.onCodeChange("tok")
-        vm.onHubSubmit()
+        vm.onQrScanned("https://new.example.com/#token=tok")
         runCurrent()
         assertEquals(listOf("env-old"), host.removed)
     }
 
     @Test
-    fun failedManualConnectShowsTheErrorAndOpensAdvanced() = runTest {
+    fun onlyACodeFromTheCameraCountsAsScanned() = runTest {
+        val scan = FakePairingHost()
+        viewModel(scan).onQrScanned(penLink)
+        runCurrent()
+        assertEquals(listOf(true), scan.scannedFlags)
+        val typed = FakePairingHost()
+        viewModel(typed).run { onPenLinkChange(penLink); onPenLinkSubmit() }
+        runCurrent()
+        assertEquals(listOf(false), typed.scannedFlags)
+        val opened = FakePairingHost()
+        viewModel(opened, PairingRouteParams(pen = token))
+        runCurrent()
+        assertFalse(true in opened.scannedFlags)
+    }
+
+    @Test
+    fun otherKeysForAConfirmedComputerAreAskedAbout() = runTest {
+        for (answer in listOf(true, false, null)) {
+            val host = FakePairingHost().apply { changedMachine = "Studio" }
+            val vm = viewModel(host)
+            vm.onQrScanned(penLink)
+            runCurrent()
+            assertEquals(PairingDialog.ConfirmedMachineChanged("Studio"), vm.state.value.dialog)
+            assertTrue(host.newKeyAnswers.isEmpty())
+            if (answer == null) vm.onDialogDismiss() else vm.onConfirmNewKeys(answer)
+            runCurrent()
+            assertEquals(listOf(answer == true), host.newKeyAnswers)
+            assertNull(vm.state.value.dialog)
+        }
+    }
+
+    @Test
+    fun aFailedConnectShowsTheError() = runTest {
         val host = FakePairingHost().apply { connectResult = HubConnectResult.Failed("Host unreachable", diagnosis = null) }
         val vm = viewModel(host)
-        vm.onHostChange("https://hub.example.com")
-        vm.onCodeChange("tok")
-        vm.onHubSubmit()
+        vm.onPenLinkChange("https://hub.example.com/#token=tok")
+        vm.onPenLinkSubmit()
         runCurrent()
         assertEquals("Host unreachable", vm.state.value.errorMessage)
-        assertTrue(vm.state.value.advancedExpanded)
         assertFalse(vm.state.value.isSubmitting)
         assertTrue(PairingEffect.Haptic(success = false) in vm.effects.drain())
     }
@@ -191,17 +228,12 @@ class PairingRouteViewModelTest {
     }
 
     @Test
-    fun goat2AddressAndSixDigitCodeAreRefusedWithRnCopy() = runTest {
+    fun aSixDigitCodeInTheLinkFieldIsRefusedWithRnCopy() = runTest {
         val vm = viewModel(FakePairingHost())
-        vm.onHostChange("100.64.1.2:47021")
-        vm.onHubSubmit()
+        vm.onPenLinkChange("482913")
+        vm.onPenLinkSubmit()
         runCurrent()
-        assertEquals(GOAT2_ADDRESS_COPY, vm.state.value.errorMessage)
-        vm.onHostChange("482913")
-        vm.onCodeChange("")
-        vm.onHubSubmit()
-        runCurrent()
-        assertEquals(formatRejectedPairingInput(ClassifiedPairingInput.SasCode("482913")), vm.state.value.errorMessage)
+        assertEquals(formatRejectedPairingInput(ClassifiedPairingInput.SasCode("482913")), vm.state.value.penError)
     }
 
     @Test
@@ -399,7 +431,7 @@ class PairingRouteViewModelTest {
         // Shown once at the page level, not again under the paired machines.
         assertNull(state.penMachinesError)
         assertTrue(state.accountActionsDisabled)
-        assertTrue(state.connectDisabled)
+        assertTrue(state.penLinkSubmitDisabled)
         vm.onPasteRequested { ClipboardRead.Text("https://hub.example.com/#token=abc") }
         runCurrent()
         assertNull(state.penError)

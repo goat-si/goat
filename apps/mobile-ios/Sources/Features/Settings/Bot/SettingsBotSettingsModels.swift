@@ -7,6 +7,8 @@ final class SettingsBotChannelsModel {
     private let callbackScheme: String
     private let load: @MainActor () async throws -> SettingsBotChannelsSnapshot
     private let perform: @MainActor (SettingsBotChannelOperation) async throws -> SettingsBotChannelOperationResult
+    private let listScopes: @MainActor (SettingsBotChannelPlatform, String) async throws -> [SettingsBotChannelScopeOption]
+    private let listBots: @MainActor () async throws -> [SettingsBotChannelBotOption]
     private var authorize: @MainActor (URL) async throws -> URL = { _ in throw GoatCoreError.rpcFailure(message: "System authentication unavailable") }
     private var openTelegram: @MainActor (URL) async throws -> Void = { _ in throw GoatCoreError.rpcFailure(message: "Telegram unavailable") }
     private(set) var actionError: String?
@@ -58,6 +60,8 @@ final class SettingsBotChannelsModel {
         case let .testPing(platform, id), let .reconnect(platform, id), let .issueLinkCode(platform, id),
              let .unlinkUser(platform, id, _), let .updateRouting(platform, id, _):
             return "connection:" + linkKey(platform: platform, connectionID: id)
+        case let .setScope(platform, id, _): return "connection:" + linkKey(platform: platform, connectionID: id)
+        case let .setToolOptIns(id, _, _, _): return "connection:" + linkKey(platform: .slack, connectionID: id)
         case let .configureByob(platform, _, _, _, _): return "configure:" + platform.rawValue
         case let .startOAuth(platform, _), let .completeOAuth(platform, _, _): return "connect:" + platform.rawValue
         case let .legacyTestPing(id), let .legacyReconnect(id), let .legacyIssueLinkCode(id),
@@ -73,15 +77,56 @@ final class SettingsBotChannelsModel {
          run: @escaping @MainActor (SettingsBotChannelOperation) async throws -> SettingsBotChannelOperationResult = { _ in
              throw GoatCoreError.coreBindingNotAttached(operation: "performBotChannelOperation")
          },
-         acceptsScheme: @escaping @MainActor (String) -> Bool = { _ in true }) {
-        self.load = load; self.perform = run; self.callbackScheme = callbackScheme; self.acceptsScheme = acceptsScheme
+         acceptsScheme: @escaping @MainActor (String) -> Bool = { _ in true },
+         listScopes: @escaping @MainActor (SettingsBotChannelPlatform, String) async throws -> [SettingsBotChannelScopeOption] = { _, _ in
+             throw GoatCoreError.coreBindingNotAttached(operation: "listBotChannelScopes")
+         },
+         listBots: @escaping @MainActor () async throws -> [SettingsBotChannelBotOption] = {
+             throw GoatCoreError.coreBindingNotAttached(operation: "listBotChannelBots")
+         }) {
+        self.load = load
+        self.perform = run
+        self.callbackScheme = callbackScheme
+        self.acceptsScheme = acceptsScheme
+        self.listScopes = listScopes
+        self.listBots = listBots
     }
     /// Whether this build registers a URL scheme (P12U-02: the one check for every return URL). The Settings builders
     /// pass GoatDeepLink.acceptsScheme; tests pass the set they need. The channels bridge accepts goat2-native and
     /// goat2-native-dev returns since its redeploy from goat2 d5287d171323 (issue #6662), so Slack and Discord follow
     /// this check alone.
     @ObservationIgnored private let acceptsScheme: @MainActor (String) -> Bool
-    var canRetry: Bool { error != nil }
+    var canRetry: Bool {
+        if case .offline = snapshot { return true }
+        return error != nil
+    }
+    /// How soon the list is read again by itself, or nil while nothing on it is about to change: a connection that is
+    /// connecting settles in seconds (TRANSITIONAL_REFRESH_MS, botChannelHostAdapter.ts), a computer comes back whenever.
+    var recheckInterval: Duration? {
+        switch snapshot {
+        case .offline, .noComputer: return .seconds(5)
+        case let .available(_, connections):
+            return connections.contains { ["connecting", "reconnecting"].contains($0.status) } ? .seconds(2) : nil
+        case let .legacySlack(.ready(_, config?)):
+            return ["connecting", "reconnecting"].contains(config.status) ? .seconds(2) : nil
+        default: return nil
+        }
+    }
+    /// Reads the list again while it is about to change. The page restarts this when the interval changes.
+    func followStatus(wait: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async {
+        while !Task.isCancelled, let interval = recheckInterval {
+            do { try await wait(interval) } catch { return }
+            await recheck()
+        }
+    }
+    /// A quiet read: it keeps link codes and messages, never shows a spinner, and gives way to anything the person does.
+    func recheck() async {
+        guard !busy else { return }
+        let checked = revision
+        guard let next = try? await load(), checked == revision, !busy, snapshot != next else { return }
+        snapshot = next
+        error = nil
+    }
     var showsPlatforms: Bool { if case .available = snapshot { return true }; return false }
     var platforms: [SettingsBotChannelPlatform] { SettingsBotChannelPlatform.allCases }
     var notice: String? {
@@ -101,6 +146,17 @@ final class SettingsBotChannelsModel {
     func setAuthorizationHandlers(authorize: @escaping @MainActor (URL) async throws -> URL,
                                   openTelegram: @escaping @MainActor (URL) async throws -> Void) {
         self.authorize = authorize; self.openTelegram = openTelegram
+    }
+
+    func loadChannelScopes(
+        platform: SettingsBotChannelPlatform,
+        connectionID: String
+    ) async throws -> [SettingsBotChannelScopeOption] {
+        try await listScopes(platform, connectionID)
+    }
+
+    func loadBotOptions() async throws -> [SettingsBotChannelBotOption] {
+        try await listBots()
     }
     func canConnect(_ platform: SettingsBotChannelPlatform) -> Bool {
         platform == .telegram || acceptsScheme(callbackScheme)
@@ -202,8 +258,9 @@ final class SettingsBotChannelsModel {
         case .issueLinkCode, .legacyIssueLinkCode: "link"
         case .unlinkUser, .legacyUnlinkUser: "unlink"
         case .updateRouting: "routing"
+        case .setScope: "scope"
         case .configureByob: "byob"
-        case .legacySetToolOptIns: "tools"
+        case .setToolOptIns, .legacySetToolOptIns: "tools"
         case .startOAuth, .completeOAuth: "oauth"
         }
     }
@@ -245,6 +302,17 @@ final class SettingsBotChannelsModel {
                 }
                 completedFeedback = actionFeedback
                 feedbackByAction[key] = actionFeedback
+            case let .ping(ok, message, connection):
+                if let connection { applyPingedConnection(connection) }
+                let shown = message.map(SettingsChannelPresentation.redact)
+                guard ok else {
+                    actionError = shown ?? Self.pingUnanswered(operation)
+                    errorsByAction[key] = actionError
+                    return false
+                }
+                actionFeedback = shown
+                completedFeedback = shown
+                feedbackByAction[key] = shown
             case let .message(message):
                 actionFeedback = SettingsChannelPresentation.redact(message)
                 completedFeedback = actionFeedback
@@ -264,7 +332,7 @@ final class SettingsBotChannelsModel {
             let needsRefresh: Bool
             switch operation {
             case .configureByob: needsRefresh = true
-            case .unlinkUser, .legacyUnlinkUser, .legacySetToolOptIns, .updateRouting:
+            case .unlinkUser, .legacyUnlinkUser, .legacySetToolOptIns, .updateRouting, .setScope, .setToolOptIns:
                 if case .connection = result { needsRefresh = false } else { needsRefresh = true }
             default: needsRefresh = false
             }
@@ -296,6 +364,18 @@ final class SettingsBotChannelsModel {
         } else { connections.append(updated) }
         snapshot = .available(computer: computer, connections: connections)
     }
+    /// A ping answers with the connection alone, so the linked accounts already on screen stay.
+    private func applyPingedConnection(_ pinged: SettingsBotChannelConnection) {
+        guard case let .available(_, existing) = snapshot,
+              let shown = existing.first(where: { $0.id == pinged.id && $0.platform == pinged.platform }) else { return }
+        var updated = pinged
+        updated.linkedUsers = shown.linkedUsers
+        applyConnection(updated)
+    }
+    private static func pingUnanswered(_ operation: SettingsBotChannelOperation) -> String {
+        if case let .testPing(platform, _) = operation { return "\(platform.label) did not answer the ping." }
+        return "Slack did not answer the ping."
+    }
     func refresh(preservingSnapshotOnFailure: Bool = false) async {
         revision &+= 1
         let requestRevision = revision
@@ -309,8 +389,9 @@ final class SettingsBotChannelsModel {
         } catch {
             guard requestRevision == revision else { return }
             if !preservingSnapshotOnFailure { snapshot = nil }
-            // Keep generic refresh fallback per SettingsBotRegressionTests.channelRefreshFailureKeepsLoadedViewAndDoesNotSucceed.
-            self.error = "The action could not be completed. Try again."
+            // The computer's own words when it gave any (useMobileBotChannels.ts:137), without tokens. A save whose reload
+            // fails keeps its own general message (SettingsBotRegressionTests).
+            self.error = SettingsChannelPresentation.loadFailure(error)
         }
         loading = false
     }
@@ -329,15 +410,17 @@ final class SettingsBotHomeModel {
     let models: (@MainActor (String) -> SettingsBotModelsModel)?
     let proactive: (@MainActor (String) -> SettingsBotProactiveModel)?
     let api: (@MainActor (String) -> SettingsBotApiModel)?
+    let tools: (@MainActor (String) -> SettingsBotToolsModel)?
     init(load: @escaping @MainActor () async throws -> SettingsBotHomeSnapshot,
          changeHome: @escaping @MainActor (String) async throws -> Void,
          alerts: SettingsBotAlertsModel? = nil,
          profile: (@MainActor (String) -> SettingsBotProfileModel)? = nil,
          models: (@MainActor (String) -> SettingsBotModelsModel)? = nil,
          proactive: (@MainActor (String) -> SettingsBotProactiveModel)? = nil,
-         api: (@MainActor (String) -> SettingsBotApiModel)? = nil) {
+         api: (@MainActor (String) -> SettingsBotApiModel)? = nil,
+         tools: (@MainActor (String) -> SettingsBotToolsModel)? = nil) {
         self.load = load; self.changeHome = changeHome; self.alerts = alerts; self.profile = profile
-        self.models = models; self.proactive = proactive; self.api = api
+        self.models = models; self.proactive = proactive; self.api = api; self.tools = tools
     }
     var targets: [SettingsBotHomeTarget] { snapshot?.targets.filter { $0.supportsHome && $0.supportsBot } ?? [] }
     static func offlineSwitchTargets(_ snapshot: SettingsBotHomeSnapshot) -> [SettingsBotHomeTarget] {
@@ -382,6 +465,7 @@ final class SettingsBotConnectorsModel {
     private let onOpen: @MainActor (SettingsRouteRequest) -> Void
     private let setEnabled: @MainActor (String, Bool) async throws -> Void
     private let performAction: @MainActor (SettingsConnectorAction) async throws -> URL?
+    private let performDetailAction: @MainActor (SettingsConnectorDetailAction) async throws -> Void
     private var openURL: @MainActor (URL) async throws -> Void
     private(set) var snapshot: SettingsBotConnectorsSnapshot?
     private(set) var error: String?
@@ -389,6 +473,14 @@ final class SettingsBotConnectorsModel {
     private var busyRevision: UInt64?
     private var pendingOAuthState: String?
     private var loading = false
+    /// The paired computers and the one this page shows. Empty when the client does not tell them apart.
+    private(set) var computers: [SettingsConnectorComputer] = []
+    private(set) var selectedComputerID: String?
+    @ObservationIgnored private let computerService: (any SettingsConnectorComputersServing)?
+    @ObservationIgnored private let detailService: (any SettingsConnectorDetailsServing)?
+    @ObservationIgnored private let preferredComputerID: String?
+    let signIn: SettingsConnectorSignInFlow
+    var selectedComputer: SettingsConnectorComputer? { computers.first { $0.id == selectedComputerID } }
     var busy: Bool { loading || busyRevision == revision }
     init(load: @escaping @MainActor () async throws -> SettingsBotConnectorsSnapshot,
          canOpen: @escaping @MainActor (SettingsRouteName) -> Bool,
@@ -400,8 +492,20 @@ final class SettingsBotConnectorsModel {
              throw GoatCoreError.coreBindingNotAttached(operation: "performSettingsConnectorAction")
          }, openURL: @escaping @MainActor (URL) async throws -> Void = { _ in
              throw GoatCoreError.rpcFailure(message: "System browser unavailable")
-         }, acceptsScheme: @escaping @MainActor (String) -> Bool = { _ in true }) {
+         }, acceptsScheme: @escaping @MainActor (String) -> Bool = { _ in true },
+         computerService: (any SettingsConnectorComputersServing)? = nil,
+         performDetail: @escaping @MainActor (SettingsConnectorDetailAction) async throws -> Void = { _ in
+             throw GoatCoreError.coreBindingNotAttached(operation: "performSettingsConnectorDetailAction")
+         },
+         detailService: (any SettingsConnectorDetailsServing)? = nil,
+         preferredComputerID: String? = nil,
+         signIn: SettingsConnectorSignInFlow = SettingsConnectorSignInFlow()) {
+        self.preferredComputerID = preferredComputerID
+        self.signIn = signIn
         self.load = load; self.canOpen = canOpen; self.onOpen = onOpen; self.callbackScheme = callbackScheme; self.setEnabled = setEnabled; self.performAction = perform; self.openURL = openURL
+        self.performDetailAction = performDetail
+        self.computerService = computerService
+        self.detailService = detailService
         self.acceptsScheme = acceptsScheme
     }
     /// Whether this build registers a URL scheme (P12U-02; the Settings builders pass GoatDeepLink.acceptsScheme). Hosts with goat2 #6717 accept goat2-native and
@@ -410,48 +514,53 @@ final class SettingsBotConnectorsModel {
     @ObservationIgnored private let acceptsScheme: @MainActor (String) -> Bool
     /// RN runPost (useMobileConnectors.ts:358-376): the host's own redacted message, else "Request failed.".
     static func hostRefusal(_ error: any Error) -> String {
-        SettingsBotErrorFormatter.message(error, fallback: "Request failed.")
+        SettingsBotErrorFormatter.message(error, fallback: SettingsConnectorText.requestFailed.string())
     }
     var showsLoadedContent: Bool { snapshot != nil }
     var canStartOAuth: Bool { acceptsScheme(callbackScheme) }
     func handleOAuthReturn(_ url: URL) async {
+        if await finishGuide(returning: url) { return }
         guard let state = pendingOAuthState, acceptsScheme(callbackScheme),
               let result = SettingsConnectorOAuthReturn.parse(url, scheme: callbackScheme, expectedState: state) else { return }
         pendingOAuthState = nil
         let expectedRevision = revision &+ 1
         await refresh()
         guard revision == expectedRevision else { return }
-        if result == "error" { error = "OAuth sign-in did not complete. Try again or use manual fallback." }
+        if result == "error" { error = SettingsConnectorText.signInIncomplete.string() }
     }
     func setOpenURL(_ handler: @escaping @MainActor (URL) async throws -> Void) { openURL = handler }
-    func canOpenBuiltIn(platform: String) -> Bool {
-        canOpen(platform == "github" ? .settingsEnvironmentSourceControl : .settingsChannels)
-    }
-    func openBuiltIn(platform: String) {
-        guard canOpenBuiltIn(platform: platform) else { return }
-        onOpen(SettingsRouteRequest(platform == "github" ? .settingsEnvironmentSourceControl : .settingsChannels))
-    }
+    func openInBrowser(_ url: URL) async throws { try await openURL(url) }
     @discardableResult
     func perform(_ action: SettingsConnectorAction) async -> Bool {
         guard !busy else { return false }
-        if case let .startOAuth(_, scheme) = action, (!canStartOAuth || scheme != callbackScheme) { return false }
+        if opensClosedGoogleApp(action) {
+            refuseGoogleApp()
+            return false
+        }
+        if case let .startOAuth(server, scheme, _) = action {
+            guard canSignIn(server), scheme == callbackScheme, googleConsentAllows(server), await googleConsentIsRecorded(server) else { return false }
+            if signIn.authorize != nil { return await runSignIn(server) }
+        }
         let actionRevision = revision
         busyRevision = actionRevision
         defer { if busyRevision == actionRevision { busyRevision = nil } }
         error = nil
         do {
-            let url = try await performAction(action)
+            let url = try await send(action)
             guard revision == actionRevision else { return false }
-            if case .startOAuth = action {
-                guard let url, url.scheme?.lowercased() == "https", url.host != nil, url.user == nil else {
-                    throw SettingsConnectorOAuthStartError.invalidAuthorizationURL
+            if case let .revokeOAuth(server) = action {
+                if signIn.notice?.connectorID == server { dismissSignInNotice() }
+                await withdrawGoogleConsent(server)
+                guard revision == actionRevision else { return false }
+            }
+            if case let .startOAuth(server, _, _) = action {
+                let address = try SettingsConnectorSignInAddress(url)
+                if !offersGoogleApps, sendsGoogleData(server, address) {
+                    refuseGoogleApp()
+                    return false
                 }
-                let states = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.filter { $0.name == "state" } ?? []
-                guard states.count == 1, let state = states[0].value, !state.isEmpty else {
-                    throw SettingsConnectorOAuthStartError.missingState
-                }
-                pendingOAuthState = state
-                try await openURL(url)
+                pendingOAuthState = address.state
+                try await openURL(address.url)
                 guard revision == actionRevision else { return false }
             }
             let expectedRevision = revision &+ 1
@@ -464,32 +573,196 @@ final class SettingsBotConnectorsModel {
             return false
         }
     }
+    /// Says why nothing happens. A question or an old notice about the app would only lead back here.
+    func refuseGoogleApp() {
+        signIn.sheet = nil
+        dismissSignInNotice()
+        error = ConnectAppsText.stateNotReleased.string()
+    }
+    /// Signing out, turning off and taking access away always work.
+    private func opensClosedGoogleApp(_ action: SettingsConnectorAction) -> Bool {
+        switch action {
+        case .startOAuth(let id, _, _), .install(let id), .reconsent(let id, _): isClosedGoogleApp(id)
+        case .decideApproval(let id, _, true): installsClosedGoogleApp(approvalID: id)
+        default: false
+        }
+    }
+    func send(_ action: SettingsConnectorAction) async throws -> URL? {
+        guard let computerService, let selectedComputerID else { return try await performAction(action) }
+        return try await computerService.performConnectorAction(environmentID: selectedComputerID, action)
+    }
+    /// Asks the computer on screen for a sign-in address, and opens nothing.
+    func requestSignInAddress(_ connectorID: String) async -> Result<SettingsConnectorSignInAddress, SettingsConnectorRequestFailure> {
+        switch await sendStep(startOAuth(connectorID)) {
+        case .success(let url):
+            do { return .success(try SettingsConnectorSignInAddress(url)) } catch { return .failure(.init(message: Self.hostRefusal(error))) }
+        case .failure(let failure): return .failure(failure)
+        }
+    }
+    /// One step of a longer flow: it keeps the page as it is.
+    func sendStep(_ action: SettingsConnectorAction) async -> Result<URL?, SettingsConnectorRequestFailure> {
+        guard !busy else { return .failure(.init(message: nil)) }
+        let actionRevision = revision
+        busyRevision = actionRevision
+        defer { if busyRevision == actionRevision { busyRevision = nil } }
+        error = nil
+        do {
+            let url = try await send(action)
+            guard revision == actionRevision else { return .failure(.init(message: nil)) }
+            return .success(url)
+        } catch {
+            return .failure(.init(message: revision == actionRevision ? Self.hostRefusal(error) : nil))
+        }
+    }
     var canOpenChannels: Bool { canOpen(.settingsChannels) }
     func openChannels() { if canOpenChannels { onOpen(SettingsRouteRequest(.settingsChannels)) } }
+    func canOpenSettingsPage(_ name: SettingsRouteName) -> Bool { canOpen(name) }
+    func openSettingsPage(_ name: SettingsRouteName) { if canOpen(name) { onOpen(SettingsRouteRequest(name)) } }
+
+    @discardableResult
+    func performDetail(_ action: SettingsConnectorDetailAction) async -> Bool {
+        guard !busy else { return false }
+        if case let .completeOAuthCallback(callbackURL) = action,
+           SettingsConnectorOAuthReturn.pastedCallbackURL(callbackURL) == nil {
+            error = SettingsConnectorL10n.invalidCallback(GoatL10n.activeLocale)
+            return false
+        }
+        let actionRevision = revision
+        busyRevision = actionRevision
+        defer { if busyRevision == actionRevision { busyRevision = nil } }
+        error = nil
+        do {
+            try await send(action)
+            guard revision == actionRevision else { return false }
+            let expectedRevision = revision &+ 1
+            await refresh(preservingSnapshotOnFailure: true)
+            if case let .revokeBotReadOnlyAllow(record) = action {
+                removeReadOnlyAllow(record)
+            }
+            return revision == expectedRevision && error == nil
+        } catch {
+            guard revision == actionRevision else { return false }
+            self.error = Self.hostRefusal(error)
+            return false
+        }
+    }
+
+    private func send(_ action: SettingsConnectorDetailAction) async throws {
+        guard let detailService, let selectedComputerID else { return try await performDetailAction(action) }
+        try await detailService.performConnectorDetailAction(environmentID: selectedComputerID, action)
+    }
+
+    /// One step of a longer flow: it keeps the page as it is.
+    func sendStep(_ action: SettingsConnectorDetailAction) async -> Result<Void, SettingsConnectorRequestFailure> {
+        guard !busy else { return .failure(.init(message: nil)) }
+        let actionRevision = revision
+        busyRevision = actionRevision
+        defer { if busyRevision == actionRevision { busyRevision = nil } }
+        do {
+            try await send(action)
+            return revision == actionRevision ? .success(()) : .failure(.init(message: nil))
+        } catch {
+            return .failure(.init(message: revision == actionRevision ? Self.hostRefusal(error) : nil))
+        }
+    }
+
+    @discardableResult
+    func submitCallbackURL(_ rawURL: String) async -> Bool {
+        guard let callback = SettingsConnectorOAuthReturn.pastedCallbackURL(rawURL) else {
+            error = SettingsConnectorL10n.invalidCallback(GoatL10n.activeLocale)
+            return false
+        }
+        // The try it belongs to knows its app, and asks about Google data where that is needed.
+        if signIn.notice?.attempt?.address.accepts(rawURL) == true {
+            finishWithAddress()
+            // The question about Google data is on screen, or the app is closed. The address waits.
+            if signIn.attempt == nil { return false }
+        }
+        if signIn.attempt?.isGuided == true, signIn.attempt?.address.accepts(rawURL) == true { return await submitGuideAddress(rawURL) }
+        guard !callback.isFromGoogle else {
+            error = ConnectAppsText.guideWrongAddress.string()
+            return false
+        }
+        let succeeded = await performDetail(.completeOAuthCallback(callbackURL: callback.url))
+        if callback.hasProviderError {
+            error = SettingsConnectorL10n.providerError(GoatL10n.activeLocale)
+            return false
+        }
+        return succeeded
+    }
+
+    private func removeReadOnlyAllow(_ record: SettingsConnectorBotReadOnlyAllow) {
+        guard case let .detailed(connectors, bots, grants, approvals, builtIns, catalog) = snapshot else { return }
+        let updated = connectors.map { connector in
+            guard connector.id == record.connectorID else { return connector }
+            return SettingsBotConnector(
+                id: connector.id, displayName: connector.displayName, enabled: connector.enabled,
+                onboardingState: connector.onboardingState, health: connector.health, healthDetail: connector.healthDetail,
+                oauthSupported: connector.oauthSupported, surfaceHash: connector.surfaceHash, catalogPresetID: connector.catalogPresetID,
+                customInstructions: connector.customInstructions, accounts: connector.accounts, connectorTools: connector.connectorTools,
+                toolTiers: connector.toolTiers, botReadOnlyAllows: connector.botReadOnlyAllows.filter { $0 != record },
+                defaultWriteTier: connector.defaultWriteTier
+            )
+        }
+        snapshot = .detailed(connectors: updated, bots: bots, grants: grants, approvals: approvals, builtIns: builtIns, catalog: catalog)
+    }
     func refresh(preservingSnapshotOnFailure: Bool = false) async {
         if !preservingSnapshotOnFailure { pendingOAuthState = nil }
         revision &+= 1
         let requestRevision = revision
         loading = true
         do {
-            let next = try await load()
-            guard revision == requestRevision else { return }
+            guard let next = try await loadSnapshot(requestRevision), revision == requestRevision else { return }
             snapshot = next; error = nil
+            if next != .noComputer { signIn.consent.reconcile(computerID: selectedComputerID, connectors: connectors) }
         } catch {
             guard revision == requestRevision else { return }
             if !preservingSnapshotOnFailure { snapshot = nil }
             // Keep generic refresh fallback per SettingsBotRegressionTests.connectorRefreshFailureKeepsLoadedViewAndDoesNotSucceed.
-            self.error = "The action could not be completed. Try again."
+            self.error = if let computer = selectedComputer, !computer.connected {
+                SettingsConnectorText.selectedOffline.format(GoatL10n.activeLocale, computer.label)
+            } else {
+                SettingsConnectorText.actionFailed.string()
+            }
         }
         loading = false
     }
+    /// Nil when a newer refresh took over. The first connected computer is shown until the person picks one, and a picked
+    /// one stays while it is paired, even offline.
+    private func loadSnapshot(_ requestRevision: UInt64) async throws -> SettingsBotConnectorsSnapshot? {
+        guard let computerService, let listed = try await computerService.connectorComputers() else { return try await load() }
+        guard revision == requestRevision else { return nil }
+        computers = listed
+        if selectedComputer == nil {
+            let preferred = listed.first { $0.id == preferredComputerID }
+            selectedComputerID = (preferred ?? listed.first(where: \.connected) ?? listed.first)?.id
+            snapshot = nil
+            signIn.showOtherComputer()
+        }
+        guard let selectedComputerID else { return .noComputer }
+        return try await computerService.loadConnectors(environmentID: selectedComputerID)
+    }
+    /// Shows another computer. Its connectors replace the old ones at once, so none is shown under the wrong name.
+    func selectComputer(_ id: String) async {
+        guard id != selectedComputerID, busyRevision != revision, computers.contains(where: { $0.id == id }) else { return }
+        selectedComputerID = id
+        signIn.showOtherComputer()
+        snapshot = nil
+        error = nil
+        await refresh()
+    }
     func toggle(_ connector: SettingsBotConnector) async {
         guard !busy, connector.onboardingState != "pending_approval" else { return }
+        if !connector.enabled, isClosedGoogleApp(connector.id) { return refuseGoogleApp() }
         let actionRevision = revision
         busyRevision = actionRevision
         defer { if busyRevision == actionRevision { busyRevision = nil } }
         do {
-            try await setEnabled(connector.id, !connector.enabled)
+            if let computerService, let selectedComputerID {
+                try await computerService.setConnectorEnabled(environmentID: selectedComputerID, id: connector.id, enabled: !connector.enabled)
+            } else {
+                try await setEnabled(connector.id, !connector.enabled)
+            }
             guard revision == actionRevision else { return }
             await refresh(preservingSnapshotOnFailure: true)
         } catch {
@@ -507,28 +780,4 @@ enum SettingsConnectorOAuthStartError: Error {
 /// A channel connect step that failed, with RN's sentence for it (runConnectPlatformFlow, useMobileBotChannels.ts:218-373).
 struct SettingsChannelConnectFailure: Error {
     let message: String
-}
-
-/// Extracts and redacts host RPC rejection messages for Settings Bot models (`S1-P1-5`),
-/// falling back to a concise caller-supplied message only when the error carries no host detail.
-enum SettingsBotErrorFormatter {
-    static func message(_ error: any Error, fallback: String) -> String {
-        if case let .rpcFailure(raw) = error as? GoatCoreError {
-            let redacted = SettingsChannelPresentation.redact(raw).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !redacted.isEmpty { return redacted }
-        }
-        return fallback
-    }
-}
-
-extension SettingsBotChannelsModel {
-    static let browserFallback = "Couldn't open system browser."
-    /// RN host_error: the computer's message with secrets redacted; a call that got no answer reads as unreachable
-    /// (useMobileBotChannels.ts:290-295,388).
-    static func hostMessage(_ error: any Error) -> String {
-        message(error, fallback: "Couldn't reach the computer. Try again.")
-    }
-    static func message(_ error: any Error, fallback: String) -> String {
-        SettingsBotErrorFormatter.message(error, fallback: fallback)
-    }
 }

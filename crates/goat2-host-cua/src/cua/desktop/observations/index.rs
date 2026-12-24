@@ -226,6 +226,17 @@ impl ObservationIndex {
             .map(String::as_str)
     }
 
+    /// Points the target's references at the tokens a later read of the same window gave them.
+    pub fn carry_tokens(&mut self, target_id: &str, carried: &HashMap<String, String>) {
+        if let Some(entry) = self.entry_mut(target_id) {
+            for token in entry.tokens.values_mut() {
+                if let Some(now) = carried.get(token) {
+                    token.clone_from(now);
+                }
+            }
+        }
+    }
+
     pub fn is_editable(&self, element: &ElementRef) -> bool {
         self.current(element)
             .is_some_and(|e| e.editable.contains(&element.id))

@@ -17,6 +17,12 @@ pub(super) enum EvalTok {
     Comma,
     Colon,
     Arrow,
+    /// `;`
+    Semi,
+    /// `==`, `===`, `!=`, `!==`, `<=` or `>=`
+    Compare,
+    /// The `#` of a private name.
+    Hash,
     Num,
     TmplStart,
     TmplExprStart,
@@ -25,52 +31,106 @@ pub(super) enum EvalTok {
     Other,
 }
 
-fn decode_js_escapes(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = String::with_capacity(raw.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 1 < bytes.len() {
-            match bytes[i + 1] {
-                b'x' if i + 3 < bytes.len() => {
-                    if let Ok(hex) = std::str::from_utf8(&bytes[i + 2..i + 4])
-                        && let Ok(val) = u8::from_str_radix(hex, 16)
-                    {
-                        out.push(char::from(val));
-                        i += 4;
-                        continue;
-                    }
-                }
-                b'u' if i + 2 < bytes.len() && bytes[i + 2] == b'{' => {
-                    if let Some(rel_end) = bytes[i + 3..].iter().position(|&b| b == b'}') {
-                        let hex_slice = &bytes[i + 3..i + 3 + rel_end];
-                        if (1..=6).contains(&hex_slice.len())
-                            && let Ok(hex) = std::str::from_utf8(hex_slice)
-                            && let Ok(cp) = u32::from_str_radix(hex, 16)
-                            && let Some(ch) = char::from_u32(cp)
-                        {
-                            out.push(ch);
-                            i += 4 + rel_end;
-                            continue;
-                        }
-                    }
-                }
-                b'u' if i + 5 < bytes.len() => {
-                    if let Ok(hex) = std::str::from_utf8(&bytes[i + 2..i + 6])
-                        && let Ok(val) = u32::from_str_radix(hex, 16)
-                        && let Some(ch) = char::from_u32(val)
-                    {
-                        out.push(ch);
-                        i += 6;
-                        continue;
-                    }
-                }
-                _ => {}
-            }
+/// Up to max hex digits taken from chars; None (nothing taken) unless there are at least min.
+fn take_hex(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    min: usize,
+    max: usize,
+) -> Option<u32> {
+    let mut ahead = chars.clone();
+    let mut value = 0;
+    let mut count = 0;
+    while count < max
+        && let Some(digit) = ahead.peek().and_then(|c| c.to_digit(16))
+    {
+        value = value * 16 + digit;
+        count += 1;
+        ahead.next();
+    }
+    (count >= min).then(|| {
+        *chars = ahead;
+        value
+    })
+}
+
+/// The code point after a backslash and a u: four hex digits (two escapes for a surrogate pair) or
+/// one to six in braces.
+fn take_unicode(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<char> {
+    if chars.peek() == Some(&'{') {
+        let mut ahead = chars.clone();
+        ahead.next();
+        while ahead.peek() == Some(&'0') {
+            ahead.next();
         }
-        let ch = raw[i..].chars().next().unwrap_or('\0');
-        out.push(ch);
-        i += ch.len_utf8();
+        let value = take_hex(&mut ahead, 0, 6)?;
+        if ahead.next() != Some('}') {
+            return None;
+        }
+        *chars = ahead;
+        return char::from_u32(value);
+    }
+    let unit = take_hex(chars, 4, 4)?;
+    if (0xD800..0xDC00).contains(&unit) {
+        let mut ahead = chars.clone();
+        if ahead.next() == Some('\\')
+            && ahead.next() == Some('u')
+            && let Some(low) = take_hex(&mut ahead, 4, 4)
+            && (0xDC00..0xE000).contains(&low)
+        {
+            *chars = ahead;
+            return char::from_u32(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00));
+        }
+    }
+    Some(char::from_u32(unit).unwrap_or(char::REPLACEMENT_CHARACTER))
+}
+
+/// The text a JavaScript string, template chunk or identifier stands for: every escape V8 reads, so no
+/// spelling of a name (hex, unicode, octal, a line continuation, a backslash before a plain letter) hides it.
+fn decode_js_escapes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let Some(escaped) = chars.next() else {
+            out.push(c);
+            break;
+        };
+        match escaped {
+            'b' => out.push('\u{8}'),
+            'f' => out.push('\u{c}'),
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            'v' => out.push('\u{b}'),
+            // A line continuation stands for nothing.
+            '\r' => {
+                chars.next_if_eq(&'\n');
+            }
+            '\n' | '\u{2028}' | '\u{2029}' => {}
+            'x' => out.push(
+                take_hex(&mut chars, 2, 2)
+                    .and_then(char::from_u32)
+                    .unwrap_or('x'),
+            ),
+            'u' => out.push(take_unicode(&mut chars).unwrap_or('u')),
+            '0'..='7' => {
+                let mut value = escaped.to_digit(8).unwrap_or(0);
+                while value < 32
+                    && let Some(digit) = chars.peek().and_then(|c| c.to_digit(8))
+                {
+                    value = value * 8 + digit;
+                    chars.next();
+                    if value >= 64 {
+                        break;
+                    }
+                }
+                out.push(char::from_u32(value).unwrap_or('0'));
+            }
+            other => out.push(other),
+        }
     }
     out
 }
@@ -170,7 +230,29 @@ pub(super) struct Tokenized {
     pub(super) ambiguous_regex: bool,
     /// The bodies of the regular expressions read in operand position. Should V8 read a division
     /// there (a token this tokenizer misreads), the body is code, so the guard judges it as code too.
-    pub(super) regex_bodies: Vec<String>,
+    ///
+    /// The flag says the literal opens where V8 can only read an operand (after an
+    /// operator, an opening bracket, `return` or at the start), so its body is a pattern and never runs.
+    pub(super) regex_bodies: Vec<(String, bool)>,
+    /// Whether a tagged template holds an escape: its tag can use the raw text or the decoded one, so both
+    /// are judged.
+    pub(super) raw_tags_differ: bool,
+}
+
+/// Whether a template after this token may have a tag; a keyword before it counts too, which only costs a
+/// second look.
+fn may_be_tag(tok: Option<&EvalTok>) -> bool {
+    matches!(
+        tok,
+        Some(
+            EvalTok::Ident(_)
+                | EvalTok::RParen
+                | EvalTok::RBracket
+                | EvalTok::RBrace
+                | EvalTok::Str(_)
+                | EvalTok::TmplEnd
+        )
+    )
 }
 
 /// JS line terminators (ECMA-262 LineTerminator).
@@ -332,7 +414,8 @@ fn scan_regex(chars: &[char], start: usize, budget: &mut usize) -> RegexScan {
     RegexScan::NotRegex
 }
 
-pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
+/// With `raw_tags`, a tagged template reads as its raw text, as `String.raw` gives it.
+pub(super) fn tokenize_js_for_cookie_guard(expression: &str, raw_tags: bool) -> Tokenized {
     let chars: Vec<char> = expression.chars().collect();
     let len = chars.len();
     #[cfg(test)]
@@ -342,7 +425,7 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
     let mut brace_depth: usize = 0;
     let mut i = 0;
     let mut ambiguous_regex = false;
-    let mut regex_bodies: Vec<String> = Vec::new();
+    let mut regex_bodies: Vec<(String, bool)> = Vec::new();
     let mut regex_budget = len.saturating_mul(4).saturating_add(4096);
     // The raw token index of the last regular expression literal (a `/` after one is a division).
     let mut last_regex: Option<usize> = None;
@@ -356,11 +439,19 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
     // Only white space and comments since the last line terminator (an HTML-like `-->` comment).
     let mut line_start = true;
 
+    // Per template open in a substitution: whether it may have a tag.
+    let mut template_tags: Vec<bool> = Vec::new();
+    let mut raw_tags_differ = false;
+
     let scan_template_chunk = |i: &mut usize,
                                raw_tokens: &mut Vec<EvalTok>,
                                template_brace_stack: &mut Vec<usize>,
-                               brace_depth: &mut usize| {
+                               template_tags: &mut Vec<bool>,
+                               brace_depth: &mut usize,
+                               tagged: bool,
+                               raw_tags_differ: &mut bool| {
         let mut buf = String::new();
+        let mut substitution = false;
         while *i < len {
             let c = chars[*i];
             if c == '\\' && *i + 1 < len {
@@ -369,24 +460,32 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
                 *i += 2;
                 continue;
             }
-            if c == '$' && *i + 1 < len && chars[*i + 1] == '{' {
-                raw_tokens.push(EvalTok::Str(decode_js_escapes(&buf)));
-                raw_tokens.push(EvalTok::TmplExprStart);
-                template_brace_stack.push(*brace_depth);
-                *brace_depth += 1;
+            if c == '$' && chars.get(*i + 1) == Some(&'{') {
                 *i += 2;
-                return;
+                substitution = true;
+                break;
             }
             *i += 1;
             if c == '`' {
-                raw_tokens.push(EvalTok::Str(decode_js_escapes(&buf)));
-                raw_tokens.push(EvalTok::TmplEnd);
-                return;
+                break;
             }
             buf.push(c);
         }
-        raw_tokens.push(EvalTok::Str(decode_js_escapes(&buf)));
-        raw_tokens.push(EvalTok::TmplEnd);
+        *raw_tags_differ |= tagged && buf.contains('\\');
+        let text = if tagged && raw_tags {
+            buf
+        } else {
+            decode_js_escapes(&buf)
+        };
+        raw_tokens.push(EvalTok::Str(text));
+        if substitution {
+            raw_tokens.push(EvalTok::TmplExprStart);
+            template_brace_stack.push(*brace_depth);
+            template_tags.push(tagged);
+            *brace_depth += 1;
+        } else {
+            raw_tokens.push(EvalTok::TmplEnd);
+        }
     };
 
     while i < len {
@@ -461,9 +560,15 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
                 match scan_regex(&chars, i, &mut regex_budget) {
                     RegexScan::Exhausted => ambiguous_regex = true,
                     RegexScan::Literal(end, body) if operand => {
+                        let only_operand = match raw_tokens.last() {
+                            // `1./x/1` divides, and a keyword the list above misjudges might.
+                            Some(EvalTok::Dot | EvalTok::OptDot) => false,
+                            Some(EvalTok::Ident(word)) => word == "return",
+                            _ => true,
+                        };
                         raw_tokens.push(EvalTok::Other);
                         last_regex = Some(raw_tokens.len() - 1);
-                        regex_bodies.push(body);
+                        regex_bodies.push((body, only_operand));
                         i = end;
                         continue;
                     }
@@ -533,12 +638,16 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
         }
         if ch == '`' {
             i += 1;
+            let tagged = may_be_tag(raw_tokens.last());
             raw_tokens.push(EvalTok::TmplStart);
             scan_template_chunk(
                 &mut i,
                 &mut raw_tokens,
                 &mut template_brace_stack,
+                &mut template_tags,
                 &mut brace_depth,
+                tagged,
+                &mut raw_tags_differ,
             );
             continue;
         }
@@ -554,11 +663,15 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
                 brace_depth -= 1;
                 i += 1;
                 raw_tokens.push(EvalTok::TmplExprEnd);
+                let tagged = template_tags.pop().unwrap_or(true);
                 scan_template_chunk(
                     &mut i,
                     &mut raw_tokens,
                     &mut template_brace_stack,
+                    &mut template_tags,
                     &mut brace_depth,
+                    tagged,
+                    &mut raw_tags_differ,
                 );
                 continue;
             }
@@ -642,7 +755,7 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
             } else {
                 2
             };
-            raw_tokens.push(EvalTok::Other);
+            raw_tokens.push(EvalTok::Compare);
             continue;
         }
         let tok = match ch {
@@ -653,9 +766,11 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
             '+' => EvalTok::Plus,
             ',' => EvalTok::Comma,
             ':' => EvalTok::Colon,
+            ';' => EvalTok::Semi,
+            '#' => EvalTok::Hash,
             _ => EvalTok::Other,
         };
-        if tok == EvalTok::Other && !OPERATOR_CHARS.contains(&ch) {
+        if tok == EvalTok::Hash || (tok == EvalTok::Other && !OPERATOR_CHARS.contains(&ch)) {
             last_unknown = Some(raw_tokens.len());
         }
         raw_tokens.push(tok);
@@ -675,5 +790,6 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
         tokens: collapse_string_concat(tokens).0,
         ambiguous_regex,
         regex_bodies,
+        raw_tags_differ,
     }
 }

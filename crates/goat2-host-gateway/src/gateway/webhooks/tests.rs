@@ -722,3 +722,203 @@ fn standard_secret_decoding_and_debug_decision_output_never_expose_secrets() {
     );
     assert!(!rendered.contains(raw));
 }
+
+mod url_secrets {
+    use std::sync::Arc;
+
+    use super::super::*;
+    use crate::gateway::store::GatewayStore;
+
+    const URL_SECRET: &str = "routine-url-secret-0001";
+
+    fn open(dir: &std::path::Path) -> (Arc<GatewayStore>, WebhookIngressGateway) {
+        let store = Arc::new(GatewayStore::open(dir.join("g.sqlite")).unwrap());
+        let gw = WebhookIngressGateway::with_store(Arc::new(|| 1_000_000), store.clone()).unwrap();
+        (store, gw)
+    }
+
+    fn secret_files(dir: &std::path::Path) -> usize {
+        std::fs::read_dir(dir.join("g.sqlite-secrets"))
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .contains("webhook-")
+            })
+            .count()
+    }
+
+    fn deliver(
+        gw: &WebhookIngressGateway,
+        path_secret: Option<&str>,
+        body: &[u8],
+    ) -> Result<WebhookIngressVerdict, WebhookGatewayError> {
+        let key = WebhookSecret::new(b"key".to_vec()).unwrap();
+        let signature = compute_github_signature(&key, body);
+        let headers = [("x-hub-signature-256", Some(signature.as_str()))];
+        let request = inbound_request(
+            "sched_1".into(),
+            path_secret.map(str::to_owned),
+            headers,
+            None,
+            body.to_vec(),
+        )
+        .unwrap();
+        gw.verify_delivery(&request).map(|d| d.verdict)
+    }
+
+    fn endpoint() -> WebhookEndpoint {
+        WebhookEndpoint::github("sched_1", WebhookSecret::new(b"key".to_vec()).unwrap())
+    }
+
+    #[test]
+    fn a_routine_save_and_a_restart_keep_it_and_every_removal_drops_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, gw) = open(dir.path());
+        gw.register_endpoint(
+            endpoint().with_url_secret(Some(WebhookUrlSecret::new(URL_SECRET).unwrap())),
+        )
+        .unwrap();
+        assert_eq!(secret_files(dir.path()), 2);
+        // What a routine save does: it rebuilds the endpoint and knows nothing of the URL secret.
+        let WebhookEndpoint {
+            config,
+            scheme,
+            timestamp_in_signed_payload,
+            ..
+        } = endpoint();
+        gw.sync_endpoint(
+            WebhookEndpointSpec {
+                config,
+                scheme,
+                timestamp_in_signed_payload,
+            },
+            None,
+        )
+        .unwrap();
+        assert!(gw.get_config("sched_1").unwrap().url_secret_required);
+        assert_eq!(secret_files(dir.path()), 2, "replaced files are removed");
+        drop(gw);
+        let gw = WebhookIngressGateway::with_store(Arc::new(|| 1_000_000), store).unwrap();
+        assert_eq!(
+            deliver(&gw, None, b"{}"),
+            Err(WebhookGatewayError::UnknownEndpoint)
+        );
+        assert_eq!(
+            deliver(&gw, Some(URL_SECRET), b"{}"),
+            Ok(WebhookIngressVerdict::Accepted)
+        );
+        // An explicit registration without one drops it.
+        gw.register_endpoint(endpoint()).unwrap();
+        assert_eq!(secret_files(dir.path()), 1);
+        assert_eq!(
+            deliver(&gw, None, b"{\"n\":2}"),
+            Ok(WebhookIngressVerdict::Accepted)
+        );
+        gw.register_endpoint(
+            endpoint().with_url_secret(Some(WebhookUrlSecret::new(URL_SECRET).unwrap())),
+        )
+        .unwrap();
+        assert!(gw.remove_endpoint("sched_1").unwrap());
+        assert_eq!(secret_files(dir.path()), 0);
+    }
+
+    #[test]
+    fn approval_text_never_shows_a_declared_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, gw) = open(dir.path());
+        gw.register_endpoint(
+            endpoint().with_url_secret(Some(WebhookUrlSecret::new(URL_SECRET).unwrap())),
+        )
+        .unwrap();
+        let values = Arc::new(ApprovalValues::default());
+        // One loaded from the store before the host's registry is attached, then a change while it is.
+        let gw = WebhookIngressGateway::with_store(Arc::new(|| 1_000_000), store)
+            .unwrap()
+            .with_approval_values(values.clone());
+        assert!(values.occurs_in(URL_SECRET));
+        gw.register_endpoint(endpoint().with_url_secret(Some(
+            WebhookUrlSecret::new("routine-url-secret-0002").unwrap(),
+        )))
+        .unwrap();
+        assert!(!values.occurs_in(URL_SECRET));
+        assert!(
+            !values
+                .redact("POST /v1/hooks/sched_1/routine-url-secret-0002")
+                .contains("0002")
+        );
+        gw.remove_endpoint("sched_1").unwrap();
+        assert!(values.is_empty());
+    }
+
+    #[test]
+    fn a_lost_secret_file_refuses_deliveries_instead_of_dropping_the_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_store, gw) = open(dir.path());
+        gw.register_endpoint(
+            endpoint().with_url_secret(Some(WebhookUrlSecret::new(URL_SECRET).unwrap())),
+        )
+        .unwrap();
+        for entry in std::fs::read_dir(dir.path().join("g.sqlite-secrets")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.to_string_lossy().contains("webhook-url-") {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        for sent in [None, Some(URL_SECRET)] {
+            assert_eq!(
+                deliver(&gw, sent, b"{}"),
+                Err(WebhookGatewayError::Storage("corrupt_data"))
+            );
+        }
+    }
+
+    #[test]
+    fn the_hosts_own_route_still_takes_a_signed_routines_url_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_store, gw) = open(dir.path());
+        gw.register_endpoint(endpoint()).unwrap();
+        assert_eq!(
+            deliver(&gw, Some("any-routine-token-here"), b"{}"),
+            Ok(WebhookIngressVerdict::Accepted)
+        );
+    }
+
+    #[test]
+    fn a_registration_declares_the_secret_and_its_flag_together() {
+        let body = |extra: &str| {
+            format!(
+                r#"{{"config":{{"webhookId":"w","signatureHeader":"x-sig","timestampHeader":"x-ts","encoding":"hex","replayWindowSecs":300,"maxPayloadBytes":1024,"rateLimitPerMinute":60,"held":false{extra}"#
+            )
+        };
+        let plain = parse_registration(body(r#"},"secret":"s"}"#).as_bytes()).unwrap();
+        assert!(!plain.config.url_secret_required && plain.url_secret.is_none());
+        let declared = parse_registration(
+            body(&format!(r#"}},"secret":"s","urlSecret":"{URL_SECRET}"}}"#)).as_bytes(),
+        )
+        .unwrap();
+        assert!(declared.config.url_secret_required);
+        assert_eq!(declared.url_secret.unwrap().expose(), URL_SECRET);
+        for refused in [
+            r#","urlSecretRequired":true},"secret":"s"}"#,
+            r#"},"secret":"s","urlSecret":"short"}"#,
+            r#"},"secret":"s","urlSecret":"has/a/slash/in/the/value"}"#,
+            r#"},"secret":""}"#,
+            r#"},"secret":"s","unknown":1}"#,
+        ] {
+            assert!(
+                parse_registration(body(refused).as_bytes()).is_err(),
+                "{refused}"
+            );
+        }
+        let path_secret = WebhookEndpoint::bearer_or_path_secret(
+            "w",
+            WebhookSecret::new(b"token".to_vec()).unwrap(),
+        )
+        .with_url_secret(Some(WebhookUrlSecret::new(URL_SECRET).unwrap()));
+        assert!(validate_endpoint(&path_secret).is_err());
+    }
+}

@@ -8,13 +8,12 @@ use std::sync::Weak;
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    AgentSurfaceErrorCode, CommandError, LogEvent, RequestId, RequestKind, RequestOpened,
-    RequestOutcome, RequestResolved, RequestSecret, SecretRequest, SecretRequestFailureReason,
-    SecretRequestStatus, ThreadId,
+    LogEvent, RequestId, RequestKind, RequestOpened, RequestOutcome, RequestResolved,
+    RequestSecret, SecretRequest, SecretRequestStatus, ThreadId,
 };
 
 use super::{Host, Inner};
-use crate::secrets::{Clock, LedgerError, LedgerRequest, SecretRequestError, SecretRequestLedger};
+use crate::secrets::{Clock, LedgerError, LedgerRequest, SecretRequestLedger};
 
 const MAX_CAS_ATTEMPTS: usize = 16;
 
@@ -70,10 +69,29 @@ pub(crate) fn secret_scope(host: &Host, thread_id: &ThreadId) -> Result<String, 
         .store
         .card(thread_id)
         .ok_or_else(|| LedgerError("thread not found".to_owned()))?;
-    Ok(match &card.project_id {
+    let scope = match &card.project_id {
         Some(project_id) => format!("project:{}", project_id.as_str()),
         None => format!("thread:{}", thread_id.as_str()),
-    })
+    };
+    // Every use of a stored secret asks for its scope first, so this one check covers them all.
+    if let Some(intake) = host.secret_intake() {
+        intake
+            .check_scope(&scope, host.secret_now_ms())
+            .map_err(|error| LedgerError(error.to_string()))?;
+    }
+    Ok(scope)
+}
+
+/// The scope of a value that another machine sent from its Vault. It is apart from the project's, so that a break in
+/// the link to that machine blocks this value and no other.
+pub(crate) fn other_vault_scope(host: &Host, thread_id: &ThreadId) -> Result<String, LedgerError> {
+    let scope = crate::secrets::other_vault_scope(thread_id);
+    if let Some(intake) = host.secret_intake() {
+        intake
+            .check_scope(&scope, host.secret_now_ms())
+            .map_err(|error| LedgerError(error.to_string()))?;
+    }
+    Ok(scope)
 }
 
 /// Active run of `thread_id` according to live host runtime state exclusively.
@@ -139,6 +157,16 @@ pub fn close_secret_request_if_open(
     request_id: &RequestId,
     outcome: RequestOutcome,
 ) -> bool {
+    close_secret_request_with(host, thread_id, request_id, outcome, None)
+}
+
+pub(crate) fn close_secret_request_with(
+    host: &Host,
+    thread_id: &ThreadId,
+    request_id: &RequestId,
+    outcome: RequestOutcome,
+    option_id: Option<String>,
+) -> bool {
     for _ in 0..MAX_CAS_ATTEMPTS {
         let Some(card) = host.inner.store.card(thread_id) else {
             return false;
@@ -156,7 +184,7 @@ pub fn close_secret_request_if_open(
         let resolved = RequestResolved {
             request_id: request_id.clone(),
             outcome: outcome.clone(),
-            option_id: None,
+            option_id: option_id.clone(),
             text: None,
             answers: None,
         };
@@ -259,6 +287,11 @@ impl SecretRequestLedger for HostSecretLedger {
         secret_scope(&host, thread_id)
     }
 
+    async fn other_vault_scope(&self, thread_id: &ThreadId) -> Result<String, LedgerError> {
+        let host = self.host()?;
+        other_vault_scope(&host, thread_id)
+    }
+
     async fn record(
         &self,
         thread_id: &ThreadId,
@@ -324,43 +357,5 @@ impl SecretRequestLedger for HostSecretLedger {
         Err(LedgerError(
             "could not record secret request after retries".to_owned(),
         ))
-    }
-}
-
-/// Maps [SecretRequestError] to a value-free [CommandError] whose `reason` is the canonical
-/// [SecretRequestFailureReason] literal and whose `message` is v1's fixed copy.
-pub(crate) fn secret_request_command_error(error: SecretRequestError) -> CommandError {
-    use SecretRequestFailureReason as R;
-    let code = match &error.reason {
-        R::AnswerMismatch
-        | R::LoginRef
-        | R::CardRef
-        | R::InvalidCard
-        | R::InvalidAuthenticatorSetupKey
-        | R::InvalidRef
-        | R::TooShortForSignIn => AgentSurfaceErrorCode::InvalidRequest,
-        R::NotFound | R::RefUnavailable => AgentSurfaceErrorCode::NotFound,
-        R::AlreadyAnswered => AgentSurfaceErrorCode::Conflict,
-        R::AgentStopped => AgentSurfaceErrorCode::Cancelled,
-        R::RefExpired => AgentSurfaceErrorCode::Expired,
-        R::ReferenceUnreadable
-        | R::NotAFileRequest
-        | R::OriginRequired
-        | R::OriginMismatch
-        | R::OriginBound => AgentSurfaceErrorCode::FailedPrecondition,
-        R::LoadFailed
-        | R::StoreFailed
-        | R::RecordFailed
-        | R::ReadFailed
-        | R::ConsumeFailed
-        | R::Unknown(_) => AgentSurfaceErrorCode::Internal,
-    };
-    let retryable = matches!(error.reason, R::ReferenceUnreadable | R::ConsumeFailed);
-    CommandError {
-        code,
-        reason: error.reason.as_str().to_owned(),
-        message: error.to_string(),
-        retryable,
-        details: None,
     }
 }

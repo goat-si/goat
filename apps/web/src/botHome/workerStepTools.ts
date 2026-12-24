@@ -1,7 +1,7 @@
 // GOAT 2 seam bridge for humanizing worker/subagent tool calls and shell commands using v1's
 // canonical GOAT MCP presentation (including Universal Code Mode) and shell command unwrapper.
-import { commandDisplayText } from "@goat2/client-runtime/work-log/command-label";
-import { resolveGoatMcpItemCall } from "@goat2/shared/goatMcpToolPresentation";
+import { commandDisplayText } from "@goat2/client/work-log";
+import { resolveGoatMcpItemCall } from "@goat2/client/runtime/shared/goatMcpToolPresentation";
 
 export interface PresentedWorkerToolCall {
   readonly label: string;
@@ -115,4 +115,10 @@ export function presentWorkerCommand(
 }
 
 // WorkerPanel uses the same phase projection as the native task sheet.
-export { generalElapsed, generalStepName, generalWorkCopy, projectGeneralWork, type GeneralState } from "@goat2/client-runtime/goat2/general-work-timeline";
+export {
+  generalElapsed,
+  generalStepName,
+  generalWorkCopy,
+  projectGeneralWork,
+  type GeneralState,
+} from "@goat2/shared/generalWorkTimeline";

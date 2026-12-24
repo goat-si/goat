@@ -29,6 +29,8 @@
 import { attachAgentEgressGuard, checkAgentPopupOpenUrl, type AgentEgressOptions } from "./automation/egressGuard.ts";
 
 const MAX_LIVE_POPUPS = 4;
+/** An agent tab's target="_blank" links open here too, hidden, where a person's open workspace tabs. */
+const MAX_LIVE_AGENT_POPUPS = 12;
 const MAX_POPUP_DEPTH = 4;
 const MAX_POPUPS_PER_DOCUMENT = 16;
 
@@ -190,6 +192,10 @@ export interface ManagedPopupTabRecord {
   readonly url: string;
   readonly openerOrigin: string | undefined;
   readonly hidden: boolean;
+  /** Hidden from the start: the agent, not a person at the window, opened it. */
+  readonly openedHidden?: boolean;
+  /** The page that opened it. */
+  readonly sourceWebContentsId?: number;
   readonly adopted: boolean;
   readonly reveal: () => void;
   readonly close: () => void;
@@ -242,12 +248,21 @@ export interface PreviewPopupLifecycleOptions {
   readonly openerTabId?: string;
   /** Returns true when the opener tab is agent-owned or backgrounded (never steal OS focus). */
   readonly isAgentOrBackground?: () => boolean;
-  /** Returns true when the opener tab is agent-owned (enforces full egress guard on popup open/nav/subresources). */
-  readonly isAgent?: () => boolean;
+  /** Returns true when the opener tab is agent-owned (enforces full egress guard on popup open/nav/subresources), and the popup is not the person's own. */
+  readonly isAgent?: (popupOrSourceTabId: string) => boolean;
   /** Authorized canonical loopback origin for same-origin loopback gating on agent popups. */
   readonly getAllowedLoopbackOrigin?: () => string | null;
   readonly egress?: Pick<AgentEgressOptions, "lookup" | "failClosedOnDnsError">;
   readonly onEgressBlocked?: (url: string, reason: string) => void;
+  /**
+   * Whether the agent, and no person, drives this tab or popup now. The agent's clicks reach window.open() after an await
+   * without Chromium's gesture flag, so its opens need none; the limits, the egress check and show:false still hold.
+   */
+  readonly isAgentDriven?: (tabId: string) => boolean;
+  /** An agent-driven page was refused a popup because of a limit. */
+  readonly onLimitRefused?: (sourceTabId: string, limit: string) => void;
+  /** The preload of popups: window.prompt() only. Without one popups load no preload and prompt() throws. */
+  readonly popupPreload?: string | undefined;
   /** Registry exposing managed child popups to listTabs()/tab(). */
   readonly registry?: ManagedPopupRegistry;
   /**
@@ -307,7 +322,7 @@ export const createPreviewPopupLifecycle = (
   let creations = 0;
   let disposed = false;
   const activatedChildren = new WeakSet<Electron.WebContents>();
-  const guardNativeActivation = (
+  const guardActivationFrom = (sourceTabId: string) => (
     event: Electron.Event,
     child: Electron.WebContents,
     _disposition: Electron.HandlerDetails["disposition"],
@@ -315,9 +330,10 @@ export const createPreviewPopupLifecycle = (
   ) => {
     // Electron 45's private native event carries Chromium's gesture flag. HandlerDetails omits it.
     // Chromium discards the child when the event is cancelled. It has no BrowserWindow yet.
-    if (userGesture === true) activatedChildren.add(child);
+    if (userGesture === true || options?.isAgentDriven?.(sourceTabId) === true) activatedChildren.add(child);
     else event.preventDefault();
   };
+  const guardOwnerActivation = guardActivationFrom(openerTabId);
   const guardManagedWindows = options?.createManagedHost !== undefined && typeof owner.prependListener === "function";
   let lastOwnerOrigin: string | undefined = (() => {
     try {
@@ -359,7 +375,7 @@ export const createPreviewPopupLifecycle = (
       owner.off("destroyed", dispose);
       owner.off("did-navigate", onOwnerNavigate);
       owner.off("did-create-window", rootWindowCreated);
-      if (guardManagedWindows) (owner as NodeJS.EventEmitter).removeListener("-add-new-contents", guardNativeActivation);
+      if (guardManagedWindows) (owner as NodeJS.EventEmitter).removeListener("-add-new-contents", guardOwnerActivation);
       if (!owner.isDestroyed()) owner.setWindowOpenHandler(() => ({ action: "deny" }));
     } catch {
       // Ignore teardown errors when owner WebContents is already destroyed.
@@ -410,6 +426,7 @@ export const createPreviewPopupLifecycle = (
     const tabId = presetTabId ?? allocatePopupTabId();
     const contents = host.webContents;
     const inheritedOrigin = request.targetOrigin;
+    const guardActivation = guardActivationFrom(tabId);
     const childCreated = (child: Electron.BrowserWindow) => adoptNativeWindow(contents, depth + 1, child);
     const input = (_event: Electron.Event, value: Electron.Input) => beforeInput(contents, value);
     const blockUnsafeNavigation = (event: Electron.Event, url: string) => {
@@ -418,7 +435,7 @@ export const createPreviewPopupLifecycle = (
       if (!isBlankPopupUrl(url) && !popupWebOrigin(url)) event.preventDefault();
     };
     const disposeEgress = attachAgentEgressGuard(contents as never, {
-      isAgent: () => options?.isAgent?.() === true,
+      isAgent: () => options?.isAgent?.(tabId) === true,
       ...(options?.getAllowedLoopbackOrigin ? { getAllowedLoopbackOrigin: options.getAllowedLoopbackOrigin } : {}),
       fallbackOriginUrl: inheritedOrigin,
       ...(options?.egress?.lookup ? { lookup: options.egress.lookup } : {}),
@@ -479,7 +496,7 @@ export const createPreviewPopupLifecycle = (
         contents.off("did-create-window", childCreated);
         contents.off("before-input-event", input);
         contents.off("destroyed", closed);
-        if (guardManagedWindows) (contents as NodeJS.EventEmitter).removeListener("-add-new-contents", guardNativeActivation);
+        if (guardManagedWindows) (contents as NodeJS.EventEmitter).removeListener("-add-new-contents", guardActivation);
       } catch {
         // Ignore teardown errors when popup WebContents is already destroyed.
       }
@@ -503,6 +520,8 @@ export const createPreviewPopupLifecycle = (
         url: currentUrl,
         openerOrigin: lastOwnerOrigin,
         hidden: entry.hidden,
+        openedHidden: request.hidden,
+        sourceWebContentsId: source.id,
         adopted: entry.adopted,
         reveal: () => {
           if (entry.host.isDestroyed()) return;
@@ -519,8 +538,8 @@ export const createPreviewPopupLifecycle = (
 
     popups.set(tabId, entry);
     contents.setIgnoreMenuShortcuts(true);
-    contents.setWindowOpenHandler((details) => open(contents, depth, inheritedOrigin, details));
-    if (guardManagedWindows) contents.prependListener("-add-new-contents", guardNativeActivation);
+    contents.setWindowOpenHandler((details) => open(contents, tabId, depth, inheritedOrigin, details));
+    if (guardManagedWindows) contents.prependListener("-add-new-contents", guardActivation);
     contents.on("will-navigate", blockUnsafeNavigation);
     contents.on("will-redirect", blockUnsafeNavigation);
     contents.on("did-navigate", onPopupNavigate);
@@ -537,6 +556,7 @@ export const createPreviewPopupLifecycle = (
 
   const open = (
     source: Electron.WebContents,
+    sourceTabId: string,
     depth: number,
     inheritedOrigin: string | undefined,
     details: Electron.HandlerDetails,
@@ -547,15 +567,22 @@ export const createPreviewPopupLifecycle = (
       : popupWebOrigin(source.getURL());
     const targetOrigin = isBlankPopupUrl(details.url) ? origin : popupWebOrigin(details.url);
     const reserved = [...pending.values()].reduce((count, requests) => count + requests.length, 0);
-    if (
-      !targetOrigin ||
-      depth >= MAX_POPUP_DEPTH ||
-      popups.size + reserved >= MAX_LIVE_POPUPS ||
-      creations >= MAX_POPUPS_PER_DOCUMENT
-    ) {
+    if (!targetOrigin) return { action: "deny" };
+    const agentDriven = options?.isAgentDriven?.(sourceTabId) === true;
+    const maxLive = agentDriven ? MAX_LIVE_AGENT_POPUPS : MAX_LIVE_POPUPS;
+    const limit =
+      depth >= MAX_POPUP_DEPTH
+        ? `popups are nested ${MAX_POPUP_DEPTH} deep`
+        : popups.size + reserved >= maxLive
+          ? `${maxLive} tabs and popups opened from this tab are still open`
+          : creations >= MAX_POPUPS_PER_DOCUMENT
+            ? `this page already opened ${MAX_POPUPS_PER_DOCUMENT}`
+            : null;
+    if (limit !== null) {
+      if (agentDriven) options?.onLimitRefused?.(sourceTabId, limit);
       return { action: "deny" };
     }
-    if (options?.isAgent?.() === true && !isBlankPopupUrl(details.url)) {
+    if (options?.isAgent?.(sourceTabId) === true && !isBlankPopupUrl(details.url)) {
       const sourceUrl = isBlankPopupUrl(source.getURL()) ? (inheritedOrigin ?? "") : source.getURL();
       const verdict = checkAgentPopupOpenUrl(details.url, {
         sourceUrl,
@@ -574,7 +601,7 @@ export const createPreviewPopupLifecycle = (
       ...(hidden ? { show: false, focusable: false, paintWhenInitiallyHidden: true } : {}),
       // Electron accepts undefined to clear a preload; its exact optional
       // TypeScript field only admits strings when present.
-      // @ts-expect-error Electron clears inherited opener preload when preload is explicitly undefined.
+      // @ts-expect-error: Electron clears an inherited opener preload when preload is explicitly undefined (no popupPreload).
       webPreferences: {
         // Browser-created children (e.g. noopener POSTs) may have no inherited
         // WebContents. Pin their cookies and profile to the source session.
@@ -582,8 +609,9 @@ export const createPreviewPopupLifecycle = (
         // Popups are provider pages, not preview guests. Electron applies
         // these overrides before creating even an opener-retaining blank
         // child, whose initial realm can still share the opener's world.
-        // Never carry the guest's pick/annotation/passkey bridge in.
-        preload: undefined,
+        // Never carry the guest's pick/annotation/passkey bridge in: their own
+        // preload restores window.prompt() and nothing else.
+        preload: options?.popupPreload,
         additionalArguments: [],
         contextIsolation: true,
         nodeIntegration: false,
@@ -656,10 +684,10 @@ export const createPreviewPopupLifecycle = (
   owner.on("destroyed", dispose);
   owner.on("did-navigate", onOwnerNavigate);
   owner.on("did-create-window", rootWindowCreated);
-  if (guardManagedWindows) owner.prependListener("-add-new-contents", guardNativeActivation);
+  if (guardManagedWindows) owner.prependListener("-add-new-contents", guardOwnerActivation);
 
   return {
-    open: (details: Electron.HandlerDetails) => open(owner, 0, undefined, details),
+    open: (details: Electron.HandlerDetails) => open(owner, openerTabId, 0, undefined, details),
     listPopups: (): ReadonlyArray<ManagedPopupTabRecord> => [...popups.values()].map((entry) => entry.record()),
     adoptPopup: (tabId: string): boolean => {
       const entry = popups.get(tabId);

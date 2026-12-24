@@ -240,9 +240,6 @@ impl NativeRustIosBackend {
         if source == super::InputSource::Agent {
             self.pixel_epoch(&dev_id)?;
         }
-        if self.requires_video_upgrade(&dev_id) {
-            return Err(PhysicalIosError::UnsupportedIosVersion);
-        }
         if hevc == Some(false) {
             return Err(PhysicalIosError::SidecarUnavailable(
                 super::HEVC_UNAVAILABLE.into(),
@@ -371,7 +368,19 @@ impl NativeRustIosBackend {
             .flatten()
             .find(|v| !v.is_null());
         if b64.is_none() {
+            // A curtain with no other finding holds the picture back; it does not say the phone is
+            // locked. Any lock, password field or secure element keeps the lock answer.
+            let curtain_raised = self.adapter().privacy_curtain().is_active(dev_id)
+                || layers.iter().any(|l| l["privacyCurtainActive"] == true);
+            let secure_found = layers.iter().any(|l| {
+                l["secureScreenDetected"] == true
+                    || l["hasPasswordField"] == true
+                    || !elements_clear_if_present(l, false)
+            });
             match status {
+                Some("secure_screen_active") if curtain_raised && !secure_found => {
+                    return Err(PhysicalIosError::PrivacyCurtainActive);
+                }
                 Some("device_locked" | "secure_screen_active") => {
                     return Err(PhysicalIosError::DeviceLocked);
                 }

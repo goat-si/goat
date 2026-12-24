@@ -277,10 +277,12 @@ pub(super) fn build_status_payload(
             deletion_hold,
             active_runs_count,
             push_devices_count: 0,
+            fleet_reset_displaced: None,
         };
     };
 
     let mesh_join = pending_http::extract_mesh_join(v);
+    let fleet_reset_displaced = recovery_http::extract_displaced(v);
 
     // Pen may return top-level AccountStatus or wrap it inside `{ "account": { ... } }`.
     let acct_src = v.get("account").filter(|a| a.is_object()).unwrap_or(v);
@@ -337,6 +339,7 @@ pub(super) fn build_status_payload(
             deletion_hold,
             active_runs_count,
             push_devices_count,
+            fleet_reset_displaced,
         };
     }
 
@@ -417,6 +420,7 @@ pub(super) fn build_status_payload(
         deletion_hold,
         active_runs_count,
         push_devices_count,
+        fleet_reset_displaced,
     }
 }
 
@@ -430,6 +434,12 @@ pub(super) fn pen_error_response(err: PenAccountError) -> Response {
             StatusCode::BAD_GATEWAY,
             json!({ "error": "pen_protocol_error", "message": msg }),
         ),
+        PenAccountError::Coded { code, message } => {
+            match recovery_http::fleet_reset_status(&code) {
+                Some(status) => json_response(status, json!({ "error": code, "message": message })),
+                None => pen_error_response(PenAccountError::Refused(message)),
+            }
+        }
         PenAccountError::Refused(msg) => {
             let lower = msg.to_ascii_lowercase();
             let (status, code) = if lower.contains("not configured") || lower.contains("disabled") {

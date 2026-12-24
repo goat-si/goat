@@ -74,11 +74,13 @@ internal class TerminalCanvasView(context: Context) : View(context) {
       val rows = scrollRemainder.toInt()
       if (rows != 0) {
         scrollRemainder -= rows
-        onScrollRows?.invoke(rows)
+        scrollRows(rows)
       }
       postOnAnimation(this)
     }
   }
+  private var scrollX = 0f
+  private var scrollY = 0f
   private var cursorOn = true
   // Off while the terminal view is hidden: no cursor blink wakes the UI thread twice a second for nothing.
   private var renderingActive = false
@@ -93,8 +95,15 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     }
   }
 
-  var onScrollRows: ((Int) -> Unit)? = null
+  /** A swipe over whole rows, with the cell the finger is on. */
+  var onScrollRows: ((rows: Int, col: Int, row: Int) -> Unit)? = null
+
+  /** False while a program scrolls itself: it gets the rows the finger covers and no momentum after that. */
+  var scrollsWithMomentum: () -> Boolean = { true }
   var onRequestKeyboard: (() -> Unit)? = null
+
+  /** A tap that did not end a selection, with the cell it hit. */
+  var onTapCell: ((col: Int, row: Int) -> Unit)? = null
   var onCellMetricsChanged: (() -> Unit)? = null
   var selectionDelegate: TerminalSelectionDelegate? = null
 
@@ -136,6 +145,14 @@ internal class TerminalCanvasView(context: Context) : View(context) {
   var cellHeightPx: Float = 1f
     private set
   private var baselineOffsetPx: Float = 1f
+
+  /** Text the keyboard is still composing, drawn at the cursor until the shell receives it. */
+  var composingText: String = ""
+    set(value) {
+      if (field == value) return
+      field = value
+      invalidate()
+    }
 
   init {
     isClickable = true
@@ -254,6 +271,7 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     ) {
       drawCursor(canvas, currentFrame)
     }
+    drawComposingText(canvas, currentFrame)
     canvas.restore()
     drawSelectionHandles(canvas)
   }
@@ -383,6 +401,22 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     }
   }
 
+  private fun drawComposingText(canvas: Canvas, currentFrame: TerminalFrame) {
+    if (composingText.isEmpty()) return
+    if (currentFrame.cursorX !in 0 until currentFrame.cols || currentFrame.cursorY !in 0 until currentFrame.rows) return
+    configureTextPaint(FLAG_UNDERLINE, currentFrame.foreground)
+    val textWidth = paint.measureText(composingText)
+    val right = contentPadding + currentFrame.cols * cellWidthPx
+    // Near the edge the text moves left instead of being cut off.
+    val left = min(contentPadding + currentFrame.cursorX * cellWidthPx, max(right - textWidth, contentPadding))
+    val top = contentPadding + currentFrame.cursorY * cellHeightPx
+    paint.color = currentFrame.background
+    canvas.drawRect(left, top, left + textWidth, top + cellHeightPx, paint)
+    configureTextPaint(FLAG_UNDERLINE, currentFrame.foreground)
+    canvas.drawText(composingText, left, top + baselineOffsetPx, paint)
+    paint.isUnderlineText = false
+  }
+
   private fun columnAt(px: Float): Int {
     val cols = frame?.cols ?: return 0
     return ((px - contentPadding) / cellWidthPx).toInt().coerceIn(0, max(cols - 1, 0))
@@ -391,6 +425,10 @@ internal class TerminalCanvasView(context: Context) : View(context) {
   private fun rowAt(py: Float): Int {
     val rows = frame?.rows ?: return 0
     return ((py - contentPadding) / cellHeightPx).toInt().coerceIn(0, max(rows - 1, 0))
+  }
+
+  private fun scrollRows(rows: Int) {
+    onScrollRows?.invoke(rows, columnAt(scrollX), rowAt(scrollY))
   }
 
   private fun startWordSelection(px: Float, py: Float) {
@@ -625,6 +663,7 @@ internal class TerminalCanvasView(context: Context) : View(context) {
         clearSelection()
       } else {
         performClick()
+        if (frame != null) onTapCell?.invoke(columnAt(event.x), rowAt(event.y))
       }
       return true
     }
@@ -639,11 +678,13 @@ internal class TerminalCanvasView(context: Context) : View(context) {
       distanceX: Float,
       distanceY: Float
     ): Boolean {
+      scrollX = current.x
+      scrollY = current.y
       scrollRemainder += distanceY / cellHeightPx
       val rows = scrollRemainder.toInt()
       if (rows != 0) {
         scrollRemainder -= rows
-        onScrollRows?.invoke(rows)
+        scrollRows(rows)
       }
       return true
     }
@@ -654,6 +695,7 @@ internal class TerminalCanvasView(context: Context) : View(context) {
       velocityX: Float,
       velocityY: Float
     ): Boolean {
+      if (!scrollsWithMomentum()) return true
       flingLastY = 0
       scroller.fling(0, 0, 0, velocityY.toInt(), 0, 0, Int.MIN_VALUE / 2, Int.MAX_VALUE / 2)
       postOnAnimation(flingRunnable)

@@ -21,7 +21,7 @@ use goat2_pen_store::pending::Pending;
 use tokio::time::Instant;
 
 use super::assertion::{self, binding, decode_key};
-use super::pending::{DENIED, sanitize_ip_region};
+use super::pending::{DENIED, PendingStatus, sanitize_ip_region};
 use super::protocol::{AccountAdmission, Claim, QueuedQr, serve_account};
 use super::store::AccountStore;
 use crate::account::Account;
@@ -237,6 +237,24 @@ impl AccountAdmission for Admission<'_> {
     }
     fn refresh_qr(&self, remote_noise: &str, v: &View) -> Result<QueuedQr, String> {
         self.acct.refresh_pending_qr(remote_noise, v)
+    }
+    fn pending_status(&self, remote_noise: &str) -> Option<Option<PendingStatus>> {
+        // No acct_save here: the approvals hold it before the mesh store's lock.
+        Some(self.acct.admission.pending.status(
+            remote_noise,
+            self.acct.shared.acct_gen.load(Ordering::SeqCst),
+            self.acct.core.now_ms(),
+        ))
+    }
+    fn denied_until(&self, raw: &Value, remote_noise: &str) -> i64 {
+        match assertion::parse_assertion(raw) {
+            Ok(a) if a.claims.noise_pub == remote_noise => self
+                .acct
+                .admission
+                .pending
+                .denied_until(&a.claims.sign_pub, self.acct.core.now_ms()),
+            _ => 0,
+        }
     }
     fn on_admit<'b>(&'b self, _admit: &'b Record) -> BoxFuture<'b, ()> {
         Box::pin(async move {

@@ -1,3 +1,4 @@
+import "../../i18n/groups/settingsRoutines.ts";
 import type {
   ScheduledTaskSchedule,
   ScheduledTaskWebhookDelivery,
@@ -49,10 +50,8 @@ import {
   type WebhookSecretRotateResult,
   type WebhookTestEventResult,
 } from "./webhookPresets.ts";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
+import { isRecord } from "~/lib/records.ts";
+import { isUnsupportedCommand, isDisconnectedResult } from "~/host/commandResultKinds.ts";
 
 function asCommandPayload(value: unknown): Record<string, unknown> | null {
   return isRecord(value) ? value : null;
@@ -141,10 +140,8 @@ function parseSchedule(raw: unknown, taskRaw: Record<string, unknown>): RoutineS
     const rawPreset =
       asString(raw.preset) ?? asString(taskRaw.webhookPreset) ?? authPreset;
     const rawWebhookPath = asString(taskRaw.webhookPath) ?? asString(raw.webhookPath);
-    const webhookUrl = resolveWebhookUrl(
-      asString(taskRaw.webhookUrl) ?? asString(raw.webhookUrl),
-      rawWebhookPath,
-    );
+    const reportedWebhookUrl = asString(taskRaw.webhookUrl) ?? asString(raw.webhookUrl);
+    const webhookUrl = resolveWebhookUrl(reportedWebhookUrl, rawWebhookPath);
     const webhookUrlUnavailableReason =
       asString(taskRaw.webhookUrlUnavailableReason) ?? asString(raw.webhookUrlUnavailableReason);
     const secretPreview =
@@ -220,6 +217,7 @@ function parseSchedule(raw: unknown, taskRaw: Record<string, unknown>): RoutineS
       ...(signatureEncoding ? { signatureEncoding } : {}),
       ...(timestampHeader ? { timestampHeader } : {}),
       ...(webhookUrl ? { webhookUrl } : {}),
+      ...(rawWebhookPath && !reportedWebhookUrl ? { webhookPath: rawWebhookPath } : {}),
       ...(webhookUrlUnavailableReason ? { webhookUrlUnavailableReason } : {}),
       ...(secretPreview ? { secretPreview } : {}),
       ...(secret ? { secret } : {}),
@@ -307,39 +305,6 @@ function parseRoutineEntry(raw: unknown): RoutineEntry | null {
         ? Math.round(raw.gateTimeoutMs)
         : null,
   };
-}
-
-function isUnsupportedCommand(result: CommandResult): boolean {
-  const code = String(result.error?.code ?? "");
-  const reason = result.error?.reason ?? "";
-  const message = result.error?.message ?? "";
-  return (
-    code === "bad_frame" ||
-    code === "unsupported" ||
-    code === "unsupported_command" ||
-    code === "not_available" ||
-    code === "unimplemented" ||
-    reason === "unsupported" ||
-    reason === "unsupported_command" ||
-    reason === "not_available" ||
-    reason === "unimplemented" ||
-    reason === "bad_frame" ||
-    /not a valid [a-z0-9_]+ frame/i.test(message) ||
-    /unsupported command/i.test(message) ||
-    /unknown command/i.test(message) ||
-    /unknown variant/i.test(message)
-  );
-}
-
-function isDisconnectedResult(result: CommandResult): boolean {
-  const code = String(result.error?.code ?? "");
-  const reason = result.error?.reason ?? "";
-  return (
-    code === "not_connected" ||
-    code === "disconnected" ||
-    reason === "not_connected" ||
-    reason === "disconnected"
-  );
 }
 
 export type RoutinesHostAvailability = "disconnected" | "available" | "unavailable";

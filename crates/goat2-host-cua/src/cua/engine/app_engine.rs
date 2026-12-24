@@ -20,6 +20,17 @@ impl AppEngine for CuaAppEngine {
             .await
     }
 
+    async fn note_cell_shown(&self, thread: &ThreadId, value: &Value) {
+        let mut inner = self.inner.lock().await;
+        for (key, bound) in inner.bound.iter_mut() {
+            if key.0 == *thread
+                && let Some(tree) = bound.shown_tree.as_mut()
+            {
+                tree.note_shown(value);
+            }
+        }
+    }
+
     async fn call(
         &self,
         ctx: AppCallCtx,
@@ -149,13 +160,18 @@ impl AppEngine for CuaAppEngine {
         self.preflight_desktop_batch_calls(calls).await
     }
 
-    async fn call_press_key_batch(
+    async fn call_action_batch(
         &self,
-        calls: &[(AppCallCtx, Value)],
+        calls: &[(AppCallCtx, AppMethod, Value)],
     ) -> Option<Vec<Result<AppReply, AppError>>> {
         let _idle_call = self.idle_reclaim.enter().await;
         self.ensure_idle_reclaim_task();
-        self.call_press_key_batch_inner(calls).await
+        self.call_action_batch_inner(calls).await
+    }
+
+    async fn settle_action_batch(&self, ctx: &AppCallCtx) -> Option<Value> {
+        let _idle_call = self.idle_reclaim.enter().await;
+        self.settle_batch_window(ctx).await
     }
 
     async fn emergency_stop_all(&self, reason: &str) -> Vec<ThreadId> {

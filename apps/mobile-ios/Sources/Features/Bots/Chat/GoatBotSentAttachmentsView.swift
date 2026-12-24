@@ -7,6 +7,13 @@ extension GoatBotFullViewModel {
         return GoatThreadRef(environmentId: machineID, threadId: chatID)
     }
 
+    /// Reads images and videos the bot names by path from the chat's machine, as the thread feed does.
+    var workspaceMediaLoader: (@MainActor @Sendable (String) async throws -> URL)? {
+        guard let chatThreadRef, let client = liveVoiceClient as? any GoatCoreClientProtocol else { return nil }
+        let threadID = HostScopedThreadID.format(environmentID: chatThreadRef.environmentId, threadID: chatThreadRef.threadId)
+        return ThreadFeedNavigation.workspaceMediaLoader(client: client, threadID: threadID)
+    }
+
     var sentAttachmentLoader: (any SentAttachmentLoading)? {
         let host = chatThreadRef.flatMap { thread in
             (liveVoiceClient as? any GoatCoreClientProtocol).flatMap { SentAttachmentAccess.loader($0, for: thread) }
@@ -39,30 +46,8 @@ extension GoatBotFullViewModel {
     }
 }
 
-/// Reads a file still on this phone from the phone, since the host may not have it yet. Everything else comes from the host.
-struct GoatBotSentAttachmentLoader: SentAttachmentLoading {
-    let picked: [String: String]
-    let host: (any SentAttachmentLoading)?
-
-    func loadSentAttachment(thread: GoatThreadRef, attachment: ThreadMessageAttachment) async throws -> Data {
-        if let uri = picked[attachment.id] {
-            return try Data(contentsOf: LiveGoatCoreClient.resolveLocalAttachmentFileURL(from: uri), options: .mappedIfSafe)
-        }
-        guard let host else { throw GoatCoreError.coreBindingNotAttached(operation: "loadSentAttachment") }
-        return try await host.loadSentAttachment(thread: thread, attachment: attachment)
-    }
-}
-
-extension ThreadMessageAttachment {
-    /// A picked file as its message shows it until the host has it.
-    init(onPhone item: ComposerAttachmentItem) {
-        let url = LiveGoatCoreClient.resolveLocalAttachmentFileURL(from: item.localURI)
-        self.init(
-            id: item.id, kind: item.mimeType.hasPrefix("image/") ? .image : .file, name: item.fileName, mimeType: item.mimeType,
-            sizeBytes: Int((try? LiveGoatCoreClient.regularFileSizeBytes(at: url, name: item.fileName)) ?? 0)
-        )
-    }
-}
+/// Shared with threads (`Core/Media/SentAttachmentOnPhone.swift`).
+typealias GoatBotSentAttachmentLoader = PhoneFirstAttachmentLoader
 
 /// The photos, videos and files of a sent message (RN GoatBotUserAttachments.tsx), drawn and opened as the thread feed's.
 struct GoatBotSentAttachmentsView: View {

@@ -1,7 +1,8 @@
+// Parity-Pair: crates/goat2-client-core/src/composer_subagent/context_serializer.rs
 // Field rules for the composer context records a client sends with a message (`@tab`, `@app`, `@window`,
 // `@thread`; the `ComposerContextRecord` wire contract in @goat2/contracts-rs). Shared by the web composer
-// (apps/web/src/composer/composerContextRecords.ts) and the phone's send path
-// (packages/client-runtime/src/goat2/commandMethod.ts), so a record the host gets has the same limits from
+// (apps/web/src/composer/composerContextRecords.ts) and the
+// phone's send path, so a record the host gets has the same limits from
 // either client.
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
 

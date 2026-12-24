@@ -277,8 +277,10 @@ func (e *BurnedError) Unwrap() error { return e.Err }
 
 // RefusedError is the inviter's refusal; NotMember says the inviter is not a member of its mesh.
 type RefusedError struct {
-	Reason    string
-	NotMember bool
+	Reason string
+	// DeniedUntilMs is when a member's denial of this machine ends (Unix ms), 0 when the member did not say.
+	DeniedUntilMs int64
+	NotMember     bool
 }
 
 func (e *RefusedError) Error() string { return "join refused: " + e.Reason }

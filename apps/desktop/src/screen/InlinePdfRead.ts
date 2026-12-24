@@ -7,13 +7,15 @@ export function isPdfContentType(contentType: string | undefined): boolean {
   return typeof contentType === "string" && /^application\/(?:x-)?pdf(?:\s*;|$)/i.test(contentType.trim());
 }
 
+/** A path that ends in .pdf, or a document id behind a /pdf/ segment (/pdf/2401.01234v2). */
+const PDF_PATH = /(?:\.pdf|\/pdf\/[^/]+\/?)$/i;
+
 export function isLikelyPdfUrl(url: string | undefined): boolean {
   if (!url) return false;
   try {
-    const parsed = new URL(url);
-    return /\.pdf$/i.test(parsed.pathname);
+    return PDF_PATH.test(new URL(url).pathname);
   } catch {
-    return /\.pdf(?:$|[?#])/i.test(url);
+    return PDF_PATH.test(url.split(/[?#]/, 1)[0] ?? "");
   }
 }
 

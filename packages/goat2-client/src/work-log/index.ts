@@ -1,5 +1,5 @@
-// Work-log and tool presentation logic shared by the web timeline and the phone (V1 Cut 3A). Pure: no Effect, no
-// @goat2/contracts runtime values, no DOM or Node. The v1 modules under packages/client-runtime re-export these.
+// Work-log and tool presentation logic of the web timeline (V1 Cut 3A). Pure: no Effect, no
+// @goat2/contracts runtime values, no DOM or Node.
 export * from "./commandLabel.ts";
 export * from "./commandRowLabel.ts";
 export * from "./computerUse.ts";

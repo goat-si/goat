@@ -12,6 +12,7 @@ use crate::credentials::{is_sensitive_credential_env_key, windows_credential_tar
 use crate::error::SandboxError;
 use crate::policy::{NetworkPolicy, SandboxPolicy, is_dangerous_env_key};
 use crate::safety_gate::ImmutableSafetyGate;
+use crate::workspace_protect::resolve_workspace_protection;
 
 pub use crate::windows_paths::{
     is_dangerous_windows_link_target, is_windows_reserved_device_segment,
@@ -181,6 +182,28 @@ pub const CAPABILITY_PRIVATE_NETWORK_CLIENT_SERVER: CapabilitySid = CapabilitySi
 pub enum PathAccessMask {
     ReadOnly,
     ReadWrite,
+    /// Refuse every change to the path and what is in it ([WINDOWS_DENY_WRITE_RIGHTS]).
+    DenyWrite,
+    /// Refuse only removing or renaming the folder itself ([WINDOWS_DENY_DELETE_RIGHTS]).
+    DenyDelete,
+}
+
+/// Rights a [PathAccessMask::DenyWrite] entry denies: FILE_WRITE_DATA, FILE_APPEND_DATA,
+/// FILE_WRITE_EA, FILE_DELETE_CHILD, FILE_WRITE_ATTRIBUTES, DELETE, WRITE_DAC and WRITE_OWNER.
+pub const WINDOWS_DENY_WRITE_RIGHTS: u32 =
+    0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x1_0000 | 0x4_0000 | 0x8_0000;
+/// Rights a [PathAccessMask::DenyDelete] entry denies, not inherited: DELETE, WRITE_DAC, WRITE_OWNER.
+pub const WINDOWS_DENY_DELETE_RIGHTS: u32 = 0x1_0000 | 0x4_0000 | 0x8_0000;
+
+impl PathAccessMask {
+    /// The rights a deny entry denies, and `None` for an entry that grants access.
+    pub const fn denied_rights(self) -> Option<u32> {
+        match self {
+            Self::ReadOnly | Self::ReadWrite => None,
+            Self::DenyWrite => Some(WINDOWS_DENY_WRITE_RIGHTS),
+            Self::DenyDelete => Some(WINDOWS_DENY_DELETE_RIGHTS),
+        }
+    }
 }
 
 /// Explicit filesystem ACL entry to apply for the AppContainer security identity.
@@ -259,12 +282,13 @@ pub fn build_windows_plan_for_profile(
     user_profile: Option<&Path>,
 ) -> Result<WindowsSandboxPlan, SandboxError> {
     policy.validate()?;
+    crate::policy::verify_approved_paths(policy)?;
     ensure_windows_utf8_paths(policy)?;
     ImmutableSafetyGate::global().enforce_sandbox_policy(policy)?;
 
     let capabilities = match &policy.network {
         NetworkPolicy::Deny => Vec::new(),
-        NetworkPolicy::LoopbackOnly => {
+        NetworkPolicy::LoopbackOnly { .. } => {
             return Err(SandboxError::EnforcementFailed {
                 stage: "windows_network",
                 detail: "Windows AppContainer capability `privateNetworkClientServer` grants \
@@ -325,7 +349,7 @@ pub fn build_windows_plan_with_wfp(
                 vec![CAPABILITY_PRIVATE_NETWORK_CLIENT_SERVER]
             }
         }
-        NetworkPolicy::LoopbackOnly | NetworkPolicy::ProxyOnly { .. } => {
+        NetworkPolicy::LoopbackOnly { .. } | NetworkPolicy::ProxyOnly { .. } => {
             // WFP StrictFailClosed (validated above) fences LAN egress before ResumeThread so
             // `privateNetworkClientServer` can only reach approved loopback endpoints.
             vec![CAPABILITY_PRIVATE_NETWORK_CLIENT_SERVER]
@@ -366,7 +390,20 @@ fn assemble_windows_plan(
     };
 
     let write_set: BTreeSet<PathBuf> = policy.write_paths.iter().cloned().collect();
-    let mut path_acls = Vec::new();
+    // Deny entries first: Windows reads an ACL in order, and the canonical order puts denies first.
+    let protection = resolve_workspace_protection(policy)?;
+    let mut path_acls: Vec<PathAclEntry> = protection
+        .read_only
+        .into_iter()
+        .map(|entry| (entry.path, PathAccessMask::DenyWrite))
+        .chain(
+            protection
+                .pinned_dirs
+                .into_iter()
+                .map(|dir| (dir, PathAccessMask::DenyDelete)),
+        )
+        .map(|(path, access)| PathAclEntry { path, access })
+        .collect();
     let mut seen = BTreeSet::new();
 
     for path in &policy.read_paths {

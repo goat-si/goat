@@ -13,13 +13,14 @@ import { DeveloperSettingsMain } from "./DeveloperSettingsPage.tsx";
 import { PermissionsSettingsMain, permissionsAvailable } from "./PermissionsPage.tsx";
 import { SecretsSettingsMain } from "./SecretsSettingsPage.tsx";
 import { CertTrustSettingsCard } from "./CertTrustSettingsCard.tsx";
+import { ChromiumSandboxCard } from "./ChromiumSandboxCard.tsx";
 import { ForgetSecretValueOnFailure } from "./secrets/forgetOnFailure.ts";
 import type { SecuritySystemTab } from "./SettingsMode.tsx";
 import { SETTINGS_SINGLE_COLUMN_MAX_WIDTH, SettingsSegmentTabs } from "./SettingsPageShell.tsx";
 import { CARD_STYLE } from "./projects/styles.tsx";
 
 /** Secrets of another machine: these frames carry its machine (host_status remoteSecrets). */
-const SECRET_COMMAND_TYPES: ReadonlySet<string> = new Set(["list_secrets", "create_secret", "rotate_secret", "revoke_secret"]);
+const SECRET_COMMAND_TYPES: ReadonlySet<string> = new Set(["list_secrets", "create_secret", "rotate_secret", "revoke_secret", "secret_providers"]);
 
 /** The scoped machine when it is another one; `openable` when this home host can open its secrets now. */
 function useRemoteScope(): { readonly machine: MachineRef | null; readonly label: string; readonly openable: boolean; readonly pending: boolean } | null {
@@ -187,6 +188,7 @@ export function SecuritySystemSettingsMain({
             { id: "about", label: webT("settings.section.about") },
           ]}
         />
+        {scoped === null ? <ChromiumSandboxCard /> : null}
       </div>
 
       {activeTab === "os-permissions" ? (

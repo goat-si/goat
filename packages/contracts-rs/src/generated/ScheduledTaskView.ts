@@ -21,4 +21,8 @@ webhookPath?: string,
 /**
  * Webhook routines: the next request is stored as a sample without a run.
  */
-captureMode?: boolean, };
+captureMode?: boolean,
+/**
+ * When the routine ends (RFC 3339); absent without an end. It then turns itself off.
+ */
+expiresAt?: string, };

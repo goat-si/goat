@@ -5,6 +5,7 @@ import UIKit
 
 struct SettingsChannelLink: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.openURL) private var openURL
     let code: String
     let expiresAt: String
@@ -17,9 +18,11 @@ struct SettingsChannelLink: View {
         SettingsChannelPresentation.linkCommand(code: code, platform: platform, mode: mode)
     }
 
+    private var t: SettingsChannelsL10n { SettingsChannelsL10n(locale) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("\(command) · expires \(expiresAt)")
+            Text(t("\(command) · expires \(expiresAt)"))
                 .font(.caption.monospaced())
                 .foregroundStyle(palette.foreground.color)
                 .textSelection(.enabled)
@@ -32,7 +35,7 @@ struct SettingsChannelLink: View {
                     feedback = "Copied. Paste it in a message to the bot."
                 } label: {
                     SettingsPrimaryPillLabel(
-                        title: SettingsChannelPresentation.copyLinkLabel(command: command),
+                        title: t(SettingsChannelPresentation.copyLinkLabel(command: command)),
                         compact: true
                     )
                 }
@@ -45,13 +48,13 @@ struct SettingsChannelLink: View {
                             if !accepted { feedback = "Couldn't open Telegram on this device." }
                         }
                     } label: {
-                        SettingsOutlinedPillLabel(title: SettingsChannelPresentation.openTelegramLabel, compact: true)
+                        SettingsOutlinedPillLabel(title: t(SettingsChannelPresentation.openTelegramLabel), compact: true)
                     }
                 }
             }
 
             if let feedback {
-                Text(feedback)
+                Text(t(feedback))
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
             }

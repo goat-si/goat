@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { AutomationPort, CdpLease } from "../preview/automation/AutomationPort.ts";
 import { runWithDragIntercept } from "../preview/automation/AutomationLeaseHelpers.ts";
 import { serveRequest } from "./ScreenRelay.ts";
+import { executeDragSequence } from "./ScreenTabDrag.ts";
 
 const ref = { threadId: "env:t", tabId: "tab", generation: 1 };
 const id = (n: number) => `0123456789abcdef0123456789abcdef.host0123456789abcdef-1:${n}`;
@@ -68,4 +69,33 @@ test("a coordinate drag that ends outside the viewport is refused before any mou
   const result = await serveRequest(port, id(4), { op: "drag", tabRef: ref, html5: false, from: { x: 100, y: 100 }, to: { x: 1400, y: 100 } }, 10_000, () => 0);
   assert.deepEqual(result, { kind: "refused", reason: "not_in_viewport" });
   assert.deepEqual(mouse, []);
+});
+
+test("a drag holds the left button on every move, so Chromium starts it, and enters at the drop point", async () => {
+  const sent: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const outcome = await executeDragSequence({
+    lease: {} as CdpLease,
+    waypoints: [{ x: 10, y: 20 }, { x: 60, y: 20 }, { x: 200, y: 90 }],
+    html5Drag: { text: "card" },
+    allowIntercept: true,
+    id: "final",
+    stepId: (suffix) => suffix,
+    sendStep: async (method, params, requestId) => {
+      sent.push({ method, params });
+      return { receipt: dispatched(requestId) };
+    },
+    noteEffect: () => ({ receipt: dispatched("noted") }),
+  });
+  assert.equal(outcome.kind, "ok");
+  const mouse = sent.filter((step) => step.method === "Input.dispatchMouseEvent").map((step) => step.params);
+  assert.deepEqual(mouse.map((params) => [params["type"], params["button"], params["buttons"]]), [
+    ["mouseMoved", undefined, undefined],
+    ["mousePressed", "left", 1],
+    ["mouseMoved", "left", 1],
+    ["mouseMoved", "left", 1],
+    ["mouseReleased", "left", undefined],
+  ]);
+  // The fallback without interception: the source is not a drop target.
+  const drag = sent.filter((step) => step.method === "Input.dispatchDragEvent").map((step) => [step.params["type"], step.params["x"], step.params["y"]]);
+  assert.deepEqual(drag, [["dragEnter", 200, 90], ["dragOver", 200, 90], ["drop", 200, 90]]);
 });

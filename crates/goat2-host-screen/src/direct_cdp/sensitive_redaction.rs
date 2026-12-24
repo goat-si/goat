@@ -1,6 +1,7 @@
 //! Persistent sensitive form value redaction across `type="password"` -> `"text"` toggles,
 //! whitespace/zero-width normalization, and cross-frame split-fragment matching.
 
+use super::dynamic_secrets::word_boundaries;
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -23,10 +24,6 @@ fn is_zero_width_or_format(ch: char) -> bool {
             | '\u{2060}'..='\u{2069}'
             | '\u{FEFF}'
     )
-}
-
-fn is_word_char(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
 }
 
 /// Normalizes `raw` by stripping zero-width/format characters and collapsing Unicode whitespace
@@ -70,14 +67,6 @@ pub(crate) fn normalize_for_secret_match(raw: &str) -> String {
     normalize_with_spans(raw).0
 }
 
-fn normalized_word_boundaries(norm: &str, start_byte: usize, end_byte: usize) -> bool {
-    !norm[..start_byte]
-        .chars()
-        .next_back()
-        .is_some_and(is_word_char)
-        && !norm[end_byte..].chars().next().is_some_and(is_word_char)
-}
-
 fn prepare_normalized_needles(secrets: &[String]) -> Vec<String> {
     let mut unique: Vec<String> = Vec::new();
     for raw in secrets {
@@ -104,9 +93,8 @@ pub(crate) fn contains_normalized_secret(text: &str, secrets: &[String]) -> bool
     let norm = normalize_for_secret_match(text);
     needles.iter().any(|needle| {
         let word_bounded = needs_word_boundary(needle);
-        norm.match_indices(needle).any(|(start, _)| {
-            !word_bounded || normalized_word_boundaries(&norm, start, start + needle.len())
-        })
+        norm.match_indices(needle)
+            .any(|(start, _)| !word_bounded || word_boundaries(&norm, start, start + needle.len()))
     })
 }
 
@@ -171,7 +159,7 @@ pub(crate) fn redact_normalized_secrets_with_flags(
     for (needle, word_bounded) in &needles {
         for (start_byte, _) in norm.match_indices(needle) {
             let end_byte = start_byte + needle.len();
-            if *word_bounded && !normalized_word_boundaries(&norm, start_byte, end_byte) {
+            if *word_bounded && !word_boundaries(&norm, start_byte, end_byte) {
                 continue;
             }
             let Some(start_ci) = char_index_at(start_byte) else {

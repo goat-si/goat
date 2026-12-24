@@ -68,8 +68,10 @@ public struct LibraryTabView: View {
         return { addEnvironment() }
     }
 
-    private var openNotesAction: (() -> Void)? {
-        guard navigator.canOpen(.notes) else { return nil }
+    /// Nil hides Open Notes: no computer has a Notes service, or no screen draws it.
+    static func openNotesAction(workspace: WorkspaceViewModel) -> (() -> Void)? {
+        let navigator = workspace.navigator
+        guard workspace.client.offersNotes, navigator.canOpen(.notes) else { return nil }
         return { navigator.navigate(.notes) }
     }
 
@@ -100,7 +102,7 @@ public struct LibraryTabView: View {
             WorkspaceTabHeader(
                 accountInitials: workspace.accountInitials,
                 trailingSymbol: model.isSearchOpen ? "xmark" : "magnifyingglass",
-                trailingAccessibilityLabel: "Filter library",
+                trailingAccessibilityLabel: GoatL10n.sourceText("Filter library"),
                 onAccountTap: { workspace.presentAccountMenu() },
                 onTrailingTap: { withAnimation(.snappy(duration: 0.2)) { model.toggleSearch() } }
             ) {
@@ -138,7 +140,7 @@ public struct LibraryTabView: View {
                 onOpenProject: projectAction,
                 onOpenArtifact: artifactAction,
                 onAddEnvironment: addEnvironmentAction,
-                onOpenNotes: openNotesAction
+                onOpenNotes: Self.openNotesAction(workspace: workspace)
             )
         }
         .frame(maxHeight: .infinity, alignment: .top)
@@ -273,7 +275,7 @@ public struct LibraryTabView: View {
                     RNCompactChip(label: label, trailingSymbol: "chevron.down", isGlass: true)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Library machine, \(label). Double tap to change.")
+                .accessibilityLabel(GoatL10n.sourceText("Library machine, \(label). Double tap to change."))
                 .accessibilityIdentifier("library-machine-pill")
             case .addEnvironment:
                 if canAddEnvironment {
@@ -298,7 +300,7 @@ public struct LibraryTabView: View {
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(palette.iconMuted.color)
                 .accessibilityHidden(true)
-            Text("\(offline.name) is offline")
+            Text(GoatL10n.sourceText("\(offline.name) is offline"))
                 .font(.footnote)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .lineLimit(1)
@@ -307,7 +309,7 @@ public struct LibraryTabView: View {
                 let shared = LibrarySharedSelection(workspace: workspace)
                 model.chooseMachine(online.id, sharedID: shared.id, revision: shared.revision)
             } label: {
-                Text("Switch to \(online.name)")
+                Text(GoatL10n.sourceText("Switch to \(online.name)"))
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(palette.foreground.color)
                     .padding(.horizontal, 12)
@@ -321,7 +323,7 @@ public struct LibraryTabView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Switch to online machine \(online.name)")
+            .accessibilityLabel(GoatL10n.sourceText("Switch to online machine \(online.name)"))
             .accessibilityIdentifier("library-online-fallback-button")
         }
         .padding(.horizontal, 12)

@@ -71,6 +71,7 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]KeyboardShortcutsDialog\.tsx$/,
   /[\\/]src[\\/]components[\\/]chat[\\/]ExpandedImageDialog\.tsx$/,
   /[\\/]src[\\/]forge[\\/]PublishRepositoryDialog\.tsx$/,
+  /[\\/]src[\\/]components[\\/]pullRequest[\\/]LinkPullRequestDialog\.tsx$/,
   // P14-4b (devlog 2026-12-12-p14-4b-web-entry-bundle-diet). The terminal drawer and the panel and Space terminal view with
   // the Ghostty surface (terminal/deferredThreadTerminals.tsx; main.tsx loads them before the first render only when the
   // persisted state has a drawer open).
@@ -106,7 +107,7 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   // Stage Mode (Part 15 P15-4, devlog 2026-12-12-p15-4-stage-mode): the feature and its shell adapter load only while a
   // thread's stage is open (preview-sessions/stageModeSurfaces.ts deferredSurface).
   /[\\/]src[\\/]features[\\/]stage[\\/]/,
-  /[\\/]src[\\/]preview-sessions[\\/](StageModeHost\.tsx|cuaYield\.ts)$/,
+  /[\\/]src[\\/]preview-sessions[\\/](StageModeHost\.tsx|PreviewSessionStack\.tsx|cuaYield\.ts)$/,
   // P14-5 (devlog 2026-12-13-p14-5-web-entry-bundle-diet). The surfaces barrel: entry modules import the shell seam
   // (surfaces.shell.ts), so what only route and lazy chunks draw stays out of the entry: the timeline, Markdown (with
   // rehype-raw and parse5, and packages/shared's thread link parsers), the composer with TipTap and ProseMirror, and the

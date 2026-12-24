@@ -78,6 +78,27 @@ public enum ThreadQueueControlLogic {
 /// Host queue RPCs strictly operate on server `hostQueuedInputs` (`inputId`s), never local offline `outbox-*` IDs (P1-8).
 @MainActor
 extension ThreadDetailViewModel {
+    public func beginEditingQueuedMessage(_ entry: OutboxMessageEntry) {
+        if editingQueuedEntry == nil {
+            stashedDraftBeforeQueuedEdit = draftText
+        }
+        editingQueuedEntry = entry
+        draftText = queuedEditText(entry.text)
+        requestComposerFocus()
+    }
+
+    public func cancelEditingQueuedMessage() {
+        guard let entry = editingQueuedEntry else { return }
+        editingQueuedEntry = nil
+        let stashed = stashedDraftBeforeQueuedEdit
+        stashedDraftBeforeQueuedEdit = nil
+        if draftText == queuedEditText(entry.text) {
+            draftText = stashed ?? ""
+        } else {
+            addReviewComments(from: stashed ?? "")
+        }
+    }
+
     public var canUseThreadOpsControl: Bool {
         client is any GoatThreadOpsControlClientProtocol
     }
@@ -128,14 +149,14 @@ extension ThreadDetailViewModel {
         defer { isQueueMutating = false }
         do {
             let snap = try await ops.reorderQueuedMessages(
-                threadID: threadID,
+                threadID: actionThreadID,
                 inputIDs: inputIDs,
                 expectedQueueRevision: currentQueueRevision
             )
             silentRefreshGeneration &+= 1
             queueRevision = snap.queueRevision
             if !snap.queuedInputs.isEmpty {
-                hostQueuedInputs = snap.queuedInputs
+                adoptQueuedInputs(snap.queuedInputs)
             } else {
                 hostQueuedInputs = ThreadQueueControlLogic.applyingOrder(inputIDs, to: hostQueuedInputs)
             }
@@ -161,26 +182,30 @@ extension ThreadDetailViewModel {
         }
         isQueueMutating = true
         inFlightOutboxIDs.insert(id)
+        turnControl.steerRefusals[id] = nil
         defer {
             isQueueMutating = false
             inFlightOutboxIDs.remove(id)
         }
         do {
-            let result = try await ops.promoteQueuedToSteer(threadID: threadID, inputID: id)
+            let result = try await ops.promoteQueuedToSteer(threadID: actionThreadID, inputID: id)
             silentRefreshGeneration &+= 1
             if let snap = result.queueState {
                 queueRevision = snap.queueRevision
-                hostQueuedInputs = snap.queuedInputs
+                adoptQueuedInputs(snap.queuedInputs)
             } else if result.accepted {
                 hostQueuedInputs.removeAll { $0.inputID == id }
             }
             await refreshSilently()
+            if !result.accepted {
+                turnControl.steerRefusals[id] = GoatL10n.isKoreanLocale()
+                    ? "지금은 방향을 바꿀 수 없어 대기열에 남아 있습니다."
+                    : "The agent can't take it right now, so it stays in the queue."
+            }
             return result.accepted
         } catch {
-            sessionActionAlert = ComposerAlert(
-                title: "Could not steer queued message",
-                message: error.localizedDescription
-            )
+            // The reason stays on the row it is about.
+            if !Self.isCancellation(error) { turnControl.steerRefusals[id] = error.localizedDescription }
             return false
         }
     }
@@ -199,7 +224,7 @@ extension ThreadDetailViewModel {
         isStoppingRun = true
         defer { isStoppingRun = false }
         do {
-            let outcome = try await ops.stopHeldTurn(threadID: threadID, nativeTurnID: trimmed)
+            let outcome = try await ops.stopHeldTurn(threadID: actionThreadID, nativeTurnID: trimmed)
             heldNativeTurnID = nil
             switch outcome {
             case .stopping:
@@ -244,7 +269,7 @@ extension ThreadDetailViewModel {
         defer { isRevertingCheckpoint = false }
         do {
             let result = try await ops.revertThreadCheckpoint(
-                threadID: threadID,
+                threadID: actionThreadID,
                 turn: turn,
                 restoreFiles: restoreFiles,
                 undo: undo
@@ -330,6 +355,23 @@ extension ThreadDetailViewModel {
         }
     }
 
+    /// The thread ID every action sends. A deep link opens a thread by its plain ID and names the machine beside it. The live
+    /// client sends a plain ID to the machine on screen, so the ID has to carry its own. The preview client stores threads by
+    /// their plain ID.
+    var actionThreadID: String {
+        guard HostScopedThreadID.environmentID(from: threadID) == nil, servesSeveralMachines else { return threadID }
+        var machine = machineID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if machine.isEmpty, case .loaded(let detail) = loadState { machine = detail.summary.machineID }
+        // A relayed ID already names its machine, and the client finds the way there by it.
+        if ComposerRemoteThreadIDParser.parse(threadID).remoteNodeID == machine { return threadID }
+        return Self.scopedThreadIDForSessionAction(threadID: threadID, machineID: machine)
+    }
+
+    private var servesSeveralMachines: Bool {
+        if Self.readyLiveClient(client) != nil { return true }
+        return (client as? any GoatCoreClientForwarding).map { $0.readyForwardingTarget == nil } ?? false
+    }
+
     static func scopedThreadIDForSessionAction(threadID: String, machineID: String?) -> String {
         if HostScopedThreadID.environmentID(from: threadID) != nil {
             return threadID
@@ -353,8 +395,26 @@ extension ThreadDetailViewModel {
               entry.status != .sending else {
             return false
         }
+        // An uploaded file is only named in the message and may be gone from the phone. The text is edited in place.
+        if entry.attachments.contains(where: { $0.localURI.trimmingCharacters(in: .whitespaces).isEmpty }) {
+            beginEditingQueuedMessage(entry)
+            return true
+        }
+        inFlightOutboxIDs.insert(id)
+        defer { inFlightOutboxIDs.remove(id) }
+        sendErrorMessage = nil
+        let live = Self.readyLiveClient(client)
+        var attempts = 0
+        do {
+            let scopedID = Self.scopedThreadIDForSessionAction(threadID: threadID, machineID: machineID)
+            attempts = try await live?.confirmEditable(threadID: scopedID, entryID: id, environmentID: nil) ?? 0
+        } catch {
+            sendErrorMessage = GoatCoreError.userFacingMessage(for: error)
+            return false
+        }
+        guard editingQueuedEntry == nil, outboxEntries.contains(where: { $0.id == id }) else { return false }
         let isKo = GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
-        let mergedText = Self.mergedPendingEditDraftText(currentDraft: draftText, pendingText: entry.text)
+        let mergedText = Self.mergedPendingEditDraftText(currentDraft: draftText, pendingText: ThreadUserMessageText.draft(entry.text))
         let uniqueIncoming = entry.attachments.filter { incoming in
             !stagedAttachments.contains(where: { $0.id == incoming.id })
         }
@@ -373,13 +433,8 @@ extension ThreadDetailViewModel {
 
         let previousDraft = draftText
         let previousAttachments = stagedAttachments
-        inFlightOutboxIDs.insert(id)
-        sendErrorMessage = nil
         pinDraftAttachments(entry.attachments)
-        defer {
-            inFlightOutboxIDs.remove(id)
-            unpinDraftAttachments(entry.attachments)
-        }
+        defer { unpinDraftAttachments(entry.attachments) }
 
         isRestoringDraft = true
         draftText = mergedText
@@ -388,10 +443,15 @@ extension ThreadDetailViewModel {
         persistDraft()
 
         do {
-            try await client.cancelOutboxMessage(entryID: id)
+            if let live {
+                try await live.takeBackForEdit(entryID: id, environmentID: nil, attempts: attempts)
+            } else {
+                try await client.cancelOutboxMessage(entryID: id)
+            }
             silentRefreshGeneration &+= 1
             locallyQueuedOutboxEntries.removeAll { $0.entry.id == id }
             outboxEntries.removeAll { $0.id == id }
+            reopenPlan(answeredBy: id)
             requestComposerFocus()
             return true
         } catch {

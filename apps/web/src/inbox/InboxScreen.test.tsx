@@ -644,6 +644,46 @@ describe("InboxScreen inline Decisions, Approvals, Questions, Search/Filter & Em
     client.close();
   });
 
+  it.each([
+    ["1", "Resend", "resend"],
+    ["2", "Drop", "dropped"],
+  ])("answers a failed engine start with key %s (%s) as outcome %s, without its thread loaded", async (key, label, outcome) => {
+    const resolvedCalls: Goat2InboxResolve[] = [];
+    uninstallPort = installGoat2InboxPort({ resolve: async (body) => { resolvedCalls.push(body); return { ok: true }; } });
+    setGoat2InboxSource({
+      connected: true, waiting: [], cards: {}, threads: {},
+      inbox: { loaded: true, unavailable: null, items: [{
+        id: "pending:t-r:resend:r1", source: "pending_request", kind: "resend", counted: true,
+        dock: { threadId: "t-r", requestId: "resend:r1" }, from: { threadId: "t-r", threadTitle: "Release train" },
+        title: "The engine could not start. Retry or drop?", context: "Codex is not signed in.", options: [], recommended: null,
+        expiresAt: null, status: "open", answer: null, answeredBy: null, createdAt: "2026-12-06T01:00:00Z", updatedAt: "2026-12-06T01:00:00Z",
+        humanRequired: false, routedTo: "person", pending: { threadId: "t-r", requestId: "resend:r1", questions: [] },
+      }] },
+    } as NonNullable<Parameters<typeof setGoat2InboxSource>[0]>);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: null });
+    act(() => root.render(createElement(HostProvider, { value: { client, desktop: false, build: null, now: FIXED_NOW }, children: createElement(InboxScreen, { onOpenThread: () => {} }) })));
+
+    const card = container.querySelector("[data-inbox-question-card='resend:r1']")!;
+    expect(card.textContent).toContain("Codex is not signed in.");
+    expect([...card.querySelectorAll("[data-inbox-option]")].map((o) => o.getAttribute("data-inbox-option"))).toEqual(["Resend", "Drop"]);
+    expect(card.querySelector("[data-inbox-free-text]")).toBeNull();
+    // The host refuses cancel for a resend, so Dismiss is not offered. Not now only skips it.
+    expect(card.querySelector("[data-inbox-dismiss]")).toBeNull();
+    expect(card.querySelector("[data-inbox-not-now]")).not.toBeNull();
+    const submit = () => card.querySelector<HTMLButtonElement>("[data-inbox-submit]")!;
+    expect(submit().disabled).toBe(true);
+
+    act(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
+    expect(card.querySelector("[data-inbox-option][data-selected='true']")?.getAttribute("data-inbox-option")).toBe(label);
+    await act(async () => submit().click());
+    expect(resolvedCalls).toEqual([{ threadId: "t-r", requestId: "resend:r1", outcome }]);
+    act(() => root.unmount());
+    client.close();
+  });
+
   it("mounts InboxMode with unified P.Frame left sidebar + floating detail well", () => {
     setGoat2InboxSource({
       connected: true,

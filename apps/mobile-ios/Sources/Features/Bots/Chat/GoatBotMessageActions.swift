@@ -11,11 +11,17 @@ enum GoatBotMessageAction: String, CaseIterable, Sendable {
     case share
 
     var title: String {
-        switch self {
-        case .copy: "Copy"
-        case .selectText: "Select text"
-        case .share: "Share"
+        localizedTitle(locale: GoatL10n.activeLocale)
+    }
+
+    /// Same titles as the matching bubble actions.
+    func localizedTitle(locale: Locale) -> String {
+        let action: GoatBotBubbleAction = switch self {
+        case .copy: .copy
+        case .selectText: .selectText
+        case .share: .share
         }
+        return action.title(locale: locale)
     }
 
     var systemImage: String {
@@ -44,16 +50,34 @@ public enum GoatBotBubbleAction: String, CaseIterable, Sendable, Equatable {
     }
 
     public func title(locale: Locale = GoatL10n.activeLocale) -> String {
-        let ko = GoatBotHomeL10n.isKorean(locale)
         switch self {
-        case .copy: return ko ? "복사" : "Copy"
-        case .selectText: return ko ? "텍스트 선택" : "Select text"
-        case .share: return ko ? "공유" : "Share"
-        case .quoteReply: return ko ? "인용 답장" : "Quote reply"
-        case .retry: return ko ? "다시 시도" : "Retry"
-        case .edit: return ko ? "수정" : "Edit"
-        case .cancelQueued: return ko ? "대기 취소" : "Cancel queued"
-        case .delete: return ko ? "삭제" : "Delete"
+        case .copy:
+            return BotL10n.text(locale, en: "Copy", de: "Kopieren", es: "Copiar", fr: "Copier",
+                                ja: "コピー", ko: "복사", ptBR: "Copiar", ru: "Копировать", zh: "复制")
+        case .selectText:
+            return BotL10n.text(locale, en: "Select text", de: "Text auswählen", es: "Seleccionar texto",
+                                fr: "Sélectionner le texte", ja: "テキストを選択", ko: "텍스트 선택",
+                                ptBR: "Selecionar texto", ru: "Выбрать текст", zh: "选择文本")
+        case .share:
+            return BotL10n.text(locale, en: "Share", de: "Teilen", es: "Compartir", fr: "Partager",
+                                ja: "共有", ko: "공유", ptBR: "Compartilhar", ru: "Поделиться", zh: "分享")
+        case .quoteReply:
+            return BotL10n.text(locale, en: "Quote reply", de: "Mit Zitat antworten", es: "Responder citando",
+                                fr: "Répondre en citant", ja: "引用して返信", ko: "인용 답장",
+                                ptBR: "Responder com citação", ru: "Ответить с цитатой", zh: "引用回复")
+        case .retry:
+            return BotL10n.text(locale, en: "Retry", de: "Erneut versuchen", es: "Reintentar", fr: "Réessayer",
+                                ja: "再試行", ko: "다시 시도", ptBR: "Tentar novamente", ru: "Повторить", zh: "重试")
+        case .edit:
+            return BotL10n.text(locale, en: "Edit", de: "Bearbeiten", es: "Editar", fr: "Modifier",
+                                ja: "編集", ko: "수정", ptBR: "Editar", ru: "Изменить", zh: "编辑")
+        case .cancelQueued:
+            return BotL10n.text(locale, en: "Cancel queued", de: "Aus Warteschlange entfernen", es: "Cancelar en cola",
+                                fr: "Annuler l’envoi en file", ja: "キュー待ちを取り消す", ko: "대기 취소",
+                                ptBR: "Cancelar da fila", ru: "Убрать из очереди", zh: "取消排队")
+        case .delete:
+            return BotL10n.text(locale, en: "Delete", de: "Löschen", es: "Eliminar", fr: "Supprimer",
+                                ja: "削除", ko: "삭제", ptBR: "Excluir", ru: "Удалить", zh: "删除")
         }
     }
 
@@ -170,7 +194,7 @@ extension GoatBotFullViewModel {
         guard chatCanSend else { return }
         let merged = GoatBotMessageActionsResolver.mergeQuotedReplyIntoDraft(
             existingDraft: composerText,
-            messageText: text
+            messageText: InlineMarkScanner.strip(text)
         )
         guard merged != composerText else { return }
         composerText = merged
@@ -182,7 +206,8 @@ extension GoatBotFullViewModel {
         guard let row = rows.first(where: { $0.id == rowID }),
               !row.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         if row.delivery == .queued {
-            return row.id.hasPrefix("local-") ? (sentAttachmentsByKey[rowID] ?? []).isEmpty : chatCanSend
+            // A message with files alone has no words to change; its text only names the files.
+            return row.id.hasPrefix("local-") ? (sentAttachmentsByKey[rowID] ?? []).isEmpty : chatCanSend && row.showsText
         }
         return canEdit(rowID: rowID)
     }
@@ -204,6 +229,7 @@ extension GoatBotFullViewModel {
             try await service.cancelQueued(botID: serviceBotID, chatID: chatID, inputID: rowID)
             guard captured == generation else { return }
             replaceRows(rows.filter { $0.id != rowID })
+            if queuedEdit?.rowID == rowID { cancelQueuedEdit() }
         } catch {
             guard captured == generation, !(error is CancellationError) else { return }
             banner = Self.message(for: error)
@@ -211,36 +237,38 @@ extension GoatBotFullViewModel {
     }
 
     /// Edits a failed/waiting or queued user message back into the composer without clobbering an
-    /// unsent draft (`P1-5`). For server-queued inputs, cancels on the host first (single-flight per `rowID`).
+    /// unsent draft (`P1-5`). A message the host has queued stays there, with its files,
+    /// until the change is sent.
     public func editMessageAction(rowID: String) async {
         guard let row = rows.first(where: { $0.id == rowID }), canEditMessageAction(rowID: rowID) else { return }
         if hasDraft {
-            let ko = GoatBotHomeL10n.isKorean(GoatL10n.activeLocale)
+            let locale = GoatL10n.activeLocale
             alert = GoatBotAlertMessage(
-                title: ko ? "작성 중인 초안이 있습니다" : "Unsent draft in composer",
-                message: ko
-                    ? "다른 메시지를 수정하기 전에 현재 초안을 보내거나 비워주세요."
-                    : "Send or clear your current draft before editing another message."
+                title: BotL10n.text(locale,
+                                    en: "Unsent draft in composer",
+                                    de: "Ungesendeter Entwurf im Eingabefeld",
+                                    es: "Hay un borrador sin enviar",
+                                    fr: "Brouillon non envoyé dans la zone de saisie",
+                                    ja: "入力欄に未送信の下書きがあります",
+                                    ko: "작성 중인 초안이 있습니다",
+                                    ptBR: "Há um rascunho não enviado",
+                                    ru: "В поле ввода есть неотправленный черновик",
+                                    zh: "输入框中有未发送的草稿"),
+                message: BotL10n.text(locale,
+                                      en: "Send or clear your current draft before editing another message.",
+                                      de: "Sende oder lösche den aktuellen Entwurf, bevor du eine andere Nachricht bearbeitest.",
+                                      es: "Envía o borra el borrador actual antes de editar otro mensaje.",
+                                      fr: "Envoyez ou effacez le brouillon actuel avant de modifier un autre message.",
+                                      ja: "別のメッセージを編集する前に、現在の下書きを送信するか消去してください。",
+                                      ko: "다른 메시지를 수정하기 전에 현재 초안을 보내거나 비워주세요.",
+                                      ptBR: "Envie ou limpe o rascunho atual antes de editar outra mensagem.",
+                                      ru: "Отправьте или очистите текущий черновик, прежде чем редактировать другое сообщение.",
+                                      zh: "编辑其他消息前，请先发送或清空当前草稿。")
             )
             return
         }
         if row.delivery == .queued && !rowID.hasPrefix("local-") {
-            guard chatCanSend, let bot, let chatID else { return }
-            guard modelSwitchState.queuedActionsInFlight.insert(rowID).inserted else { return }
-            defer { modelSwitchState.queuedActionsInFlight.remove(rowID) }
-            let captured = generation
-            let originalText = row.text
-            let serviceBotID = canonicalServiceBotID(for: bot)
-            do {
-                try await service.cancelQueued(botID: serviceBotID, chatID: chatID, inputID: rowID)
-                guard captured == generation else { return }
-                replaceRows(rows.filter { $0.id != rowID })
-                composerText = originalText
-                requestComposerFocusForCustomAnswer()
-            } catch {
-                guard captured == generation, !(error is CancellationError) else { return }
-                banner = Self.message(for: error)
-            }
+            beginQueuedEdit(row)
             return
         }
         editTriggerAware(rowID: rowID)
@@ -256,7 +284,8 @@ final class GoatBotSelectTextState {
     /// The message VoiceOver's Share action shares; the menu's Share is a ShareLink.
     var shareText: String?
 
-    func perform(_ action: GoatBotMessageAction, text message: String) {
+    func perform(_ action: GoatBotMessageAction, text source: String) {
+        let message = InlineMarkScanner.strip(source)
         switch action {
         case .copy: GoatBotPasteboard.copy(message)
         case .selectText: text = message
@@ -264,7 +293,8 @@ final class GoatBotSelectTextState {
         }
     }
 
-    func performBubbleAction(_ action: GoatBotBubbleAction, text message: String) {
+    func performBubbleAction(_ action: GoatBotBubbleAction, text source: String) {
+        let message = InlineMarkScanner.strip(source)
         switch action {
         case .copy: GoatBotPasteboard.copy(message)
         case .selectText: text = message
@@ -317,7 +347,7 @@ private struct GoatBotMessageActionsModifier: ViewModifier {
             .contextMenu {
                 ForEach(actions, id: \.rawValue) { action in
                     if action == .share {
-                        ShareLink(action.title(locale: effectiveLocale), item: text)
+                        ShareLink(action.title(locale: effectiveLocale), item: InlineMarkScanner.strip(text))
                     } else if action.isDestructive {
                         Button(action.title(locale: effectiveLocale), systemImage: action.systemImage, role: .destructive) {
                             run(action)
@@ -364,18 +394,22 @@ private struct GoatBotShareSheet: UIViewControllerRepresentable {
 /// "Select text" header with Done, and read-only text in which any range can be selected.
 struct GoatBotSelectTextSheet: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let text: String
     let onDone: () -> Void
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         VStack(spacing: 0) {
             HStack {
-                Text(GoatBotMessageAction.selectText.title)
+                Text(GoatBotMessageAction.selectText.localizedTitle(locale: effectiveLocale))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(palette.foreground.color)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button("Done", action: onDone)
+                Button(BotL10n.text(effectiveLocale, en: "Done", de: "Fertig", es: "Listo", fr: "Terminé",
+                                    ja: "完了", ko: "완료", ptBR: "Concluído", ru: "Готово", zh: "完成"),
+                       action: onDone)
                     .font(.subheadline)
                     .foregroundStyle(palette.foreground.color)
                     .buttonStyle(.plain)
@@ -384,7 +418,10 @@ struct GoatBotSelectTextSheet: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
             GoatBotSelectableText(text: text, ink: palette.foreground.color)
-                .accessibilityLabel("Message text")
+                .accessibilityLabel(BotL10n.text(effectiveLocale, en: "Message text", de: "Nachrichtentext",
+                                                 es: "Texto del mensaje", fr: "Texte du message", ja: "メッセージ本文",
+                                                 ko: "메시지 텍스트", ptBR: "Texto da mensagem", ru: "Текст сообщения",
+                                                 zh: "消息文本"))
         }
         .background(palette.screen.color.ignoresSafeArea())
         .presentationDetents([.large])

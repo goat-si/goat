@@ -63,12 +63,12 @@ public final class TerminalTextSize {
 }
 
 /// Confirmation names all affected terminals (terminalClose.ts:9-23).
-public func terminalCloseCopy(labels: [String]) -> (title: String, message: String) {
+public func terminalCloseCopy(labels: [String], locale: Locale = GoatL10n.activeLocale) -> (title: String, message: String) {
     if labels.count == 1 {
-        return ("Close terminal \"\(labels[0])\"?", "This stops the running process and clears its history.")
+        return (TerminalL10n.format(.closeConfirmTitle, locale: locale, labels[0]), TerminalL10n.string(.closeConfirmMessage, locale: locale))
     }
     let names = labels.map { "\"\($0)\"" }.joined(separator: ", ")
-    return ("Close \(labels.count) terminals?", "This stops their running processes and clears their histories: \(names).")
+    return (TerminalL10n.format(.closeManyTitle, locale: locale, Int64(labels.count)), TerminalL10n.format(.closeManyMessage, locale: locale, names))
 }
 
 /// RN key order, including host-specific modifiers (TerminalOverlayControls.tsx:36-69).
@@ -104,10 +104,21 @@ public func terminalKeySequence(_ key: String) -> String {
 }
 
 /// RN names the two symbol keys for VoiceOver (TerminalOverlayControls.tsx:77,82).
-public func terminalKeyAccessibilityLabel(_ key: String) -> String {
+public func terminalKeyAccessibilityLabel(_ key: String, locale: Locale = GoatL10n.activeLocale) -> String {
     switch key {
-    case "⇧tab": "Shift+Tab"
-    case "⇧←": "Shift+Left"
+    case "⇧tab": TerminalL10n.string(.keyShiftTab, locale: locale)
+    case "⇧←": TerminalL10n.string(.keyShiftLeft, locale: locale)
+    default: terminalKeyTitle(key, locale: locale)
+    }
+}
+
+/// The word on a key. Only the keys that name an action are translated (TerminalOverlayControls.tsx:67-86).
+public func terminalKeyTitle(_ key: String, locale: Locale = GoatL10n.activeLocale) -> String {
+    switch key {
+    case "paste": TerminalL10n.string(.keyPaste, locale: locale)
+    case "clear": TerminalL10n.string(.keyClear, locale: locale)
+    case "compose": TerminalL10n.string(.keyCompose, locale: locale)
+    case "browse": TerminalL10n.string(.keyBrowse, locale: locale)
     default: key
     }
 }
@@ -127,8 +138,8 @@ public func terminalOpenableURL(_ link: String) -> URL? {
 }
 
 /// The host closes the terminal and runs its command again in the same folder (goat2-host-terminal open.rs restart).
-public func terminalRestartCopy(label: String) -> (title: String, message: String) {
-    ("Restart terminal \"\(label)\"?", "This ends the running process and starts it again in the same folder.")
+public func terminalRestartCopy(label: String, locale: Locale = GoatL10n.activeLocale) -> (title: String, message: String) {
+    (TerminalL10n.format(.restartConfirmTitle, locale: locale, label), TerminalL10n.string(.restartConfirmMessage, locale: locale))
 }
 
 /// Applies the selected modifier once to the next PTY write (terminalInput.ts:26-74).
@@ -176,15 +187,17 @@ public func terminalRouteID(target: GoatTerminalTarget, sessions: [TerminalSessi
 }
 
 /// RN terminalMenu.ts:44-65 names the status shown under each session.
-public func terminalMenuStatus(_ status: TerminalStatus) -> String {
+public func terminalMenuStatus(_ status: TerminalStatus, locale: Locale = GoatL10n.activeLocale) -> String {
+    let key: TerminalL10n.Key
     switch status {
-    case .running: return "Ready"
-    case .starting: return "Starting"
-    case .exited: return "Exited"
-    case .error: return "Error"
-    case .closed: return "Not started"
-    case .reconnecting: return "Reconnecting"
+    case .running: key = .statusReady
+    case .starting: key = .statusStarting
+    case .exited: key = .statusExited
+    case .error: key = .statusError
+    case .closed: key = .statusNotStarted
+    case .reconnecting: key = .statusReconnecting
     }
+    return TerminalL10n.string(key, locale: locale)
 }
 
 /// RN `previousLiveTerminalId` (terminalMenu.ts): after a terminal exits or closes, the nearest running or starting

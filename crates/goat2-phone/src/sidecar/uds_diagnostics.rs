@@ -21,6 +21,8 @@ const ADDITIVE_DIAGNOSTIC_KEYS: &[&str] = &[
     "lock_state_signals",
     "flagSecureAllowedByHost",
     "flag_secure_allowed_by_host",
+    "ddiNotMounted",
+    "ddi_not_mounted",
 ];
 
 /// Upper bound on serialized additive diagnostics appended to a `UdsError` message.
@@ -30,16 +32,19 @@ fn is_surface_attestation_key(key: &str) -> bool {
     matches!(key, "surfaceAttested" | "surface_attested")
 }
 
-fn is_flag_secure_allowed_key(key: &str) -> bool {
+fn is_raised_wins_key(key: &str) -> bool {
     matches!(
         key,
-        "flagSecureAllowedByHost" | "flag_secure_allowed_by_host"
+        "flagSecureAllowedByHost"
+            | "flag_secure_allowed_by_host"
+            | "ddiNotMounted"
+            | "ddi_not_mounted"
     )
 }
 
 /// Fail-closed merge for attestation keys: `false` or any malformed (non-bool) value always
 /// overrides `true` so conflicting envelope/result/detail layers can never silently resolve to
-/// `true`. For `flagSecureAllowedByHost`, any non-false/non-null value overrides `false`/`null`
+/// `true`. For `flagSecureAllowedByHost` and `ddiNotMounted`, any non-false/non-null value overrides `false`/`null`
 /// so a curtain-skip signal can never be masked across layers.
 fn merge_diagnostic_entry(
     dest: &mut Map<String, Value>,
@@ -61,7 +66,7 @@ fn merge_diagnostic_entry(
         }
         return;
     }
-    if is_flag_secure_allowed_key(&key) {
+    if is_raised_wins_key(&key) {
         match dest.get(&key) {
             None => {
                 dest.insert(key, incoming);

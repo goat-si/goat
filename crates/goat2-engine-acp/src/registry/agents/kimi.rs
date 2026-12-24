@@ -14,7 +14,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, Metadata};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -72,7 +72,7 @@ fn native_session_id(id: &str) -> bool {
 type Seen = Arc<Mutex<VecDeque<i64>>>;
 
 fn remember(seen: &Seen, turn: i64) {
-    let mut seen = seen.lock().expect("kimi turns");
+    let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
     seen.retain(|t| *t != turn);
     seen.push_back(turn);
     if seen.len() > MAX_SEEN_TURNS {
@@ -222,7 +222,7 @@ impl KimiOutcomeWatch {
         let home = fs::canonicalize(&home).ok()?;
         let key = format!("{}\0{session_id}", home.display());
         let seen = {
-            let mut sessions = self.sessions.lock().expect("kimi sessions");
+            let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
             if !sessions.contains_key(&key) && sessions.len() >= MAX_SESSION_CURSORS {
                 return None;
             }
@@ -325,7 +325,12 @@ impl KimiCheck {
         for line in String::from_utf8_lossy(fresh).split('\n') {
             if line.contains("\"turn.prompt\"") {
                 if let Some(turn) = turn_prompt(line) {
-                    if self.seen.lock().expect("kimi turns").contains(&turn) {
+                    if self
+                        .seen
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .contains(&turn)
+                    {
                         cursor.replayed_turn = Some(turn);
                         continue;
                     }

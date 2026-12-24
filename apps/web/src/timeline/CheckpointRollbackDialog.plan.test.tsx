@@ -91,3 +91,37 @@ it("previews again when the working tree changed since the preview and then appl
     expect(onConfirm).toHaveBeenLastCalledWith("2".repeat(64));
   } finally { await dialog.close(); }
 });
+
+it("keeps a blocked plan's restore disabled through a reconnect whose host status comes late", async () => {
+  const restoreBlocked: CheckpointRestoreRefusal = { reason: "notIsolatedWorktree", message: "File restore needs this thread's own isolated worktree.", alternatives: ["transcriptOnlyRewind"] };
+  client.checkpointRestore.mockReset().mockResolvedValue(planned(plan({ restoreBlocked })));
+  const watchers = new Set<() => void>();
+  let served: boolean | null = true;
+  const live = client as typeof client & { watchHostStatus?: (cb: () => void) => () => void };
+  live.watchHostStatus = (cb) => { watchers.add(cb); return () => { watchers.delete(cb); }; };
+  const flag = vi.spyOn(client, "checkpointRestorePlan").mockImplementation((() => served) as never);
+  const say = (next: boolean | null) => act(async () => { served = next; for (const cb of [...watchers]) cb(); });
+  const onConfirm = vi.fn();
+  const dialog = await open(onConfirm);
+  try {
+    expect(confirmButton().disabled).toBe(true);
+    await say(null);
+    expect(document.querySelector("[data-checkpoint-restore-blocked]")).not.toBeNull();
+    expect(confirmButton().disabled).toBe(true);
+    await say(true);
+    expect(document.querySelector("[data-checkpoint-restore-blocked]")).not.toBeNull();
+    expect(confirmButton().disabled).toBe(true);
+    // A full card sync can drop the thread's card for a moment.
+    const cards = vi.spyOn(client, "getSnapshot").mockReturnValue({ connection: "open", state: { cards: {} } } as never);
+    await say(null);
+    await say(true);
+    expect(document.querySelector("[data-checkpoint-restore-blocked]")).not.toBeNull();
+    expect(confirmButton().disabled).toBe(true);
+    cards.mockRestore();
+    expect(onConfirm).not.toHaveBeenCalled();
+  } finally {
+    await dialog.close();
+    flag.mockRestore();
+    delete live.watchHostStatus;
+  }
+});

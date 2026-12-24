@@ -1,5 +1,5 @@
 import type { SidebarThreadSortOrder } from "@goat2/contracts/settings";
-import { effectiveSnoozed } from "@goat2/client-runtime/state/thread-settled";
+import { effectiveSnoozed } from "@goat2/client/runtime/state/threadSettled";
 import { isSideChatThread } from "@goat2/contracts";
 import { sortThreads } from "../../lib/threadSort";
 import type { Thread } from "../../types";

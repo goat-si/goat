@@ -5,7 +5,9 @@ use crate::discord::{
     DiscordOutboxStatus, DiscordRestError, DiscordSendMessageRequest, SecretToken, SendOutcome,
 };
 use crate::telegram::{TelegramBotApiClient, TelegramOutboxStatus};
-use crate::unified_runtime::{UnifiedChannelInboundSink, UnifiedInboundMessage};
+use crate::unified_runtime::{
+    ChannelReplyItem, ReplyItems, UnifiedChannelInboundSink, UnifiedInboundMessage,
+};
 use axum::{
     Json, Router,
     extract::ws::{Message as AxumMsg, WebSocketUpgrade},
@@ -242,20 +244,25 @@ impl UnifiedChannelInboundSink for MockSink {
     fn subscribe_thread_updates(&self) -> Option<mpsc::UnboundedReceiver<ThreadId>> {
         self.updates_rx.lock().unwrap().take()
     }
-    async fn read_thread_replies(
+    async fn read_thread_reply_items(
         &self,
         tid: &ThreadId,
         after: u64,
-    ) -> Result<(Vec<(u64, String)>, u64), String> {
+    ) -> Result<ReplyItems, String> {
         let g = self.replies.lock().unwrap();
         let rows: Vec<_> = g
             .get(tid.as_str())
             .into_iter()
             .flatten()
             .filter(|(s, _)| *s > after)
-            .cloned()
+            .map(|(seq, text)| ChannelReplyItem {
+                seq: *seq,
+                run_id: None,
+                text: text.clone(),
+                is_result: true,
+            })
             .collect();
-        let last = rows.last().map_or(after, |(s, _)| *s);
+        let last = rows.last().map_or(after, |r| r.seq);
         Ok((rows, last))
     }
     fn entitlement_credentials(&self) -> Option<(String, String)> {
@@ -284,7 +291,7 @@ fn test_ctx() -> ChannelOpContext {
 
 fn build_mgr(
     dir: &std::path::Path,
-    d_api: RecordingDiscordApi,
+    d_api: impl DiscordApiClient + 'static,
     tg_url: Option<String>,
     bridge_url: &str,
 ) -> UnifiedBotChannelsManager {
@@ -299,7 +306,7 @@ fn build_mgr(
 
 fn build_mgr_with_pending(
     dir: &std::path::Path,
-    d_api: RecordingDiscordApi,
+    d_api: impl DiscordApiClient + 'static,
     tg_url: Option<String>,
     bridge_url: &str,
     pending: Arc<PendingChannelOAuthStore>,
@@ -1680,6 +1687,10 @@ async fn managed_outbox_partial_chunk_ambiguous_500_never_replays_delivered_chun
                     }
                     match uri.path() {
                         "/v1/channels/discord/send" => {
+                            // Ignore typing of the active turn.
+                            if b["action"] == "typing" {
+                                return (StatusCode::OK, Json(json!({"ok":true})));
+                            }
                             let content = b["content"].as_str().unwrap_or("");
                             if content.contains("CHUNK_ONE") {
                                 dc1.fetch_add(1, Ordering::SeqCst);
@@ -4786,3 +4797,9 @@ async fn telegram_app_event_retry_preserves_admission_and_plain_text() {
 
 #[path = "hub_ingress_tests.rs"]
 mod hub_ingress;
+
+#[path = "unified_live_progress_tests.rs"]
+mod live_progress;
+
+#[path = "unified_live_discord_tests.rs"]
+mod live_discord;

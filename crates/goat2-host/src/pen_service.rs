@@ -167,28 +167,31 @@ fn spawn_managed_until(
     tokio::spawn(async move {
         let lan = mesh.lan.clone();
         let diagnostics = mesh.diagnostics.clone();
-        let pen_impl =
-            goat2_host_mesh::pen_node::impl_start(pen_channel(&data_dir), diagnostics.as_ref());
+        let node = pen_node(&data_dir);
+        let mut pen_impl =
+            goat2_host_mesh::pen_node::impl_start(node.channel, diagnostics.as_ref());
         if pen_impl.pen_off {
             return stop_requested(&mut stopping).await; // GOAT_PEN_IMPL=rust without goat2-pen-rust: no Pen at all
         }
         let wake = Arc::new(tokio::sync::Notify::new());
         // A Pen session that registers or ends makes the supervisor probe at once (Perf-R7 idle cadence).
         let pen_seen = Arc::new(tokio::sync::Notify::new());
-        let seen = Some(pen_seen.clone());
-        let service = spawn_woken(
-            host,
-            data_dir.clone(),
-            options,
-            mesh,
-            Some(wake.clone()),
-            seen,
-        );
-        let _service = AbortOnDrop(service);
-        if goat2_mesh::pen::managed_pen_off() {
+        // Everything that drives Pen reads the implementation when it starts, so a fallback to Go starts it again.
+        let start_service = || {
+            AbortOnDrop(spawn_woken(
+                host.clone(),
+                data_dir.clone(),
+                options.clone(),
+                mesh.clone(),
+                Some(wake.clone()),
+                Some(pen_seen.clone()),
+            ))
+        };
+        let mut _service = start_service();
+        let managed_off = goat2_mesh::pen::managed_pen_off();
+        if managed_off {
             tracing::info!("GOAT2_MANAGED_PEN is off: this host starts no goat2-pen");
         }
-        let node = pen_node(&data_dir);
         // A fresh install (no Pen node yet) has nothing to migrate: its setting is stored off before any Pen starts
         // (docs/design/pen-lan-off.md, slice 2b review r2).
         let fresh = node.check_channel().is_err();
@@ -198,6 +201,9 @@ fn spawn_managed_until(
         let mut supervisor: Option<crate::pen_supervisor::PenSupervisor> = None;
         let mut _ready = None;
         loop {
+            if managed_off && let Some(plan) = &pen_impl.fallback {
+                plan.follow_unmanaged(&node).await;
+            }
             if !should_supervise(&node) {
                 _ready = None;
                 if let Some(sup) = supervisor.take() {
@@ -217,6 +223,7 @@ fn spawn_managed_until(
                     crate::pen_supervisor::NodeReport(Arc::new(move |p| d.report_pen_node(p)))
                 });
                 config.impl_report = pen_impl.report.clone();
+                config.fallback = pen_impl.fallback.clone();
                 tracing::info!(
                     dir = %node.dir.display(),
                     channel = ?node.channel,
@@ -235,6 +242,15 @@ fn spawn_managed_until(
                     if let Some(sup) = &supervisor {
                         sup.probe_now();
                     }
+                }
+                () = goat2_host_mesh::pen_node::moved_to_go(pen_impl.fallback.as_ref()) => {
+                    // the default Rust cannot run here (Phase 4b): everything starts again on Go, and diagnostics say why
+                    _ready = None;
+                    if let Some(sup) = supervisor.take() {
+                        sup.stop().await;
+                    }
+                    pen_impl = goat2_host_mesh::pen_node::impl_start(node.channel, diagnostics.as_ref());
+                    _service = start_service();
                 }
                 () = stop_requested(&mut stopping) => {
                     if let Some(sup) = supervisor.take() {
@@ -290,6 +306,8 @@ pub struct MeshParts {
     pub current: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>>,
     /// This machine's phones: every registration gets their list (service.clients), R-D phones slice 3b.
     pub phones: Arc<crate::phones::Phones>,
+    /// Blocks the secrets that a revoked machine passed on.
+    pub secret_intake: Option<Arc<goat2_host_mesh::secret_intake::SecretIntake>>,
     /// Optional fleet wake callback (wired to host scheduler touch so `subscribe_fleet` wakes immediately).
     pub on_change: Option<crate::pen_links::ChangeHook>,
     /// Connections on this network (docs/design/pen-lan-off.md); None leaves Pen's listener alone.
@@ -305,6 +323,7 @@ pub struct MeshParts {
     pub raft_reconnect_policy: RaftReconnectPolicy,
     /// Optional host-managed speech service mounted on the paired-phone Pen router.
     pub speech: Option<Arc<crate::speech::SpeechService>>,
+    pub devices: Option<Arc<crate::device::DeviceService>>,
     /// Where the Pen supervisor reports a node behind the bundled goat2-pen.
     pub diagnostics: Option<crate::diagnostics::HostDiagnostics>,
 }
@@ -510,6 +529,7 @@ async fn session(
         host_bound_port: push_data_dir
             .as_deref()
             .and_then(|dir| crate::ws::phone::live_host_bound_port(dir, &host.ui_token())),
+        devices: mesh.devices.clone(),
     };
     let phone_server = tokio::spawn(serve_phones_and_temp_web(
         phone_rx,
@@ -627,6 +647,8 @@ async fn session(
     }
 
     let mut last_snapshot = first.clone();
+    let secret_sources = SecretSources(mesh.secret_intake.clone());
+    secret_sources.compare(&last_snapshot);
     sync_peer_access_and_paths(
         &access,
         &last_snapshot,
@@ -661,6 +683,7 @@ async fn session(
                 dispatch_delivery(
                     delivery,
                     &access,
+                    pen_links.as_deref(),
                     &mesh.phones,
                     &temp_web_sessions,
                     &pairings,
@@ -795,6 +818,7 @@ async fn session(
                 let newly_reachable =
                     mem_sync::snapshot_has_newly_reachable_member(&last_snapshot, &snapshot);
                 last_snapshot = snapshot;
+                secret_sources.compare(&last_snapshot);
                 sync_peer_access_and_paths(
                     &access,
                     &last_snapshot,

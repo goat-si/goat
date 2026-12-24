@@ -13,6 +13,7 @@ import type { PenImplChoice } from "./PenImplChoice.ts";
 import type { ProactiveBotSettings } from "./ProactiveBotSettings.ts";
 import type { PullRequestWatchPolicy } from "./PullRequestWatchPolicy.ts";
 import type { RemoteLiveAccess } from "./RemoteLiveAccess.ts";
+import type { RunningSessionSwitchPolicy } from "./RunningSessionSwitchPolicy.ts";
 import type { SnoozePreset } from "./SnoozePreset.ts";
 import type { SourceControlWritingStyle } from "./SourceControlWritingStyle.ts";
 import type { StorageCleanupSettings } from "./StorageCleanupSettings.ts";
@@ -164,8 +165,8 @@ lanConnections?: boolean,
 directMode?: DirectMode,
 /**
  * Labs: which Pen implementation this host runs (Phase 4a-1, docs/design/devlog/
- * 2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Go goat2-pen (the default, not written) or the opt-in
- * Rust goat2-pen-rust. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a
+ * 2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Rust goat2-pen-rust (the default since Phase 4b, not
+ * written) or, opted out, Go goat2-pen. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a
  * change takes effect at the next start (`host_status.penImpl` says what runs). A person's setting, changed only
  * by the local UI's `update_settings`; no agent surface and no phone sets it.
  */
@@ -357,4 +358,45 @@ proactiveBot?: ProactiveBotSettings,
  * Allowlist of model provider instance IDs, driver kinds, or ACP agent IDs permitted on this
  * host (empty = all configured providers allowed). Person-only (`SETTINGS_ACCESS` / `PERSON_ONLY_KEYS`).
  */
-allowedModelProviders?: Array<string>, };
+allowedModelProviders?: Array<string>,
+/**
+ * The account (provider instance id) each driver uses when a new session names none. A person's setting.
+ * This and the account settings below are left out of the JSON at their defaults.
+ */
+driverDefaultAccounts?: { [key in string]: string },
+/**
+ * Per driver, the order its other accounts are tried in when the default cannot take work.
+ */
+providerAccountOrder?: { [key in string]: Array<string> },
+/**
+ * Per driver, the accounts a person paused: never chosen for a session that names no account.
+ */
+pausedAccounts?: { [key in string]: Array<string> },
+/**
+ * Let new work that names no account pass over accounts whose limits are used up. Off, it stops at the first
+ * of them and is refused until the limit ends; signed-out and paused accounts are passed over either way.
+ * Default true (owner 2026-12-23).
+ */
+automaticAccountSwitching?: boolean,
+/**
+ * Never choose an account that signs in with an API key in place of a closed one, since it bills per
+ * use. Default true.
+ */
+excludeApiKeysFromAutoSwitch?: boolean,
+/**
+ * Let Codex go on with paid credits after the plan's own limits are used up. Default false.
+ */
+codexAllowExtraCredits?: boolean,
+/**
+ * What running sessions do when a person switches their driver's account; absent while not chosen.
+ */
+runningSessionSwitchPolicy?: RunningSessionSwitchPolicy,
+/**
+ * Let GOAT read Claude usage with the account's own sign-in when a person asks for it. Default false.
+ */
+claudeOAuthUsageChecks?: boolean,
+/**
+ * The https address senders on the internet use to reach this host's webhooks, shown in webhook addresses
+ * ([crate::public_webhook_base_url]). None: not set. A person's setting; the host never connects to it.
+ */
+publicWebhookBaseUrl?: string, };

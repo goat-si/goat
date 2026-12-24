@@ -119,9 +119,11 @@ class Wave7CCoreTabsAppearanceTest {
         assertFalse("P1/PHIL-02: InboxScreen must not render 'Completed' badge", inboxScreen.contains("\"Completed\""))
         assertFalse("P1/PHIL-02: GoatInboxGroup must not render 'Completed' badge", inboxGroup.contains("\"Completed\""))
 
-        // One green is RN's own: the finished dot of a launch group (thread-list-v2-group-rows.tsx:20).
+        // Two greens are RN's own: the finished dot of a launch group (thread-list-v2-group-rows.tsx:20) and the dot of a
+        // running bot in the closed bots fold (ThreadListBotsFold.tsx:55, bg-status-online).
         val threadsSectionComponents = source("features/threads/list/ThreadsSectionComponents.kt")
             .replace("ThreadListV2LaunchChildState.FINISHED -> colors.statusOnline", "")
+            .replace("entry.runningThreadKeys.forEach { _ -> FoldDot(colors.statusOnline) }", "")
         assertFalse("P1/PHIL-03: BotsRosterContent must not use green statusOnline", botsComponents.contains("statusOnline"))
         assertFalse("P1/PHIL-03: ThreadsComponents must not use green statusOnline", threadsComponents.contains("statusOnline"))
         assertFalse("P1/PHIL-03: ThreadsSectionComponents must not use green statusOnline", threadsSectionComponents.contains("statusOnline"))

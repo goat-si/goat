@@ -3,8 +3,7 @@ import XCTest
 @testable import GoatMobileiOSCore
 
 /// Build 17 Wave-1 Lane C (iOS Inbox P0 Parity) regression suite:
-/// - S3-01: Real Decision History (`decision.list` RPC with `includeClosed`, closed statuses,
-///          unavailable hosts, error propagation, offline target exclusion, and source thread lookup).
+/// - S3-01: Decision History from the host's inbox list (offline target exclusion and source thread lookup).
 /// - S3-02: Exclude offline / connecting / auth-expired hosts from Inbox `needsYouCount`,
 ///          grouped machine cards, kind chips, and Focus queue projections.
 /// - S3-05: Two-step Human Handoff (`HandoffHuman` instructions + completion `resolve_request`
@@ -85,183 +84,19 @@ final class Build17InboxParityTests: XCTestCase {
         )
     }
 
-    // MARK: - S3-01: Real Decision History (`decision.list` RPC with `includeClosed`)
+    // MARK: - S3-01: Decision history from the host's inbox list
 
-    func testS301DecisionHistoryCallsRealDecisionListRPCAndLoadsClosedDecisions() async throws {
-        let (client, bridge, _) = try await makeConnectedLiveClient()
-        bridge.rpcResponder = { method, paramsJSON in
-            guard method == "decision.list" else {
-                return (true, "{}", nil)
-            }
-            let obj = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON) ?? [:]
-            let statusFilter = obj["status"] as? String
-            if statusFilter == "open" {
-                let openJSON = """
-                {
-                  "items": [
-                    {
-                      "id": "decision:thr-open:req-1",
-                      "source": "decision",
-                      "kind": "decision",
-                      "status": "open",
-                      "title": "Choose deploy target",
-                      "context": "Staging or production?",
-                      "requiredProfile": "owner",
-                      "humanRequired": true,
-                      "recommended": "staging",
-                      "from": { "environmentId": "env-b17-1", "host": "Mac Studio", "threadId": "thr-open" },
-                      "options": [
-                        { "id": "staging", "label": "Staging", "consequence": "Safe soak first" },
-                        { "id": "prod", "label": "Production", "consequence": "Immediate rollout" }
-                      ]
-                    },
-                    {
-                      "id": "usage-limit-noise",
-                      "source": "pending_request",
-                      "kind": "usage_limit",
-                      "status": "open",
-                      "title": "Rate limit hit",
-                      "context": "Should never appear in decision history",
-                      "from": { "threadId": "thr-open" }
-                    }
-                  ],
-                  "truncated": false,
-                  "unavailableHosts": []
-                }
-                """
-                return (true, openJSON, nil)
-            } else {
-                let allJSON = """
-                {
-                  "items": [
-                    {
-                      "id": "decision:thr-open:req-1",
-                      "source": "decision",
-                      "kind": "decision",
-                      "status": "open",
-                      "title": "Choose deploy target",
-                      "context": "Staging or production?",
-                      "requiredProfile": "owner",
-                      "humanRequired": true,
-                      "recommended": "staging",
-                      "from": { "environmentId": "env-b17-1", "host": "Mac Studio", "threadId": "thr-open" },
-                      "options": [
-                        { "id": "staging", "label": "Staging", "consequence": "Safe soak first" }
-                      ]
-                    },
-                    {
-                      "id": "decision:thr-closed:req-2",
-                      "source": "decision",
-                      "kind": "decision",
-                      "status": "answered",
-                      "title": "Merge strategy",
-                      "context": "Squash or rebase?",
-                      "requiredProfile": "owner",
-                      "humanRequired": false,
-                      "answer": "squash",
-                      "answeredBy": "user_jun",
-                      "answeredByLabel": "Jun",
-                      "from": { "environmentId": "env-b17-1", "host": "Mac Studio", "threadId": "thr-closed" },
-                      "options": [
-                        { "id": "squash", "label": "Squash" },
-                        { "id": "rebase", "label": "Rebase" }
-                      ]
-                    },
-                    {
-                      "id": "decision:thr-exp:req-3",
-                      "source": "decision",
-                      "kind": "decision",
-                      "status": "expired",
-                      "title": "Overnight migration",
-                      "context": "Window elapsed",
-                      "requiredProfile": "readonly",
-                      "expiresAt": "2026-12-20T10:30:00Z",
-                      "from": { "environmentId": "env-b17-1", "threadId": "thr-exp" },
-                      "options": []
-                    },
-                    {
-                      "id": "decision:thr-wd:req-4",
-                      "source": "decision",
-                      "kind": "decision",
-                      "status": "withdrawn",
-                      "title": "Canceled rollback",
-                      "context": "No longer needed",
-                      "requiredProfile": "worker",
-                      "from": { "environmentId": "env-b17-1", "threadId": "thr-wd" },
-                      "options": []
-                    }
-                  ],
-                  "truncated": true,
-                  "unavailableHosts": [
-                    { "host": "cc-linux-02", "message": "Host offline" }
-                  ]
-                }
-                """
-                return (true, allJSON, nil)
-            }
-        }
-
-        let service = ClientDecisionHistoryService(client: client) { [self] in
-            [self.makeMachine("env-b17-1", name: "Mac Studio", status: .online)]
-        }
-        let vm = DecisionHistoryViewModel(service: service)
-        await vm.load()
-
-        let openPage = try XCTUnwrap(vm.section(for: "env-b17-1").page)
-        XCTAssertEqual(openPage.items.map(\.id), ["decision:thr-open:req-1"], "usage_limit must be filtered out")
-        XCTAssertEqual(openPage.items.first?.status, .open)
-
-        await vm.toggleIncludeClosed()
-        let closedPage = try XCTUnwrap(vm.section(for: "env-b17-1").page)
-        XCTAssertEqual(closedPage.items.map(\.status), [.open, .answered, .expired, .withdrawn])
-        XCTAssertEqual(closedPage.items.count, 4)
-        XCTAssertEqual(closedPage.items[1].answer, "squash")
-        XCTAssertEqual(closedPage.items[1].answeredByLabel, "Jun")
-        XCTAssertNotNil(closedPage.items[2].expiresAt)
-        XCTAssertTrue(closedPage.truncated)
-        XCTAssertEqual(
-            closedPage.unavailableHosts,
-            [DecisionHistoryUnavailableHost(host: "cc-linux-02", message: "Host offline")]
-        )
-
-        // Verify exact wire params for open-only vs includeClosed.
-        let decisionRPCs = bridge.recordedRPCs.filter { $0.method == "decision.list" }
-        XCTAssertEqual(decisionRPCs.count, 2)
-        let firstParams = LiveGoatCoreClientProjections.parseJSONObject(decisionRPCs[0].paramsJSON) ?? [:]
-        XCTAssertEqual(firstParams["status"] as? String, "open")
-        XCTAssertEqual(firstParams["limit"] as? Int, 100)
-        let secondParams = LiveGoatCoreClientProjections.parseJSONObject(decisionRPCs[1].paramsJSON) ?? [:]
-        XCTAssertNil(secondParams["status"], "includeClosed: true must omit status filter")
-        XCTAssertEqual(secondParams["limit"] as? Int, 100)
-
-        // Verify source thread lookup resolves for tap-to-open-thread navigation.
-        let openRef = DecisionHistoryThreadLookup.resolveThreadRef(
-            for: closedPage.items[1],
-            fallbackEnvironmentID: "env-b17-1"
-        )
-        XCTAssertEqual(openRef, DecisionHistoryThreadLookup.ThreadRef(threadID: "env-b17-1::thr-closed", machineID: "env-b17-1"))
-    }
-
-    func testS301DecisionHistoryPropagatesRPCErrorsAndFallsBackOnlyForUnsupportedOpenOnly() async throws {
+    /// No host accepts `decision.list` from a phone, so open-only and includeClosed both read the live `subscribe_inbox` list
+    /// (RN `decisionMethod.ts:476-515`).
+    func testS301DecisionHistoryReadsTheInboxListForOpenAndClosed() async throws {
         let (client, bridge, socketID) = try await makeConnectedLiveClient()
-        bridge.rpcResponder = { method, _ in
-            if method == "decision.list" {
-                return (false, nil, "Permission denied for orchestration:read")
-            }
-            return (true, "{}", nil)
-        }
-
         let service = ClientDecisionHistoryService(client: client) { [self] in
             [self.makeMachine("env-b17-1", name: "Mac Studio", status: .online)]
         }
         let vm = DecisionHistoryViewModel(service: service)
         await vm.load()
-        XCTAssertNil(vm.section(for: "env-b17-1").page)
-        XCTAssertEqual(vm.section(for: "env-b17-1").errorMessage, "Permission denied for orchestration:read")
+        XCTAssertEqual(vm.section(for: "env-b17-1").page?.items.count, 0)
 
-        // On a live GOAT 2 host where `decision.list` is not a ClientFrame (`bad_frame` /
-        // "not a valid client frame"), BOTH open-only AND includeClosed: true fall back cleanly
-        // to the host's live `subscribe_inbox` snapshot (matching RN `decisionMethod.ts:476-515`).
         let inboxFrame = """
         {
           "type": "inbox",
@@ -280,23 +115,20 @@ final class Build17InboxParityTests: XCTestCase {
         }
         """
         bridge.inboundFrameHandler?("env-b17-1", socketID, inboxFrame)
-        bridge.rpcStructuredResponder = { method, _ in
-            if method == "decision.list" {
-                return (false, nil, "bad_frame", "not a valid client frame")
-            }
-            return (true, "{}", nil, nil)
-        }
-
         await vm.refresh(environmentID: "env-b17-1")
         XCTAssertNil(vm.section(for: "env-b17-1").errorMessage)
         XCTAssertEqual(vm.section(for: "env-b17-1").page?.items.map(\.id), ["decision:thr-fb:req-1"])
 
         await vm.toggleIncludeClosed()
         XCTAssertNil(
-            vm.section(for: "env-b17-1").errorMessage,
-            "bad_frame on live GOAT 2 hosts must fall back cleanly on includeClosed: true too"
+            vm.section(for: "env-b17-1").errorMessage
         )
         XCTAssertEqual(vm.section(for: "env-b17-1").page?.items.map(\.id), ["decision:thr-fb:req-1"])
+        let item = try XCTUnwrap(vm.section(for: "env-b17-1").page?.items.first)
+        XCTAssertEqual(
+            DecisionHistoryThreadLookup.resolveThreadRef(for: item, fallbackEnvironmentID: "env-b17-1"),
+            DecisionHistoryThreadLookup.ThreadRef(threadID: "env-b17-1::thr-fb", machineID: "env-b17-1")
+        )
     }
 
     func testS301DecisionHistoryRoutesHubRelayedPeerAndPartitionsFallbackItems() async throws {
@@ -349,15 +181,7 @@ final class Build17InboxParityTests: XCTestCase {
         """
         bridge.inboundFrameHandler?("env-hub-1", socketID, inboxFrame)
 
-        // When host rejects `decision.list` with `bad_frame`, relayed peer resolves via Home Hub
-        // transport socket (no environmentOffline) and partitions items strictly by machine.
-        bridge.rpcStructuredResponder = { method, _ in
-            if method == "decision.list" {
-                return (false, nil, "bad_frame", "not a valid client frame")
-            }
-            return (true, "{}", nil, nil)
-        }
-
+        // A relayed peer resolves via the Home Hub's socket (no environmentOffline), items partitioned strictly by machine.
         let peerPage = try await client.listDecisionHistory(
             environmentID: "node-peer-2",
             includeClosed: true,
@@ -373,11 +197,7 @@ final class Build17InboxParityTests: XCTestCase {
         )
         XCTAssertEqual(hubPage.items.map(\.id), ["decision:thr-hub:req-1"])
 
-        let peerRPC = try XCTUnwrap(bridge.recordedRPCs.first(where: { $0.method == "decision.list" }))
-        XCTAssertEqual(peerRPC.environmentID, "env-hub-1")
-        let peerParams = LiveGoatCoreClientProjections.parseJSONObject(peerRPC.paramsJSON) ?? [:]
-        XCTAssertEqual(peerParams["host"] as? String, "node-peer-2")
-        XCTAssertEqual((peerParams["machine"] as? [String: Any])?["nodeId"] as? String, "node-peer-2")
+        XCTAssertFalse(bridge.recordedRPCs.contains { $0.method == "decision.list" })
     }
 
     func testS301DecisionHistoryExcludesOfflineMachinesFromTargetsAndResolvesPrefixedThreadIDs() async {
@@ -675,13 +495,15 @@ final class Build17InboxParityTests: XCTestCase {
         let snapshot = try await client.loadWorkspaceSnapshot()
         let secretItem = try XCTUnwrap(snapshot.inboxItems.first(where: { $0.id == "pending:thr-sec:req-sec-1" }))
 
-        bridge.rpcResponder = { _, _ in (true, "{}", nil) }
+        bridge.rpcResponder = Self.secretThread("thr-sec", [("req-sec-1", "value")])
         let workspace = WorkspaceViewModel(client: client, identity: .preview)
         let routes = InboxRoutes.workspaceDefault(workspace)
         let vm = InboxViewModel(scheduler: ManualInboxUndoScheduler())
+        // A list never says what a secret asks for, so the card reads its thread first.
+        await vm.loadRequest(secretItem, client: client)
         vm.secretValues[secretItem.id] = "tok_live_123"
 
-        let saved = await vm.submitSecret(item: secretItem, routes: routes, declined: false)
+        let saved = await vm.submitSecret(item: secretItem, routes: routes, declined: false, shown: "req-sec-1")
         XCTAssertTrue(saved)
         XCTAssertNil(vm.secretValues[secretItem.id], "Secret draft must clear after send")
 
@@ -691,11 +513,25 @@ final class Build17InboxParityTests: XCTestCase {
         XCTAssertEqual(answerObj?["type"] as? String, "save")
         XCTAssertEqual(answerObj?["secret"] as? String, "tok_live_123")
 
-        let declined = await vm.submitSecret(item: secretItem, routes: routes, declined: true)
+        let other = InboxViewModel(scheduler: ManualInboxUndoScheduler())
+        await other.loadRequest(secretItem, client: client)
+        let declined = await other.submitSecret(item: secretItem, routes: routes, declined: true, shown: "req-sec-1")
         XCTAssertTrue(declined)
         let declineRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "answer_secret_request" }))
         let declineParams = LiveGoatCoreClientProjections.parseJSONObject(declineRPC.paramsJSON) ?? [:]
         XCTAssertEqual((declineParams["answer"] as? [String: Any])?["type"] as? String, "decline")
+    }
+
+    /// The host's answers, with the open secret requests of one thread.
+    private nonisolated static func secretThread(
+        _ thread: String, _ secrets: [(id: String, kind: String)]
+    ) -> @Sendable (String, String) -> (ok: Bool, resultJSON: String?, error: String?) {
+        let lines: [[String: Any]] = secrets.enumerated().map { index, secret in
+            ["seq": index + 1, "at": "2026-12-23T08:00:00Z", "type": "request.opened", "requestId": secret.id, "kind": "secret",
+             "summary": secret.id, "secret": ["kind": secret.kind, "label": secret.id, "reason": "To deploy"]]
+        }
+        let page = LiveGoatCoreClientProjections.encodeJSON(["page": ["threadId": thread, "lines": lines, "hasMore": false]])
+        return { method, _ in (true, method == "read_page" ? page : "{}", nil) }
     }
 
     func testS305SecretLoginAndCardEncodingAndRelayedMachineForwarding() async throws {
@@ -764,7 +600,7 @@ final class Build17InboxParityTests: XCTestCase {
         """
         bridge.inboundFrameHandler?("env-hub-sec", socketID, inboxFrame)
         let snapshot = try await client.loadWorkspaceSnapshot()
-        bridge.rpcResponder = { _, _ in (true, "{}", nil) }
+        bridge.rpcResponder = Self.secretThread("thr-rem", [("req-login", "login"), ("req-card", "card")])
 
         let workspace = WorkspaceViewModel(client: client, identity: .preview)
         let routes = InboxRoutes.workspaceDefault(workspace)
@@ -772,10 +608,11 @@ final class Build17InboxParityTests: XCTestCase {
 
         // 1. Login secret with optional authenticatorSetupKey + relayed machine forwarding.
         let loginItem = try XCTUnwrap(snapshot.inboxItems.first(where: { $0.id == "pending:thr-rem:req-login" }))
+        await vm.loadRequest(loginItem, client: client)
         vm.secretUsernames[loginItem.id] = "jun"
         vm.secretPasswords[loginItem.id] = "s3cret"
         vm.secretAuthenticators[loginItem.id] = "JBSWY3DPEHPK3PXP"
-        let loginSent = await vm.submitSecret(item: loginItem, routes: routes, declined: false)
+        let loginSent = await vm.submitSecret(item: loginItem, routes: routes, declined: false, shown: "req-login")
         XCTAssertTrue(loginSent)
         let loginRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "answer_secret_request" }))
         let loginParams = LiveGoatCoreClientProjections.parseJSONObject(loginRPC.paramsJSON) ?? [:]
@@ -786,10 +623,12 @@ final class Build17InboxParityTests: XCTestCase {
         XCTAssertEqual(loginAnswer?["password"] as? String, "s3cret")
         XCTAssertEqual(loginAnswer?["authenticatorSetupKey"] as? String, "JBSWY3DPEHPK3PXP")
 
-        // 2. Login secret without authenticatorSetupKey omits the optional key.
-        vm.secretUsernames[loginItem.id] = "jun"
-        vm.secretPasswords[loginItem.id] = "s3cret"
-        let loginNoAuthSent = await vm.submitSecret(item: loginItem, routes: routes, declined: false)
+        // 2. Login secret without authenticatorSetupKey omits the optional key. The first card answered already, so this is another one.
+        let other = InboxViewModel(scheduler: ManualInboxUndoScheduler())
+        await other.loadRequest(loginItem, client: client)
+        other.secretUsernames[loginItem.id] = "jun"
+        other.secretPasswords[loginItem.id] = "s3cret"
+        let loginNoAuthSent = await other.submitSecret(item: loginItem, routes: routes, declined: false, shown: "req-login")
         XCTAssertTrue(loginNoAuthSent)
         let loginNoAuthRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "answer_secret_request" }))
         let loginNoAuthAnswer = (LiveGoatCoreClientProjections.parseJSONObject(loginNoAuthRPC.paramsJSON)?["answer"]) as? [String: Any]
@@ -797,6 +636,7 @@ final class Build17InboxParityTests: XCTestCase {
 
         // 3. Card secret normalizes spaces/dashes + forwards machine.
         let cardItem = try XCTUnwrap(snapshot.inboxItems.first(where: { $0.id == "pending:thr-rem:req-card" }))
+        await vm.loadRequest(cardItem, client: client)
         vm.secretCardFields[cardItem.id] = [
             "number": "4242-4242 4242 4242",
             "expiryMonth": "09",
@@ -804,7 +644,7 @@ final class Build17InboxParityTests: XCTestCase {
             "cvc": "123",
             "name": "Jun",
         ]
-        let cardSent = await vm.submitSecret(item: cardItem, routes: routes, declined: false)
+        let cardSent = await vm.submitSecret(item: cardItem, routes: routes, declined: false, shown: "req-card")
         XCTAssertTrue(cardSent)
         let cardRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "answer_secret_request" }))
         let cardParams = LiveGoatCoreClientProjections.parseJSONObject(cardRPC.paramsJSON) ?? [:]

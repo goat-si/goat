@@ -1,0 +1,8 @@
+{
+  "providers.firstRun.addAll": "Añadir los {count}",
+  "providers.firstRun.browse": "Explorar todos los proveedores",
+  "providers.firstRun.introFound": "Un proveedor es un agente de programación que GOAT ejecuta por ti, como Codex o Claude. Encontramos estos en este {machineNoun}.",
+  "providers.firstRun.introNone": "Un proveedor es un agente de programación que GOAT ejecuta por ti, como Codex o Claude. Aún no encontramos ninguno en este {machineNoun}.",
+  "providers.firstRun.introUnchecked": "Un proveedor es un agente de programación que GOAT ejecuta por ti, como Codex o Claude. GOAT comprueba si hay uno instalado cuando lo añades.",
+  "providers.firstRun.title": "Aún no hay proveedores"
+}

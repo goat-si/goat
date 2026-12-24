@@ -109,6 +109,15 @@ interface ErrorBody {
   readonly message?: string;
 }
 
+/** GitHub is signed in to under Source Control, so it is no app to connect. Older hosts still list it. */
+function withoutSourceControl(snapshot: ConnectorsSnapshot): ConnectorsSnapshot {
+  return {
+    ...snapshot,
+    catalog: (snapshot.catalog ?? []).filter((entry) => entry.channelPlatform !== "github"),
+    channels: (snapshot.channels ?? []).filter((channel) => channel.platform !== "github"),
+  };
+}
+
 export async function refreshConnectors(
   remoteMachineId: string | null,
 ): Promise<void> {
@@ -165,7 +174,7 @@ export async function refreshConnectors(
     }
     emit(entry, {
       status: "ready",
-      data: raw,
+      data: withoutSourceControl(raw),
       busyKey: null,
       errorCode: null,
       errorMessage: null,

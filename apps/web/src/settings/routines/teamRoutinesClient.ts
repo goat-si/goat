@@ -8,6 +8,8 @@ import type {
 import type { HostClient } from "../../host/client.ts";
 import type { CommandResult } from "../../host/wire.ts";
 import { MIN_ROUTINE_INTERVAL_MS, normalizeWeekdays, validateTimeOfDay, type RoutineSchedule } from "./types.ts";
+import { isRecord } from "~/lib/records.ts";
+import { isDisconnectedResult } from "~/host/commandResultKinds.ts";
 
 export const TEAM_ROUTINE_INLINE_PREFIX = "goat-team-routine/v1\n";
 export const TEAM_ROUTINE_REF_PREFIX = "team-routine:";
@@ -30,16 +32,6 @@ export type TeamRoutinesCatalogResult =
 
 export interface TeamRoutinesCatalogPort {
   listTeamRoutines(): Promise<TeamRoutinesCatalogResult>;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function isDisconnectedResult(result: CommandResult): boolean {
-  const code = String(result.error?.code ?? "");
-  const reason = result.error?.reason ?? "";
-  return code === "not_connected" || code === "disconnected" || reason === "not_connected" || reason === "disconnected";
 }
 
 function isUnsupportedResult(result: CommandResult): boolean {

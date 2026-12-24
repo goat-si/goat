@@ -1,3 +1,5 @@
+// Parity-Pair: packages/goat2-client/src/queueFold.ts
+// Parity-Pair: packages/goat2-client/src/queueTracker.ts
 //! R-20B: Canonical Rust projector over `checkpoint.fold` (`heldInputs`, `openRequests`,
 //! `queuedInputs`, `steeredInputs`, `pendingSteers`, `startingInputIds`, `startHold`) and live
 //! log events (`checkpoint`, `request.opened`, `request.resolved`, `input.accepted`,

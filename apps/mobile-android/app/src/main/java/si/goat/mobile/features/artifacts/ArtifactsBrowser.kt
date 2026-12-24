@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,6 +50,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.designsystem.components.GoatPillChip
+import si.goat.mobile.designsystem.components.GoatPillLabel
 import si.goat.mobile.R
 import si.goat.mobile.core.media.ArtifactRecord
 import si.goat.mobile.core.media.GoatRichContentHost
@@ -346,39 +347,12 @@ private fun ArtifactStatusCard(text: String) {
 }
 
 @Composable
-private fun ArtifactKindChip(
+internal fun ArtifactKindChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    val colors = GoatTheme.colors
-    Box(
-        modifier = Modifier
-            .sizeIn(minWidth = GoatTokens.MinTouchTarget, minHeight = GoatTokens.MinTouchTarget)
-            .clip(CircleShape)
-            .semantics { this.selected = selected }
-            .clickable(role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            shape = CircleShape,
-            color = if (selected) colors.primary else colors.card,
-            border = if (selected) null else BorderStroke(GoatTokens.BorderWidth, colors.border),
-            modifier = Modifier.heightIn(min = 36.dp),
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (selected) colors.onPrimary else colors.foreground,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
+    GoatPillChip(selected, onClick) { colors -> GoatPillLabel(label, colors.content) }
 }
 
 @Composable

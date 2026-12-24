@@ -171,6 +171,7 @@ const VERBS: Readonly<Record<ScreenMethod, Verb>> = {
   select: "select",
   select_text: "select text",
   wait_for: "observe",
+  find_text: "observe",
   invoke_menu: "menu",
   fetch_tab: "fetch",
   tab_dialog: "dialog",

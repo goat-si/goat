@@ -35,6 +35,19 @@ pub enum ThreadOrganizeInput {
         #[schemars(with = "McpHost")]
         host: Option<McpHost>,
     },
+    /// Cut the thread off its parent or launcher for good: a top-level thread of its own that no
+    /// longer wakes it or keeps it from being deleted.
+    Detach {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ProjectText")]
+        thread_id: Option<ThreadId>,
+        client_request_id: KeyedClientRequestId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "McpHost")]
+        host: Option<McpHost>,
+    },
     Pin {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -225,6 +238,12 @@ impl<'de> Deserialize<'de> for ThreadOrganizeInput {
                     .ok_or_else(|| de::Error::custom("invalid input"))?,
                 host,
             },
+            ThreadOrganizeAction::Detach => Self::Detach {
+                thread_id,
+                client_request_id: client_request_id
+                    .ok_or_else(|| de::Error::custom("invalid input"))?,
+                host,
+            },
             ThreadOrganizeAction::Pin => Self::Pin {
                 thread_id,
                 client_request_id,
@@ -281,6 +300,7 @@ impl ThreadOrganizeInput {
         match self {
             Self::Reparent { thread_id, .. }
             | Self::Unparent { thread_id, .. }
+            | Self::Detach { thread_id, .. }
             | Self::Pin { thread_id, .. }
             | Self::Unpin { thread_id, .. }
             | Self::Snooze { thread_id, .. }
@@ -300,6 +320,9 @@ impl ThreadOrganizeInput {
                 client_request_id, ..
             }
             | Self::Unparent {
+                client_request_id, ..
+            }
+            | Self::Detach {
                 client_request_id, ..
             } => Some(client_request_id),
             Self::Pin {
@@ -337,6 +360,7 @@ impl ThreadOrganizeInput {
         match self {
             Self::Reparent { host, .. }
             | Self::Unparent { host, .. }
+            | Self::Detach { host, .. }
             | Self::Pin { host, .. }
             | Self::Unpin { host, .. }
             | Self::Snooze { host, .. }
@@ -354,6 +378,7 @@ impl ThreadOrganizeInput {
         match &mut self {
             Self::Reparent { host, .. }
             | Self::Unparent { host, .. }
+            | Self::Detach { host, .. }
             | Self::Pin { host, .. }
             | Self::Unpin { host, .. }
             | Self::Snooze { host, .. }
@@ -373,6 +398,7 @@ impl ThreadOrganizeInput {
 pub enum ThreadOrganizeAction {
     Reparent,
     Unparent,
+    Detach,
     Pin,
     Unpin,
     Snooze,

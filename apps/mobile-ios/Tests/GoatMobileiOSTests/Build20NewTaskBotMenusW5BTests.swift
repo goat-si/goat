@@ -538,8 +538,8 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
         XCTAssertEqual(prepared.typedRecords.count, 2)
         XCTAssertNotEqual(prepared.typedRecords[0].mentionID, prepared.typedRecords[1].mentionID)
         XCTAssertFalse(prepared.text.contains("goat-context://"))
-        XCTAssertTrue(prepared.text.contains("ref=\(prepared.typedRecords[0].mentionID)"))
-        XCTAssertTrue(prepared.text.contains("ref=\(prepared.typedRecords[1].mentionID)"))
+        XCTAssertTrue(prepared.text.contains("[@App1](app:com.foo.bar)"))
+        XCTAssertTrue(prepared.text.contains("[@App2](app:com_foo_bar)"))
         XCTAssertTrue(prepared.text.contains("Secret"))
 
         // MachineRef rejects non-alphanumeric leading char and strips U+2028/U+2029

@@ -43,10 +43,14 @@ mod store;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use assertion::device_pub_key_hash;
+pub(crate) use assertion::{binding, check as check_assertion, device_pub_key_hash};
 pub(crate) use forgets::{ForgetError, LoginForget};
 pub use join::AccountOutcome;
-pub(crate) use join::{account_join, refresh_account_qr};
+pub(crate) use join::{account_join, check_pending, refresh_account_qr};
+pub use pending::PendingStatus;
+pub(crate) use pending::{DENIED, deny_ttl_ms};
+pub(crate) use qr::bound_account_id_from_view;
+pub(crate) use store::StoreError;
 
 /// A test's hook on each registry forget: the node id, the error, and whether it stays queued (Go's `OnForget`).
 pub(crate) type OnForget = Arc<dyn Fn(&str, Option<&ForgetError>, bool) + Send + Sync>;

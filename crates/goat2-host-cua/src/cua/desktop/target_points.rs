@@ -29,6 +29,9 @@ pub struct ScreenshotBasis {
     pub point_basis: Option<String>,
     /// Why the capture has no usable basis: the driver's reason, or GOAT's when it does not fit.
     pub point_basis_missing: Option<String>,
+    /// The picture the agent was given, when it is not the capture one to one. Everything above
+    /// counts in capture pixels.
+    pub delivered: Option<super::shot_delivery::Delivered>,
 }
 
 const POINTER_METHODS: [&str; 5] = ["click", "right_click", "drag", "scroll", "move_cursor"];
@@ -948,6 +951,7 @@ pub fn build_screenshot_capture(
         capture_id: string(state.get("capture_id")).map(str::to_owned),
         point_basis: basis.as_ref().ok().cloned(),
         point_basis_missing: basis.err(),
+        delivered: None,
     };
     let mut image = metadata.clone();
     image.insert("bytes".into(), json!(image_part.bytes));

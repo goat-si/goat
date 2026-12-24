@@ -1,6 +1,5 @@
-// GOAT 2 seam (lane F, face engine; 2026-12-17 Recessed Precision Phase 13-14): eye drawing for any face,
-// plus independent left/right split eye art for spherical perspective compositor layers.
-import type { GoatBotFaceState, GoatBotHeadArt, GoatBotSplitEyeArt } from "@goat2/client/bot-face-head";
+// The eyes of the member shapes: GOAT's eyes, drawn at each shape's own eye centres.
+import type { GoatBotFaceState, GoatBotSplitEyeArt } from "@goat2/client/bot-face-head";
 
 const HALF_WIDTH = 0.9;
 const HALF_HEIGHT = 1.85;
@@ -49,8 +48,8 @@ export interface FaceEyeCentres {
   readonly y: number;
 }
 
-/** Per-eye split art for any face (member or GOAT) so left/right eyes run on separate compositor layers. */
-export function faceSplitEyeArt(state: GoatBotFaceState, { left: LEFT, right: RIGHT, y: EYE_Y }: FaceEyeCentres): GoatBotSplitEyeArt {
+/** GOAT's eyes (goatBotSplitEyeArt) at the eye centres of a member shape. A sleeping face closes its lids (sleepArt.ts). */
+export function faceSplitEyeArt(state: Exclude<GoatBotFaceState, "sleeping">, { left: LEFT, right: RIGHT, y: EYE_Y }: FaceEyeCentres): GoatBotSplitEyeArt {
   const cx = (LEFT + RIGHT) / 2;
   const mouthY = EYE_Y + 3.45;
   switch (state) {
@@ -58,72 +57,42 @@ export function faceSplitEyeArt(state: GoatBotFaceState, { left: LEFT, right: RI
       return {
         left: { fill: capsule(LEFT, EYE_Y + 0.7, 0.81, 1.48, LEAN), stroke: "" },
         right: { fill: capsule(RIGHT, EYE_Y + 0.7, 0.81, 1.48, -LEAN), stroke: "" },
-        sleepMark: false,
         accent: "M" + n(cx - 1.1) + " " + n(EYE_Y + 4.05) + " H" + n(cx + 1.1),
       };
     case "working":
       return {
         left: { fill: capsule(LEFT, EYE_Y + 0.3, HALF_WIDTH, 1.02, LEAN), stroke: "" },
         right: { fill: capsule(RIGHT, EYE_Y + 0.3, HALF_WIDTH, 1.02, -LEAN), stroke: "" },
-        sleepMark: false,
         accent: arc(cx, EYE_Y + 3.65, 1.05, 0.55),
       };
     case "connecting":
       return {
         left: { fill: halfLid(LEFT, EYE_Y + 0.15, HALF_WIDTH, HALF_HEIGHT * 2 * 0.42), stroke: "" },
         right: { fill: halfLid(RIGHT, EYE_Y + 0.15, HALF_WIDTH, HALF_HEIGHT * 2 * 0.42), stroke: "" },
-        sleepMark: false,
         eyesOpacity: 0.72,
       };
     case "waiting":
       return {
         left: { fill: "", stroke: arc(LEFT, EYE_Y + 0.6, 1.4, -1.8) },
         right: { fill: capsule(RIGHT, EYE_Y, HALF_WIDTH, HALF_HEIGHT, -LEAN), stroke: "" },
-        sleepMark: false,
         accent: arc(cx, mouthY, 1.25, 0.9),
       };
     case "failed":
       return {
         left: { fill: "", stroke: "M" + n(LEFT + 1.2) + " " + n(EYE_Y - 0.3) + " L" + n(LEFT - 1.2) + " " + n(EYE_Y + 0.8) },
         right: { fill: "", stroke: "M" + n(RIGHT - 1.2) + " " + n(EYE_Y - 0.3) + " L" + n(RIGHT + 1.2) + " " + n(EYE_Y + 0.8) },
-        sleepMark: false,
         accent: arc(cx, EYE_Y + 4.2, 1.25, -0.9),
       };
     case "finished":
       return {
         left: { fill: "", stroke: arc(LEFT, EYE_Y + 0.9, 1.4, -2.4) },
         right: { fill: "", stroke: arc(RIGHT, EYE_Y + 0.9, 1.4, -2.4) },
-        sleepMark: false,
         accent: arc(cx, EYE_Y + 3.25, 1.6, 1.45),
-      };
-    case "sleeping":
-      return {
-        left: { fill: "", stroke: "M" + n(LEFT - 1.3) + " " + n(EYE_Y + 0.4) + " H" + n(LEFT + 1.3) },
-        right: { fill: "", stroke: "M" + n(RIGHT - 1.3) + " " + n(EYE_Y + 0.4) + " H" + n(RIGHT + 1.3) },
-        sleepMark: true,
       };
     default:
       return {
         left: { fill: capsule(LEFT, EYE_Y, HALF_WIDTH, HALF_HEIGHT, LEAN), stroke: "" },
         right: { fill: capsule(RIGHT, EYE_Y, HALF_WIDTH, HALF_HEIGHT, -LEAN), stroke: "" },
-        sleepMark: false,
       };
   }
 }
-
-/** v1's HEAD_ART for a state (faceHead.ts:112-160), drawn at these eye centres. */
-export function faceArt(state: GoatBotFaceState, centres: FaceEyeCentres): GoatBotHeadArt {
-  const split = faceSplitEyeArt(state, centres);
-  const eyes = [split.left.fill, split.right.fill].filter(Boolean).join(" ");
-  const strokes = [split.left.stroke, split.right.stroke].filter(Boolean).join(" ");
-  return {
-    eyes,
-    strokes,
-    sleepMark: split.sleepMark,
-    ...(split.accent !== undefined ? { accent: split.accent } : {}),
-    ...(split.eyesOpacity !== undefined ? { eyesOpacity: split.eyesOpacity } : {}),
-  };
-}
-
-/** GOAT Bot's own centres (faceHead.ts:41-43); faceArt(state, GOAT_BOT_EYES) equals v1 goatBotHeadArt(state). */
-export const GOAT_BOT_EYES: FaceEyeCentres = { left: 8.9, right: 15.1, y: 12.4 };

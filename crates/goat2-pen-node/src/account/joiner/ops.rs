@@ -1,5 +1,5 @@
 //! This part's control ops, answered in Go's shapes (`control.go:491-571`): `account.login` (with or without `wait`),
-//! `account.login.complete`, `account.join.cancel`, `account.join.qr.refresh` and `account.delete`, which always answers
+//! `account.login.complete`, `account.fleet.reset.complete`, `account.join.cancel`, `account.join.qr.refresh` and `account.delete`, which always answers
 //! the full result with its error filled in.
 //!
 //! Owner: lane P2-G (account), part `joiner`.
@@ -7,12 +7,14 @@
 use std::sync::Arc;
 
 use goat2_pen_proto::control::goencode::encoder_line;
-use goat2_pen_proto::control::{Request, error_line, unknown_op_message};
+use goat2_pen_proto::control::{Request, coded_error_line, error_line, unknown_op_message};
 
 use super::delete::DeleteAccountOptions;
-use super::login::login_line;
+use super::fleet_reset::FleetResetRequest;
+use super::login::{AccountLoginResult, login_line};
+use super::seams::LoginErr;
 use crate::account::Account;
-use crate::account::client::Start;
+use crate::account::client::{INTENT_FLEET_RESET, Start};
 use crate::account::local::reject_remote_self_lockout;
 use crate::control::{OpCall, OpFuture, OpHandler};
 use crate::runtime::Install;
@@ -21,6 +23,7 @@ use crate::runtime::Install;
 pub const OPS: &[&str] = &[
     "account.login",
     "account.login.complete",
+    "account.fleet.reset.complete",
     "account.join.cancel",
     "account.join.qr.refresh",
     "account.delete",
@@ -73,31 +76,68 @@ fn start_of(req: &Request) -> Start {
     }
 }
 
+fn login_answer(r: Result<AccountLoginResult, LoginErr>) -> Vec<u8> {
+    match r {
+        Ok(r) => login_line(&r),
+        Err(e) => coded_error_line(&e.to_string(), e.code()),
+    }
+}
+
 /// One op's answer line.
 pub(crate) async fn answer(acct: &Account, req: &Request) -> Vec<u8> {
     let ctx = &acct.joiner.run;
     let out: Result<Vec<u8>, String> = match req.op.as_str() {
         "account.login" => match reject_remote_self_lockout(req) {
             Err(e) => Err(e),
-            Ok(()) => acct
-                .account_login(ctx, &req.provider, &req.login_url, req.wait)
-                .await
-                .map(|r| login_line(&r))
-                .map_err(|e| e.to_string()),
+            Ok(()) if req.wait && req.intent == INTENT_FLEET_RESET => Err(
+                "a fleet reset sign-in cannot be waited for; finish it with account.fleet.reset.complete"
+                    .into(),
+            ),
+            Ok(()) => {
+                return login_answer(
+                    acct.account_login_for(
+                        ctx,
+                        &req.provider,
+                        &req.login_url,
+                        &req.intent,
+                        req.wait,
+                    )
+                    .await,
+                );
+            }
+        },
+        "account.fleet.reset.complete" => match reject_remote_self_lockout(req) {
+            Err(e) => Err(e),
+            Ok(()) => {
+                let start = Start {
+                    user_code: Default::default(),
+                    verification_uri: String::new(),
+                    ..start_of(req)
+                };
+                let r = FleetResetRequest {
+                    provider: req.provider.clone(),
+                    login_url: req.login_url.clone(),
+                    start,
+                    confirm_phrase: req.confirm_phrase.clone(),
+                    recovery_code: req.recovery_code.clone(),
+                };
+                return login_answer(acct.fleet_reset_complete(ctx, r).await);
+            }
         },
         "account.login.complete" => match reject_remote_self_lockout(req) {
             Err(e) => Err(e),
-            Ok(()) => acct
-                .account_login_complete_device_with_options(
-                    ctx,
-                    &req.provider,
-                    &req.login_url,
-                    start_of(req),
-                    req.has_host_phones,
-                )
-                .await
-                .map(|r| login_line(&r))
-                .map_err(|e| e.to_string()),
+            Ok(()) => {
+                return login_answer(
+                    acct.account_login_complete_device_with_options(
+                        ctx,
+                        &req.provider,
+                        &req.login_url,
+                        start_of(req),
+                        req.has_host_phones,
+                    )
+                    .await,
+                );
+            }
         },
         "account.join.cancel" => Ok(encoder_line(&acct.cancel_account_join())),
         "account.join.qr.refresh" => acct

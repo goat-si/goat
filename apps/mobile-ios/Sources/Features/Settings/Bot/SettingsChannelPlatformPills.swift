@@ -10,6 +10,7 @@ struct SettingsChannelPlatformPills: View {
     }
 
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let platforms: [SettingsBotChannelPlatform]
     let selection: SettingsBotChannelPlatform?
     let select: (SettingsBotChannelPlatform?) -> Void
@@ -18,6 +19,8 @@ struct SettingsChannelPlatformPills: View {
     nonisolated static func options(_ platforms: [SettingsBotChannelPlatform]) -> [Option] {
         [Option(platform: nil, label: "All")] + platforms.map { Option(platform: $0, label: $0.label) }
     }
+
+    private var t: SettingsChannelsL10n { SettingsChannelsL10n(locale) }
 
     var body: some View {
         GoatBotWrapLayout(spacing: 8) {

@@ -85,6 +85,7 @@ internal fun GoatBotHomeTabBody(
         GoatBotHomeStatusCard(
             snapshot = state.snapshot,
             onManageComputers = onManageComputers,
+            onHomeMoved = viewModel::load,
             onChooseModel = {
                 onCloseToChat()
                 viewModel.openModelPicker()
@@ -97,7 +98,7 @@ internal fun GoatBotHomeTabBody(
         )
         BotPoolPrimaryCard(state.snapshot)
         GoatBotHomeSuggestedSection(
-            suggestions = suggestions,
+            suggestions = suggestions.map { it.localized(botName, state.snapshot?.isMember == true) },
             onAct = { id ->
                 when (id) {
                     GoatBotSuggestionId.PAIR_COMPUTER -> onPairComputer?.invoke()
@@ -179,6 +180,7 @@ internal fun GoatBotHomeSuggestedSection(
             modifier = Modifier.semantics { heading() },
         )
         suggestions.forEach { suggestion ->
+            val hideLabel = stringResource(R.string.b22_bot_suggest_hide, suggestion.title)
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(GoatTokens.CardRadius),
@@ -245,7 +247,7 @@ internal fun GoatBotHomeSuggestedSection(
                                 .heightIn(min = GoatTokens.MinTouchTarget)
                                 .widthIn(min = GoatTokens.MinTouchTarget)
                                 .clickable(role = Role.Button) { onHide(suggestion.id) }
-                                .semantics { contentDescription = "Hide suggestion: ${suggestion.title}" },
+                                .semantics { contentDescription = hideLabel },
                             contentAlignment = Alignment.CenterEnd,
                         ) {
                             Text(
@@ -325,7 +327,7 @@ internal fun GoatBotTaskPeekOverlay(
             }
         }
         Text(
-            text = GoatBotHomeWorkLogic.peekMetadataLine(task),
+            text = GoatBotHomeWorkLogic.peekMetadataLine(task.localized(), task.localizedWords()),
             style = MaterialTheme.typography.bodySmall,
             color = colors.foregroundMuted,
         )
@@ -371,7 +373,7 @@ internal fun GoatBotTaskPeekOverlay(
         if (threads.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "Threads",
+                    text = stringResource(R.string.tab_threads),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.foregroundMuted,
                     modifier = Modifier.semantics { heading() },

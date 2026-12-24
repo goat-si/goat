@@ -67,7 +67,7 @@ internal fun projectAdaptiveLauncherShortcutState(
     knownEnvironmentIds = if (snapshot.connectionState is CoreConnectionState.Unbound) {
         null
     } else {
-        snapshot.hosts.mapTo(HashSet(snapshot.hosts.size)) { it.id }
+        snapshot.hosts.filterNot { it.authExpired }.mapTo(HashSet(snapshot.hosts.size)) { it.id } // Not one that removed this phone.
     },
     includeNewTask = nav.includeNewTask,
     includeThreads = nav.includeThreads,

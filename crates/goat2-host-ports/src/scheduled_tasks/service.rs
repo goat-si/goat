@@ -14,9 +14,9 @@ use tokio::sync::Notify;
 
 use crate::api::WsHost;
 use crate::scheduled_tasks::edit::{new_task_record, updated_task_record};
+use crate::scheduled_tasks::guards::ActiveScheduledRun;
 #[cfg(any(test, feature = "test-support"))]
 use crate::scheduled_tasks::guards::DispatchGuard;
-use crate::scheduled_tasks::guards::{ActiveScheduledRun, ScheduleWakes, add_wake};
 use crate::scheduled_tasks::run_log::{active_run_matches, scheduled_ancestry};
 use crate::scheduled_tasks::semantic_filter::EventClassifier;
 use crate::scheduled_tasks::store::ScheduleStore;
@@ -115,10 +115,30 @@ impl ScheduledTaskService {
         store.webhook_routing(task_id)
     }
 
-    fn view_of(store: &ScheduleStore, record: &TaskRecord) -> Result<TaskView, ScheduleError> {
+    pub(super) fn webhook_signing_secret(
+        &self,
+        task_id: &str,
+    ) -> Option<super::webhook_scrub::WebhookSecret> {
+        self.webhook_sync.get()?.signing_secret(task_id)
+    }
+
+    /// The whole address a relay serves for the routine. It lets anyone in who has it.
+    pub(super) fn public_webhook_address(&self, record: &TaskRecord) -> Option<String> {
+        let sync = self.webhook_sync.get()?;
+        sync.public_address(record).map(|address| address.0)
+    }
+
+    fn view_of(
+        &self,
+        store: &ScheduleStore,
+        record: &TaskRecord,
+    ) -> Result<TaskView, ScheduleError> {
         let mut view = record.to_view();
         if record.schedule.is_webhook() {
             view.webhook_routing = store.webhook_routing(&record.id)?;
+            view.webhook_public_address = self
+                .public_webhook_address(record)
+                .map(super::webhook_model::WebhookPath);
         }
         Ok(view)
     }
@@ -416,7 +436,7 @@ impl ScheduledTaskService {
     }
 
     /// Serializes routine writes with their gateway sync ([Self::webhook_writes]).
-    fn webhook_write_guard(&self) -> std::sync::MutexGuard<'_, ()> {
+    pub(super) fn webhook_write_guard(&self) -> std::sync::MutexGuard<'_, ()> {
         self.webhook_writes
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -450,7 +470,7 @@ impl ScheduledTaskService {
 
     /// [Self::sync_webhook_endpoints] for bulk lifecycle writes (bot pause, restore, delete) that
     /// must not fail after commit: a failure is logged and the next boot reconciles it.
-    fn sync_webhook_endpoints_logged(&self, ids: &[String]) {
+    pub(super) fn sync_webhook_endpoints_logged(&self, ids: &[String]) {
         for id in ids {
             if let Err(err) = self.sync_webhook_endpoints(std::slice::from_ref(id), None) {
                 tracing::warn!(task_id = %id, %err, "webhook endpoint sync after a bulk routine change failed");
@@ -468,7 +488,7 @@ impl ScheduledTaskService {
         let view = {
             let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
             store.write_task_with_routing(&record, true, Some(routing.as_ref()))?;
-            Self::view_of(&store, &record)?
+            self.view_of(&store, &record)?
         };
         self.poke();
         if record.schedule.is_webhook() {
@@ -485,7 +505,17 @@ impl ScheduledTaskService {
     pub fn list_tasks(&self, project_id: Option<&str>) -> Result<Vec<TaskView>, ScheduleError> {
         let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
         let rows = store.list_tasks(project_id)?;
-        rows.iter().map(|row| Self::view_of(&store, row)).collect()
+        rows.iter().map(|row| self.view_of(&store, row)).collect()
+    }
+
+    /// The tasks a thread of `project_id` may change, run and delete ([TaskRecord::manageable_from]).
+    pub fn list_manageable_tasks(&self, project_id: &str) -> Result<Vec<TaskView>, ScheduleError> {
+        let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+        let rows = store.list_tasks(None)?;
+        rows.iter()
+            .filter(|task| task.manageable_from(project_id))
+            .map(|row| self.view_of(&store, row))
+            .collect()
     }
 
     /// The tasks app clients list over WebSocket (`list_scheduled_tasks`): every kind but the event
@@ -510,7 +540,7 @@ impl ScheduledTaskService {
         let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
         store
             .get_task(id)?
-            .map(|record| Self::view_of(&store, &record))
+            .map(|record| self.view_of(&store, &record))
             .transpose()
     }
 
@@ -557,7 +587,7 @@ impl ScheduledTaskService {
             let routing = check_routing(&updated, routing)?;
             store.write_task_with_routing(&updated, false, Some(routing.as_ref()))?;
             let syncs_webhook = was_webhook || updated.schedule.is_webhook();
-            (Self::view_of(&store, &updated)?, syncs_webhook)
+            (self.view_of(&store, &updated)?, syncs_webhook)
         };
 
         self.poke();
@@ -605,13 +635,7 @@ impl ScheduledTaskService {
         let task = self
             .get_task(id)?
             .ok_or_else(|| ScheduleError::NotFound(format!("scheduled task '{id}' not found")))?;
-        if let Some(caller_pid) = caller_project_id
-            && task.project_id != caller_pid
-        {
-            return Err(ScheduleError::PermissionDenied(format!(
-                "scheduled task '{id}' belongs to a different project"
-            )));
-        }
+        task.check_caller(caller_project_id)?;
         if !task.schedule.is_webhook() {
             return Err(ScheduleError::InvalidRequest(format!(
                 "scheduled task '{id}' is not a webhook routine"
@@ -712,13 +736,7 @@ impl ScheduledTaskService {
             let mut task = store.get_task(id)?.ok_or_else(|| {
                 ScheduleError::NotFound(format!("scheduled task '{id}' not found"))
             })?;
-            if let Some(caller_pid) = caller_project_id
-                && task.project_id != caller_pid
-            {
-                return Err(ScheduleError::PermissionDenied(format!(
-                    "scheduled task '{id}' belongs to a different project"
-                )));
-            }
+            task.check_caller(caller_project_id)?;
             task.timing = timing;
             if task.enabled && !task.schedule.is_event_triggered() {
                 task.next_run_at_ms =
@@ -726,71 +744,10 @@ impl ScheduledTaskService {
             }
             task.updated_at_ms = now_ms;
             store.update_task(&task)?;
-            Self::view_of(&store, &task)?
+            self.view_of(&store, &task)?
         };
         self.poke();
         Ok(updated)
-    }
-
-    /// Delete a scheduled task by ID, enforcing `caller_project_id` match when provided.
-    /// Returns `Ok(true)` if deleted, `Ok(false)` if not found.
-    pub fn delete_task(
-        &self,
-        id: &str,
-        caller_project_id: Option<&str>,
-    ) -> Result<bool, ScheduleError> {
-        let _writes = self.webhook_write_guard();
-        let deleted = {
-            let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(existing) = store.get_task(id)? else {
-                return Ok(false);
-            };
-            if let Some(caller_pid) = caller_project_id
-                && existing.project_id != caller_pid
-            {
-                return Err(ScheduleError::PermissionDenied(format!(
-                    "scheduled task '{id}' belongs to a different project"
-                )));
-            }
-            let was_webhook = existing.schedule.is_webhook();
-            (store.delete_task(id)?, was_webhook)
-        };
-        let (deleted, was_webhook) = deleted;
-        if deleted {
-            self.poke();
-        }
-        if deleted && was_webhook {
-            self.sync_webhook_endpoints_logged(&[id.to_owned()]);
-        }
-        Ok(deleted)
-    }
-
-    /// [Self::delete_task] that also returns the stored, unfinished firings of the deleted task
-    /// (its records go with it); the caller hands them to `purge_wakes` after letting go of
-    /// any thread fence it holds.
-    pub fn delete_task_with_wakes(
-        &self,
-        id: &str,
-        caller_project_id: Option<&str>,
-    ) -> Result<Option<ScheduleWakes>, ScheduleError> {
-        let task = self
-            .store
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get_task(id)?;
-        if !self.delete_task(id, caller_project_id)? {
-            return Ok(None);
-        }
-        let open = task
-            .iter()
-            .flat_map(|t| t.recent_runs.iter().chain(&t.last_run));
-        let mut wakes = ScheduleWakes::new();
-        for run in open.filter(|run| run.completed_at.is_none()) {
-            if let Some(thread) = &run.thread_id {
-                add_wake(&mut wakes, ThreadId::new(thread.clone()), &run.firing_id);
-            }
-        }
-        Ok(Some(wakes))
     }
 
     /// Pause all currently enabled scheduled tasks bound to `thread_id`.
@@ -842,7 +799,8 @@ impl ScheduledTaskService {
                 if task.bound_thread_id.as_deref() != Some(expected_thread_id) {
                     continue;
                 }
-                if task.enabled {
+                // One past its end stays off; the others come back.
+                if task.enabled || task.expired_at(now_ms) {
                     continue;
                 }
                 task.enabled = true;
@@ -896,13 +854,7 @@ impl ScheduledTaskService {
         let existing = store.get_task(task_id)?.ok_or_else(|| {
             ScheduleError::NotFound(format!("scheduled task '{task_id}' not found"))
         })?;
-        if let Some(caller_pid) = caller_project_id
-            && existing.project_id != caller_pid
-        {
-            return Err(ScheduleError::PermissionDenied(format!(
-                "scheduled task '{task_id}' belongs to a different project"
-            )));
-        }
+        existing.check_caller(caller_project_id)?;
         let rows = store.list_deliveries(task_id, DEFAULT_DELIVERIES_LIMIT)?;
         Ok(rows.iter().map(WebhookDeliveryRecord::to_view).collect())
     }
@@ -949,12 +901,11 @@ impl ScheduledTaskService {
         let task = store.get_task(task_id)?.ok_or_else(|| {
             ScheduleError::NotFound(format!("scheduled task '{task_id}' not found"))
         })?;
-        if let Some(caller_pid) = caller_project_id
-            && task.project_id != caller_pid
-        {
-            return Err(ScheduleError::PermissionDenied(format!(
-                "scheduled task '{task_id}' belongs to a different project"
-            )));
+        task.check_caller(caller_project_id)?;
+        if task.expired_at(self.now_ms()) {
+            return Err(ScheduleError::InvalidRequest(
+                super::expiry::EXPIRED.to_owned(),
+            ));
         }
         if task.schedule.is_webhook() {
             return Err(ScheduleError::InvalidRequest(

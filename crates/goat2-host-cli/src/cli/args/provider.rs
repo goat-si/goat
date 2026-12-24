@@ -65,21 +65,14 @@ pub(super) fn parse_provider(args: &[String], json: bool) -> Result<CliCommand, 
     let Some((sub, rest)) = args.split_first() else {
         return Err(ParseError::new(
             "invalid_arguments",
-            "provider requires a subcommand: list | enable | disable | default | check",
+            "provider requires a subcommand; run goat2 provider --help for the list",
             json,
         ));
     };
+    if let Some(command) = parse_provider_accounts(sub, rest, json)? {
+        return Ok(command);
+    }
     match sub.as_str() {
-        "list" => {
-            if !rest.is_empty() {
-                return Err(ParseError::new(
-                    "invalid_arguments",
-                    "usage: goat2 provider list",
-                    json,
-                ));
-            }
-            Ok(CliCommand::ProviderList)
-        }
         "enable" => match rest {
             [id] => {
                 validate_provider_id(id, json)?;
@@ -167,7 +160,7 @@ pub(super) fn parse_provider(args: &[String], json: bool) -> Result<CliCommand, 
         other => Err(ParseError::new(
             "invalid_arguments",
             format!(
-                "unknown provider subcommand '{other}'; expected list, enable, disable, update, default, or check"
+                "unknown provider subcommand '{other}'; run goat2 provider --help for the list"
             ),
             json,
         )),

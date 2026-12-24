@@ -11,7 +11,6 @@ use goat2_contracts::{
     SlackChannelScope, SlackCredentialsInput, SlackOutboxStatus, ThreadId, ThreadKind,
     UserNotified,
 };
-use goat2_host_channels::slack_agent::{LOADING_MESSAGES, Shown};
 use goat2_host_channels::slack_transport::{SlackBridgeEvent, SlackTransport, SlackTransportError};
 use goat2_host_slack::slack_runtime::{
     DEFAULT_CONNECTION_ID, SlackRuntime, TransportFactory, runtime, test_flush_once as flush_once,
@@ -365,13 +364,13 @@ async fn status_falls_back_to_an_eyes_reaction_and_settles_when_the_run_ends() {
     assert_eq!(added["leaseSeq"], lease_seq);
     let statuses = h.calls("slack/set_status");
     assert_eq!(statuses.len(), 2, "{statuses:?}");
-    assert_eq!(statuses[0]["mode"], "agent");
-    assert_eq!(statuses[0]["status"], "processing");
+    assert_eq!(statuses[0]["mode"], "assistant");
+    assert_eq!(statuses[0]["status"], "Working…");
+    assert_eq!(statuses[0]["loadingMessages"], json!(["Working…"]));
     assert_eq!(statuses[0]["threadTs"], root);
-    assert_eq!(statuses[1]["mode"], "assistant");
+    assert_eq!(statuses[1]["mode"], "agent");
+    assert_eq!(statuses[1]["status"], "processing");
     assert_eq!(statuses[1]["threadTs"], root);
-    assert_eq!(statuses[1]["loadingMessages"], json!(LOADING_MESSAGES));
-    assert!(matches!(rt.test_shown(thread.as_str()), Shown::Eyes { .. }));
 
     turn_of(&h, &thread).await;
     assert!(h.engine.finish_turn(&thread, "Staging is deployed."));
@@ -392,7 +391,6 @@ async fn status_falls_back_to_an_eyes_reaction_and_settles_when_the_run_ends() {
     .await;
     assert_eq!(post["useMarkdownBlock"], true);
     assert_eq!(post["replyAddress"]["threadTs"], root);
-    wait_for(|| (rt.test_shown(thread.as_str()) == Shown::Idle).then_some(())).await;
     h.host.shutdown().await;
 }
 

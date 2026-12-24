@@ -28,8 +28,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -46,6 +44,7 @@ import si.goat.mobile.designsystem.components.GoatSwipeActionSpec
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 private const val ROW_NESTING_INDENT_DP = 16
 private val NoOpOpenPullRequest: (GoatRoute) -> Unit = {}
@@ -85,14 +84,16 @@ internal fun ThreadListV2Row(
     onRowAction: (ThreadRowAction) -> Unit = {},
     liveTickNowMs: Long? = null,
 ) {
+    val tr = appCopy()
     var snoozeMenuOpen by remember(entry.key) { mutableStateOf(false) }
 
+    val stopLabel = stringResource(R.string.b29_stop_thread, entry.thread.title)
     val primarySpec = remember(swipeModel.primary, onRowAction) {
         swipeModel.primary?.let { primary ->
             GoatSwipeActionSpec(
-                label = primary.label,
+                label = tr(primary.label),
                 icon = primary.icon.toImageVector(),
-                accessibilityLabel = primary.accessibilityLabel,
+                accessibilityLabel = if (primary.action == ThreadRowAction.Stop) stopLabel else tr(primary.accessibilityLabel),
                 destructive = primary.destructive,
                 isPrimary = true,
                 onClick = { onRowAction(primary.action) },
@@ -102,9 +103,9 @@ internal fun ThreadListV2Row(
     val secondarySpec = remember(swipeModel.snoozeMenuEntries != null, entry.thread.title) {
         if (swipeModel.snoozeMenuEntries != null) {
             GoatSwipeActionSpec(
-                label = "Snooze",
+                label = tr("Snooze"),
                 icon = Icons.Outlined.Schedule,
-                accessibilityLabel = "Choose when to snooze ${entry.thread.title}",
+                accessibilityLabel = tr("Choose when to snooze ${entry.thread.title}"),
                 destructive = false,
                 isPrimary = false,
                 onClick = { snoozeMenuOpen = true },
@@ -232,27 +233,12 @@ private fun ThreadListV2CardRow(
     val navigator = LocalGoatNavigator.current
     val nestPad = (entry.depth * ROW_NESTING_INDENT_DP).dp
     val prControl = entry.prControl?.takeIf { navigator.canDraw(it.route) }
-    val guideColor = colors.divider
+    val slots = LocalThreadRowSlots.current
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .background(colors.screen)
-            .then(
-                if (entry.depth > 0) {
-                    Modifier.drawBehind {
-                        val guideX = (entry.depth * ROW_NESTING_INDENT_DP).dp.toPx()
-                        drawLine(
-                            color = guideColor,
-                            start = Offset(guideX, 0f),
-                            end = Offset(guideX, size.height),
-                            strokeWidth = GoatTokens.BorderWidth.toPx().coerceAtLeast(1f),
-                        )
-                    }
-                } else {
-                    Modifier
-                },
-            )
             .padding(start = nestPad),
     ) {
         Column(
@@ -264,9 +250,16 @@ private fun ThreadListV2CardRow(
                     onClick = onOpenThread,
                     onLongClick = onLongPress,
                 )
+                .describeHiddenSlots(slots, entry, prControl, onOpenPullRequest)
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            if (slots != null) {
+                SlottedThreadRowLines(slots, entry, prControl, colors, onOpenPullRequest) {
+                    CardTrailingCluster(entry, colors, onDismissWoke, liveTickNowMs, hidesTime = true)
+                }
+                return@Column
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -318,6 +311,7 @@ private fun CardTrailingCluster(
     colors: GoatColorTokens,
     onDismissWoke: (() -> Unit)?,
     liveTickNowMs: Long? = null,
+    hidesTime: Boolean = false,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -388,7 +382,7 @@ private fun CardTrailingCluster(
                 )
             }
 
-            entry.timeLabel.isNotEmpty() -> Text(
+            entry.timeLabel.isNotEmpty() && !hidesTime -> Text(
                 text = entry.timeLabel,
                 style = GoatTokens.TabularNumericStyle,
                 color = colors.foregroundTertiary,
@@ -410,27 +404,11 @@ private fun ThreadListV2SlimRow(
     val colors = GoatTheme.colors
     val nestPad = (entry.depth * ROW_NESTING_INDENT_DP).dp
     val trailingText = entry.snoozeWakeLabel ?: entry.timeLabel
-    val guideColor = colors.divider
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .background(colors.screen)
-            .then(
-                if (entry.depth > 0) {
-                    Modifier.drawBehind {
-                        val guideX = (entry.depth * ROW_NESTING_INDENT_DP).dp.toPx()
-                        drawLine(
-                            color = guideColor,
-                            start = Offset(guideX, 0f),
-                            end = Offset(guideX, size.height),
-                            strokeWidth = GoatTokens.BorderWidth.toPx().coerceAtLeast(1f),
-                        )
-                    }
-                } else {
-                    Modifier
-                },
-            )
             .padding(start = nestPad),
     ) {
         Column(

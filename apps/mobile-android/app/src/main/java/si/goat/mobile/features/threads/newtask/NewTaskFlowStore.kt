@@ -46,7 +46,7 @@ sealed interface BranchCheckout {
 
     data class Running(val branch: String, override val sessionToken: String? = null) : BranchCheckout
     data class Done(val branch: String, override val sessionToken: String? = null) : BranchCheckout
-    data class Failed(val message: String, override val sessionToken: String? = null) : BranchCheckout
+    data class Failed(val message: String, override val sessionToken: String? = null, val creating: Boolean = false) : BranchCheckout
 }
 
 /** Opening a fleet machine for the draft (RN switchingToEnvironmentId and fleet.open): running, ready or refused. */
@@ -80,10 +80,14 @@ data class NewTaskDraftState(
     val selectedBranch: String? = null,
     val worktreePath: String? = null,
     val startFromOrigin: Boolean = false,
+    /** The person chose the workspace, "Start from remote" or the model; until then the draft follows the defaults. */
+    val workspaceChosen: Boolean = false,
+    val startFromOriginChosen: Boolean = false,
+    val selectionChosen: Boolean = false,
     /** The pull request a worktree draft starts from; its head is [selectedBranch]. */
     val pullRequestReference: String? = null,
     val selection: ComposerSelection? = null,
-    /** The model a draft falls back to when its selection is no longer offered (RN flow.selectedModel). */
+    /** The model a draft starts with until the person picks one (RN flow.selectedModel). */
     val defaultSelection: ComposerSelection? = null,
     val unavailableModelIds: Set<String> = emptySet(),
     val turnedOffModelIds: Set<String> = emptySet(),
@@ -95,6 +99,8 @@ data class NewTaskDraftState(
     val attachments: List<ComposerAttachment> = emptyList(),
     val nextAttachmentSeq: Int = 1,
     val submitting: Boolean = false,
+    /** Pasted images that are still being read; Send waits for them. */
+    val readingImages: Int = 0,
     val models: NewTaskLoad<List<ComposerModelOption>> = NewTaskLoad.Idle,
     val modelsFor: NewTaskProjectRef? = null,
     val branches: NewTaskLoad<List<NewTaskBranch>> = NewTaskLoad.Idle,
@@ -123,6 +129,10 @@ data class NewTaskDraftState(
 
     val availableBranches: List<NewTaskBranch>
         get() = (branches as? NewTaskLoad.Loaded)?.value.orEmpty()
+
+    /** A branch, worktree or pull request is also a choice of workspace. */
+    val keepsWorkspace: Boolean
+        get() = workspaceChosen || selectedBranch != null || worktreePath != null || pullRequestReference != null
 
     /** The branch shown and sent: the chosen one or the mode's default (RN fillNewTaskWorkspaceBranch). */
     val effectiveBranch: String? get() = effectiveNewTaskBranch(selectedBranch, workspaceMode, availableBranches)
@@ -294,6 +304,9 @@ class NewTaskFlowStore(private val persistence: NewTaskDraftPersistence = NewTas
         update(requestId) {
             it.copy(
                 workspaceMode = NewTaskWorkspaceMode.LOCAL,
+                workspaceChosen = false,
+                startFromOriginChosen = false,
+                selection = it.selection.takeIf { _ -> it.selectionChosen },
                 selectedBranch = null,
                 worktreePath = null,
                 pullRequestReference = null,
@@ -319,7 +332,7 @@ class NewTaskFlowStore(private val persistence: NewTaskDraftPersistence = NewTas
     fun pendingDrafts(): List<NewTaskDraftState> {
         val snapshotOrder = synchronized(this) { HashMap(order) }
         return drafts.value.values
-            .filter { it.project != null && it.startResult !is NewTaskStartOutcome.Started && (it.text.isNotBlank() || it.attachments.isNotEmpty()) }
+            .filter { it.startResult !is NewTaskStartOutcome.Started && (it.text.isNotBlank() || it.attachments.isNotEmpty()) }
             .sortedByDescending { snapshotOrder[it.requestId] ?: 0L }
     }
 
@@ -329,25 +342,26 @@ class NewTaskFlowStore(private val persistence: NewTaskDraftPersistence = NewTas
     }
 }
 
-/** The composer selection a model option starts with: its first effort and mode. */
+/** The composer selection a model option starts with: its default effort, else the first, and no speed of its own. */
 fun ComposerModelOption.defaultSelection(): ComposerSelection {
     val fallback = ComposerSelection()
     return ComposerSelection(
         modelId = id,
         modelLabel = label,
-        effort = efforts.firstOrNull() ?: fallback.effort,
-        mode = modes.firstOrNull() ?: fallback.mode,
+        effort = defaultEffort ?: efforts.firstOrNull() ?: fallback.effort,
+        mode = restingMode() ?: fallback.mode,
+        providerInstanceId = providerInstanceId,
     )
 }
 
 /**
  * RN resolvePromptLinkModelSelection: the linked provider's model (the named one, else its first). [exact]
- * is false when the provider or the named model is missing; the notice then says the default is used.
+ * is false when the provider or the named model is missing or cannot run; the notice then says the default is used.
  */
 data class LinkedModelResolution(val selection: ComposerSelection?, val exact: Boolean)
 
 fun resolveLinkedModel(models: List<ComposerModelOption>, provider: String, model: String?): LinkedModelResolution {
-    val candidates = models.filter { it.provider.equals(provider, ignoreCase = true) }
+    val candidates = models.filter { it.provider.equals(provider, ignoreCase = true) && !it.isUnavailable }
     if (candidates.isEmpty()) return LinkedModelResolution(null, exact = false)
     val named = model?.let { wanted ->
         candidates.firstOrNull { it.id.equals(wanted, ignoreCase = true) || it.label.equals(wanted, ignoreCase = true) }

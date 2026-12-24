@@ -172,11 +172,28 @@ describe("prepareCaptureRedaction", () => {
     assert.equal(unscriptable.sensitive(), true);
     await unscriptable.cleanup();
 
+    // Observation detached a payment frame's session: no frame of its own here, only an iframe that stays masked.
+    const detached = await prepare(makeFakeCdp({ frames: [{ ...TOP_FRAME, verify: [{ ok: true, forced: 0, failures: 0, hiddenOwners: 1 }] }] }));
+    assert.equal(detached.sensitive(), true);
+    await detached.cleanup();
+
     const signIn = await prepare(makeFakeCdp({
       frames: [TOP_FRAME, { frameId: "login", parentId: "top", ownerBackendNodeId: 73, url: "https://accounts.google.com/signin" }],
     }));
     assert.equal(signIn.sensitive(), true);
     await signIn.cleanup();
+  });
+
+  it("waits for the frozen page to be on screen before the pixels are taken, once", async () => {
+    const cdp = makeFakeCdp({ frames: [TOP_FRAME, { frameId: "child", parentId: "top", ownerBackendNodeId: 9 }] });
+    const redaction = await prepare(cdp);
+    const waits = () => cdp.helperCalls.filter((call) => call.method === "painted").map((call) => call.frameId);
+    assert.deepEqual(waits(), []);
+    await redaction.verify();
+    assert.deepEqual(waits(), ["top", "child"]);
+    await redaction.verify();
+    assert.equal(waits().length, 2);
+    await redaction.cleanup();
   });
 
   it("splits the text budget across frames", async () => {

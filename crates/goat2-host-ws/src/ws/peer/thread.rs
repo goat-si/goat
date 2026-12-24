@@ -179,7 +179,7 @@ pub(super) async fn thread_peer_connection(
                         Ok(ClientFrame::ResyncItem { sub_id, item_id }) => {
                             if let Some(sender) = subs.get(&sub_id).and_then(|s| s.resync.as_ref()) { let _ = sender.send(item_id); }
                         }
-                        Ok(ClientFrame::ReadPage { req_id, thread_id, machine: None, before, limit, include_inherited, inherited_cursor }) => {
+                        Ok(ClientFrame::ReadPage { req_id, thread_id, machine: None, before, limit, include_inherited, inherited_cursor, max_bytes }) => {
                             if limit == 0 || limit > 500 {
                                 error(&tx, None, Some(req_id), "bad_frame", "limit must be between 1 and 500");
                                 continue;
@@ -196,12 +196,13 @@ pub(super) async fn thread_peer_connection(
                             let store = app.host.store();
                             let page_tx = tx.clone();
                             pages.spawn(async move {
-                                let id = thread_id.clone();
-                                let result = tokio::task::spawn_blocking(move || crate::ws::local_page(store.as_ref(), &id, before, limit, include_inherited, inherited_cursor)).await;
+                                let ask = crate::ws::page_budget::PageRequest { before, limit, max_bytes, include_inherited, inherited_cursor };
+                                let answer_id = req_id.clone();
+                                let result = tokio::task::spawn_blocking(move || crate::ws::page_budget::page_answer(store.as_ref(), answer_id, thread_id, &ask)).await;
                                 match result {
-                                    Ok(Ok((lines, has_more, inherited_history))) => {
+                                    Ok(Ok(page)) => {
                                         let room = page_tx.has_burst_room();
-                                        send(&page_tx, HostFrame::Page { machine: None, req_id, thread_id, lines, has_more, inherited_history });
+                                        send(&page_tx, page);
                                         if room { page_tx.burst_done(); }
                                     }
                                     Ok(Err(e)) => error(&page_tx, None, Some(req_id), "store_error", e),
@@ -226,12 +227,12 @@ pub(super) async fn thread_peer_connection(
                             let store = app.host.store();
                             let backfill_tx = tx.clone();
                             pages.spawn(async move {
-                                let id = thread_id.clone();
-                                let result = tokio::task::spawn_blocking(move || crate::ws::replay_gap::local_history_backfill(store.as_ref(), &id, from_seq, before_seq, limit, max_bytes)).await;
+                                let answer_id = req_id.clone();
+                                let result = tokio::task::spawn_blocking(move || crate::ws::page_budget::backfill_answer(store.as_ref(), answer_id, thread_id, from_seq..before_seq, limit, max_bytes)).await;
                                 match result {
-                                    Ok(Ok((lines, has_more, next_before_seq))) => {
+                                    Ok(Ok(slice)) => {
                                         let room = backfill_tx.has_burst_room();
-                                        send(&backfill_tx, HostFrame::HistoryBackfill { machine: None, req_id, thread_id, lines, has_more, next_before_seq });
+                                        send(&backfill_tx, slice);
                                         if room { backfill_tx.burst_done(); }
                                     }
                                     Ok(Err(e)) => error(&backfill_tx, None, Some(req_id), "store_error", e),

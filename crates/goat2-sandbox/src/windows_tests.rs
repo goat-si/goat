@@ -6,7 +6,9 @@ fn maps_network_capabilities_fail_closed() {
     assert!(deny.app_container.capabilities.is_empty());
 
     let loopback = SandboxPolicy {
-        network: NetworkPolicy::LoopbackOnly,
+        network: NetworkPolicy::LoopbackOnly {
+            allow_local_ports: Vec::new(),
+        },
         ..Default::default()
     };
     assert!(matches!(
@@ -36,6 +38,7 @@ fn maps_network_capabilities_fail_closed() {
         network: NetworkPolicy::ProxyOnly {
             proxy_port: Some(8080),
             proxy_socket: None,
+            allow_local_ports: Vec::new(),
         },
         ..Default::default()
     };
@@ -117,23 +120,36 @@ fn maps_acls_and_job_object_limits() {
 
     let plan = build_windows_plan(&policy).unwrap();
 
-    assert_eq!(plan.app_container.path_acls.len(), 3);
+    // Denies come first: Windows reads an ACL in order.
+    let acls = &plan.app_container.path_acls;
+    let denies = acls.len() - 3;
+    let (deny, allow) = acls.split_at(denies);
+    for path in [r"C:\shared\.git", r"C:\output\.claude"] {
+        assert!(deny.contains(&PathAclEntry {
+            path: PathBuf::from(path),
+            access: PathAccessMask::DenyWrite,
+        }));
+    }
+    assert!(
+        deny.iter()
+            .all(|entry| entry.access.denied_rights().is_some())
+    );
     assert_eq!(
-        plan.app_container.path_acls[0],
+        allow[0],
         PathAclEntry {
             path: PathBuf::from(r"C:\read_only"),
             access: PathAccessMask::ReadOnly,
         }
     );
     assert_eq!(
-        plan.app_container.path_acls[1],
+        allow[1],
         PathAclEntry {
             path: PathBuf::from(r"C:\shared"),
             access: PathAccessMask::ReadWrite,
         }
     );
     assert_eq!(
-        plan.app_container.path_acls[2],
+        allow[2],
         PathAclEntry {
             path: PathBuf::from(r"C:\output"),
             access: PathAccessMask::ReadWrite,
@@ -437,6 +453,7 @@ fn windows_wfp_egress_plan_scopes_all_rules_to_app_container_sid_and_preserves_l
         network: NetworkPolicy::ProxyOnly {
             proxy_port: Some(8899),
             proxy_socket: None,
+            allow_local_ports: Vec::new(),
         },
         ..Default::default()
     };
@@ -472,7 +489,9 @@ fn windows_wfp_egress_plan_scopes_all_rules_to_app_container_sid_and_preserves_l
 
     // 4. LoopbackOnly refuses unprivileged degradation, succeeds under StrictFailClosed.
     let loopback_policy = SandboxPolicy {
-        network: NetworkPolicy::LoopbackOnly,
+        network: NetworkPolicy::LoopbackOnly {
+            allow_local_ports: Vec::new(),
+        },
         ..Default::default()
     };
     assert!(matches!(
@@ -495,6 +514,27 @@ fn windows_wfp_egress_plan_scopes_all_rules_to_app_container_sid_and_preserves_l
     )
     .unwrap();
     assert_eq!(loopback_plan.rules.len(), 4);
+    let named_ports = SandboxPolicy {
+        network: NetworkPolicy::LoopbackOnly {
+            allow_local_ports: vec![3000, 5173],
+        },
+        ..Default::default()
+    };
+    let named_plan = build_windows_wfp_egress_plan(
+        &named_ports,
+        valid_sid,
+        &[],
+        WfpEnforcementMode::StrictFailClosed,
+    )
+    .unwrap();
+    let mut ports: Vec<Option<u16>> = named_plan
+        .rules
+        .iter()
+        .filter(|rule| rule.action == WfpRuleAction::Permit)
+        .map(|rule| rule.remote_port)
+        .collect();
+    ports.dedup();
+    assert_eq!(ports, [Some(3000), Some(5173)], "no permit without a port");
 
     // 5. Port 0 and Allowlist fail closed.
     assert!(matches!(

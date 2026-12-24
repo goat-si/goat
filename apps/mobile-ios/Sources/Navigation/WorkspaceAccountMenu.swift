@@ -38,9 +38,7 @@ public enum AccountMenuItem: String, CaseIterable, Identifiable, Sendable {
         case .settings:
             return GoatL10n.string(.settingsTitle, locale: locale)
         case .pairMachine:
-            return GoatL10n.isKoreanLocale(locale)
-                ? GoatL10n.string(.actionPairMachine, locale: locale)
-                : "Pair a machine"
+            return GoatL10n.sourceText("Pair a computer", locale: locale)
         }
     }
 

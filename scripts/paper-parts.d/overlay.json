@@ -96,54 +96,6 @@
   "replace": "\"var(--goat2-muted, #5D5D5D)\""
  },
  {
-  "part": "TopActions",
-  "find": "\"#5D5D5D\"",
-  "nth": 0,
-  "replace": "\"var(--goat2-muted, #5D5D5D)\""
- },
- {
-  "part": "TopActions",
-  "find": "\"#5D5D5D\"",
-  "nth": 1,
-  "replace": "\"var(--goat2-muted, #5D5D5D)\""
- },
- {
-  "part": "TopActions",
-  "find": "\"#5D5D5D\"",
-  "nth": 2,
-  "replace": "\"var(--goat2-muted, #5D5D5D)\""
- },
- {
-  "part": "TopActions",
-  "find": "\"#5D5D5D\"",
-  "nth": 3,
-  "replace": "\"var(--goat2-muted, #5D5D5D)\""
- },
- {
-  "part": "TopActions",
-  "find": "\"#5D5D5D\"",
-  "nth": 4,
-  "replace": "\"var(--goat2-muted, #5D5D5D)\""
- },
- {
-  "part": "TopActions",
-  "find": "'#F3F3F3'",
-  "nth": 0,
-  "replace": "'var(--goat2-surface-muted, #F3F3F3)'"
- },
- {
-  "part": "TopActions",
-  "find": "\"#0D0D0D\"",
-  "nth": 0,
-  "replace": "\"var(--goat2-ink, #0D0D0D)\""
- },
- {
-  "part": "TopActions",
-  "find": "\"#0D0D0D\"",
-  "nth": 1,
-  "replace": "\"var(--goat2-ink, #0D0D0D)\""
- },
- {
   "part": "Rail",
   "find": "'#FFFFFF'",
   "nth": 0,
@@ -727,18 +679,6 @@
  },
  {
   "part": "PanelSectionCount",
-  "find": "'#5D5D5D'",
-  "nth": 0,
-  "replace": "'var(--goat2-muted, #5D5D5D)'"
- },
- {
-  "part": "TaskRow",
-  "find": "'#0D0D0D'",
-  "nth": 0,
-  "replace": "'var(--goat2-ink, #0D0D0D)'"
- },
- {
-  "part": "TaskRow",
   "find": "'#5D5D5D'",
   "nth": 0,
   "replace": "'var(--goat2-muted, #5D5D5D)'"

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   MEMORY_EPISODIC_SHARD_MAX_BYTES,
   MEMORY_FILES_HARD_BYTES,
@@ -136,6 +136,37 @@ describe("memoryViewModel sizing and shrink helpers", () => {
     expect(formatRelativeMemoryTime("2026-12-01T12:00:00Z", nowMs)).toBe("3h ago");
     expect(formatRelativeMemoryTime("2026-11-28T15:00:00Z", nowMs)).toBe("3d ago");
     expect(formatRelativeMemoryTime("2026-09-01T15:00:00Z", nowMs)).toBe("2026-09-01");
+  });
+});
+
+describe("groupHistoryRunsByDay local calendar", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  const run = (runId: string, at: string): MemoryHistoryRun => ({
+    runId, kind: "edit", at, actor: "ui", deviceId: "mbp", summary: "Edited USER.md", revertible: true, files: [],
+  });
+
+  it("splits runs at local midnight", () => {
+    vi.stubEnv("TZ", "Asia/Seoul");
+    const groups = groupHistoryRunsByDay(
+      [run("before", "2026-12-01T14:30:00Z"), run("after", "2026-12-01T15:30:00Z")],
+      Date.parse("2026-12-01T16:00:00Z"),
+    );
+    expect(groups.map((g) => [g.dayKey, g.label, g.runs.map((r) => r.runId)])).toEqual([
+      ["2026-12-02", "Today · Dec 2, 2026", ["after"]],
+      ["2026-12-01", "Yesterday · Dec 1, 2026", ["before"]],
+    ]);
+  });
+
+  it("names the previous calendar day Yesterday after a 25-hour day", () => {
+    vi.stubEnv("TZ", "America/New_York");
+    // 23:30 on 2026-11-01, the day the clocks go back: 24 hours earlier is still November 1.
+    const groups = groupHistoryRunsByDay([run("oct", "2026-10-31T16:00:00Z")], Date.parse("2026-11-02T04:30:00Z"));
+    expect(groups.map((g) => g.label)).toEqual(["Yesterday · Oct 31, 2026"]);
+  });
+
+  it("keeps a run with an unreadable time under its raw date", () => {
+    expect(groupHistoryRunsByDay([run("raw", "not-a-date")], 0).map((g) => g.dayKey)).toEqual(["not-a-date"]);
   });
 });
 
@@ -474,11 +505,13 @@ describe("Memory v2 viewModel helpers (scope, episodic months, diff, history run
   });
 
   it("groups history runs by day with Today/Yesterday labels, formats fact counts, and checks all semantic labels against FORBIDDEN_JARGON_PATTERN", () => {
+    // Fixtures are wall-clock times on this machine, so the labels hold in every time zone.
+    const localIso = (day: number, hour: number) => new Date(2026, 11, day, hour).toISOString();
     const runs: MemoryHistoryRun[] = [
       {
         runId: "r-today",
         kind: "dreaming",
-        at: "2026-12-02T04:00:00Z",
+        at: localIso(2, 4),
         actor: "dream",
         deviceId: "mac-studio",
         summary: "Fallback summary",
@@ -499,7 +532,7 @@ describe("Memory v2 viewModel helpers (scope, episodic months, diff, history run
       {
         runId: "r-yest",
         kind: "extraction",
-        at: "2026-12-01T18:00:00Z",
+        at: localIso(1, 18),
         actor: "agent",
         deviceId: "mbp",
         summary: "Appended 4 notes",
@@ -509,7 +542,7 @@ describe("Memory v2 viewModel helpers (scope, episodic months, diff, history run
       {
         runId: "r-old",
         kind: "edit",
-        at: "2026-11-30T10:00:00Z",
+        at: localIso(0, 10),
         actor: "ui",
         deviceId: "mbp",
         summary: "Edited USER.md",
@@ -518,7 +551,7 @@ describe("Memory v2 viewModel helpers (scope, episodic months, diff, history run
       },
     ];
 
-    const nowMs = Date.parse("2026-12-02T09:00:00Z");
+    const nowMs = Date.parse(localIso(2, 9));
     const dayGroups = groupHistoryRunsByDay(runs, nowMs);
     expect(dayGroups.map((g) => g.label)).toEqual([
       "Today · Dec 2, 2026",

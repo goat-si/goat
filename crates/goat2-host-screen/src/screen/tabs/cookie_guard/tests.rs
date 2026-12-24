@@ -369,7 +369,7 @@ const P15_R3_ALLOWED: &[&str] = &[
     "const re = /'/; re.test(document.title)",
     "const a = 4, b = 2; a / b",
     "(1 + 2) / 3",
-    "const h = {}; fetch('/api', { credentials: 'include', headers: h })",
+    "const h = {}; request('/api', { credentials: 'include', headers: h })",
     "const prefs = { cookie: 'accepted' }; prefs.cookie",
     "// note: reads the title\ndocument.title",
     "document.title // the title",
@@ -482,6 +482,193 @@ fn repeated_unterminated_regex_scans_stay_linear() {
         assert!(
             work_full.tokenize_chars <= len_full.saturating_mul(6).saturating_add(1024),
             "unit {unit:?} ({len_full} chars) re-tokenized super-linearly: {work_full:?}"
+        );
+    }
+}
+
+const HOST_ACCESS_BLOCKED: &[&str] = &[
+    // Connections, by name, member, constant key, alias and pattern.
+    "fetch('/api')",
+    "const h = {}; fetch('/api', { credentials: 'include', headers: h })",
+    "window.fetch('/api')",
+    "self['fet' + 'ch']('/api')",
+    "frame.contentWindow?.fetch('/api')",
+    "(0, fetch)('/api')",
+    "const f = fetch; f('/api')",
+    "const { fetch: f } = window; f('/api')",
+    "const { 'fetch': f } = window; f('/api')",
+    "const { ['fetch']: f } = window; f('/api')",
+    "(({ fetch }) => fetch('/api'))(window)",
+    "ok ? fetch : null",
+    "Reflect.get(window, 'fetch')('/api')",
+    "new XMLHttpRequest().open('GET', '/api')",
+    "new window.XMLHttpRequest()",
+    "navigator.sendBeacon('/api', document.title)",
+    "navigator['sendBeacon']('/api')",
+    "new WebSocket('wss://a.example')",
+    "new EventSource('/events')",
+    // Host objects under another name.
+    "new Proxy(window, {})",
+    "Object.create(document)",
+    "Object.create(window).name",
+    "Object['create'](document)",
+    "const make = Object.create; make(document)",
+    "Object.create(proto)",
+    // Enumeration.
+    "Object.entries(window)",
+    "Object.values(document)",
+    "Object.getOwnPropertyNames(globalThis)",
+    "Reflect.ownKeys(window)",
+    "Reflect['ownKeys'](document)",
+    "Object.entries(navigator)",
+    "const w = window; Object.values(w)",
+    "Object.entries(...[window])",
+    "Object.assign({}, window)",
+    "JSON.stringify({ ...window })",
+    "({ a: 1, ...document })",
+    "[window].map(Object.values)",
+    "Object.entries.call(Object, window)",
+    "const O = Object; O.entries(window)",
+    "const { entries: e } = Object; e(window)",
+    "const { entries } = Object; entries(window)",
+    "(o => o.entries(self))(Object)",
+    "({}).constructor.entries(window)",
+    "Object.entries(document.defaultView)",
+    "Object.entries(window ?? {})",
+    "Object.entries(window || {})",
+    "Object.entries(true ? window : 0)",
+    "Object.entries(Object(window))",
+    "Object.entries(document.querySelector('iframe').contentWindow)",
+    "Object.entries(frame.contentWindow)",
+    "const m = 'entries'; Object[m](window)",
+    "const m = 'entries'; ({}).constructor[m](window)",
+    "const w = window ?? self; Object.values(w)",
+    "const c = ok ? 0 : window; const d = c || {}; Object.assign({}, d)",
+    "const o = { __proto__: window }; o['fe'.concat('tch')]('/api')",
+    "o['__proto__'] = window; o.x",
+    "let w; w ??= window; Object.entries(w)",
+    "for (const w of [window ?? {}]) Object.entries(w)",
+    // An everyday name is still a window when nothing declares it, or when it is declared from one.
+    "Object.entries(top)",
+    "Object.entries(parent ?? {})",
+    "const { top } = window; Object.entries(top)",
+    "const self = window; const top = self; Object.entries(top)",
+    "const parent = frame.contentWindow; Object.assign({}, parent)",
+    "{ const top = 1 } Object.entries(top)",
+    "((top) => Object.entries(top))(window)",
+    "const f = (top) => Object.entries(top); f(self)",
+    "[window].map((parent) => Object.values(parent))",
+    // Every spelling of a name.
+    r"window['f\etch']('/api')",
+    r"window['\146etch']('/api')",
+    "window['fe\\\ntch']('/api')",
+    "window['fe\\\r\ntch']('/api')",
+    r"document.createElement('\script')",
+    r"document.createElement('\163cript')",
+    r"document.createElement('\u{73}cript')",
+    r"document['\cookie']",
+    r"window['l\ocalStorage'].getItem('t')",
+    // Script elements.
+    "document.createElement('script')",
+    "document.createElement('SCRIPT')",
+    "document.createElement(`scr${'ipt'}`)",
+    "document['createElement']('script')",
+    "document.createElement(tag)",
+    "const make = document.createElement.bind(document); make('script')",
+    "const { createElement: c } = document; c('script')",
+    "document.createElementNS('http://www.w3.org/1999/xhtml', 'script')",
+    "document.createElementNS('http://www.w3.org/2000/svg', 'svg:script')",
+];
+
+const HOST_ACCESS_ALLOWED: &[&str] = &[
+    "Object.entries(window.__STATE__)",
+    "Object.values(document.querySelectorAll('a')).length",
+    "Object.entries({ title: document.title })",
+    "Object.getOwnPropertyNames(config)",
+    "Object.assign({}, document.body.dataset)",
+    "({ ...document.body.dataset })",
+    "[...document.querySelectorAll('a')].map((a) => a.href)",
+    "Object.keys(items).map((k) => items[k])",
+    "[...document.querySelectorAll('li')].entries().next().value",
+    "new FormData(document.forms[0]).entries()",
+    "Object.create(null)",
+    "document.createElement('div').tagName",
+    "document.createElementNS('http://www.w3.org/2000/svg', 'svg').tagName",
+    "const cfg = { fetch: true, method: 'GET' }; cfg.fetch",
+    "document.body.innerText.includes('fetch(')",
+    "document.querySelector('#script-fetch')?.textContent",
+    "['fetch', 'WebSocket'].length",
+    "x instanceof Object && document.title",
+    "document.body.innerText.match(/fetch/i)",
+    "/Proxy|WebSocket/.test(document.title)",
+    "const re = /XMLHttpRequest/; re.test(document.title)",
+    "Object.entries({ window: innerWidth, parent: 1 })",
+    "Object.entries(typeof window === 'undefined' ? {} : config)",
+    "const top = window === parent; Object.entries({ a: 1 })",
+    "const a = { b: 1 }; Object.entries(a); document.title",
+    "const n = Object.keys(data).length; const d = document; d.title",
+    "document.title && /fetch/.test(document.title)",
+    "const t = document.title; /fetch/.test(t)",
+    "(() => { return /WebSocket/.test(document.title) })()",
+    "Object.entries([...document.querySelectorAll('td')].reduce((acc, el) => { const top = Math.round(el.getBoundingClientRect().top); (acc[top] ??= []).push(el.textContent); return acc; }, {}))",
+    "const {top, left} = el.getBoundingClientRect(); Object.assign({href: el.href}, {top, left})",
+    "const {top, left} = el.getBoundingClientRect(); Object.entries({top, left})",
+    "const {top, left} = el.getBoundingClientRect(); ({...{top, left}})",
+    "const r = el.getBoundingClientRect(), top = r.top; Object.entries({top})",
+    "Object.entries(rects.map(({ top, left }) => ({ top, left })))",
+    "for (const { parent } of rows) Object.values({ parent })",
+    "const inFrame = window !== window.top; Object.entries({inFrame})",
+    "const stats = countIn(document); Object.entries(stats)",
+    r"document.querySelector('a\\.b')?.textContent",
+    r"'line\n' + document.title",
+    "performance.now()",
+];
+
+/// Code that opens connections, wraps, inherits or enumerates a host object, or adds a script element is
+/// refused; reads of a value a host object holds, plain data and text that names an API are not.
+#[test]
+fn network_enumeration_and_script_elements_are_refused() {
+    let missed: Vec<&str> = HOST_ACCESS_BLOCKED
+        .iter()
+        .copied()
+        .filter(|expr| !blocked(expr))
+        .collect();
+    let refused: Vec<&str> = HOST_ACCESS_ALLOWED
+        .iter()
+        .copied()
+        .filter(|expr| blocked(expr))
+        .collect();
+    assert!(
+        missed.is_empty() && refused.is_empty(),
+        "not blocked: {missed:#?}\nwrongly blocked: {refused:#?}"
+    );
+}
+
+/// Following names, scopes and operands stays linear on hostile input, whether or not its groups close:
+/// four times the length costs about four times the work, never sixteen.
+#[test]
+fn host_object_analysis_does_not_rescan_nested_groups() {
+    for (open, close) in [
+        ("(a=(b=", ""),
+        ("f(a=", ""),
+        ("[a=", "]"),
+        ("const top=(", ")"),
+        ("(top=>{", "})"),
+        ("__proto__:a?", ""),
+        ("of+", ""),
+        ("for(w of a)+", ""),
+        ("Object.entries(", ")"),
+    ] {
+        let work = |n: usize| {
+            let expr = format!("{}1{}", open.repeat(n), close.repeat(n));
+            super::host_access::reset_range_steps();
+            let _ = blocked(&expr);
+            super::host_access::range_steps()
+        };
+        let (small, large) = (work(500), work(2_000));
+        assert!(
+            large <= small * 5 + 4_096,
+            "{open:?}: {small} steps grew to {large}"
         );
     }
 }

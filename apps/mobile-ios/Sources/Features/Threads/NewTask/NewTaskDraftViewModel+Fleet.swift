@@ -103,7 +103,7 @@ extension NewTaskDraftViewModel {
                 return
             } catch {
                 guard let self, !Task.isCancelled, self.uploadGenerations[attachmentId] == generation else { return }
-                let message = Self.resolvedErrorMessage(error, fallback: "Upload failed. Tap to retry.")
+                let message = Self.resolvedErrorMessage(error, fallback: GoatL10n.sourceText("Upload failed. Tap to retry."))
                 self.attachmentUploadStates[attachmentId] = .failed(message)
             }
         }
@@ -229,8 +229,8 @@ extension NewTaskDraftViewModel {
 
     private func fleetFailureAlert(machine: String, error: any Error) -> NewTaskDraftAlert {
         NewTaskDraftAlert(
-            title: "Could not start the thread on \(machine)",
-            message: Self.resolvedErrorMessage(error, fallback: "\(machine) did not answer. Try again.")
+            title: GoatL10n.sourceText("Could not start the thread on \(machine)"),
+            message: Self.resolvedErrorMessage(error, fallback: GoatL10n.sourceText("\(machine) did not answer. Try again."))
         )
     }
 }

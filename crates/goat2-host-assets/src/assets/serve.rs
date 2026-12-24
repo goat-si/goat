@@ -255,6 +255,17 @@ impl AssetService {
             claim.source.clone()
         };
         let immutable = source.is_content_addressed();
+        let within = match &source {
+            AssetSource::ThreadMediaFile { thread_id, .. }
+            | AssetSource::ThreadBlob { thread_id, .. } => {
+                thread_folder(&self.threads_dir, thread_id)
+            }
+            AssetSource::HostMediaFile { canonical_path, .. }
+            | AssetSource::ThreadReferencedFile { canonical_path, .. } => {
+                Some(canonical_path.clone())
+            }
+            _ => None,
+        };
         let (file, content_type, enforce_workspace_cap) = match source {
             AssetSource::ThreadMediaFile { thread_id, path } => {
                 let (file, mime) = self.open_thread_media_file(&thread_id, &path)?;
@@ -342,6 +353,7 @@ impl AssetService {
             RangeAsk::Unsatisfiable => Err(AssetError::Unsatisfiable(total)),
             RangeAsk::Bytes(start, end) => Ok(OpenedAsset {
                 file,
+                within,
                 content_type,
                 etag,
                 total,
@@ -355,6 +367,7 @@ impl AssetService {
                 }
                 Ok(OpenedAsset {
                     file,
+                    within,
                     content_type,
                     etag,
                     total,

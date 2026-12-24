@@ -16,7 +16,7 @@ import {
   getQuestionAnswerAttribution,
   getQuestionTextPreview,
   hasQuestionAnswer,
-} from "@goat2/client-runtime/work-log/user-input";
+} from "~/timeline/workLogUserInput.ts";
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type EnvironmentId,
@@ -24,23 +24,22 @@ import {
 } from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { Link } from "~/npm-shims/tanstack-react-router.tsx";
-import { notificationChildThreadId } from "@goat2/client-runtime/state/thread-execution";
+import { notificationChildThreadId } from "@goat2/client/runtime/state/threadExecution";
 import {
   resolveViewedImageAsset,
   workEntryViewedImagePath,
-} from "@goat2/client-runtime/work-log/presentation";
+} from "@goat2/client/runtime/work-log/presentation";
 import {
   turnItemHasDetail,
   turnItemNeedsDetailFetch,
-} from "@goat2/client-runtime/work-log/item-detail";
+} from "@goat2/client/runtime/work-log/itemDetail";
 import {
   computerUseAppName,
   computerUseAppToolIcon,
   computerUseObservedApp,
-  computerUseRun,
   computerUseRunStatus,
-  hasComputerUseHistory,
-} from "@goat2/client-runtime/work-log/computer-use";
+} from "@goat2/client/work-log";
+import { computerUseRun, hasComputerUseHistory } from "@goat2/client/runtime/work-log/computerUse";
 import { claudeSkillInvocation } from "@goat2/shared/toolActivity";
 import { memo, use, useState, type KeyboardEvent } from "react";
 import { useNoticeCutOff } from "./useNoticeCutOff";
@@ -74,14 +73,14 @@ import { FetchedToolOutput, V2ItemInspector, fileChangeDiffTarget } from "./V2It
 import { FileChangeInlineDiff } from "./FileChangeInlineDiff";
 import { ComputerUseRunCard } from "./ComputerUseRunCard";
 import { ComputerUseHistorySection } from "./ComputerUseHistorySection";
-import { fileChangeTargetPaths } from "@goat2/client-runtime/work-log/file-change-diff";
+import { fileChangeTargetPaths } from "@goat2/client/work-log";
 import { fileChangeRowLabel } from "./fileChangeInlineDiff.logic";
-import { fileChangeLineCounts } from "@goat2/client-runtime/work-log/line-counts";
-import { workEntryToolSummary } from "@goat2/client-runtime/work-log/tool-presentation";
+import { fileChangeLineCounts } from "@goat2/client/line-counts";
+import { workEntryToolSummary } from "@goat2/client/runtime/work-log/toolPresentation";
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { DiffStatLabel } from "./DiffStatLabel";
-import type { WorkLogLineCounts } from "@goat2/client-runtime/work-log/line-counts";
+import type { WorkLogLineCounts } from "@goat2/client/line-counts";
 import { SubagentNotificationLink } from "./V2LifecycleRow";
 import {
   TimelineRowCtx,

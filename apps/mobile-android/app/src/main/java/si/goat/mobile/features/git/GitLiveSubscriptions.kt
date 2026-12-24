@@ -11,8 +11,12 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
@@ -38,21 +42,26 @@ data class VcsBranchChangedEvent(
     val machineNodeId: String? = null,
 )
 
+/** A frame of one `subscribe_workspace` subscription. */
+sealed interface WorkspaceFrame {
+    val subId: String
+}
+
 /** Live push event for `subscribe_workspace` (`host_frame/workspace_watching.json`). */
 data class WorkspaceWatchingEvent(
-    val subId: String,
+    override val subId: String,
     val directories: List<String>,
     val failed: List<String>,
     val environmentId: String = "",
-)
+) : WorkspaceFrame
 
 /** Live push event for `subscribe_workspace` (`host_frame/workspace_changed.json` & `workspace_changed_overflow.json`). */
 data class WorkspaceChangedEvent(
-    val subId: String,
+    override val subId: String,
     val directories: List<String>,
     val overflow: Boolean,
     val environmentId: String = "",
-)
+) : WorkspaceFrame
 
 /** Live push event for `subscribe_vcs_status` (`HostFrame::VcsStatusChanged`). */
 data class VcsStatusChangedEvent(
@@ -153,6 +162,10 @@ object GitLiveSubscriptionStore {
     private val _workspaceWatchingBySubId = MutableStateFlow<Map<String, WorkspaceWatchingEvent>>(emptyMap())
     val workspaceWatchingBySubId: StateFlow<Map<String, WorkspaceWatchingEvent>> = _workspaceWatchingBySubId.asStateFlow()
 
+    /** Every workspace frame in order: the maps above keep only the last, and the same folder can change twice. */
+    private val _workspaceFrames = MutableSharedFlow<WorkspaceFrame>(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val workspaceFrames: SharedFlow<WorkspaceFrame> = _workspaceFrames.asSharedFlow()
+
     private val _vcsStatusByScopedCwd = MutableStateFlow<Map<String, VcsStatusChangedEvent>>(emptyMap())
     val vcsStatusByScopedCwd: StateFlow<Map<String, VcsStatusChangedEvent>> = _vcsStatusByScopedCwd.asStateFlow()
 
@@ -161,6 +174,10 @@ object GitLiveSubscriptionStore {
 
     private val _gitActionProgressByReqId = MutableStateFlow<Map<String, GitActionProgressEvent>>(emptyMap())
     val gitActionProgressByReqId: StateFlow<Map<String, GitActionProgressEvent>> = _gitActionProgressByReqId.asStateFlow()
+
+    /** Every progress event in order: a phase and its hook can start within one frame. */
+    private val _gitActionProgress = MutableSharedFlow<GitActionProgressEvent>(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val gitActionProgress: SharedFlow<GitActionProgressEvent> = _gitActionProgress.asSharedFlow()
 
     private fun scopedCwdKey(environmentId: String, machineNodeId: String?, cwd: String): String =
         "${machineNodeId?.trim()?.ifEmpty { null } ?: environmentId.trim()}::$cwd"
@@ -175,10 +192,12 @@ object GitLiveSubscriptionStore {
         }
         GitLiveSubscriptionDecoder.decodeWorkspaceChanged(frame, cleanEnv)?.let { event ->
             _workspaceChangesBySubId.update { it + (event.subId to event) }
+            _workspaceFrames.tryEmit(event)
             return true
         }
         GitLiveSubscriptionDecoder.decodeWorkspaceWatching(frame, cleanEnv)?.let { event ->
             _workspaceWatchingBySubId.update { it + (event.subId to event) }
+            _workspaceFrames.tryEmit(event)
             return true
         }
         GitLiveSubscriptionDecoder.decodeVcsStatusChanged(frame, cleanEnv)?.let { event ->
@@ -197,6 +216,7 @@ object GitLiveSubscriptionStore {
             return true
         }
         GitLiveSubscriptionDecoder.decodeGitActionProgress(frame, cleanEnv)?.let { event ->
+            _gitActionProgress.tryEmit(event)
             val key = event.reqId.ifEmpty { scopedCwdKey(cleanEnv, event.machineNodeId, event.cwd) }
             _gitActionProgressByReqId.update { cur ->
                 val next = LinkedHashMap<String, GitActionProgressEvent>(cur.size + 1)

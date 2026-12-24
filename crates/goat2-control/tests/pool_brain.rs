@@ -22,6 +22,8 @@ use openraft::{BasicNode, ServerState};
 const TTL: u64 = 15_000;
 const MARGIN: u64 = 5_000;
 
+mod support;
+
 /// Nodes by id; a node in `cut` reaches nobody and nobody reaches it (a sleeping laptop).
 #[derive(Default)]
 struct Mesh {
@@ -104,13 +106,14 @@ async fn start_node_with(
     id: NodeId,
     timings: ControlTimings,
 ) -> Arc<ControlNode> {
+    let link = Arc::new(Link {
+        me: id,
+        mesh: mesh.clone(),
+    });
     let node = Arc::new(
         ControlNode::start(
             NodeConfig::voter(id, LineageId::first(), timings),
-            Arc::new(Link {
-                me: id,
-                mesh: mesh.clone(),
-            }),
+            support::Network::new(link, timings, module_path!()),
             MemLogStore::default(),
             StateMachineStore::default(),
             clock.as_clock(),

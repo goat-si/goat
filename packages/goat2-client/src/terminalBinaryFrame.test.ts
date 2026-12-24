@@ -7,6 +7,7 @@ import {
   isTerminalBinaryFrame,
   TERMINAL_WS_BINARY_FLAG_GAP,
   TERMINAL_WS_BINARY_FLAG_RESET,
+  TERMINAL_WS_BINARY_FLAG_SEQ,
   TERMINAL_WS_BINARY_HEADER_LEN,
   TERMINAL_WS_BINARY_MAGIC_0,
   TERMINAL_WS_BINARY_MAGIC_1,
@@ -20,6 +21,7 @@ function buildT1(opts: {
   position: number;
   gap?: boolean;
   reset?: boolean;
+  seq?: number;
   data: Uint8Array;
   flagsOverride?: number;
   versionOverride?: number;
@@ -27,8 +29,9 @@ function buildT1(opts: {
   const enc = new TextEncoder();
   const subBytes = enc.encode(opts.subId);
   const termBytes = enc.encode(opts.terminalId);
+  const header = TERMINAL_WS_BINARY_HEADER_LEN + (opts.seq === undefined ? 0 : 8);
   const out = new Uint8Array(
-    TERMINAL_WS_BINARY_HEADER_LEN + subBytes.length + termBytes.length + opts.data.length,
+    header + subBytes.length + termBytes.length + opts.data.length,
   );
   const view = new DataView(out.buffer);
   out[0] = TERMINAL_WS_BINARY_MAGIC_0;
@@ -37,19 +40,34 @@ function buildT1(opts: {
   out[3] =
     opts.flagsOverride ??
     ((opts.gap ? TERMINAL_WS_BINARY_FLAG_GAP : 0) |
-      (opts.reset ? TERMINAL_WS_BINARY_FLAG_RESET : 0));
+      (opts.reset ? TERMINAL_WS_BINARY_FLAG_RESET : 0) |
+      (opts.seq === undefined ? 0 : TERMINAL_WS_BINARY_FLAG_SEQ));
   view.setBigUint64(4, BigInt(opts.epoch), false);
   view.setBigUint64(12, BigInt(opts.position), false);
   view.setUint16(20, subBytes.length, false);
   view.setUint16(22, termBytes.length, false);
   view.setUint32(24, opts.data.length, false);
-  out.set(subBytes, TERMINAL_WS_BINARY_HEADER_LEN);
-  out.set(termBytes, TERMINAL_WS_BINARY_HEADER_LEN + subBytes.length);
-  out.set(opts.data, TERMINAL_WS_BINARY_HEADER_LEN + subBytes.length + termBytes.length);
+  if (opts.seq !== undefined) view.setBigUint64(TERMINAL_WS_BINARY_HEADER_LEN, BigInt(opts.seq), false);
+  out.set(subBytes, header);
+  out.set(termBytes, header + subBytes.length);
+  out.set(opts.data, header + subBytes.length + termBytes.length);
   return out;
 }
 
 describe("terminalBinaryFrame (T1)", () => {
+  it("reads the sequence number behind its flag and refuses a cut or unsafe one", () => {
+    const base = { subId: "s", terminalId: "t", epoch: 1, position: 2, data: new Uint8Array([104, 105]) };
+    const plain = decodeTerminalBinaryFrame(buildT1(base));
+    expect(plain.ok && "seq" in plain.frame).toBe(false);
+    const wire = buildT1({ ...base, seq: 41 });
+    const decoded = decodeTerminalBinaryFrame(wire);
+    expect(decoded).toMatchObject({ ok: true, frame: { subId: "s", terminalId: "t", seq: 41 } });
+    if (decoded.ok) expect([...decoded.frame.bytes]).toEqual([104, 105]);
+    expect(decodeTerminalBinaryFrame(wire.subarray(0, 32))).toEqual({ ok: false, reason: "truncated" });
+    wire.fill(0xff, TERMINAL_WS_BINARY_HEADER_LEN, TERMINAL_WS_BINARY_HEADER_LEN + 8);
+    expect(decodeTerminalBinaryFrame(wire)).toEqual({ ok: false, reason: "unsafe_cursor" });
+  });
+
   it("decodes T1 frames zero-copy with exact Korean, emoji, and ANSI bytes", () => {
     const raw = new TextEncoder().encode("안녕🚀\x1b[32mOK\x1b[0m");
     const wire = buildT1({
@@ -83,7 +101,7 @@ describe("terminalBinaryFrame (T1)", () => {
     });
     expect(
       decodeTerminalBinaryFrame(
-        buildT1({ subId: "s", terminalId: "t", epoch: 1, position: 1, data: raw, flagsOverride: 0x04 }),
+        buildT1({ subId: "s", terminalId: "t", epoch: 1, position: 1, data: raw, flagsOverride: 0x08 }),
       ),
     ).toEqual({ ok: false, reason: "invalid_header" });
     expect(

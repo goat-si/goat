@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b22_voice_privacy_title">Перед первым звонком</string>
+    <string name="b22_voice_privacy_thread">Ваш голос и последние сообщения этой ветки отправляются голосовому сервису. Ваши слова могут отправляться в чат как сообщения.</string>
+    <string name="b22_voice_privacy_bot">Голосовой сервис получает контекст недавней переписки. Ваши слова могут отправляться прямо в этот чат.</string>
+    <string name="b22_voice_start_call">Начать звонок</string>
+    <string name="b22_voice_not_now">Не сейчас</string>
+    <string name="b22_voice_close">Закрыть</string>
+    <string name="b22_voice_call_again">Позвонить снова</string>
+    <string name="b22_voice_call_ended">Звонок завершён · %1$s</string>
+    <string name="b22_voice_nothing_said">Во время этого звонка ничего не было сказано.</string>
+    <string name="b22_voice_open_thread">Открыть ветку</string>
+    <string name="b22_voice_open_settings">Открыть настройки</string>
+    <string name="b22_voice_type">Ввод</string>
+    <string name="b22_voice_type_hint">Напишите в звонок</string>
+    <string name="b22_voice_send">Отправить</string>
+    <string name="b22_voice_stop_typing">Закрыть ввод</string>
+    <string name="b22_voice_type_failed">Не удалось отправить. Попробуйте снова.</string>
+    <string name="b22_voice_viewing">Сейчас открыто: %1$s.</string>
+    <string name="b22_voice_move_here">Перенести звонок сюда</string>
+    <string name="b22_voice_headset_lost">Гарнитура отключена, микрофон выключен</string>
+    <string name="b22_voice_use_speaker">Включить динамик</string>
+    <string name="b22_voice_use_earpiece">Включить разговорный динамик</string>
+    <string name="b22_voice_use_headset">Включить гарнитуру</string>
+    <string name="b22_voice_dictation_has_mic">Микрофон занят диктовкой. Завершите её, затем начните звонок.</string>
+    <string name="b22_voice_call_has_mic">Микрофон занят звонком. Завершите его, чтобы диктовать.</string>
+    <string name="b22_voice_dictation_controls">Управление диктовкой</string>
+</resources>
