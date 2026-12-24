@@ -71,7 +71,11 @@ Release apps on the iOS 27.0 simulator, in Korean, driven through Phone Use:
 - `testNothingIsMissingAfterALongTimeAway` failed 11 of 50 runs alone. The background read of the first 100 lines took its page while the test was still
   adding turns, and the refresh shared that answer. The app knows this case and reads once more. The test looked before that. It now waits for the
   first page. `testARefreshThatGetsAnOlderAnswerCatchesUpByItself` forces the order and checks that the chat catches up without another event.
-- `testStalledBotHydrationRPCDoesNotBlockWorkspaceSnapshotBeyondGraceWindow` read a request that was not sent yet and crashed. It waits for it now.
+- `testStalledBotHydrationRPCDoesNotBlockWorkspaceSnapshotBeyondGraceWindow` read a request that was not sent yet and crashed. It now
+  waits until the client has the request open.
+- At 2151bd27f9 on macOS, both history tests passed 50 of 50 alone. The full run without the same three link tests had 6,828 XCTest, 92 skipped, 0
+  failed, and 904 Swift Testing passed. The hydration test passed 49 of 50. Its wait ended too early, which a debugger proved, and the wait was
+  changed after that run.
 
 ## Open
 
@@ -81,5 +85,6 @@ Release apps on the iOS 27.0 simulator, in Korean, driven through Phone Use:
    reply the chat can fall behind its end for a moment. Every failure was in the looks during the reply.
 3. The sheet for the reasoning level is partly English in Korean ("Standard", "has no reasoning levels to choose from").
 4. The dSYM of the Rust framework is missing in the archive.
+5. The hang of `testSL06_ADrainLeavesASaveThatIsStillRunningAlone` happened once, and its cause is unknown.
 
 NOT RUN: a physical iPhone or iPad, VoiceOver, iOS 18 and 26, and the opt-in CI jobs.

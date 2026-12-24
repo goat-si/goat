@@ -687,9 +687,13 @@ final class LiveTF5iOSPerfOptTests: XCTestCase {
         // With the SingleShotSignal race, `loadWorkspaceSnapshot()` MUST return while `list_bots` is still pending.
         let snapBeforeReply = try await client.loadWorkspaceSnapshot()
         XCTAssertTrue(snapBeforeReply.bots.isEmpty, "Initial snapshot returns promptly while slow list_bots is still in flight")
-        // On a busy Mac the snapshot can return before the background task has sent its request.
+        // On a busy Mac the snapshot can return before the background task has sent its request and noted that it waits for the answer.
+        func isWaiting() -> Bool {
+            let sent = bridge.capturedRPCRequests.filter { $0.method == "list_bots" }.map(\.requestID)
+            return client.lock.withLock { sent.contains { client.pendingRPCs[$0] != nil } }
+        }
         // discipline-allow: test-fixed-sleep polls the condition with a deadline; it never reads a result after a fixed wait
-        for _ in 0..<1_000 where !bridge.capturedRPCRequests.contains(where: { $0.method == "list_bots" }) { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<1_000 where !isWaiting() { try await Task.sleep(for: .milliseconds(10)) }
         let listBotsReqs = bridge.capturedRPCRequests.filter { $0.method == "list_bots" }
         XCTAssertEqual(listBotsReqs.count, 1, "Background remote Pool Hub list_bots RPC must have been dispatched")
         let listBotsRequestID = try XCTUnwrap(listBotsReqs.first).requestID
