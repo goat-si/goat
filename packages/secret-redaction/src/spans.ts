@@ -179,7 +179,8 @@ export interface SnapshotHelpers {
   replacement: string;
   secretName: RegExp;
   decodeName(raw: string, how: "percent-ascii" | "json-ascii" | undefined): string;
-  collectCardsInSlice(slice: string, baseOffset: number, compiled: CompiledRule, priority: number, out: RedactSpan[]): void;
+  /** textLength: the length of the whole text the slice was cut from. */
+  collectCardsInSlice(slice: string, baseOffset: number, compiled: CompiledRule, priority: number, textLength: number, out: RedactSpan[]): void;
   collectExposedCardAtStart(gap: string, baseOffset: number, compiled: CompiledRule, priority: number, out: RedactSpan[]): void;
 }
 
@@ -389,7 +390,7 @@ export function redactSnapshot(
     if (compiled.rule.kind === "luhn") {
       for (const seg of segments) {
         const slice = seg.start === 0 && seg.end === snapshot.length ? snapshot : snapshot.slice(seg.start, seg.end);
-        helpers.collectCardsInSlice(slice, seg.start, compiled, priority, candidates);
+        helpers.collectCardsInSlice(slice, seg.start, compiled, priority, snapshot.length, candidates);
       }
       continue;
     }
@@ -486,7 +487,7 @@ export function collectRuleSpans(
     if (compiled.rule.kind === "luhn") {
       for (const seg of segments) {
         const slice = seg.start === 0 && seg.end === snapshot.length ? snapshot : snapshot.slice(seg.start, seg.end);
-        helpers.collectCardsInSlice(slice, seg.start, compiled, priority, candidates);
+        helpers.collectCardsInSlice(slice, seg.start, compiled, priority, snapshot.length, candidates);
       }
       continue;
     }

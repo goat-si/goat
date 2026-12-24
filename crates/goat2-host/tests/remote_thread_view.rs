@@ -1048,6 +1048,29 @@ async fn a_dropped_stream_of_an_open_remote_thread_resumes_on_a_fresh_one() {
     mesh.close().await;
 }
 
+/// A machine whose streams drop as soon as they caught up is not dialed at the pace of a first re-dial forever,
+/// and the view stays open: the waits double (250 ms, 500 ms, 1 s, 2 s).
+#[tokio::test]
+async fn streams_that_drop_after_every_catch_up_are_redialed_ever_more_slowly() {
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"subscribe_thread","subId":"s","threadId":id,"machine":remote(),"after":null})).await;
+    caught_up(&mut ws, "s").await;
+    let started = tokio::time::Instant::now();
+    for _ in 0..4 {
+        mesh.dialer.cut();
+        caught_up(&mut ws, "s").await;
+    }
+    let took = started.elapsed();
+    assert!(
+        took >= Duration::from_millis(3_750),
+        "four dropped streams were replaced within {took:?}"
+    );
+    drop(ws);
+    mesh.close().await;
+}
+
 /// The other side of the redial: a machine that stays away after its stream dropped is still reported offline
 /// (after the bounded redials), and the view opens again once it is back.
 #[tokio::test]

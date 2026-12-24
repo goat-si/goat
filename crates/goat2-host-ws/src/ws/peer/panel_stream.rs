@@ -61,7 +61,7 @@ pub(super) async fn panel_stream_connection(
     // A live preview on this stream: a ping every second tells the person's host this machine is
     // still there, so a stalled link wipes the picture there within its silence limit.
     let mut preview_keepalive = false;
-    let mut preview_tick = tokio::time::interval(PREVIEW_KEEPALIVE);
+    let mut preview_tick = preview_ticker();
     let live_control_conn_id = crate::ws::next_live_view_conn_id();
     let live_control_guard = PeerLiveControlGuard {
         browser_hub: app.host.browser_preview_frames(),
@@ -767,8 +767,7 @@ pub(super) async fn panel_stream_connection(
                 let Some(out) = out else { break };
                 let len = out.len();
                 if out.retired() {
-                    tx.queued.fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
-                    tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
+                    tx.release(len);
                     continue;
                 }
                 // A live preview slot pops its newest event right before the write: a JPEG whose
@@ -783,8 +782,7 @@ pub(super) async fn panel_stream_connection(
                             (text, gate, commit)
                         }
                         None => {
-                            tx.queued.fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
-                            tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
+                            tx.release(len);
                             continue;
                         }
                     },
@@ -803,8 +801,7 @@ pub(super) async fn panel_stream_connection(
                 if ok && let Some(commit) = commit {
                     commit.confirm();
                 }
-                tx.queued.fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
-                tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
+                tx.release(len);
                 if !ok { break; }
                 last_seen = Instant::now();
             }
