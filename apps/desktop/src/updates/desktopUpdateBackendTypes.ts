@@ -92,8 +92,8 @@ export interface CreateDesktopUpdaterBackendOptions<
     currentPid(): number | null;
     compatible(stagedPath: string, targetVersion: string, expectedPid: number): Promise<UpdateHostIdentity | null>;
     release(identity: UpdateHostIdentity): Promise<boolean>;
-    /** Stops the host for a full update. Without force the host itself decides idle. */
-    stop(targetVersion: string, force: boolean): Promise<HostStopResult>;
+    /** Stops the host for a full update. Without force the host itself decides idle. Unattended: it refuses while it installs something. */
+    stop(targetVersion: string, force: boolean, unattended: boolean): Promise<HostStopResult>;
     /** The update did not go on after the stop: the app stays open and needs its host again. */
     resume(): Promise<void>;
   };
@@ -109,6 +109,8 @@ export interface CreateDesktopUpdaterBackendOptions<
    * they have been away AUTO_RESTART_AWAY_SECONDS, checked again right before the swap helper takes over.
    */
   readonly presence?: PresencePort;
+  /** The date the update window that is open now began on (updateWindow.ts), or null while there is none. */
+  readonly updateWindowDate?: () => string | null;
   readonly log?: (line: string) => void;
 }
 

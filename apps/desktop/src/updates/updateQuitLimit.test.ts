@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createUpdateQuitLimit, UNATTENDED_HELPER_WAIT_S, UNATTENDED_QUIT_LIMIT_MS } from "./updateQuitLimit.ts";
+import { createUpdateQuitLimit, UNATTENDED_QUIT_LIMIT_MS } from "./updateQuitLimit.ts";
 import { SWAP_HELPER_MAX_WAIT_S } from "./swapHelperScript.ts";
 
 describe("the quit of an unattended update has an end", () => {
@@ -29,8 +29,7 @@ describe("the quit of an unattended update has an end", () => {
     assert.equal(exits, 0);
   });
 
-  it("leaves the helper time after the limit, and far less than a watched update", () => {
-    assert.ok(UNATTENDED_HELPER_WAIT_S * 1000 > UNATTENDED_QUIT_LIMIT_MS);
-    assert.ok(UNATTENDED_HELPER_WAIT_S < SWAP_HELPER_MAX_WAIT_S);
+  it("ends well before the swap helper gives up", () => {
+    assert.ok(UNATTENDED_QUIT_LIMIT_MS * 2 < SWAP_HELPER_MAX_WAIT_S * 1000);
   });
 });

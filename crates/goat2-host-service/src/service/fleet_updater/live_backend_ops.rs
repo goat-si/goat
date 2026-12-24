@@ -19,6 +19,18 @@ impl FleetBackend for LiveFleetBackend {
         matches!(config, Ok((true, stdout, _)) if ssh_has_route(host, &stdout))
     }
 
+    fn close_installs(&self) -> bool {
+        let running = self
+            .running_updates
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if running.is_empty() {
+            self.installs_closed
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        running.is_empty()
+    }
+
     async fn discover_targets(&self, hosts_filter: Option<&[String]>) -> Vec<FleetTarget> {
         let mut targets = vec![FleetTarget {
             id: "local".to_string(),

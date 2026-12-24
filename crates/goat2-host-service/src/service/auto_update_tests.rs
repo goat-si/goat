@@ -1953,3 +1953,59 @@ fn busy_fleet() -> Arc<FakeFleet> {
         .insert("local".into(), server("0.4.0", "0.5.0"));
     fleet
 }
+
+/// Every machine appears once, by its own published state, and one that published none is left out.
+#[test]
+fn each_checked_machine_reports_its_own_automatic_updates() {
+    let state = |detail: &str| {
+        state(
+            Switches {
+                runtimes: true,
+                servers: true,
+            },
+            None,
+            FleetAutoUpdateOutcome::Waiting,
+            Some(detail.into()),
+            1,
+            None,
+        )
+    };
+    let runtime = |id: &str, host: &str, runtime: &str| {
+        serde_json::json!({
+            "id": id, "host": host, "machineLabel": host, "runtime": runtime, "kind": "provider_cli",
+            "openCodexRole": null, "updateAvailable": false, "selectable": false,
+        })
+    };
+    let server = |id: &str, host: &str, kind: &str| {
+        serde_json::json!({
+            "id": id, "host": host, "machineLabel": host, "platform": "linux-x64", "isLocal": false,
+            "kind": kind, "updateAvailable": false, "selectable": false,
+        })
+    };
+    let check: goat2_contracts::FleetUpdateCheckResult = serde_json::from_value(serde_json::json!({
+        "checkedAt": "2026-12-24T00:00:00Z", "checkingMore": false,
+        "runtimes": [
+            runtime("local:codex", "local", "codex"), runtime("a:codex", "mac-a", "codex"),
+            runtime("a:claude", "mac-a", "claude"),
+        ],
+        "appAndServers": [
+            server("b:server", "mac-b", "host_server"), server("c:desktop", "mac-c", "desktop_app"),
+        ],
+    }))
+    .unwrap();
+    let states = fleet_states(&check, Some(state("own")), |id| {
+        (id != "c").then(|| state(&format!("published by {id}")))
+    });
+    let said: Vec<_> = states
+        .iter()
+        .map(|s| (s.host.as_str(), s.state.detail.as_deref().unwrap()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("local", "own"),
+            ("mac-a", "published by a"),
+            ("mac-b", "published by b")
+        ]
+    );
+}

@@ -952,6 +952,7 @@ async fn a_slow_update_is_left_running_and_blocks_a_second_one() {
     assert!(first.contains("still running"), "{first}");
     let second = live.apply_runtime_update(&local(), row).await.unwrap_err();
     assert!(second.contains("still running"), "{second}");
+    assert!(!live.close_installs(), "GOAT must not stop under it");
     std::fs::write(gate, "").unwrap();
     // Bounded: the installer ends within its own 30 s loop once the gate exists.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -967,6 +968,16 @@ async fn a_slow_update_is_left_running_and_blocks_a_second_one() {
         "agy update\n",
         "the installer ran once and was not killed"
     );
+    // Its command ends a moment after its last write.
+    while !live.close_installs() {
+        assert!(std::time::Instant::now() < deadline, "still installing");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let wait = Duration::from_secs(10);
+    let here = local();
+    let again = live.run_update_script(&here, "agy", "true", wait).await;
+    let closed = again.err().unwrap();
+    assert!(closed.contains("stopping for its own update"), "{closed}");
 }
 
 /// Read-only live dry run (owner evidence, never in CI). With `GOAT2_RUNTIME_DRY_RUN_SCRIPT` set it

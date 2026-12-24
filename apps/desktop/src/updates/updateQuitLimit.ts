@@ -3,8 +3,6 @@
 
 /** Longer than the host's own stop (hostReplacement.ts: 10 s) and the browser close (mainQuit.ts) together. */
 export const UNATTENDED_QUIT_LIMIT_MS = 60_000;
-/** How long the swap helper of an unattended update waits for the app and its host: the limit and the host's end after it. */
-export const UNATTENDED_HELPER_WAIT_S = 180;
 
 export interface UpdateQuitLimit {
   /** The app was asked to quit into this version. */

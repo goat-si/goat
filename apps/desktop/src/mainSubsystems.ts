@@ -45,6 +45,7 @@ export { createPreviewManager } from "./preview/Manager.ts";
 export { connectRelayWebSocket, createScreenRelay } from "./screen/ScreenRelay.ts";
 export { createDesktopUpdaterBackend } from "./updates/desktopUpdateBackend.ts";
 export { createUpdateQuitLimit } from "./updates/updateQuitLimit.ts";
+export { openWindowDate, readUpdateWindow } from "./updates/updateWindow.ts";
 export { createHostRunningWorkAdapter } from "./updates/HostRunningWorkPort.ts";
 export { checkForUpdatesFromMenu } from "./updates/menuUpdateCheck.ts";
 export {

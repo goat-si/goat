@@ -228,59 +228,14 @@ pub fn start(host: &Host, service: bool) {
     }
 }
 
-/// Each checked machine's automatic-update state: this machine's from its runner, the others'
-/// from the host status they last published over Pen.
+/// [crate::service::auto_update::fleet_states] with what this host knows.
 pub fn fleet_states(
     host: &Host,
     check: &goat2_contracts::FleetUpdateCheckResult,
 ) -> Vec<goat2_contracts::FleetMachineAutoUpdate> {
-    let mut out = Vec::new();
-    if let Some(state) = host
-        .inner
-        .auto_update
-        .get()
-        .and_then(|runner| runner.state())
-    {
-        out.push(goat2_contracts::FleetMachineAutoUpdate {
-            host: "local".to_owned(),
-            state,
-        });
-    }
+    let own = host.inner.auto_update.get().and_then(|r| r.state());
     let links = host.inner.mesh.pen_links();
-    let Some(links) = links else {
-        return out;
-    };
-    let mut seen = std::collections::BTreeSet::new();
-    let rows = check
-        .runtimes
-        .iter()
-        .map(|r| {
-            (
-                r.host.as_str(),
-                r.id.strip_suffix(&format!(":{}", r.runtime)),
-            )
-        })
-        .chain(check.app_and_servers.iter().map(|s| {
-            (
-                s.host.as_str(),
-                s.id.strip_suffix(":server")
-                    .or_else(|| s.id.strip_suffix(":desktop")),
-            )
-        }));
-    for (row_host, target_id) in rows {
-        let Some(target_id) = target_id else { continue };
-        if row_host == "local" || !seen.insert(row_host.to_owned()) {
-            continue;
-        }
-        if let Some(state) = links
-            .cached_host_status(target_id)
-            .and_then(|status| status.auto_update)
-        {
-            out.push(goat2_contracts::FleetMachineAutoUpdate {
-                host: row_host.to_owned(),
-                state,
-            });
-        }
-    }
-    out
+    crate::service::auto_update::fleet_states(check, own, |id| {
+        links.as_ref()?.cached_host_status(id)?.auto_update
+    })
 }

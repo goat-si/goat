@@ -148,6 +148,41 @@ struct Record {
     started_here: bool,
 }
 
+/// Each checked machine's automatic-update state: `own` for this one, the others' from the host status they last
+/// published over Pen (`published`, by target id).
+pub fn fleet_states(
+    check: &goat2_contracts::FleetUpdateCheckResult,
+    own: Option<FleetAutoUpdateState>,
+    published: impl Fn(&str) -> Option<FleetAutoUpdateState>,
+) -> Vec<goat2_contracts::FleetMachineAutoUpdate> {
+    let row = |host: &str, state| goat2_contracts::FleetMachineAutoUpdate {
+        host: host.to_owned(),
+        state,
+    };
+    let mut out: Vec<_> = own.map(|state| row("local", state)).into_iter().collect();
+    let mut seen = std::collections::BTreeSet::from(["local"]);
+    let runtimes = check.runtimes.iter().map(|r| {
+        let target = r.id.strip_suffix(&format!(":{}", r.runtime));
+        (r.host.as_str(), target)
+    });
+    let servers = check.app_and_servers.iter().map(|s| {
+        let target = s.id.strip_suffix(":server");
+        (
+            s.host.as_str(),
+            target.or_else(|| s.id.strip_suffix(":desktop")),
+        )
+    });
+    for (host, target) in runtimes.chain(servers) {
+        let Some(target) = target else { continue };
+        if seen.insert(host)
+            && let Some(state) = published(target)
+        {
+            out.push(row(host, state));
+        }
+    }
+    out
+}
+
 /// When `window` ends (unix ms) if `now_ms` is inside it, in this machine's local time.
 #[must_use]
 pub fn window_end(

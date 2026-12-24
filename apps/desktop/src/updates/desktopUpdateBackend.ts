@@ -5,7 +5,7 @@ import { createHostCoreStatus } from "./hostCoreStatus.ts";
 import { localizeHostReason } from "../app/hostReason.ts";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { isPersonAway, type PresencePort } from "./updatePresence.ts";
-import { UNATTENDED_HELPER_WAIT_S } from "./updateQuitLimit.ts";
+import { watchUpdateWindow } from "./updateWindow.ts";
 import { desktopText, type DesktopTextId } from "../i18n/desktopText.ts";
 import { createPublicKey } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
@@ -554,12 +554,13 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     const personAway = (): boolean =>
       !automatic ||
       (isPersonAway(options.presence) &&
-        updates.getState().installPolicy === "restart-when-idle" &&
-        options.runningWork.count() === 0);
+        (request.force === true
+          ? updates.getState().installPolicy !== "paused" && options.updateWindowDate?.() != null
+          : updates.getState().installPolicy === "restart-when-idle" && options.runningWork.count() === 0));
     // The host's part of a full update. An outcome means that this install does not go on now.
     const stopHost = async (): Promise<QuitAndInstallOutcome> => {
       if (installingOnQuit || request.preserveHost || !options.hostHandoff) return undefined;
-      const result = await options.hostHandoff.stop(info.version, request.force === true);
+      const result = await options.hostHandoff.stop(info.version, request.force === true, automatic);
       if (result.kind === "busy") {
         options.log?.(`updates: the install of ${info.version} waits: ${result.busyThreads} run(s) started meanwhile`);
         return { busy: result.busyThreads };
@@ -627,7 +628,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         env,
         ...(retain ? { hostProcessId: null } : {}),
         ...(installingOnQuit ? { stayClosed: true } : {}),
-        ...(automatic ? { relaunchInBackground: true, waitSeconds: UNATTENDED_HELPER_WAIT_S } : {}),
+        ...(automatic ? { relaunchInBackground: true } : {}),
         beforeHandoff,
       };
 
@@ -853,6 +854,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     ...(options.presence !== undefined ? { presence: options.presence } : {}),
   });
 
+  let stopWindowWatch: (() => void) | null = null;
   const hostCore = options.hostCore
     ? createHostCoreStatus({ source: options.hostCore, runningWork: options.runningWork, publish: (state) => updates.setHostCore(state) })
     : null;
@@ -913,6 +915,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         return;
       }
       updates.configure();
+      if (options.updateWindowDate) stopWindowWatch ??= watchUpdateWindow(options.updateWindowDate, updates);
     },
     isQuittingForUpdate(): boolean {
       return quittingForUpdate;
@@ -945,6 +948,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       return unlinked;
     },
     dispose(): void {
+      stopWindowWatch?.();
       void invalidatePrepared().catch(() => undefined);
       ipc.dispose();
     },
