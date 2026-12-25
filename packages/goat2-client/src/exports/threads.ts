@@ -177,6 +177,7 @@ export {
   resolveLauncherOwnerKey,
   resolveLauncherOwnerNode,
   resolveParentScope,
+  codexThreadLinkKey,
   resolveThreadLinkKey,
   resolveThreadOpenKey,
   scopeRemoteTurnItem,

@@ -1,0 +1,13 @@
+{
+  "projectMove.blockedRunning": "Arrêtez ce fil avant de le déplacer.",
+  "projectMove.blockedWorktree": "Ce fil travaille dans un worktree de son projet. Passez d'abord au dossier du projet.",
+  "projectMove.close": "Fermer",
+  "projectMove.failed": "Impossible de déplacer le fil",
+  "projectMove.loading": "Chargement des projets…",
+  "projectMove.noMatch": "Aucun projet correspondant",
+  "projectMove.none": "Aucun projet",
+  "projectMove.noneDetail": "Travaille dans le dossier par défaut",
+  "projectMove.note": "La conversation est conservée. Le dossier de travail devient celui du projet.",
+  "projectMove.search": "Rechercher des projets",
+  "projectMove.title": "Déplacer vers un projet"
+}

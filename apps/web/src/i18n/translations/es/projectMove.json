@@ -1,0 +1,13 @@
+{
+  "projectMove.blockedRunning": "Detén este hilo antes de moverlo.",
+  "projectMove.blockedWorktree": "Este hilo trabaja en un worktree de su proyecto. Cámbialo primero a la carpeta del proyecto.",
+  "projectMove.close": "Cerrar",
+  "projectMove.failed": "No se pudo mover el hilo",
+  "projectMove.loading": "Cargando proyectos…",
+  "projectMove.noMatch": "Ningún proyecto coincide",
+  "projectMove.none": "Sin proyecto",
+  "projectMove.noneDetail": "Trabaja en la carpeta predeterminada",
+  "projectMove.note": "La conversación se conserva. La carpeta de trabajo pasa a ser la del proyecto.",
+  "projectMove.search": "Buscar proyectos",
+  "projectMove.title": "Mover a un proyecto"
+}

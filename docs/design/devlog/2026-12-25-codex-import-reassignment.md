@@ -85,7 +85,7 @@ touched. A session with no turns gets no such event. If the person archives or d
 import, the send fails with a message that says so and says to unarchive it in Codex. An older unfinished turn is closed as
 interrupted. Turns made later in Codex do not appear in GOAT, and the guide says so.
 
-**Code.** Reader and converter in `crates/goat2-host-projects/src/codex_import/` (`home.rs`, `catalog.rs`, `rollout.rs`,
+**Code.** Reader and converter in `crates/goat2-host-projects/src/codex_import/` (`mod.rs`, `home.rs`, `rollout.rs`,
 `convert.rs`). The staging store in goat2-host-store becomes shared by both importers. Glue in
 `crates/goat2-host-ports/src/core/codex_import.rs`. goat2-host-core gets two short arms.
 
@@ -108,9 +108,9 @@ interrupted. Turns made later in Codex do not appear in GOAT, and the guide says
   it holds that actor's fence. `partly_moved` is a passing refusal: it is never stored under the request key, for the
   frame, the MCP call or the peer path, so a retry with the same key does the rest.
 - **Project delete:** `Projects::delete` collects thread ids first and deletes them later. The delete of each thread now
-  checks that the thread still belongs to that project, in its actor before anything stops and again where it commits,
-  and skips one that has moved out. A late skip rolls back the receipt and the cell fence and retires the actor, as a
-  failed delete does.
+  takes that thread's `WorkspaceChangeGuard`, which a move holds from its first check to its last write, and then checks
+  that the thread still belongs to the project. One that moved out is skipped before anything stops. A thread that is
+  being moved refuses the delete, which can be repeated.
 - **Folder:** a project gives the thread its workspace root as a local workspace. No project gives the default folder for
   threads without one, so the sidebar does not file it under the old folder again. When the canonical folder does not
   change, only `projectId` is written and the session stays.
@@ -128,8 +128,10 @@ interrupted. Turns made later in Codex do not appear in GOAT, and the guide says
   `moving` match, so an older GOAT 2 answers `remote_outdated` and changes nothing.
 - **MCP:** `thread.organize` action `set_project` with `projectId` (null removes), under the existing target, ceiling,
   plan mode and outside client checks. A caller cannot move itself during its own run.
-- **UI:** "Project..." in the row menu's Move submenu and in the thread header menu opens a lazy picker with the
-  projects and "No project". It is disabled with a reason when the host would refuse.
+- **UI:** "Move to project..." in the Move submenu of the row menu and the thread header menu opens a lazy picker with the
+  machine's projects and "No project". Bots, workers, side chats and archived threads do not offer it. For a running
+  thread or one in a worktree the picker opens and says why it cannot move. "Import from Codex" is a lazy dialog opened
+  from Settings > Projects & Git, for the machine chosen there.
 
 ### 3. Links
 - One parser per client core (`packages/shared`, `packages/goat2-client` paste, `goat2-client-core`,
@@ -186,6 +188,11 @@ side chats and its partial outcome (P1), a project delete racing a move out of i
 
 **Round 3** (same reviewer): PASS, 0 P0, 0 P1, 3 P2. The three are folded in: archived side chats move along, a project
 delete checks before it stops a run, and `partly_moved` is never replayed from the request key.
+
+## Build notes
+- Two changes from the audited text, both above: the project delete uses the workspace reservation in place of a check in
+  the actor, and the menu explains a refused move in the picker in place of a disabled item.
+- Builds moved to a Linux lane machine on 2026-12-25 because the development Mac ran out of disk space.
 
 ## Verification proofs
 Recorded here after Check.

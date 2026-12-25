@@ -2,10 +2,13 @@
 // Tracked Projects (1-col list + `>` drill-down to ProjectDetails) and Source Control / Worktrees
 // (canonical `newWorktreesStartFromOrigin` + forge providers).
 import { useState } from "react";
+import { useClient } from "../host/HostProvider.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
+import "../i18n/groups/codexImport.ts";
 import { useWebT } from "../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { ProjectDetails } from "./ProjectsSettingsPage.tsx";
+import { projectSettingsToast } from "../surfaces.ts";
 import { SettingsDrilldownRow, SettingsPageShell, SettingsSkeleton, SettingsSubpageBackButton } from "./SettingsPageShell.tsx";
 import { SettingsScopeSentence, useSettingsMachineScope } from "./settingsScope.tsx";
 import { SourceControlSettingsMain } from "./SourceControlSettingsPage.tsx";
@@ -21,6 +24,7 @@ export interface ProjectsGitSettingsMainProps {
 
 export function ProjectsGitSettingsMain({ projectId, onSelectProject }: ProjectsGitSettingsMainProps) {
   const webT = useWebT();
+  const client = useClient();
   const scopeCtx = useSettingsMachineScope();
   const scope = scopeCtx?.scope ?? null;
   const isRemoteEnv = scope?.kind === "environment" && !scope.isLocal;
@@ -56,6 +60,11 @@ export function ProjectsGitSettingsMain({ projectId, onSelectProject }: Projects
     setAdding(false);
     if (canDrillDown) onSelectProject(createdId);
   };
+  // #7315: the chosen machine's own Codex folder; the dialog and the import are their own chunk.
+  const importFromCodex = () => void import("../codex-import/CodexImportDialog.tsx").then(
+    (chunk) => chunk.openCodexImport(client, remoteMachine),
+    () => projectSettingsToast("error", webT("codexImport.title"), webT("app.chunkLoadFailed")),
+  );
 
   // Drill-down: Single Project Details in 720px single column (local host only; update/delete are not relayed yet)
   if (selectedProject) {
@@ -107,14 +116,19 @@ export function ProjectsGitSettingsMain({ projectId, onSelectProject }: Projects
             <p style={{ ...text(13, MUTED), margin: 0 }}>{webT("settings.lead.projectsGit")}</p>
           </div>
           {!unavailable && projectsEnabled ? (
-            <button
-              type="button"
-              data-projects-add-toggle=""
-              onClick={() => setAdding((open) => !open)}
-              style={adding ? SECONDARY_BUTTON : PRIMARY_BUTTON}
-            >
-              {adding ? webT("settings.projects.close") : webT("settings.projects.addProject")}
-            </button>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+              <button type="button" data-projects-import-codex="" onClick={importFromCodex} style={SECONDARY_BUTTON}>
+                {webT("codexImport.title")}
+              </button>
+              <button
+                type="button"
+                data-projects-add-toggle=""
+                onClick={() => setAdding((open) => !open)}
+                style={adding ? SECONDARY_BUTTON : PRIMARY_BUTTON}
+              >
+                {adding ? webT("settings.projects.close") : webT("settings.projects.addProject")}
+              </button>
+            </div>
           ) : null}
         </header>
 

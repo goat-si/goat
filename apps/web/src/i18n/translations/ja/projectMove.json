@@ -1,0 +1,13 @@
+{
+  "projectMove.blockedRunning": "移動する前にスレッドを停止してください。",
+  "projectMove.blockedWorktree": "このスレッドはプロジェクトのワークツリーで作業しています。先にプロジェクトのフォルダーに切り替えてください。",
+  "projectMove.close": "閉じる",
+  "projectMove.failed": "スレッドを移動できませんでした",
+  "projectMove.loading": "プロジェクトを読み込み中…",
+  "projectMove.noMatch": "一致するプロジェクトがありません",
+  "projectMove.none": "プロジェクトなし",
+  "projectMove.noneDetail": "既定のフォルダーで作業します",
+  "projectMove.note": "会話はそのまま残り、作業フォルダーがプロジェクトのフォルダーに変わります。",
+  "projectMove.search": "プロジェクトを検索",
+  "projectMove.title": "プロジェクトに移動"
+}

@@ -292,6 +292,28 @@ export function resolveThreadLinkKey<C extends { readonly id: string; readonly m
   return unheld;
 }
 
+/**
+ * The key of the thread a Codex app link names (#7315): the imported thread, whose id is `codex-<session>`, else the one
+ * loaded thread that runs on that session (a thread GOAT itself started). Null when none does, or when two do.
+ */
+export function codexThreadLinkKey<C extends {
+  readonly id: string;
+  readonly machine?: Pick<MachineRef, "nodeId"> | null | undefined;
+  readonly engineRef?: { readonly driver: string; readonly id: string } | null | undefined;
+}>(cards: Readonly<Record<string, C | undefined>>, session: string, contextNodeId: string | null): string | null {
+  const imported = resolveThreadLinkKey(cards, ["codex-" + session], contextNodeId);
+  if (imported.held) return imported.key;
+  if (imported.ambiguous) return null;
+  let match: string | null = null;
+  for (const key in cards) {
+    const card = cards[key];
+    if (card?.engineRef?.driver !== "codex" || card.engineRef.id !== session) continue;
+    if (match !== null) return null;
+    match = threadKey(card.id, card.machine);
+  }
+  return match;
+}
+
 /** Shown when two other machines hold the id a link or child row names: neither opens. */
 export const THREAD_LINK_AMBIGUOUS = "More than one machine has a thread with this id";
 
