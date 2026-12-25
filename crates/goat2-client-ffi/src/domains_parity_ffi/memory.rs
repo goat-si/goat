@@ -399,10 +399,6 @@ impl MemoryStoreHandle {
             .map_err(Into::into)
     }
 
-    pub fn search_state(&self) -> Result<FfiMemorySearchState, FfiParityStoreError> {
-        self.cell.read(|store| store.search_state().clone().into())
-    }
-
     pub fn list_entries(&self) -> Result<Vec<FfiMemoryEntry>, FfiParityStoreError> {
         self.cell
             .read(|store| store.list_entries().into_iter().map(Into::into).collect())
@@ -455,12 +451,6 @@ impl MemoryStoreHandle {
             .map_err(Into::into)
     }
 
-    pub fn cancel_mutation(&self, mutation_id: String) -> Result<(), FfiParityStoreError> {
-        self.cell
-            .mutate(|store| store.cancel_mutation(&mutation_id), meta)?
-            .map_err(Into::into)
-    }
-
     pub fn mark_mutation_in_flight(&self, mutation_id: String) -> Result<(), FfiParityStoreError> {
         self.cell
             .mutate(|store| store.mark_mutation_in_flight(&mutation_id), meta)?
@@ -478,6 +468,43 @@ impl MemoryStoreHandle {
                 |store| store.ack_mutation(&mutation_id, new_revision.as_deref(), committed_at_ms),
                 meta,
             )?
+            .map_err(Into::into)
+    }
+
+    pub fn subscribe(
+        &self,
+        listener: Arc<dyn ParityChangeListener>,
+    ) -> Result<u64, FfiParityStoreError> {
+        self.cell.subscribe(listener, meta)
+    }
+
+    pub fn unsubscribe(&self, id: u64) -> Result<bool, FfiParityStoreError> {
+        self.cell.unsubscribe(id, meta)
+    }
+
+    pub fn drain_changes(
+        &self,
+        byte_budget: u64,
+    ) -> Result<FfiMemoryChangeBatch, FfiParityStoreError> {
+        self.cell.drain(byte_budget, |store, budget| {
+            store.drain_changes(budget).into()
+        })
+    }
+
+    pub fn listener_failures(&self) -> u64 {
+        self.cell.listener_failures()
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl MemoryStoreHandle {
+    pub fn search_state(&self) -> Result<FfiMemorySearchState, FfiParityStoreError> {
+        self.cell.read(|store| store.search_state().clone().into())
+    }
+
+    pub fn cancel_mutation(&self, mutation_id: String) -> Result<(), FfiParityStoreError> {
+        self.cell
+            .mutate(|store| store.cancel_mutation(&mutation_id), meta)?
             .map_err(Into::into)
     }
 
@@ -503,29 +530,5 @@ impl MemoryStoreHandle {
                 .map(Into::into)
                 .collect()
         })
-    }
-
-    pub fn subscribe(
-        &self,
-        listener: Arc<dyn ParityChangeListener>,
-    ) -> Result<u64, FfiParityStoreError> {
-        self.cell.subscribe(listener, meta)
-    }
-
-    pub fn unsubscribe(&self, id: u64) -> Result<bool, FfiParityStoreError> {
-        self.cell.unsubscribe(id, meta)
-    }
-
-    pub fn drain_changes(
-        &self,
-        byte_budget: u64,
-    ) -> Result<FfiMemoryChangeBatch, FfiParityStoreError> {
-        self.cell.drain(byte_budget, |store, budget| {
-            store.drain_changes(budget).into()
-        })
-    }
-
-    pub fn listener_failures(&self) -> u64 {
-        self.cell.listener_failures()
     }
 }

@@ -118,20 +118,17 @@ pub struct FfiSteerOrderRow {
 
 /// The mark key of a live row: an item of a run (`item_started`, or the first `text_append` of a stream).
 /// A `text_append` names no run: use the newest `run.started` the view holds.
-#[uniffi::export]
 pub fn item_seen_key(run_id: Option<String>, item_id: String) -> String {
     core::item_seen_key(run_id.as_deref(), &item_id)
 }
 
 /// The mark key of a steer this client sends.
-#[uniffi::export]
 pub fn send_seen_key(client_request_id: String) -> String {
     core::send_seen_key(&client_request_id)
 }
 
 /// The view's marks with `key` marked as showing now; None when they stay as they are (marked before, or the
 /// view has not caught up). `last_line_seq` is the seq of the last log line the view holds.
-#[uniffi::export]
 pub fn with_first_seen(
     current: Option<FfiFirstSeen>,
     caught_up: bool,

@@ -119,6 +119,77 @@ Push notifications, `GoatBotPageProjection*.swift`, `GoatBotReplyText.kt`, `apps
 - iOS scoring, old Swift code against the new stand-in, 180,000 random cases in a scratch program: ASCII 60,000 and international text 60,000 with 0 differences.
   With emoji 2,974 of 60,000 scores differ, because iOS counted Unicode scalars where Android and Rust count UTF-16 units. Six of them went from no match
   to a match: the old code missed a Korean initial next to a joined emoji. This is a small change a person could see on iOS.
+- Scoring vectors (61): 6 failed on the old Rust rule (Vietnamese, Japanese, Greek, `ø`), 0 after the fold change. Approval vectors (102): Rust, the Swift and
+  the Kotlin stand-ins give the answers and refusal reasons of the old Swift classifier in all of them.
+- Rust, both crates: 1,578 tests before (4d128836e0, Linux), 1,580 after with the two new vector tests, 0 failed. Clippy with `-D warnings` clean.
+- iOS, stand-ins, simulator, 8 test classes: 96 passed. Android, stubs: baseline 5,421 unit (24 skipped) and 727 Compose tests (1 skipped), 0 failed.
+
+### Exports removed on 2026-12-25
+
+202 of 1,416 functions and methods of `crates/goat2-client-ffi/src` lost `#[uniffi::export]`. Their Rust code and tests stay. No Swift, Kotlin, Gradle,
+script, C or header file and no pinned name in a test of the crate mentions them. A method that shares its name with a used one counts as used.
+Kept on purpose: `thread_window_ffi.rs` (SN-I3, SN-A3), `inline_marks_ffi.rs` (new today), and `project_cloud_preflight_json` and
+`pen_http_fetch_media_cache_dir`, which Clippy would call dead code. To use one of these again, move it back into the exported block.
+
+- `bot_face_ffi.rs`: set_hover
+- `cache.rs`: verify_consistency
+- `cache_shell_ffi.rs`: cards_apply_delta, cards_delete, cards_get, cards_upsert, fts_rebuild, fts_search, fts_verify_integrity, kv_delete_namespace,
+  kv_get_batch, kv_purge_expired, kv_set_batch, kv_stats, legacy_import_confirm_cleanup
+- `composer_outbox_ffi.rs`: begin_uncertain_outbox_check, discard_uncertain_outbox_entry, finish_uncertain_outbox_check,
+  list_uncertain_outbox_deliveries
+- `composer_outbox_ffi/handle.rs`: drain_composer_changes, edit_outbox_entry_before_send, persistence_path, record_permanent_failure_with_reason,
+  record_transient_failure_with_reason, set_draft_context, set_tombstone_floor, submit_draft_to_outbox
+- `domains_mvp_ffi.rs`: mvp_default_drain_batch_bytes
+- `domains_parity_ffi/artifacts.rs`: build_delete_frame, build_get_frame, build_list_frame, build_paged_read_rpc, build_pin_frame,
+  build_read_text_frame, build_rename_frame, build_restore_frame, build_star_frame, get_detail_envelope, pin_toggle_envelope, project_list_envelope,
+  project_thread_artifacts_envelope, slice_cached_text_envelope, stats_envelope
+- `domains_parity_ffi/conversation_find.rs`: close_find_json, consume_auto_reveal_json, find_in_thread_state_json, in_thread_snapshot_json,
+  open_find_json, select_find_match_json, step_find_json, update_find_entries_json, update_find_query_json
+- `domains_parity_ffi/live_view.rs`: build_acquire_control_request, build_release_control_request
+- `domains_parity_ffi/memory.rs`: cancel_mutation, fail_mutation, pending_mutations, search_state
+- `domains_parity_ffi/notes.rs`: active_conflicts, all_tags, build_create_request, build_save_draft_request, build_save_request, filtered_notes,
+  hydrate_catalog, persistence_path, remove_remote_note, upsert_remote_note
+- `domains_parity_ffi/usage_queue.rs`: build_subscription_frame_json, build_thread_queue_frame_json, build_vcs_memory_frame_json,
+  supported_wire_frame_types, usage_project_widget_summary_json, usage_queue_build_wire_frame_json
+- `domains_parity_ffi/wake.rs`: default_parity_drain_batch_bytes
+- `engine.rs`: apply_text_append, observe_cursor, record_transport_activity, retain_account_generation, set_line_window
+- `indexes.rs`: child_cards, child_cards_page, child_cards_summary, clear_follows, clear_shell_cards, forget_bot, has_pending_notifications,
+  held_cards, remove_shell_cards, replace_followed_threads, thread_followers, unfollow_thread
+- `lib.rs`: change_overhead_bytes
+- `mobile_ui_contracts_ffi.rs`: wcag_contrast_ratio_hex
+- `mobile_wire_ffi.rs`: wire_is_placeholder_reply, wire_resolve_thread_target, wire_validate_pen_http_request, wire_validate_phone_http_route
+- `native_client_ffi/handle.rs`: flush_coalesced, ingest_raw_batch, pump_supervisor_commands, reset_ffi_metrics
+- `notifications_ffi/handle.rs`: evaluate_live_activity, get_push_registration, list_all_push_registrations, list_push_registrations_for_device,
+  route_tap
+- `pen_direct_hints_ffi.rs`: forget_nodes, forget_nodes_stored_before, wait_loaded
+- `pen_http_media_ffi.rs`: close_idle_for_node, commit_owner_retirement, fault_counts, owner_generation, sweep_owner
+- `pen_http_media_ffi/records.rs`: pen_http_compiled_relays
+- `pen_http_media_ffi/spill_sink.rs`: callback_faults, in_memory_bytes, is_spilled, write_chunk
+- `pen_http_media_ffi/spill_source.rs`: callback_faults, read_next_chunk, default_media_spill_source_config
+- `pen_http_media_ffi/spill_types.rs`: default_media_spill_sink_config
+- `pen_outbox_ffi.rs`: commit_downlink, recipient_public_key
+- `pen_sleep_ffi.rs`: pen_sleep_ack, pen_sleep_post_json, pen_sleep_release_delivery, pen_sleep_release_lease, pen_sleep_seal,
+  pen_sleep_set_lease_duration, pen_sleep_set_require_auth, pen_sleep_stop
+- `pen_transport_ffi/mod.rs`: pen_node_id_from_sign_pub, pen_noise_pub_from_key, pen_sign_pub_from_key
+- `pen_transport_ffi/progress.rs`: inbound_progress
+- `row_batch_ffi.rs`: apply_change_batch, apply_index_notifications, issued_revision, refresh_cards, seed_streams
+- `rpc_ffi.rs`: expire_deadlines, handle_ingress_frame
+- `secret_seal_ffi.rs`: pen_node_id_of_sign_pub
+- `shell_store_methods.rs`: put_kv_batch
+- `steer_order_ffi.rs`: item_seen_key, send_seen_key, with_first_seen
+- `supervisor_ffi/handle.rs`: catalog_entries, export_direct_hints_json, import_direct_hints_json, set_client_surface, set_network_connectivity,
+  set_tab_visible, subscriptions_frozen, update_direct_addresses, update_host_health
+- `thread_control_ffi/tool_visibility.rs`: tool_call_visibility_from_setting, tool_call_visibility_setting, tool_visibilities_json, tool_visibility,
+  tool_visibility_json
+- `thread_control_ffi/turn_compaction.rs`: compact_before_send, compaction_state, format_token_count, is_compact_command, resolve_idle_compaction,
+  resume_compaction_dismissed
+- `thread_control_ffi/turn_state.rs`: present_provider_wait, provider_starting_label, resolve_follow_up_mode, resolve_run_stop, steer_block_reason
+- `thread_session_ffi.rs`: parse_child_wake, project_thread_steer_cut_attempts
+- `thread_session_ffi/handle.rs`: drain_activity_changes, process_expired_snoozes, set_settled, unsnooze_item
+- `workspace_ffi/mod.rs`: drain_changes_default, get_session_snapshot, query_threads, remove_session_item, remove_thread, resolve_pending_approval,
+  resolve_pending_ask, set_active_tab, set_active_thread, set_group_scratch_projects, set_project_archived, set_project_grouping_mode,
+  set_project_pinned, set_tab_frozen, set_thread_folder, set_turn_status, upsert_pending_approval, upsert_pending_ask, upsert_session_item,
+  upsert_thread, workspace_default_drain_batch_bytes
 
 ## Open Gaps
 
