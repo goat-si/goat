@@ -33,3 +33,38 @@ TestFlight 1.0.0 (33) of the native iOS app with ten Build 33 lanes and the firs
 
 Independent review by Claude Opus 5.6 at high effort, reading only, on d8a92a8fbb: PASS, 0 P0, 0 P1, 1 P2, 2 P3. All three are fixed in dbb943458b: the
 provider of a model called "default", note text of an interrupted demo, and a question on a page that had closed. No second round.
+
+## TestFlight
+
+- App Store Connect build beef4a49-55c3-40b3-835c-a007f04947d5, archived from c1c3917e15. VALID and in testing for Internal and GOAT 2 Native Beta, seen at
+  20:02 KST on 2026-12-25.
+- `check-archive-symbols.sh`: ok, 1 binary with its dSYM, no `Frameworks` folder. `atos` gives file and line for Rust (`lib.rs:157`, `engine.rs:357`). The upload
+  log has no dSYM warning.
+- Signed IPA: Apple Distribution, si.goat.goat2.native 1.0.0 (33), release Pen channel, signature verified, privacy manifest as in the source. Main binary
+  113,213,248 bytes (Build 32: 111,075,344).
+- Known in this build: on an iPad, a file that opens while a narrow window gets wider can leave the files column or the thread list missing (found by L3).
+
+## Verification Proofs
+
+On c1c3917e15 unless a line says otherwise.
+
+- Rust core with L1's packaging: 3,148 exported functions per slice, line tables verified for device and simulator.
+- macOS: `swift build --build-tests -Xswiftc -warnings-as-errors` with 0 warnings. `swift test` without the three link tests of `Build26NewTaskListInboxTests`: 7,380
+  XCTest, 97 skipped, 0 failures, and 917 Swift Testing passed.
+- Release apps on the iOS 27.0 simulator, `si.goat.goat2.native` and `si.goat.goat2.mobile`: each opens and stays alive for 30 seconds in Light and in Dark.
+- `Build32ScrollFrameTests.testAFastScrollThroughAMixedThread` as the only test of its process: passed.
+- iPhone simulator, 86 classes: 666 XCTest, 20 skipped, 3 tests failed, and 13 Swift Testing passed. `GoatBotGenUiTests.testOnlyBotMessagesSpendOneBudgetAcrossProseAndFences`
+  failed before Build 32 too. Two tests of `Build33UnsavedTextSheetTests` type into a text field, which needs an app. Inside the app that class passed, 10 of 10.
+- iPad simulator, 7 classes: 74 tests, 7 skipped, 3 failed. Two are the same tests. `Build33PadResizeTests.testBackWhileTheWindowWidensAndNarrowsAgain` failed
+  once, and passed 3 of 3 inside the app. There `testBackWhileTheWindowNarrowsShowsThePageBelow` failed in 2 of 3 runs, the lost Back that L3 lists as open.
+- By hand in the Release app, iPhone, Light, English: the demo from the pairing page, an answer in its inbox without an AI question, the way out by the pill, and an
+  app that was ended during the demo. Its storage was put back at the next start.
+
+## Open
+
+- `Explore demo` is at the end of the pairing page, below the fold. The notes for App Review have to name the way there, and that the demo does not show the question
+  about AI data.
+- Two errors about marking threads as read are English only.
+
+NOT RUN: a real iPhone or iPad, the folder browser and the recovery of a connection against a paired host by hand, typing in the demo by hand, VoiceOver, and Dark, Korean
+and iPad by hand.
