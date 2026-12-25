@@ -63,6 +63,7 @@
   "pulls.noProjectsTitle": "No projects in this workspace",
   "pulls.noRepoDescription": "None of the workspace projects point to a configured git forge remote.",
   "pulls.noRepoTitle": "No forge repositories found",
+  "pulls.offlineDescription": "The list comes back when the connection does.",
   "pulls.openExternalAria": "Open PR #{number} on {host}",
   "pulls.refreshAria": "Refresh pull requests",
   "pulls.resetFilters": "Reset filters",

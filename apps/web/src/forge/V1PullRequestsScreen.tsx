@@ -30,6 +30,7 @@ import { V1IssuesScreen } from "./V1IssuesScreen.tsx";
 import { PullRequestListSkeleton, V1PullRequestsRow } from "./V1PullRequestsRow.tsx";
 import { COMPACT_LABEL_CLASS, V1PullRequestsToolbar } from "./V1PullRequestsToolbar.tsx";
 import { ForgeListViewSwitch } from "./ForgeListViewSwitch.tsx";
+import { PullsNotKnownYet } from "./PullsNotKnownYet.tsx";
 import { PullsDetailPaneControls } from "./PullsDetailPaneControls.tsx";
 import { IssueCreatedNotice, NewIssueButton, type CreatedIssue } from "./IssueWriteControls.tsx";
 import { issueExecutor, issueRepositoriesForPages } from "./issueWritePort.ts";
@@ -96,6 +97,9 @@ type PartitionPage = ProjectPullRequestPageState & { involvement: "authored" | "
 export interface V1PullRequestsScreenProps {
   readonly projects: ReadonlyArray<Pick<Project, "id" | "title" | "workspaceRoot" | "archivedAt" | "deletedAt"> & Partial<Pick<Project, "repositoryIdentity">>>;
   readonly projectsUnavailable: string | null;
+  /** False until the host has listed its projects. */
+  readonly projectsLoaded?: boolean | undefined;
+  readonly onRetryProjects?: (() => void) | undefined;
   readonly externalFilters?: PullRequestExternalFilterPatch | undefined;
   readonly externalFiltersVersion?: number | undefined;
   readonly externalSubmitVersion?: number | undefined;
@@ -112,12 +116,12 @@ export function V1PullRequestsScreen(props: V1PullRequestsScreenProps) {
 }
 
 function ScopedPullRequestsScreen({
-  projects, projectsUnavailable, externalFilters, externalFiltersVersion, externalSubmitVersion,
+  projects, projectsUnavailable, projectsLoaded = true, onRetryProjects, externalFilters, externalFiltersVersion, externalSubmitVersion,
   onFiltersChange, hideToolbarSearch = false, externalSearchInputRef,
 }: V1PullRequestsScreenProps) {
   const webT = useWebT();
   const client = useOptionalHostClient();
-  const { port, enabled, reconnecting, version, listVersion } = useForgePort(client);
+  const { port, enabled, reconnecting, known, version, listVersion } = useForgePort(client);
   const workspaceProjects = dedupeWorkspaceProjects(projects);
   const projectScopeKey = workspaceProjects.map((p) => `${p.id}\0${p.workspaceRoot}`).join("|");
 
@@ -758,7 +762,7 @@ function ScopedPullRequestsScreen({
               </p>
             ) : null}
 
-            {!enabled && !reconnecting ? (
+            {!reconnecting && !known && !enabled ? <PullsNotKnownYet client={client} /> : !enabled && !reconnecting ? (
               <Empty data-pulls-unavailable="">
                 <EmptyMedia variant="icon">
                   <PullRequestGlyph.pullRequest />
@@ -777,8 +781,9 @@ function ScopedPullRequestsScreen({
                   <EmptyTitle>{webT("pulls.errorTitle")}</EmptyTitle>
                   <EmptyDescription>{projectsUnavailable}</EmptyDescription>
                 </EmptyHeader>
+                {onRetryProjects ? <EmptyContent><Button size="sm" variant="outline" data-pulls-projects-retry="" onClick={onRetryProjects}>{webT("pulls.retry")}</Button></EmptyContent> : null}
               </Empty>
-            ) : workspaceProjects.length === 0 ? (
+            ) : workspaceProjects.length === 0 && !projectsLoaded ? <PullsNotKnownYet client={client} /> : workspaceProjects.length === 0 ? (
               <Empty data-pulls-no-projects="">
                 <EmptyMedia variant="icon">
                   <PullRequestGlyph.pullRequest />

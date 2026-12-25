@@ -5,21 +5,29 @@ import type { MachineRef } from "@goat2/contracts-rs";
 import { useClient } from "./HostProvider.tsx";
 import type { MachineProjectsFeed, ProjectsFeed } from "./client.ts";
 
-const EMPTY: ProjectsFeed = { projects: [], unavailable: null };
+/** The projects feed with whether the host has answered it: until then an empty list says nothing about its projects. */
+export interface HostProjectsFeed extends ProjectsFeed {
+  readonly loaded: boolean;
+}
+
+const EMPTY: HostProjectsFeed = { projects: [], unavailable: null, loaded: false };
 
 interface ProjectsClient {
   watchProjects(cb: (feed: ProjectsFeed) => void): () => void;
   watchProjects(cb: (feed: MachineProjectsFeed) => void, machine: MachineRef): () => void;
+  retryProjects?(): void;
 }
 
 interface ProjectsStore {
   readonly subscribe: (notify: () => void) => () => void;
-  readonly getSnapshot: () => ProjectsFeed;
+  readonly getSnapshot: () => HostProjectsFeed;
+  readonly retry: () => void;
 }
 
 const DISABLED_STORE: ProjectsStore = {
   subscribe: () => () => {},
   getSnapshot: () => EMPTY,
+  retry: () => {},
 };
 
 const stores = new WeakMap<ProjectsClient, Map<string, ProjectsStore>>();
@@ -41,8 +49,8 @@ function projectsStore(client: ProjectsClient, machine?: MachineRef | null): Pro
     subscribe(notify) {
       listeners.add(notify);
       if (stop === null) {
-        const onFeed = (feed: ProjectsFeed) => {
-          snapshot = feed;
+        const onFeed = (feed: ProjectsFeed | MachineProjectsFeed) => {
+          snapshot = { projects: feed.projects, unavailable: feed.unavailable, loaded: !("state" in feed) || feed.state !== "pending" };
           for (const listener of [...listeners]) listener();
         };
         stop = machine ? client.watchProjects(onFeed, machine) : client.watchProjects(onFeed);
@@ -58,6 +66,12 @@ function projectsStore(client: ProjectsClient, machine?: MachineRef | null): Pro
     getSnapshot() {
       return snapshot;
     },
+    retry() {
+      if (machine || !client.retryProjects) return;
+      snapshot = EMPTY;
+      for (const listener of [...listeners]) listener();
+      client.retryProjects();
+    },
   };
   byMachine.set(key, store);
   return store;
@@ -66,9 +80,15 @@ function projectsStore(client: ProjectsClient, machine?: MachineRef | null): Pro
 export function useHostProjects(
   machine?: MachineRef | null,
   options?: { readonly enabled?: boolean },
-): ProjectsFeed {
+): HostProjectsFeed {
   const client = useClient();
   const enabled = options?.enabled ?? true;
   const store = enabled ? projectsStore(client, machine) : DISABLED_STORE;
   return useSyncExternalStore(store.subscribe, store.getSnapshot, () => EMPTY);
+}
+
+/** Asks this host for its projects again after it refused them; the list is unknown until it answers. */
+export function useRetryHostProjects(): () => void {
+  const client = useClient();
+  return () => projectsStore(client).retry();
 }

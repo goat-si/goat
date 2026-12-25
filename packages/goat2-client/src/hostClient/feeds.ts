@@ -161,6 +161,12 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
     if (machine) return this.remoteProjectsFeed.watch(machine, cb as (feed: MachineProjectsFeed) => void);
     return Feeds.watchReplayedFeed(this.feedSlots.projects, this.feedSlots.link, "projects", cb as (feed: ProjectsFeed) => void);
   }
+  /** Asks for this host's projects again after it refused them. */
+  retryProjects(): void {
+    if (this.projectWatchers.size === 0 || !this.feedSlots.link.isOpen()) return;
+    this.projectsSubId = Feeds.unsubscribeFeed(this.feedSlots.link, this.projectsSubId);
+    this.subscribeProjects();
+  }
   protected subscribeProjects() { Feeds.subscribeReplayedFeed(this.feedSlots.projects, this.feedSlots.link, "projects"); }
   protected publishProjects(feed: ProjectsFeed) { Feeds.publishReplayedFeed(this.feedSlots.projects, feed); }
 

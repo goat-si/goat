@@ -152,6 +152,8 @@ export interface ForgePort extends PrActionsPort {
   isEnabled(): boolean;
   /** Keep mounted display rows only. Never authorizes a read or mutation. */
   isReconnecting?(): boolean;
+  /** False until the host has said whether it has forge (host_status); absent reads as known. */
+  isKnown?(): boolean;
   supportsGitPull?(): boolean;
   supportsPrBaseSelection?(): boolean;
   supportsPrTemplates?(): boolean;
@@ -238,6 +240,7 @@ function unavailableError(): Error {
 export function createHostForgePort(client: HostClient): ForgePort & Required<Pick<ForgePort, "listPullRequests">> {
   let enabled = false;
   let reconnecting = false;
+  let known = false;
   let gitPullSupported = false;
   let prWriteMethods = new Set<string>();
   let prWriteEpoch = 0;
@@ -281,6 +284,8 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     if (typeof client.watchHostStatus === "function") stopStatus = client.watchHostStatus((status, event) => {
       const interrupted = event === "reset" && (enabled || reconnecting) && !client.getSnapshot().accessRefused;
       if (interrupted !== reconnecting) { reconnecting = interrupted; notify(); }
+      const nextKnown = status !== null || event === "error" || Boolean(client.getSnapshot().accessRefused);
+      if (nextKnown !== known) { known = nextKnown; notify(); }
       const nextMethods = new Set(status?.pullRequestMethods ?? []);
       const methodsChanged = nextMethods.size !== prWriteMethods.size || [...nextMethods].some((name) => !prWriteMethods.has(name));
       prWriteMethods = nextMethods;
@@ -339,6 +344,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     stopCapability = null;
     enabled = false;
     reconnecting = false;
+    known = false;
     prWriteMethods.clear(); prWriteEpoch++;
     threadCache.clear();
     prCache.clear();
@@ -426,6 +432,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     ...actions,
     isEnabled: () => enabled,
     isReconnecting: () => reconnecting,
+    isKnown: () => known,
     getVersion: () => version,
     getListVersion: () => listVersion,
     subscribePullRequestChanges(listener) {
@@ -982,6 +989,7 @@ export function useForgePort(client: HostClient | null): {
   readonly port: ForgePort;
   readonly enabled: boolean;
   readonly reconnecting: boolean;
+  readonly known: boolean;
   readonly version: number;
   readonly listVersion: number;
 } {
@@ -995,5 +1003,5 @@ export function useForgePort(client: HostClient | null): {
   );
   const port = resolvePort(client);
   const [, , numericVersion = "0", numericListVersion = "0"] = snapshot.split(":");
-  return { port, enabled: port.isEnabled(), reconnecting: port.isReconnecting?.() === true, version: Number(numericVersion), listVersion: Number(numericListVersion) };
+  return { port, enabled: port.isEnabled(), reconnecting: port.isReconnecting?.() === true, known: port.isKnown?.() !== false, version: Number(numericVersion), listVersion: Number(numericListVersion) };
 }

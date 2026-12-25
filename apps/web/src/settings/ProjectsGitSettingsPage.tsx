@@ -2,7 +2,9 @@
 // Tracked Projects (1-col list + `>` drill-down to ProjectDetails) and Source Control / Worktrees
 // (canonical `newWorktreesStartFromOrigin` + forge providers).
 import { useState } from "react";
-import { useHostProjects } from "../host/useHostProjects.ts";
+import { useHostProjects, useRetryHostProjects } from "../host/useHostProjects.ts";
+import { useClient } from "../host/HostProvider.tsx";
+import { useHostConnectionEpoch } from "../host/useHostConnectionEpoch.ts";
 import { useWebT } from "../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { ProjectDetails } from "./ProjectsSettingsPage.tsx";
@@ -29,6 +31,10 @@ export function ProjectsGitSettingsMain({ projectId, onSelectProject }: Projects
     scope === null ||
     (scope.kind === "environment" && (scope.isLocal || (scope.online && scope.remoteMachine !== null)));
   const feed = useHostProjects(remoteMachine, { enabled: projectsEnabled });
+  const retryProjects = useRetryHostProjects();
+  const connected = useHostConnectionEpoch(useClient()) >= 0;
+  // An unanswered list is not an empty one.
+  const listUnknown = projectsEnabled && feed.loaded === false;
   const scopeLoading = scope?.kind === "loading";
   const scopeUnavailable =
     scope === null
@@ -143,11 +149,16 @@ export function ProjectsGitSettingsMain({ projectId, onSelectProject }: Projects
               ) : undefined
             }
           />
-          {scopeLoading ? (
-            <SettingsSkeleton compact rows={2} label={scope.label} />
+          {listUnknown && !unavailable && !connected ? (
+            <div role="status" data-projects-offline="" style={text(13, MUTED)}>{webT("context.offline")}</div>
+          ) : scopeLoading || (listUnknown && !unavailable) ? (
+            <SettingsSkeleton compact rows={2} label={scope?.label ?? webT("settings.projects.title")} />
           ) : unavailable ? (
-            <div role="alert" style={text(13, MUTED)}>
-              {unavailable}
+            <div role="alert" style={{ ...text(13, MUTED), alignItems: "center", display: "flex", gap: 12, justifyContent: "space-between" }}>
+              <span>{unavailable}</span>
+              {scopeUnavailable === null && !isRemoteEnv ? (
+                <button type="button" data-projects-retry="" onClick={retryProjects} style={SECONDARY_BUTTON}>{webT("settings.projects.retry")}</button>
+              ) : null}
             </div>
           ) : sortedProjects.length === 0 ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 10, alignItems: "flex-start" }}>
