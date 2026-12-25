@@ -48,7 +48,7 @@ mod returns;
 pub use actions::{act, list, read};
 pub use cards::about;
 pub use ledger::*;
-pub use origin::{work_ended, work_started};
+pub use origin::{thread_launched, work_ended, work_started};
 pub(crate) use post_wakes::admit_board_wake;
 pub use remote::{RemoteTarget, prepare_remote, surface};
 pub(crate) use remote::{receive, take_result, take_stop};

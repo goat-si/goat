@@ -2,7 +2,7 @@
 //! stood.
 
 use goat2_contracts::{ClientFrame, ThreadId};
-use goat2_host::api::{Caller, McpHost, WsHost};
+use goat2_host::api::{Caller, McpHost, SurfaceResult, WsHost};
 use goat2_host_mcp_dispatch::HostMcp as _;
 use serde_json::json;
 
@@ -165,5 +165,39 @@ async fn a_watch_a_person_switched_on_may_hand_work_on() {
     w.prs.comment("Rename the flag.");
     told_about(&w, &a, "Rename the flag.").await;
     ok(&w.send(&w.caller(&a).await, &b, "rename the flag").await);
+    w.host.shutdown().await;
+}
+
+/// A bot starts a thread of its own and is woken when that has ended. It may then ask another bot, and the count goes on.
+#[tokio::test]
+async fn the_end_of_a_launched_thread_goes_on_with_the_count_of_its_launcher() {
+    let w = World::new().await;
+    let (a, b, c) = w.bots();
+    w.person(&a, "ask the other bot").await;
+    ok(&w.send(&w.caller(&a).await, &b, "build it").await);
+    w.read(&b, "build it").await;
+    let launch = json!({"title": "The build", "message": "build the app", "scratch": true});
+    let launch = serde_json::from_value(launch).unwrap();
+    let launched = w
+        .host
+        .mcp()
+        .thread_launch(&w.caller(&b).await, launch)
+        .await;
+    let SurfaceResult::Ok {
+        value: launched, ..
+    } = launched
+    else {
+        panic!("{launched:?}")
+    };
+    let lane = ThreadId::new(launched["threadId"].as_str().unwrap());
+    w.finish(&b, "The build runs.").await;
+    w.read(&lane, "build the app").await;
+    w.finish(&lane, "The build is done.").await;
+    w.read(&b, "The build is done.").await;
+    ok(&w.send(&w.caller(&b).await, &c, "check the build").await);
+    let hop = (w.flows().iter().flat_map(|f| f.hops.clone()))
+        .find(|h| h.to_thread == c)
+        .map(|h| h.hop);
+    assert_eq!(hop, Some(2));
     w.host.shutdown().await;
 }

@@ -525,3 +525,27 @@ async fn a_result_survives_a_sleeping_asker_and_a_restart_of_the_other_machine()
     a.host.shutdown().await;
     b.host.shutdown().await;
 }
+
+/// A thread a bot launched on another machine ends, and the bot may ask another bot about it.
+#[tokio::test]
+async fn the_end_of_a_thread_launched_on_another_machine_goes_on_with_the_count() {
+    let p = pair().await;
+    person(&p.a, &p.bot_a, "build it over there").await;
+    let ca = reads(&p.a, &p.bot_a, "build it over there").await;
+    let args = serde_json::json!({
+        "title": "The build", "message": "build the app", "scratch": true, "host": "peer-b", "clientRequestId": "l"
+    });
+    let launched =
+        p.a.host
+            .mcp()
+            .thread_launch(&ca, serde_json::from_value(args).unwrap())
+            .await;
+    let lane = ThreadId::new(unwrap_ok(launched)["threadId"].as_str().unwrap());
+    assert!(p.a.fake.finish_turn(&p.bot_a, "The build runs."));
+    reads(&p.b, &lane, "build the app").await;
+    assert!(p.b.fake.finish_turn(&lane, "The build is done."));
+    let ca = reads(&p.a, &p.bot_a, "The build is done.").await;
+    unwrap_ok(send(&p.a, &ca, ("peer-b", &p.bot_b), "check the build").await);
+    p.a.host.shutdown().await;
+    p.b.host.shutdown().await;
+}

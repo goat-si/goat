@@ -124,6 +124,12 @@ pub(super) fn accepted(host: &Host, thread: &ThreadId, input: &InputAccepted) {
         });
         return place(host, thread, &input.input_id, at);
     }
+    // A thread this one launched reports or has ended: it goes on where the launch stood.
+    if let InputSource::Child { thread_id } = &input.from
+        && let Some(at) = launched_from(host, thread, thread_id)
+    {
+        return place(host, thread, &input.input_id, Some(at));
+    }
     if input.from == InputSource::System {
         // The host asks for the reply a person's message is still owed. The key names that message.
         let owed = (key.strip_prefix(&format!("reply-owed:{thread}:")))
@@ -184,6 +190,37 @@ pub fn work_started(host: &Host, thread: &ThreadId, run: Option<&RunId>, work: &
     with_flows(host, |f| {
         (f.ledger.start_work(work, at, thread, person, now_ms), ())
     });
+}
+
+/// The run of `thread` launched `launched`, on this machine or another. What comes back from it goes on from here.
+pub fn thread_launched(host: &Host, thread: &ThreadId, run: &RunId, launched: &ThreadId) {
+    work_started(host, thread, Some(run), &launch_of(launched));
+}
+
+fn launch_of(launched: &ThreadId) -> String {
+    format!("launch_{launched}")
+}
+
+/// Where `thread` goes on when something comes back from `launched`, at the highest hop the launched thread reached here.
+pub(super) fn launched_from(host: &Host, thread: &ThreadId, launched: &ThreadId) -> Option<Cursor> {
+    let work = launch_of(launched);
+    with_flows(host, |f| {
+        let ours =
+            (f.ledger.work.iter()).any(|p| p.id == work && p.thread.as_ref() == Some(thread));
+        let at = f.ledger.work_at(&work).filter(|_| ours);
+        let reached = |at: &Cursor| {
+            (f.ledger.inputs.iter())
+                .filter(|p| p.thread.as_ref() == Some(launched) && p.at.flow == at.flow)
+                .map(|p| p.at.hop)
+                .max()
+        };
+        let at = at.map(|at| Cursor {
+            hop: at.hop.max(reached(&at).unwrap_or(0)),
+            ..at
+        });
+        (false, at)
+    })
+    .0
 }
 
 /// `work` wakes nobody any more.

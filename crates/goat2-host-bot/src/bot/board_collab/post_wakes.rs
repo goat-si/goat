@@ -145,6 +145,24 @@ fn sealed(hop: u32) -> BoardStart {
     }
 }
 
+/// Work of the woken bot itself comes back to it: it goes on at the same hop, or hands nothing on when its place is gone.
+fn go_on(host: &Host, target: &Participant, at: Option<&Cursor>, waited_hop: u32) -> BoardStart {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let start = with_flows(host, |f| {
+        let before = f.ledger.flows.len();
+        let start = at.and_then(|at| f.ledger.continue_on_board(at, &target.id, now_ms));
+        (f.ledger.flows.len() != before, start)
+    })
+    .0;
+    match start {
+        Some(start) => BoardStart {
+            hop: start.hop.max(waited_hop),
+            ..start
+        },
+        None => sealed(waited_hop),
+    }
+}
+
 /// How the wake enters a bot's conversation.
 fn enter_conversation(
     host: &Host,
@@ -162,27 +180,20 @@ fn enter_conversation(
         Cause::Thread(author, _) => author,
     };
     let Some(post) = post else {
-        // Without the run that wrote it, a post of this machine is refused like any flow the host does not know. A thread of
-        // another machine has no record here.
-        return match host.store().card(&author) {
-            Some(_) => Err(Refusal::FlowUnknown),
-            None => open(sealed(waited_hop)),
-        };
+        // Without the run that wrote it, a post of this machine is refused like any flow the host does not know.
+        if host.store().card(&author).is_some() {
+            return Err(Refusal::FlowUnknown);
+        }
+        // A thread of another machine has no record here, except where this one launched it.
+        let at = origin::launched_from(host, &wake.thread, &author);
+        return open(go_on(host, target, at.as_ref(), waited_hop));
     };
     let at = post.at.clone().map(|at| Cursor {
         hop: at.hop.max(waited_hop),
         ..at
     });
     if participant(host, &author).is_some_and(|author| author.id == target.id) {
-        let now_ms = chrono::Utc::now().timestamp_millis();
-        let start = with_flows(host, |f| {
-            let before = f.ledger.flows.len();
-            let start =
-                (at.as_ref()).and_then(|at| f.ledger.continue_on_board(at, &target.id, now_ms));
-            (f.ledger.flows.len() != before, start)
-        })
-        .0;
-        return open(start.unwrap_or_else(|| sealed(waited_hop)));
+        return open(go_on(host, target, at.as_ref(), waited_hop));
     }
     let message = Message {
         from_thread: &author,

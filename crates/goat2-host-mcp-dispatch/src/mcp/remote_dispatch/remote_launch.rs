@@ -443,6 +443,10 @@ pub(super) async fn launch_on_remote_peer(
             .settle_unwatched_wait(&final_correlation_id, settled_seq);
         dispatch.persist_locked(&guard.persisted);
     }
+    if let Some(launched) = &remote_thread_id {
+        let (launcher, run) = (&caller.thread_id, &caller.run_id);
+        goat2_host_bot::bot::board_collab::thread_launched(host, launcher, run, launched);
+    }
     // Lane goat2_p7_host_events S1b (review R2 P1): the launcher's bot narrowed its tools while
     // this launch was in flight, so the stop it sent could not name the remote thread yet.
     // A cancel queued while it was in flight runs now that the remote thread is known.
