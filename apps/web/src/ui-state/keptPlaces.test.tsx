@@ -34,6 +34,7 @@ function app() {
   end = () => { act(() => root.unmount()); client.close(); fake.close(); };
   const show = (node: ReactNode) => act(async () => {
     root.render(<HostProvider value={{ client, now: () => new Date("2026-12-12T08:30:00.000Z"), desktop: false, build: null }}><V1I18n>{node}</V1I18n></HostProvider>);
+    // discipline-allow: test-fixed-sleep 0ms macrotask turns for FakeHost answers and React act()
     for (let turn = 0; turn < 8; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0));
   });
   return { fake, client, show };

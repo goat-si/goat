@@ -1,5 +1,5 @@
 import { HostErrorText } from "../../i18n/HostErrorText";
-import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
+import { useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
 import type { AppEventCatalogItem } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import type { HostClient } from "../../host/client.ts";
@@ -201,10 +201,13 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
     }
   };
 
-  // oxlint-disable-next-line goat/react-effect-budget -- a kept form that waits on an app event needs its catalog again when it opens
-  useEffect(() => {
+  // A kept form that waits on an app event opens with that choice made, so its events are read when the form appears.
+  const catalogAsked = useRef(false);
+  const readKeptCatalog = (form: HTMLFormElement | null) => {
+    if (form === null || catalogAsked.current) return;
+    catalogAsked.current = true;
     if (scheduleType === "app_event") void loadAppEventCatalog();
-  }, []);
+  };
 
   const chooseScheduleType = (next: RoutineScheduleType) => {
     setScheduleType(next);
@@ -390,6 +393,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
     <section aria-label={copy.createTitle} style={CARD_STYLE}>
       <CardHeader title={copy.createTitle} description={copy.createSubtitle} />
       <form {...imeForm}
+        ref={readKeptCatalog}
         onSubmit={(event) => void handleSubmit(event)}
         noValidate
         style={{ display: "flex", flexDirection: "column", gap: 14 }}

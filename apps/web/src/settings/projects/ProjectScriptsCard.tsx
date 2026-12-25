@@ -93,8 +93,8 @@ export function ProjectScriptsCard({
     keep((all) => ({ ...all, [target]: { draft: change(all?.[target]?.draft ?? start), base: all?.[target]?.base ?? base } }));
   };
   const forget = (id: string) => keep((all) => {
-    const { [id]: _gone, ...rest } = all ?? {};
-    return Object.keys(rest).length > 0 ? rest : undefined;
+    const rest = Object.entries(all ?? {}).filter(([key]) => key !== id);
+    return rest.length > 0 ? Object.fromEntries(rest) : undefined;
   });
 
   const openEditor = (id: string) => {

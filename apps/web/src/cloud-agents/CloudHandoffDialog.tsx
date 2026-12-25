@@ -47,7 +47,8 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
   const target = picked ?? (proposed.done ? proposed.value : null);
   const account = target ? findAccount(accounts, target) : null;
   // Kept with the text it began from: another text in the composer starts another task.
-  const [prompt = request.prompt, setPrompt] = useKeptText<string>(keptPlace("cloud-handoff", request.thread, checkout.cwd, request.prompt));
+  const [keptPrompt, setPrompt] = useKeptText<string>(keptPlace("cloud-handoff", request.thread, checkout.cwd, request.prompt));
+  const prompt = keptPrompt ?? request.prompt;
   const newBranch = () => handoffBranch(request.prompt || request.title, handoffId());
   const [branch, setBranch] = useState(newBranch);
   const [reads, setReads] = useState(0);

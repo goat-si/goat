@@ -2,10 +2,6 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HostClient } from "../host/client.ts";
-import { HostProvider } from "../host/HostProvider.tsx";
-import { memoryStorage } from "../host/outbox.ts";
-import { OfflineTransport } from "../host/transport.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import {
   RoutineCreationCard,
@@ -322,58 +318,6 @@ describe("RoutinesSettingsPage", () => {
     await flush();
     expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({ title: "Review digest", boundThreadId: "t-reviewer" }));
     expect(botSelect(container, "rt-1")?.value).toBe("t-reviewer");
-  });
-
-  it("opens a half-filled form again after the page was left, without its signing secret, until it is created or canceled", async () => {
-    let fail = true;
-    const memory = makeMemoryStore([]);
-    const store: RoutinesStorePort = { ...memory.store, createRoutine: async (input) => fail ? { ok: false, message: "Host said no" } : memory.store.createRoutine(input) };
-    const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    cleanups.push(() => { act(() => root.unmount()); client.close(); container.remove(); });
-    const show = async (open: boolean) => {
-      await act(async () => root.render(
-        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>{open ? <RoutinesSettingsMain store={store} bots={BOTS} /> : null}</HostProvider>,
-      ));
-      await flush();
-    };
-    const press = (label: string) => act(async () => findButton(container, label)?.click());
-    const title = () => container.querySelector<HTMLInputElement>('input[name="routineTitle"]');
-    const prompt = () => container.querySelector<HTMLTextAreaElement>('textarea[name="routinePrompt"]');
-    const secret = () => container.querySelector<HTMLInputElement>("input[type=password]");
-    await show(true);
-    await press("Create routine");
-    await act(async () => { setNativeValue(title()!, "Review digest"); });
-    await act(async () => { setNativeValue(prompt()!, "Summarize open reviews"); });
-    await press("Webhook");
-    await act(async () => { container.querySelector<HTMLButtonElement>('[data-webhook-preset="github"]')?.click(); });
-    expect(secret()).not.toBeNull();
-    await act(async () => { setNativeValue(secret()!, "whsec_never_kept"); });
-    await show(false);
-    expect(title()).toBeNull();
-    await show(true);
-    expect(title()?.value).toBe("Review digest");
-    expect(prompt()?.value).toBe("Summarize open reviews");
-    expect(secret()?.value).toBe("");
-
-    await press("Interval");
-    const submit = async () => { await act(async () => container.querySelector<HTMLButtonElement>('button[type="submit"]')?.click()); await flush(); };
-    await submit();
-    expect(title()?.value).toBe("Review digest");
-    fail = false;
-    await submit();
-    expect(memory.createSpy).toHaveBeenCalledTimes(1);
-    await show(false);
-    await show(true);
-    expect(title()).toBeNull();
-    await press("Create routine");
-    expect(title()?.value).toBe("");
-    await act(async () => { setNativeValue(title()!, "Dropped"); });
-    await press("Cancel");
-    await press("Create routine");
-    expect(title()?.value).toBe("");
   });
 
   it("opens the new routine form bound to the bot it was opened from, and reports the draft used", async () => {

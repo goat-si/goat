@@ -44,7 +44,8 @@ export function UserMessageInlineEditor({
   // The Edit button that opened the editor gets focus back on Cancel or Escape.
   const [returnFocus] = useState(() => (typeof document !== "undefined" && document.activeElement instanceof HTMLElement ? document.activeElement : null));
   // Another thread, another page or a row scrolled far away ends this editor: Edit on the same message goes on with its text.
-  const [text = request.messageText, setText] = useKeptText<string>(keptPlace("message-edit", request.threadId, request.messageId));
+  const [keptText, setText] = useKeptText<string>(keptPlace("message-edit", request.threadId, request.messageId));
+  const text = keptText ?? request.messageText;
   const [restoreFiles, setRestoreFiles] = useState(false);
   const [preview, setPreview] = useState<{ readonly turn: number; readonly value: CheckpointPreview | "loading" } | null>(null);
   const [stale, setStale] = useState(false);
