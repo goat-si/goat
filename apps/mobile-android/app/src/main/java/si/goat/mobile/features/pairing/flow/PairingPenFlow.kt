@@ -312,7 +312,7 @@ internal class PairingPenFlow(
 }
 
 internal const val PEN_FAILED_COPY = "Failed to pair with this machine."
-internal const val SAVE_HUB_FAILED_COPY = "Couldn't save the new hub."
+internal const val SAVE_HUB_FAILED_COPY = "Couldn't save the new computer."
 internal const val LOAD_MACHINES_FAILED_COPY = "Could not load paired machines."
 internal const val SCAN_RELOCK_MILLIS = 600L
 internal const val PASTE_NOT_PASTED_COPY =

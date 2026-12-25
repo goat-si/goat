@@ -273,9 +273,9 @@ fun ThreadsInlineSearchRow(
 private fun localizedConnectionPillLabel(pill: ThreadsConnectionPill): String = when {
     pill.label == "Offline" -> stringResource(R.string.threads_status_offline)
     pill.label == "Syncing…" -> stringResource(R.string.threads_status_syncing)
-    pill.label == "Reconnecting hub…" -> stringResource(R.string.threads_status_reconnecting_hub)
+    pill.label == "Reconnecting to computer…" -> stringResource(R.string.threads_status_reconnecting_hub)
     pill.label == "Reconnecting…" -> stringResource(R.string.threads_status_reconnecting)
-    pill.label == "Hub unreachable" -> stringResource(R.string.threads_status_hub_unreachable)
+    pill.label == "Computer unreachable" -> stringResource(R.string.threads_status_hub_unreachable)
     pill.label == "Machine unreachable" -> stringResource(R.string.threads_status_machine_unreachable)
     pill.label == "Not connected" -> stringResource(R.string.threads_status_not_connected)
     pill.label.startsWith("Reconnecting to ") -> stringResource(

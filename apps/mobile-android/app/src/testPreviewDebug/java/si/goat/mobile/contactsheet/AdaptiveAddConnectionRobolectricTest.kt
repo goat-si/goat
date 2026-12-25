@@ -32,7 +32,7 @@ class AdaptiveAddConnectionRobolectricTest {
         support.launch(h)
         h.navigator.selectTab(WorkspaceTab.THREADS)
         support.ui.settle()
-        support.ui.assertShows("Connect your hub")
+        support.ui.assertShows("Connect your computer")
         support.ui.click("Scan QR code")
         assertEquals(GoatRouteName.SettingsEnvironmentNew, h.navigator.topRoute?.name)
     }

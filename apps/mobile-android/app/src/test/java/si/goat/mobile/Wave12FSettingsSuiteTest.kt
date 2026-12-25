@@ -107,7 +107,7 @@ class Wave12FSettingsSuiteTest {
         val flat = sections.flatMap { it.rows }.map { it.label }
         listOf(
             "Navigation tabs",
-            "Hub devices",
+            "Linked computers",
             "Scheduled tasks",
             "GOAT Bot",
             "Channels",
@@ -154,7 +154,7 @@ class Wave12FSettingsSuiteTest {
         assertEquals(0, mixed.serverTargetCount)
         assertTrue(mixed.showServerSettingsSection)
         val disabled = SettingsHub.build(mixed, SettingsHubInputs())
-        assertTrue(labels(disabled, SettingsHubSection.CONNECTIONS).contains("Hub devices"))
+        assertTrue(labels(disabled, SettingsHubSection.CONNECTIONS).contains("Linked computers"))
         assertTrue(labels(disabled, SettingsHubSection.AUTOMATIONS).contains("Scheduled tasks"))
         val provider = row(disabled, "SettingsProviderAccounts")
         assertTrue(provider.disabled)

@@ -21,19 +21,19 @@
     <string name="fleet_online_count">%1$s von %2$s online</string>
     <string name="fleet_needs_count">Aktion erforderlich · %1$s</string>
     <string name="fleet_working_count">%1$s · %2$s aktiv</string>
-    <string name="fleet_hub">Hub</string>
+    <string name="fleet_hub">Hauptcomputer</string>
     <string name="fleet_no_paired">Noch keine Geräte gekoppelt</string>
     <string name="fleet_no_matching">Keine passenden Geräte</string>
     <string name="fleet_pair_explanation">Kopple deinen Desktop mit einem QR-Code, um Bots und Threads von hier aus zu steuern.</string>
     <string name="fleet_search_explanation">Versuche einen anderen Suchbegriff oder Statusfilter.</string>
     <string name="fleet_unpin">%1$s loslösen</string>
     <string name="fleet_pin">%1$s anheften</string>
-    <string name="fleet_hub_offline">Hub (%1$s) ist offline</string>
-    <string name="fleet_hub_switch">Wechsle jetzt zu %1$s oder lege es als primären Hub fest.</string>
-    <string name="fleet_hub_set">%1$s als Hub festlegen</string>
-    <string name="fleet_hub_question">%1$s als Hub festlegen?</string>
-    <string name="fleet_hub_explanation">%1$s als primären Hub festlegen? %2$s bleibt gespeichert und verbindet sich bei Rückkehr automatisch neu.</string>
-    <string name="fleet_hub_laptop">Laptops gehen beim Zuklappen in den Ruhezustand. Ein Hub läuft am besten auf einem dauerhaft eingeschalteten Gerät (Mac Studio, Mac mini oder Linux-Server).</string>
-    <string name="fleet_hub_confirm">Als Hub festlegen</string>
+    <string name="fleet_hub_offline">Hauptcomputer (%1$s) ist offline</string>
+    <string name="fleet_hub_switch">Wechsle jetzt zu %1$s oder mache es zu deinem Hauptcomputer.</string>
+    <string name="fleet_hub_set">%1$s als Hauptcomputer festlegen</string>
+    <string name="fleet_hub_question">%1$s als Hauptcomputer festlegen?</string>
+    <string name="fleet_hub_explanation">%1$s als Hauptcomputer festlegen? %2$s bleibt auf diesem Telefon gespeichert und verbindet sich automatisch wieder, sobald es zurück ist.</string>
+    <string name="fleet_hub_laptop">Laptops gehen beim Zuklappen in den Ruhezustand. Als Hauptcomputer eignet sich am besten ein dauerhaft eingeschaltetes Gerät wie ein Mac Studio, Mac mini oder Linux-Server.</string>
+    <string name="fleet_hub_confirm">Als Hauptcomputer festlegen</string>
     <string name="fleet_cancel">Abbrechen</string>
 </resources>

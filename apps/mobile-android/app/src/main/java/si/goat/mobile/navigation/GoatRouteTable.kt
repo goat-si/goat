@@ -137,7 +137,7 @@ val GoatRouteName.title: String?
         GoatRouteName.SettingsGoatBot -> "GOAT Bot"
         GoatRouteName.SettingsChannels -> "Channels"
         GoatRouteName.SettingsConnectors -> "Connectors"
-        GoatRouteName.SettingsHubNodes -> "Hub devices"
+        GoatRouteName.SettingsHubNodes -> "Linked computers"
         GoatRouteName.SettingsDecisionInbox -> "Decision inbox"
         GoatRouteName.SettingsLegal -> "Legal"
         GoatRouteName.Connections -> "Environments"

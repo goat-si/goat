@@ -397,8 +397,8 @@ internal fun SettingsEnvironmentDetailContent(
             title = { Text(localizedSettingsText(confirm.title)) },
             text = {
                 // The message is a routing sentence, plus the laptop warning as a second paragraph.
-                val unnamedHub = localizedSettingsText("your current Hub")
-                val paragraphs = confirm.message.split("\n\n").map { localizedSettingsText(it).replace("your current Hub", unnamedHub) }
+                val unnamedHub = localizedSettingsText("your current main computer")
+                val paragraphs = confirm.message.split("\n\n").map { localizedSettingsText(it).replace("your current main computer", unnamedHub) }
                 Text(paragraphs.joinToString("\n\n"))
             },
             confirmButton = { TextButton(onClick = viewModel::confirmSetAsHub) { Text(localizedSettingsText(confirm.confirmLabel)) } },

@@ -221,7 +221,7 @@ internal class LiveGoatCoreClientHostConnector(
         val pairing = pairingControllerProvider()
         val host = pairing.getHost(hostId) ?: return CoreActionResult.Rejected("Unknown host '$hostId'.")
         if (!host.isEnabled) {
-            return CoreActionResult.Rejected("Enable this machine before setting it as Hub.")
+            return CoreActionResult.Rejected("Enable this machine before setting it as main computer.")
         }
         try {
             pairing.saveActiveHostId(host.environmentId)

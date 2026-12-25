@@ -121,7 +121,7 @@ class Wave2ASettingsParityTest {
         assertFalse(outdatedModel.supportsDisposableAttach)
         assertFalse(outdatedModel.supportsDeviceList)
         assertNotNull(outdatedModel.linkStateError)
-        assertTrue(SettingsHubNodesLogic.updateHubBody("Demo Mac").contains("pair again with hub access"))
+        assertTrue(SettingsHubNodesLogic.updateHubBody("Demo Mac").contains("pair again with access to its devices"))
 
         val healthyHub = outdatedHub.copy(
             machines = outdatedHub.machines.map { it.copy(serverUpdateRequired = false) },

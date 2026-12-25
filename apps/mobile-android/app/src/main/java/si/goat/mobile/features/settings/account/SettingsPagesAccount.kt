@@ -449,9 +449,9 @@ internal fun machines(snapshot: SettingsSuiteSnapshot): SettingsPage {
         if (snapshot.machines.size > 1 || hub == null) {
             add(
                 section(
-                    info("machines.hub", "Hub", hub?.label ?: "No Hub selected"),
+                    info("machines.hub", "Main computer", hub?.label ?: "No main computer selected"),
                     info("machines.fleet", "Fleet", "Fleet $online/${snapshot.machines.size} online"),
-                    title = "Hub",
+                    title = "Main computer",
                     footer = "Always-on primary machine that coordinates your fleet, mobile sync, and bots.",
                 ),
             )
@@ -495,7 +495,7 @@ internal fun machines(snapshot: SettingsSuiteSnapshot): SettingsPage {
 }
 
 internal fun machineRowSubtitle(machine: SettingsMachine, showHubBadge: Boolean): String = buildList {
-    if (showHubBadge) add("Hub")
+    if (showHubBadge) add("Main computer")
     machine.displayUrl?.takeIf { it.isNotBlank() }?.let(::add)
     add(if (machine.online) "Connected" else "Offline")
 }.joinToString(" \u00b7 ")
@@ -516,9 +516,9 @@ internal fun hubDevices(snapshot: SettingsSuiteSnapshot): SettingsPage {
         emptyTitle = if (rows.isEmpty()) "No devices added yet." else null,
         emptyDetail = if (rows.isEmpty()) {
             if (hasConnectedHub) {
-                "Add devices from the hub's Settings on desktop or web."
+                "Add devices from the computer's Settings on desktop or web."
             } else {
-                "Select a connected hub in Settings to see its devices."
+                "Select a connected computer in Settings to see its devices."
             }
         } else {
             null

@@ -392,9 +392,26 @@ val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiEx
     inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports + threadGroupsRequiredUniFfiExports +
     terminalErgonomicsRequiredUniFfiExports + approvalLinkRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
-fun missingWave20UniFfiExports(file: File?): List<String> {
-    if (file == null || !file.isFile) return requiredUniFfiExports
-    val missing = requiredUniFfiExports.toMutableSet()
+// The link rules of the supervisor and client-ping/1. Not required: bindings without them compile `src/linkHealthStub`.
+val linkHealthUniFfiExports = listOf(
+    "method_supervisorhandle_set_foreground_keepalive_enabled",
+    "method_supervisorhandle_set_parallel_replacement_enabled",
+    "method_supervisorhandle_on_foreground_wake",
+    "method_supervisorhandle_on_network_path_change",
+    "method_supervisorhandle_on_inbound_progress",
+    "method_supervisorhandle_on_keepalive_pong",
+    "method_supervisorhandle_set_host_syncing",
+    "method_supervisorhandle_link_health",
+    "method_supervisorhandle_next_deadline_ms",
+    "method_pentransportmanager_socket_link_health",
+    "method_pentransportmanager_offer_transport_capabilities_with_ping",
+    "method_pentransportmanager_is_client_ping_granted",
+    "method_pentransportmanager_send_client_ping",
+    "func_pen_retire_stale_tunnels",
+)
+fun missingWave20UniFfiExports(file: File?, required: List<String> = requiredUniFfiExports): List<String> {
+    if (file == null || !file.isFile) return required
+    val missing = required.toMutableSet()
     file.useLines { lines ->
         for (line in lines) {
             if (missing.isEmpty()) return@useLines
@@ -506,6 +523,9 @@ android {
             // no-op stub seam only when Wave-2 UniFFI bindings are absent (headless CI or pre-Wave-2
             // Rust trees prior to PR #6888).
             java.srcDir(if (useDirectUniFfiBindings) "src/uniffiDirect/java" else "src/uniffiStub/java")
+            val linkBindingsFile = if (hasSharedPenCoreModule) sharedPenCoreBindingsFile else standaloneBindingsFile
+            val hasLinkHealthBindings = missingWave20UniFfiExports(linkBindingsFile, linkHealthUniFfiExports).isEmpty()
+            java.srcDir(if (hasLinkHealthBindings) "src/linkHealthDirect/java" else "src/linkHealthStub/java")
             // The Kotlin stand-ins for the shared Rust rules ship only in builds without the library.
             if (!useDirectUniFfiBindings) java.srcDir("src/coreStandIn/java")
             // Compile-time Firebase token provider seam (zero reflection, 100% R8-safe).
