@@ -49,11 +49,13 @@ The owner chose the words. `apps/web/src/i18n/koreanOneWord.test.ts` keeps them.
 
 | Thing | Word | Former words |
 |---|---|---|
-| a computer in the fleet | 기기 | 머신 |
+| a computer in the fleet | 기기 | 머신, and 컴퓨터 in the sidebar and the panel of a bot |
+| a real phone, beside a simulator | 실물 기기 | 실기기, 실제 기기, 실물 폰 |
 | a phone, tablet, simulator or emulator, its panel and its settings page | 모바일 기기 | 디바이스, 폰 · 디바이스, 기기 패널 |
 | a chat a person starts, and the tabs of a bot | 새 대화, 대화 | 새 스레드, 새 채팅, 채팅 |
 | a thread that exists, or that a routine or a Slack channel starts | 스레드 | |
 
+- 컴퓨터 stays for computer use, for a computer in general, and on the settings page for phones, where "이 기기" could mean the phone.
 - 가상 머신 stays. Inside the phone panel a sentence about the phone on screen still says 기기 ("기기가 잠겨 있습니다").
 - Settings search and the palette still find everything by the former words
   (`settingsSearchSynonyms.ts`, `apps/web/src/palette/formerKoreanWords.ts`).
