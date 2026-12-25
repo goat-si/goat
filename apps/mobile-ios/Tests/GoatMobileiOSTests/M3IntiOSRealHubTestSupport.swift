@@ -22,6 +22,7 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
         var openSocketHandler: (@Sendable (_ environmentID: String, _ request: PenOpenSocketRequest, _ attempt: Int) -> NativeChangeBatch?)?
         var closedSockets: [String] = []
         var rawFramesSent: [(socketID: String, text: String)] = []
+        var beforeSend: (@Sendable (_ type: String, _ isTopic: Bool) throws -> Void)?
         var subscribedTopics: [(environmentID: String, topic: String, paramsJSON: String?)] = []
         var cardsRequests: [(socketID: String, cursor: String?, paramsJSON: String?)] = []
         var recordedRPCs: [RecordedRPC] = []
@@ -92,6 +93,11 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
         set { lock.withLock { state.rawFramesSent = newValue } }
     }
     var cardsRequests: [(socketID: String, cursor: String?, paramsJSON: String?)] { lock.withLock { state.cardsRequests } }
+    /// Runs on the sending thread before a frame or topic goes out. When it throws, the send fails and is not recorded.
+    var beforeSend: (@Sendable (_ type: String, _ isTopic: Bool) throws -> Void)? {
+        get { lock.withLock { state.beforeSend } }
+        set { lock.withLock { state.beforeSend = newValue } }
+    }
     var subscribedTopics: [(environmentID: String, topic: String, paramsJSON: String?)] {
         get { lock.withLock { state.subscribedTopics } }
         set { lock.withLock { state.subscribedTopics = newValue } }
@@ -305,6 +311,7 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
     }
 
     func sendRawText(socketID: String, text: String) throws {
+        if let beforeSend { try beforeSend(LiveGoatCoreClientProjections.parseJSONObject(text)?["type"] as? String ?? "", false) }
         lock.withLock { state.rawFramesSent.append((socketID, text)) }
     }
 
@@ -361,6 +368,7 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
     }
 
     func subscribeTopic(socketID: String, environmentID: String, topic: String, paramsJSON: String?, cursor: String?) throws {
+        try beforeSend?(topic, true)
         lock.withLock {
             state.subscribedTopics.append((environmentID, topic, paramsJSON))
             if topic == "subscribe_cards" { state.cardsRequests.append((socketID, cursor, paramsJSON)) }
