@@ -260,6 +260,32 @@ fn session_ended_routes_to_retry_not_stop_while_session_revoked_stays_stop() {
     );
 }
 
+/// A refused app.menu or right click must not be sent back to app.menu: the way on is another control or the
+/// foreground, and an open file panel or sheet comes before that.
+#[test]
+fn background_unavailable_never_sends_a_refused_menu_back_to_the_menu() {
+    let guidance = pass_through_guidance("background_unavailable");
+    let step = guidance.next_step;
+    let at = |needle: &str| {
+        step.find(needle)
+            .unwrap_or_else(|| panic!("{needle:?} is missing from: {step}"))
+    };
+    assert!(at("Do not repeat") < at("app.menu(...)"), "{step}");
+    assert!(!step.contains("setValue, menu()"), "{step}");
+    assert!(
+        at("file panel or sheet") < at("await app.bringToFront()"),
+        "{step}"
+    );
+    assert!(step.contains("cannot make the parent window key"), "{step}");
+    assert!(at("await app.bringToFront()") < at("await app.endForeground()"));
+    // The circle ends there: a command still refused in front is most likely off.
+    assert!(step.contains("still refused"), "{step}");
+    assert!(step.contains("switched off"), "{step}");
+    assert_eq!(guidance.next_call, Some("await app.observe()"));
+    assert_eq!(guidance.playbook, Some("multi-window-appkit"));
+    assert_eq!(guidance.recovery_action, RecoveryAction::UseDifferentTool);
+}
+
 #[test]
 fn ambiguous_window_target_routes_to_discover_with_multi_window_playbook() {
     assert_eq!(

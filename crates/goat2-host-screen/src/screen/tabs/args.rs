@@ -136,6 +136,15 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
         "unavailable" => {
             "The desktop browser window or surface is unavailable right now; nothing was sent. Retry shortly or ask the person to open the GOAT desktop app."
         }
+        "no_open_dialog" => {
+            "Go on without tab.dialog. An alert() may already have been accepted: observe() lists its message in recentAlerts. Only confirm(), prompt() and beforeunload wait for an answer, and observe() shows them as dialog."
+        }
+        "navigation_failed" => {
+            "Check the address. For a local development server, wait until it listens, then open the page again with screen.openTab({url}). If it keeps failing, tell the person."
+        }
+        "navigation_blocked" => {
+            "Do not open it again and do not look for another address for it; tell the person which page was blocked."
+        }
         "route_limit" => {
             "The tab already has 32 routes; remove one with tab.unroute(pattern), or all with tab.unroute(), then add the new one."
         }

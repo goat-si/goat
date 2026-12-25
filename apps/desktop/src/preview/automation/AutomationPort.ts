@@ -42,6 +42,7 @@ import type { ClickTargetState } from "./ClickTargetProbe.ts";
 import type { AutomationInspectPort } from "./AutomationInspectActions.ts";
 import type { ActionProbeOptions, ActionProbeResult, AutomationWitnessPort } from "./AutomationWitnessActions.ts";
 import type { DesktopPreviewNavStatus } from "../previewContracts.ts";
+import { isRendererGone } from "../RendererCrashRecovery.ts";
 import type { Delivery } from "./DeliverySession.ts";
 import type { Logs, Observation, ObservationLimits } from "./Observation.ts";
 import type { EvaluateTruncation } from "./AutomationEvaluateResult.ts";
@@ -69,6 +70,15 @@ export function toAutomationNavState(
     canGoBack: history.canGoBack === true,
     canGoForward: history.canGoForward === true,
   };
+}
+
+/** net::ERR_BLOCKED_BY_CLIENT, what Chromium calls a request its embedder cancelled. */
+const BLOCKED_BY_CLIENT = -20;
+
+/** Why a new tab's page did not load, or null. A renderer that is gone is not a failed load: it has its own recovery. */
+export function failedOpenReason(status: DesktopPreviewNavStatus | undefined): FailedOpenReason | null {
+  if (status?.kind !== "LoadFailed" || isRendererGone(status)) return null;
+  return status.code === BLOCKED_BY_CLIENT ? "navigation_blocked" : "navigation_failed";
 }
 
 export interface AgentTabRef {
@@ -104,6 +114,8 @@ export type AutomationRefusalReason =
   /** The person opened the tab: the agent has not claimed it, may not close it, may never use it, or expected another page. */
   | "unclaimed_tab" | "user_owned_tab" | "restricted_url" | "stale_tab_mention"
   | "occluded" | "scrolled_occluded" | "scrolled_not_in_viewport"
+  /** tab.dialog without an open JavaScript dialog; the browser itself is fine. */
+  | "no_open_dialog"
   /** Compare-and-write: a person changed the target field since the agent last knew its value. */
   | "user_edited_field"
   | "disconnected"
@@ -121,6 +133,9 @@ export interface AutomationRefusal {
   readonly message: string;
 }
 
+/** The page of a new tab did not load (navigation_blocked: GOAT's own rules stopped it), so the tab was closed. */
+export type FailedOpenReason = "navigation_failed" | "navigation_blocked";
+
 /** dispatched: the effect was handed to the page; unknown: it may or may not have reached it (lost channel, crash). */
 export type AutomationReceipt =
   | AutomationRefusal
@@ -135,7 +150,7 @@ export type AutomationReceipt =
       readonly ref?: AgentTabRef;
       readonly at?: number;
       /** epoch_changed: the id belongs to an earlier desktop process; it may have been sent there, never here. */
-      readonly reason: "lost_channel" | "not_in_ledger" | "epoch_changed" | "evaluation_failed" | "redaction_refused" | "redaction_history_lost";
+      readonly reason: FailedOpenReason | "lost_channel" | "not_in_ledger" | "epoch_changed" | "evaluation_failed" | "redaction_refused" | "redaction_history_lost";
     };
 
 export type SurfaceResetReason = "opened" | "navigated" | "guest_replaced" | "taken_over" | "returned" | "closed";
@@ -898,7 +913,7 @@ function createThreadLedger(epoch: string, limit: number, spent: ReadonlyMap<str
      * closed before the open settled (review P2 on 31aea68): the open is still recorded as dispatched, but no dead ref
      * is kept for replay; a repeat answers unknown and opens nothing.
      */
-    settleOpen(requestId: string, outcome: AgentTabRef | AutomationRefusal, alive = true): void {
+    settleOpen(requestId: string, outcome: AgentTabRef | AutomationRefusal | Extract<AutomationReceipt, { kind: "unknown" }>, alive = true): void {
       const open = opens.get(requestId);
       if (open === undefined || open.ref !== undefined) return;
       if ("kind" in outcome || !alive) {

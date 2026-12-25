@@ -26,6 +26,24 @@ fn refused(code: &'static str, message: &'static str, next: &'static str) -> App
     not_sent(code, message, next)
 }
 
+/// Why this session cannot choose an option by its title. A helper can run and still not offer it.
+fn not_offered(on_macos: bool, has_helper: bool) -> AppError {
+    let message = match (on_macos, has_helper) {
+        (false, _) => "selectOption works only on macOS; nothing was sent.",
+        (true, false) => {
+            "This session runs without the computer use helper, which chooses options by title; nothing was sent."
+        }
+        (true, true) => {
+            "The computer use helper does not offer selectOption in this session; nothing was sent."
+        }
+    };
+    refused(
+        "unsupported",
+        message,
+        "Use app.setValue(target, title) and observe to confirm. If that is refused too, click the control, observe its open menu and click the option by its number.",
+    )
+}
+
 /// The helper's answer as the agent sees it.
 fn option_reply(answer: &Value) -> Result<AppReply, AppError> {
     let status = answer.get("status").and_then(Value::as_str).unwrap_or("");
@@ -157,19 +175,11 @@ impl CuaAppEngine {
         self.activity_handle().touch_session(&ctx.thread);
         self.driver_for_thread(inner, Some(&app), Some(&ctx.thread), ctx.deadline)
             .await?;
-        let helper = inner
-            .driver
-            .as_ref()
-            .and_then(CuaDriver::helper)
+        let running = inner.driver.as_ref().and_then(CuaDriver::helper);
+        let helper = running
             .filter(|h| h.features.iter().any(|f| f == FEATURE))
             .map(|h| h.bundle_id.clone())
-            .ok_or_else(|| {
-                refused(
-                    "unsupported",
-                    "selectOption needs the macOS computer use helper; nothing was sent.",
-                    "Use app.setValue(target, title) instead.",
-                )
-            })?;
+            .ok_or_else(|| not_offered(cfg!(target_os = "macos"), running.is_some()))?;
         let strict_guards = self.strict_input_guards();
         if let Some(bound) = inner.bound.get_mut(&key) {
             bound.apply_input_guard_policy(Some(strict_guards));
@@ -442,6 +452,23 @@ mod tests {
             option_reply(&json!({})).unwrap_err().effect(),
             Effect::Unknown
         );
+    }
+
+    #[test]
+    fn a_session_that_cannot_choose_options_says_which_part_is_missing() {
+        for (on_macos, has_helper, reason) in [
+            (false, false, "only on macOS"),
+            (true, false, "without the computer use helper"),
+            // The helper runs, so the agent must not hear that it is missing.
+            (true, true, "does not offer selectOption in this session"),
+        ] {
+            let error = not_offered(on_macos, has_helper);
+            assert_eq!(
+                (error.code(), error.effect()),
+                ("unsupported", Effect::NotSent)
+            );
+            assert!(format!("{error:?}").contains(reason), "{error:?}");
+        }
     }
 
     #[test]

@@ -5,12 +5,13 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { resolvePartitionScope } from "../BrowserSession.ts";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
+import { DispatchExpiredError } from "./AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "./AutomationPorts.ts";
 
 const EPOCH = "0123456789abcdef0123456789abcdef";
 const THREAD = "env1:thread1";
 
-function profileHarness(opts: { readonly partitionFor: (runtimeTabId: string) => string; readonly domReady?: boolean }) {
+function profileHarness(opts: { readonly partitionFor: (runtimeTabId: string) => string; readonly domReady?: boolean; readonly failLoad?: (setNav: (navStatus: DesktopPreviewTabState["navStatus"]) => void) => Error }) {
   const states = new Map<string, DesktopPreviewTabState>();
   const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
   const calls: string[] = [];
@@ -40,7 +41,11 @@ function profileHarness(opts: { readonly partitionFor: (runtimeTabId: string) =>
     tabs: {
       state: (id) => states.get(id) ?? null,
       subscribe: (l) => (subs.add(l), () => subs.delete(l)),
-      navigate: async (_id, url) => void calls.push(`navigate ${url}`),
+      navigate: async (id, url) => {
+        calls.push(`navigate ${url}`);
+        const error = opts.failLoad?.((navStatus) => states.set(id, { ...(states.get(id) as DesktopPreviewTabState), navStatus }));
+        if (error) throw error;
+      },
       goBack: async () => undefined,
       goForward: async () => undefined,
       observeSources: async () => "unavailable",
@@ -80,4 +85,29 @@ test("the fast landing keeps the profile and readiness guarantees", async () => 
   assert.ok("kind" in lost && lost.kind === "unknown", "a page whose DOM never became ready is never answered as a ready tab");
   assert.equal(unready.calls.at(-1), "close");
   unready.ports.destroy();
+});
+
+test("a profile tab says why its page did not load", async (t) => {
+  const url = "http://localhost:3999/";
+  const failed = (code: number) => (setNav: (navStatus: DesktopPreviewTabState["navStatus"]) => void) => {
+    setNav({ kind: "LoadFailed", url, title: "", code, description: "" });
+    return new Error("load failed");
+  };
+  for (const [failLoad, expected] of [
+    [failed(-102), ["unknown", "navigation_failed"]],
+    [failed(-20), ["unknown", "navigation_blocked"]],
+    // Sent, then stopped at the deadline or answered with a download: it may have landed.
+    [() => new Error("navigation did not commit before the deadline"), ["unknown", "lost_channel"]],
+    [() => new DispatchExpiredError(), ["refused", "expired"]],
+  ] as const) {
+    const h = profileHarness({ partitionFor: (id) => resolvePartitionScope("env1", "incognito", true, id).partition, failLoad });
+    t.after(() => h.ports.destroy());
+    const request = { requestId: `${EPOCH}.c:1`, url, profile: { incognito: true } } as const;
+    for (const attempt of ["first", "replay"]) {
+      const opened = await h.ports.portFor(THREAD).openAgentTab(request);
+      assert.ok("kind" in opened, JSON.stringify(opened));
+      assert.deepEqual([opened.kind, opened.reason], expected, attempt);
+    }
+    assert.deepEqual(h.calls, ["open about:blank", `navigate ${url}`, "close"]);
+  }
 });

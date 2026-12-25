@@ -670,6 +670,76 @@ async fn without_an_attached_desktop_tab_calls_say_how_to_attach_and_send_nothin
     assert!(result.possibly_landed_call_ids.is_empty());
 }
 
+/// A page that did not load leaves no tab and no doubt, so the cell goes on: it can wait for a development server.
+#[tokio::test]
+async fn an_open_that_did_not_load_is_an_error_the_cell_can_handle() {
+    let relay = relay();
+    let _desktop = FakeDesktop::attach(&relay, |request| match request {
+        ScreenTabRequest::Open { url } if !url.as_str().contains(":3000") => {
+            let blocked = url.as_str().contains("blocked");
+            Some(ScreenTabOutcome::Unknown {
+                reason: serde_json::from_value(json!(if blocked {
+                    "navigation_blocked"
+                } else {
+                    "navigation_failed"
+                }))
+                .unwrap(),
+            })
+        }
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let result = cell(&s, "turn", "a", "const out = []; \
+        for (const url of ['http://localhost:3999', 'http://blocked.example']) { \
+          try { await screen.openTab({url}); out.push('opened'); } \
+          catch (e) { out.push({code: e.code, message: e.message, nextStep: e.nextStep, effectStarted: e.effectStarted, nothingSent: e.nothingSent}); } } \
+        const t = await screen.openTab({url:'http://localhost:3000'}); out.push(t.tabId); return out").await;
+    let out = &result.frame["value"];
+    for (index, code) in [(0, "navigation_failed"), (1, "navigation_blocked")] {
+        let told = &out[index];
+        assert_eq!(told["code"], code, "{}", result.frame);
+        assert_eq!(told["effectStarted"], true);
+        assert_eq!(told["nothingSent"], false);
+        let text = told.to_string();
+        assert!(text.contains("closed the new tab"), "{text}");
+        assert!(
+            !text.contains("bserve"),
+            "no tab is left to observe: {text}"
+        );
+    }
+    assert!(out[1]["nextStep"].as_str().unwrap().contains("Do not"));
+    assert_eq!(out[2], "tab-1", "the cell goes on: {}", result.frame);
+}
+
+/// No dialog is open: the browser is there, so nobody has to open the GOAT app.
+#[tokio::test]
+async fn a_missing_dialog_is_not_a_missing_browser() {
+    let relay = relay();
+    let _desktop = FakeDesktop::attach(&relay, |request| match request {
+        ScreenTabRequest::Dialog { .. } => Some(ScreenTabOutcome::Refused {
+            reason: serde_json::from_value(json!("no_open_dialog")).unwrap(),
+            receipt: None,
+        }),
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let result = cell(&s, "turn", "a", "const t = await screen.openTab({url:'http://localhost:3000'}); \
+        try { await t.dialog('accept') } catch (e) { return ({code: e.code, message: e.message, nextStep: e.nextStep, nothingSent: e.nothingSent}) }").await;
+    let told = &result.frame["value"];
+    assert_eq!(told["code"], "no_open_dialog", "{}", result.frame);
+    assert_eq!(told["nothingSent"], true);
+    let message = told["message"].as_str().unwrap();
+    assert!(
+        message.contains("No JavaScript dialog is open"),
+        "{message}"
+    );
+    let step = told["nextStep"].as_str().unwrap();
+    assert!(step.contains("recentAlerts"), "{step}");
+    assert!(!step.contains("GOAT desktop app"), "{step}");
+    // A browser that is really away keeps its advice.
+    assert!(super::refusal_step("unavailable").contains("GOAT desktop app"));
+}
+
 /// An unknown answer is possibly landed (never nothingSent) and halts later effecting calls in the
 /// same cell (`not_run`, G-06 3-surface interlock), while a desktop refusal is nothingSent with the
 /// desktop's reason and does not halt the cell.
@@ -3922,7 +3992,7 @@ async fn tab_upload_enforces_authorized_roots_and_o_nofollow_before_dispatch() {
     )
     .await;
     assert!(!landed);
-    assert_eq!(denied_no_root["error"]["code"], "invalid_argument");
+    assert_eq!(denied_no_root["error"]["code"], "upload_path_not_allowed");
 
     let allowed_roots = vec![workspace.path().to_path_buf()];
     let scoped_ctx = super::TabCallCtx {
@@ -3941,7 +4011,46 @@ async fn tab_upload_enforces_authorized_roots_and_o_nofollow_before_dispatch() {
     )
     .await;
     assert!(!landed);
-    assert_eq!(denied_outside["error"]["code"], "invalid_argument");
+    let told = &denied_outside["error"];
+    assert_eq!(told["code"], "upload_path_not_allowed");
+    assert_eq!(told["effectStarted"], false);
+    let text = told.to_string();
+    for part in ["home folder", "project folder", "Ask the person"] {
+        assert!(text.contains(part), "{part:?} is missing from {text}");
+    }
+    // It names no folder of this computer and offers no way around the rule.
+    for part in [
+        workspace.path().to_str().unwrap(),
+        outside.path().to_str().unwrap(),
+        "copy",
+        "Copy",
+        "link",
+    ] {
+        assert!(!text.contains(part), "{part:?} must not be in {text}");
+    }
+    // Neither answer tells whether a file exists.
+    for (path, code) in [
+        (
+            outside.path().join("missing.txt"),
+            "upload_path_not_allowed",
+        ),
+        (outside.path().join("id_rsa"), "invalid_argument"),
+        (workspace.path().join("missing.txt"), "invalid_argument"),
+        (workspace.path().join("../doc.txt"), "invalid_argument"),
+        ("doc.txt".into(), "invalid_argument"),
+    ] {
+        let (denied, landed) = super::call(
+            Some(relay.as_ref()),
+            &scoped_ctx,
+            super::TabMethod::Upload,
+            &json!({"method":"tab_upload","targetRef":tab_ref,"args":[{"targetRef":tab_ref,"selector":"#f","files":[path.to_str().unwrap()]}]}),
+            &bindings,
+            &images,
+        )
+        .await;
+        assert!(!landed);
+        assert_eq!(denied["error"]["code"], code, "{path:?}");
+    }
 
     // 3. Symlink escape inside root is refused via O_NOFOLLOW before touching TabPort
     #[cfg(unix)]

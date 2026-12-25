@@ -12,6 +12,18 @@ async fn select_option_needs_the_helper_and_a_drop_down() {
         .await
         .expect_err("a direct driver has no helper");
     assert_eq!((missing.code(), missing.effect()), ("unsupported", Effect::NotSent));
+    let said = format!("{missing:?}");
+    assert!(
+        !said.contains("needs the macOS computer use helper"),
+        "a Mac that runs computer use is not told to get a macOS helper: {said}"
+    );
+    let reason = if cfg!(target_os = "macos") {
+        "without the computer use helper"
+    } else {
+        "only on macOS"
+    };
+    assert!(said.contains(reason), "{said}");
+    assert!(said.contains("app.setValue(target, title)"), "{said}");
 
     let key = CuaAppEngine::bound_key(&context).unwrap();
     let mut inner = rig.engine.inner.lock().await;

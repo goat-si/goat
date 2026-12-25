@@ -701,7 +701,7 @@ pub fn has_visible_click_bounds(
     if element.is_some_and(|e| e.menu_surface) {
         return true;
     }
-    let Some(w) = p.window.or(window) else {
+    let Some(w) = p.sheet.or(p.window).or(window) else {
         return true;
     };
     w.w <= 0.0

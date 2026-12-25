@@ -53,6 +53,7 @@ fn strict_modes_and_replace() {
                 h: 10.0,
             },
             window: None,
+            sheet: None,
         };
         let a = args(json!({"text":"x"}));
         let cell = json!(3);
@@ -139,6 +140,7 @@ fn table_cell_and_menu_bounds() {
             h: 10.0,
         },
         window: None,
+        sheet: None,
     };
     let mut menu = element("AXMenuItem", "Open");
     menu.menu_surface = true;

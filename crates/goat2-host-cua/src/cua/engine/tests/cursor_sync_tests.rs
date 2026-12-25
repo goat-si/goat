@@ -830,6 +830,7 @@ fn cua_action_points_normalizes_window_element_and_drag_coordinates() {
                 h: 50.0,
             },
             window: bound.window_bounds,
+            sheet: None,
         },
     );
     bound.frames = Some(frames);

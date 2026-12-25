@@ -3,6 +3,7 @@ import type { AgentTab } from "./AutomationAgentTab.ts";
 import { landAgentTabInProfile, type AgentTabProfile } from "./AutomationLeapfrogActions.ts";
 import {
   deadlineClock,
+  failedOpenReason,
   type AgentTabRef,
   type AutomationReceipt,
   type AutomationRefusal,
@@ -138,6 +139,8 @@ export async function waitForDomDocumentReady(input: {
   return "not_ready";
 }
 
+type UnknownOpen = Extract<AutomationReceipt, { kind: "unknown" }>;
+
 /** Finalizes an attached agent tab: waits for initial commit, lands profile partition/nav, verifies DOM readiness, and settles the open ledger once. */
 export async function finalizeAgentTabOpen(input: {
   readonly settled: AgentTab;
@@ -157,8 +160,8 @@ export async function finalizeAgentTabOpen(input: {
   readonly refOf: () => AgentTabRef;
   readonly now: () => number;
   readonly closeUnready: () => void;
-  readonly settleOpen: (outcome: AgentTabRef | AutomationRefusal, alive?: boolean) => void;
-}): Promise<AgentTabRef | AutomationRefusal | Extract<AutomationReceipt, { kind: "unknown" }>> {
+  readonly settleOpen: (outcome: AgentTabRef | AutomationRefusal | UnknownOpen, alive?: boolean) => void;
+}): Promise<AgentTabRef | AutomationRefusal | UnknownOpen> {
   const { settled, requestId, runtimeTabId, openWaitMs, openCommitWaitMs, deadlineAt } = input;
   // A profile tab attaches on about:blank, which never reports a committed page: its partition is fixed at attach, so
   // it lands at once (navigate waits for the page and the DOM check below still runs). Others wait for their commit.
@@ -179,16 +182,32 @@ export async function finalizeAgentTabOpen(input: {
     }
   }
   const ref = input.refOf();
-  const abortUnready = (): Extract<AutomationReceipt, { kind: "unknown" }> => {
+  const abortUnready = (): UnknownOpen => {
     const wasClosed = settled.closed;
     if (!wasClosed) input.closeUnready();
     input.settleOpen(ref, false);
     return { kind: "unknown", requestId, ref, at: input.now(), reason: wasClosed ? "not_in_ledger" : "lost_channel" };
   };
   if (settled.closed || input.isCancelled()) return abortUnready();
+  const navStatus = () => input.tabs.state(runtimeTabId)?.navStatus;
+  /** Closes a new tab whose page did not load. A replay of the request answers the same and opens nothing. */
+  const abortFailedLoad = (): UnknownOpen | null => {
+    const reason = failedOpenReason(navStatus());
+    if (reason === null) return null;
+    input.closeUnready();
+    const failed: UnknownOpen = { kind: "unknown", requestId, at: input.now(), reason };
+    input.settleOpen(failed);
+    return failed;
+  };
+  // A page that committed stays open even when its load fails later: what arrived can be read. A profile tab is still
+  // on about:blank here, and its own load below says how it ended.
+  const committed = input.profile !== undefined || navStatus()?.kind === "Success";
+  const failedFirst = committed ? null : abortFailedLoad();
+  if (failedFirst) return failedFirst;
   const landed = input.profile
     ? await landAgentTabInProfile({
         tabs: input.tabs,
+        requestId,
         runtimeTabId,
         threadKey: input.threadKey,
         profile: input.profile,
@@ -209,7 +228,10 @@ export async function finalizeAgentTabOpen(input: {
     ...(deadlineAt !== undefined ? { deadlineAt } : {}),
     isCancelled: () => settled.closed || input.isCancelled(),
   });
-  if (domReady === "not_ready" || settled.closed || input.isCancelled()) return abortUnready();
+  if (settled.closed || input.isCancelled()) return abortUnready();
+  const failedLate = committed ? null : abortFailedLoad();
+  if (failedLate) return failedLate;
+  if (domReady === "not_ready") return abortUnready();
   input.settleOpen(ref, true);
   return ref;
 }
