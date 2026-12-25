@@ -14,6 +14,7 @@ use goat2_host_ports::connectors::declarative::builtin::{OUTLOOK, REST, TEAMS, W
 use goat2_host_ports::connectors::declarative::net::Network;
 use goat2_host_ports::connectors::provenance::{ApprovalActor, ApprovalOutcome};
 use goat2_host_secrets::mcp_oauth_store::{McpOAuthRecord, TokenEndpointAuth};
+use tokio::sync::oneshot;
 
 use super::*;
 
@@ -31,8 +32,21 @@ struct Seen {
 struct Service {
     seen: Arc<Mutex<Vec<Seen>>>,
     answers: Arc<Mutex<HashMap<String, (u16, Value)>>>,
-    /// The request that is answered late.
-    slow: Arc<Mutex<String>>,
+    /// The request that is answered only when the test says so.
+    held: Arc<Mutex<Option<Held>>>,
+}
+
+struct Held {
+    line: String,
+    arrived: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
+}
+
+/// Bounds a wait for something that must happen, so a broken build fails in place of hanging.
+async fn soon<T>(what: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(10), what)
+        .await
+        .expect("it never happened")
 }
 
 impl Service {
@@ -55,8 +69,10 @@ impl Service {
                         .to_owned(),
                     body: String::from_utf8_lossy(&body).into_owned(),
                 });
-                if *state.slow.lock().unwrap() == line {
-                    tokio::time::sleep(Duration::from_millis(400)).await;
+                let held = state.held.lock().unwrap().take_if(|h| h.line == line);
+                if let Some(held) = held {
+                    held.arrived.send(()).unwrap();
+                    held.release.await.unwrap();
                 }
                 let (status, body) = state
                     .answers
@@ -95,6 +111,19 @@ impl Service {
             .iter()
             .map(|s| s.line.clone())
             .collect()
+    }
+
+    /// Holds the answer to the next `line`. The first half resolves when it arrived, the second lets the answer go.
+    fn hold(&self, line: &str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (arrived, has_arrived) = oneshot::channel();
+        let (let_go, release) = oneshot::channel();
+        let line = line.to_owned();
+        *self.held.lock().unwrap() = Some(Held {
+            line,
+            arrived,
+            release,
+        });
+        (has_arrived, let_go)
     }
 }
 
@@ -608,13 +637,20 @@ async fn an_edit_cannot_slip_between_the_check_and_the_send() {
         .post(OUTLOOK, &call("send_draft", json!({ "draftId": "d1" })))
         .await;
     r.service.seen.lock().unwrap().clear();
-    *r.service.slow.lock().unwrap() = get.to_owned();
+    let (checking, answer_check) = r.service.hold(get);
     let update = call("update_draft", json!({ "draftId": "d1", "body": "other" }));
     let edited = async {
-        while r.service.lines().is_empty() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        r.post(OUTLOOK, &update).await
+        soon(checking).await.unwrap();
+        let edited = r.post(OUTLOOK, &update);
+        // The check is answered only once the edit stands behind the send in the line.
+        let in_line = soon(async {
+            while r.e.broker.callers_at_turn(OUTLOOK) < 2 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(r.service.lines(), [get]);
+            answer_check.send(()).unwrap();
+        });
+        tokio::join!(edited, in_line).0
     };
     let (sent, (status, _)) = tokio::join!(r.send_approved(&held), edited);
     sent.unwrap();
@@ -628,23 +664,24 @@ async fn a_change_whose_caller_left_still_keeps_the_next_one_waiting() {
     let r = rig().await;
     r.microsoft(OUTLOOK).await;
     let edit = "PATCH /v1.0/me/messages/d1";
-    *r.service.slow.lock().unwrap() = edit.to_owned();
+    let (working, finish) = r.service.hold(edit);
     let update = call("update_draft", json!({ "draftId": "d1", "body": "other" }));
     let left =
         r.e.broker
             .declarative_peer_call(OUTLOOK, Some("t"), &update);
-    let sent = async {
-        while r.service.lines().is_empty() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
     tokio::select! {
-        _ = left => panic!("it is answered late"),
-        () = sent => {}
+        _ = left => panic!("the service has not answered"),
+        arrived = soon(working) => arrived.unwrap(),
     }
-    let waited = std::time::Instant::now();
-    let turn = r.e.broker.hold_connector_changes(OUTLOOK, &update).await;
-    assert!(turn.is_some() && waited.elapsed() > Duration::from_millis(200));
+    let mut next = std::pin::pin!(r.e.broker.hold_connector_changes(OUTLOOK, &update));
+    // One look is enough: nothing but the change on its way can keep the next one waiting.
+    tokio::select! {
+        biased;
+        _ = &mut next => panic!("the service still works on the first change"),
+        () = std::future::ready(()) => {}
+    }
+    finish.send(()).unwrap();
+    assert!(soon(next).await.is_some());
 }
 
 /// A quote in a password is escaped twice inside the text of an answer.

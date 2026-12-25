@@ -96,6 +96,13 @@ impl McpOAuthBroker {
             .clone()
     }
 
+    /// How many callers have the turn of `server` or wait for it.
+    #[cfg(test)]
+    pub(super) fn callers_at_turn(&self, server: &str) -> usize {
+        // Each caller keeps one reference. The others are the map's and the one taken here.
+        std::sync::Arc::strong_count(&self.change_locks_of(server).turn) - 2
+    }
+
     /// Sends prepared calls. A change runs to its end also when the caller goes away, and the next one waits for it.
     pub(super) async fn dispatch_declarative(
         &self,

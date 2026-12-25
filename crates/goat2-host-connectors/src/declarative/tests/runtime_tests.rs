@@ -287,7 +287,8 @@ async fn oversized_and_slow_answers_are_cut_off() {
                 .write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n")
                 .await;
             while endless && socket.write_all(&[b'x'; 65536]).await.is_ok() {}
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            // The connection stays open until the test ends this task.
+            std::future::pending::<()>().await;
         });
         let mut slow = connector.clone();
         slow.definition.base_url = base;
