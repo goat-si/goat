@@ -50,7 +50,7 @@ extension PreviewGoatCoreClient {
                     maxUploadBytes: 50 * 1024 * 1024
                 ),
                 providerSlashCommands: PreviewGoatCoreFixtures.sampleProviderSlashCommands,
-                sideChatAllowed: !sideChatDisallowedThreadIDs.contains(threadID)
+                sideChatAllowed: demoMode == nil && !sideChatDisallowedThreadIDs.contains(threadID)
                     && !sideChatChildByParentID.values.contains { $0.id == threadID },
                 feed: demoMode.map { $0.feed(threadID, messagesByThreadID[threadID] ?? []) }
                     ?? PreviewGoatCoreFixtures.sampleThreadFeed(threadID: threadID, messages: messagesByThreadID[threadID] ?? [])

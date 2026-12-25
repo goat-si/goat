@@ -20,6 +20,10 @@ struct GoatMobileiOSApp: App {
                     "Active core client: PreviewGoatCoreClient (penChannel=\(GoatPreviewDemoLaunch.identity().penChannel.rawValue), reason=debug_preview_launch_flag)"
                 )
                 GoatAppRootView(client: PreviewGoatCoreClient(), identity: GoatPreviewDemoLaunch.identity())
+            } else if GoatPreviewDemoLaunch.isUnpairedRequested() {
+                DemoModeRoot(identity: GoatPreviewDemoLaunch.identity()) {
+                    GoatAppRootView(client: GoatPreviewDemoLaunch.unpairedClient(), identity: GoatPreviewDemoLaunch.identity())
+                }
             } else {
                 rootView
             }

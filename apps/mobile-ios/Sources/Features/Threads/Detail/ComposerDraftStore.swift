@@ -406,6 +406,12 @@ public final class ComposerDraftStore: @unchecked Sendable {
         }
     }
 
+    /// Writes what is waiting, and returns once it is on disk.
+    func flushAndWait() {
+        flushIfPending()
+        if backgroundIO { ioQueue.sync {} }
+    }
+
     /// Returns once no write runs. The file belongs to the caller until `reloadAndResumeWrites` (the end of Demo Mode).
     func pauseWrites() {
         writeLock.withLock { lock.withLock { writesPaused = true } }

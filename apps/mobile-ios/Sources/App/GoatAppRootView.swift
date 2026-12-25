@@ -473,7 +473,7 @@ public struct GoatAppRootView: View {
             #endif
             .onAppear {
                 resumeAfterDemoMode()
-                if let pending = PendingNotificationDeepLinkStore.shared.takePending() { openNotificationLink(pending) }
+                if let pending = takePendingLink() { openNotificationLink(pending) }
                 let pendingShare = PendingIncomingShareHandoffStore.shared.takePending()
                 if pendingShare.hasPending {
                     workspaceViewModel.markColdStartUserInteraction()
@@ -487,7 +487,7 @@ public struct GoatAppRootView: View {
                     .receive(on: DispatchQueue.main)
             ) { _ in
                 // Every window hears this and one takes the link. The link in the notification would open it in each of them.
-                if let link = PendingNotificationDeepLinkStore.shared.takePending() { openNotificationLink(link) }
+                if let link = takePendingLink() { openNotificationLink(link) }
             }
             .onReceive(
                 NotificationCenter.default.publisher(for: .goatIncomingShareHandoffDidReceive)
@@ -583,6 +583,14 @@ public struct GoatAppRootView: View {
         } else if demo.takePairingRequest() {
             workspaceViewModel.openPairingAfterDemo()
         }
+    }
+
+    /// A link that waits, from a notification or a home screen action. It is about the real workspace, so it ends the demo and stays
+    /// in the store until the real shell takes it.
+    private func takePendingLink() -> GoatDeepLink? {
+        guard workspaceViewModel.isDemoMode else { return PendingNotificationDeepLinkStore.shared.takePending() }
+        if PendingNotificationDeepLinkStore.shared.pendingCount > 0 { DemoModeController.shared.exit(opensPairing: false) }
+        return nil
     }
 
     private func openAppLink(_ url: URL) {

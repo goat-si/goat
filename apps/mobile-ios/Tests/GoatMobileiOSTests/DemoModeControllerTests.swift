@@ -182,6 +182,32 @@ final class DemoModeControllerTests: XCTestCase {
         }
     }
 
+    /// A home screen action waits in its own store. Pairing must not open over it.
+    func testLeavingForAWaitingLinkDoesNotOpenPairing() async {
+        let controller = makeController()
+        controller.enter()
+        controller.exit(opensPairing: false)
+        await controller.finishLeaving()
+        XCTAssertEqual(controller.phase, .off)
+        XCTAssertFalse(controller.takePairingRequest())
+        XCTAssertNil(controller.takePendingLink())
+    }
+
+    /// What was typed a moment before the demo is part of the copy.
+    func testUnsavedDraftsAreSavedBeforeTheCopy() async throws {
+        let file = support.appendingPathComponent("composer-drafts/drafts.json")
+        let composer = ComposerDraftStore(fileURL: file, scheduler: { _, _ in }), key = ComposerDraftStore.key(environmentID: "real", threadID: "t")
+        composer.setDraft("typed just now", attachments: [], for: key)
+        let stores = DemoModeSharedStores(
+            save: { composer.flushAndWait() }, release: { _ in composer.pauseWrites() }, reload: { composer.reloadAndResumeWrites() }
+        )
+        let controller = DemoModeController(storage: storage, stores: stores, retryDelay: .zero)
+        controller.enter()
+        controller.exit()
+        await controller.finishLeaving()
+        XCTAssertEqual(composer.draft(for: key)?.text, "typed just now")
+    }
+
     /// Sample data cannot pair, and the browser and device views have no sample, so their buttons stay hidden.
     func testTheDemoOpensOnlyItsOwnPages() {
         let workspace = GoatAppRootView.makeWorkspaceViewModel(client: DemoModeFixtures.makeClient(), identity: .preview)
@@ -192,6 +218,7 @@ final class DemoModeControllerTests: XCTestCase {
             XCTAssertFalse(workspace.navigator.canOpen(name), name.rawValue)
         }
         XCTAssertFalse(workspace.canStartNewTask)
+        XCTAssertNil(workspace.threadBoardService, "a board would show the design fixtures")
         XCTAssertNil(workspace.liveSurfaceClients.device)
         XCTAssertNil(workspace.liveSurfaceClients.browser)
         XCTAssertFalse(ConnectAppsGoogle.googleDisconnectPurgeConfirmationUIImplemented)
@@ -205,6 +232,11 @@ final class DemoModeControllerTests: XCTestCase {
         for thread in snapshot.threads {
             words += try await client.loadThreadDetail(threadID: thread.id, machineID: nil).messages.map(\.body)
             words.append("\(try await client.loadThreadChrome(threadID: thread.id).gitStatus as Any)")
+            let allowsSideChat = try await client.loadThreadDetail(threadID: thread.id, machineID: nil).sideChatAllowed
+            XCTAssertFalse(allowsSideChat, thread.id)
+            for query in ["app", "goat", "src", "s"] {
+                words += try await client.searchFiles(threadID: thread.id, query: query, limit: 20).map(\.path)
+            }
         }
         let service = GoatBotRouteScreen.service(for: client)
         for bot in try await service.listBots() {

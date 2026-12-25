@@ -126,7 +126,7 @@ extension WorkspaceViewModel {
     /// open the column on this thread's files, or close it when it already shows them. Nil without room for the
     /// column, so the header pushes the Files screen (`ThreadGitControls.tsx:305-313`).
     func filesInspectorAction(for ref: GoatThreadRef) -> (() -> Void)? {
-        guard inspectorLayout.supported else { return nil }
+        guard inspectorLayout.supported, !isDemoMode else { return nil }
         return { [weak self] in
             guard let self else { return }
             if self.isFilesInspectorPresented, self.filesInspector?.context == GoatFilesContext(ref) {

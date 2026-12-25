@@ -10,6 +10,10 @@ extension DemoModeFixtures {
             client.newTask.projectsClient = nil
         }
         client.lock.withLock {
+            // What @ finds in a message box.
+            client.devSurfaces.directoryEntries = [:]
+            client.devSurfaces.expandedDirectories = []
+            client.devSurfaces.filePreviews = [:]
             client.devSurfaces.terminalSessions = []
             client.devSurfaces.activeTerminalSessionID = nil
             client.devSurfaces.prDetailsByID = [:]

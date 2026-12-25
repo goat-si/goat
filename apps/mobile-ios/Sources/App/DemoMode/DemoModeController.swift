@@ -26,6 +26,7 @@ public final class DemoModeController {
     /// A pairing link that arrived during the demo, for the real shell.
     private(set) var pendingLink: URL?
 
+    @ObservationIgnored private var leavesForPairing = true
     @ObservationIgnored private let storage: DemoModeStorageGuard?
     @ObservationIgnored private let stores: DemoModeSharedStores
     @ObservationIgnored private let retryDelay: Duration
@@ -52,21 +53,25 @@ public final class DemoModeController {
     @discardableResult
     public func enter() -> Bool {
         guard phase == .off, let storage else { return false }
+        stores.save()
         do { try storage.begin() } catch {
             GoatCoreLog.error("Demo Mode did not start, the storage could not be copied: \(error)")
             return false
         }
         client = DemoModeFixtures.makeClient()
         opensPairing = false
+        leavesForPairing = true
         pendingLink = nil
         phase = .active
         return true
     }
 
-    /// Leaves the demo and opens the real pairing page, or `link` when one was opened during the demo.
-    public func exit(link: URL? = nil) {
+    /// Leaves the demo and opens the real pairing page, or `link` when one was opened during the demo. A notification or a home
+    /// screen action waits in its own store, so the real shell finds it there and does not open pairing over it.
+    public func exit(link: URL? = nil, opensPairing: Bool = true) {
         guard phase == .active else { return }
         pendingLink = link
+        leavesForPairing = opensPairing && link == nil
         phase = .leaving
     }
 
@@ -88,7 +93,7 @@ public final class DemoModeController {
                 try storage?.end()
                 stores.reload()
                 client = nil
-                opensPairing = pendingLink == nil
+                opensPairing = leavesForPairing
                 phase = .off
                 return
             } catch {
@@ -115,10 +120,16 @@ public final class DemoModeController {
 /// The app's shared stores around the restore. They keep in memory what they read, so they stop writing before the files are put
 /// back and read them again afterwards.
 struct DemoModeSharedStores {
+    /// What is only in memory yet has to be in the copy.
+    var save: @MainActor () -> Void = {}
     var release: @MainActor (Set<String>) async -> Void
     var reload: @MainActor () -> Void
 
     static let live = DemoModeSharedStores(
+        save: {
+            ComposerDraftStore.live.flushAndWait()
+            NewTaskDraftStore.live.flush()
+        },
         release: { machineIDs in
             ComposerDraftStore.live.pauseWrites()
             NewTaskDraftStore.live.pauseWrites()
