@@ -41,7 +41,7 @@ import { Button } from "../components/ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
-import { V1DialogPortalContainer, v1SheetPortalRoot } from "../popup/base-ui/portalRoot";
+import { V1DialogPortalContainer, v1SheetPortalRoot } from "../lib/base-ui/portalRoot";
 import {
   type RightPanelLauncherSurface,
 } from "../components/rightPanelSurfaceAvailability";

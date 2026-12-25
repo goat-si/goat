@@ -1184,6 +1184,57 @@ export const card_file__example = {
   "v": 1
 } satisfies CardFile;
 
+export const card_file__last_settled_turn = {
+  "card": {
+    "appliedSeq": 1,
+    "archivedAt": null,
+    "botId": null,
+    "cardSeq": 1,
+    "children": {
+      "running": 1,
+      "total": 1
+    },
+    "engine": {
+      "cwd": "example",
+      "modelSelection": {
+        "instanceId": "codex",
+        "model": "example"
+      },
+      "providerInstanceId": "codex",
+      "runtimeMode": "auto"
+    },
+    "engineRef": null,
+    "epoch": "example",
+    "followUpMode": "steer",
+    "id": "example",
+    "kind": "bot",
+    "latestAnswerExcerpt": "example",
+    "needsYou": null,
+    "parent": null,
+    "projectId": null,
+    "status": "idle",
+    "title": "example",
+    "updatedAt": "2026-11-28T10:00:00Z"
+  },
+  "fold": {
+    "activeRunId": null,
+    "activeRunInputIds": [],
+    "activeRunReachedEngine": false,
+    "counters": {
+      "inputs": 1,
+      "items": 1,
+      "runs": 1
+    },
+    "heldInputs": [],
+    "lastRunOutcome": "completed",
+    "lastSettledTurnId": "run-1",
+    "openRequests": [],
+    "queuedInputs": [],
+    "runningChildIds": []
+  },
+  "v": 1
+} satisfies CardFile;
+
 export const card_file__native_agents = {
   "card": {
     "appliedSeq": 1,
@@ -11408,6 +11459,17 @@ export const host_frame__thread_caught_up = {
     "epoch": "example",
     "seq": 1
   },
+  "subId": "example",
+  "threadId": "example",
+  "type": "thread_caught_up"
+} satisfies HostFrame;
+
+export const host_frame__thread_caught_up_last_settled_turn = {
+  "cursor": {
+    "epoch": "example",
+    "seq": 1
+  },
+  "lastSettledTurnId": "run-1",
   "subId": "example",
   "threadId": "example",
   "type": "thread_caught_up"

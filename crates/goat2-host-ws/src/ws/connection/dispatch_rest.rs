@@ -278,7 +278,7 @@ pub(super) async fn dispatch_rest(frame: ClientFrame, cx: FrameCx<'_>) {
                     let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
                     let handle=tokio::spawn(async move { phones_feed(phones,tx,id,local_window).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                 }
-                None => error(&tx,Some(sub_id),None,"not_available",Unshipped::Feed.message()),
+                None => error(&tx,Some(sub_id),None,"not_available","this host does not serve phones"),
             }
         }
         ClientFrame::SubscribePullRequestRefreshes { sub_id } => {

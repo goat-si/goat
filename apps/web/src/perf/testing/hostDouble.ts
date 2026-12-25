@@ -176,7 +176,7 @@ export function makeHostDouble(options: Options = {}) {
             type: "error",
             subId: frame.subId,
             code: "not_available",
-            message: "this feed is not available yet",
+            message: "this host has no status feed",
           });
         } else if (
           frame.type === "subscribe_fleet_summary" &&

@@ -329,7 +329,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                     Some(rx) => Ok(rx),
                     None => {
                         let recovered = host.wait_operational().await;
-                        host.watch_inbox().ok_or_else(|| recovered.err().unwrap_or_else(|| Unshipped::Feed.message().to_owned()))
+                        host.watch_inbox().ok_or_else(|| recovered.err().unwrap_or_else(|| "this host has no inbox feed".to_owned()))
                     }
                 };
                 match feed {

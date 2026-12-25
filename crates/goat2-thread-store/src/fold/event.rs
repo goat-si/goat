@@ -579,6 +579,7 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 fold.active_run_started_at = None;
                 fold.active_run_reached_engine = false;
                 fold.last_run_outcome = Some(e.outcome.clone());
+                fold.last_settled_turn_id = Some(e.run_id.clone());
             }
         }
         LogEvent::ChildStarted(e) => {

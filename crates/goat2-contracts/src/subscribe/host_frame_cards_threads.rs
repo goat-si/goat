@@ -561,6 +561,18 @@ macro_rules! host_frame_cards_threads {
                 #[ts(optional, as = "Option<u64>")]
                 #[schemars(with = "u64")]
                 native_agents_from: Option<u64>,
+                /// The newest turn that finished, exactly as of `cursor` like the native history
+                /// ([crate::Fold::last_settled_turn_id]): a client that resumed from kept lines, or
+                /// got a truncated replay, knows it without older lines. Absent when no turn has
+                /// finished, when unknown, and on older hosts.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::RunId")]
+                last_settled_turn_id: Option<crate::RunId>,
                 /// Which rule chose where this host's fresh replay starts. A client keeping a thread's
                 /// lines across restarts stores the value with them and, when a later `thread_caught_up`
                 /// for a subscription it resumed from a cursor carries another value, drops those lines

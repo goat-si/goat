@@ -80,6 +80,7 @@ import type { RemoteCardsTruncated } from "./RemoteCardsTruncated.ts";
 import type { ReplayGap } from "./ReplayGap.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { ResetReason } from "./ResetReason.ts";
+import type { RunId } from "./RunId.ts";
 import type { ScreenBrowserPolicy } from "./ScreenBrowserPolicy.ts";
 import type { ScreenRelayRequestId } from "./ScreenRelayRequestId.ts";
 import type { ScreenRelayThreadKey } from "./ScreenRelayThreadKey.ts";
@@ -909,6 +910,13 @@ machine?: MachineRef, subId: string, threadId: ThreadId, cursor: ThreadCursor, i
  * use the existing item and run frames.
  */
 nativeAgents?: Array<NativeAgentSummary>, nativeAgentsTruncated?: number, nativeAgentsFrom?: number,
+/**
+ * The newest turn that finished, exactly as of `cursor` like the native history
+ * ([crate::Fold::last_settled_turn_id]): a client that resumed from kept lines, or
+ * got a truncated replay, knows it without older lines. Absent when no turn has
+ * finished, when unknown, and on older hosts.
+ */
+lastSettledTurnId?: RunId,
 /**
  * Which rule chose where this host's fresh replay starts. A client keeping a thread's
  * lines across restarts stores the value with them and, when a later `thread_caught_up`
