@@ -28,9 +28,9 @@ extension GoatBotFullViewModel {
         return GoatBotChatLinkPresentation.subtitle(link.shown, isExplained: visibleFailover != nil, copy: linkCopy(locale))
     }
 
-    /// The banner without the words of an outage, as long as there is one. The strip names it.
+    /// The banner without the words of an outage, which the strip names. A try that fails after the outage is said anew.
     var visibleBanner: String? {
-        guard let banner, !link.isTrouble || banner != link.outageBanner else { return nil }
+        guard let banner, banner != link.outageBanner else { return nil }
         return banner
     }
 }

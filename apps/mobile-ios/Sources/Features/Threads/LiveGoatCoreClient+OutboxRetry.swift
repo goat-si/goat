@@ -190,7 +190,16 @@ extension LiveGoatCoreClient {
             throw GoatCoreError.environmentOffline(environmentID: envID)
         }
         let (sendParams, sentAtts) = try await prepareOutboxPayloadForSend(environmentID: envID, threadID: tid, payloadObj: payloadObj, fallbackPayloadJSON: pJSON, entryID: entryID, expectedAttachmentPathCount: persisted?.attachmentPathCount ?? 0)
-        let rpcJSON = try await performCanonicalRPC(environmentID: envID, method: "send_input", paramsJSON: sendParams, clientRequestID: cid)
+        let rpcJSON: String?
+        do {
+            rpcJSON = try await performCanonicalRPC(environmentID: envID, method: "send_input", paramsJSON: sendParams, clientRequestID: cid)
+        } catch {
+            // It still waits, so it goes out again under the same request ID instead of waiting for the next reconnect.
+            if Self.mayHaveReachedHost(error), lock.withLock({ socketIDByEnv[envID] != nil }) {
+                LiveOutboxRetryTimers.shared.arm(client: self, environmentID: envID, afterMs: 300)
+            }
+            throw error
+        }
         do { try bridge.ackOutboxDelivered(clientRequestID: cid) } catch { _ = try? bridge.cancelOutbox(entryID: entryID) }
         _ = lock.withLock { outboxScopeByEntryID.removeValue(forKey: entryID) }
         Self.removeLocalOutboxAttachmentPaths(for: entryID); notifyPendingOutboxChanged(environmentID: envID, threadID: tid, isNewThreadCreation: false)

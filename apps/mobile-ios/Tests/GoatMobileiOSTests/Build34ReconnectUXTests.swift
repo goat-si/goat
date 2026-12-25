@@ -179,6 +179,29 @@ final class Build34ReconnectUXTests: XCTestCase {
         XCTAssertFalse(model.link.isTrouble)
     }
 
+    /// A chat of a computer that is away reads as gone. The computer's return must not bring those words up.
+    func testTheWordsOfAnOutageStayHiddenWhenItEnds() async {
+        let service = ScriptedGoatBotService()
+        let model = await GoatBotFullTestHarness.loaded(service)
+        model.link.isPhoneOffline = { false }
+        model.recovery.delay = { _ in .seconds(600) }
+        defer { model.cancelAllTasks() }
+        var state = model.parity.live
+        state.isHomeOffline = true
+        model.applyParity(state)
+        await service.setError("loadChat", GoatCoreError.rpcFailure(message: "This bot is no longer available on that computer."))
+        for _ in 0...GoatBotChatRecovery.quietFailures { await model.loadChat(generation: model.generation) }
+        XCTAssertNotNil(model.banner)
+        XCTAssertNil(model.visibleBanner)
+        state.isHomeOffline = false
+        model.applyParity(state)
+        model.syncLink()
+        XCTAssertFalse(model.link.isTrouble)
+        XCTAssertNil(model.visibleBanner)
+        await model.loadChat(generation: model.generation)
+        XCTAssertNotNil(model.visibleBanner, "the computer is there and still says so")
+    }
+
     /// The home computer counts as offline while the phone still connects to it.
     func testAHomeComputerThatIsAwayReconnectsFirst() async {
         let model = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())

@@ -134,7 +134,10 @@ struct ComposerConnectionNoticeView: View {
             let isOffline = PairingNetworkMonitor.shared.isOffline()
             if isPhoneOffline != isOffline { isPhoneOffline = isOffline }
             // Without a network the phone cannot tell how long the computer is away.
-            if isOffline { start = Date() }
+            if isOffline {
+                start = Date()
+                if isLongGone { isLongGone = false }
+            }
             if !isLongGone, Date().timeIntervalSince(start) >= MobileLinkRules.unreachableAfter { isLongGone = true }
             try? await Task.sleep(for: .seconds(1))
         }

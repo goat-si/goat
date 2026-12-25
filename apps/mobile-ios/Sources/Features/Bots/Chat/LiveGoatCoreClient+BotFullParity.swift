@@ -65,9 +65,11 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
         guard let target = try? confirmedBotTarget(botID) else {
             guard let home = HostScopedThreadID.parse(botID)?.environmentID else { return state }
             let machines = botSettingsMachineSnapshot()
-            guard machines.records[home] != nil, machines.statuses[home] != .online else { return state }
+            // A computer this phone is not paired with is reached through any of the others.
+            let ways = machines.records[home] == nil ? machines.order.map { machines.statuses[$0] } : [machines.statuses[home]]
+            guard !ways.contains(.online) else { return state }
             state.isHomeOffline = true
-            state.isHomeConnecting = machines.statuses[home] == .connecting
+            state.isHomeConnecting = ways.contains(.connecting)
             state.homeMove = homeMove(from: home, machines: machines)
             return state
         }
