@@ -123,7 +123,7 @@ Phones (Slices 3 and 4)
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `feat/push-content-always` | PUSH-IMPL-RICH-ALWAYS | Slices 1 to 4 | in progress (2026-12-25) |
+| `feat/push-content-always` | PUSH-IMPL-RICH-ALWAYS | Slices 1 to 4 | 60a3349c54 plus docs, in review (2026-12-25) |
 
 ## Verification Proofs
 
@@ -150,9 +150,38 @@ Independent review (two reviewers, round 1 on 57f17d78b1, round 2 on 93bf5c7ce2)
 The final review also led to three smaller fixes: a team routine that failed after a finished step rings, and on Android neither a
 quick reply nor a late clear can remove a newer alert of the same conversation.
 
-Final round: PENDING_ROUND
+Final review by a third reviewer: round 1 on 8e5424927f (one P1, in the table), round 2 on 6b57ee187c with no open P0 or P1. Its four
+P2s were fixed in e4ff5a8fdc. Nobody independent has read that commit, the wire budget commit 1d06a4a5af or the merge 60a3349c54.
 
-PENDING_PROOFS
+Checks on 60a3349c54, the merge of goat2 b4432d48e7, on one Mac:
+
+| Check | Result |
+|---|---|
+| cargo fmt, Clippy with -D warnings (changed crates and goat2-host) | pass |
+| cargo test, changed crates | 2 failures, see below |
+| cargo test, goat2-host (library and the test files this branch changes, plus two more) | 2 failures, see below |
+| Android unit tests (previewDebug) | pass |
+| iOS swift test, without Build26NewTaskListInboxTests | 6,990 XCTest and 904 Swift Testing tests, 0 failures |
+| Web unit tests | 5 files timed out while Rust compiled, all pass when run again |
+| packages/goat2-client | 4,268 pass |
+| i18n, parity, ratchets, discipline, wire budget | pass |
+| entry bundle | pass, terminal drawer 2,631,722 of 2,960,000 B |
+
+Failures that also happen on untouched goat2 b4432d48e7, in the same test files: force_stop_answers_when_the_engine_never_stops,
+host_stall_monitor_wakes_idle_member_on_unanswered_instruction_and_caps_at_three and
+remote_launch_with_github_repo_bootstraps_bare_repo_without_project_registration. a_scan_finds_the_launchs_processes_and_nothing_else
+failed once and passed in two more runs of its crate.
+
+The whole goat2-host suite ran before that merge, on 1d06a4a5af. It also failed two sandbox tests that fail on the older base too
+(h28_dynamic_workflow_real_os_sandbox_toctou_and_1mib_cap, workflow_run_asks_a_person_for_each_path_outside_the_workspace). Nine
+headless Android render tests fail at the same lines with and without this branch (base e1b432fe3f).
+
+Wire budget: phoneDelivery adds 25 bytes to each settings message. Three ceilings rose by 16 to 32 bytes with Wire-Budget-Raise lines.
+
+- NOT RUN: the whole goat2-host suite after the merge.
+- NOT RUN: timeout_kills_grandchild_process_group for Grok sign-in. It hangs on this Mac when the machine is busy.
+- NOT RUN: Build26NewTaskListInboxTests on iOS. It hangs on this Mac in synthetic clicks.
+- NOT RUN: web browser tests (no Chromium here), a paired phone, simulator or emulator, and a real push.
 
 ## Open Gaps
 
