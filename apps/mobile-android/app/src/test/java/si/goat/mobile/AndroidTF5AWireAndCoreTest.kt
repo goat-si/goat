@@ -1240,9 +1240,8 @@ class AndroidTF5AWireAndCoreTest {
 
         val attnBotUri = intents.first { it.data?.getQueryParameter("eventId") == "evt-attn-3" }.data!!
         assertEquals(BuildConfig.APP_SCHEME, attnBotUri.scheme)
-        assertEquals("bot", attnBotUri.host)
-        assertEquals("goat", attnBotUri.getQueryParameter("botId"))
-        assertEquals("env-mac-1", attnBotUri.getQueryParameter("rosterEnvironmentId"))
+        assertEquals("The thread that needs attention, as for a phone alert", "threads", attnBotUri.host)
+        assertEquals(listOf("env-mac-1", "thr-attn-99"), attnBotUri.pathSegments)
     }
 
     // ---- S1-04: threadRefFor extracts environmentId from composite threadId when not in cached threads ----

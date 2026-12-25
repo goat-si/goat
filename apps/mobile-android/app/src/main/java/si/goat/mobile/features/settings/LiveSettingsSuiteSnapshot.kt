@@ -396,7 +396,8 @@ private fun LiveSettingsSuiteService.buildGoatBotPrefs(
         for (p in rosterProfiles) if (!p.entry.isMain && p.entry.id != mainBotId && seen.add(p.entry.id)) {
             add(SettingsBotMember(p.entry.id, p.entry.name, false, p.entry.purpose.orEmpty(), cachedBotExcludeSharedMemoryByKey[botCacheKey(homeEnvId, p.entry.id)] ?: false, true))
         }
-        for (b in ws.bots) if (!b.isMain && b.id != mainBotId && seen.add(b.id)) {
+        // Only bots of the page's own computer, since that is where a change is sent.
+        for (b in ws.bots) if (!b.isMain && b.id != mainBotId && (b.rosterEnvironmentId ?: homeEnvId) == homeEnvId && seen.add(b.id)) {
             add(SettingsBotMember(b.id, b.name, false, b.roleSummary, cachedBotExcludeSharedMemoryByKey[botCacheKey(homeEnvId, b.id)] ?: false, true))
         }
     }

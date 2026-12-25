@@ -1,6 +1,8 @@
 package si.goat.mobile.features.settings.bot
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -208,7 +212,11 @@ internal fun BotProfileEditorSheet(
         // Material hides the sheet on Back without asking, so Back is handled below.
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
     ) {
-        BackHandler { if (mayHide()) scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() } }
+        // The sheet is a window of its own and gets its own Back, while the page below passes down the page's.
+        val sheetBack = LocalView.current.findViewTreeOnBackPressedDispatcherOwner() ?: LocalOnBackPressedDispatcherOwner.current
+        if (sheetBack != null) CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides sheetBack) {
+            BackHandler { if (mayHide()) scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() } }
+        }
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),

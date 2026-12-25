@@ -68,6 +68,12 @@ class PhoneAlertDeliveryTest {
         poster.onAttention("env", """{"kind":"failed","eventId":"ev3","botId":"bot-1","taskId":"task","generation":2}""", NotificationPrivacyMode.SAFE_GENERIC)
         val legacy = shadowOf(manager.activeNotifications.single { it.tag.endsWith("ev3") }.notification.contentIntent).savedIntent
         assertEquals(GoatRoute.GoatBot("bot-1", "env"), (GoatDeepLink.parse(legacy.data.toString()) as GoatDeepLink.Detail).route)
+        poster.onAttention("env", """{"kind":"finished","eventId":"ev4","botId":"bot-1","threadId":"t2","generation":2}""", NotificationPrivacyMode.SAFE_GENERIC)
+        val attention = shadowOf(manager.activeNotifications.single { it.tag.endsWith("ev4") }.notification.contentIntent).savedIntent
+        assertEquals(
+            GoatRoute.Thread(GoatThreadTarget.Existing(si.goat.mobile.navigation.GoatThreadRef("env", "t2"))),
+            (GoatDeepLink.parse(attention.data.toString()) as GoatDeepLink.Detail).route,
+        )
     }
 
     @Test fun malformedOptionalBotIdIsOmittedWithoutLosingTheThreadAlert() {

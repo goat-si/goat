@@ -497,7 +497,7 @@ class PullRequestDetailViewModel(
         try {
             val allEnvs = (coreClient.loadPullRequestEnvironments() as? CoreValueResult.Success)?.value.orEmpty()
             var effectiveTarget = PullRequestEnvironmentFallbackResolver.resolveFallbackTarget(
-                activeTarget, coreClient.newTaskCatalog.value, allEnvs,
+                activeTarget, coreClient.newTaskCatalog.value, mayMoveFrom(activeTarget), allEnvs,
             ) ?: activeTarget
             var env = allEnvs.firstOrNull { it.id == effectiveTarget.environmentId }
             if (read != detailReads.get()) return
@@ -507,7 +507,7 @@ class PullRequestDetailViewModel(
             if (read != detailReads.get()) return
             if (detailResult is CoreValueResult.Failure) {
                 val fallback = PullRequestEnvironmentFallbackResolver.resolveFallbackTarget(
-                    effectiveTarget, coreClient.newTaskCatalog.value, allEnvs, treatRequestedAsFailed = true,
+                    effectiveTarget, coreClient.newTaskCatalog.value, mayMoveFrom(effectiveTarget), allEnvs, treatRequestedAsFailed = true,
                 )
                 if (fallback != null && fallback != effectiveTarget) {
                     val fallbackDetail = coreClient.loadPullRequestDetail(fallback.ref)
@@ -555,6 +555,8 @@ class PullRequestDetailViewModel(
             if (read == detailReads.get() && _state.value.isLoading) _state.update { it.copy(isLoading = false) }
         }
     }
+
+    private fun mayMoveFrom(from: PullRequestTarget): (String) -> Boolean = { coreClient.mayMovePullRequest(from.environmentId, it) }
 
     private suspend fun reloadActivityOnly() {
         val read = activityReads.incrementAndGet()

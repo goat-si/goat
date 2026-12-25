@@ -169,12 +169,13 @@ internal val LocalLiveViewThread = staticCompositionLocalOf<(() -> GoatThreadRef
 
 /**
  * The thread with the computer that relays it. That computer streams the live screen, so for a thread behind a Hub the bare
- * [ref] of the page reaches nothing. [opened] is the route as it was opened: it names the relay when a link or a push did. A
- * thread list row does not, so the connection says it.
+ * [ref] of the page reaches nothing. [opened] is the route as it was opened: it names the relay when a link or a push did. The
+ * connection says it for a thread list row, which names none, and when the named relay is not connected.
  */
 internal fun liveViewThreadRef(opened: GoatThreadRef, ref: GoatThreadRef, runtime: LiveGoatCoreClientRuntime?): GoatThreadRef {
     val named = decodeWave11FRemoteTarget(opened.threadId, opened.environmentId)
-    if (named.remoteNodeId != null && named.transportEnvironmentId != null && named.transportEnvironmentId != named.remoteNodeId) return opened
+    val namedRelay = named.transportEnvironmentId?.takeIf { named.remoteNodeId != null && it != named.remoteNodeId }
+    if (namedRelay != null && (runtime == null || runtime.isConnected(namedRelay) || !runtime.isConnected(ref.environmentId))) return opened
     val (relay, machine) = runtime?.resolveTransportAndMachine(ref.environmentId) ?: return ref
     val node = machine?.optString("nodeId").orEmpty()
     return if (relay.isNullOrBlank() || node.isEmpty()) ref else GoatThreadRef(relay, encodeRemoteMachineThreadId(node, ref.threadId))

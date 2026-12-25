@@ -2,7 +2,12 @@ package si.goat.mobile
 
 import android.os.Looper
 import androidx.activity.ComponentDialog
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.OnBackPressedDispatcherOwner
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -62,6 +67,7 @@ import si.goat.mobile.features.prs.data.PullRequestEditField
 import si.goat.mobile.features.prs.data.PullRequestPairingScopes
 import si.goat.mobile.features.prs.data.PullRequestRef
 import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.detail.PullRequestDetailViewModel
 import si.goat.mobile.features.prs.sheets.PullRequestEditSheetBody
 import si.goat.mobile.features.prs.sheets.PullRequestEditUiState
 import si.goat.mobile.features.prs.sheets.PullRequestMentionsUiState
@@ -82,6 +88,8 @@ import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.features.threads.detail.liveViewThreadRef
+import si.goat.mobile.features.threads.resolveLiveThreadRuntime
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatEntryKey
 import si.goat.mobile.navigation.LocalGoatNavigator
@@ -218,7 +226,34 @@ class Beta33PrelaunchP1Test {
         }
     }
 
+    @Test
+    fun liveViewSkipsAHubThatIsAwayWhenTheComputerItselfIsConnected() = runTest {
+        val pc = Beta26Computer.start(this, pairsMacmini = true)
+        pc.connectMacmini(listOf("orchestration:read", "orchestration:operate"))
+        val runtime = resolveLiveThreadRuntime(pc.client)
+        val direct = GoatThreadRef(MINI, "thr-r")
+        assertEquals(direct, liveViewThreadRef(GoatThreadRef("env-away", "goat2-remote:$MINI:thr-r"), direct, runtime))
+        val throughHub = GoatThreadRef(ENV, "goat2-remote:$MINI:thr-r")
+        assertEquals(throughHub, liveViewThreadRef(throughHub, direct, runtime))
+    }
+
     // ---- P1-4: the bot page's computer ----
+
+    @Test
+    fun theBotPageListsOnlyTheBotsOfItsOwnComputer() = runTest {
+        val pc = Beta26Computer.start(this, pairsMacmini = true)
+        pc.connectMacmini(listOf("orchestration:read", "orchestration:operate"))
+        val service = pc.client.settingsSuite
+        pc.emit(
+            JSONObject().put("type", "bot_changed").put("subId", "sub-cards")
+                .put("bot", pc.bot { put("botId", "helper").put("role", "member").put("name", "Helper").put("sessionThreadId", "thr-helper") }),
+        )
+        suspend fun members() = (answered(pc) { service.loadSnapshot() } as M4CResult.Success).value.goatBot.members.map { it.id }
+        answered(pc) { service.apply(SettingsMutation.Act(SettingsControlIds.GOAT_BOT_HOME_PREFIX + ENV)) }
+        assertEquals(listOf("helper"), members())
+        answered(pc) { service.apply(SettingsMutation.Act(SettingsControlIds.GOAT_BOT_HOME_PREFIX + MINI)) }
+        assertEquals(emptyList<String>(), members())
+    }
 
     @Test
     fun aModelPickedOnTheBotPageGoesToTheComputerThatPageShows() = runTest {
@@ -300,6 +335,25 @@ class Beta33PrelaunchP1Test {
     }
 
     @Test
+    fun aPullRequestPageMovesToAnotherComputerOnlyWhenBothLetItWrite() = runTest {
+        val pc = awayComputer()
+        // Turned off, so nothing is waiting for it to come back.
+        answered(pc) { pc.client.pairingHost.setEnvironmentEnabled(ENV, false) }
+        val both = listOf(PullRequestRouting.OFF to ENV, PullRequestRouting.READ to ENV, PullRequestRouting.READ_WRITE to MINI)
+        for ((routing, shownOn) in both) {
+            listOf(ENV, MINI).forEach { assertEquals(CoreActionResult.Accepted, pc.client.pairingHost.setPullRequestRouting(it, routing)) }
+            val before = pc.bridge.sentRpcs.size
+            val page = PullRequestDetailViewModel(
+                PullRequestTarget(ENV, "p-mac", "acme/widgets", 7, "github.com"), pc.client, ThreadDraftStore(persistence = null), backgroundScope, UnconfinedTestDispatcher(testScheduler),
+            )
+            repeat(5) { pc.pump(); testScheduler.advanceTimeBy(1_000L) }
+            assertEquals("$routing", shownOn, page.state.value.target.environmentId)
+            val asked = pc.bridge.sentRpcs.drop(before).filter { it.method.startsWith("pull_request") }.map { it.environmentId }.toSet()
+            assertEquals("$routing", if (routing == PullRequestRouting.OFF) emptySet() else setOf(MINI), asked)
+        }
+    }
+
+    @Test
     fun settingsAndConnectionsShowTheSamePullRequestRouting() = runTest {
         val pc = Beta26Computer.start(this)
         val service = pc.client.settingsSuite
@@ -375,17 +429,32 @@ class Beta33PrelaunchP1Test {
         assertAsksBeforeClosing(ui, "Cancel commit") { navigator.stack.isEmpty() }
     }
 
+    /** Inside a page, which hands its own Back down to everything it shows (GoatNavigationHost). */
+    private fun profileSheet(onClose: () -> Unit) = Beta26Ui {
+        val page = LocalLifecycleOwner.current
+        val pageBack = remember {
+            object : OnBackPressedDispatcherOwner {
+                override val lifecycle = page.lifecycle
+                override val onBackPressedDispatcher = OnBackPressedDispatcher {}
+            }
+        }
+        CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides pageBack) {
+            BotProfileEditorSheet(BotProfileDraft("GOAT"), ENV, null, onDismiss = onClose) { M4CResult.Success(Unit) }
+        }
+    }.also { openUi = it }
+
+    private fun Beta26Ui.pressBack() {
+        (ShadowDialog.getShownDialogs().last { it.isShowing } as ComponentDialog).onBackPressedDispatcher.onBackPressed()
+        shadowOf(Looper.getMainLooper()).idle()
+        repeat(4) { settle() }
+    }
+
     @Test
     fun aBotProfileAsksBeforeItsEditsAreThrownAway() {
         var closed = 0
-        val ui = Beta26Ui {
-            BotProfileEditorSheet(BotProfileDraft("GOAT"), ENV, null, onDismiss = { closed += 1 }) { M4CResult.Success(Unit) }
-        }.also { openUi = it }
+        val ui = profileSheet { closed += 1 }
         ui.type("Name", "Ada")
-        val sheet = ShadowDialog.getShownDialogs().last { it.isShowing } as ComponentDialog
-        sheet.onBackPressedDispatcher.onBackPressed()
-        shadowOf(Looper.getMainLooper()).idle()
-        ui.settle()
+        ui.pressBack()
         assertTrue("Back asks too: ${ui.texts()}", ui.has(question))
         assertEquals(0, closed)
         ui.click("Keep editing")
@@ -395,7 +464,14 @@ class Beta33PrelaunchP1Test {
     @Test
     fun aBotProfileWithoutChangesClosesAtOnce() {
         var closed = 0
-        Beta26Ui { BotProfileEditorSheet(BotProfileDraft("GOAT"), ENV, null, onDismiss = { closed += 1 }) { M4CResult.Success(Unit) } }.also { openUi = it }.click("Cancel")
+        profileSheet { closed += 1 }.click("Cancel")
+        assertEquals(1, closed)
+    }
+
+    @Test
+    fun backClosesABotProfileWithoutChanges() {
+        var closed = 0
+        profileSheet { closed += 1 }.pressBack()
         assertEquals(1, closed)
     }
 }

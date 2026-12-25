@@ -196,11 +196,10 @@ internal class LivePullRequestCoreCalls(
         val hasCwd = projectCwdOrNull(ref.environmentId, ref.projectId) != null
         if (online && hasCwd) return ref
         val prEnvs = pullRequestEnvironments().map { if (it.id == ref.environmentId && !hasCwd) it.copy(connected = false) else it }
-        val catalog = runtime.newTaskCatalogFlow.value
-        val mayAnswer = catalog.projects.filter { it.environmentId == ref.environmentId || runtime.pullRequestRouting.allows(ref.environmentId, it.environmentId, isWrite) }
         return PullRequestEnvironmentFallbackResolver.resolveFallbackRef(
             ref = ref,
-            catalog = catalog.copy(projects = mayAnswer),
+            catalog = runtime.newTaskCatalogFlow.value,
+            mayAnswer = { runtime.pullRequestRouting.allows(ref.environmentId, it, isWrite) },
             prEnvironments = prEnvs,
             treatRequestedAsFailed = !online || !hasCwd,
         )?.takeIf { projectCwdOrNull(it.environmentId, it.projectId) != null } ?: ref
@@ -229,6 +228,9 @@ internal class LivePullRequestCoreCalls(
         }
         return prRpc(ref, method, { put("input", input) }, isWrite = true) { Unit }
     }
+
+    override fun mayMovePullRequest(fromEnvironmentId: String, toEnvironmentId: String): Boolean =
+        runtime.pullRequestRouting.allows(fromEnvironmentId, toEnvironmentId, isWrite = true)
 
     override suspend fun loadPullRequestEnvironments(): CoreValueResult<List<PullRequestEnvironment>> {
         hostState.awaitPermissions(runtime.workspaceFlow.value.hosts.map { it.id })

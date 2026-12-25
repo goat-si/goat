@@ -204,7 +204,8 @@ internal class PhoneAlertPoster(
         val preResolved = (frame.opt("resolvedDeepLink") as? String)?.let(GoatDeepLink::validateNotificationExplicitUrl)
         val uri = when {
             preResolved != null -> Uri.parse(preResolved).buildUpon().appendQueryParameter("eventId", event).build()
-            (legacy || normalizedThreadId == null) && bot != null && kind !in setOf("artifact", "pr", "pull_request", "pull-request") ->
+            // A GOAT 1 event names only a task, which is no chat. Any other names the thread that has to be opened.
+            (normalizedThreadId == null || legacy && frame.id("threadId") == null) && bot != null && kind !in setOf("artifact", "pr", "pull_request", "pull-request") ->
                 Uri.parse("$scheme://bot").buildUpon()
                     .appendQueryParameter("botId", bot)
                     .apply { realEnv?.let { appendQueryParameter("rosterEnvironmentId", it) } }
