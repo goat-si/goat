@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   ARTIFACT_IFRAME_PERMISSIONS_POLICY,
-  SANDBOX_EGRESS_LOCKDOWN_SNIPPET,
-  injectSandboxEgressLockdown,
-  neutralizeDeclarativeShadow,
   scheduleDoubleRafReveal,
   type AnimationFrameCallback,
 } from "./sandboxHardening.ts";
+import {
+  SANDBOX_EGRESS_LOCKDOWN_SNIPPET,
+  injectSandboxEgressLockdown,
+  neutralizeDeclarativeShadow,
+} from "./sandboxLockdown.ts";
 
 describe("sandboxHardening (@goat2/client)", () => {
   it("denies powerful hardware/network/clipboard features in ARTIFACT_IFRAME_PERMISSIONS_POLICY", () => {
@@ -114,7 +116,7 @@ describe("sandboxHardening (@goat2/client)", () => {
     const withDoctype = injectSandboxEgressLockdown("\n<!DOCTYPE html><html><body>hi</body></html>");
     expect(withDoctype.startsWith("\n<!DOCTYPE html><script>")).toBe(true);
     expect(withDoctype).toContain("__goatSandboxEgressLocked");
-    expect(withDoctype.endsWith("<html><body>hi</body></html>")).toBe(true);
+    expect(withDoctype.endsWith("<html><body>hi</body></html><!--'\">-->")).toBe(true);
     // An adversarial HTML comment mentioning the runtime marker MUST NOT bypass injection.
     const adversarial = "<!doctype html><!-- __goatSandboxEgressLocked --><script>evil()</script>";
     const hardened = injectSandboxEgressLockdown(adversarial);
@@ -122,7 +124,7 @@ describe("sandboxHardening (@goat2/client)", () => {
 
     const fragment = injectSandboxEgressLockdown("<p>hi</p>");
     expect(fragment.startsWith("<script>")).toBe(true);
-    expect(fragment.endsWith("<p>hi</p>")).toBe(true);
+    expect(fragment.endsWith("<p>hi</p><!--'\">-->")).toBe(true);
   });
 
   it("renames declarative shadow roots in the page text without changing its length or breaking scripts", () => {
@@ -132,7 +134,7 @@ describe("sandboxHardening (@goat2/client)", () => {
     expect(renamed.length).toBe(page.length);
     expect(neutralizeDeclarativeShadow(renamed)).toBe(renamed);
     expect(neutralizeDeclarativeShadow("<p>shadowroot</p>")).toBe("<p>shadowroot</p>");
-    expect(injectSandboxEgressLockdown(page).endsWith(renamed)).toBe(true);
+    expect(injectSandboxEgressLockdown(page).endsWith(renamed + "<!--'\">-->")).toBe(true);
   });
 
   it("carries the frame guard and can sit inside a script element", () => {

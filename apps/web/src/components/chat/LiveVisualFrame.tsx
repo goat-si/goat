@@ -58,7 +58,6 @@ import { getSharedWidgetViewportLru } from "../../timeline/widgetViewportLru";
 import { deferredOverlay } from "../../deferredDialog.ts";
 import { SaveAsArtifactButton } from "./SaveAsArtifactButton";
 import { SavedArtifactChip } from "./TurnArtifactCards";
-import { buildLiveVisualArtifactHtml } from "./liveVisualArtifact";
 import {
   LiveVisualDehydratedCard,
   LiveVisualErrorBanner,
@@ -122,8 +121,6 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
   if (shell === null || shell.key !== shellKey) {
     setShell(createLiveVisualShellState(initialTheme, compact));
   }
-  const shellUrl = shell?.url ?? null;
-  const shellHtml = shell?.html ?? null;
   const [containerEl, setContainerEl] = useState<HTMLDivElement | null>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const portRef = useRef<MessagePort | null>(null);
@@ -522,7 +519,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
                   threadRef={props.threadRef}
                   sourceKey={props.id}
                   title={displayTitle}
-                  load={() => buildLiveVisualArtifactHtml(props.html, displayTitle, theme)}
+                  load={async () => (await import("./liveVisualArtifact")).buildLiveVisualArtifactHtml(props.html, displayTitle, theme)}
                 />
               ) : null}
               <LiveVisualExpandButton onExpand={() => setExpanded(true)} />
@@ -536,7 +533,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
             <iframe
               key={`${props.id}:${compact ? "compact" : "default"}`}
               ref={frameRef}
-              {...(shellUrl !== null ? { src: shellUrl } : { srcDoc: shellHtml ?? undefined })}
+              src={shell?.url}
               title={displayTitle}
               // Opaque-origin sandbox: strictly NO allow-same-origin.
               sandbox="allow-scripts allow-forms"

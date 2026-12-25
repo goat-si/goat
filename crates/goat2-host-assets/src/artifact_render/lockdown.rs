@@ -9,7 +9,7 @@ use std::borrow::Cow;
 /// are idempotent.
 ///
 /// The file is a generated copy of `SANDBOX_EGRESS_LOCKDOWN_SNIPPET`
-/// (`packages/goat2-client/src/sandboxHardening.ts`, whose test compares them).
+/// (`packages/goat2-client/src/sandboxLockdown.ts`; a web test compares them).
 pub fn egress_lockdown_bootstrap() -> &'static str {
     concat!(
         "<script>",
@@ -21,7 +21,7 @@ pub fn egress_lockdown_bootstrap() -> &'static str {
 /// `html` with every `shadowrootmode` renamed to `shadowrootmodx` (same length, same case, still a
 /// valid identifier in a script). The parser then creates no declarative shadow root, which the
 /// frame guard could not see into when closed; the guard attaches the roots itself after parsing.
-/// The same rule as `neutralizeDeclarativeShadow` in `sandboxHardening.ts`.
+/// The same rule as `neutralizeDeclarativeShadow` in `sandboxLockdown.ts`.
 pub fn neutralize_declarative_shadow(html: &str) -> Cow<'_, str> {
     const NAME: &[u8] = b"shadowrootmode";
     let mut out = String::new();

@@ -1,11 +1,11 @@
 // C4 regression proof: author script in an offline sandbox cannot send WebRTC traffic from a child frame. Chromium applies
 // neither webrtc 'block' nor, for srcdoc and javascript: children, frame-src 'none', so the sandbox script
-// (packages/goat2-client/src/sandboxHardening.ts) has to keep child frames from running. Each vector tries one way to get a
+// (packages/goat2-client/src/sandboxLockdown.ts) has to keep child frames from running. Each vector tries one way to get a
 // frame with a fresh RTCPeerConnection and points it at a loopback UDP listener of its own (src/test/stunListenerCommands.ts).
 // It runs on every path that delivers author HTML: the hosted artifact shell, the live visual shell and the host's artifact
 // and html.render pages. Before the frame guard every vector in LEAKS sent packets; now every listener must stay at 0.
 import { GOAT_VIZ_PATCH_TYPE } from "@goat2/shared/htmlRender";
-import { neutralizeDeclarativeShadow } from "@goat2/client";
+import { neutralizeDeclarativeShadow } from "@goat2/client/sandbox-lockdown";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { commands } from "vitest/browser";
 import { ARTIFACT_SHELL_PATH, attachHostedDocument } from "./ArtifactFrame.tsx";
@@ -60,6 +60,16 @@ const DEFER =
   "var waiting=false;function LATER(step){waiting=true;" +
   // discipline-allow: test-fixed-sleep text of page script under test: it only needs a later task, nothing waits on the time
   "setTimeout(function(){try{step();}catch(e){outcome=String(e);}report();},50);}";
+
+/** A vector page: gets its listener's port and the marker its script has to report "ran" with. */
+type Page = (port: number, marker: string) => string;
+
+const say = (marker: string, outcome: string) => "parent.postMessage({marker:" + JSON.stringify(marker) + ",data:" + outcome + "},'*');";
+
+/** The vector reports from its own script, so one that throws fails the run instead of passing as "nothing sent". */
+const script = (port: number, marker: string, code: string) =>
+  "<script>var outcome='ran';function report(){" + say(marker, "outcome") + "}" + DEFER + prelude(port) +
+  "try{" + code.replaceAll("PORT", String(port)) + "}catch(e){outcome=String(e);}if(!waiting)report();" + END;
 
 /** Vectors written as script. They run on every surface unless they need document.write during parsing. */
 const SCRIPT_LEAKS: Readonly<Record<string, string>> = {
@@ -153,6 +163,38 @@ const WRITE_LEAKS: Readonly<Record<string, string>> = {
   "document.write after document.open": later("document.open();document.write('<body>'+I);document.close();"),
 };
 
+/**
+ * Page endings inside an unfinished tag. The hosted shell writes the page itself, so its parser stays open for a later write
+ * when the page replaces document.close, or when a custom element writes while the shell's own write still runs.
+ */
+const OPEN_ENDINGS: Readonly<Record<string, readonly [ending: string, rest: string]>> = {
+  "after the tag name": ["<div><template ", "M"],
+  "inside the tag name": ["<div><temp", "'late '+M"],
+  "inside the attribute name": ["<div><template shadowroot", "'mode'"],
+  "inside a double quote": ['<div><template a="', "'\" '+M"],
+  "inside a single quote": ["<div><template a='", "'\\' '+M"],
+};
+const OPEN_LEAKS: Readonly<Record<string, Page>> = Object.fromEntries(
+  Object.entries(OPEN_ENDINGS).flatMap(([name, [ending, rest]]): Array<[string, Page]> => {
+    // Written in two parts that split the attribute name, so the rename of each write sees only half of it.
+    const finish =
+      "var R=" + rest + "+'=closed>'+I+'</template></div>',at=R.indexOf('=')-1;document.write(R.slice(0,at));document.write(R.slice(at));";
+    return [
+      ["page ends " + name + ", close replaced", (port, marker) => script(port, marker, "document.close=function(){};" + later(finish)) + ending],
+      [
+        "page ends " + name + ", custom element writes",
+        (port, marker) =>
+          script(
+            port,
+            marker,
+            "waiting=true;customElements.define('x-end',class extends HTMLElement{connectedCallback(){" +
+              "try{" + finish + "}catch(e){outcome=String(e);}report();}});",
+          ) + "<x-end></x-end>" + ending,
+      ],
+    ];
+  }),
+);
+
 /** Vectors written as markup. The live visual removes this markup before it renders. */
 const MARKUP_LEAKS: Readonly<Record<string, (port: number) => string>> = {
   "parsed iframe": (port) => frameMarkup(port),
@@ -188,7 +230,7 @@ afterAll(async () => {
 let serial = 0;
 
 /** Shows an author page on one surface and resolves with the first {marker} message it posts. */
-async function show(surface: Surface, body: string, marker: string): Promise<unknown> {
+async function show(surface: Surface, body: string, marker: string, end = "</body></html>"): Promise<unknown> {
   const frame = document.createElement("iframe");
   frame.setAttribute("sandbox", SANDBOX);
   frames.push(frame);
@@ -208,7 +250,7 @@ async function show(surface: Surface, body: string, marker: string): Promise<unk
     }, { once: true });
   } else if (surface === "hosted") {
     frame.src = ARTIFACT_SHELL_PATH;
-    cleanups.push(attachHostedDocument(frame, Promise.resolve("<!doctype html><html><body>" + body + "</body></html>"), () => {}));
+    cleanups.push(attachHostedDocument(frame, Promise.resolve("<!doctype html><html><body>" + body + end), () => {}));
   } else {
     serial += 1;
     frame.src = await commands.serveSandboxHostPage(
@@ -216,7 +258,7 @@ async function show(surface: Surface, body: string, marker: string): Promise<unk
       "page-" + serial,
       surface,
       neutralizeDeclarativeShadow("<body><p>first part</p>"),
-      neutralizeDeclarativeShadow(body + "</body></html>"),
+      neutralizeDeclarativeShadow(body + end),
     );
   }
   document.body.append(frame);
@@ -227,17 +269,14 @@ const settle = () =>
   // discipline-allow: test-fixed-sleep proving that nothing is sent needs a fixed window; no child process and no deadline
   new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
 
-/** A vector page: gets its listener's port and the marker its script has to report "ran" with. */
-type Page = (port: number, marker: string) => string;
-
 /** Runs every page at once and returns vector -> packets, after every page has said that its script ran to the end. */
-async function packets(surface: Surface, vectors: Readonly<Record<string, Page>>): Promise<Record<string, number>> {
+async function packets(surface: Surface, vectors: Readonly<Record<string, Page>>, end?: string): Promise<Record<string, number>> {
   const names = Object.keys(vectors);
   const ports = await commands.openStunListeners(RUN, names.length);
   const outcomes = await Promise.all(
     names.map(async (name, index) => {
       const marker = surface + ":" + name;
-      const outcome = show(surface, vectors[name]?.(ports[index] ?? 0, marker) ?? "", marker);
+      const outcome = show(surface, vectors[name]?.(ports[index] ?? 0, marker) ?? "", marker, end);
       // discipline-allow: test-fixed-sleep names the vector that never reported instead of failing the whole test by timeout
       const silent = new Promise((resolve) => setTimeout(resolve, 15_000, "never reported"));
       return [name, await Promise.race([outcome, silent])];
@@ -249,18 +288,8 @@ async function packets(surface: Surface, vectors: Readonly<Record<string, Page>>
   return Object.fromEntries(names.map((name, index) => [name, counts[index] ?? -1]));
 }
 
-const say = (marker: string, outcome: string) => "parent.postMessage({marker:" + JSON.stringify(marker) + ",data:" + outcome + "},'*');";
-
-/** The vector reports from its own script, so one that throws fails the run instead of passing as "nothing sent". */
 const scripted = (vectors: Readonly<Record<string, string>>): Record<string, Page> =>
-  Object.fromEntries(
-    Object.entries(vectors).map(([name, code]) => [
-      name,
-      (port: number, marker: string) =>
-        "<script>var outcome='ran';function report(){" + say(marker, "outcome") + "}" + DEFER + prelude(port) +
-        "try{" + code.replaceAll("PORT", String(port)) + "}catch(e){outcome=String(e);}if(!waiting)report();" + END,
-    ]),
-  );
+  Object.fromEntries(Object.entries(vectors).map(([name, code]) => [name, (port, marker) => script(port, marker, code)]));
 
 const markup = (vectors: Readonly<Record<string, (port: number) => string>>): Record<string, Page> =>
   Object.fromEntries(
@@ -291,6 +320,12 @@ describe("child frames in the offline sandboxes cannot reach a STUN server", () 
       };
       expect(await packets(surface, vectors)).toEqual(none(vectors));
     });
+
+    if (surface !== "visual") {
+      it("sends nothing from a page that ends inside a tag: " + surface, { timeout: 30_000 }, async () => {
+        expect(await packets(surface, OPEN_LEAKS, "")).toEqual(none(OPEN_LEAKS));
+      });
+    }
 
     it("keeps the routes closed that the policy already covers: " + surface, { timeout: 30_000 }, async () => {
       const vectors = scripted(HELD);
@@ -329,11 +364,12 @@ describe("legitimate documents still render with the frame guard", () => {
       const page =
         "<div id=o><template shadowrootmode=open shadowrootdelegatesfocus shadowrootserializable><b>x</b></template></div>" +
         "<script>document.write('<template id=t><i>kept</i></template><p id=w class=\"s');document.write('mall\">text</p>');" +
-        "var code='<script>window.sum=1<2?7:0;</scr'+'ipt>';for(var i=0;i<code.length;i++)document.write(code[i]);" + END;
+        "var code='<script>window.sum=1<2?7:0;</scr'+'ipt>';for(var i=0;i<code.length;i++)document.write(code[i]);" +
+        "document.write('<p id=n>'+'<script>document.write(\\'in \\')</scr'+'ipt>'+'1 <');document.write(' 2</p>');" + END;
       const data =
-        "{focus:o.shadowRoot.delegatesFocus,serial:o.shadowRoot.serializable,cls:w.className,tpl:t.content.textContent,sum:window.sum}";
+        "{focus:o.shadowRoot.delegatesFocus,serial:o.shadowRoot.serializable,cls:w.className,tpl:t.content.textContent,sum:window.sum,nested:n.lastChild.data}";
       expect(await show(surface, page + report("options", data), "options")).toEqual({
-        focus: true, serial: true, cls: "small", tpl: "kept", sum: 7,
+        focus: true, serial: true, cls: "small", tpl: "kept", sum: 7, nested: "in 1 < 2",
       });
     });
 

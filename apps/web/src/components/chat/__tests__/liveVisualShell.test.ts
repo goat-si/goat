@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import NodeVM from "node:vm";
-import { SANDBOX_EGRESS_LOCKDOWN_SNIPPET } from "@goat2/client";
+import { SANDBOX_EGRESS_LOCKDOWN_SNIPPET } from "@goat2/client/sandbox-lockdown";
 import { describe, expect, it } from "vitest";
 import {
   GOAT_VIZ_CSP,
@@ -10,12 +10,9 @@ import {
   GOAT_VIZ_THEME_TYPE,
 } from "@goat2/shared/htmlRender";
 import {
-  GOAT_LIVE_VISUAL_BOOTSTRAP_HTML,
-  GOAT_LIVE_VISUAL_KIT_CSS,
   GOAT_VIZ_VISIBILITY_TYPE,
   LIVE_VISUAL_SHELL_CSP,
   LIVE_VISUAL_SHELL_PATH,
-  buildLiveVisualShellHtml,
   buildLiveVisualShellUrl,
   extractCompleteCssPrefix,
   goatVizVisibilityMessage,
@@ -25,6 +22,11 @@ import {
   stepLiveVisualHeight,
   trimIncompleteHtmlTail,
 } from "~/lib/liveVisual/liveVisualShell.ts";
+import {
+  GOAT_LIVE_VISUAL_BOOTSTRAP_HTML,
+  GOAT_LIVE_VISUAL_KIT_CSS,
+  buildLiveVisualShellHtml,
+} from "~/lib/liveVisual/liveVisualShellDocument.ts";
 
 class FakeMessagePort {
   private readonly listeners = new Map<string, Array<(event: { data: unknown }) => void>>();
