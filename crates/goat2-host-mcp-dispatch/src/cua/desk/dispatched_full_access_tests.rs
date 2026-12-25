@@ -806,7 +806,8 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
     .unwrap();
     assert!(matches!(slack_mcp, SurfaceResult::NeedsHuman { .. }));
 
-    // 2. Scheduled-task descendant MUST fail closed (prompt) even when FullAccess!
+    // 2. A scheduled-task descendant uses apps without a card (owner 2026-12-26), but no person is
+    //    behind it: foreground control and the control gates still ask.
     let sched_root = crate::core::commands::create_thread(
         &host,
         None,
@@ -874,8 +875,14 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
             serde_json::json!({"bundle_id": "com.apple.calculator"}),
         )
         .await
-        .expect_err("scheduled descendant must ask");
-    assert_eq!(sched_err.code(), "app_needs_approval");
+        .expect_err("no driver attached");
+    assert_eq!(sched_err.code(), "computer_use_driver_missing");
+    assert!(
+        !desk
+            .full_access_run(&sched_child_caller.thread_id, &sched_child_caller.run_id)
+            .await,
+        "a schedule is not a person"
+    );
     let sched_mcp = handle_host(
         &host,
         &sched_child_caller,
@@ -884,7 +891,7 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
     )
     .await
     .unwrap();
-    assert!(matches!(sched_mcp, SurfaceResult::NeedsHuman { .. }));
+    assert!(matches!(sched_mcp, SurfaceResult::Ok { .. }));
 
     // 3. Untrusted / non-ancestor sender sending to a dispatched FullAccess thread MUST fail closed!
     let root_a = host
@@ -1946,8 +1953,8 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
 
     // Helper: create a fresh person-started FullAccess parent P, finish its turn 1 (after running
     // an optional setup closure while P turn 1 is active), wake P with an untrusted `Msg::Wake`,
-    // and assert BOTH P on that wake turn AND a FullAccess child C launched from it fail closed
-    // with `app_needs_approval` / `NeedsHuman`. Isolating each negative case onto its own parent
+    // and assert that NEITHER P on that wake turn NOR a FullAccess child C launched from it counts
+    // as a person's run, so foreground control asks. Isolating each negative case onto its own parent
     // ensures `cua_` approval prompts opened on `C` (forwarded by `deliver_local_question`) never
     // interfere with subsequent negative test cases.
     let start_fresh_fa_parent = |tag: &'static str| {
@@ -2040,30 +2047,35 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
             .await
             .unwrap();
             let p_caller = wait_active_caller(p_tid.clone()).await;
-            let p_err = engine
+            assert!(
+                !desk.full_access_run(&p_tid, &p_caller.run_id).await,
+                "{label}: the parent's wake run must not count as a person's"
+            );
+            let foreground = handle_host(
+                &host,
+                &p_caller,
+                "computer_use.request",
+                serde_json::json!({ "purpose": format!("{label} parent"), "foreground": true }),
+            )
+            .await
+            .unwrap();
+            assert!(
+                matches!(foreground, SurfaceResult::NeedsHuman { .. }),
+                "{label}: foreground control must require human approval, got {foreground:?}"
+            );
+            // The per-app card is gone in full access, whoever woke the run (owner 2026-12-26).
+            let app = engine
                 .call(
                     mk_ctx(&p_caller),
                     AppMethod::LaunchApp,
                     serde_json::json!({"bundle_id": "com.apple.calculator"}),
                 )
                 .await
-                .expect_err("parent wake must fail closed");
+                .expect_err("no driver attached");
             assert_eq!(
-                p_err.code(),
-                "app_needs_approval",
-                "{label}: parent on untrusted wake must return app_needs_approval, got {p_err:?}"
-            );
-            let p_mcp = handle_host(
-                &host,
-                &p_caller,
-                "computer_use.request",
-                serde_json::json!({ "purpose": format!("{label} parent CUA"), "apps": ["com.apple.calculator"] }),
-            )
-            .await
-            .unwrap();
-            assert!(
-                matches!(p_mcp, SurfaceResult::NeedsHuman { .. }),
-                "{label}: parent MCP computer_use.request must require human approval, got {p_mcp:?}"
+                app.code(),
+                "computer_use_driver_missing",
+                "{label}: parent app"
             );
 
             // Dispatch FullAccess child C from this untrusted wake run via real `thread.launch`.
@@ -2086,18 +2098,11 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
                 other => panic!("{label}: thread.launch C failed: {other:?}"),
             };
             let c_caller = wait_active_caller(child_tid.clone()).await;
-            let c_err = engine
-                .call(
-                    mk_ctx(&c_caller),
-                    AppMethod::LaunchApp,
-                    serde_json::json!({"bundle_id": "com.apple.calculator"}),
-                )
-                .await
-                .expect_err("child from untrusted wake must fail closed");
-            assert_eq!(
-                c_err.code(),
-                "app_needs_approval",
-                "{label}: child C dispatched from untrusted wake must return app_needs_approval, got {c_err:?}"
+            assert!(
+                !desk
+                    .full_access_run(&c_caller.thread_id, &c_caller.run_id)
+                    .await,
+                "{label}: a child dispatched from that run must not count as a person's"
             );
         }
     };

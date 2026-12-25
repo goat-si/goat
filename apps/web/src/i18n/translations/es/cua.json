@@ -1,6 +1,7 @@
 {
   "cua.approvalDock.allowOnce": "Permitir una vez",
   "cua.approvalDock.alwaysAllow": "Permitir siempre",
+  "cua.approvalDock.appDetail": "GOAT quiere leer y controlar {app} en esta conversación. Permitir una vez vale solo para esta ejecución; permitir siempre, hasta que lo revoques.",
   "cua.approvalDock.bringToFrontSubcopy": "Trae la ventana al frente para que el agente pueda continuar",
   "cua.approvalDock.deny": "Denegar",
   "cua.approvalDock.foregroundSubcopy": "Puede traer la ventana al frente y mover el cursor mientras actúa",

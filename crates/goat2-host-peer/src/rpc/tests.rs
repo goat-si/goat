@@ -197,6 +197,41 @@ fn launch_thread_personal_origin_is_optional_false_by_default_and_advertised() {
     );
 }
 
+/// `insideOrigin` follows the same rule: sent only when true, false when absent (an older peer's
+/// launch keeps the per-app computer use card), and advertised for the sender to check.
+#[test]
+fn launch_thread_inside_origin_is_optional_false_by_default_and_advertised() {
+    let frame = |inside: Option<Value>| {
+        let mut body = json!({"op":"launch_thread", "callerThreadId":"thr_a",
+                "callerRuntimeMode":"full-access", "correlationId":"corr", "workKind":"task",
+                "title":"Work"});
+        if let Some(inside) = inside {
+            body["insideOrigin"] = inside;
+        }
+        serde_json::from_value::<PeerRpcRequest>(json!({"reqId":"r", "body": body}))
+    };
+    for (sent, read) in [
+        (None, false),
+        (Some(json!(false)), false),
+        (Some(json!(true)), true),
+    ] {
+        let request = frame(sent).unwrap();
+        let PeerRpcBody::LaunchThread { inside_origin, .. } = &request.body else {
+            panic!("expected launch_thread");
+        };
+        assert_eq!(*inside_origin, read);
+        let written = serde_json::to_value(&request).unwrap()["body"]
+            .get("insideOrigin")
+            .cloned();
+        assert_eq!(written, read.then(|| json!(true)));
+    }
+    assert!(frame(Some(json!("yes"))).is_err());
+    assert!(
+        crate::peer::MESH_CAPABILITIES
+            .contains(&crate::peer::MESH_CAP_REMOTE_DISPATCH_INSIDE_ORIGIN)
+    );
+}
+
 /// S1 reply wait: `wait_thread` round-trips with the reply arguments, refuses unknown fields,
 /// and is advertised under its own capability (older peers never receive it).
 #[test]

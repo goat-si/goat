@@ -12,7 +12,16 @@ impl crate::cua::live_frames::LiveControlProvider for EngineLiveControlProvider 
         let plan_mode = engine.desk.plan_mode(&watch.thread_id).await;
         let run_active = engine.desk.run_active(&watch.thread_id).await
             && engine.activity_handle().is_thread_active(&watch.thread_id);
-        let full_access_run = match engine.desk.active_run_full_access(&watch.thread_id).await {
+        let target = engine.resolve_live_target(watch);
+        let candidate_key = target
+            .as_ref()
+            .map(|t| app_key(t.bundle_id.as_deref().unwrap_or(&t.app_id)));
+        let live_app = candidate_key.as_deref().unwrap_or_default();
+        let full_access_run = match engine
+            .desk
+            .active_run_full_access_app(&watch.thread_id, live_app)
+            .await
+        {
             Some(allowed) => allowed,
             None => {
                 engine.desk.full_access(&watch.thread_id).await
@@ -25,10 +34,6 @@ impl crate::cua::live_frames::LiveControlProvider for EngineLiveControlProvider 
                         .unwrap_or(false)
             }
         };
-        let target = engine.resolve_live_target(watch);
-        let candidate_key = target
-            .as_ref()
-            .map(|t| app_key(t.bundle_id.as_deref().unwrap_or(&t.app_id)));
         let target_denied = candidate_key.as_deref().is_some_and(|key| {
             engine
                 .live_denied
@@ -212,7 +217,11 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 "Permission for this app was revoked or denied.",
             ));
         }
-        let full_access_run = match engine.desk.active_run_full_access(thread_id).await {
+        let full_access_run = match engine
+            .desk
+            .active_run_full_access_app(thread_id, &candidate_key)
+            .await
+        {
             Some(allowed) => allowed,
             None => {
                 engine.desk.full_access(thread_id).await
@@ -441,7 +450,11 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
             .get(thread_id)
             .is_some_and(|apps| apps.contains(&target.app_key));
         if !explicitly_approved {
-            let active_allowed = match engine.desk.active_run_full_access(thread_id).await {
+            let active_allowed = match engine
+                .desk
+                .active_run_full_access_app(thread_id, &target.app_key)
+                .await
+            {
                 Some(allowed) => allowed,
                 None => {
                     engine.desk.full_access(thread_id).await

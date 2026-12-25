@@ -169,6 +169,7 @@ pub async fn open_peer_rpc(
         supports_session_caps: has(MESH_CAP_REMOTE_DISPATCH_SESSION_CAPS),
         supports_bot_work_kind: has(crate::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND),
         supports_personal_origin: has(crate::peer::MESH_CAP_REMOTE_DISPATCH_PERSONAL_ORIGIN),
+        supports_inside_origin: has(crate::peer::MESH_CAP_REMOTE_DISPATCH_INSIDE_ORIGIN),
         supports_brain_fence: has(crate::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE),
         brain: BrainStamp::Unstamped,
         supports_interaction_mode: has(MESH_CAP_REMOTE_DISPATCH_INTERACTION),

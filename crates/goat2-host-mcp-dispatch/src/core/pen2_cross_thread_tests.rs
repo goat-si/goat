@@ -224,6 +224,7 @@ pub(super) fn create_remote_launched(
                     created_at: "2026-12-14T00:00:00Z".into(),
                     completion_seq: None,
                     personal_origin,
+                    inside_origin: false,
                 },
             );
     }
