@@ -138,94 +138,101 @@ the same scope for message fields, send buttons and the Open/Save panel. Only th
 
 ## Decisions
 
-Revised after audit round 1 (FAIL, 6 P1, all confirmed in the source). Finding numbers are in brackets.
+Revised after audit round 2 (FAIL, 3 P1, all confirmed in the source). Round 1 found 6 P1 in the first version. The
+plan is smaller now: the driver proves what only it can see, and the host stops getting in its way.
 
-1. **Panel-aware Return (H1) [P2-7, P2-8].** Applies in a chat app with strict input guards on, to a bare Return
-   without a target or on that same field. The host addresses it to the path field and drops the `send: true` need
-   (approved by the coordinator) only if all of this holds:
+1. **Panel-aware Return (H1).** In a chat app with strict input guards on, a bare Return without a target, or on the
+   path field itself, is addressed to that field and needs no `send: true` (approved by the coordinator) when all of
+   this holds:
    - the bound window's latest read is whole and current: same driver generation, not partial, rows not carried, no
-     input to the process and no person input since;
-   - exactly one element has the structured identifier `PathTextField`, is a native text field, sits under exactly
-     one `AXSheet` or `GoToWindow`, and has no web area above it. An identifier found only in tree text never counts;
+     input to the process since, and no physical input since. Physical input is read as the time since the last
+     hardware event (`human_input.rs` already reads it on macOS). Unknown means no;
+   - exactly one structured element has the identifier `PathTextField` and is a native text field;
+   - following `parent_index` from it, the NEAREST sheet is Go to Folder (`GoToWindow`). Outer sheets, such as the
+     Save or Open panel around it, are expected. A web area anywhere above it, a broken chain or a sheet that the
+     driver did not list means no. Tree text is never used;
    - the call is not part of a batch.
 
-   Typing the path makes the read outdated, so the agent must observe before Return. The refusal says so. This Return
-   is sent in the background only: it never escalates to foreground and is never re-sent by stale-element recovery.
-   Everything else keeps both chat refusals.
-2. **Proof that a sheet closed (H2) [P1-2, P1-3, P2-11].** Expected for Return, Escape and the panel's own buttons on
-   an element under a sheet. The host first resolves the sheet's window: one `get_window_state` of the app's focused
-   sheet window that answers `sheet_of_window_id` equal to the bound window. After the input, `list_windows` for that
-   pid must be complete (`enumeration_complete`), no longer hold the sheet's id and still hold the bound window, with
-   no person input in between. Rows and `elements_complete` are never used as proof.
-   - This runs for `unverifiable`, `partial` and `suspected_noop`. For these inputs `confirm_by_tree` is skipped,
-     because it accepts any change.
-   - Only sheets of the app's own process can be proven. For a panel-service sheet the driver does not name the
-     window, so the verdict stays `unverifiable` until the driver patch D5.
-   - A batch step keeps the driver's own verdict.
-3. **`bring_to_front` behind a sheet (H3) [P1-4, P2-12].** Confirmed for a sheet of the app's own process when the
-   driver says `process_activated: true` and one read of `focused_window_id` answers `sheet_of_window_id` equal to the
-   bound window. `front_in_process_on_display` may be false then. A panel-service sheet stays unproven until D2, but
-   the answer changes: it says the app came forward and a panel holds focus, names the panel as the next target, and
-   lets the cell read again. No lease is granted without proof.
-4. **Screen lanes (H4) [P1-5, P1-6, P2-9, P2-10].**
-   - One lane each for desktop apps, browser tabs and phones. A phone surface driven through a Mac window counts as
-     desktop. Screen and code cells both take a surface's lane at their first input there and keep it to the end.
-   - Reads take no lane. `phone_emergency_stop`, `phone_release_control`, `phone_release_hid` and `end_foreground`
-     take none either, so stopping and letting go never wait.
-   - Each lane has a counter that rises when a holder that sent input ends. A cell remembers the counter at each read
-     of a target. If it has risen when the cell takes the lane, an input that relies on that read (an element, a point
-     or key focus) answers `stale_reference` with nothing sent.
-   - The wait for a lane is at most 10 s and never past the cell's time. Then the input answers `screen_busy`,
-     retryable, nothing sent. Two cells that want each other's lane end the same way. The wait for one of the four
-     cell slots gets the same limit for screen cells, answered before any code runs.
-   - Accepted cost: an input that waits longer than 10 s today, and then works, now has to be retried.
-5. **Waits are reported [P2-13].** The reply carries `timing` in ms (slot, child start, lane, run, finish), which adds
-   up to the total. The stored cell gets one optional field, the waiting time, through the contract and its sanitizer.
-   Clients that do not know it ignore it. `note_cell_shown` waits at most 1 s.
-6. **No host resend after an unproven Return.** Unchanged, and now also the rule for the driver (D1).
-7. **Guidance that fits the open panel (H5) [P2-13].** As before for `window_not_key`, the chat refusals and
-   `unreadable_panel_folder`, in the refusal texts, the `xpc-sheets-dialogs` playbook (its step 3 included) and
-   `errors.md`, which also gets `screen_busy`. Panel guidance is given on macOS only.
-8. **No host bypass of `save_panel_restricted`.** Unchanged.
-9. **Read the driver's real activation proof (H6).** A `bring_to_front` reply without `effect` is `confirmed` only with
-   `status: "activated"`, `activated: true` and a `bring_to_front_*_verified` code. An explicit `effect` still wins.
-   This grants leases that were never granted before, which is why decision 1 is background-only.
+   Typing makes the read outdated, so the agent observes before Return, and the refusal says so. The key is sent in the
+   background only, never escalated and never re-sent by stale-element recovery. The logic sits outside `send_policy`.
+2. **A closed sheet is confirmed by the driver, not by the host (H2).** The driver patch confirms it for clicks and
+   keys, panel-service sheets included. The host passes `effect: "confirmed"` through today, so it adds no proof of its
+   own. Until the pin bump these answers stay `unverifiable`, and their next step says to observe the sheet.
+3. **`bring_to_front` behind a panel no longer halts the cell (H3).** When the driver accepted the request but could
+   not verify the window (`request_accepted: true`, a `*_unverified` code), the answer is `partial` with the effect
+   started, no possible commit, and no halt. It never says that nothing was sent. If `focused_window_id` is another
+   window, the answer names it and says a sheet or dialog may hold focus. No lease is granted. `confirmed` with an open
+   sheet comes with the driver patch.
+4. **Screen lanes (H4).**
+   - One lane each for desktop apps, browser tabs and phones, for screen and code cells alike. A cell takes a lane at
+     its first input on that surface and keeps it to the end.
+   - Reads take no lane. `phone_emergency_stop`, `phone_release_control`, `phone_release_hid` and `end_foreground` take
+     none either.
+   - The wait is at most 10 s and never past the cell's time. Then the input answers `screen_busy`, retryable, nothing
+     sent. Crossed lanes end the same way. A screen cell waits at most 10 s for one of the four cell slots, then
+     answers `screen_busy` before any code runs.
+   - Accepted costs: an input, or a cell in a full slot queue, that waits longer than 10 s today and then works has to
+     be retried. A Simulator reached both as an app and as a phone, or a browser reached both as an app and as a tab,
+     sits in two lanes. The app lease and the phone's control lease still apply.
+5. **Another thread's input makes an app read old (audit P1-3, P2-6).** The engine keeps, per process, which thread
+   sent the last input and a rising number. Each bound window remembers the number at its last read. An input that
+   relies on that read (an element, a point or a key) answers `stale_reference` with nothing sent when ANOTHER thread
+   sent input to that process since. The same thread's own inputs, in this cell or an earlier one, never trigger it.
+   Tabs and phones need no such rule: a tab belongs to one thread, and a phone has a control lease.
+6. **Waits are reported.** The reply carries `timing` in ms (slot, child start, lane, run, finish), which adds up to
+   the total. The stored cell gets one optional field, the waiting time, through the contract and its sanitizer.
+   `note_cell_shown` waits at most 1 s.
+7. **No resend after an unproven Return,** in the host or the driver.
+8. **Guidance that fits the open panel (H5),** for `window_not_key`, both chat refusals and every save-panel
+   sub-reason, in the refusal texts, the `xpc-sheets-dialogs` playbook and `errors.md`, which also gets `screen_busy`.
+   Panel guidance is macOS only. No hint to expand the sheet until the new driver is pinned: the current one refuses it.
+9. **No host bypass of `save_panel_restricted`.**
+10. **Read the driver's real activation proof (H6).** A `bring_to_front` reply without `effect` is `confirmed` only with
+    `status: "activated"`, `activated: true` and a `bring_to_front_*_verified` code. An explicit `effect` still wins.
+11. **Open in a chat app's Open panel needs `send: true`** (approved 2026-12-26). New restriction: today
+    `is_send_button` (`guards.rs:473`) matches only send and submit words. It covers the confirm button of an Open panel
+    by click or key, not Save panels, Cancel or navigation. A panel that cannot be told apart counts as Open.
+12. **Driver reads get a ceiling:** 8 s for lists, 15 s for window reads, never past the cell's time, so a hung read
+    does not hold the engine lock until the cell ends. Hardening, not the cause of the reported cells.
+
+Not adopted, with the coordinator's approval: changes to `finish_cell_windows` (no production caller) and
+`CALL_TIMEOUT` (not used by engine calls), `verify: true` by default, `list_tabs` retries. Splitting the engine lock is
+a possible follow-up.
 
 ## Driver patches to coordinate (`goat-cu-src`)
 
-The coordinator owns these, with a pin bump after the host PR lands. The host PR does not change the pin, and host code
-that reads new driver fields lands with that bump.
+The driver lane owns these, with a pin bump after the host PR lands. The host PR does not change the pin.
 
-- D1 [P1-1]: after an `AXConfirm` without effect on Go to Folder, try one more Accessibility action bound to an element
-  of that same sheet, such as `AXPress` on its own default button. Never post a second key: the check before key-down
-  does not bind when the panel process handles the key, so a late first confirm lets the queued Return press Open.
-- D2: report which window the focused sheet is attached to, for panel-service sheets and nested Go to Folder too, and
-  do not require the bound window to be the front window of its process while such a sheet is open.
-- D3: for an Open panel, check the selected item's own file URL when the folder is not exposed, with the same rules,
-  and still refuse when that is unreadable. Give an unreadable file name field its own category.
-- D4: answer with the attached sheet's window id and a panel-specific code when that sheet holds focus.
-- D5: name the sheet's process id, window id and parent window id in every click and key reply on an attached sheet,
-  also when the result is `unverifiable`.
+- D1: after an `AXConfirm` without effect on Go to Folder, one more Accessibility action bound to an element of that
+  same sheet. Never a second key.
+- D2: `bring_to_front` succeeds with an attached sheet in focus, panel-service and nested sheets included, names that
+  sheet, and carries `effect: "confirmed"`.
+- D3: resolve the panel's folder reliably, or check the file URLs of ALL selected items, again right before the press.
+  Still refuse when unreadable. Give an unreadable file name field its own category.
+- D4: a panel-specific code with the sheet's window id when that sheet holds focus.
+- D5: confirm a closed sheet for clicks and keys, without a person's input in between, and name the sheet's process,
+  window and parent window in the reply.
 
 ## Test plan (each fails first on the baseline)
 
-Fake drivers copy the pinned driver's real replies: `elements_complete: false`, no `effect` on `bring_to_front`, no
-sheet parent in `list_windows`. A lane holder proves that it holds the lane before any limit is armed. Time runs on the
-paused test clock, without fixed sleeps.
+Fake drivers copy the pinned driver's real replies: `elements_complete: false`, no `effect` on `bring_to_front`. A lane
+holder proves that it holds the lane before any limit is armed. Time runs on the paused test clock, without fixed sleeps.
 
-- Return: admitted with the full proof; refused for each missing condition of decision 1, in a batch, and on the
-  Open/Save panel; never foreground, never re-sent. Existing chat guard tests pass unchanged.
-- Sheet closed: confirmed for an own-process sheet; not for an open sheet, an unrelated row change on
-  `suspected_noop`, an incomplete listing, a closed parent, person input, a changed generation or a panel-service sheet.
-- `bring_to_front`: the real verified reply is confirmed and grants the lease; partial, failed, contradictory and
-  explicit `unverifiable` replies do not; own-process sheet confirmed; panel-service sheet, foreign sheet and failed
-  read not, and the cell can read again.
-- Lanes: a read-only cell and a cell on another surface finish while a lane is held; an input on the held surface
-  answers `screen_busy` at 10 s with nothing sent; a click from a read made before another cell's input is
-  `stale_reference`; inputs on one surface never overlap, code cells included; crossed lanes both end; stop, emergency
-  stop and the four release calls never wait; a full slot queue ends at its limit.
-- Timing: the stages add up to the total; the contract round-trips and drops bad values.
-- Guidance: each code with and without a panel in the latest read, and off macOS.
+- Return: admitted for Window > Open sheet > Go to Folder > field; refused for each missing condition, physical input or
+  unknown idle time included, in a batch and on the Open panel; never foreground, never re-sent. The existing chat guard
+  tests pass unchanged.
+- `bring_to_front`: the real verified reply is confirmed and grants the lease; an accepted but unverified one is
+  `partial`, the next input in the cell runs, and no lease is granted; a request the driver did not accept stays refused.
+- A driver `confirmed` for a closed sheet reaches the cell as `confirmed` for click and key.
+- Lanes: a read-only cell and a cell on another surface finish while a lane is held; an input on the held surface answers
+  `screen_busy` at 10 s with nothing sent; inputs on one surface never overlap, code cells included; crossed lanes both
+  end; stop, emergency stop and the four release calls never wait; a full slot queue ends at its limit.
+- Old reads: another thread's input to the same process makes the next click `stale_reference`; the same thread's input
+  in an earlier cell, and another thread's input to another process, do not.
+- Timing: the stages add up; the contract round-trips and drops bad values.
+- Open panel guard: click and key on Open refused without the flag and sent with it; Save, Cancel and other apps not
+  affected.
+- Guidance: each code with and without a panel in the latest read, and off macOS. Read ceilings: a hung list ends at 8 s.
 
 ## Active Branches/SHAs
 
