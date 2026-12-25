@@ -1,10 +1,10 @@
 //! Outer relay or direct WebSocket link: the socket writer and control state, the relay and direct dials,
 //! and the failback relay probe.
 
+use crate::liveness::{LinkStats, LinkTiming, Liveness, Pinger, Watchdog};
 use crate::pen::wire::{
-    INBOUND_SILENCE_WATCHDOG, MAX_RELAY_MESSAGE, PING_INTERVAL, POST_CONFIRM_RECV_QUEUE_BYTES,
-    PRE_CONFIRM_RECV_QUEUE_BYTES, RelayAckTracker, close_code, effective_relay_close_code,
-    websocket_url,
+    MAX_RELAY_MESSAGE, POST_CONFIRM_RECV_QUEUE_BYTES, PRE_CONFIRM_RECV_QUEUE_BYTES,
+    RelayAckTracker, close_code, effective_relay_close_code, websocket_url,
 };
 use crate::svc::tunnel_v2::{RelayConn, RelayQueueLimit, RelayRecv, WriteGate};
 use futures_util::{SinkExt, StreamExt};
@@ -12,6 +12,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -31,13 +32,9 @@ use super::{
 // relayserver.go room.onText resets the 90s idle deadline only for text
 // "ping". Even a busy binary stream must ping. Align all links on one
 // monotonic grid and skip missed ticks after a suspended phone wakes.
-pub(super) fn outer_ping_interval(anchor: tokio::time::Instant) -> tokio::time::Interval {
-    let elapsed = tokio::time::Instant::now().saturating_duration_since(anchor);
-    let periods = elapsed.as_secs() / PING_INTERVAL.as_secs() + 1;
-    let next = anchor + Duration::from_secs(periods * PING_INTERVAL.as_secs());
-    let mut tick = tokio::time::interval_at(next, PING_INTERVAL);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    tick
+fn ping_grid() -> tokio::time::Instant {
+    static GRID: std::sync::OnceLock<tokio::time::Instant> = std::sync::OnceLock::new();
+    *GRID.get_or_init(tokio::time::Instant::now)
 }
 
 pub struct OuterLink {
@@ -55,6 +52,7 @@ pub struct OuterLink {
     /// and deadline, read by the socket writer right before a flushed write).
     pub(super) dial_gate: Option<WriteGate>,
     pub(super) is_direct: bool,
+    pub(super) stats: Option<Arc<LinkStats>>,
 }
 
 pub(super) enum LinkRx {
@@ -93,6 +91,11 @@ impl OuterLink {
         self.is_direct
     }
 
+    /// Measurements of the socket below: the phone to the relay, or to the node on a direct path.
+    pub fn stats(&self) -> Option<Arc<LinkStats>> {
+        self.stats.clone()
+    }
+
     pub(super) fn raise_queue_cap(&self) {
         self.queue_cap
             .store(POST_CONFIRM_RECV_QUEUE_BYTES, Ordering::Release);
@@ -107,6 +110,7 @@ impl OuterLink {
     /// A flushed send returns once the session message was written to the relay socket. Dropping the link closes the
     /// session (1000).
     pub(crate) fn from_relay_conn(conn: RelayConn) -> OuterLink {
+        let stats = conn.stats();
         let (conn, recv) = conn.split();
         let relay_limit = recv.queue_limit();
         let (tx, mut out_rx) = mpsc::channel::<OuterWrite>(128);
@@ -176,6 +180,7 @@ impl OuterLink {
             relay_limit: Some(relay_limit),
             dial_gate: None,
             is_direct: false,
+            stats,
         }
     }
 
@@ -302,11 +307,38 @@ pub(super) async fn dial_outer_ws(
     dial_outer_ws_with_write_timeout(url, is_direct, connector, OUTER_WRITE_TIMEOUT).await
 }
 
+/// [dial_outer_ws] for a direct candidate that gives up when `too_late` resolves before its TCP connection is up. After that
+/// the dial keeps the race's own deadline.
+pub(super) async fn dial_direct_ws(
+    url: &str,
+    connector: Connector,
+    too_late: impl Future<Output = ()>,
+) -> Result<OuterLink, PenClientError> {
+    dial_outer_ws_inner(url, true, connector, OUTER_WRITE_TIMEOUT, too_late).await
+}
+
 pub(super) async fn dial_outer_ws_with_write_timeout(
     url: &str,
     is_direct: bool,
     connector: Connector,
     write_timeout: Duration,
+) -> Result<OuterLink, PenClientError> {
+    dial_outer_ws_inner(
+        url,
+        is_direct,
+        connector,
+        write_timeout,
+        std::future::pending(),
+    )
+    .await
+}
+
+async fn dial_outer_ws_inner(
+    url: &str,
+    is_direct: bool,
+    connector: Connector,
+    write_timeout: Duration,
+    too_late: impl Future<Output = ()>,
 ) -> Result<OuterLink, PenClientError> {
     let req = url
         .into_client_request()
@@ -332,11 +364,24 @@ pub(super) async fn dial_outer_ws_with_write_timeout(
             .map_err(|e| PenClientError::Transport(format!("url parse: {e}")))?;
         let port = parsed.port().unwrap_or(80);
         // A direct candidate is already validated. Never send it through name resolution.
-        let tcp = match parsed.host() {
-            Some(url::Host::Ipv4(ip)) => TcpStream::connect(SocketAddr::new(ip.into(), port)).await,
-            Some(url::Host::Ipv6(ip)) => TcpStream::connect(SocketAddr::new(ip.into(), port)).await,
-            Some(url::Host::Domain(host)) if !is_direct => TcpStream::connect((host, port)).await,
-            _ => return Err(PenClientError::Transport("missing literal address".into())),
+        let connect = async {
+            match parsed.host() {
+                Some(url::Host::Ipv4(ip)) => {
+                    TcpStream::connect(SocketAddr::new(ip.into(), port)).await
+                }
+                Some(url::Host::Ipv6(ip)) => {
+                    TcpStream::connect(SocketAddr::new(ip.into(), port)).await
+                }
+                Some(url::Host::Domain(host)) if !is_direct => {
+                    TcpStream::connect((host, port)).await
+                }
+                _ => Err(std::io::Error::other("missing literal address")),
+            }
+        };
+        let tcp = tokio::select! {
+            biased;
+            tcp = connect => tcp,
+            () = too_late => return Err(PenClientError::Timeout),
         }
         .map_err(|e| PenClientError::Transport(format!("tcp connect failed: {e}")))?;
         let _ = tcp.set_nodelay(true);
@@ -347,6 +392,35 @@ pub(super) async fn dial_outer_ws_with_write_timeout(
         stream
     };
 
+    Ok(start_outer_link(
+        ws,
+        is_direct,
+        write_timeout,
+        &Liveness::process(),
+        ping_grid(),
+    ))
+}
+
+/// Runs an upgraded socket: its writer and its reader.
+pub(super) fn start_outer_link<S>(
+    ws: WebSocketStream<S>,
+    is_direct: bool,
+    write_timeout: Duration,
+    liveness: &Liveness,
+    grid: tokio::time::Instant,
+) -> OuterLink
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let stats = LinkStats::new();
+    let mut pinger = Pinger::new(
+        liveness,
+        LinkTiming::default(),
+        Some(grid),
+        Arc::clone(&stats),
+    );
+    let mut watchdog = Watchdog::new(liveness, LinkTiming::default(), Arc::clone(&stats));
+    let (stats_w, stats_r) = (Arc::clone(&stats), Arc::clone(&stats));
     let (mut sink, mut stream) = ws.split();
     let (in_tx, in_rx) = mpsc::channel::<Result<Vec<u8>, PenClientError>>(256);
     let (out_tx, mut out_rx) = mpsc::channel::<OuterWrite>(128);
@@ -370,8 +444,6 @@ pub(super) async fn dial_outer_ws_with_write_timeout(
     // frames, and close frames, bounding every socket write by `write_timeout` so a stalled/wedged
     // peer trips `4408` and tears down the reader immediately instead of wedging outbound queues.
     workers.spawn(async move {
-        static GRID: std::sync::OnceLock<tokio::time::Instant> = std::sync::OnceLock::new();
-        let mut ping_tick = outer_ping_interval(*GRID.get_or_init(tokio::time::Instant::now));
         let record_fail = |err: PenClientError| {
             let code = err.close_code().unwrap_or(close_code::ABNORMAL);
             let _ =
@@ -418,7 +490,7 @@ pub(super) async fn dial_outer_ws_with_write_timeout(
                         }
                     }
                 }
-                _ = ping_tick.tick() => {
+                () = pinger.due() => {
                     if let Err(err) = send_outer_ws_frame(
                         &mut sink,
                         WsMessage::Text("ping".into()),
@@ -427,6 +499,7 @@ pub(super) async fn dial_outer_ws_with_write_timeout(
                         record_fail(err);
                         return;
                     }
+                    pinger.written();
                 }
                 cmd = out_rx.recv() => {
                     match cmd {
@@ -438,12 +511,14 @@ pub(super) async fn dial_outer_ws_with_write_timeout(
                             {
                                 continue;
                             }
+                            let bytes = data.len();
                             match send_outer_ws_frame(
                                 &mut sink,
                                 WsMessage::Binary(data.into()),
                                 write_timeout,
                             ).await {
                                 Ok(()) => {
+                                    stats_w.wrote(bytes);
                                     if let Some(tx) = ack {
                                         let _ = tx.send(Ok(()));
                                     }
@@ -474,7 +549,7 @@ pub(super) async fn dial_outer_ws_with_write_timeout(
         }
     });
 
-    // Reader task: enforces 60s inbound silence watchdog, handles `ping`/`pong`, emits coalesced
+    // Reader task: ends a link that no longer answers ([Watchdog]), handles `ping`/`pong`, emits coalesced
     // cumulative `a:<bytes>` every 64 KiB, enforces 1 MiB -> 16 MiB receive queue cap (`4408`
     // overflow), and exits immediately if the writer trips a write timeout or transport error.
     workers.spawn(async move {
@@ -486,11 +561,12 @@ pub(super) async fn dial_outer_ws_with_write_timeout(
                     let _ = in_tx.send(Err(err)).await;
                     break;
                 }
-                msg = tokio::time::timeout(INBOUND_SILENCE_WATCHDOG, stream.next()) => msg,
+                msg = stream.next() => Some(msg),
+                () = watchdog.expired() => None,
             };
             let item = match next_msg {
-                Ok(Some(res)) => res,
-                Ok(None) => {
+                Some(Some(res)) => res,
+                Some(None) => {
                     let _ = in_tx
                         .send(Err(PenClientError::Closed {
                             code: close_code::ABNORMAL,
@@ -499,13 +575,16 @@ pub(super) async fn dial_outer_ws_with_write_timeout(
                         .await;
                     break;
                 }
-                Err(_) => {
+                None => {
                     let _ = reader_close_tx.send(Some(close_code::TIMEOUT));
                     let _ = in_tx.send(Err(PenClientError::Timeout)).await;
                     break;
                 }
             };
 
+            if item.is_ok() {
+                stats_r.received();
+            }
             match item {
                 Ok(WsMessage::Binary(bytes)) => {
                     let len = bytes.len();
@@ -547,7 +626,9 @@ pub(super) async fn dial_outer_ws_with_write_timeout(
                             .pong_text = true;
                         ctrl.notify.notify_one();
                     }
-                    // `pong` and `a:<n>` are control messages and reset the inbound watchdog.
+                    if txt == "pong" {
+                        watchdog.on_pong();
+                    }
                 }
                 Ok(WsMessage::Ping(p)) => {
                     ctrl.state.lock().unwrap_or_else(|e| e.into_inner()).ws_pong = Some(p);
@@ -584,7 +665,7 @@ pub(super) async fn dial_outer_ws_with_write_timeout(
         }
     });
 
-    Ok(OuterLink {
+    OuterLink {
         _workers: workers,
         rx: LinkRx::Ws(in_rx),
         tx: out_tx,
@@ -594,7 +675,8 @@ pub(super) async fn dial_outer_ws_with_write_timeout(
         relay_limit: None,
         dial_gate: None,
         is_direct,
-    })
+        stats: Some(stats),
+    }
 }
 
 /// The URL a failback probe opens: the relay's client socket for `node_id` on the control channel

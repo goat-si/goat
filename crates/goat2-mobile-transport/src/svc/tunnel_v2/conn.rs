@@ -140,6 +140,14 @@ impl RelayConn {
         matches!(self, Self::Tunnel(_))
     }
 
+    /// Measurements of the socket that carries this session (shared by all sessions of a tunnel).
+    pub(crate) fn stats(&self) -> Option<Arc<crate::liveness::LinkStats>> {
+        match self {
+            Self::Tunnel(s) => s.sock.link.get().map(|l| Arc::clone(&l.stats)),
+            Self::Socket(s) => Some(Arc::clone(&s.link.stats)),
+        }
+    }
+
     /// Sends one session message.
     pub async fn send(&self, payload: Vec<u8>) -> Result<(), TunnelError> {
         match self {
