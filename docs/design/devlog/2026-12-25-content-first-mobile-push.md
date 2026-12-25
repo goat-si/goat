@@ -83,8 +83,9 @@ Content (Slice 2)
 14. The host sends the event type in `detail` and the phone words it. Failure reasons use the existing account classifier plus exit and
    transport patterns. An unknown reason sends its first readable sentence.
 15. With previews hidden on the host it sends no title, subtitle or text, only the kind and `detail`.
-16. Routines ring on failure, also when the run never started (the first time in a row, since retries follow within minutes), and on success only under "important updates". A stopped or cancelled run
-   does not ring. The doorbell records the runs that rang, so a run rings once however many firings share it and whoever joined it.
+16. Routines ring on failure, also when the run never started, and on success only under "important updates". Retries of a start failure follow
+   within minutes, so one is silent when the firing before it never started either and nothing succeeded since. A run that started and
+   was then stopped or cut off by a restart told nobody, so it does not silence the next failure. A stopped or cancelled run does not ring. The doorbell records the runs that rang, so a run rings once however many firings share it and whoever joined it.
    Archived and snoozed threads stay silent. A failure without any thread has nowhere to lead and stays in the routine's history.
    A stall rings once per notice of the watchdog. Results of child threads stay silent and their requests ring, with their id and text.
 17. `SealedPushPayload` stays `v: 1` with the two new members. No shipped app can receive a sealed push yet.
@@ -144,6 +145,10 @@ Independent review (two reviewers, round 1 on 57f17d78b1, round 2 on 93bf5c7ce2)
 | P1: Android's pop-up offered Approve beside a cut request | Buttons need a request that fits its one line |
 | P1: an Android summary could outlive its last alert | One lock for all changes, which knows what was just posted or cancelled |
 | P1 (round 2): marking an external job read failed on older machines | The new member is left out |
+| P1 (final review of the fixes): a routine that stops starting could stay silent for good | Only a retry of a failure the phone told is silent |
+
+The final review also led to three smaller fixes: a team routine that failed after a finished step rings, and on Android neither a
+quick reply nor a late clear can remove a newer alert of the same conversation.
 
 Final round: PENDING_ROUND
 
@@ -154,6 +159,7 @@ PENDING_PROOFS
 - Slice 0: no shipped app can receive a real push until the owner supplies the Apple and Firebase credentials.
 - No phone was paired for this. The build Mac has neither the Rust iOS targets nor the Android NDK, so the captures are
   headless renders from the head. The real lock screen, pop-up and sound need a look on both phones, on Android 16 too.
+- A routine that failed to start by hand, or while its thread was snoozed, silences the next automatic start failure.
 - A read and a new reply within the same moment: the reply's live copy can be cleared unread (dismiss.rs, read).
 - A push whose answer from the relay timed out may still arrive after its thread was read.
 - Retries check who may be alerted again, but not quiet hours.

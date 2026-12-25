@@ -13,6 +13,9 @@ use goat2_contracts::{
     ThreadKind, UserNotified,
 };
 
+use goat2_host_kit::push::sign::PushKind;
+use goat2_host_ports::push::doorbell::Doorbell;
+
 use crate::api::WsHost;
 use crate::core::{Host, HostOptions};
 use crate::engine::fake::{FakeEngine, FakeScript};
@@ -783,6 +786,115 @@ async fn a_failed_run_retries_with_backoff_unless_its_schedule_or_timing_changed
         Some(at + 2 * DAY),
         "set_task_timing during the run wins"
     );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_routine_that_cannot_start_after_a_restart_cut_it_off_rings_once() {
+    let (_dir, host, fake) = open_host(false).await;
+    let thread = start_user_thread(&host, "gate-breaks").await;
+    let rings = Arc::new(std::sync::Mutex::new(Vec::new()));
+    assert!(
+        host.set_doorbell(Doorbell::recording(rings.clone()))
+            .is_ok()
+    );
+    let failures = || {
+        let rings = rings.lock().unwrap();
+        rings
+            .iter()
+            .filter(|kind| **kind == PushKind::TurnFailed)
+            .count()
+    };
+    let t0 = utc(2026, 12, 1, 0, 0);
+    let (now, clock) = clock_at(t0);
+    let svc = ScheduledTaskService::in_memory(Some(clock)).unwrap();
+    let schedule = StoredSchedule::Interval {
+        every_ms: DAY as u64,
+    };
+    let id = svc
+        .create_task(request(schedule, Some(thread.as_str())))
+        .unwrap()
+        .scheduled_task_id;
+    let mut at = t0 + DAY;
+    now.store(at, Ordering::SeqCst);
+    assert_eq!(svc.fire_due_for_test(&host, at).await, 1);
+    wait_turn(&fake, &thread).await;
+    svc.store()
+        .lock()
+        .unwrap()
+        .settle_stale_running(at)
+        .unwrap();
+    assert_eq!(failures(), 0, "the run that was cut off told nobody");
+
+    svc.update_task(UpdateTaskRequest {
+        id: id.clone(),
+        gate_script: Some(Some("goat-no-such-command".to_owned())),
+        ..Default::default()
+    })
+    .unwrap();
+    for name in ["the first failure rings", "its retry does not"] {
+        at = svc.get_task(&id).unwrap().unwrap().next_run_at_ms.unwrap();
+        now.store(at, Ordering::SeqCst);
+        assert_eq!(svc.fire_due_for_test(&host, at).await, 1);
+        let last = svc.get_task(&id).unwrap().unwrap().last_run.unwrap();
+        assert_eq!(last.dispatch_status, "gate_failed");
+        assert_eq!(failures(), 1, "{name}");
+    }
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_team_routine_that_failed_halfway_rings_and_is_not_started_again() {
+    let (_dir, host, _fake) = open_host(true).await;
+    let thread = start_user_thread(&host, "team-halfway").await;
+    let rings = Arc::new(std::sync::Mutex::new(Vec::new()));
+    assert!(
+        host.set_doorbell(Doorbell::recording(rings.clone()))
+            .is_ok()
+    );
+    let t0 = utc(2026, 12, 1, 0, 0);
+    let (now, clock) = clock_at(t0);
+    let svc = ScheduledTaskService::in_memory(Some(clock)).unwrap();
+    let schedule = StoredSchedule::Interval {
+        every_ms: DAY as u64,
+    };
+    let mut create = request(schedule, Some(thread.as_str()));
+    create.prompt = format!(
+        "goat-team-routine/v1\n{}",
+        serde_json::json!({
+            "id": "halfway", "name": "Halfway",
+            "schedule": { "type": "interval", "everyMs": DAY },
+            "steps": [
+                { "id": "first", "prompt": "Say hello" },
+                { "id": "second", "prompt": "Never runs", "dependsOn": ["first"], "gateScript": "goat-no-such-command" },
+            ],
+        })
+    );
+    let id = svc.create_task(create).unwrap().scheduled_task_id;
+    let at = t0 + DAY;
+    now.store(at, Ordering::SeqCst);
+    assert_eq!(svc.fire_due_for_test(&host, at).await, 1);
+    let task = svc.get_task(&id).unwrap().unwrap();
+    assert_eq!(
+        task.last_run_status,
+        LastRunStatus::Failed,
+        "{:?}",
+        task.last_run_error
+    );
+    assert_eq!(
+        task.next_run_at_ms,
+        Some(at + DAY),
+        "the finished step is not repeated early"
+    );
+    let rings = rings.lock().unwrap();
+    assert_eq!(
+        rings
+            .iter()
+            .filter(|kind| **kind == PushKind::TurnFailed)
+            .count(),
+        1
+    );
+    drop(rings);
     host.shutdown().await;
 }
 

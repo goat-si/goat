@@ -6,7 +6,6 @@ import android.content.Context
 import android.graphics.Paint
 import android.os.Build
 import android.os.SystemClock
-import android.service.notification.StatusBarNotification
 import android.util.TypedValue
 import java.text.BreakIterator
 import si.goat.mobile.R
@@ -195,8 +194,13 @@ internal object PhoneAlertGroups {
     private const val SETTLED_MS = 5_000L
     private const val POSTING_MS = 1_000L
 
+    /** The event an alert was posted for. Its tag names the conversation, so a newer alert has the same tag. */
+    const val EVENT = "goat.event"
+
     /** What was posted (or cancelled, null) a moment ago, by tag. */
-    private val recent = HashMap<String, Pair<Notification?, Long>>()
+    private class Recent(val notification: Notification?, val id: Int, val at: Long)
+
+    private val recent = HashMap<String, Recent>()
 
     fun of(isRequest: Boolean): String = if (isRequest) ASKS else UPDATES
 
@@ -207,7 +211,7 @@ internal object PhoneAlertGroups {
     fun post(context: Context, tag: String, id: Int, notification: Notification) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         manager.notify(tag, id, notification)
-        remember(tag, notification)
+        remember(tag, id, notification)
         refresh(context, manager)
     }
 
@@ -216,23 +220,46 @@ internal object PhoneAlertGroups {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         for ((tag, id) in alerts) {
             manager.cancel(tag, id)
-            tag?.let { remember(it, null) }
+            tag?.let { remember(it, id, null) }
         }
         if (alerts.isNotEmpty()) refresh(context, manager)
     }
 
+    /** Asks about what was posted last under each tag, also when Android still lists the alert before it. */
     @Synchronized
-    fun cancelIf(context: Context, covered: (StatusBarNotification) -> Boolean) {
+    fun cancelIf(context: Context, covered: (Notification) -> Boolean) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        cancel(context, manager.activeNotifications.filter(covered).map { it.tag to it.id })
+        val listed = manager.activeNotifications.filter { it.tag !in recent }.map { Triple(it.tag, it.id, it.notification) }
+        val posted = recent.mapNotNull { (tag, last) -> last.notification?.let { Triple(tag, last.id, it) } }
+        cancel(context, (listed + posted).filter { covered(it.third) }.map { it.first to it.second })
+    }
+
+    /** Takes away the alert a button was pressed on, unless a newer one has taken its place. */
+    @Synchronized
+    fun cancelAnswered(context: Context, tag: String?, id: Int, event: String?) {
+        if (!isReplaced(context, tag, event)) cancel(context, listOf(tag to id))
+    }
+
+    /** Puts [notification] in the place of the alert a button was pressed on, or beside a newer one. */
+    @Synchronized
+    fun postFailure(context: Context, tag: String, id: Int, event: String?, notification: Notification) =
+        post(context, if (isReplaced(context, tag, event)) "$tag#failed" else tag, id, notification)
+
+    private fun isReplaced(context: Context, tag: String?, event: String?): Boolean {
+        if (tag == null || event == null) return false
+        val last = recent[tag]
+        val shown = if (last != null) last.notification else {
+            context.getSystemService(NotificationManager::class.java)?.activeNotifications?.firstOrNull { it.tag == tag }?.notification
+        }
+        return shown?.extras?.getString(EVENT)?.let { it != event } ?: false
     }
 
     internal fun forgetForTests() = recent.clear()
 
-    private fun remember(tag: String, notification: Notification?) {
+    private fun remember(tag: String, id: Int, notification: Notification?) {
         val now = SystemClock.elapsedRealtime()
-        recent.values.removeAll { now - it.second !in 0..SETTLED_MS }
-        recent[tag] = notification to now
+        recent.values.removeAll { now - it.at !in 0..SETTLED_MS }
+        recent[tag] = Recent(notification, id, now)
     }
 
     /** The alerts that are shown, or will be once Android has caught up. */
@@ -241,8 +268,8 @@ internal object PhoneAlertGroups {
         // One that is not listed after a second was swiped away. Before that a summary too many is mended by the next
         // change, while removing one would take its alerts with it.
         val now = SystemClock.elapsedRealtime()
-        val posted = recent.filterValues { it.first != null && now - it.second < POSTING_MS }.mapValues { it.value.first!! }
-        return (listed + posted).filterKeys { tag -> recent[tag]?.let { it.first != null } ?: true }
+        val posted = recent.filterValues { it.notification != null && now - it.at < POSTING_MS }.mapValues { it.value.notification!! }
+        return (listed + posted).filterKeys { tag -> recent[tag]?.let { it.notification != null } ?: true }
     }
 
     /** Brings the summaries in line with the alerts that are left. */

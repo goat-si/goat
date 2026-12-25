@@ -86,7 +86,7 @@ internal class PhoneAlertPoster(
         if (dismissAction == RustNotificationActionKind.IGNORE) return
         val last = frame.optInt("threadOpenAsks", -1) == 0
         PhoneAlertGroups.cancelIf(context) { alert ->
-            val data = alert.notification.extras
+            val data = alert.extras
             if (data.getString("goat.host") != host || data.getString("goat.thread") != thread) return@cancelIf false
             val ask = data.getBoolean("goat.ask")
             when (frame.opt("reason")) {
@@ -293,6 +293,7 @@ internal class PhoneAlertPoster(
             .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(hidden)
             .setContentIntent(tap).setAutoCancel(true).setGroup(PhoneAlertGroups.of(alert.isRequest))
             .addExtras(android.os.Bundle().apply {
+                putString(PhoneAlertGroups.EVENT, key)
                 putString("goat.host", env)
                 putString("goat.thread", thread)
                 putString("goat.request", request)
@@ -310,6 +311,7 @@ internal class PhoneAlertPoster(
                 actions = if (whole) alert.actions else emptyList(),
                 notificationTag = tag,
                 notificationId = 0,
+                event = key,
             )) {
                 notification.addAction(action)
             }

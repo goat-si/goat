@@ -55,6 +55,7 @@ object NotificationQuickActionBuilder {
         actions: List<PhoneAlertAction>,
         notificationTag: String?,
         notificationId: Int = 0,
+        event: String? = null,
     ): List<Notification.Action> {
         val env = validOpaqueId(environmentId) ?: return emptyList()
         val tid = validOpaqueId(threadId) ?: return emptyList()
@@ -78,7 +79,7 @@ object NotificationQuickActionBuilder {
             val pending = PendingIntent.getBroadcast(
                 context,
                 notificationPendingIntentRequestCode("$keyBase:$suffix", tid, req),
-                buildReceiverIntent(context, name, env, tid, req, kind, notificationTag, notificationId),
+                buildReceiverIntent(context, name, env, tid, req, kind, notificationTag, notificationId, event),
                 mutability or PendingIntent.FLAG_UPDATE_CURRENT,
             )
             val text = context.getString(label)
@@ -101,6 +102,7 @@ object NotificationQuickActionBuilder {
         alertKind: String,
         notificationTag: String?,
         notificationId: Int,
+        event: String?,
     ): Intent = Intent(action, null, context, NotificationReplyActionReceiver::class.java).apply {
         `package` = context.packageName
         putExtra(NotificationReplyActionReceiver.EXTRA_ENVIRONMENT_ID, environmentId)
@@ -109,6 +111,7 @@ object NotificationQuickActionBuilder {
         putExtra(NotificationReplyActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
         requestId?.let { putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_ID, it) }
         notificationTag?.let { putExtra(NotificationReplyActionReceiver.EXTRA_NOTIFICATION_TAG, it) }
+        event?.let { putExtra(NotificationReplyActionReceiver.EXTRA_EVENT, it) }
     }
 }
 
@@ -129,6 +132,7 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
         val alertKind = intent.getStringExtra(EXTRA_ALERT_KIND)?.trim()?.lowercase().orEmpty()
         val notificationTag = intent.getStringExtra(EXTRA_NOTIFICATION_TAG)?.takeIf { it.isNotBlank() }
         val notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, 0)
+        val event = intent.getStringExtra(EXTRA_EVENT)
 
         val replyText: String? = if (action == ACTION_DIRECT_REPLY) {
             val rawReply = extractRemoteInputText(intent)
@@ -139,7 +143,7 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
         }
 
         val client = resolveClient(context) ?: run {
-            postFailureRecoveryNotification(context, envId, threadId, requestId, notificationTag, notificationId)
+            postFailureRecoveryNotification(context, envId, threadId, requestId, notificationTag, notificationId, event)
             return
         }
         val rawThreadId = RustWave2WireAndFindAdapter.unwrapThreadId(threadId, envId)
@@ -160,7 +164,7 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
                 }.getOrElse { CoreActionResult.Unavailable("Could not send response.") }
             }
             if (result == CoreActionResult.Accepted || result is CoreActionResult.QueuedOffline) {
-                cancelHandledNotification(context, notificationTag, notificationId)
+                cancelHandledNotification(context, notificationTag, notificationId, event)
                 val affectsNeedsYouBadge = alertKind == "needs_you" || requestId != null
                 if (affectsNeedsYouBadge) {
                     val liveCount = client.workspace.value.needsYouCount
@@ -173,7 +177,7 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
                 }
             } else {
                 // Clear SystemUI's RemoteInput spinner cleanly on rejection, timeout, or transport failure.
-                postFailureRecoveryNotification(context, envId, rawThreadId, requestId, notificationTag, notificationId)
+                postFailureRecoveryNotification(context, envId, rawThreadId, requestId, notificationTag, notificationId, event)
             }
         }
 
@@ -246,10 +250,10 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
         return cleaned.take(MAX_DIRECT_REPLY_CHARS)
     }
 
-    private fun cancelHandledNotification(context: Context, tag: String?, id: Int) {
+    private fun cancelHandledNotification(context: Context, tag: String?, id: Int, event: String?) {
         if (tag.isNullOrBlank() && id == 0) return
         runCatching {
-            PhoneAlertGroups.cancel(context, listOf(tag to id))
+            PhoneAlertGroups.cancelAnswered(context, tag, id, event)
         }
     }
 
@@ -260,13 +264,14 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
         requestId: String?,
         tag: String?,
         id: Int,
+        event: String?,
     ) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         if (tag.isNullOrBlank() && id == 0) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            cancelHandledNotification(context, tag, id)
+            cancelHandledNotification(context, tag, id, event)
             return
         }
         val tapUri = Uri.parse("${BuildConfig.APP_SCHEME}://threads").buildUpon()
@@ -303,8 +308,8 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
             .setContentIntent(tapPi)
             .setAutoCancel(true)
             .build()
-        runCatching { if (tag == null) manager.notify(null, id, notification) else PhoneAlertGroups.post(context, tag, id, notification) }
-            .onFailure { cancelHandledNotification(context, tag, id) }
+        runCatching { if (tag == null) manager.notify(null, id, notification) else PhoneAlertGroups.postFailure(context, tag, id, event, notification) }
+            .onFailure { cancelHandledNotification(context, tag, id, event) }
     }
 
     private fun resolveClient(context: Context): GoatCoreClient? {
@@ -325,6 +330,7 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
         const val EXTRA_NOTIFICATION_TAG: String = "goat.extra.notification_tag"
         const val EXTRA_NOTIFICATION_ID: String = "goat.extra.notification_id"
         const val EXTRA_ALERT_KIND: String = "goat.extra.alert_kind"
+        const val EXTRA_EVENT: String = "goat.extra.event"
 
         private const val MAX_DIRECT_REPLY_CHARS: Int = 16_384
         private const val DISPATCH_TIMEOUT_MS: Long = 10_000L

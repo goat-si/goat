@@ -43,6 +43,7 @@ import si.goat.mobile.core.auth.NotificationPrivacyMode
 import si.goat.mobile.core.push.NotificationQuickActionBuilder
 import si.goat.mobile.core.push.NotificationReplyActionReceiver
 import si.goat.mobile.core.push.PhoneAlertAction
+import si.goat.mobile.core.push.PhoneAlertGroups
 import si.goat.mobile.core.push.PhoneAlertPoster
 import si.goat.mobile.features.threads.NullableGuard
 import si.goat.mobile.core.transport.PenChannel
@@ -80,6 +81,7 @@ class WaveParityAndroid2Test {
         ThreadShareComposerBridge.clear()
         NotificationReplyActionReceiver.clearTestOverrides()
         NotificationBadgeSynchronizer.resetForTests(context)
+        PhoneAlertGroups.forgetForTests()
     }
 
     @After
@@ -488,12 +490,12 @@ class WaveParityAndroid2Test {
         val manager = context.getSystemService(NotificationManager::class.java)!!
         // Fail-closed on API 34 when POST_NOTIFICATIONS is not granted.
         postApproval("req-approve-1", "Secret deployment command")
-        assertTrue(manager.phoneAlerts().isEmpty())
+        assertTrue(manager.activeNotifications.isEmpty())
 
         shadowOf(context as Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         postApproval("req-approve-1", "Run deployment script?")
         NotificationBadgeSynchronizer.sync(context, 3)
-        assertEquals(1, manager.phoneAlerts().size)
+        assertEquals(1, manager.activeNotifications.size)
         val postedNotification = manager.phoneAlerts().single().notification
         assertEquals(Notification.VISIBILITY_PRIVATE, postedNotification.visibility)
         assertFalse(postedNotification.publicVersion.extras.toString().contains("Run deployment script?"))
@@ -518,7 +520,7 @@ class WaveParityAndroid2Test {
         assertEquals("thr-9", approveParams.getString("threadId"))
         assertEquals("req-approve-1", approveParams.getString("requestId"))
         assertEquals("accept", approveParams.getString("outcome"))
-        assertTrue("Notification should be cancelled after quick approve", manager.phoneAlerts().isEmpty())
+        assertTrue("Notification should be cancelled after quick approve", manager.activeNotifications.isEmpty())
 
         // 2. Quick Deny -> resolve_request outcome=decline
         val denyIntent = Intent(NotificationReplyActionReceiver.ACTION_QUICK_DENY).apply {

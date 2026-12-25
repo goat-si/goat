@@ -2,8 +2,11 @@ package si.goat.mobile
 
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.RemoteInput
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
+import android.os.Bundle
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -21,9 +24,11 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.core.auth.NotificationPrivacyMode
+import si.goat.mobile.core.push.NotificationReplyActionReceiver
 import si.goat.mobile.core.push.PhoneAlertAction
 import si.goat.mobile.core.push.PhoneAlertBurst
 import si.goat.mobile.core.push.PhoneAlertFacts
@@ -176,6 +181,34 @@ class PhoneAlertPresentationTest {
         last.forEach { (tag, notification) -> manager.notify(tag, 0, notification) }
         post("ask", kind = "needs_you", request = "r")
         assertNull("nothing is said again about what was cancelled", summary())
+    }
+
+    /** The tag names the conversation, so what is done to an older alert must not reach the newer one. */
+    @Test fun whatEndsAnOlderAlertLeavesTheNewerOne() {
+        post("1", body = "first")
+        val old = manager.phoneAlerts().single()
+        val reply = Intent(shadowOf(old.notification.actions.single().actionIntent).savedIntent)
+        post("2", body = "second")
+
+        PhoneAlertGroups.cancelAnswered(context, old.tag, 0, "env/1")
+        assertEquals("env/2", manager.phoneAlerts().single().alertEvent)
+
+        // This application has no client, so the reply fails.
+        RemoteInput.addResultsToIntent(
+            arrayOf(RemoteInput.Builder(NotificationReplyActionReceiver.KEY_DIRECT_REPLY_TEXT).build()), reply,
+            Bundle().apply { putCharSequence(NotificationReplyActionReceiver.KEY_DIRECT_REPLY_TEXT, "Yes") },
+        )
+        NotificationReplyActionReceiver().onReceive(context, reply)
+        assertEquals("the notice stands beside the newer alert", 2, manager.phoneAlerts().size)
+        assertEquals("second", manager.phoneAlerts().single { it.tag == old.tag }.notification.text(Notification.EXTRA_TEXT))
+
+        // Android still lists the first one when a clear for it comes.
+        manager.notify(old.tag, 0, old.notification)
+        PhoneAlertGroups.cancelIf(context) { it.extras.getString(PhoneAlertGroups.EVENT) == "env/1" }
+        assertTrue(manager.phoneAlerts().any { it.tag == old.tag })
+
+        PhoneAlertGroups.cancelAnswered(context, old.tag, 0, "env/2")
+        assertFalse(manager.phoneAlerts().any { it.tag == old.tag })
     }
 
     @Test fun theNewestResultOfAConversationWinsAndRequestsNeverReplaceEachOther() {

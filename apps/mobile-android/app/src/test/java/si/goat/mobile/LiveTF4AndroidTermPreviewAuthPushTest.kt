@@ -25,6 +25,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -45,6 +46,7 @@ import si.goat.mobile.core.auth.MobileOAuthContract
 import si.goat.mobile.core.auth.NotificationPrivacyMode
 import si.goat.mobile.core.auth.OAuthCallbackClient
 import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.push.PhoneAlertGroups
 import si.goat.mobile.core.push.PhoneAlertPoster
 import si.goat.mobile.core.push.PushRegistrationClient
 import si.goat.mobile.features.devtools.TerminalStatus
@@ -123,6 +125,9 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
     }
 
     // ---- 1. Terminal Live WS, VT100/PTY Parity & ThreadsTerminalClient ----
+
+    @Before
+    fun forgetEarlierAlerts() = PhoneAlertGroups.forgetForTests()
 
     @Test
     fun liveAndCutoverGatedClientsImplementThreadsTerminalClientAndLoadTerminals() = runTest {
@@ -1059,7 +1064,7 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             "sock-1",
             """{"type":"phone_alert","eventId":"ev-push-1","threadId":"t-1","kind":"bot_reply","preview":"Hi","viaPush":true}""",
         )
-        assertTrue("viaPush=true alert must be suppressed while FCM push is registered", manager.phoneAlerts().isEmpty())
+        assertTrue("viaPush=true alert must be suppressed while FCM push is registered", manager.activeNotifications.isEmpty())
 
         // Unregister FCM token via PenPairingService.unregisterPushDevice: local WS alert resumes
         assertEquals(CoreActionResult.Accepted, live.unregisterFcmPushToken())
@@ -1070,7 +1075,7 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             "sock-1",
             """{"type":"phone_alert","eventId":"ev-push-2","threadId":"t-1","kind":"bot_reply","preview":"Fallback","viaPush":true}""",
         )
-        assertEquals(1, manager.phoneAlerts().size)
+        assertEquals(1, manager.activeNotifications.size)
 
         // notification_dismissed updates badgeCount (needsYouCount) and clears unread/needsAttention
         bridge.emitInboundFrame(

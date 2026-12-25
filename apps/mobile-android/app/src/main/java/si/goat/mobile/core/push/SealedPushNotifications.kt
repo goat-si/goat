@@ -67,7 +67,7 @@ internal object SealedPushNotifications {
      */
     fun clear(context: Context, cleared: SealedPushPayload, clear: SealedPushMark, pairedAs: String) {
         PhoneAlertGroups.cancelIf(context) { active ->
-            val extras = active.notification.extras
+            val extras = active.extras
             val host = extras.getString("goat.host")?.let { if (it == pairedAs) cleared.environmentId else it }
             val thread = extras.getString("goat.thread")
             val alert = SealedPushMark.from(extras)
@@ -79,7 +79,7 @@ internal object SealedPushNotifications {
             val later = if (alert.kid == clear.kid && alert.sequence != null && clear.sequence != null) {
                 alert.sequence > clear.sequence
             } else {
-                active.notification.`when` > cleared.tsMs
+                active.`when` > cleared.tsMs
             }
             covered && !later
         }
