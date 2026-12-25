@@ -5,10 +5,12 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.copyWhileShared
 import si.goat.mobile.core.ffi.DirectCoreUtilityUniFfi
+import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntimeSocketLifecycle
@@ -22,7 +24,7 @@ internal class LiveHostLinkCheck(
     private val rt: LiveGoatCoreClientRuntime,
     private val forgetPaths: () -> Unit = {
         DirectCoreUtilityUniFfi.penForgetPaths()
-        DirectCoreUtilityUniFfi.penRetireTunnels()
+        retireOldPenTunnels()
     },
 ) {
     private val runningLock = Any()
@@ -103,7 +105,10 @@ internal class LiveHostLinkCheck(
         if (current != null && current != dead) return@synchronized
         if (current != null) {
             rt.fastRecovery.onSilent(id)
-            LiveGoatCoreClientRuntimeSocketLifecycle.teardownForRedial(rt, id, "link_check_timeout")
+            LiveGoatCoreClientRuntimeSocketLifecycle.teardownForRedial(rt, id, "link_check_timeout", keepsSecond = true)
+            if (rt.hasPendingSocket(id) && rt.activeEnvironmentId == id) {
+                rt.workspaceFlow.update { it.copy(connectionState = CoreConnectionState.Connecting(rt.hostLookup(id)?.label ?: id)) }
+            }
         }
         val dialedAt = rt.pendingSocketOpenedAtMs[id]
         if (dialedAt != null && rt.hasPendingSocket(id) && rt.clockMs() - dialedAt < FRESH_DIAL_MS) return@synchronized

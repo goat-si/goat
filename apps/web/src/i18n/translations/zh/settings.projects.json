@@ -195,6 +195,7 @@
   "settings.projects.removeTitle": "移除项目",
   "settings.projects.renameFailed": "重命名项目失败",
   "settings.projects.reset": "重置",
+  "settings.projects.retry": "重试",
   "settings.projects.saveFolder": "保存文件夹",
   "settings.projects.scriptIcon.build": "构建",
   "settings.projects.scriptIcon.configure": "配置",

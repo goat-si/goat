@@ -72,6 +72,11 @@ pub enum TurnItemBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         options: Option<Vec<ApprovalOption>>,
+        /// `prompt` and `reason` are the whole action the person is asked about: nothing else would run or be
+        /// allowed. Only then may a surface that shows just this text approve it. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        exact: bool,
     },
     FileChange {
         file_name: String,

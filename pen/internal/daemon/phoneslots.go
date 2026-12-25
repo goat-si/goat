@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"time"
+
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
@@ -28,9 +30,13 @@ type phoneSlot struct {
 	peer string
 	// owner is the registered client session holding the slot (set by registerClient), nil until then.
 	owner *live
-	// over marks a slot taken past phoneSlotsPerKey because the key roamed (reservePhoneOrRoamLocked); its handshake's
-	// confirmation closes one older session of the key before the session is served (roamPhone).
+	// over marks a slot taken past a cap because the key roamed (reservePhoneOrRoamLocked); its handshake's
+	// confirmation closes one other session of the key before the session is served (roamPhone).
 	over bool
+	// heir is the over-cap slot that takes this one's place when it is released (set when roamPhone claims the session).
+	heir *phoneSlot
+	// replaces is the slot this over-cap one is the heir of.
+	replaces *phoneSlot
 }
 
 // phoneCounts are the slots held, by configured relay, by initiator key and in total.
@@ -62,40 +68,75 @@ func (b *serviceBook) reservePhoneLocked(conn relay.Conn, key string) (*phoneSlo
 	return b.takePhoneLocked(&phoneSlot{relay: relayURL, peer: peer, key: key}), true
 }
 
-// reservePhoneOrRoamLocked is reservePhoneLocked for a listed client's handshake, which may also take one slot past
-// phoneSlotsPerKey when the key's own slots are all that is full and one is held by a registered service session.
-// Old sockets can remain open even when the phone returns on the same relay or direct path.
-// The relay and node caps still hold, a key has at most one such slot at a time, and nothing is closed here: message
-// 1 proves nothing fresh (it can be replayed), so only the confirmed handshake closes the older session (roamPhone).
-// serviceBook.mu is held.
-func (b *serviceBook) reservePhoneOrRoamLocked(conn relay.Conn, key string) (*phoneSlot, bool) {
+// reservePhoneOrRoamLocked is reservePhoneLocked for a listed client's handshake, which may also take one slot past the
+// caps when a registered service session of the same key can make way for it (roamVictimLocked). Old sockets can remain
+// open even when the phone returns on the same relay or direct path. A key has at most one such slot at a time, and
+// nothing is closed here: message 1 proves nothing fresh (it can be replayed), so only the confirmed handshake closes
+// the other session (roamPhone). serviceBook.mu is held.
+func (b *serviceBook) reservePhoneOrRoamLocked(conn relay.Conn, key string, now time.Time) (*phoneSlot, bool) {
 	if s, ok := b.reservePhoneLocked(conn, key); ok {
 		return s, true
 	}
-	c := &b.phones
 	relayURL, peer := pathOf(conn)
 	s := &phoneSlot{relay: relayURL, peer: peer, key: key, over: true}
-	if c.byRelay[relayURL] >= phoneSlotsPerRelay || c.total >= phoneSlotsPerNode || c.overKey[key] || b.roamVictimLocked(s, false) == nil {
+	if b.phones.overKey[key] || b.roamVictimLocked(s, false, now) == nil {
 		return nil, false
 	}
-	c.overKey[key] = true
+	b.phones.overKey[key] = true
 	return b.takePhoneLocked(s), true
 }
 
-// roamVictimLocked is the oldest registered listed-client session of s's key, or nil;
-// serviceBook.mu is held. With claiming set, d.mu is held too and a session already closing does not count.
-func (b *serviceBook) roamVictimLocked(s *phoneSlot, claiming bool) *live {
-	var victim *live
-	for o := range b.phones.held[s.key] {
-		l := o.owner
-		if o == s || l == nil || l.inv != nil || claiming && l.closing {
-			continue
-		}
-		if victim == nil || l.k < victim.k {
-			victim = l
+// phoneRoomLocked reports which caps have room for s beside the held slots other than itself; without extra, slots past
+// the caps do not count (each of them still replaces another or goes), except on a path they come to from another. serviceBook.mu is held.
+func (b *serviceBook) phoneRoomLocked(s *phoneSlot, extra bool) (key, path, node bool) {
+	var ofKey, onPath, total int
+	for _, slots := range b.phones.held {
+		for o := range slots {
+			if o == s {
+				continue
+			}
+			if o.over && !extra {
+				if v := o.replaces; v != nil && v.relay != o.relay && o.relay == s.relay {
+					onPath++ // the slot it replaces counts for the key and the node, on another path
+				}
+				continue
+			}
+			total++
+			if o.key == s.key {
+				ofKey++
+			}
+			if o.relay == s.relay {
+				onPath++
+			}
 		}
 	}
-	return victim
+	return ofKey < phoneSlotsPerKey, onPath < phoneSlotsPerRelay, total < phoneSlotsPerNode
+}
+
+// roamVictimLocked is the registered service session of s's key that makes way for s, or nil: the one that has been
+// silent longest (clientActivity.silence), else, when only the key's own slots are full, the oldest. A full path needs a
+// silent session on that path. With claiming set, d.mu is held too, a session already closing does not count, and
+// neither do other keys' slots past the caps. serviceBook.mu is held.
+func (b *serviceBook) roamVictimLocked(s *phoneSlot, claiming bool, now time.Time) *live {
+	_, path, node := b.phoneRoomLocked(s, !claiming)
+	var silent, oldest *live
+	var longest time.Duration
+	for o := range b.phones.held[s.key] {
+		l := o.owner
+		if o == s || l == nil || l.inv != nil || claiming && l.closing || !path && o.relay != s.relay {
+			continue
+		}
+		if quiet, ok := l.activity.silence(now); ok && (silent == nil || quiet > longest) {
+			silent, longest = l, quiet
+		}
+		if oldest == nil || l.k < oldest.k {
+			oldest = l
+		}
+	}
+	if silent != nil || !path || !node {
+		return silent
+	}
+	return oldest
 }
 
 // takePhoneLocked counts s as held; serviceBook.mu is held.
@@ -123,21 +164,34 @@ func (b *serviceBook) ownPhoneLocked(s *phoneSlot, l *live) {
 	}
 }
 
-// settleOverLocked makes an over-cap slot an ordinary one once its key is back within phoneSlotsPerKey, and reports
-// whether s is within the cap; serviceBook.mu is held.
+// settleOverLocked makes an over-cap slot an ordinary one when the ordinary slots leave room for it under every cap,
+// and reports whether s is an ordinary slot; serviceBook.mu is held.
 func (b *serviceBook) settleOverLocked(s *phoneSlot) bool {
-	if !s.over {
-		return true
-	}
-	if s.released || b.phones.byKey[s.key] > phoneSlotsPerKey {
+	if s.released {
 		return false
 	}
-	s.over = false
-	delete(b.phones.overKey, s.key)
+	if s.over {
+		if key, path, node := b.phoneRoomLocked(s, false); !key || !path || !node {
+			return false
+		}
+		b.ordinaryLocked(s)
+	}
 	return true
 }
 
-// releasePhone returns s once, whatever ended its session.
+// replacesLocked makes s the heir of old, whose session is claimed; serviceBook.mu is held.
+func (b *serviceBook) replacesLocked(s, old *phoneSlot) { old.heir, s.replaces = s, old }
+
+// ordinaryLocked ends s's time past the caps; serviceBook.mu is held.
+func (b *serviceBook) ordinaryLocked(s *phoneSlot) {
+	if s.over {
+		s.over = false
+		delete(b.phones.overKey, s.key)
+	}
+}
+
+// releasePhone returns s once, whatever ended its session. A slot past the caps that waits for it takes its place in the
+// same step, so no other key can.
 func (b *serviceBook) releasePhone(s *phoneSlot) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -146,9 +200,9 @@ func (b *serviceBook) releasePhone(s *phoneSlot) {
 	}
 	s.released = true
 	c := &b.phones
-	if s.over {
-		s.over = false
-		delete(c.overKey, s.key)
+	b.ordinaryLocked(s)
+	if h := s.heir; h != nil && !h.released {
+		b.ordinaryLocked(h)
 	}
 	if delete(c.held[s.key], s); len(c.held[s.key]) == 0 {
 		delete(c.held, s.key)

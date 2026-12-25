@@ -173,7 +173,7 @@ struct WaveArchIOSMig05Tests {
         let defaults = try store.snapshot()
         #expect(defaults.theme == .system)
         #expect(defaults.agentVisibility == .ownedAgentsOnly)
-        #expect(defaults.notificationPrivacy == .safeGeneric)
+        #expect(defaults.notificationPrivacy == .fullPreview)
         #expect(defaults.compactDensity == false)
         #expect(defaults.hapticsEnabled == true)
         #expect(defaults.activeMachineID == nil)

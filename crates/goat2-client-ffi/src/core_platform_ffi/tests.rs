@@ -68,7 +68,7 @@ fn preferences_handle_defaults_and_atomic_json_patch() {
     );
     assert_eq!(
         defaults.notification_privacy,
-        FfiNotificationPrivacyMode::SafeGeneric
+        FfiNotificationPrivacyMode::FullPreview
     );
 
     let updated = store
@@ -97,7 +97,7 @@ fn preferences_handle_defaults_and_atomic_json_patch() {
     ));
     assert_eq!(
         store.snapshot().expect("snap").notification_privacy,
-        FfiNotificationPrivacyMode::SafeGeneric
+        FfiNotificationPrivacyMode::FullPreview
     );
 
     let json = store.to_json().expect("to_json");

@@ -192,6 +192,7 @@ impl Inner {
                 prompt: Some(prompt.clone()),
                 reason: Some(server_name),
                 options: Some(options),
+                exact: false,
             },
         );
         state
@@ -433,6 +434,7 @@ impl Inner {
                         prompt: Some(prompt.clone()),
                         reason,
                         options,
+                        exact: items::is_whole_command(&tool_name, request, &prompt),
                     },
                 );
                 state.pending.insert(

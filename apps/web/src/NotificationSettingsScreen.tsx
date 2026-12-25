@@ -507,6 +507,14 @@ const TURN_COMPLETE_LABEL_KEYS: Readonly<Record<TurnCompleteNotificationMode, We
   always: "settings.notifications.turnComplete.always",
 };
 
+/** Whether phone alerts wait while the person uses this computer. A host before phoneDelivery follows the older member. */
+const phoneWaitsUntilAway = (s: HostNotificationSettings): boolean =>
+  s.phoneDelivery === undefined ? s.phoneOnlyWhenAway !== false : s.phoneDelivery === "when_away";
+
+/** Both members, so hosts and apps of either age read the same choice. */
+const withPhoneWaiting = (s: HostNotificationSettings, wait: boolean): HostNotificationSettings =>
+  ({ ...s, phoneDelivery: wait ? "when_away" : "always", phoneOnlyWhenAway: wait });
+
 const HELD_ESCALATION_PRESETS = [0, 15, 30, 60] as const;
 
 function isTurnCompleteMode(value: string | null): value is TurnCompleteNotificationMode {
@@ -545,6 +553,7 @@ function HostDeliverySection({
 }) {
   const t = useWebT();
   const quietHours = value.quietHours ?? DEFAULT_QUIET_HOURS;
+  const phoneWaits = phoneWaitsUntilAway(value);
   const agentChoices = [
     { value: "all", label: t("settings.notifications.agentsAll") },
     { value: "owned_only", label: t("settings.notifications.agentsOwned") },
@@ -707,18 +716,51 @@ function HostDeliverySection({
       <SettingsRow
         id="phone-only-when-away"
         title={t("settings.notifications.phoneAwayTitle")}
-        description={t("settings.notifications.phoneAwayDescription")}
+        description={t(phoneWaits ? "settings.notifications.phoneAwayOnDescription" : "settings.notifications.phoneAwayDescription")}
         control={
           <Switch
-            checked={value.phoneOnlyWhenAway}
+            checked={phoneWaits}
             disabled={saving}
             aria-label={t("settings.notifications.phoneAwayTitle")}
-            onCheckedChange={(phoneOnlyWhenAway) => {
-              onChange({ ...value, phoneOnlyWhenAway });
-            }}
+            onCheckedChange={(wait) => onChange(withPhoneWaiting(value, wait))}
           />
         }
       />
+      {phoneWaits ? (
+        <SettingsRow
+          id="held-escalation-delay"
+          title={t("settings.notifications.heldEscalationTitle")}
+          description={t("settings.notifications.heldEscalationDescription")}
+          control={
+            <Select
+              value={String(currentDelay)}
+              items={delayChoices}
+              disabled={saving}
+              onValueChange={(next) => {
+                const parsed = Number(next);
+                if (Number.isFinite(parsed) && parsed >= 0) {
+                  onChange({ ...value, heldEscalationSecs: parsed });
+                }
+              }}
+            >
+              <SelectTrigger
+                size="sm"
+                className="w-full sm:w-44"
+                aria-label={t("settings.notifications.heldEscalationAria")}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                {delayChoices.map(({ value: choiceValue, label }) => (
+                  <SelectItem key={choiceValue} hideIndicator value={choiceValue}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          }
+        />
+      ) : null}
       <SettingsRow
         id="hide-notification-previews"
         title={t("settings.notifications.hidePreviewsTitle")}
@@ -732,39 +774,6 @@ function HostDeliverySection({
               onChange({ ...value, hidePreviews });
             }}
           />
-        }
-      />
-      <SettingsRow
-        id="held-escalation-delay"
-        title={t("settings.notifications.heldEscalationTitle")}
-        description={t("settings.notifications.heldEscalationDescription")}
-        control={
-          <Select
-            value={String(currentDelay)}
-            items={delayChoices}
-            disabled={saving}
-            onValueChange={(next) => {
-              const parsed = Number(next);
-              if (Number.isFinite(parsed) && parsed >= 0) {
-                onChange({ ...value, heldEscalationSecs: parsed });
-              }
-            }}
-          >
-            <SelectTrigger
-              size="sm"
-              className="w-full sm:w-44"
-              aria-label={t("settings.notifications.heldEscalationAria")}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectPopup align="end" alignItemWithTrigger={false}>
-              {delayChoices.map(({ value: choiceValue, label }) => (
-                <SelectItem key={choiceValue} hideIndicator value={choiceValue}>
-                  {label}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
         }
       />
     </SettingsSection>

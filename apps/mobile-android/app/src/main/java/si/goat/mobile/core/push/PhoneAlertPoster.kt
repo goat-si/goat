@@ -45,7 +45,8 @@ internal class PhoneAlertPoster(
     private val foreground: () -> Boolean = {
         ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
     },
-    private val pushRegistered: () -> Boolean = { false },
+    /** Whether a computer's push relay knows this phone, so the push of an alert it sent there will come. */
+    private val pushRegistered: (String) -> Boolean = { false },
     /** Whether a computer sends its own phone alerts (PHONE_ALERTS_CAPABILITY), already held to its alert settings. */
     private val sendsPhoneAlerts: (String) -> Boolean = { false },
     /** Set for an alert that came as a sealed push. */
@@ -53,7 +54,6 @@ internal class PhoneAlertPoster(
     private val threadName: (String, String) -> String? = { _, _ -> null },
 ) {
     private val coordinator = RustDiagnosticsAndNotificationBridge.createNotificationCoordinator(coalesceWindowMs = 0L)
-    private val seen = LinkedHashSet<String>()
     private var lastDismissFallbackSeq = 0L
     private fun safeCoordinatorId(raw: String): String =
         raw.replace('/', '_').replace('\\', '_').let { if (it == "." || it == "..") "id_$it" else it }.take(256)
@@ -84,23 +84,22 @@ internal class PhoneAlertPoster(
             )
         }.getOrNull()
         if (dismissAction == RustNotificationActionKind.IGNORE) return
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val last = frame.optInt("threadOpenAsks", -1) == 0
-        for (active in manager.activeNotifications) {
-            val data = active.notification.extras
-            if (data.getString("goat.host") != host || data.getString("goat.thread") != thread) continue
+        PhoneAlertGroups.cancelIf(context) { alert ->
+            val data = alert.extras
+            if (data.getString("goat.host") != host || data.getString("goat.thread") != thread) return@cancelIf false
             val ask = data.getBoolean("goat.ask")
-            val remove = when (frame.opt("reason")) {
+            when (frame.opt("reason")) {
                 "thread_read" -> !ask
                 "request_resolved" -> ask && (last || (request != null && request == data.getString("goat.request")))
                 else -> false
             }
-            if (remove) manager.cancel(active.tag, active.id)
         }
     }
 
     private fun String.validId() = length in 1..256 && none { it.isWhitespace() || it.isISOControl() }
     private fun JSONObject.id(key: String) = (opt(key) as? String)?.takeIf { it.validId() }
+    private fun JSONObject.text(key: String) = opt(key) as? String
     private fun JSONObject.sequence(key: String) =
         (opt(key) as? Number)?.takeIf { it is Int || it is Long }?.toLong()?.takeIf { it in 0..MAX_SAFE_INTEGER }
 
@@ -110,7 +109,7 @@ internal class PhoneAlertPoster(
         if (frame.opt("type") == "notification_dismissed") return dismiss(environmentId, frame)
         if (frame.opt("type") != "phone_alert") return
         val viaPush = frame.opt("viaPush") as? Boolean ?: return
-        if (viaPush && pushRegistered()) return
+        if (viaPush && pushRegistered(environmentId)) return
         val thread = frame.id("threadId")
         // A thread id that is there but unusable is a broken frame, not an alert without a thread (RN phoneAlerts.ts:86).
         if (thread == null && frame.has("threadId") && !frame.isNull("threadId")) return
@@ -171,21 +170,18 @@ internal class PhoneAlertPoster(
         if (!PhoneAlertPreferences(context).enabled || !env.validId() || foreground()) return
         val event = frame.id("eventId") ?: return
         val key = Uri.encode(env) + "/" + Uri.encode(event)
-        if (key in seen) return
-        val (channel, resource, category) = when (kind) {
-            "bot_reply" -> Triple(CHANNEL_BOT_REPLIES, R.string.notifications_generic_bot_reply, RustNotificationCategory.BOT_REPLY)
-            "needs_you", "decision", "handoff" -> Triple(CHANNEL_NEEDS_YOU, R.string.notifications_generic_needs_attention, RustNotificationCategory.NEEDS_APPROVAL)
-            "turn_completed", "pr", "pull_request", "pull-request", "artifact" -> Triple(CHANNEL_TURN_UPDATES, R.string.notifications_generic_turn_finished, RustNotificationCategory.TURN_COMPLETED)
-            "turn_failed" -> Triple(CHANNEL_TURN_UPDATES, R.string.notifications_generic_turn_failed, RustNotificationCategory.TURN_FAILED)
+        if (PhoneAlertShown.contains(context, key)) return
+        val (shownKind, channel, category) = when (kind) {
+            "bot_reply" -> Triple(kind, CHANNEL_BOT_REPLIES, RustNotificationCategory.BOT_REPLY)
+            "needs_you", "decision", "handoff" -> Triple("needs_you", CHANNEL_NEEDS_YOU, RustNotificationCategory.NEEDS_APPROVAL)
+            "turn_completed", "pr", "pull_request", "pull-request", "artifact" -> Triple("turn_completed", CHANNEL_TURN_UPDATES, RustNotificationCategory.TURN_COMPLETED)
+            "turn_failed" -> Triple(kind, CHANNEL_TURN_UPDATES, RustNotificationCategory.TURN_FAILED)
             else -> return
         }
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         if (!manager.areNotificationsEnabled()) return
-        // The FCM service posts through its own poster, so an alert it already shows is only known to the tray.
-        if (manager.activeNotifications.any { it.tag == key }) return markSeen(key)
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
-        val generic = context.getString(resource)
         if (Build.VERSION.SDK_INT >= 26) {
             ensureNotificationChannels(context)
             val configuredChannel = manager.getNotificationChannel(channel) ?: return
@@ -193,6 +189,8 @@ internal class PhoneAlertPoster(
         }
         val bot = frame.id("botId")
         val request = frame.id("requestId") ?: if (legacy) frame.optJSONObject("request")?.id("requestId") else null
+        // The newest result of a conversation takes the place of the one before it. A request never does.
+        val tag = if (thread == null || (shownKind == "needs_you" && request == null)) key else SealedPushKeys.of(env, shownKind, thread, bot, request)
         val artifactId = frame.id("artifactId")
         val projectId = frame.id("projectId")
         val repository = (frame.opt("repository") as? String)?.trim()?.takeIf { it.isNotEmpty() && !it.contains("..") && it.none(Char::isISOControl) }
@@ -266,56 +264,77 @@ internal class PhoneAlertPoster(
             (frame.id("taskId") ?: frame.id("threadId"))?.let { intent.putExtra("taskId", it) }
             intent.putExtra("generation", frame.optLong("generation"))
         }
-        val requestCode = notificationPendingIntentRequestCode(key, thread ?: bot ?: artifactId ?: kind, request)
+        val requestCode = notificationPendingIntentRequestCode(tag, thread ?: bot ?: artifactId ?: kind, request)
         val tap = PendingIntent.getActivity(context, requestCode, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        fun builder(): Notification.Builder {
-            val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, channel) else Notification.Builder(context)
-            return b.setSmallIcon(R.drawable.ic_goat_bots).setContentTitle("GOAT").setContentText(generic)
-        }
-        val notification = builder().setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(builder().build())
-            .setContentIntent(tap).setAutoCancel(true)
+        val alert = PhoneAlertPresentation.make(
+            PhoneAlertFacts(
+                kind = shownKind,
+                title = frame.text(if (legacy) "botName" else "title"),
+                subtitle = frame.text("subtitle"),
+                body = if (legacy) null else frame.text("preview"),
+                detail = when {
+                    !legacy -> frame.text("detail") ?: kind
+                    frame.opt("kind") == "sign_in" -> "signin"
+                    else -> frame.text("kind")
+                },
+                bodyCut = frame.optBoolean("bodyCut", false),
+                hasRequest = request != null,
+                localTitle = thread?.let { threadName(env, it) },
+            ),
+            privacy, context::phoneAlertWord,
+        )
+        @Suppress("DEPRECATION")
+        fun builder(): Notification.Builder =
+            (if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, channel) else Notification.Builder(context))
+                .setSmallIcon(R.drawable.ic_goat_bots)
+        val hidden = builder().setContentTitle("GOAT")
+            .setContentText(context.phoneAlertWord(PhoneAlertPresentation.hiddenKey(shownKind))).build()
+        val notification = builder().setContentTitle(alert.title).setContentText(alert.body).setSubText(alert.subtitle)
+            .setStyle(Notification.BigTextStyle().bigText(alert.body))
+            .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(hidden)
+            .setContentIntent(tap).setAutoCancel(true).setGroup(PhoneAlertGroups.of(alert.isRequest))
             .addExtras(android.os.Bundle().apply {
+                putString(PhoneAlertGroups.EVENT, key)
                 putString("goat.host", env)
                 putString("goat.thread", thread)
                 putString("goat.request", request)
-                putBoolean("goat.ask", kind in setOf("needs_you", "decision", "handoff"))
+                putBoolean("goat.ask", alert.isRequest)
                 mark?.putInto(this)
             })
-        if (privacy == NotificationPrivacyMode.FULL) {
-            val name = if (legacy) frame.opt("botName") as? String else thread?.let { threadName(env, it) }
-            val headingKind = if (kind == "decision" || kind == "handoff") "needs_you" else kind
-            notification.setContentTitle(alertHeading(context.resources.configuration.locales[0].language, headingKind,
-                name, if (legacy) frame.optString("kind") else null))
-            notification.setContentText(if (legacy) "" else alertPreviewLine(frame.opt("preview") as? String).orEmpty())
-        }
         if (normalizedThreadId != null) {
-            // Only "approval" says what the request is. "question" also covers decisions and kinds newer than this app (alerts.rs, found).
-            val isApproval = legacy && frame.opt("kind") == "approval" && frame.optJSONObject("request")?.opt("kind") == "runtime"
+            val whole = !alert.isRequest || fitsPopUp(context, alert.body)
+            // What the alert says of its request, for one the inbox does not list. The older event says "question" also for
+            // decisions and kinds newer than this app (alerts.rs, found).
+            val announced = when {
+                legacy -> NotificationRequestKind.APPROVAL.takeIf { frame.opt("kind") == "approval" && frame.optJSONObject("request")?.opt("kind") == "runtime" }
+                else -> NotificationRequestKind.fromWire(frame.text("detail"))
+            }
             for (action in NotificationQuickActionBuilder.buildActions(
                 context = context,
                 environmentId = env,
                 threadId = normalizedThreadId,
                 // An id that is there but unusable still says that this is about a request.
                 requestId = request ?: frame.opt("requestId")?.takeIf { it != JSONObject.NULL }?.toString(),
-                alertKind = kind,
-                notificationTag = key,
+                alertKind = shownKind,
+                actions = if (whole) alert.actions else emptyList(),
+                notificationTag = tag,
                 notificationId = 0,
-                requestKind = notificationRequestKind(context, env, request, NotificationRequestKind.APPROVAL.takeIf { isApproval }),
+                event = key,
+                requestKind = notificationRequestKind(context, env, request, announced),
             )) {
                 notification.addAction(action)
             }
         }
+        // A stack that is told to sound through its summary keeps this alert quiet. A request always sounds.
+        if (!alert.isRequest && PhoneAlertBurst.isQuiet(context) && Build.VERSION.SDK_INT >= 26) {
+            notification.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
+        }
         try {
-            manager.notify(key, 0, notification.build())
-            markSeen(key)
+            PhoneAlertGroups.post(context, tag, 0, notification.build())
+            PhoneAlertShown.add(context, key)
         } catch (_: SecurityException) {
             // Permission can be revoked between check and notify.
         }
-    }
-
-    private fun markSeen(key: String) {
-        seen.add(key)
-        if (seen.size > 256) seen.remove(seen.first())
     }
 
     companion object {
@@ -343,7 +362,7 @@ internal class PhoneAlertPoster(
                 context.getString(R.string.notifications_generic_needs_attention),
                 NotificationManager.IMPORTANCE_HIGH,
             ).apply {
-                description = "Approvals, questions, and decisions waiting for your response."
+                description = context.getString(R.string.phone_alert_channel_needs_you)
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0L, 180L, 90L, 180L)
             }
@@ -353,7 +372,7 @@ internal class PhoneAlertPoster(
                 NotificationManager.IMPORTANCE_DEFAULT,
             ).apply {
                 group = GROUP_BOTS
-                description = "Replies and check-ins from GOAT Bots."
+                description = context.getString(R.string.phone_alert_channel_bot_replies)
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0L, 120L)
             }
@@ -362,7 +381,7 @@ internal class PhoneAlertPoster(
                 context.getString(R.string.notifications_title),
                 NotificationManager.IMPORTANCE_DEFAULT,
             ).apply {
-                description = "Completed and failed thread run updates."
+                description = context.getString(R.string.phone_alert_channel_turn_updates)
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0L, 100L)
             }

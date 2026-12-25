@@ -6,7 +6,7 @@ use crate::core::Host;
 
 pub(crate) use goat2_host_ports::scheduled_tasks::quiet_endings::*;
 
-/// A silent run leaves no unread dot. Starting at the person's stored read mark (written from the
+/// A silent run leaves no unread dot. Nobody read anything, so the phone keeps what it shows. Starting at the person's stored read mark (written from the
 /// in-memory mark, so never ahead of it), every news line up to the one marked must belong to
 /// this firing (its input or its run's items); the first news line from anyone else stops the
 /// mark, so nothing someone else wrote is ever marked read.
@@ -33,7 +33,13 @@ pub(crate) async fn keep_read_after_silent_run(
             thread_id: thread,
             seq: through,
         };
-        let (marked, _) = crate::bot::attention::mark_read(&host, vec![mark]);
+        let (marked, _) = crate::bot::attention::mark_read(
+            &host,
+            crate::bot::attention::Reading {
+                marks: vec![mark],
+                attended: false,
+            },
+        );
         host.note_read_refreshed(&marked);
         host.publish_refreshed_many(&marked);
         (!marked.is_empty()).then_some(through)

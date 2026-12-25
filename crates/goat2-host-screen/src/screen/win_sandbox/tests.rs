@@ -322,8 +322,9 @@ fn stand_in_host() -> (std::process::Child, ProfileOwner) {
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
     let mut host = Command::new("cmd")
-        .args(["/Q", "/C", "echo ready& ping -n 3600 127.0.0.1 >NUL"])
-        .stdin(Stdio::null())
+        // Waits on its own stdin: a program started here would outlive the kill of cmd.
+        .args(["/Q", "/C", "echo ready& >NUL set /p wait="])
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()

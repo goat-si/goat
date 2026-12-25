@@ -195,6 +195,7 @@
   "settings.projects.removeTitle": "プロジェクトを削除",
   "settings.projects.renameFailed": "プロジェクト名を変更できませんでした",
   "settings.projects.reset": "リセット",
+  "settings.projects.retry": "再試行",
   "settings.projects.saveFolder": "フォルダーを保存",
   "settings.projects.scriptIcon.build": "ビルド",
   "settings.projects.scriptIcon.configure": "設定",

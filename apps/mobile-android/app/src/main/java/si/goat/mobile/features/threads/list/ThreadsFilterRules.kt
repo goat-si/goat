@@ -132,17 +132,17 @@ internal fun resolveThreadsConnectionPill(
         }
         is CoreConnectionState.Connecting -> {
             val target = connectionState.targetLabel.trim()
-            val label = if (target.isNotEmpty()) "Reconnecting to $target" else "Reconnecting hub…"
+            val label = if (target.isNotEmpty()) "Reconnecting to $target" else "Reconnecting to computer…"
             ThreadsConnectionPill(label, ThreadsConnectionPillKind.DEGRADED)
         }
         is CoreConnectionState.Reconnecting -> {
             val target = connectionState.targetLabel.trim()
-            val label = if (target.isNotEmpty()) "Reconnecting to $target" else "Reconnecting hub…"
+            val label = if (target.isNotEmpty()) "Reconnecting to $target" else "Reconnecting to computer…"
             ThreadsConnectionPill(label, ThreadsConnectionPillKind.DEGRADED)
         }
         is CoreConnectionState.Error,
         is CoreConnectionState.AuthExpired,
-        -> ThreadsConnectionPill("Hub unreachable", ThreadsConnectionPillKind.DEGRADED)
+        -> ThreadsConnectionPill("Computer unreachable", ThreadsConnectionPillKind.DEGRADED)
         CoreConnectionState.Disconnected -> if (hasMachines) {
             ThreadsConnectionPill("Not connected", ThreadsConnectionPillKind.DEGRADED)
         } else {

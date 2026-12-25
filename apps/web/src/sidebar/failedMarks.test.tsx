@@ -198,3 +198,19 @@ describe("failed marks in the sidebar (GOAT 1 parity)", () => {
     expect(summary).toBe(JSON.stringify(FAILED_START_SUMMARY));
   });
 });
+
+describe("a row whose run is going", () => {
+  it("offers no Mark done, which the host refuses, and still offers Reopen", () => {
+    const { container } = renderSidebar({
+      idle: makeCard("idle", "Idle thread", 0, { settledOverride: "active" }),
+      running: makeCard("running", "Running thread", 1, { status: "running" }),
+      queued: makeCard("queued", "Queued thread", 2, { status: "queued" }),
+    });
+    const row = (title: string) => [...container.querySelectorAll<HTMLElement>("[data-thread-item]")].find((el) => el.textContent?.includes(title))!;
+    const done = (title: string) => [...row(title).querySelectorAll("button")].filter((button) => button.getAttribute("aria-label") === "Mark done").length;
+    expect(row("Running thread")).toBeDefined();
+    expect(done("Idle thread")).toBeGreaterThan(0);
+    expect(done("Running thread")).toBe(0);
+    expect(done("Queued thread")).toBe(0);
+  });
+});

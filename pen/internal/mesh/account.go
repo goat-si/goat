@@ -366,7 +366,11 @@ type admitted struct {
 // and is returned as it is.
 func AdmitAccount(id *ident.Identity, s *Store, card *Card, c Claim, now time.Time, decide func(v *View) error) (admitted, error) {
 	var refused error
-	admit, err := s.AppendAsMember(id, TypeAdmit, now.UnixMilli(), Fields{Card: card, Via: ViaGoogle, Email: c.Email, Assertion: c.Hash}, func(v *View) error {
+	email := c.Email
+	if email == "" {
+		email = NoEmail
+	}
+	admit, err := s.AppendAsMember(id, TypeAdmit, now.UnixMilli(), Fields{Card: card, Via: ViaGoogle, Email: email, Assertion: c.Hash}, func(v *View) error {
 		if decide != nil {
 			refused = decide(v)
 		}

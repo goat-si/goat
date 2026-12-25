@@ -12,7 +12,7 @@ import si.goat.mobile.features.settings.pages.section
 enum class SettingsRoute(val title: String) {
     ACCOUNT("Account"),
     ACCOUNT_DELETE("Delete account"),
-    HUB_DEVICES("Hub devices"),
+    HUB_DEVICES("Linked computers"),
     PAIRED_HOSTS("Machines"),
     NOTIFICATIONS("Notifications"),
     APPEARANCE("Appearance"),
@@ -224,7 +224,7 @@ object SettingsHub {
         val overflowTabs = if (hubInputs.splitView) emptyList() else hubInputs.registeredTabs.drop(4)
         val connections = buildList {
             if (visibility.showGoat2AccountRow) add(link("SettingsAccount", "Account", SettingsRoute.ACCOUNT))
-            if (visibility.showHubDevicesRow) add(link("SettingsHubNodes", "Hub devices", SettingsRoute.HUB_DEVICES))
+            if (visibility.showHubDevicesRow) add(link("SettingsHubNodes", "Linked computers", SettingsRoute.HUB_DEVICES))
             add(
                 link(
                     "SettingsEnvironments",
@@ -506,12 +506,12 @@ sealed interface SettingsConfirmation {
         val sleepProne: Boolean = false,
     ) : SettingsConfirmation {
         override val destructive: Boolean = false
-        override val title: String = "Set $targetLabel as Hub?"
-        override val confirmLabel: String = "Set as Hub"
+        override val title: String = "Set $targetLabel as main computer?"
+        override val confirmLabel: String = "Set as main computer"
         override val message: String = buildString {
-            append("Make $targetLabel your primary Hub? $currentHubLabel stays saved on this phone and will reconnect automatically when it returns.")
+            append("Make $targetLabel your main computer? $currentHubLabel stays saved on this phone and will reconnect automatically when it returns.")
             if (sleepProne) {
-                append("\n\nLaptops sleep when closed. Hub works best on an always-on machine like a Mac Studio, Mac mini, or Linux server.")
+                append("\n\nLaptops sleep when closed. The main computer works best when it is always on, like a Mac Studio, Mac mini, or Linux server.")
             }
         }
     }

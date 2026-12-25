@@ -112,6 +112,61 @@ func TestAccountJoinInAutoModeAdmitsViaGoogleAndBothViewsShowIt(t *testing.T) {
 	}
 }
 
+// Apple shares no email when the person hides it, so the assertion's is empty. The account still joins its own mesh, at
+// once or after an approval, every view shows no email, and the record is one an older node accepts (its email has 1 to
+// 254 bytes).
+func TestAnAccountWithoutAnEmailJoinsAtOnceAndAfterAnApproval(t *testing.T) {
+	for _, locked := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unlocked", true: "locked"}[locked], func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			rs := relaytest.New()
+			defer rs.Close()
+			f := loginFake(t)
+			a := founder(t, ctx, rs, "a", nil)
+			bindTo(t, a, f, f.Key())
+			if !locked {
+				unlockMesh(t, a)
+			}
+			b := newcomer(t)
+			as := f.Issue(testSub, "", b.SignPub, b.NoisePub, time.Now())
+			out, by, err := AccountJoin(ctx, []string{rs.URL}, b, "b", as, offeredBy(t, a))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var s *mesh.Store
+			if locked {
+				if err := Call(a.st, Request{Op: "approve", Subject: ident.Fingerprint(b.NoisePub)}, &ApproveResult{}); err != nil {
+					t.Fatal(err)
+				}
+				s, err = SyncApproved(ctx, []string{rs.URL}, b, by, out.MeshID)
+			} else {
+				s, err = mesh.CheckJoined(nil, b, out.MeshID, out.Records)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := ident.B64.EncodeToString(b.SignPub)
+			if m, ok := s.View().Members[key]; !ok || m.Via != mesh.ViaGoogle || m.Email != "" {
+				t.Fatalf("joiner's own view: %+v (%v)", m, ok)
+			}
+			if m := memberNamed(t, a, "b"); m.Via != mesh.ViaGoogle || m.Email != "" {
+				t.Fatalf("member's view: %+v", m)
+			}
+			for _, e := range a.d.events(a.d.view()) {
+				if e.Kind == "admit" && e.Email != "" {
+					t.Fatalf("the dashboard's history shows the email %q", e.Email)
+				}
+			}
+			for _, r := range s.Records() {
+				if r.B.Type == mesh.TypeAdmit && (r.B.Email == nil || len(*r.B.Email) < 1 || len(*r.B.Email) > 254) {
+					t.Fatalf("an older node refuses the admit's email %v", r.B.Email)
+				}
+			}
+		})
+	}
+}
+
 func TestAccountJoinRefusesAWrongAccountKeyTimeOrAnotherNodesAssertion(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

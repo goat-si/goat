@@ -6,7 +6,8 @@ export const REDACTED_NOTIFICATION_PREVIEW = "New update from GOAT";
 
 export const DEFAULT_HOST_NOTIFICATION_SETTINGS: Readonly<HostNotificationSettings> = {
   turnCompleteMode: "unfocused",
-  phoneOnlyWhenAway: true,
+  phoneDelivery: "always",
+  phoneOnlyWhenAway: false,
   awayAfterSecs: 60,
   heldEscalationSecs: 30,
   muteExemptNeedsYou: true,

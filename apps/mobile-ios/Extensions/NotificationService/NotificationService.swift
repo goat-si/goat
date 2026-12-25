@@ -12,15 +12,20 @@ final class NotificationService: UNNotificationServiceExtension {
 
     override func didReceive(_ request: UNNotificationRequest, withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
         let original = request.content
-        // A push without an envelope is an older host's, and already says what it may.
-        guard SealedPushEnvelope.isPresent(in: original.userInfo) else { return contentHandler(original) }
+        // Without a key for this phone the relay writes a fixed English sentence for the kind of alert.
+        guard SealedPushEnvelope.isPresent(in: original.userInfo) else {
+            let suite = SealedPushStorage.ofBundle(Bundle.main.infoDictionary)?.defaultsSuite
+            return contentHandler(SealedPushContent.unsealed(
+                original, quietBurst: { PhoneAlertBurst.isQuiet(suite.flatMap { UserDefaults(suiteName: $0) }) }, words: Self.words))
+        }
         lock.withLock {
             finish = contentHandler
             fallback = SealedPushContent.neutral(original, silent: false, words: Self.words)
         }
         guard let storage = SealedPushStorage.ofBundle(Bundle.main.infoDictionary) else { return deliver(nil) }
         let outcome = SealedPushProcessor(storage: storage).process(original.userInfo)
-        deliver(SealedPushContent.content(for: outcome, original: original, privacy: storage.privacy, words: Self.words))
+        deliver(SealedPushContent.content(for: outcome, original: original, privacy: storage.privacy,
+                                          quietBurst: { PhoneAlertBurst.isQuiet(UserDefaults(suiteName: storage.defaultsSuite)) }, words: Self.words))
     }
 
     override func serviceExtensionTimeWillExpire() { deliver(nil) }

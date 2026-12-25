@@ -8,11 +8,10 @@ import ChatMarkdown from "../components/ChatMarkdown";
 import { Button } from "../components/ui/button";
 import { Kbd } from "../components/ui/kbd";
 import { ChevronRightIcon } from "../components/solar";
-import { isEditableFocused } from "../lib/editableFocus";
 import { markdownProseDirection, textDirection } from "../textDirection";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
-import { hasBlockingShortcutOverlay } from "../keybindingsStore";
+import { pressInboxSubmit, questionKey } from "../ui-state/questionKeys.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { decisionAge, type InboxDecisionView } from "./inboxModel";
 
@@ -70,29 +69,14 @@ export function DecisionCardBody({
   useEffect(() => {
     if (disabled || submitting || decision.truncated || decision.options.length === 0) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.defaultPrevented ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        event.shiftKey ||
-        isImeComposingEvent(event) ||
-        hasBlockingShortcutOverlay()
-      ) {
+      const key = questionKey(event, decision.requestId, false);
+      if (key === null) return;
+      if (key === "send") {
+        event.preventDefault();
+        pressInboxSubmit(decision.requestId);
         return;
       }
-      if (isEditableFocused(event.target)) return;
-      if (
-        event.target instanceof HTMLElement &&
-        event.target.closest(
-          '[role="dialog"], [aria-modal="true"], [role="menu"], [role="combobox"], [data-slot$="popup"]',
-        )
-      ) {
-        return;
-      }
-      const digit = Number.parseInt(event.key, 10);
-      if (Number.isNaN(digit) || digit < 1 || digit > 9) return;
-      const option = decision.options[digit - 1];
+      const option = decision.options[key];
       if (!option) return;
       event.preventDefault();
       setSelectedOptionId(option.id);
@@ -100,7 +84,7 @@ export function DecisionCardBody({
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [decision.options, decision.truncated, disabled, submitting]);
+  }, [decision.options, decision.requestId, decision.truncated, disabled, submitting]);
 
   const handleSubmit = () => {
     if (!canSubmit) return;

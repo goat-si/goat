@@ -39,7 +39,7 @@
     <!-- Routes -->
     <string name="settings_suite_route_account">Account</string>
     <string name="settings_suite_route_account_delete">Delete account</string>
-    <string name="settings_suite_route_hub_devices">Hub devices</string>
+    <string name="settings_suite_route_hub_devices">Linked computers</string>
     <string name="settings_suite_route_paired_hosts">Paired hosts</string>
     <string name="settings_suite_route_machines">Machines</string>
     <string name="settings_suite_route_notifications">Notifications</string>
@@ -140,10 +140,10 @@
     <string name="settings_suite_word_break">Word break</string>
     <string name="settings_suite_quiet_hours">Quiet hours</string>
     <string name="settings_suite_needs_you_bypasses">Needs you bypasses quiet hours</string>
-    <string name="settings_suite_only_when_away">Only notify phone when away</string>
+    <string name="settings_suite_only_when_away">Only notify my phone when I\'m away</string>
     <string name="settings_suite_delivery_quiet_hours">Delivery &amp; quiet hours</string>
     <string name="settings_suite_finished_turns">Finished turns</string>
-    <string name="settings_suite_desktop_grace">Desktop grace before phone alert</string>
+    <string name="settings_suite_desktop_grace">Wait before sending requests</string>
     <string name="settings_suite_allow_notifications">Allow notifications</string>
     <string name="settings_suite_send_test_notification">Send test notification</string>
     <string name="settings_suite_open_system_notifications">Open system notification settings</string>
@@ -196,9 +196,9 @@
     <string name="settings_suite_version">Version</string>
     <string name="settings_suite_connection">Connection</string>
     <string name="settings_suite_reconnect">Reconnect</string>
-    <string name="settings_suite_hub_role">Hub role</string>
-    <string name="settings_suite_set_as_hub">Set as Hub</string>
-    <string name="settings_suite_current_hub">Current Hub</string>
+    <string name="settings_suite_hub_role">Main computer role</string>
+    <string name="settings_suite_set_as_hub">Set as main computer</string>
+    <string name="settings_suite_current_hub">Current main computer</string>
     <string name="settings_suite_worktree_cleanup">Worktree cleanup</string>
     <string name="settings_suite_check_for_updates">Check for updates</string>
     <string name="settings_suite_providers">Providers</string>

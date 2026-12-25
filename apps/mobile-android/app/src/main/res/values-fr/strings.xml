@@ -333,7 +333,7 @@
     <string name="notifications_delivery_quiet_hours">Livraison et heures calmes</string>
     <string name="notifications_empty">Aucune notification</string>
     <string name="notifications_lock_screen_hide_title">Masquer le contenu sur l’écran verrouillé</string>
-    <string name="notifications_lock_screen_hide_detail">Les alertes de cet appareil n’affichent que GOAT et le type de mise à jour. Désactivez pour voir les noms des fils et les aperçus des messages.</string>
+    <string name="notifications_lock_screen_hide_detail">Si cette option est activée, les alertes de cet appareil n’affichent que leur type. Sinon, elles affichent le nom et le texte de la conversation.</string>
     <string name="notifications_agent_alerts_title">Alertes des agents</string>
     <string name="notifications_agent_scope_all">Tous les agents</string>
     <string name="notifications_agent_scope_all_detail">Vos fils, vos bots et les agents que d’autres partagent avec vous.</string>
@@ -342,9 +342,6 @@
     <string name="notifications_agent_scope_update_host">Mettez à jour cet ordinateur pour choisir quels agents vous alertent.</string>
     <string name="notifications_generic_bot_reply">Nouvelle réponse du bot</string>
     <string name="notifications_generic_needs_attention">Requiert votre attention</string>
-    <string name="notifications_generic_turn_finished">Tour terminé</string>
-    <string name="notifications_generic_turn_failed">Le tour a échoué</string>
-    <string name="notifications_generic_sealed">Nouvelle notification</string>
     <string name="settings_host_setting_not_saved">L’ordinateur n’a pas enregistré le paramètre.</string>
 
     <!-- Diagnostics -->
@@ -361,8 +358,8 @@
     <string name="adaptive_rail_navigation">Navigation</string>
     <string name="adaptive_rail_close">Fermer</string>
     <string name="adaptive_pending_badge">%1$d en attente</string>
-    <string name="adaptive_connect_hub_title">Connecter votre hub</string>
-    <string name="adaptive_connect_hub_detail">Scannez le code QR affiché par votre hub pour voir ses sessions ici.</string>
+    <string name="adaptive_connect_hub_title">Connectez votre ordinateur</string>
+    <string name="adaptive_connect_hub_detail">Scannez le code QR affiché par votre ordinateur pour voir ses sessions ici.</string>
     <string name="adaptive_scan_qr_code">Scanner le code QR</string>
     <string name="adaptive_empty_thread_title">Sélectionnez un fil</string>
     <string name="adaptive_empty_thread_detail">Choisissez un fil dans la barre latérale ou lancez un nouveau fil.</string>

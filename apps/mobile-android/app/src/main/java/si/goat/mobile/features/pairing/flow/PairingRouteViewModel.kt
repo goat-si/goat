@@ -457,7 +457,7 @@ class PairingRouteViewModel(
         }
         if (!isCurrent()) return false
         if (!removalFailed) return true
-        _state.update { it.copy(completionError = "Connected to the new hub, but couldn't remove $replacedLabel. Remove it from Environments.") }
+        _state.update { it.copy(completionError = "Connected to the new computer, but couldn't remove $replacedLabel. Remove it from Environments.") }
         emit(PairingEffect.Haptic(success = false))
         return false
     }

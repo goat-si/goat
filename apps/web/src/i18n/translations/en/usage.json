@@ -43,6 +43,7 @@
   "usage.fleet.statusUnreachable": "Did not answer",
   "usage.fleet.statusUnsupported": "Older GOAT",
   "usage.fleet.thisMachine": "This machine",
+  "usage.fleet.totalCovers": "These totals cover {reported} of {total} machines. The rest could not be read.",
   "usage.fleet.unattributedAccount": "Unattributed",
   "usage.fleet.updatedVia": "Updated {time} · via {machine}",
   "usage.header.allProviders": "All providers",

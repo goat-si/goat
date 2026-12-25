@@ -3,7 +3,7 @@
 //! never precedes its alert), and the phone socket forwards each one as [goat2_contracts::HostFrame::PhoneAlert].
 //! The host decides; the phone only shows.
 
-use super::{seal_store::SealStore, sign::PushKind};
+use super::{content::ShownAlert, seal_store::SealStore, sign::PushKind};
 use goat2_contracts::{HostFrame, PhoneAlertKind, RequestId, ThreadId};
 use goat2_host_mesh::phones::Phones;
 use std::{path::Path, sync::Arc};
@@ -19,9 +19,9 @@ pub struct PhoneAlert {
     pub thread_id: ThreadId,
     pub bot_id: Option<String>,
     pub request_id: Option<String>,
-    /// The first line of the reply, answer or ask, at most [super::preview::PREVIEW_MAX_CHARS] characters. Only on
-    /// this socket, which reaches the paired phone alone; the push relay's doorbells stay content-free.
-    pub preview: Option<String>,
+    /// The words of the alert. Only on this socket, which reaches the paired phone alone; the push relay's doorbells
+    /// stay content-free.
+    pub shown: ShownAlert,
     /// The host also sends it to its push relay (same event id).
     pub via_push: bool,
 }
@@ -34,7 +34,11 @@ impl PhoneAlert {
             thread_id: self.thread_id.clone(),
             bot_id: self.bot_id.clone(),
             request_id: self.request_id.clone().map(RequestId::from),
-            preview: self.preview.clone(),
+            title: self.shown.title.clone(),
+            subtitle: self.shown.subtitle.clone(),
+            preview: self.shown.body.clone(),
+            detail: self.shown.detail.clone(),
+            body_cut: self.shown.body_cut,
             via_push: self.via_push,
         }
     }

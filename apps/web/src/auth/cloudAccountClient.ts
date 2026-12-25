@@ -48,7 +48,7 @@ export {
   type CloudAccountStatusPayload, type CloudAccountStoreSnapshot, type CloudAuthProvider, type CloudEarlyAccessInfo,
   type CloudLoginStartPayload, type CloudProviderAvailability, type CloudRedeemPayload,
 } from "./cloudAccountCodec.ts";
-import { initialReadAnswered, initialReadPending, initialReadStarted, resetInitialRead } from "./initialAccountRead.ts";
+import { initialReadAnswered, initialReadEntered, initialReadPending, initialReadStarted, resetInitialRead } from "./initialAccountRead.ts";
 import { readSkippedLocalFlag, writeSkippedLocalFlag } from "./cloudAuthGateSkipFlag.ts";
 import { webT } from "../i18n/index.ts";
 
@@ -369,9 +369,7 @@ export async function refreshCloudAccountStatus(opts?: {
         nowMs: Date.now(),
       });
     }
-    if (authChanged) {
-      refreshActiveMachineIdentity();
-    }
+    if (authChanged) refreshActiveMachineIdentity();
     return data;
   } catch (err) {
     if (read !== statusRead || epoch !== accountEpoch) return state.data;
@@ -616,6 +614,7 @@ export async function beginCloudSignIn(provider: CloudAuthProvider): Promise<Acc
     // Cancelled or signed out while the host was starting it: the user no longer wants this sign-in.
     if (epoch !== accountEpoch) return;
     accountEpoch += 1;
+    if (state.skippedLocal) initialReadEntered(configKey(config));
     writeSkippedLocalFlag(false);
     accountSwitch = fromAccountId !== null ? { deviceCode: login.deviceCode, fromAccountId } : null;
     emit({
@@ -945,6 +944,8 @@ export function useInitialAccountPending(): boolean {
     return initialReadPending(config && configKey(config), state.skippedLocal === true);
   });
 }
+
+export const accountReadUnderWay = (): "asking" | "due" | null => statusRefreshInFlight !== null ? "asking" : penRetryTimer !== null ? "due" : null;
 
 /** Internal bridge for sibling `cloudAccountManage.ts` (keeps `cloudAccountClient.ts` < 1000 lines). */
 export function getCloudAccountHttpBridge(): {

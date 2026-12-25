@@ -121,7 +121,7 @@ class A8NotesRestoreTest {
             NoteDestination(route = route, coreClient = core)
         }
 
-        ui.assertShows("Synced with hub")
+        ui.assertShows("Synced with computer")
         ui.click("Edit markdown")
         ui.click("Show markdown")
         val editedBody = "# Android release checklist\n\nEdited before rotation"
@@ -143,7 +143,7 @@ class A8NotesRestoreTest {
 
         // Saving after recreation must succeed using the preserved baseRevision (no conflict).
         ui.click("Save on phone")
-        ui.assertShows("Synced with hub")
+        ui.assertShows("Synced with computer")
         val saved = runBlocking {
             (core.readNote(PreviewNotesHostCalls.ENV_MAC_LAN, "android/release-checklist.md") as CoreValueResult.Success).value
         }
@@ -168,7 +168,7 @@ class A8NotesRestoreTest {
         host.recreate()
         ui.assertShows("New note · save on phone to create")
         ui.assertShows("Save on phone")
-        assertFalse("Must not show hub read error for unsaved new note", hasVisibleText("Note not found on hub."))
+        assertFalse("Must not show hub read error for unsaved new note", hasVisibleText("Note not found on the computer."))
 
         val newBody = "# Fresh note\n\nSurvives second rotation"
         ui.click("Show markdown")
@@ -181,7 +181,7 @@ class A8NotesRestoreTest {
         ui.assertShows("Unsaved edits")
         ui.assertShows("Save on phone")
         assertEquals(newBody, readTextField("Note markdown"))
-        assertFalse("Must not show hub read error for dirty new note", hasVisibleText("Note not found on hub."))
+        assertFalse("Must not show hub read error for dirty new note", hasVisibleText("Note not found on the computer."))
 
         ui.click("Save on phone")
         ui.settle()
@@ -242,12 +242,12 @@ class A8NotesRestoreTest {
         }
 
         ui.assertShows("goat · Selected")
-        ui.click("This hub")
+        ui.click("This computer")
         ui.click("cc-03 (Linux Builder)")
         ui.assertShows("goat-pen")
         ui.click("goat-pen")
         ui.assertShows("goat-pen · Selected")
-        ui.click("Hub default")
+        ui.click("Computer default")
         ui.click("OpenAI · GPT-6.3 Astra")
         ui.assertShows("OpenAI · GPT-6.3 Astra")
 
@@ -270,13 +270,13 @@ class A8NotesRestoreTest {
 
         ui.assertShows("Compare versions")
         ui.assertShows("On this phone · done")
-        ui.assertShows("On the hub · doing")
+        ui.assertShows("On the computer · doing")
 
         host.recreate()
 
         ui.assertShows("Compare versions")
         ui.assertShows("On this phone · done")
-        ui.assertShows("On the hub · doing")
+        ui.assertShows("On the computer · doing")
     }
 
     private inner class RestorableHost(

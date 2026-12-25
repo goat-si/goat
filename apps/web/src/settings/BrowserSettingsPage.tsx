@@ -51,7 +51,7 @@ export function BrowserSettingsMain() {
         <FactRow>
           <StatusPill
             dot
-            tone={settingsStatus === "unavailable" ? "muted" : accessEnabled ? "ready" : "muted"}
+            tone={settingsStatus !== "live" ? "muted" : accessEnabled ? "ready" : "muted"}
             label={
               settingsStatus === "unavailable"
                 ? webT("settings.computerUse.status.hostOffline")
@@ -62,13 +62,15 @@ export function BrowserSettingsMain() {
                     : webT("settings.browser.statusOff")
             }
           />
-          <StatusPill
-            label={
-              blockedCount === 0
-                ? webT("settings.browser.blockedCountZero")
-                : webT("settings.browser.blockedCount", { count: blockedCount })
-            }
-          />
+          {settingsStatus === "live" ? (
+            <StatusPill
+              label={
+                blockedCount === 0
+                  ? webT("settings.browser.blockedCountZero")
+                  : webT("settings.browser.blockedCount", { count: blockedCount })
+              }
+            />
+          ) : null}
         </FactRow>
       </header>
 

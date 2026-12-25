@@ -1,0 +1,13 @@
+{
+  "type": "phone_alert",
+  "eventId": "evt_00000000000000000000000000000004",
+  "kind": "needs_you",
+  "threadId": "thr_00000000000000000000000000000001",
+  "requestId": "req_00000000000000000000000000000001",
+  "title": "Fix the build",
+  "subtitle": "Release",
+  "preview": "rm -rf ~/old_build/tmp_files",
+  "detail": "approval",
+  "bodyCut": true,
+  "viaPush": false
+}

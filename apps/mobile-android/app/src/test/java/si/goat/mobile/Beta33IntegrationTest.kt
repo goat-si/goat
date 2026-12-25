@@ -299,7 +299,7 @@ class Beta33IntegrationTest {
             }
             try {
                 screen.click("Get GOAT for your computer")
-                assertEquals(listOf("https://trygoat.ai/download/?os=mac"), opened)
+                assertEquals(listOf("https://trygoat.ai/download/desktop/"), opened)
                 assertEquals(hasDemo, screen.has("Explore demo"))
                 assertEquals(hasDemo, screen.has("Look around with sample data. No computer needed."))
             } finally {

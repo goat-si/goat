@@ -66,6 +66,11 @@ impl FlowMarks {
         self.on() && !self.marks.is_empty() && self.written - self.answered >= self.max_bytes
     }
 
+    /// Whether the phone may still be reading what was written before: a mark is unanswered, or nobody can tell.
+    pub(super) fn behind(&self) -> bool {
+        !self.on() || !self.marks.is_empty()
+    }
+
     pub(super) fn wrote(&mut self, bytes: usize, now: Instant) {
         self.written = self.written.saturating_add(bytes as u64);
         self.active_at = now;
@@ -151,11 +156,11 @@ mod tests {
         assert!(flow.full(), "a heartbeat's pong confirms nothing");
         flow.answered(&marks[2], now);
         assert_eq!(flow.answered, 96 * 1024, "the skipped marks count");
-        assert!(!flow.full());
+        assert!(!flow.full() && flow.behind());
         flow.answered(&marks[0], now);
         assert_eq!(flow.answered, 96 * 1024, "an old answer takes nothing back");
         flow.answered(&marks[3], now);
-        assert!(flow.marks.is_empty());
+        assert!(!flow.behind());
     }
 
     #[test]

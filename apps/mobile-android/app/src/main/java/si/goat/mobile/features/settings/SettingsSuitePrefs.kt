@@ -168,7 +168,7 @@ enum class SettingsDesktopGrace(val label: String) {
 
 data class SettingsNotificationPrefs(
     val botAlertsOnDevice: Boolean = true,
-    val lockScreenHideContent: Boolean = true,
+    val lockScreenHideContent: Boolean = false,
     val permission: SettingsNotificationPermission = SettingsNotificationPermission.NOT_ASKED,
     val quietHoursEnabled: Boolean = false,
     val quietStart: String = "22:00",

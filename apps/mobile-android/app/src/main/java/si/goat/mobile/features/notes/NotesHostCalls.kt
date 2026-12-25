@@ -319,7 +319,7 @@ class PreviewNotesHostCalls : NotesHostCalls {
     override suspend fun loadNotesFeed(environmentId: String): CoreValueResult<NotesFeedSnapshot> =
         synchronized(lock) {
             if (environmentId in offlineEnvironments) {
-                return CoreValueResult.Failure("Hub is offline.")
+                return CoreValueResult.Failure("The computer is offline.")
             }
             val envNotes = notesByEnv[environmentId].orEmpty().values.map { it.toSummary() }
             val folders = envNotes.mapNotNull { it.folder }.distinct().sorted()
@@ -337,10 +337,10 @@ class PreviewNotesHostCalls : NotesHostCalls {
         path: String,
     ): CoreValueResult<NoteDocumentItem> = synchronized(lock) {
         if (environmentId in offlineEnvironments) {
-            return CoreValueResult.Failure("Hub is offline.")
+            return CoreValueResult.Failure("The computer is offline.")
         }
         val doc = notesByEnv[environmentId]?.get(path)
-            ?: return CoreValueResult.Failure("Note not found on hub.")
+            ?: return CoreValueResult.Failure("Note not found on the computer.")
         CoreValueResult.Success(doc)
     }
 
@@ -350,7 +350,7 @@ class PreviewNotesHostCalls : NotesHostCalls {
     ): CoreValueResult<NoteWriteOutcome> = synchronized(lock) {
         simulatedWriteError?.let { return CoreValueResult.Failure(it) }
         if (environmentId in offlineEnvironments) {
-            return CoreValueResult.Failure("Hub is offline.")
+            return CoreValueResult.Failure("The computer is offline.")
         }
         val envMap = notesByEnv.getOrPut(environmentId) { linkedMapOf() }
         val existing = envMap[input.path]
@@ -386,10 +386,10 @@ class PreviewNotesHostCalls : NotesHostCalls {
         baseRevision: String,
     ): CoreValueResult<NoteDeleteOutcome> = synchronized(lock) {
         if (environmentId in offlineEnvironments) {
-            return CoreValueResult.Failure("Hub is offline.")
+            return CoreValueResult.Failure("The computer is offline.")
         }
-        val envMap = notesByEnv[environmentId] ?: return CoreValueResult.Failure("Note not found on hub.")
-        val existing = envMap[path] ?: return CoreValueResult.Failure("Note not found on hub.")
+        val envMap = notesByEnv[environmentId] ?: return CoreValueResult.Failure("Note not found on the computer.")
+        val existing = envMap[path] ?: return CoreValueResult.Failure("Note not found on the computer.")
         if (existing.revision != baseRevision) {
             return CoreValueResult.Success(NoteDeleteOutcome.Conflict(existing))
         }
@@ -401,7 +401,7 @@ class PreviewNotesHostCalls : NotesHostCalls {
         environmentId: String,
     ): CoreValueResult<NoteWorkTargetsSnapshot> = synchronized(lock) {
         if (environmentId in offlineEnvironments) {
-            return CoreValueResult.Failure("Hub is offline.")
+            return CoreValueResult.Failure("The computer is offline.")
         }
         CoreValueResult.Success(
             NoteWorkTargetsSnapshot(
@@ -422,7 +422,7 @@ class PreviewNotesHostCalls : NotesHostCalls {
         host: String,
     ): CoreValueResult<List<NoteRemoteProject>> = synchronized(lock) {
         if (environmentId in offlineEnvironments) {
-            return CoreValueResult.Failure("Hub is offline.")
+            return CoreValueResult.Failure("The computer is offline.")
         }
         val projects = when (host) {
             "cc-03" -> listOf(
@@ -442,11 +442,11 @@ class PreviewNotesHostCalls : NotesHostCalls {
         input: NoteStartWorkRequest,
     ): CoreValueResult<NoteStartWorkOutcome> = synchronized(lock) {
         if (environmentId in offlineEnvironments) {
-            return CoreValueResult.Failure("Hub is offline.")
+            return CoreValueResult.Failure("The computer is offline.")
         }
         startedRequests[input.requestId]?.let { return CoreValueResult.Success(it) }
-        val envMap = notesByEnv[environmentId] ?: return CoreValueResult.Failure("Note not found on hub.")
-        val existing = envMap[input.path] ?: return CoreValueResult.Failure("Note not found on hub.")
+        val envMap = notesByEnv[environmentId] ?: return CoreValueResult.Failure("Note not found on the computer.")
+        val existing = envMap[input.path] ?: return CoreValueResult.Failure("Note not found on the computer.")
         val threadId = "thread-note-${nextThreadIndex++}"
         val hostName = (input.target as? NoteWorkTarget.Host)?.host
         val newLink = NoteThreadLink(
@@ -617,12 +617,12 @@ class PreviewNotesHostCalls : NotesHostCalls {
             "welcome.md" to buildSeedDoc(
                 path = "welcome.md",
                 folder = null,
-                title = "Read-only hub handbook",
+                title = "Read-only team handbook",
                 status = NoteStatus.DONE,
                 pinned = false,
-                preview = "Shared team documentation mirrored from the hub.",
+                preview = "Shared team documentation mirrored from the computer.",
                 updatedAt = "2026-12-17T12:00:00Z",
-                body = "# Read-only hub handbook\n\nShared team documentation mirrored from the hub.",
+                body = "# Read-only team handbook\n\nShared team documentation mirrored from the computer.",
             ),
         )
 

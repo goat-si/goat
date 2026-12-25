@@ -728,6 +728,9 @@ pub struct CommandApprovalParams {
     pub proposed_network_policy_amendments: Option<Vec<Value>>,
     #[serde(default)]
     pub available_decisions: Option<Vec<CommandDecision>>,
+    /// What else Codex sent, so an approval that asks for more than the command is never shown as the command alone.
+    #[serde(flatten)]
+    pub other: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

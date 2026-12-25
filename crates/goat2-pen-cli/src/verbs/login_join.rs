@@ -21,7 +21,7 @@ use serde_json::json;
 
 use super::super::common::{default_name, valid_name};
 use super::super::revoke::{CallError, call, fingerprint_of};
-use super::{Failure, LoginRun, confirm, no_members, now_ms, safe};
+use super::{Failure, LoginRun, confirm, no_members, now_ms, safe, shown_email};
 use crate::pq_flag::quote;
 
 /// Go's `startConfig` (`cli/startconfig.go`): `--relay` (when given) and `--name` applied to config.json in one
@@ -113,7 +113,7 @@ impl LoginRun<'_> {
         let _ = writeln!(
             self.out,
             "{} is registered with mesh {}:",
-            safe(&self.tok.account.email),
+            shown_email(&self.tok.account.email),
             offer.mesh_id
         );
         for m in &members {

@@ -476,7 +476,7 @@ class HomeTabsParityTest {
         val client = PreviewGoatCoreClient()
         assertEquals(CoreActionResult.Accepted, client.selectBotRosterMachine("host-cloud-pen"))
         assertEquals("host-cloud-pen", client.botRoster.value.environmentId)
-        assertEquals("Cloud Hub EU", client.botRoster.value.computerLabel)
+        assertEquals("Cloud EU", client.botRoster.value.computerLabel)
         assertEquals(CoreActionResult.Accepted, client.selectBotRosterMachine(null))
         assertEquals("host-mac-lan", client.botRoster.value.environmentId)
     }

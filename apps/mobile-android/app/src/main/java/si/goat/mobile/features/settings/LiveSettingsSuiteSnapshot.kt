@@ -270,7 +270,7 @@ private fun LiveSettingsSuiteService.buildNotificationsPrefs(targetEnvId: String
         quietStart = quietObj?.optString("start").orEmpty().ifBlank { "22:00" },
         quietEnd = quietObj?.optString("end").orEmpty().ifBlank { "08:00" },
         needsYouBypassesQuietHours = notifObj.optBoolean("muteExemptNeedsYou", true),
-        onlyWhenAway = notifObj.optBoolean("phoneOnlyWhenAway", true),
+        onlyWhenAway = notifObj.optBoolean("phoneOnlyWhenAway", false),
         finishedTurns = finished,
         desktopGrace = grace,
         agentScope = if (hasConnectedHost) agentScope else null,

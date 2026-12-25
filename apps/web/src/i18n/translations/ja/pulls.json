@@ -63,6 +63,7 @@
   "pulls.noProjectsTitle": "このワークスペースにプロジェクトがありません",
   "pulls.noRepoDescription": "ワークスペース内のどのプロジェクトも、設定済みの Git サービスのリモートを指していません。",
   "pulls.noRepoTitle": "Git サービスのリポジトリが見つかりません",
+  "pulls.offlineDescription": "接続が戻ると一覧が表示されます。",
   "pulls.openExternalAria": "{host} で PR #{number} を開く",
   "pulls.refreshAria": "プルリクエストを更新",
   "pulls.resetFilters": "フィルターをリセット",

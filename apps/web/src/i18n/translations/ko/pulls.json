@@ -63,6 +63,7 @@
   "pulls.noProjectsTitle": "워크스페이스에 프로젝트가 없어요",
   "pulls.noRepoDescription": "워크스페이스 프로젝트에 설정된 Git Forge 원격 저장소가 없어요.",
   "pulls.noRepoTitle": "연결된 Forge 저장소가 없어요",
+  "pulls.offlineDescription": "다시 연결되면 목록이 보여요.",
   "pulls.openExternalAria": "{host}에서 PR #{number} 열기",
   "pulls.refreshAria": "풀 리퀘스트 새로고침",
   "pulls.resetFilters": "필터 초기화",

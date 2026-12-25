@@ -184,6 +184,8 @@ pub(super) fn sync_reads(host: &Arc<dyn WsHost>) {
                         thread_id: thread_id.clone(),
                         machine: None,
                         seq,
+                        // A person reads a group, never an open window.
+                        attended: None,
                     })
                     .await;
                 if let Err(err) = marked {
