@@ -80,9 +80,10 @@ export function ProjectScriptsCard({
   const [target, setTarget] = useState<string | null>(() => Object.keys(kept ?? {}).at(-1) ?? null);
   const [validationError, setValidationError] = useState<string | null>(null);
 
-  const editingId = target === null || target === NEW_SCRIPT ? null : target;
   const editorMode = target === null ? "closed" : "open";
-  const edited = editingId === null ? undefined : project.scripts.find((script) => script.id === editingId);
+  const edited = target === null || target === NEW_SCRIPT ? undefined : project.scripts.find((script) => script.id === target);
+  // A script that was removed meanwhile cannot be changed any more: what was written for it is added as a new one.
+  const editingId = edited?.id ?? null;
   const start = edited ? draftFromProjectScript(edited) : emptyScriptDraft();
   const base = JSON.stringify(start);
   const keptScript = target === null ? undefined : kept?.[target];

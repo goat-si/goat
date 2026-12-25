@@ -25,6 +25,15 @@ it("never joins a time, a choice or an id", () => {
   expect(joinKept(keptPlace("memory-edited-file", null), "a.md", "b.md")).toBe("b.md");
 });
 
+it("leaves the repository of a new issue open when the two texts were for different ones", () => {
+  const place = keptPlace("new-issue", "pulls");
+  const draft = (name: string, body: string) => ({ title: "", body, repository: { title: name, cwd: "/" + name, host: "github.com", repository: "acme/" + name } });
+  expect(joinKept(place, draft("open", "one"), draft("private", "two"))).toEqual({ ...draft("open", "one\n\ntwo"), repository: null });
+  expect(joinKept(place, draft("private", "one"), draft("private", "two"))).toEqual(draft("private", "one\n\ntwo"));
+  expect(joinKept(place, draft("open", ""), draft("private", "two"))).toEqual(draft("private", "two"));
+  expect(joinKept(place, draft("private", "one"), draft("open", " "))).toEqual(draft("private", "one"));
+});
+
 it("joins per bot, per script and per comment", () => {
   const name = (value: string) => ({ identity: { name: { value, base: "Scout" } } });
   expect(joinKept(keptPlace("bot-settings", null), { a: name("Scout One"), b: name("B") }, { a: name("Two"), c: name("C") }))

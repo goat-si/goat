@@ -1,7 +1,7 @@
-import { useLatestRef } from "../lib/useLatest";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { beginIssueCreate, finishIssueCreate, issueCreateState, subscribeIssueCreates } from "./issueCreateGuard.ts";
+import { useIssueOptions, type IssueCandidates } from "./useIssueOptions.ts";
 import { useWebT } from "../i18n/index.ts";
 import { keptPlace, unlessChanged, useKeptText } from "../ui-state/keptText.ts";
 import { Button } from "../components/ui/button";
@@ -25,13 +25,13 @@ export type IssueResult =
   | { kind: "applied" };
 export type IssueExecute = (target: IssueTarget, input: IssueInput) => Promise<IssueResult>;
 export type IssueRepository = Omit<IssueTarget, "number" | "threadId" | "machine" | "expectedAccountId"> & { title: string };
-type Capabilities = Extract<IssueResult, { kind: "capabilities" }>;
 const unknown = (error: unknown): boolean => typeof error === "object" && error !== null && (("reason" in error && error.reason === "unknown_outcome") || ("code" in error && error.code === "unknown_outcome"));
 
 export type CreatedIssue = { number: number; url: string };
 
-type NewIssueDraft = { readonly title: string; readonly body: string; readonly repository: string };
-const repositoryKey = (repository: IssueRepository | undefined) => repository ? JSON.stringify([repository.cwd, repository.host, repository.repository]) : "";
+/** `repository: null`: two texts for different ones came together (joinKept.ts), so the person has to choose. */
+type NewIssueDraft = { readonly title: string; readonly body: string; readonly repository: IssueRepository | null };
+const repositoryKey = (repository: IssueRepository) => JSON.stringify([repository.cwd, repository.host.toLowerCase(), repository.repository.toLowerCase()]);
 
 export function IssueCreatedNotice({ issue }: { issue: CreatedIssue }) {
   const t = useWebT();
@@ -47,45 +47,44 @@ export function IssueCreatedNotice({ issue }: { issue: CreatedIssue }) {
 export function NewIssueButton({ repositories, execute, onCreated, labelClassName, inlineNotice = true, place = "", online = true }: { repositories: readonly IssueRepository[]; execute: IssueExecute; onCreated?: ((issue: CreatedIssue) => void) | undefined; labelClassName?: string | undefined; inlineNotice?: boolean | undefined; place?: string; online?: boolean }) {
   const t = useWebT();
   const [open, setOpen] = useState(false);
-  const [selected, setSelected] = useState(0);
+  const [opening, setOpening] = useState(0);
   const [draft, setDraft] = useKeptText<NewIssueDraft>(keptPlace("new-issue", place));
   const title = draft?.title ?? "", body = draft?.body ?? "";
   const [labels, setLabels] = useState<string[]>([]);
   const [assignees, setAssignees] = useState<string[]>([]);
   const [query, setQuery] = useState("");
-  const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
-  const [candidates, setCandidates] = useState<Extract<IssueResult, { kind: "candidates" }> | null>(null);
+  const [found, setFound] = useState<{ of: string; candidates: IssueCandidates | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [created, setCreated] = useState<CreatedIssue | null>(null);
   const sequence = useRef(0);
   const writing = useRef(false);
-  const load = (index: number) => {
-    const repository = repositories[index];
-    const id = ++sequence.current;
-    setSelected(index); setDraft((current) => current && { ...current, repository: repositoryKey(repositories[index]) }); setLabels([]); setAssignees([]); setQuery(""); setCapabilities(null); setCandidates(null); setMessage(null);
-    if (!repository) return;
-    const target = { ...repository, number: 1 };
-    void execute(target, { kind: "capabilities" }).then(async (result) => {
-      if (sequence.current !== id || result.kind !== "capabilities") return;
-      setCapabilities(result);
-      if (result.metadata) {
-        const options = await execute({ ...target, expectedAccountId: result.accountId }, { kind: "candidates" });
-        if (sequence.current === id && options.kind === "candidates") setCandidates(options);
-      }
-    }).catch(() => { if (sequence.current === id) setMessage(t("pullRequestPanel.issueLoadFailed")); });
+  // The repository is remembered itself, never its place in the list: the list changes under an open form, and the text
+  // must not go to another repository. `repository` is the remembered one while the list has it. null: the person has to choose.
+  const [picked, setPicked] = useState<IssueRepository | null>(null);
+  const wanted = draft ? draft.repository : picked;
+  const wantedKey = wanted ? repositoryKey(wanted) : "";
+  const repository = repositories.find((item) => repositoryKey(item) === wantedKey);
+  const of = JSON.stringify([opening, wantedKey]);
+  const loaded = useIssueOptions(execute, open && repository ? { ...repository, number: 1 } : null, { of, ready: online, candidates: true });
+  const capabilities = loaded.capabilities;
+  const candidates = repository && found?.of === of ? found.candidates : loaded.candidates;
+  const startOver = () => { sequence.current++; setLabels([]); setAssignees([]); setQuery(""); setMessage(null); };
+  const choose = (key: string) => {
+    const next = repositories.find((item) => repositoryKey(item) === key);
+    if (!next) return;
+    startOver(); setPicked(next); setDraft((current) => current && { ...current, repository: next });
   };
-  // A kept draft opens on the repository it was written for.
-  const openForm = () => { setOpen(true); setCreated(null); load(Math.max(0, repositories.findIndex((item) => repositoryKey(item) === draft?.repository))); };
-  const write = (patch: Partial<NewIssueDraft>) => setDraft({ title, body, repository: repositoryKey(repositories[selected]), ...patch });
+  // A kept draft opens on the repository it was written for, a new one on the first.
+  const openForm = () => { startOver(); setOpen(true); setOpening((count) => count + 1); setCreated(null); setPicked(repositories[0] ?? null); };
+  const write = (patch: Partial<NewIssueDraft>) => setDraft({ title, body, repository: wanted, ...patch });
   const toggle = (value: string, selectedValues: string[], update: (values: string[]) => void) => update(selectedValues.includes(value) ? selectedValues.filter((item) => item !== value) : [...selectedValues, value]);
-  const repository = repositories[selected];
   const createState = useSyncExternalStore(subscribeIssueCreates, () => issueCreateState(repository), () => null);
   const search = () => {
     if (!repository || !capabilities || !query.trim()) return;
     const id = ++sequence.current;
-    setCandidates(null); setMessage(null);
-    void execute({ ...repository, number: 1, expectedAccountId: capabilities.accountId }, { kind: "candidates", query: query.trim() }).then((options) => { if (sequence.current === id && options.kind === "candidates") setCandidates(options); }, () => { if (sequence.current === id) setMessage(t("pullRequestPanel.issueLoadFailed")); });
+    setFound({ of, candidates: null }); setMessage(null);
+    void execute({ ...repository, number: 1, expectedAccountId: capabilities.accountId }, { kind: "candidates", query: query.trim() }).then((options) => { if (sequence.current === id && options.kind === "candidates") setFound({ of, candidates: options }); }, () => { if (sequence.current === id) setMessage(t("pullRequestPanel.issueLoadFailed")); });
   };
   return <>
     {created && inlineNotice ? <IssueCreatedNotice issue={created} /> : null}
@@ -94,12 +93,13 @@ export function NewIssueButton({ repositories, execute, onCreated, labelClassNam
     <Dialog open={open} onOpenChange={(next) => { if (!busy) { setOpen(next); if (!next) sequence.current++; } }}>
       <DialogPopup><DialogHeader><DialogTitle>{t("pullRequestPanel.issueNew")}</DialogTitle><DialogDescription>{t("pullRequestPanel.issueNewDescription")}</DialogDescription></DialogHeader>
         <DialogPanel><div className="space-y-3">
-          <label className="block text-xs">{t("pullRequestPanel.issueRepository")}<select disabled={busy} className="w-full rounded-sm border border-border bg-background p-2" value={selected} onChange={(event) => load(Number(event.target.value))}>{repositories.map((item, index) => <option key={`${item.cwd}:${item.host}:${item.repository}`} value={index}>{item.title} · {item.repository}</option>)}</select></label>
+          <label className="block text-xs">{t("pullRequestPanel.issueRepository")}<select disabled={busy} className="w-full rounded-sm border border-border bg-background p-2" value={wantedKey} onChange={(event) => choose(event.target.value)}>{repository ? null : <option value={wantedKey} disabled>{wanted ? `${wanted.title} · ${wanted.repository} (${t("pullRequestPanel.unavailableShort")})` : t("pullRequestPanel.issueChooseRepository")}</option>}{repositories.map((item) => <option key={repositoryKey(item)} value={repositoryKey(item)}>{item.title} · {item.repository}</option>)}</select></label>
+          {wanted && !repository ? <p role="status" className="text-xs text-muted-foreground">{t("pullRequestPanel.issueRepositoryUnavailable")}</p> : null}
           <label className="block text-xs">{t("pullRequestPanel.issueTitle")}<input aria-label={t("pullRequestPanel.issueTitle")} className="w-full rounded-sm border border-border bg-background p-2" maxLength={1024} value={title} onChange={(event) => write({ title: event.target.value })} /></label>
           <label className="block text-xs">{t("pullRequestPanel.issueDescription")}<textarea aria-label={t("pullRequestPanel.issueDescription")} className="w-full rounded-sm border border-border bg-background p-2" maxLength={65536} value={body} onChange={(event) => write({ body: event.target.value })} /></label>
           {capabilities?.metadata ? <div className="flex gap-2"><input aria-label={t("pullRequestPanel.issueSearchCandidates")} className="min-w-0 flex-1 rounded-sm border border-border bg-background p-2 text-xs" maxLength={100} value={query} onChange={(event) => setQuery(event.target.value)} /><Button size="xs" variant="outline" disabled={busy || !query.trim()} onClick={search}>{t("pullRequestPanel.issueSearchCandidates")}</Button></div> : null}
           {candidates ? <><fieldset><legend>{t("pullRequestPanel.issueLabels")}</legend>{Array.from(new Set([...labels, ...candidates.labels])).map((name) => <label key={name} className="mr-2 text-xs"><input type="checkbox" disabled={busy || (labels.length >= 30 && !labels.includes(name))} checked={labels.includes(name)} onChange={() => toggle(name, labels, setLabels)} /> {name}</label>)}</fieldset><fieldset><legend>{t("pullRequestPanel.issueAssignees")}</legend>{Array.from(new Set([...assignees, ...candidates.assignees])).map((name) => <label key={name} className="mr-2 text-xs"><input type="checkbox" disabled={busy || (assignees.length >= 30 && !assignees.includes(name))} checked={assignees.includes(name)} onChange={() => toggle(name, assignees, setAssignees)} /> {name}</label>)}</fieldset>{candidates.truncated ? <p className="text-xs">{t("pullRequestPanel.issueCandidatesTruncated")}</p> : null}</> : null}
-          {createState === "unknown" ? <p role="alert" className="text-xs text-destructive">{t("pullRequestPanel.issueUnknownRefresh")}</p> : message ? <p role="alert" className="text-xs text-destructive">{message}</p> : null}
+          {createState === "unknown" ? <p role="alert" className="text-xs text-destructive">{t("pullRequestPanel.issueUnknownRefresh")}</p> : message ?? (loaded.failed ? t("pullRequestPanel.issueLoadFailed") : null) ? <p role="alert" className="text-xs text-destructive">{message ?? t("pullRequestPanel.issueLoadFailed")}</p> : null}
         </div></DialogPanel>
         <DialogFooter><Button variant="outline" disabled={busy} onClick={() => setOpen(false)}>{t("settings.archived.cancel")}</Button><Button disabled={busy || !online || !!createState || !repository || !capabilities?.create || !title.trim()} onClick={() => {
           if (!repository || !capabilities || writing.current) return;
@@ -137,7 +137,7 @@ export function IssueDetailActions({ target, state, execute, onChanged, issue, b
   const t = useWebT();
   const blocked = blockedNow || !online;
   const thing = [target.machine?.nodeId, target.host.toLowerCase(), target.repository.toLowerCase(), target.number] as const;
-  const [caps, setCaps] = useState<Capabilities | null>(null);
+  const caps = useIssueOptions(execute, target, { of: JSON.stringify([target.cwd, target.threadId, ...thing]), again: state }).capabilities;
   const [keptComment, setComment] = useKeptText<string>(keptPlace("issue-comment", ...thing));
   const comment = keptComment ?? "";
   const [confirm, setConfirm] = useState(false);
@@ -153,13 +153,6 @@ export function IssueDetailActions({ target, state, execute, onChanged, issue, b
   const [options, setOptions] = useState<Extract<IssueResult, { kind: "candidates" }> | null>(null);
   const [editQuery, setEditQuery] = useState("");
   const editSequence = useRef(0);
-  const executeRef = useLatestRef(execute);
-  // ratchet-allow react-effect-hooks -- issue capabilities are fetched when this preview opens, and stale results are discarded.
-  useEffect(() => {
-    let cancelled = false;
-    void executeRef.current(target, { kind: "capabilities" }).then((result) => { if (!cancelled && result.kind === "capabilities") setCaps(result); }, () => { if (!cancelled) setCaps(null); });
-    return () => { cancelled = true; };
-  }, [state, target.cwd, target.host, target.repository, target.number, target.threadId, target.machine?.nodeId]);
   const submit = (input: IssueInput) => {
     if (!caps || writing.current || blocked) return;
     writing.current = true; onPendingChange?.(true); setBusy(true); setMessage(null);

@@ -408,6 +408,9 @@ function TeamRoutineBuilder({ bots, existingIds, onCreateScheduledRoutine, onClo
   const [error, setError] = useState<string | null>(null);
   const savingRef = useRef(false);
 
+  /** Its bot was removed or is not known now. It is neither shown nor saved as the main bot. */
+  const botGone = (step: BuilderStep) => step.botId !== "" && !bots.some((bot) => bot.botId === step.botId);
+
   const addStep = () => {
     setSteps((current) => {
       let number = current.length + 1;
@@ -489,6 +492,7 @@ function TeamRoutineBuilder({ bots, existingIds, onCreateScheduledRoutine, onClo
       (step.dependsOn ?? []).some((dependency) => dependency === step.id || !ids.has(dependency))
     );
     if (!nextError && invalidSteps) nextError = t("settings.routines.team.validationStepInvalid");
+    if (!nextError && steps.some(botGone)) nextError = t("settings.routines.team.validationBotUnavailable");
     if (!nextError && duplicate) nextError = t("settings.routines.team.validationDuplicateStep");
     if (!nextError && computeTeamRoutineStages(wireSteps).hasCycle) nextError = t("settings.routines.team.validationCycle");
 
@@ -669,6 +673,7 @@ function TeamRoutineBuilder({ bots, existingIds, onCreateScheduledRoutine, onClo
                   >
                     <option value="">{t("settings.routines.team.mainBot")}</option>
                     {bots.map((bot) => <option key={bot.botId} value={bot.botId}>{bot.name}</option>)}
+                    {botGone(step) ? <option value={step.botId} disabled>{step.botId} — {t("settings.routines.appEvent.unavailableConnection")}</option> : null}
                   </select>
                 </div>
                 <div style={FIELD_STYLE}>

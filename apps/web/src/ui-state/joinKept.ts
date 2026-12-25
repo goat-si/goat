@@ -6,8 +6,9 @@ import { joinTyped } from "../host/ownerHandover.ts";
 /**
  * What a place holds: one text, one choice (the later one counts), or a form whose written fields are named by path
  * ("*" is any key). `later`: the later one of its choices counts too, as in the request dock (dock/keptDocks.ts).
+ * `target`: the field that says where the text goes. Two texts for different targets leave it null, and the person chooses.
  */
-type KeptRule = "text" | "choice" | { readonly written: readonly string[]; readonly later?: true };
+type KeptRule = "text" | "choice" | { readonly written: readonly string[]; readonly later?: true; readonly target?: string };
 const EDIT: KeptRule = { written: ["text"] };
 
 /** Every form that keeps text (the first part of keptPlace). */
@@ -30,7 +31,7 @@ const RULES = {
   "memory-file": EDIT,
   "message-edit": "text",
   "new-bot": { written: ["name", "purpose"] },
-  "new-issue": { written: ["title", "body"] },
+  "new-issue": { written: ["title", "body"], target: "repository" },
   "new-routine": { written: ["title", "prompt", "gateScript"] },
   "new-secret": { written: ["name", "description"] },
   "new-team-routine": { written: ["name", "steps.*.prompt"] },
@@ -77,5 +78,13 @@ export function joinKept(place: string, earlier: unknown, typed: unknown): unkno
   const rule: KeptRule = RULES[form];
   if (rule === "choice") return typed;
   if (rule === "text") return joinFields(earlier, typed, [[]], false, "");
+  if (rule.target !== undefined && isGroup(earlier) && isGroup(typed)) {
+    const empty = (form: Readonly<Record<string, unknown>>) => rule.written.every((field) => String(form[field] ?? "").trim() === "");
+    if (empty(typed)) return earlier;
+    if (empty(earlier)) return typed;
+    if (JSON.stringify(earlier[rule.target]) !== JSON.stringify(typed[rule.target])) {
+      earlier = { ...earlier, [rule.target]: null };
+    }
+  }
   return joinFields(earlier, typed, rule.written.map((path) => path.split(".")), rule.later === true, "");
 }

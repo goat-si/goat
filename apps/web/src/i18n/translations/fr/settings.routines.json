@@ -290,6 +290,7 @@
   "settings.routines.team.subtitle": "Coordonnez des workflows multi-bots avec étapes dépendantes, parallélisme borné et pré-vérifications.",
   "settings.routines.team.title": "Routines d’équipe",
   "settings.routines.team.unavailable": "Le catalogue de routines d’équipe n’est pas disponible sur cet hôte.",
+  "settings.routines.team.validationBotUnavailable": "Le bot d’une étape n’est pas disponible pour le moment. Choisissez-en un autre ou attendez son retour.",
   "settings.routines.team.validationCycle": "Les dépendances ne peuvent pas former de cycle.",
   "settings.routines.team.validationDuplicateStep": "Les IDs d’étape doivent être uniques.",
   "settings.routines.team.validationNameRequired": "Saisissez un nom pour la routine d’équipe.",

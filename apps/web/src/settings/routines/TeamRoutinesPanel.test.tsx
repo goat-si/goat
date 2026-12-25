@@ -409,6 +409,29 @@ describe("TeamRoutinesPanel", () => {
     client.close();
   });
 
+  it("shows that a step's bot is gone and saves nothing for it until the person chooses", async () => {
+    const onCreate = vi.fn(async (_input: CreateRoutineInput) => ({ ok: true as const }));
+    const show = (bots: TeamRoutinesPanelProps["bots"]) => act(() => root?.render(<TeamRoutinesPanel catalog={catalogWith()} routines={[]} bots={bots} locale="en" onCreateScheduledRoutine={onCreate} onToggleEnabled={async () => ({ ok: true })} onRunNow={async () => ({ ok: true })} onDeleteScheduledRoutine={async () => ({ ok: true })} />));
+    const qa = { botId: "bot-qa", name: "QA Bot", threadId: "thread-qa" };
+    root = createRoot(container);
+    show([qa]);
+    await settle();
+    await click(button("New team routine"));
+    change(field("Routine name"), "Release Review");
+    change(field<HTMLTextAreaElement>("Step instructions"), "Review the release");
+    change(field("Assigned bot"), "bot-qa");
+    show([]);
+    const chosen = () => field<HTMLSelectElement>("Assigned bot").selectedOptions[0]?.textContent;
+    expect(chosen()).toContain("Unavailable");
+    await submitBuilder();
+    expect(onCreate).not.toHaveBeenCalled();
+    expect(container.querySelector("[data-team-routine-builder] [role=alert]")?.textContent).toContain("bot");
+    show([qa]);
+    expect(chosen()).toBe("QA Bot");
+    await submitBuilder();
+    expect(parseInlineTeamRoutinePrompt(onCreate.mock.calls[0]![0].prompt)).toMatchObject({ steps: [{ botId: "bot-qa" }] });
+  });
+
   it("rejects a missing name, invalid step data, and duplicate step ids", async () => {
     const onCreate = vi.fn(async (_input: CreateRoutineInput) => ({ ok: true as const }));
     renderPanel({ onCreateScheduledRoutine: onCreate });

@@ -92,6 +92,20 @@ it("a project script", async () => {
   expect(field("[data-script-editor] textarea")).toBeNull();
 });
 
+it("a project script that was removed meanwhile is added again, and its text is not lost", async () => {
+  const { show } = app();
+  const saved = vi.fn(async (_scripts: ReadonlyArray<{ readonly id: string; readonly command: string }>) => true);
+  const card = (value: Project) => <ProjectScriptsCard project={value} allScriptIds={value.scripts.map((item) => item.id)} busy={false} onSaveScripts={saved} onSaveRepositoryActions={async () => {}} />;
+  await show(card(project([script("make")])));
+  await press("Edit");
+  await type("[data-script-editor] textarea", "make release");
+  const other = { ...script("pnpm lint"), id: "lint", name: "Lint" };
+  await show(card(project([other])));
+  expect(field("[data-script-editor] textarea")?.value).toBe("make release");
+  await press("Add script");
+  expect(saved.mock.calls[0]?.[0].map(({ id, command }) => [id, command])).toEqual([["lint", "pnpm lint"], ["build", "make release"]]);
+});
+
 it("a problem report", async () => {
   const { show } = app();
   const report = <ReportProblemDialog open activeThreadId={null} build={null} />;

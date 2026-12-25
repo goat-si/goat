@@ -261,7 +261,10 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
         };
       }
     } else if (scheduleType === "app_event") {
-      const result = buildAppEventSchedule(appEventValue);
+      // Only a connection the host lists now: the kept one can be gone.
+      const chosen = appEventValue.connection;
+      const connection = appEventCatalog.find((item) => item.connectionId === chosen?.connectionId && item.provider === chosen.provider) ?? null;
+      const result = buildAppEventSchedule({ ...appEventValue, connection });
       if (result.ok) schedule = result.schedule;
       else nextScheduleError = copy.appEvent.errors[result.errorKey];
     } else {
