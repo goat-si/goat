@@ -1,0 +1,550 @@
+//! The plain rules of bot-to-bot flows: what a flow and a hop are, which hand-off passes, and how flows are stored.
+//! No clock, no host: [super] calls in with what it knows.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use goat2_board::limits::MAX_AUTO_HOPS;
+use goat2_contracts::{BotId, InputId, ThreadId};
+use serde::{Deserialize, Serialize};
+
+/// The file the host keeps flows in.
+pub const FLOWS_FILE: &str = "bot-board-flows.json";
+/// Flows kept at most (the least recently active go first).
+pub const FLOWS_MAX: usize = 256;
+/// Hops kept per flow at most: the hop cap bounds a chain, this bounds the fan-out of one flow.
+pub const FLOW_HOPS_MAX: usize = 64;
+/// A flow nobody wrote to for this long is over.
+pub const FLOW_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Whether the work of a flow may be seen by the person. This is apart from belonging to a flow: every flow is counted,
+/// and only an internal one hides the runs that take its work.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Visibility {
+    /// Board work. Also a stored flow without the field, which is from before it.
+    #[default]
+    Internal,
+    /// Bots that talk in their own chats.
+    Conversation,
+}
+
+impl Visibility {
+    pub fn is_internal(&self) -> bool {
+        *self == Self::Internal
+    }
+}
+
+/// One hand-off from one bot to another.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Hop {
+    /// The send's idempotency key (the target input's `clientRequestId`).
+    pub delivery: String,
+    pub from: BotId,
+    pub to: BotId,
+    pub to_thread: ThreadId,
+    /// 1 for a hop the flow's root run sent.
+    pub hop: u32,
+    /// The delivery the sender's run carried (none for the root's hops).
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// The input the target thread made of it, once accepted.
+    #[serde(default)]
+    pub input: Option<InputId>,
+    /// A run of the target took it: it is no longer on its way.
+    #[serde(default)]
+    pub taken: bool,
+    /// A worker's report carried back to the bot whose internal run started the worker: the run
+    /// that takes it stands where the starting run stood (same hop, same parent).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carried: bool,
+}
+
+/// One collaboration between bots.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Flow {
+    pub id: String,
+    /// The bot whose run started it.
+    pub origin: BotId,
+    #[serde(default, skip_serializing_if = "Visibility::is_internal")]
+    pub visibility: Visibility,
+    /// A bot of an external boundary took part.
+    #[serde(default)]
+    pub external: bool,
+    /// The hop cap stopped it: nothing more passes in it.
+    #[serde(default)]
+    pub halted: bool,
+    #[serde(default)]
+    pub hops: Vec<Hop>,
+    pub updated_at_ms: i64,
+}
+
+/// A worker a run in a flow started: its reports resume the run's place, and stay internal when the run was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InternalWorker {
+    pub thread: ThreadId,
+    /// The flow the starting run stood in, its hop and parent (none: the run carried no flow).
+    #[serde(default)]
+    pub flow: Option<String>,
+    #[serde(default)]
+    pub hop: u32,
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// Kept here because the worker can outlive its flow.
+    #[serde(default, skip_serializing_if = "Visibility::is_internal")]
+    pub visibility: Visibility,
+    pub at_ms: i64,
+}
+
+/// Internal workers kept at most (the oldest go first).
+pub const WORKERS_MAX: usize = 1024;
+
+impl Flow {
+    fn hop(&self, delivery: &str) -> Option<&Hop> {
+        self.hops.iter().find(|h| h.delivery == delivery)
+    }
+
+    /// The bots that sent the hops of the chain ending in `delivery`.
+    fn senders_up_to(&self, delivery: Option<&str>) -> Vec<&BotId> {
+        let mut out = Vec::new();
+        let mut at = delivery;
+        while let Some(hop) = at.and_then(|d| self.hop(d)) {
+            if out.len() > FLOW_HOPS_MAX {
+                break;
+            }
+            out.push(&hop.from);
+            at = hop.parent.as_deref();
+        }
+        out
+    }
+}
+
+/// Where a run stands in a flow: the delivery it carries (none: it is the flow's root) and that
+/// delivery's hop (0 for the root).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cursor {
+    pub flow: String,
+    pub hop: u32,
+    pub parent: Option<String>,
+}
+
+/// Why a hand-off between bots was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The flow reached its hop cap; it stays stopped and only the person starts a new one.
+    HopLimitExceeded { hop: u32, max: u32 },
+    /// The target already handed work along this chain: the work would go round.
+    RingDetected { to: BotId },
+    /// The target's message to the sender in this flow is still on its way.
+    Crossed { with: BotId },
+    /// The work would cross from an external boundary into a bot that serves its owner.
+    ExternalBoundary,
+    /// The sending run is internal but carries no flow the host knows: nothing is handed on.
+    FlowUnknown,
+    /// An internal run messaged another conversation of its own bot.
+    OwnConversation,
+    /// The flow or the internal mark could not be stored: nothing was sent.
+    Unavailable(String),
+}
+
+impl Refusal {
+    /// The wire reason.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::HopLimitExceeded { .. } => "board_hop_limit_exceeded",
+            Self::RingDetected { .. } => "board_ring_detected",
+            Self::Crossed { .. } => "board_crossed_message",
+            Self::ExternalBoundary => "board_external_boundary",
+            Self::FlowUnknown => "board_flow_unknown",
+            Self::OwnConversation => "board_own_conversation",
+            Self::Unavailable(_) => "board_state_unavailable",
+        }
+    }
+
+    pub fn message(&self) -> String {
+        match self {
+            Self::HopLimitExceeded { hop, max } => format!(
+                "This bot-to-bot exchange reached its limit of {max} hand-offs (this would be hop {hop}) and is stopped; only the person can start a new one."
+            ),
+            Self::RingDetected { to } => format!(
+                "Bot {to} already handed work along this exchange; sending it there would go round in a ring. Answer the bot that sent you the work instead."
+            ),
+            Self::Crossed { with } => format!(
+                "Bot {with} sent you a message in this exchange that has not reached you yet; answer it when it arrives instead of sending a new one."
+            ),
+            Self::ExternalBoundary => {
+                "Work from an external conversation cannot be handed to a bot that serves its owner."
+                    .to_owned()
+            }
+            Self::Unavailable(why) => format!("Nothing was sent: {why}"),
+            Self::FlowUnknown => "This internal run belongs to no bot-to-bot exchange GOAT still knows, so it cannot hand work on; finish it and answer on the board.".to_owned(),
+            Self::OwnConversation => "Internal board work cannot message another conversation of this bot; answer on the board.".to_owned(),
+        }
+    }
+}
+
+/// A hand-off to check.
+#[derive(Debug, Clone)]
+pub struct HopRequest<'a> {
+    /// What the sending run carries (None: it starts a new flow).
+    pub cursor: Option<&'a Cursor>,
+    pub from: &'a BotId,
+    pub to: &'a BotId,
+    pub to_thread: &'a ThreadId,
+    pub delivery: &'a str,
+    /// Of the flow this hand-off starts when it stands in none.
+    pub visibility: Visibility,
+    pub from_external: bool,
+    pub to_external: bool,
+    pub now_ms: i64,
+}
+
+/// A hand-off that passed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Admitted {
+    pub flow: String,
+    pub hop: u32,
+}
+
+/// Every flow. Pure state: no clock, no disk access beyond [Self::load] and [Self::save].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ledger {
+    #[serde(default)]
+    pub flows: Vec<Flow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workers: Vec<InternalWorker>,
+}
+
+impl Ledger {
+    /// Check a hand-off and record it. A refusal at the hop cap also stops the flow (the caller
+    /// stores that too).
+    pub fn admit(&mut self, r: &HopRequest<'_>) -> Result<Admitted, Refusal> {
+        self.prune(r.now_ms);
+        let found = match r.cursor {
+            Some(c) => Some((
+                self.flows
+                    .iter()
+                    .position(|f| f.id == c.flow)
+                    // Aged out or lost: never a fresh count.
+                    .ok_or(Refusal::FlowUnknown)?,
+                c,
+            )),
+            None => None,
+        };
+        let (index, hop, parent) = match found {
+            Some((index, c)) => (index, c.hop.saturating_add(1), c.parent.clone()),
+            None => {
+                self.flows.push(Flow {
+                    id: format!("flow_{}", r.delivery),
+                    origin: r.from.clone(),
+                    visibility: r.visibility,
+                    external: false,
+                    halted: false,
+                    hops: Vec::new(),
+                    updated_at_ms: r.now_ms,
+                });
+                (self.flows.len() - 1, 1, None)
+            }
+        };
+        let result = Self::admit_in(&mut self.flows[index], r, hop, parent);
+        if found.is_none() && result.is_err() {
+            self.flows.pop();
+        }
+        if result.is_ok() {
+            self.prune(r.now_ms);
+        }
+        result
+    }
+
+    /// A board delivery starts a flow at `to` (hop 0): the run that takes it is the flow's root.
+    /// The same delivery again keeps its flow.
+    pub fn open_root(
+        &mut self,
+        to: &BotId,
+        to_thread: &ThreadId,
+        delivery: &str,
+        external: bool,
+        now_ms: i64,
+    ) -> Admitted {
+        self.prune(now_ms);
+        let id = format!("flow_{delivery}");
+        if !self.flows.iter().any(|f| f.id == id) {
+            self.flows.push(Flow {
+                id: id.clone(),
+                origin: to.clone(),
+                visibility: Visibility::Internal,
+                external,
+                halted: false,
+                hops: vec![Hop {
+                    delivery: delivery.to_owned(),
+                    from: to.clone(),
+                    to: to.clone(),
+                    to_thread: to_thread.clone(),
+                    hop: 0,
+                    parent: None,
+                    input: None,
+                    taken: false,
+                    carried: false,
+                }],
+                updated_at_ms: now_ms,
+            });
+            self.prune(now_ms);
+        }
+        Admitted { flow: id, hop: 0 }
+    }
+
+    fn admit_in(
+        flow: &mut Flow,
+        r: &HopRequest<'_>,
+        hop: u32,
+        parent: Option<String>,
+    ) -> Result<Admitted, Refusal> {
+        if let Some(done) = flow.hop(r.delivery) {
+            // The same send again (a retry): the hop it made stands.
+            return Ok(Admitted {
+                flow: flow.id.clone(),
+                hop: done.hop,
+            });
+        }
+        if flow.halted || hop > MAX_AUTO_HOPS || flow.hops.len() >= FLOW_HOPS_MAX {
+            flow.halted = true;
+            flow.updated_at_ms = r.now_ms;
+            return Err(Refusal::HopLimitExceeded {
+                hop,
+                max: MAX_AUTO_HOPS,
+            });
+        }
+        if (flow.external || r.from_external) && !r.to_external {
+            return Err(Refusal::ExternalBoundary);
+        }
+        let answers = parent
+            .as_deref()
+            .and_then(|d| flow.hop(d))
+            .is_some_and(|h| &h.from == r.to);
+        if !answers && flow.senders_up_to(parent.as_deref()).contains(&r.to) {
+            return Err(Refusal::RingDetected { to: r.to.clone() });
+        }
+        if flow.hops.iter().any(|h| {
+            &h.from == r.to
+                && &h.to == r.from
+                && !h.taken
+                && Some(h.delivery.as_str()) != parent.as_deref()
+        }) {
+            return Err(Refusal::Crossed { with: r.to.clone() });
+        }
+        flow.external |= r.from_external || r.to_external;
+        flow.updated_at_ms = r.now_ms;
+        flow.hops.push(Hop {
+            delivery: r.delivery.to_owned(),
+            from: r.from.clone(),
+            to: r.to.clone(),
+            to_thread: r.to_thread.clone(),
+            hop,
+            parent,
+            input: None,
+            taken: false,
+            carried: false,
+        });
+        Ok(Admitted {
+            flow: flow.id.clone(),
+            hop,
+        })
+    }
+
+    /// The send of `delivery` did not happen: its hop goes (and its flow, when nothing is left).
+    pub fn revoke(&mut self, flow: &str, delivery: &str) -> bool {
+        let Some(index) = self.flows.iter().position(|f| f.id == flow) else {
+            return false;
+        };
+        let before = self.flows[index].hops.len();
+        self.flows[index].hops.retain(|h| h.delivery != delivery);
+        let changed = self.flows[index].hops.len() != before;
+        if self.flows[index].hops.is_empty() && !self.flows[index].halted {
+            self.flows.remove(index);
+        }
+        changed
+    }
+
+    /// `thread` accepted the input `delivery` made.
+    pub fn accepted(&mut self, thread: &ThreadId, delivery: &str, input: &InputId) -> bool {
+        let mut changed = false;
+        for hop in self.flows.iter_mut().flat_map(|f| f.hops.iter_mut()) {
+            if &hop.to_thread == thread && hop.delivery == delivery && hop.input.is_none() {
+                hop.input = Some(input.clone());
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Whether the work of `flow` is hidden from the person. A flow the host no longer has counts as hidden.
+    pub fn is_internal(&self, flow: &str) -> bool {
+        (self.flows.iter().find(|f| f.id == flow)).is_none_or(|f| f.visibility.is_internal())
+    }
+
+    /// A run took `inputs`: the hops they carry are no longer on their way. Returns whether anything changed and where
+    /// the run stands, if anywhere: in an internal flow before a conversation, else at the highest hop. Its hop is the
+    /// highest of all it carries, so taking two kinds of work never lowers a count.
+    pub fn take(&mut self, inputs: &[InputId]) -> (bool, Option<Cursor>) {
+        let mut changed = false;
+        let mut best: Option<(bool, Cursor)> = None;
+        let mut highest = 0;
+        for flow in &mut self.flows {
+            let internal = flow.visibility.is_internal();
+            for hop in &mut flow.hops {
+                if !hop.input.as_ref().is_some_and(|i| inputs.contains(i)) {
+                    continue;
+                }
+                changed |= !hop.taken;
+                hop.taken = true;
+                highest = highest.max(hop.hop);
+                if (best.as_ref()).is_none_or(|(i, b)| (internal, hop.hop) > (*i, b.hop)) {
+                    let at = Cursor {
+                        flow: flow.id.clone(),
+                        hop: hop.hop,
+                        parent: if hop.carried {
+                            hop.parent.clone()
+                        } else {
+                            Some(hop.delivery.clone())
+                        },
+                    };
+                    best = Some((internal, at));
+                }
+            }
+        }
+        let at = best.map(|(_, at)| Cursor { hop: highest, ..at });
+        (changed, at)
+    }
+
+    /// A run standing at `at` (none: an internal run in no flow) started `thread`.
+    pub fn add_worker(
+        &mut self,
+        thread: &ThreadId,
+        at: Option<&Cursor>,
+        visibility: Visibility,
+        now_ms: i64,
+    ) -> bool {
+        if self.workers.iter().any(|w| &w.thread == thread) {
+            return false;
+        }
+        self.workers.push(InternalWorker {
+            thread: thread.clone(),
+            flow: at.map(|c| c.flow.clone()),
+            hop: at.map_or(0, |c| c.hop),
+            parent: at.and_then(|c| c.parent.clone()),
+            visibility,
+            at_ms: now_ms,
+        });
+        if self.workers.len() > WORKERS_MAX {
+            self.workers.remove(0);
+        }
+        true
+    }
+
+    /// The worker `thread`, if a run in a flow or an internal run started it.
+    pub fn worker(&self, thread: &ThreadId) -> Option<&InternalWorker> {
+        self.workers.iter().find(|w| &w.thread == thread)
+    }
+
+    /// The report `input` of `worker` reached `to_thread` of bot `to`: the run that takes it
+    /// stands where the run that started the worker stood. False when that flow is gone.
+    pub fn carry(
+        &mut self,
+        worker: &InternalWorker,
+        to: &BotId,
+        to_thread: &ThreadId,
+        input: &InputId,
+        now_ms: i64,
+    ) -> bool {
+        let Some(flow) = worker
+            .flow
+            .as_ref()
+            .and_then(|id| self.flows.iter_mut().find(|f| &f.id == id))
+        else {
+            return false;
+        };
+        let delivery = format!("worker:{}:{input}", worker.thread);
+        if flow.hops.iter().any(|h| h.delivery == delivery) {
+            return false;
+        }
+        flow.updated_at_ms = now_ms;
+        flow.hops.push(Hop {
+            delivery,
+            from: to.clone(),
+            to: to.clone(),
+            to_thread: to_thread.clone(),
+            hop: worker.hop,
+            parent: worker.parent.clone(),
+            input: Some(input.clone()),
+            taken: false,
+            carried: true,
+        });
+        true
+    }
+
+    /// Whether a hop sent to `thread` waits for its input.
+    pub fn awaits_input(&self, thread: &ThreadId) -> bool {
+        self.flows
+            .iter()
+            .flat_map(|f| f.hops.iter())
+            .any(|h| &h.to_thread == thread && h.input.is_none())
+    }
+
+    /// The threads with a hop whose input is not known yet.
+    pub fn threads_awaiting_input(&self) -> BTreeSet<ThreadId> {
+        self.flows
+            .iter()
+            .flat_map(|f| f.hops.iter())
+            .filter(|h| h.input.is_none())
+            .map(|h| h.to_thread.clone())
+            .collect()
+    }
+
+    /// The flows `bot` takes part in, most recently active first.
+    pub fn of_bot(&self, bot: &BotId) -> Vec<&Flow> {
+        let mut out: Vec<&Flow> = self
+            .flows
+            .iter()
+            .filter(|f| &f.origin == bot || f.hops.iter().any(|h| &h.from == bot || &h.to == bot))
+            .collect();
+        out.sort_by_key(|f| std::cmp::Reverse(f.updated_at_ms));
+        out
+    }
+
+    /// Flows past their age go; past [FLOWS_MAX] the least recently active go.
+    pub fn prune(&mut self, now_ms: i64) {
+        self.flows
+            .retain(|f| now_ms.saturating_sub(f.updated_at_ms) < FLOW_TTL_MS);
+        if self.flows.len() > FLOWS_MAX {
+            self.flows
+                .sort_by_key(|f| std::cmp::Reverse(f.updated_at_ms));
+            self.flows.truncate(FLOWS_MAX);
+        }
+        self.workers
+            .retain(|w| now_ms.saturating_sub(w.at_ms) < FLOW_TTL_MS);
+    }
+
+    /// Read them; a missing file is none.
+    pub fn load(path: &Path) -> std::io::Result<Self> {
+        match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Write them whole (a unique temp file, then rename).
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
+        let tmp = path.with_extension(format!("{}.tmp", crate::util::new_id("w")));
+        std::fs::write(&tmp, bytes)
+            .and_then(|()| std::fs::rename(&tmp, path))
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&tmp);
+            })
+    }
+}

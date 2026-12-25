@@ -40,6 +40,7 @@ impl World {
             to: &bot(to),
             to_thread: &thread(to),
             delivery: &delivery,
+            visibility: Visibility::Internal,
             from_external: ext.0,
             to_external: ext.1,
             now_ms: self.now,
@@ -190,6 +191,7 @@ fn a_retry_keeps_its_hop_and_a_failed_send_leaves_nothing() {
         to: Box::leak(Box::new(bot("b"))),
         to_thread: Box::leak(Box::new(thread("b"))),
         delivery,
+        visibility: Visibility::Internal,
         from_external: false,
         to_external: false,
         now_ms: 5,
@@ -483,4 +485,79 @@ fn external_conversation(host: &Host, bot: &goat2_contracts::BotProfile) -> Thre
         )
         .unwrap();
     id
+}
+
+/// Belonging to a flow and being hidden are two things: only a run that takes work of an internal flow is hidden.
+/// A stored flow without the field is from before it and stays internal.
+#[tokio::test]
+async fn only_an_internal_flow_hides_the_run_that_takes_its_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    let flow = |id: &str, visibility: Option<&str>| {
+        let mut flow = serde_json::json!({
+            "id": format!("flow_{id}"), "origin": "a", "updatedAtMs": now,
+            "hops": [{ "delivery": id, "from": "a", "to": "b", "toThread": "thr_b", "hop": 1, "input": format!("in_{id}") }],
+        });
+        if let Some(visibility) = visibility {
+            flow["visibility"] = visibility.into();
+        }
+        flow
+    };
+    let stored = serde_json::json!({ "flows": [
+        flow("old", None),
+        flow("board", Some("internal")),
+        flow("chat", Some("conversation")),
+    ] });
+    std::fs::write(dir.path().join(FLOWS_FILE), stored.to_string()).unwrap();
+    let host = host_at(dir.path()).await;
+    let sink_after = |id: &str| {
+        let run = RunId::new(format!("run_{id}"));
+        bound(&host, &run, &[InputId::new(format!("in_{id}"))]);
+        assert_eq!(
+            run_cursor(&host, &run).map(|c| c.hop),
+            Some(1),
+            "{id} is counted"
+        );
+        reply_sink::run_sink(&host, &run)
+    };
+    assert_eq!(sink_after("old"), ReplySink::InternalBoard);
+    assert_eq!(sink_after("board"), ReplySink::InternalBoard);
+    assert_eq!(sink_after("chat"), ReplySink::UserChat);
+    host.shutdown().await;
+}
+
+/// A run that takes board work and a bot's message is hidden, and stands at the higher of the two hops.
+#[test]
+fn a_run_with_both_kinds_of_work_is_internal_at_the_higher_hop() {
+    let hop = |id: &str, hop: u32| Hop {
+        delivery: id.into(),
+        from: bot("a"),
+        to: bot("b"),
+        to_thread: thread("b"),
+        hop,
+        parent: None,
+        input: Some(InputId::new(format!("in_{id}"))),
+        taken: false,
+        carried: false,
+    };
+    let flow = |id: &str, visibility: Visibility, at: u32| Flow {
+        id: format!("flow_{id}"),
+        origin: bot("a"),
+        visibility,
+        external: false,
+        halted: false,
+        hops: vec![hop(id, at)],
+        updated_at_ms: 1,
+    };
+    let mut ledger = Ledger {
+        flows: vec![
+            flow("board", Visibility::Internal, 1),
+            flow("chat", Visibility::Conversation, 3),
+        ],
+        workers: Vec::new(),
+    };
+    let (_, at) = ledger.take(&[InputId::new("in_board"), InputId::new("in_chat")]);
+    let at = at.unwrap();
+    assert_eq!((at.flow.as_str(), at.hop), ("flow_board", 3));
+    assert_eq!(at.parent.as_deref(), Some("board"));
 }
