@@ -602,7 +602,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     if (isOpen && highlighted?.kind === "skill" && isPinShortcut(event)) {
       event.preventDefault();
       event.stopPropagation();
-      togglePinnedSkill(highlighted);
+      if (!event.repeat) togglePinnedSkill(highlighted);
       return true;
     }
     const retryNavigable = s.hasRetryAction && !s.isLoading;

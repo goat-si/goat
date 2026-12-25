@@ -56,7 +56,10 @@ function newestPosition(client: ChatHistoryClient, chatKey: string, signal: Abor
       const view = state.threads[chatKey];
       if (connection !== "open") reject(new ChatHistoryError("disconnected"));
       else if (view?.subscriptionError) reject(new ChatHistoryError("failed", view.subscriptionError));
-      else if (view?.caughtUp && (stale === null || (view.cursor !== null && view.cursor.epoch !== stale))) resolve(view.cursor ?? { epoch: "", seq: 0 });
+      else if (view?.caughtUp && (stale === null || (view.cursor !== null && view.cursor.epoch !== stale))) {
+        // The cursor stays where the view caught up; lines that came in live since then are only in the view.
+        resolve({ epoch: view.cursor?.epoch ?? "", seq: Math.max(view.cursor?.seq ?? 0, view.lines.at(-1)?.seq ?? 0) });
+      }
     };
     stop = client.subscribe(look);
     look();
@@ -69,9 +72,15 @@ async function readPages(client: ChatHistoryClient, chatKey: string, newest: { r
   let before = newest.seq + 1;
   let limit = PAGE_LINES;
   while (before > 1) {
+    let request;
+    try {
+      request = client.readAgentHistoryPage(chatKey, before, limit);
+    } catch {
+      // Nothing was asked: the link is down, or the chat's machine has not sent its card.
+      throw new ChatHistoryError("disconnected");
+    }
     let page;
     try {
-      const request = client.readAgentHistoryPage(chatKey, before, limit);
       page = await inTime(request.promise, client.commandTimeoutMs, signal, request.cancel);
     } catch (error) {
       if (error instanceof ChatHistoryError) throw error;

@@ -135,7 +135,7 @@ const BOT_NO_RUNNING: Readonly<Record<string, TurnItem>> = {};
 const BOT_NOOP_RESTORE = () => {};
 
 /** For the export dialog, which reads it from this chunk: its own copy of the timeline's imports would split them out of the first frame's chunks. */
-export { botChatExport, botChatFilename } from "../bot-home/botChatExport.ts";
+export { chatExportFile } from "../bot-home/botChatExport.ts";
 
 export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, onOpenComputerUseSettings, onShowTurnDiff, onOpenBotSettings, onOpenProviderSettings }: { bot: BotRowData; rightPanelOpen?: boolean; onOpenTask: (id: string) => void; onOpenWork?: () => void; onOpenComputerUseSettings?: () => void; onShowTurnDiff?: () => void; onOpenBotSettings?: () => void; onOpenProviderSettings?: (instanceId: string) => void }) {
   const client = useClient();

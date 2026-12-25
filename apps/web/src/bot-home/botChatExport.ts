@@ -3,8 +3,14 @@
 // message between threads, no system wake.
 import { crossThreadBody } from "@goat2/client/bot-input-notice";
 import { resolveUserMessagePresentation } from "@goat2/client/runtime/userMessage";
+import { replaceComposerContextReferences } from "@goat2/shared/composerContextReferences";
 import { stripInlineMarks } from "@goat2/client/inline-mark-text";
+import type { MachineRef } from "@goat2/contracts-rs";
+import { botIdentityOfThread } from "../host/botIdentity.ts";
+import type { HostState } from "../host/store.ts";
+import { threadKey } from "../host/threadIdentity.ts";
 import type { LogLine } from "../host/wire.ts";
+import { downloadPlanAsTextFile } from "../proposedPlan.ts";
 import { projectGoat2Lines } from "../timeline/projectThread.ts";
 import { deriveMessagesTimelineRows } from "../timeline/messages-timeline/deriveRows.ts";
 import type { MessagesTimelineRow } from "../timeline/messages-timeline/types.ts";
@@ -73,7 +79,7 @@ function messageBlock(message: ChatMessage, at: string, input: BotChatExportInpu
       body = crossThreadBody(body);
     } else speaker = webT("botChatTools.export.you");
   }
-  const parts = [stripInlineMarks(body).trim(), ...attachments].filter((part) => part !== "");
+  const parts = [replaceComposerContextReferences(stripInlineMarks(body), (reference) => reference.label).trim(), ...attachments].filter((part) => part !== "");
   return parts.length === 0 ? null : "## " + oneLine(speaker) + " · " + when(at) + "\n\n" + parts.join("\n\n");
 }
 
@@ -118,4 +124,34 @@ const NAME_CHARS = 80;
 export function botChatFilename(title: string, exportedAt: string): string {
   const safe = Array.from(title.normalize("NFC").replace(/[^\p{L}\p{M}\p{N} _-]+/gu, " ").replace(/\s+/g, " ").trim()).slice(0, NAME_CHARS).join("").trim();
   return (safe || "chat") + " " + exportedAt.slice(0, 10) + ".md";
+}
+
+export interface ChatExportFile extends BotChatExport {
+  /** The chat was split off another one, whose part is not in the file. */
+  readonly forked: boolean;
+  readonly save: () => void;
+}
+
+/** A chat's file with what the host's cards and bots say about it. */
+export function chatExportFile(state: HostState, chat: {
+  readonly threadId: string;
+  readonly machine: MachineRef | null;
+  readonly botId: string;
+  readonly botName: string;
+  readonly lines: readonly LogLine[];
+  readonly exportedAt: string;
+}): ChatExportFile {
+  const { threadId, machine, botId, botName, lines, exportedAt } = chat;
+  const card = state.cards[threadKey(threadId, machine ?? undefined)];
+  const title = card?.title?.trim() || botName;
+  const nodeId = machine?.nodeId ?? null;
+  const forked = Boolean(card?.forkedFrom);
+  const file = botChatExport({
+    threadId, lines, botName, title, exportedAt, forked,
+    peerBotName: (sender) => {
+      const bot = botIdentityOfThread(state, sender, nodeId);
+      return bot !== null && (bot.botId !== botId || (bot.machine?.nodeId ?? null) !== nodeId) ? bot.name : null;
+    },
+  });
+  return { ...file, forked, save: () => downloadPlanAsTextFile(botChatFilename(title, exportedAt), file.text) };
 }

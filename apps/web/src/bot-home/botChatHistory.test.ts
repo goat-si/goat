@@ -8,7 +8,7 @@ const lines = (count: number): LogLine[] => Array.from({ length: count }, (_, i)
 function fakeClient(log: LogLine[], opts: { caughtUp?: boolean; epoch?: string | undefined; before?: (call: number, state: { epoch: string | undefined; connection: string }, limit: number) => void } = {}) {
   const listeners = new Set<() => void>();
   const state = { epoch: "epoch" in opts ? opts.epoch : "e1", connection: "open" };
-  const view = () => ({ caughtUp: true, cursor: { epoch: state.epoch ?? "e1", seq: log.at(-1)?.seq ?? 0 }, subscriptionError: null });
+  const view = () => ({ caughtUp: true, cursor: { epoch: state.epoch ?? "e1", seq: log.at(-1)?.seq ?? 0 }, subscriptionError: null, lines: [] });
   let threads: Record<string, unknown> = opts.caughtUp === false ? {} : { t: view() };
   const send = () => { threads = { t: view() }; for (const listener of [...listeners]) listener(); };
   const stop = vi.fn();

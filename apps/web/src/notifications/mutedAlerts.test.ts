@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // A source that alerts ten times in a minute, and what its mute may and may not silence.
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AttentionBatch, AttentionWatcher } from "@goat2/client";
 import { blankCard } from "../host/fakeHost.ts";
 import type { BotProfile, ThreadCard } from "../host/wire.ts";
 import { v1Notifications } from "../notifications.ts";
@@ -18,7 +19,9 @@ const asks = (summary: string, n = 1): Partial<ThreadCard> => ({ status: "needs_
 const finished = (minute: number): Partial<ThreadCard> => ({ status: "idle", latestRunCompletedAt: new Date(T0 + minute * 1000).toISOString(), latestRunOutcome: "completed" });
 
 /** `desktop` closes banners by their tag, as the desktop shell does by its notification id. */
-function start(opts: { mode?: string; permission?: ReturnType<NotificationEnv["permission"]>; bots?: Record<string, BotProfile> } = {}) {
+function start(opts: { mode?: string; permission?: ReturnType<NotificationEnv["permission"]>; bots?: Record<string, BotProfile>; screen?: { focused?: boolean; inbox?: boolean; refuses?: boolean } } = {}) {
+  const screen = opts.screen ?? {};
+  let attention: AttentionWatcher | undefined;
   let now = T0;
   const listeners = new Set<() => void>();
   let snapshot = { connection: "open", fromCache: false, state: { cards: {} as Record<string, ThreadCard>, bots: opts.bots ?? { scout }, cardsCaughtUp: true } };
@@ -27,22 +30,22 @@ function start(opts: { mode?: string; permission?: ReturnType<NotificationEnv["p
   const sounds: string[] = [];
   const stop = startThreadNotifications({
     kit: { ...v1Notifications, mode: () => (opts.mode ?? "notifications-and-sound") as never, playSound: ((kind: string) => { sounds.push(kind); }) as never },
-    source: { getSnapshot: () => snapshot, subscribe: (l) => { listeners.add(l); return () => listeners.delete(l); } },
+    source: { getSnapshot: () => snapshot, subscribe: (l) => { listeners.add(l); return () => listeners.delete(l); }, watchAttention: (watcher) => { attention = watcher; return () => {}; } },
     env: {
-      now: () => now, focused: () => false, windows: () => false, permission: () => opts.permission ?? "granted",
-      show: (title, options) => { up.set(options.tag, { title, silent: options.silent, threadId: options.threadId }); shown.push(title); return { close: () => up.delete(options.tag) }; },
+      now: () => now, focused: () => screen.focused === true, windows: () => false, permission: () => opts.permission ?? "granted",
+      show: (title, options) => { if (screen.refuses) return null; up.set(options.tag, { title, silent: options.silent, threadId: options.threadId }); shown.push(title); return { close: () => up.delete(options.tag) }; },
       reveal: () => {}, onFocus: () => () => {},
     },
     threadAlerts: () => "needs_you_and_results", botAlerts: () => "needs_you_and_results",
     soundPresets: () => ({ completed: "default", needsInput: "default" }) as never,
-    openThreadIds: () => [], open: () => {}, announce: () => {},
+    openThreadIds: () => [], inboxFocused: () => screen.inbox === true, open: () => {}, announce: () => {},
   });
   const push = (cards: Record<string, ThreadCard>) => {
     now += 1_000;
     snapshot = { ...snapshot, state: { ...snapshot.state, cards: { ...snapshot.state.cards, ...cards } } };
     for (const l of listeners) l();
   };
-  return { push, up, shown, sounds, stop, now: () => now };
+  return { push, screen, attention: () => attention!, up, shown, sounds, stop, now: () => now };
 }
 const banners = (h: ReturnType<typeof start>) => [...h.up.values()].map((b) => b.threadId).sort();
 
@@ -143,6 +146,55 @@ describe("a muted source", () => {
     await vi.waitFor(() => expect(h.shown).toHaveLength(3));
     expect(banners(h)).toEqual(["t"]);
     expect(h.sounds).toHaveLength(heard);
+    h.stop();
+  });
+
+  it.each([
+    ["the window is in front on another thread", { focused: true }, {}],
+    ["the Inbox is open", { focused: true, inbox: true }, { scout }],
+    ["the system refuses the banner", { refuses: true }, { scout }],
+  ] as const)("keeps a request's sound when %s", async (_, screen, bots) => {
+    const h = start({ bots: { ...bots } });
+    const make = "scout" in bots ? worker : card;
+    h.push({ "scout-thread": card("scout-thread", { kind: "bot", botId: "scout", title: "Scout" }), t: make("t") });
+    alertBursts.mute("scout" in bots ? botAlertSource("scout", "Scout") : threadAlertSource("t", "Thread t"), h.now());
+    h.push({ t: make("t", asks("One?")) });
+    await vi.waitFor(() => expect(banners(h)).toEqual(["t"]));
+    expect(h.sounds).toEqual([]);
+    Object.assign(h.screen, screen);
+    h.push({ t: make("t", asks("Two?", 2)) });
+    await vi.waitFor(() => expect(h.sounds).toEqual(["input"]));
+    h.stop();
+  });
+});
+
+describe("the host's attention feed", () => {
+  const batch = (n: number, kind = "approval"): AttentionBatch => ({
+    replay: false, gap: null, caughtUp: true,
+    events: Array.from({ length: n }, (_, i) => ({ eventId: "e" + kind + i, threadId: "w" + i, botId: "scout", botName: "Scout", kind, occurredAt: new Date(T0).toISOString() })),
+  }) as unknown as AttentionBatch;
+
+  it("counts one sound for ten requests as one alert, and ten banners as ten", async () => {
+    const silent = start({ permission: "denied" });
+    silent.attention().events(batch(10));
+    await vi.waitFor(() => expect(silent.sounds).toEqual(["input"]));
+    expect(alertBursts.get()).toBeNull();
+    silent.stop();
+    const loud = start();
+    loud.attention().events(batch(10));
+    await vi.waitFor(() => expect(loud.up.size).toBe(10));
+    expect(alertBursts.get()?.source.name).toBe("Scout");
+    loud.stop();
+  });
+
+  it("drops a muted bot's results, and shows each waiting request without a sound", async () => {
+    const h = start();
+    alertBursts.mute(botAlertSource("scout", "Scout"), h.now());
+    h.attention().events(batch(1, "finished"));
+    h.attention().events(batch(2));
+    await vi.waitFor(() => expect(banners(h)).toEqual(["w0", "w1"]));
+    expect(h.shown).toHaveLength(2);
+    expect(h.sounds).toEqual([]);
     h.stop();
   });
 });

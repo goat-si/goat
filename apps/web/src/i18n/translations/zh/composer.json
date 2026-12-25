@@ -105,7 +105,7 @@
   "composer.groupFiles": "文件和文件夹",
   "composer.groupGlobalWorkspace": "全局和工作区",
   "composer.groupOtherHarnesses": "其他运行环境",
-  "composer.groupPinned": "已置顶",
+  "composer.groupPinned": "已固定",
   "composer.groupProviderSkills": "提供商技能",
   "composer.groupRecent": "最近访问",
   "composer.groupSkills": "技能",

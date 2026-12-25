@@ -6,13 +6,11 @@ import type { MachineRef } from "@goat2/contracts-rs";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogAction, DialogDescription, DialogFooter, DialogHeader, DialogPopup, DialogTitle } from "../components/ui/dialog";
 import { Spinner } from "../components/ui/spinner";
-import { botIdentityOfThread } from "../host/botIdentity.ts";
 import { useClient, useHostContext } from "../host/HostProvider.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
-import { downloadPlanAsTextFile } from "../proposedPlan.ts";
-import type { BotChatExport } from "./botChatExport.ts";
+import type { ChatExportFile } from "./botChatExport.ts";
 import { ChatHistoryError, readWholeChat, type ChatHistoryFailure } from "./botChatHistory.ts";
 import { useCopyFeedback, writeClipboardText } from "./useCopyFeedback.ts";
 
@@ -30,7 +28,7 @@ export interface BotChatExportDialogProps {
 
 type Progress =
   | { readonly kind: "reading"; readonly lines: number }
-  | { readonly kind: "ready"; readonly file: BotChatExport; readonly filename: string; readonly forked: boolean }
+  | { readonly kind: "ready"; readonly file: ChatExportFile }
   | { readonly kind: "failed"; readonly reason: Exclude<ChatHistoryFailure, "cancelled"> };
 
 const READING: Progress = { kind: "reading", lines: 0 };
@@ -56,7 +54,7 @@ function ExportBody({ target }: { readonly target: BotChatExportTarget }) {
   const { now } = useHostContext();
   const [progress, setProgress] = useState<Progress>(READING);
   const copy = useCopyFeedback();
-  const { threadId, machine, botId, botName } = target;
+  const { threadId, machine } = target;
 
   const reading = useRef<AbortController | null>(null);
   const read = () => {
@@ -72,19 +70,8 @@ function ExportBody({ target }: { readonly target: BotChatExportTarget }) {
       onProgress: (lines) => { if (!abort.signal.aborted) setProgress({ kind: "reading", lines }); },
     }).then(async (lines) => {
       // From the bot chat's own chunk, on screen already: see app/BotChat.tsx.
-      const { botChatExport, botChatFilename } = await import("../app/BotChat.tsx");
-      const { state } = client.getSnapshot();
-      const card = state.cards[chatKey];
-      const title = card?.title?.trim() || botName;
-      const nodeId = machine?.nodeId ?? null;
-      const file = botChatExport({
-        threadId, lines, botName, title, exportedAt, forked: Boolean(card?.forkedFrom),
-        peerBotName: (sender) => {
-          const bot = botIdentityOfThread(state, sender, nodeId);
-          return bot !== null && (bot.botId !== botId || (bot.machine?.nodeId ?? null) !== nodeId) ? bot.name : null;
-        },
-      });
-      return { kind: "ready", file, filename: botChatFilename(title, exportedAt), forked: Boolean(card?.forkedFrom) } as const;
+      const { chatExportFile } = await import("../app/BotChat.tsx");
+      return { kind: "ready", file: chatExportFile(client.getSnapshot().state, { ...target, lines, exportedAt }) } as const;
     }).then(
       (ready) => { if (!abort.signal.aborted) setProgress(ready); },
       (error: unknown) => {
@@ -104,15 +91,19 @@ function ExportBody({ target }: { readonly target: BotChatExportTarget }) {
   const empty = ready !== null && ready.file.messages === 0;
   return (
     <>
-      <div ref={readWhileShown} className="px-5 pb-5 text-sm" aria-live="polite">
+      <div ref={readWhileShown} className="px-5 pb-5 text-sm">
         {progress.kind === "reading" ? (
           <DialogDescription className="flex items-center gap-2"><Spinner size="sm" aria-hidden="true" />{t("botChatTools.export.reading", { count: progress.lines })}</DialogDescription>
-        ) : progress.kind === "failed" ? (
+        ) : null}
+        {/* The result is read out, the running count is not. */}
+        <div aria-live="polite">
+        {progress.kind === "reading" ? null : progress.kind === "failed" ? (
           <DialogDescription role="alert">{t(`botChatTools.export.${progress.reason}`)}</DialogDescription>
         ) : (
           <DialogDescription>{empty ? t("botChatTools.export.empty") : t("botChatTools.export.ready", { count: progress.file.messages })}</DialogDescription>
         )}
-        {ready?.forked ? <p className="mt-2 text-muted-foreground">{t("botChatTools.export.forked")}</p> : null}
+        </div>
+        {ready?.file.forked ? <p className="mt-2 text-muted-foreground">{t("botChatTools.export.forked")}</p> : null}
         {copy.state === "failed" ? <p role="alert" className="mt-2">{t("botChatTools.export.copyFailed")}</p> : null}
       </div>
       <DialogFooter>
@@ -123,7 +114,7 @@ function ExportBody({ target }: { readonly target: BotChatExportTarget }) {
             <Button variant="outline" data-export-copy="" disabled={ready === null || empty} onClick={() => { if (ready) copy.run(() => writeClipboardText(ready.file.text)); }}>
               {copy.state === "copied" ? t("botChatTools.export.copied") : t("botChatTools.export.copy")}
             </Button>
-            <DialogAction data-export-download="" disabled={ready === null || empty} onClick={() => { if (ready) downloadPlanAsTextFile(ready.filename, ready.file.text); }}>{t("botChatTools.export.download")}</DialogAction>
+            <DialogAction data-export-download="" disabled={ready === null || empty} onClick={() => { if (ready) ready.file.save(); }}>{t("botChatTools.export.download")}</DialogAction>
           </>
         )}
       </DialogFooter>

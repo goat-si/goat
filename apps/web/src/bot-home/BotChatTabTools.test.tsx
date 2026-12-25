@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotProfile } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
-import { FakeHost } from "../host/fakeHost.ts";
+import { FakeHost, item } from "../host/fakeHost.ts";
+import { readWholeChat } from "./botChatHistory.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { setUpDom, tearDown, waitFor } from "./botHomeAppHarness.tsx";
@@ -102,6 +103,21 @@ describe("a tab's menu", () => {
     const menu = await waitFor(() => document.querySelector("[data-bot-tab-menu]"), "the tab menu");
     expect(menu.querySelector("[data-tab-action=close]")).toBeNull();
     expect(menu.querySelector("[data-tab-action=rename]")).not.toBeNull();
+  });
+
+  it("exports what came in after the chat was opened", async () => {
+    const profile = await mount([{ threadId: "chat-a" }]);
+    const id = profile.sessionThreadId;
+    const release = client.watchThread(id);
+    await waitFor(() => client.getSnapshot().state.threads[id]?.caughtUp, "the open chat");
+    const text = "Shipped while you were reading.";
+    const live = { type: "item.completed", runId: "run-live", engineLocator: null, item: item(id, "run-live", "it-live", NOW.toISOString(), { type: "assistant_message", messageId: "m-live", text, streaming: false }) };
+    const log = host as unknown as { world: { threads: Record<string, unknown> }; append(thread: unknown, event: unknown): void };
+    await act(async () => { log.append(log.world.threads[id], live); });
+    await waitFor(() => JSON.stringify(client.getSnapshot().state.threads[id]?.lines).includes(text), "the live line");
+    const lines = await readWholeChat(client, id);
+    release();
+    expect(JSON.stringify(lines.at(-1))).toContain(text);
   });
 
   it("exports the tab's chat from its menu", async () => {
