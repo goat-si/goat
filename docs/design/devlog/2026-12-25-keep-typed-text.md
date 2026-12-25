@@ -7,7 +7,13 @@ Branch `fix/sweep-keep-typed-text`, base `696a6fb18ce`, code complete at `8a2e0e
 One store, `apps/web/src/ui-state/keptText.ts`, extended from the pull request discussion store. Text is kept per place
 and thing (`keptPlace`) for one owner (`keptOwner`), in memory only.
 
-- With a confirmed owner, text goes on to that owner's next host client. Without one it ends with its client.
+- With a confirmed owner (`presentOwner`), text goes on to that owner's next host client. A `?host=` page and the hosted
+  browser have no such owner and use their verified UI scope.
+- Text typed before the owner was confirmed moves to the next client when `onSameOwner` says that it is the same person's.
+  If the place already holds an earlier text, both stay, the earlier one first. `ui-state/joinKept.ts` names the written
+  fields of every form. Times, choices and the version an edit began from are never joined. A form without a rule does
+  not compile.
+- The Git dialogs' text (`forge/gitDialogText.ts`) waits in the same store.
 - Secret values never enter the store. The MCP server form can hold credentials, so it asks before it closes.
 - An edit remembers the saved text it began from. When that changed, the form says so and the person chooses.
 - An open thread that is gone asks the host where it is (`locate_thread`) before the app says that it was deleted.
@@ -22,7 +28,7 @@ and thing (`keptPlace`) for one owner (`keptOwner`), in memory only.
 
 ## Open
 
-- Connect `keptOwner` to the owner scope of `fix/keep-text-over-host-restart` after it lands, and carry over what was typed
-  before the account was confirmed.
+- Two edits of the same long text that both changed it come back one after the other in the field. Nothing is saved
+  until the person saves.
 - The files that stay with a deleted thread still count as unsent for the update restart until the app is reloaded.
 - NOT RUN: a real host restart, a second real device, the packaged desktop app.

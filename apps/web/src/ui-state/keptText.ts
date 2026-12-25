@@ -2,7 +2,7 @@
 // losing the connection unmounts a form; its text waits here under its place (keptPlace: which form, which thing, which
 // machine) and is there again when the form comes back.
 //
-// - One store per account and host (keptOwner), so another account never reads it. A session with no verified owner
+// - One store per owner (keptOwner), so nobody else reads it. A session whose owner is not confirmed
 //   keeps its own, until its client goes: then the text goes to the window's next client if it is the same person's
 //   (onSameOwner), else it is gone.
 // - Memory only: nothing here is written to disk.
@@ -58,11 +58,11 @@ export function createKeptStore<T>(): KeptStore<T> {
 }
 
 const sessionStores = new WeakMap<HostClient, KeptStore<unknown>>();
-/** The verified owner's store. It outlives the client, which a host restart replaces, and ends with the next owner. */
+/** The confirmed owner's store. It outlives the client, which a host restart replaces, and ends with the next owner. */
 let ownerStore: { readonly scope: string; readonly store: KeptStore<unknown> } | null = null;
 
 /**
- * Whose text this is: the verified account on its host, or null while nobody is confirmed. The only place that decides
+ * Whose text this is: an opaque id that is only compared, or null while nobody is confirmed. The only place that decides
  * it. A desktop window's owner is presentOwner, the same after a host restart. A ?host= page and the hosted browser have
  * none, there it is the verified UI scope.
  */
