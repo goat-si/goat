@@ -124,19 +124,25 @@ Opus 5.6, high effort, read only.
 - Before the merge of 2026-12-25: round 1 blocked on six P1, round 2 on one. Both were fixed. The final pass read `2fd42bc6f8` with no P0 or P1.
 - The merge, round 1, read `7d94e00e26`: one P1. Disconnect left an app with a saved key or its own header working. Fixed in `909f4de384`.
 - The merge, round 2, read `d13d246c15`: no P0, no P1, four P2 and three P3 (Open Gaps).
-- No second reader: the typed list of topic chips (`a1ee92303b`), the merge of #7378 (`c0ac1d78db`) and this entry.
+- No second reader: the merge `d2ae2f6eab` (three conflicts: the contract list, its generated fixtures and imports in `Workspace.tsx`), the Settings mapping moved into `AppConnectionsHost.tsx` (`e6ead4ae07`), the typed list of topic chips (`a1ee92303b`), the merge of #7378 (`c0ac1d78db`) and this entry.
 
 ## Active Branches/SHAs
 | Branch | Scope | Base |
 |---|---|---|
-| `feat/bot-home-connectors-ux` | this entry | `goat2` at `950e5fb494` |
+| `feat/bot-home-connectors-ux` | this entry | `goat2` at `b9df27a82f` |
 
 ## Verification Proofs
-Linux. Full set on the merge `657eaaec2f` (`goat2` at `b43a5e8874`):
+Linux. On `e6ead4ae07` (`goat2` at `b9df27a82f`):
+- Exit 0: contracts regenerated (`--test generated`, 7 passed), `cargo fmt --check`, workspace Clippy with `-D warnings`, `check-layers.py`, web type check, oxlint, `check:i18n`, `check:ratchets`, `check:parity`, `check:frontend`, `check:regex-linear`, `check-discipline`, `check-perf-guards`, web build and `check:entry-bundle` (`live-voice-session` 18,622 of 21,000 bytes).
+- `goat2-contracts`: 1091 passed. The seven touched host and client crates: 4565 passed, 4 failed. Three are the `goat2` failures named below. `issue_6394_sleeps_not_auto_promoted_and_voters_demote_and_repromote` passed three times alone.
+- Web unit run, one commit earlier: 12,667 passed, 38 failed while other builds ran. Every failed file passed alone (80 tests), as did the one browser test that timed out. On this head: 999 unit tests of the touched folders and 147 browser tests passed.
+- NOT RUN here: the whole `goat2-host` suite. Its last run is the one below.
+
+Before that, the full set on the merge `657eaaec2f` (`goat2` at `b43a5e8874`):
 - Exit 0: `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `check-layers.py`, `pnpm -r typecheck`, oxlint on the changed files, `check:i18n`, `check:ratchets`, `check:parity`, `check:frontend`, `check:regex-linear`, `check-discipline`, `check-perf-guards`, web build and `check:entry-bundle` (`live-voice-session` 18,620 of 21,000 bytes).
 - Contracts regenerated without a change. `goat2-contracts`: 1087 passed.
 - client-core, host-connectors, host-mcp, host-core, host-ports, host-ws (with the wire budget) and host-bot: 4461 passed, 3 failed. The same 3 fail on `goat2` at `950e5fb494`: `perf_r5_stdio_server_reaches_the_engine_through_the_lazy_proxy_by_default`, `tier1_describe_output_schema_opt_in_and_screen_topics_work`, `goat_screen_run_metadata_and_screen_target_api_parity`.
-- `goat2-host`: 2246 passed, 4 failed. Three need `cargo build -p goat2-sandbox` first and pass after it. `a_purge_of_a_folder_with_a_persons_files_is_refused_before_anything_stops` also names the `artifact-shares` folder of #7352. This branch does not touch that code. NOT RUN on `goat2` alone.
+- `goat2-host`: 2246 passed, 4 failed. Three need `cargo build -p goat2-sandbox` first and pass after it. `a_purge_of_a_folder_with_a_persons_files_is_refused_before_anything_stops` also names the `artifact-shares` folder of #7352. This branch does not touch that code, and #7391 changes it. NOT RUN on `goat2` alone.
 - Web: 12,581 unit tests passed, 116 browser tests passed (Bot Home, App Connections, Pulls, Settings).
 
 NOT RUN:
