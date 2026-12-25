@@ -5,7 +5,7 @@ Branch `fix/web-answer-summary-question`, base `9bb7f00c8fa`.
 ## Fault
 
 `goat_ask` without `questions` writes a request without an item. The web took the missing item for one on an older page, so
-the dock and the Inbox showed the question without a field and offered only to dismiss it. Android answers it already.
+the dock and the Inbox showed the question without a field and offered only to dismiss it.
 
 ## Decision
 
@@ -22,8 +22,14 @@ the dock and the Inbox showed the question without a field and offered only to d
 Tests in `dock/summaryQuestion.test.tsx` and `bot-home/WorkerAnswerDock.test.tsx` check the message that goes out. They
 failed on the base. With the demo host the thread, the bot chat, a thread popout and the Inbox sent the same message.
 
+Checks on `5c96eff25d6` with Node 26.12.1: 1350 unit tests (1 skipped) and 94 browser tests of the touched and neighbouring
+folders, typecheck, ratchets, i18n, frontend, parity, oxlint, web-flat, web build and entry bundle passed.
+
 ## Open
 
 - The Inbox shows the field once the thread is read. Until then its card says that the details are on their way.
-- Slack shows such a question without a way to answer and points to GOAT, as before. Notifications open the thread only.
-- NOT RUN: a real host with a real agent, a real older machine, the packaged app.
+- Other places, read in the code only. Slack posts such a question without buttons and points to GOAT. Notifications of the
+  browser and the desktop app have no reply field. The phones take this question as complete: the Android Inbox shows the
+  summary as one question, and a notification that shows the whole text offers a reply on both systems. That reply carries
+  `text`, and `answers` only when the phone knows a question id, so an older machine can refuse it. Not changed here.
+- NOT RUN: a real host with a real agent, a real older machine, the packaged app, the phone apps.
