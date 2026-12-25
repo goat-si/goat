@@ -66,6 +66,8 @@ it.each<[string, Partial<UiState>, string, typeof REMOTE | null]>([
   const app = mount(<App ui={store} scene={null} />);
   const target = { ...(ui.botId ? { botId: ui.botId } : {}), threadId, ...(machine ? { machine } : {}) };
   await expect.poll(() => app.client().getSnapshot().state.cardsCaughtUp, { timeout: 15_000 }).toBe(true);
+  // The person is in the chat: a window that never drew it would show the start screen while the host is away.
+  await expect.poll(() => app.div.querySelector('[contenteditable="true"], textarea'), { timeout: 30_000 }).not.toBeNull();
   // The process dies with the message read and not yet in its log.
   const thread = host.world.threads[threadId]!;
   host.dropNext = true;
