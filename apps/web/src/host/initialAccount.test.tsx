@@ -273,6 +273,45 @@ it("does not count a retry as one of the wait's own attempts, however often the 
   } finally { page.close(); }
 });
 
+it("keeps the wait's own end when the question of a click never comes back", async () => {
+  let clicked = false;
+  const page = await desktopWindow(() => {
+    if (!clicked) return penDown();
+    clicked = false;
+    return new Promise<Response>(() => {});
+  }, { chosenLocal: false });
+  try {
+    await page.wait(12_000);
+    clicked = true;
+    await page.retry();
+    await page.wait(15_000);
+    expect(page.inside()).toBe(false);
+    await page.wait(1_000);
+    expect(page.inside()).toBe(true);
+  } finally { page.close(); }
+});
+
+it("takes the answer of the wait's own slow question although the person clicked meanwhile", async () => {
+  const slow = Promise.withResolvers<Response>();
+  const page = await desktopWindow((read) => read === 1 ? slow.promise : new Promise<Response>(() => {}), { chosenLocal: false });
+  try {
+    await page.wait(1_000);
+    await page.retry();
+    await act(async () => { slow.resolve(signedOut()); });
+    expect(page.inside()).toBe(true);
+  } finally { page.close(); }
+});
+
+it("goes on after a click when the wait's own question never comes back", async () => {
+  const page = await desktopWindow((read) => read === 1 ? new Promise<Response>(() => {}) : penDown(), { chosenLocal: false });
+  try {
+    await page.wait(1_000);
+    await page.retry();
+    await page.wait(28_000);
+    expect(page.inside()).toBe(true);
+  } finally { page.close(); }
+});
+
 it("goes on at once when a retry gets the answer, and asks no more", async () => {
   let up = false;
   const page = await desktopWindow(() => up ? signedOut() : penDown(), { chosenLocal: false });

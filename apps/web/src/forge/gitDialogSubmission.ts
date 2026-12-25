@@ -1,6 +1,7 @@
 import type { GitStackedAction } from "@goat2/contracts-rs";
 import type { DefaultBranchConfirmableAction, GitDialogAction } from "./gitActions.logic";
-import type { GitDialogText } from "./gitDialogText";
+import type { HostClient } from "../host/client";
+import { forgetUsedGitDialogText, keepGitDialogText, readGitDialogText } from "./gitDialogText";
 import type { PrTemplateChoice } from "./PrTemplatePicker";
 
 export interface GitActionInput {
@@ -60,12 +61,12 @@ export function buildGitDialogSubmission(input: {
   };
 }
 
-/** The kept parts an action has used: those that were really sent. Text the host wrote itself, or typed since, uses none. */
-export function sentGitDialogText(kept: GitDialogText, sent: GitActionInput): Partial<GitDialogText> {
-  const used = (typed: string, went: string | undefined) => went !== undefined && typed.trim() === went.trim();
-  return {
-    ...(used(kept.message, sent.commitMessage) ? { message: "" } : {}),
-    ...(used(kept.title, sent.prTitle) ? { title: "" } : {}),
-    ...(used(kept.body, sent.prBody) ? { body: "" } : {}),
-  };
+/** After an action succeeded: the kept text it really sent goes. What the host wrote itself, or was typed since, uses none. */
+export function forgetSentGitDialogText(client: HostClient | null, scope: string, sent: GitActionInput): void {
+  const kept = readGitDialogText(client, scope);
+  forgetUsedGitDialogText(client, scope, sent.action);
+  const unsent = (typed: string, went: string | undefined) => (typed === went ? "" : typed);
+  keepGitDialogText(client, scope, {
+    message: unsent(kept.message, sent.commitMessage), title: unsent(kept.title, sent.prTitle), body: unsent(kept.body, sent.prBody),
+  });
 }

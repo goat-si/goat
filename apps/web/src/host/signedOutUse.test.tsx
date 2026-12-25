@@ -281,6 +281,28 @@ describe("text of someone who uses the desktop app without signing in", () => {
     expect(app.field()?.value).toBe("signed-out text");
   });
 
+  it("leaves an account's fence for the next signed-out answer, as without local use", async () => {
+    host.account = "owner";
+    host.start();
+    const m = await renderer();
+    const app = await editor(m);
+    await answer(m, app, null);
+    await choose(m, app);
+    // Another window signs the account in, types and closes. The host is signed out where this window does not hear it.
+    const other = await renderer();
+    const config = { baseUrl: "http://127.0.0.1:4101", token: "run-4101" };
+    const scope = (of: Renderer) => of.identity.hostUiScope(true, "ws://127.0.0.1:4101/ws", config.token);
+    other.identity.confirmHostAccount(config, "owner");
+    const earlier = scope(other);
+    expect(earlier).not.toBeNull();
+    app.type("signed-out text");
+    await answer(m, app, null);
+    expect(app.field()?.value).toBe("signed-out text");
+    await answer(m, app, "owner");
+    expect(scope(m)).not.toBeNull();
+    expect(scope(m)).not.toBe(earlier);
+  });
+
   it("is not there for a ?host= page", async () => {
     host.start();
     delete window.goat2Host;

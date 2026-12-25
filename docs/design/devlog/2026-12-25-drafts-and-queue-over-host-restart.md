@@ -68,9 +68,9 @@ Baseline `origin/goat2` 8d09bebbef (2026-12-25).
 
 ## With fix/sweep-urgent-web (merged e61914d2f3)
 - Retry on a boot screen is one more question beside the first read's schedule. It uses no attempt and moves no end, on the
-  first start and after a host restart alike. An answer it gets ends the wait at once.
+  first start and after a host restart alike. An answer it gets ends the wait at once, one that never comes stops nothing.
 - Someone who chose local use and is in stays in when they start a sign-in while the first read is open. Nobody else gets in.
-- A Git action forgets only the kept text it really sent (sentGitDialogText).
+- A Git action forgets only the kept text it really sent (forgetSentGitDialogText).
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -95,6 +95,8 @@ Baseline `origin/goat2` 8d09bebbef (2026-12-25).
   first branch. The isolation cases fail with their rule removed.
 - Review of 64e2b2db1b (use without signing in): two findings reproduced and fixed (the choice alone opened local use again
   after a refused token, a host restart during a started sign-in dropped it). A third is older than this work, see below.
+- Second and last round, on f1c3087245: a hung question of a click could stop the schedule (P1), choosing local use spent the
+  signed-out fence too early (P2), kept Git text was compared without its outer spaces (P2). Each reproduced and fixed.
 - No test of #6023 or #6223 was changed.
 - NOT RUN: the packaged desktop app with a real host and Pen.
 

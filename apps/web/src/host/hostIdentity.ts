@@ -100,7 +100,7 @@ const hostFence = (host: string) => localStorage.getItem(uiFenceKey(host)) ?? ""
  * is left alone. A marker that cannot be written refuses storage instead.
  */
 function fenceSignedOutHost(config: { baseUrl: string; token: string }) {
-  if (verified !== null || !config.token) return;
+  if ((verified !== null && verified.account !== LOCAL_USE) || !config.token) return;
   const host = hostKeyOf(config.baseUrl);
   if (fencedHosts.has(host)) return;
   fencedHosts.add(host);
@@ -115,6 +115,7 @@ export function hostStorageScope(desktop: boolean, url: string | null, credentia
     if (parsed.protocol === "wss:") parsed.protocol = "https:";
     if (parsed.protocol === "ws:") parsed.protocol = "http:";
     if (verified.endpoint !== digest([parsed.origin, credential])) return null;
+    if (verified.account === LOCAL_USE) return digest(["goat2-local-use-v1", location.origin, url, credential]);
     const generation = localStorage.getItem(generationKey) ?? "";
     // A host that was never fenced keeps the scope it had before fences existed.
     const fence = hostFence(uiHostKey(desktop, parsed.origin));
@@ -205,7 +206,7 @@ export function syncHostAccount(
     if (answeredNow) signedOutEndpoint = signedOut ? endpoint : null;
     // The choice alone says nothing: this very host process has to have said that nobody is signed in.
     else if (!signedOut || signedOutEndpoint !== endpoint) return;
-    if (signedOut) fenceSignedOutHost(config);
+    if (signedOut && answeredNow) fenceSignedOutHost(config);
     // A sign-in that is only started takes the choice back. What is open stays until the host names an account, also
     // when the host restarts meanwhile and says once more that nobody is signed in.
     const localUse = signedOut && window.goat2Host !== undefined && (next.skippedLocal === true || verified?.account === LOCAL_USE);

@@ -8,6 +8,8 @@ import type { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { V1Boundary } from "../V1Boundary.tsx";
 import { installForgePort, type ForgePort } from "./forgePort.ts";
+import { forgetSentGitDialogText } from "./gitDialogSubmission";
+import { keepGitDialogText, readGitDialogText } from "./gitDialogText";
 import { V1GitActionsControl } from "./V1GitActionsControl.tsx";
 import { __resetNewThreadDraftForTests, beginNewThreadDraft } from "../newThreadDraft.ts";
 
@@ -234,6 +236,16 @@ describe("Git dialogs", () => {
     await card(false);
     await press(container, "Commit");
     expect(field("Commit message")?.value).toBe("");
+  });
+
+  it("forgets a description only when exactly that one was sent", () => {
+    const kept = { message: "Message", title: "Title", body: "    example" };
+    const sent = { action: "commit_push_pr", commitMessage: "Message", prTitle: "Title" } as const;
+    keepGitDialogText(null, "exact", kept);
+    forgetSentGitDialogText(null, "exact", { ...sent, prBody: "example" });
+    expect(readGitDialogText(null, "exact")).toEqual({ message: "", title: "", body: kept.body });
+    forgetSentGitDialogText(null, "exact", { ...sent, prBody: kept.body });
+    expect(readGitDialogText(null, "exact")).toEqual({ message: "", title: "", body: "" });
   });
 
   it("starts the excluded files fresh when the dialog opens again", async () => {
