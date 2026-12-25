@@ -2908,6 +2908,7 @@ async fn one_host_line_is_the_receipt_of_every_message_of_the_run() {
             .count()
     };
     eventually("the fixed line", || working() == 1).await;
+    // discipline-allow: test-fixed-sleep the assertion is that no second line follows in this window; no fake child, nothing it writes is read back
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     assert_eq!(working(), 1, "{:?}", notified(&t, &id));
 }
@@ -7176,6 +7177,7 @@ async fn a_burst_of_steers_gets_one_fixed_receipt() {
     steer_in(&t, &id, "bu-2", "we are going by car").await;
     steer_in(&t, &id, "bu-3", "ok").await;
     eventually("the fixed line", || !notified(&t, &id).is_empty()).await;
+    // discipline-allow: test-fixed-sleep the assertion is that no second line follows in this window; no fake child, nothing it writes is read back
     tokio::time::sleep(Duration::from_millis(2_500)).await;
     let sent = sent_lines(&t, &id);
     assert_eq!(sent.len(), 1, "{sent:?}");
@@ -7196,6 +7198,7 @@ async fn a_session_line_is_the_receipt_of_every_message_the_run_carries() {
         steer_in(&t, &id, "sr-3", "ok").await;
         let sent = send_to_user(&t, &me, kind.clone(), "By car, got it.").await;
         assert!(sent.is_ok(), "{sent:?}");
+        // discipline-allow: test-fixed-sleep the assertion is that no second line follows in this window; no fake child, nothing it writes is read back
         tokio::time::sleep(Duration::from_millis(3_000)).await;
         assert_eq!(
             sent_lines(&t, &id),
@@ -7269,6 +7272,7 @@ async fn a_burst_with_a_receipt_gets_no_second_one_when_work_is_handed_on() {
     eventually("the host's receipt", || !notified(&t, &id).is_empty()).await;
     t.fake.finish_turn(&id, "NO_REPLY");
     settled(&t, &id).await;
+    // discipline-allow: test-fixed-sleep the assertion is that no second line follows in this window; no fake child, nothing it writes is read back
     tokio::time::sleep(Duration::from_millis(2_000)).await;
     let sent = sent_lines(&t, &id);
     assert_eq!(sent.len(), 1, "{sent:?}");
