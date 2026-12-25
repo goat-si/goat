@@ -19,6 +19,7 @@
   "codexImport.note": "Une conversation active continue dans sa session Codex. Une conversation archivée continue dans une nouvelle session avec son historique. Ce que vous ajoutez ensuite dans Codex n'apparaît pas ici.",
   "codexImport.older": "Charger les conversations plus anciennes",
   "codexImport.onlyArchived": "Il ne reste que des conversations archivées. Affichez-les pour les importer.",
+  "codexImport.problem.folderNotResponding": "Leur dossier n'a pas répondu, à importer de nouveau plus tard : {count}",
   "codexImport.problem.inUse": "Encore en cours dans Codex, réessayez plus tard : {count}",
   "codexImport.problem.notFound": "Absentes de Codex : {count}",
   "codexImport.problem.notWritten": "Non enregistrées : {count}",

@@ -19,6 +19,7 @@
   "codexImport.note": "Uma conversa ativa continua na sessão do Codex. Uma arquivada continua em uma nova sessão com seu histórico. O que você adicionar depois no Codex não aparece aqui.",
   "codexImport.older": "Carregar conversas mais antigas",
   "codexImport.onlyArchived": "Restam apenas conversas arquivadas. Mostre-as para importar.",
+  "codexImport.problem.folderNotResponding": "A pasta não respondeu, importe-as novamente mais tarde: {count}",
   "codexImport.problem.inUse": "Ainda em execução no Codex, tente mais tarde: {count}",
   "codexImport.problem.notFound": "Não estão mais no Codex: {count}",
   "codexImport.problem.notWritten": "Não foi possível salvar: {count}",

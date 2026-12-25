@@ -112,6 +112,8 @@ crate::open_enum! {
     Unreadable => "unreadable",
     /// Deleted in GOAT 2 a short time ago; it can still be restored there.
     RecentlyDeleted => "recently_deleted",
+    /// The drive of its folder did not answer. A later import can bring it over.
+    FolderNotResponding => "folder_not_responding",
     /// GOAT 2 could not write the thread or its project.
     NotWritten => "not_written",
     }

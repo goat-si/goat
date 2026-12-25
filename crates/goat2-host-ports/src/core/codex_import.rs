@@ -135,6 +135,7 @@ impl CodexImport {
                 engine_sessions,
                 recently_deleted,
             },
+            folder: &importer::folder_answers,
             engine: &engine,
         };
         let mut projects = projects.as_ref().ok().map(|p| &**p);

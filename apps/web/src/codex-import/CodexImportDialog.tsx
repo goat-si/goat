@@ -25,6 +25,7 @@ function problemKey(reason: CodexImportProblemReason) {
     case "in_use": return "codexImport.problem.inUse" as const;
     case "too_large": return "codexImport.problem.tooLarge" as const;
     case "recently_deleted": return "codexImport.problem.recentlyDeleted" as const;
+    case "folder_not_responding": return "codexImport.problem.folderNotResponding" as const;
     case "not_written": return "codexImport.problem.notWritten" as const;
     case "not_found": return "codexImport.problem.notFound" as const;
     default: return "codexImport.problem.unreadable" as const;

@@ -19,6 +19,7 @@
   "codexImport.note": "活动对话会在原 Codex 会话中继续。已归档的对话会带着历史记录在新会话中继续。之后在 Codex 中新增的内容不会显示在这里。",
   "codexImport.older": "加载更早的对话",
   "codexImport.onlyArchived": "只剩已归档的对话。请先显示它们再导入。",
+  "codexImport.problem.folderNotResponding": "文件夹没有响应，请稍后重新导入：{count}",
   "codexImport.problem.inUse": "仍在 Codex 中运行，请稍后重试：{count}",
   "codexImport.problem.notFound": "Codex 中已不存在：{count}",
   "codexImport.problem.notWritten": "无法保存：{count}",

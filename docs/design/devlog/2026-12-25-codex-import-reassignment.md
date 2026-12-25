@@ -209,6 +209,12 @@ delete checks before it stops a run, and `partly_moved` is never replayed from t
 turn before it along (P2), a drive that does not answer is given up after two folders, and the Web fallbacks use the thread's
 project folder, so a worktree keeps its scripts. The guide names the limit for messages added to a running turn.
 
+**Round 3** (same reviewer, `cd3e492980`, the changes since round 2): FAIL, 0 P0, 1 P1, 1 P3. Both fixed.
+- P1: the rule that gave up on a drive after two folders treated the whole home folder as one drive, so one dead mount could file
+  healthy conversations without a project and in the wrong folder. The rule is gone. A folder that does not answer is told apart
+  from a missing one, its conversation is left out with the reason `folder_not_responding`, and 60 s of waiting ends a batch.
+- P3: turns with only raw messages count when turns are taken back.
+
 Codex's rollback event was taken from its public source. No session file on the development Mac has one.
 
 ## Verification proofs

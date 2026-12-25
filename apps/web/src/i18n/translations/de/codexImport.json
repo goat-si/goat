@@ -19,6 +19,7 @@
   "codexImport.note": "Eine aktive Unterhaltung läuft in ihrer Codex-Sitzung weiter. Eine archivierte läuft mit ihrem Verlauf in einer neuen Sitzung weiter. Spätere Beiträge in Codex erscheinen hier nicht.",
   "codexImport.older": "Ältere Unterhaltungen laden",
   "codexImport.onlyArchived": "Es sind nur archivierte Unterhaltungen übrig. Blenden Sie sie ein, um sie zu importieren.",
+  "codexImport.problem.folderNotResponding": "Ordner antwortet nicht, später erneut importieren: {count}",
   "codexImport.problem.inUse": "Läuft noch in Codex, später erneut versuchen: {count}",
   "codexImport.problem.notFound": "Nicht mehr in Codex: {count}",
   "codexImport.problem.notWritten": "Nicht gespeichert: {count}",

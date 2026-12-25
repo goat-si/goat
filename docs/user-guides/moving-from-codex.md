@@ -27,7 +27,8 @@ many there are.
 - If you archive or delete a conversation in Codex after importing it, GOAT 2 can no longer continue that session. Unarchive
   it in Codex to go on. After a delete, start a new thread.
 
-A conversation that is running in Codex is not imported. Import it again when its turn has ended.
+A conversation that is running in Codex is not imported. Import it again when its turn has ended. The same goes for one whose
+folder is on a drive that does not respond: it is left out until you import again with the drive connected.
 
 ## File a thread under a project
 

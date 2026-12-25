@@ -7,6 +7,7 @@
 //! file, so that one hands its history to a new session instead.
 
 pub mod convert;
+mod folders;
 pub mod home;
 pub mod rollout;
 #[cfg(test)]
@@ -15,8 +16,8 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use goat2_contracts::{
@@ -30,13 +31,18 @@ use goat2_host_store::history_import::{Clock, Counts, RunPlan, Staging, StagingR
 use goat2_host_store::{StoreError, ThreadStore};
 
 use convert::Converter;
-use home::{Desktop, Head, Origin, ProjectFolder, SessionFile};
+pub use folders::answers as folder_answers;
+use folders::{Folder, Folders};
+use home::{Desktop, Head, Origin, ProjectFolder, SessionFile, Silent};
 use rollout::Line;
 
 /// Largest session file imported.
 const FILE_MAX_BYTES: u64 = 512 * 1024 * 1024;
 /// A batch stops after the file that brings it to this many bytes.
 const BATCH_MAX_BYTES: u64 = 256 * 1024 * 1024;
+/// Waiting for folders that do not answer ends a batch, and in the list the asking, after this long.
+const BATCH_WAIT_MAX: Duration = Duration::from_secs(60);
+const LIST_WAIT_MAX: Duration = Duration::from_secs(20);
 /// A session whose last turn is open counts as running this long after its last write.
 const IN_USE_FOR: Duration = Duration::from_secs(10 * 60);
 /// Lines read to find the first message of a conversation without a name.
@@ -66,6 +72,8 @@ pub struct Host<'a> {
     pub default_cwd: String,
     pub runtime_mode: RuntimeMode,
     pub known: Known,
+    /// Whether a path is a folder; nothing when its drive did not answer ([folder_answers]).
+    pub folder: &'a dyn Fn(&Path) -> Option<bool>,
     /// The engine for a conversation whose last model was this one.
     pub engine: &'a dyn Fn(Option<&str>) -> Engine,
 }
@@ -166,13 +174,18 @@ pub fn catalog(
         });
     }
     let desktop = Desktop::read(&host.codex_home);
+    let folders = Folders::new(host.folder, Some(LIST_WAIT_MAX));
     let mut listed: HashSet<String> = HashSet::new();
     for (updated_at, file, head) in rows {
-        let project = project_of(host, &desktop, &file.id, &head.cwd);
+        // A folder that does not answer is shown as gone. The import tells the two apart.
+        let project = project_of(host, &desktop, &folders, &file.id, &head.cwd).unwrap_or(None);
         if let Some(folder) = &project
             && listed.insert(folder.root.clone())
         {
-            let found = projects.find(&folder.title, &folder.root);
+            let found = match folders.look(Path::new(&folder.root)) {
+                Folder::Present => projects.find(&folder.title, &folder.root),
+                Folder::Missing | Folder::Silent => ProjectChoice::Missing,
+            };
             out.projects.push(CodexCatalogProject {
                 key: folder.root.clone(),
                 title: goat2_contracts::text::clamp_chars(
@@ -199,8 +212,15 @@ pub fn catalog(
     out
 }
 
-fn project_of(host: &Host<'_>, desktop: &Desktop, id: &str, cwd: &str) -> Option<ProjectFolder> {
-    desktop.project(id, cwd, &host.codex_home, host.person_home.as_deref())
+fn project_of(
+    host: &Host<'_>,
+    desktop: &Desktop,
+    folders: &Folders<'_>,
+    id: &str,
+    cwd: &str,
+) -> Result<Option<ProjectFolder>, Silent> {
+    let homes = (host.codex_home.as_path(), host.person_home.as_deref());
+    desktop.project(id, cwd, homes, folders)
 }
 
 /// Finds or makes the project of a folder, once for each folder of a batch.
@@ -245,44 +265,6 @@ fn state(file: &SessionFile) -> Option<(u64, SystemTime)> {
             meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
         )
     })
-}
-
-/// Drives whose folders did not answer lately: when, and how many folders.
-type Silent = HashMap<PathBuf, (Instant, u8)>;
-/// A drive is not asked again for this long, after this many of its folders did not answer.
-const SILENT_FOR: Duration = Duration::from_secs(60);
-const SILENT_FOLDERS: u8 = 2;
-
-/// Whether `path` is a folder. One on a drive that does not answer counts as missing, so it cannot hold
-/// up the list or the import.
-pub(crate) fn is_folder(path: &Path) -> bool {
-    static SILENT: LazyLock<Mutex<Silent>> = LazyLock::new(Default::default);
-    let folder = path.to_owned();
-    ask(&SILENT, path, || {
-        goat2_engine_api::fs_gate::probe_blocking(path, move || folder.is_dir()).ok()
-    })
-}
-
-/// `probe` answers nothing when the drive did not answer in time.
-fn ask(silent: &Mutex<Silent>, path: &Path, probe: impl FnOnce() -> Option<bool>) -> bool {
-    // As in /Volumes/share, /mnt/share or /Users/name.
-    let drive: PathBuf = path.components().take(3).collect();
-    let known = || silent.lock().unwrap_or_else(PoisonError::into_inner);
-    let given_up = known()
-        .get(&drive)
-        .is_some_and(|(at, folders)| *folders >= SILENT_FOLDERS && at.elapsed() < SILENT_FOR);
-    if given_up {
-        return false;
-    }
-    let answer = probe();
-    if answer.is_some() {
-        known().remove(&drive);
-    } else {
-        let mut known = known();
-        let entry = known.entry(drive).or_insert((Instant::now(), 0));
-        *entry = (Instant::now(), entry.1.saturating_add(1));
-    }
-    answer.unwrap_or(false)
 }
 
 /// What one reading of the whole session tells.
@@ -331,6 +313,7 @@ fn stage(
     thread: &ThreadId,
     file: &SessionFile,
     desktop: &Desktop,
+    folders: &Folders<'_>,
     projects: &mut ProjectIds<'_>,
 ) -> Result<Counts, Why> {
     if file.size > FILE_MAX_BYTES {
@@ -358,21 +341,28 @@ fn stage(
     if (open && !quiet) || state(file) != Some(before) {
         return Err(Why::InUse);
     }
+    // A folder that does not answer now may be there later. A thread filed elsewhere would stay there,
+    // because a second import skips it.
+    let project = project_of(host, desktop, folders, &file.id, &head.cwd)
+        .map_err(|Silent| Why::FolderNotResponding)?;
+    let root = project.as_ref().map(|p| p.root.as_str());
+    let mut cwd = None;
+    for folder in [Some(head.cwd.as_str()), root].into_iter().flatten() {
+        if !Path::new(folder).is_absolute() {
+            continue;
+        }
+        match folders.look(Path::new(folder)) {
+            Folder::Present => cwd = cwd.or(Some(folder)),
+            Folder::Missing => {}
+            Folder::Silent => return Err(Why::FolderNotResponding),
+        }
+    }
+    let cwd = cwd.unwrap_or(&host.default_cwd).to_owned();
     // Only now, with the file read once, is a project made for it.
-    let project = project_of(host, desktop, &file.id, &head.cwd);
     let project_id = match &project {
         Some(folder) => projects.id(folder).map_err(|()| Why::NotWritten)?,
         None => None,
     };
-    let cwd = [
-        Some(head.cwd.as_str()),
-        project.as_ref().map(|p| p.root.as_str()),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|folder| Path::new(folder).is_absolute() && is_folder(Path::new(folder)))
-    .unwrap_or(&host.default_cwd)
-    .to_owned();
     let engine = (host.engine)(model.as_deref());
     let resumes = engine.resumes && !file.archived;
     let mut clock = Clock::default();
@@ -476,13 +466,14 @@ pub fn import(
         made: HashMap::new(),
         created: 0,
     };
+    let folders = Folders::new(host.folder, None);
     let staging = Staging::open(&host.data_dir, "codex")?;
     let mut staged: Vec<(String, ThreadId, Counts)> = Vec::new();
     let mut seen: HashSet<ThreadId> = HashSet::new();
     let mut read = 0u64;
     let mut problems = Vec::new();
     for (index, id) in ids.iter().enumerate() {
-        if read >= BATCH_MAX_BYTES {
+        if read >= BATCH_MAX_BYTES || folders.waited() >= BATCH_WAIT_MAX {
             report.not_reached = ids[index..].to_vec();
             break;
         }
@@ -511,7 +502,15 @@ pub fn import(
             continue;
         };
         read = read.saturating_add(file.size.min(FILE_MAX_BYTES));
-        match stage(host, &staging, &thread, file, &desktop, &mut projects) {
+        match stage(
+            host,
+            &staging,
+            &thread,
+            file,
+            &desktop,
+            &folders,
+            &mut projects,
+        ) {
             Ok(counts) => staged.push((id.clone(), thread, counts)),
             Err(why) => problems.push((id.clone(), why)),
         }

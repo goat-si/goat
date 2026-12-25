@@ -9,6 +9,7 @@
             "too_large",
             "unreadable",
             "recently_deleted",
+            "folder_not_responding",
             "not_written"
           ],
           "type": "string"

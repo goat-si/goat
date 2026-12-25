@@ -19,6 +19,7 @@
   "codexImport.note": "활성 대화는 같은 Codex 세션에서 이어집니다. 보관된 대화는 기록을 가지고 새 세션에서 이어집니다. 나중에 Codex에서 나눈 내용은 여기에 나타나지 않습니다.",
   "codexImport.older": "이전 대화 불러오기",
   "codexImport.onlyArchived": "보관된 대화만 남았습니다. 가져오려면 보관된 대화를 표시하세요.",
+  "codexImport.problem.folderNotResponding": "폴더가 응답하지 않아 나중에 다시 가져와야 함: {count}개",
   "codexImport.problem.inUse": "Codex에서 실행 중, 나중에 다시 시도: {count}개",
   "codexImport.problem.notFound": "Codex에 더 이상 없음: {count}개",
   "codexImport.problem.notWritten": "저장할 수 없음: {count}개",

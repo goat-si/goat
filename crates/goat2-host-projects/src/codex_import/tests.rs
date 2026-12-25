@@ -165,6 +165,7 @@ fn host<'a>(f: &Fixture, engine: &'a dyn Fn(Option<&str>) -> Engine) -> Host<'a>
             engine_sessions: HashSet::new(),
             recently_deleted: HashSet::new(),
         },
+        folder: &folder_answers,
         engine,
     }
 }
@@ -364,22 +365,112 @@ fn a_turn_taken_back_does_not_take_the_one_before_it_along() {
     assert_eq!(asked(&store, 2), ["keep"]);
 }
 
+/// A folder on a drive that does not answer, next to healthy ones under the same home folder.
 #[test]
-fn a_drive_that_does_not_answer_is_not_asked_for_every_folder() {
-    let silent = Mutex::new(Silent::new());
-    let asked = std::cell::Cell::new(0);
-    let folder = |path: &str, answer: Option<bool>| {
-        ask(&silent, Path::new(path), || {
-            asked.set(asked.get() + 1);
-            answer
-        })
+fn a_silent_folder_leaves_its_conversation_for_later_and_the_others_whole() {
+    let f = Fixture::new();
+    let work = |name: &str| {
+        let dir = f.work.path().join(name);
+        fs::create_dir_all(&dir).expect("dir");
+        dir.to_string_lossy().into_owned()
     };
-    for n in 0..20 {
-        assert!(!folder(&format!("/Volumes/share/{n}"), None));
+    let (dead, healthy) = (work("mnt/server"), work("app"));
+    for n in 1..=6 {
+        let cwd = if n % 2 == 1 { &dead } else { &healthy };
+        let mut lines = vec![f.meta(&id(n), json!({"cwd": cwd}))];
+        lines.extend(Fixture::turn("t1", "question", "answer"));
+        f.write(&id(n), false, &lines);
     }
-    assert_eq!(asked.get(), 2);
-    assert!(folder("/Volumes/disk/project", Some(true)));
-    assert!(folder("/Users/me/project", Some(true)));
+    let ids: Vec<String> = (1..=6).map(id).collect();
+    let store = f.store();
+    let asked = RefCell::new(Vec::new());
+    let silent = |path: &Path| {
+        asked.borrow_mut().push(path.to_owned());
+        (path != Path::new(&dead)).then(|| path.is_dir())
+    };
+    let mut away = host(&f, &codex_engine);
+    away.folder = &silent;
+    let list = catalog(&away, &store, &mut Projects::default(), None, None);
+    assert_eq!(list.threads.len(), 6);
+    asked.borrow_mut().clear();
+    let mut projects = Projects::default();
+    let report = import(&away, &store, &mut projects, &ids, &|_| {}).expect("import");
+    assert_eq!(report.imported, 3, "{report:?}");
+    assert_eq!(
+        reasons(&report),
+        [1, 3, 5]
+            .map(|n| (id(n), Why::FolderNotResponding))
+            .to_vec()
+    );
+    let times = |dir: &str| asked.borrow().iter().filter(|p| **p == *dir).count();
+    assert_eq!((times(&dead), times(&healthy)), (1, 1), "each asked once");
+    let card = |n: u32| (store.card(&codex_thread_id(&id(n)).expect("id"))).expect("card");
+    for n in [2, 4, 6] {
+        assert_eq!(card(n).resolved_cwd(), healthy);
+        assert!(card(n).project_id.is_some());
+    }
+    // The drive is back: the same import brings the rest, in its own folder and project.
+    let report = import(
+        &host(&f, &codex_engine),
+        &store,
+        &mut projects,
+        &ids,
+        &|_| {},
+    );
+    let report = report.expect("import");
+    assert_eq!((report.imported, report.already_present), (3, 3));
+    assert_eq!(card(1).resolved_cwd(), dead);
+    assert!(card(1).project_id.is_some() && card(1).project_id != card(2).project_id);
+}
+
+#[test]
+fn folders_are_not_asked_after_the_waiting_took_too_long() {
+    let asked = std::cell::Cell::new(0);
+    let probe = |_: &Path| {
+        asked.set(asked.get() + 1);
+        None
+    };
+    let folders = Folders::new(&probe, Some(Duration::ZERO));
+    assert_eq!(folders.look(Path::new("/a")), Folder::Silent);
+    assert_eq!(asked.get(), 0);
+    let folders = Folders::new(&probe, None);
+    for _ in 0..3 {
+        assert_eq!(folders.look(Path::new("/a")), Folder::Silent);
+    }
+    assert_eq!(asked.get(), 1);
+}
+
+#[test]
+fn a_file_with_only_raw_messages_loses_just_the_turns_taken_back() {
+    let f = Fixture::new();
+    let raw = |role: &str, kind: &str, text: &str| {
+        let content = json!([{"type": kind, "text": text}]);
+        line(
+            T0,
+            "response_item",
+            json!({"type": "message", "role": role, "content": content}),
+        )
+    };
+    let mut lines = vec![f.meta(&id(1), json!({}))];
+    for (turn, ask) in [("t1", "keep"), ("t2", "gone")] {
+        lines.push(event(T0, json!({"type": "task_started", "turn_id": turn})));
+        lines.push(raw("user", "input_text", ask));
+        lines.push(raw("assistant", "output_text", "answer"));
+        lines.push(event(T1, json!({"type": "task_complete", "turn_id": turn})));
+    }
+    lines.push(event(
+        T2,
+        json!({"type": "thread_rolled_back", "num_turns": 1}),
+    ));
+    f.write(&id(1), true, &lines);
+    let store = f.store();
+    assert_eq!(import_ids(&f, &store, &[id(1)]).imported, 1);
+    let text = |e: LogEvent| match e {
+        LogEvent::InputAccepted(input) => Some(input.text.clone()),
+        _ => None,
+    };
+    let asked: Vec<_> = events(&store, 1).into_iter().filter_map(text).collect();
+    assert_eq!(asked, ["keep"]);
 }
 
 #[test]

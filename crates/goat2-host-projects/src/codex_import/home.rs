@@ -11,6 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::SystemTime;
 
+use super::folders::{Folder, Folders};
 use serde_json::Value;
 
 /// Longest first line read (it holds the base instructions, about 55 KB in practice).
@@ -231,6 +232,10 @@ fn title_of(root: &str) -> String {
     crate::projects::infer_project_title_from_path(root)
 }
 
+/// The folder that decides a conversation's project did not answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Silent;
+
 impl Desktop {
     pub fn read(home: &Path) -> Self {
         let mut desktop = Self::default();
@@ -303,19 +308,19 @@ impl Desktop {
         &self,
         id: &str,
         cwd: &str,
-        codex_home: &Path,
-        person_home: Option<&Path>,
-    ) -> Option<ProjectFolder> {
+        (codex_home, person_home): (&Path, Option<&Path>),
+        folders: &Folders<'_>,
+    ) -> Result<Option<ProjectFolder>, Silent> {
         if self.projectless.contains(id) {
-            return None;
+            return Ok(None);
         }
         if let Some(project) = self.assigned.get(id).and_then(|p| self.projects.get(p)) {
-            return Some(project.clone());
+            return Ok(Some(project.clone()));
         }
         let path = Path::new(cwd);
         // A path with `..` could look like it is inside a root it is not in.
         if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
-            return None;
+            return Ok(None);
         }
         let saved = self
             .projects
@@ -325,17 +330,21 @@ impl Desktop {
             .filter(|(root, _)| !root.is_empty() && path.starts_with(root))
             .max_by_key(|(root, title)| (root.len(), title.is_some()));
         if let Some((root, title)) = saved {
-            return Some(ProjectFolder {
+            return Ok(Some(ProjectFolder {
                 root: root.to_owned(),
                 title: title.map_or_else(|| title_of(root), str::to_owned),
-            });
+            }));
         }
-        if Some(path) == person_home || path.starts_with(codex_home) || !super::is_folder(path) {
-            return None;
+        if Some(path) == person_home || path.starts_with(codex_home) {
+            return Ok(None);
         }
-        Some(ProjectFolder {
-            root: cwd.to_owned(),
-            title: title_of(cwd),
-        })
+        match folders.look(path) {
+            Folder::Present => Ok(Some(ProjectFolder {
+                root: cwd.to_owned(),
+                title: title_of(cwd),
+            })),
+            Folder::Missing => Ok(None),
+            Folder::Silent => Err(Silent),
+        }
     }
 }

@@ -545,10 +545,14 @@ impl Converter {
 
     fn end(&mut self, at: &str, outcome: RunOutcome) -> Option<RunPlan> {
         let turn = self.turn.take()?;
+        let raw_user = |(_, body): &(String, Body)| {
+            body.get("type").and_then(Value::as_str) == Some("user_message")
+        };
+        let asked = turn.asked || turn.raw.0.iter().any(raw_user);
         let form = [turn.items, turn.events, turn.raw]
             .into_iter()
             .find(Form::has_message);
-        (self.ended).push((form.is_some().then_some(self.runs + 1), turn.asked));
+        (self.ended).push((form.is_some().then_some(self.runs + 1), asked));
         let form = form?;
         self.runs += 1;
         // A file may name one turn twice. Two runs never share an id.
