@@ -137697,7 +137697,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이 기기와 페어링할까요?"
+            "value" : "이 컴퓨터와 페어링할까요?"
           }
         },
         "pt-BR" : {
@@ -163514,7 +163514,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이 기기와 페어링하지 못했습니다."
+            "value" : "이 컴퓨터와 페어링하지 못했습니다."
           }
         },
         "pt-BR" : {
