@@ -66,6 +66,7 @@
   "settings.storage.manualCleanupTitle": "Ручная очистка",
   "settings.storage.manualCleanupUnavailable": "Ручная очистка на этом хосте пока недоступна.",
   "settings.storage.remotePreviewPending": "Рабочие деревья, ожидающие подтверждения, подтверждаются на {environment}.",
+  "settings.storage.retention.notSaved": "Включится после сохранения",
   "settings.storage.unavailable": "Настройки хранилища на этом хосте недоступны.",
   "settings.storage.worktreeCleanupFailed": "Не удалось сохранить настройки очистки рабочих деревьев.",
   "settings.storage.worktreeLocationUnavailable": "Расположение рабочих деревьев на этом хосте пока недоступно.",

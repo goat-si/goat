@@ -208,6 +208,10 @@ describe("Tokens & cost for All machines", () => {
     };
     const host = mount(ledger(1_000_000), scope({ onSelectMachine: (id) => opened.push(id), scopedLedger: scoped({ ledger: { snapshot: ledger(4_000_000), scope: report } }) }));
     expect(host.textContent).toContain("8M");
+    // The note stands with the numbers it qualifies, above the total, not only in the list at the end.
+    const note = host.querySelector<HTMLElement>('[data-usage-fleet-ledger-status="partial"]')!;
+    expect(note.textContent).toBe("These totals cover 2 of 5 machines. The rest could not be read.");
+    expect(note.compareDocumentPosition(host.querySelector("[data-usage-range-selector]")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const rows = [...host.querySelectorAll<HTMLElement>("[data-usage-fleet-machine]")];
     expect(rows.map((row) => row.dataset.usageFleetMachine)).toEqual(["here", "studio", "old"]);
     expect(rows[1]?.textContent).toContain("6M");

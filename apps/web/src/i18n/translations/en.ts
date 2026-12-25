@@ -31,6 +31,7 @@ import ns_childApprovals from "./en/childApprovals.json";
 import ns_cloudAgents from "./en/cloudAgents.json";
 import ns_codeCell from "./en/codeCell.json";
 import ns_codexHooks from "./en/codexHooks.json";
+import ns_codexImport from "./en/codexImport.json";
 import ns_common from "./en/common.json";
 import ns_composer from "./en/composer.json";
 import ns_composerTasks from "./en/composerTasks.json";
@@ -91,6 +92,7 @@ import ns_prLink from "./en/prLink.json";
 import ns_prWatch from "./en/prWatch.json";
 import ns_preview from "./en/preview.json";
 import ns_previewSessions from "./en/previewSessions.json";
+import ns_projectMove from "./en/projectMove.json";
 import ns_proofTimeline from "./en/proofTimeline.json";
 import ns_providerSetup from "./en/providerSetup.json";
 import ns_providers from "./en/providers.json";
@@ -225,6 +227,7 @@ const catalog = {
   ...ns_cloudAgents,
   ...ns_codeCell,
   ...ns_codexHooks,
+  ...ns_codexImport,
   ...ns_common,
   ...ns_composer,
   ...ns_composerTasks,
@@ -285,6 +288,7 @@ const catalog = {
   ...ns_prWatch,
   ...ns_preview,
   ...ns_previewSessions,
+  ...ns_projectMove,
   ...ns_proofTimeline,
   ...ns_providerSetup,
   ...ns_providers,

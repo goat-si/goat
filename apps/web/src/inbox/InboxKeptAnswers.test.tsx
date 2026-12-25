@@ -34,7 +34,7 @@ const question = (threadId: string, text: string) => ({
   dock: { threadId, requestId: "req" }, from: { threadId, threadTitle: "Thread " + threadId }, title: text, context: "",
   options: [], recommended: null, expiresAt: null, status: "open", answer: null, answeredBy: null, createdAt: AT, updatedAt: AT,
   humanRequired: true, routedTo: "person",
-  pending: { threadId, requestId: "req", questions: [{ id: "q", header: "Theme", question: text, options: [], allowCustomAnswer: true }] },
+  pending: { threadId, requestId: "req", questions: [{ id: "q", header: "Theme", question: text, options: [{ label: "First", description: "" }, { label: "Second", description: "" }], allowCustomAnswer: true }] },
 });
 const decisionCard: ThreadCard = {
   ...blankCard("t-dec", "thread", "Archive policy", AT, { botId: null, parent: null, model: "m", cwd: "/tmp/repo" }),
@@ -65,8 +65,11 @@ function mount() {
     <HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-06T01:15:00Z") }}>{open ? <InboxScreen onOpenThread={() => {}} /> : null}</HostProvider>,
   ));
   const field = () => container.querySelector<HTMLTextAreaElement>("[data-inbox-free-text]");
+  const option = () => container.querySelector<HTMLElement>("[data-inbox-option]");
   return {
-    show, field,
+    show, field, option,
+    chosen: () => option()?.getAttribute("aria-checked") === "true" || option()?.getAttribute("aria-pressed") === "true",
+    press: (key: string) => act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); }),
     open: (title: string) => act(() => [...container.querySelectorAll<HTMLButtonElement>("[data-inbox-item]")].find((row) => row.textContent?.includes(title))!.click()),
     type: (text: string) => act(() => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field()!, text);
@@ -106,4 +109,24 @@ it.each([["question", "Thread t-one"], ["decision", "Archive policy"]])("keeps t
   expect(sent).toHaveLength(2);
   inbox.open(title);
   expect(inbox.field()!.value).toBe("");
+});
+
+it.each([["question", "Thread t-one"], ["decision", "Archive policy"]])("shows a waiting choice of a %s again, and sends it only after it is chosen anew", async (_kind, title) => {
+  source(true);
+  const inbox = mount();
+  inbox.show(true);
+  inbox.open(title);
+  await inbox.press("1");
+  expect(inbox.chosen()).toBe(true);
+  for (const away of [() => inbox.open("Thread t-two"), () => { inbox.show(false); inbox.show(true); }, () => { source(false); source(true); }]) {
+    away();
+    inbox.open(title);
+    expect(inbox.chosen()).toBe(true);
+    await inbox.press("Enter");
+    expect(sent).toEqual([]);
+  }
+  act(() => inbox.option()!.click());
+  if (!inbox.chosen()) act(() => inbox.option()!.click());
+  await inbox.press("Enter");
+  expect(sent).toHaveLength(1);
 });

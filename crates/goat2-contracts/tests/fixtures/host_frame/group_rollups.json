@@ -1,0 +1,43 @@
+{
+  "type": "group_rollups",
+  "subId": "cards",
+  "nodeId": "machine-2",
+  "epoch": "store-epoch",
+  "seq": 812,
+  "reset": true,
+  "rows": [
+    {
+      "groupKey": "thread:t",
+      "kind": "thread",
+      "ownerThreadId": "t",
+      "total": 25,
+      "running": 1,
+      "needsYou": 1,
+      "failedUnread": 1,
+      "unread": 4,
+      "latestActivityAt": "2026-12-24T10:00:00Z",
+      "latestSeq": 812
+    },
+    {
+      "groupKey": "project:p",
+      "kind": "project",
+      "projectId": "p",
+      "total": 3,
+      "running": 0,
+      "needsYou": 0,
+      "failedUnread": 0,
+      "unread": 0,
+      "latestSeq": 7
+    }
+  ],
+  "totals": {
+    "total": 28,
+    "running": 1,
+    "needsYou": 1,
+    "failedUnread": 1,
+    "unread": 4
+  },
+  "groupCount": 2,
+  "unreadPending": 2,
+  "stale": true
+}

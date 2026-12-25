@@ -60,11 +60,14 @@ export function createKeptStore<T>(): KeptStore<T> {
 const sessionStores = new WeakMap<HostClient, KeptStore<unknown>>();
 /** The confirmed owner's store. It outlives the client, which a host restart replaces, and ends with the next owner. */
 let ownerStore: { readonly scope: string; readonly store: KeptStore<unknown> } | null = null;
+/** The store each client used: a request of an earlier owner that ends late changes that one, and leaves the next owner's. */
+const usedStores = new WeakMap<HostClient, { readonly scope: string; readonly store: KeptStore<unknown> }>();
 
 /**
  * Whose text this is: an opaque id that is only compared, or null while nobody is confirmed. The only place that decides
- * it. A desktop window's owner is presentOwner, the same after a host restart. A ?host= page has
- * none, there it is the verified UI scope. The hosted browser has neither: its text ends with its client.
+ * it. A desktop window's owner is presentOwner: an account, or use without signing in. It is the same after a host
+ * restart. A ?host= page has none, there it is the verified UI scope. The hosted browser has neither: its text ends with
+ * its client.
  */
 export function keptOwner(client: HostClient): string | null {
   const base = baseClient(client);
@@ -75,7 +78,10 @@ export function keptStoreOf(client: HostClient): KeptStore<unknown> {
   const base = baseClient(client);
   const scope = keptOwner(client);
   if (scope !== null) {
+    const used = usedStores.get(base);
+    if (used?.scope === scope) return used.store;
     if (ownerStore?.scope !== scope) ownerStore = { scope, store: createKeptStore() };
+    usedStores.set(base, ownerStore);
     return ownerStore.store;
   }
   let store = sessionStores.get(base);

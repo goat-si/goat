@@ -89,6 +89,29 @@ for (const theme of ["light", "dark"] as const) {
     }
   });
 }
+it("the second warning opens on Cancel, so Enter twice removes nothing that is not committed", async () => {
+  const previous = location.href; history.replaceState(null, "", "?fake=worktree-inventory");
+  const value = await loadHostFromLocation(); const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+  try {
+    await act(async () => root.render(<HostProvider value={value}><WorktreeTableSection /></HostProvider>));
+    const removeButton = () => [...(host.querySelector('[data-worktree-path="/demo/project/manual"]')?.querySelectorAll("button") ?? [])].find(button => button.textContent === "Remove");
+    await expect.poll(removeButton).toBeDefined();
+    removeButton()!.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("alertdialog").getByText("Remove worktree?")).toBeVisible();
+    await expect.poll(() => document.activeElement?.textContent).toBe("Cancel");
+    await userEvent.keyboard("{Tab}");
+    await expect.poll(() => document.activeElement?.textContent).toBe("Remove");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("alertdialog").getByText("Remove anyway?")).toBeVisible();
+    await expect.poll(() => document.activeElement?.textContent).toBe("Cancel");
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(host.querySelector('[data-worktree-path="/demo/project/manual"]')).not.toBeNull();
+    const fake = (window as Window & { __goat2Fake?: FakeHost }).__goat2Fake;
+    expect(fake?.received.filter(frame => frame.type === "remove_worktree" && frame.force === true)).toEqual([]);
+  } finally { await act(async () => root.unmount()); host.remove(); value.client.close(); history.replaceState(null, "", previous); }
+});
 it("renders no section when inventory is unavailable", async () => {
   const previous = location.href; history.replaceState(null, "", "?fake=demo");
   const value = await loadHostFromLocation(); const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
@@ -137,7 +160,8 @@ for (const theme of ["light", "dark"] as const) {
     host.style.cssText = `width:900px;padding:24px;background:${theme === "dark" ? "#1a1a1a" : "#fff"}`;
     document.body.append(host);
     const root = createRoot(host);
-    const dialog = () => document.querySelector('[role="alertdialog"]')?.textContent ?? "";
+    // The first question may still be fading out behind the second.
+    const dialog = () => [...document.querySelectorAll('[role="alertdialog"]')].at(-1)?.textContent ?? "";
     const remove = (path: string) => [...(host.querySelector(`[data-worktree-path="${path}"]`)?.querySelectorAll("button") ?? [])].find(button => button.textContent === "Remove");
     const open = async (path: string) => {
       const button = remove(path);

@@ -163,6 +163,7 @@
   "mediaGen.studio.mode": "Modus",
   "mediaGen.studio.model": "Modell",
   "mediaGen.studio.modelValue": "Modell: {model}",
+  "mediaGen.studio.modelsFailed": "Die Modellliste konnte nicht geladen werden.",
   "mediaGen.studio.more": "Mehr",
   "mediaGen.studio.needsKey": "API-Schlüssel nötig",
   "mediaGen.studio.noHost": "Host verbinden, um Medien zu erstellen",

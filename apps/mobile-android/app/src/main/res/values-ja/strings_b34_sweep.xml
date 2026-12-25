@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b34_open_files">ファイルを開く</string>
+    <string name="b34_close_files">ファイルを閉じる</string>
+    <string name="b34_open_terminal_running">ターミナルを開く（%1$d個実行中）</string>
+    <string name="b34_open_git">Git 操作を開く</string>
+    <string name="b34_merge_back">元にマージ</string>
+    <string name="b34_return_to_chat">チャットに戻る</string>
+    <string name="b34_side_chat">サイドチャット</string>
+    <string name="b34_back_to_main">メインスレッドに戻る</string>
+    <string name="b34_archive_side_chat">サイドチャットをアーカイブ</string>
+    <string name="b34_restore_workspace">ワークスペースを復元</string>
+    <string name="b34_goal_pause">目標を一時停止</string>
+    <string name="b34_goal_resume">目標を再開</string>
+    <string name="b34_resume_queue">キューを再開</string>
+    <string name="b34_resume_run">実行を再開</string>
+    <string name="b34_ask_follow">ボットにフォローを頼む…</string>
+    <string name="b34_run_script">%1$sを実行</string>
+    <string name="b34_more_actions">その他の操作</string>
+    <string name="b34_voice_start">ライブ音声を開始</string>
+    <string name="b34_voice_open">ライブ音声を開く</string>
+    <string name="b34_bot_no_model">%1$sには新しいボットが使えるモデルがありません</string>
+</resources>

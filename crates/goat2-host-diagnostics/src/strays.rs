@@ -612,14 +612,17 @@ pub(crate) struct PsOutput {
 #[cfg(unix)]
 pub(crate) fn run_ps(format: &str) -> Result<PsOutput, String> {
     use std::io::Read;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
+    let mut ps = goat2_host_kit::fenced_start::system_command("ps").map_err(|e| {
+        goat2_host_kit::fenced_start::log_refusal("ps", &e);
+        format!("failed to spawn ps: {e}")
+    })?;
     // Spawned under the host's spawn lock (goat2_engine_api::spawn_guard): the stdout pipe is made
     // there, so no guarded spawn on another thread inherits it (an unguarded one still can until
     // every site uses the lock). Only the spawn holds the lock.
     let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| {
-        Command::new("ps")
-            .args(["-axww", "-o", format])
+        ps.args(["-axww", "-o", format])
             .env("LC_ALL", "C")
             .env("TZ", "UTC")
             .stdin(Stdio::null())

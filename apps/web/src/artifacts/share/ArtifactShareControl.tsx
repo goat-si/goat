@@ -92,7 +92,7 @@ function ShareDialog(props: { readonly store: ArtifactShareStore; readonly title
   const date = (ms: number) => new Date(ms).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
   return (
     <Dialog open onOpenChange={(open) => { if (!open) props.onClose(); }}>
-      <DialogPopup data-artifact-share-dialog="" className="sm:max-w-lg">
+      <DialogPopup data-artifact-share-dialog="">
         <DialogHeader>
           <DialogTitle>{t("artifactShare.title", { title: props.title })}</DialogTitle>
           <DialogDescription>{t("artifactShare.description", { version: version ?? 0 })}</DialogDescription>

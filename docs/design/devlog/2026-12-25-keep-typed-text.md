@@ -13,6 +13,8 @@ and thing (`keptPlace`) for one owner (`keptOwner`), in memory only.
   If the place already holds an earlier text, both stay, the earlier one first. `ui-state/joinKept.ts` names the written
   fields of every form. Times, choices and the version an edit began from are never joined. A form without a rule does
   not compile.
+- Use without signing in is an owner too. Its text goes on through a host restart and ends when someone signs in.
+- An option chosen in the Inbox is shown again, and Enter sends it only after it is chosen anew.
 - The Git dialogs' text (`forge/gitDialogText.ts`) waits in the same store.
 - Secret values never enter the store. The MCP server form can hold credentials, so it asks before it closes.
 - An edit remembers the saved text it began from. When that changed, the form says so and the person chooses.

@@ -106,3 +106,18 @@ it.each<[string, AccountAnswer]>([["another account", "someone-else"], ["a signe
     await m.app.pass(40_000);
     expect([m.text(), m.message()]).toEqual(["", ""]);
   });
+
+it("keeps the text of someone who uses the app without signing in, and gives it to no account", async () => {
+  localStorage.setItem("goat2.authGate.skippedLocal", "1");
+  host.account = null;
+  host.start();
+  const m = await form();
+  m.type("half a comment");
+  m.typeMessage("half a message");
+  restart(null);
+  await m.app.pass(40_000);
+  expect([m.text(), m.message()]).toEqual(["half a comment", "half a message"]);
+  restart("owner");
+  await m.app.pass(40_000);
+  expect([m.text(), m.message()]).toEqual(["", ""]);
+});

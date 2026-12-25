@@ -417,10 +417,46 @@ impl VaultCore {
     }
 }
 
+/// Opens the lock file, made this user's alone when missing and refused when it is not.
+#[cfg(not(windows))]
+fn open_lock_file(path: &Path) -> std::io::Result<fs::File> {
+    goat2_engine_api::private_fs::open_private_append(path)
+}
+
+/// Opens the lock file, made this user's alone when missing and refused when it is not.
+///
+/// Windows locks only a handle that may read or write data, and an append handle may do neither
+/// (LockFileEx answers ERROR_ACCESS_DENIED). So the file is opened again for reading, while a pin
+/// keeps it from being renamed or deleted, and checked to be the pinned, still private file.
+#[cfg(windows)]
+fn open_lock_file(path: &Path) -> std::io::Result<fs::File> {
+    use goat2_engine_api::owner_acl::{Kind, Pinned, Verdict};
+    use std::os::windows::fs::OpenOptionsExt as _;
+    /// FILE_FLAG_OPEN_REPARSE_POINT: never follow a link put in its place.
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    drop(goat2_engine_api::private_fs::open_private_append(path)?);
+    let pin = Pinned::open_readonly(path, Kind::File)?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(OPEN_REPARSE_POINT)
+        .open(path)?;
+    if pin.verdict()? != Verdict::Exact || !pin.same_file(&file)? {
+        return Err(std::io::Error::other(
+            "the lock file changed while it was being opened",
+        ));
+    }
+    Ok(file)
+}
+
 /// Waits a bounded time for another process's operation to end.
 fn lock_file(path: &Path) -> Result<fs::File, VaultError> {
-    let file =
-        goat2_engine_api::private_fs::open_private_append(path).map_err(|_| VaultError::Storage)?;
+    let file = open_lock_file(path).map_err(|err| {
+        tracing::warn!(
+            code = err.raw_os_error(),
+            "the secret vault's lock file could not be opened"
+        );
+        VaultError::Storage
+    })?;
     let start = Instant::now();
     loop {
         match file.try_lock() {
@@ -428,8 +464,15 @@ fn lock_file(path: &Path) -> Result<fs::File, VaultError> {
             Err(fs::TryLockError::WouldBlock) if start.elapsed() < LOCK_WAIT => {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Err(_) => {
+            Err(fs::TryLockError::WouldBlock) => {
                 tracing::warn!("the secret vault is locked by another process");
+                return Err(VaultError::Unavailable);
+            }
+            Err(fs::TryLockError::Error(err)) => {
+                tracing::warn!(
+                    code = err.raw_os_error(),
+                    "the system refused to lock the secret vault"
+                );
                 return Err(VaultError::Unavailable);
             }
         }

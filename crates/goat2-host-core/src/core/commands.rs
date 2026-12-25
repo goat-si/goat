@@ -60,7 +60,7 @@ mod send;
 pub(in crate::core) mod send_owner;
 mod thread_change;
 mod turn_item;
-mod workspace;
+pub(crate) mod workspace;
 pub mod worktree_handoff;
 use self::computer_use::*;
 pub use self::create::*;

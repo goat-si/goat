@@ -10,6 +10,7 @@ import type { LaunchLineage } from "./LaunchLineage.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
 import type { OriginClient } from "./OriginClient.ts";
 import type { ParentRef } from "./ParentRef.ts";
+import type { ProjectId } from "./ProjectId.ts";
 import type { ProviderInstanceId } from "./ProviderInstanceId.ts";
 import type { ProviderInteractionMode } from "./ProviderInteractionMode.ts";
 import type { RuntimeMode } from "./RuntimeMode.ts";
@@ -29,6 +30,11 @@ export type ThreadChanged = {
  * Sidebar parent override. Omit to keep the current placement, null to move to top level.
  */
 organizedParentThreadId?: ThreadId | null,
+/**
+ * The project the thread moved to, null for no project (#7315). A changed working folder is
+ * in workspace, on the same line.
+ */
+projectId?: ProjectId | null,
 /**
  * Per-round child registration metadata accompanying child.started on the parent log.
  */

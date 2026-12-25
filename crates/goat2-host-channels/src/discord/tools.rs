@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use crate::channel_tools::ManagedTools;
 use goat2_contracts::ChannelConnectionMode;
+use goat2_host_kit::fenced_files::FencedCaller;
 #[path = "tool_args.rs"]
 mod args;
 #[path = "tool_reads.rs"]
@@ -67,6 +68,8 @@ pub struct DiscordToolRuntime<'a> {
     manager: &'a DiscordChannelManager,
     api: Option<&'a DiscordRestClient>,
     managed: Option<&'a dyn ManagedTools>,
+    /// The caller, when it is an agent behind the Vault fence.
+    fenced: Option<FencedCaller>,
 }
 
 impl<'a> DiscordToolRuntime<'a> {
@@ -75,7 +78,13 @@ impl<'a> DiscordToolRuntime<'a> {
             manager,
             api,
             managed: None,
+            fenced: None,
         }
+    }
+    /// For the agent that calls. Its uploads then go through the guard of the Vault fence.
+    pub fn for_caller(mut self, fenced: Option<FencedCaller>) -> Self {
+        self.fenced = fenced;
+        self
     }
     pub(crate) fn with_managed(mut self, bridge: &'a dyn ManagedTools) -> Self {
         self.managed = Some(bridge);
@@ -256,7 +265,13 @@ impl<'a> DiscordToolRuntime<'a> {
                 }
                 "discord.upload" => {
                     return s
-                        .upload(self.api, id, field(args, "path")?, args["caption"].as_str())
+                        .upload(
+                            self.api,
+                            id,
+                            field(args, "path")?,
+                            args["caption"].as_str(),
+                            self.fenced.as_ref(),
+                        )
                         .await;
                 }
                 "discord.react" | "discord.thread_create" => {

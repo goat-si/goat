@@ -31,8 +31,8 @@ pub(crate) use patch::scrub_file_change_patch;
 pub(crate) use patch::scrub_unified_patch_with;
 use patch::*;
 pub use prompts::{
-    approval_presentation, proposed_plan, removal_denial, sdk_answers, strip_vt, todo_steps,
-    user_input_questions,
+    approval_presentation, is_whole_command, proposed_plan, removal_denial, sdk_answers, strip_vt,
+    todo_steps, user_input_questions,
 };
 pub use summary::*;
 

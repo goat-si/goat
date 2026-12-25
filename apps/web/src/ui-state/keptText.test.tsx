@@ -77,6 +77,17 @@ it("gives the same owner its text back after a host restart, and nobody else", (
   expect(container.textContent).toBe("(empty)");
 });
 
+it("leaves the next owner's text alone when something of the one before ends late", () => {
+  const place = keptPlace("issue-comment", 7);
+  const before = newClient("owner-a");
+  keptStoreOf(before).update(place, () => "sent by a");
+  const now = newClient("owner-b");
+  keptStoreOf(now).update(place, () => "typed by b");
+  keptStoreOf(before).update(place, unlessChanged<unknown>("sent by a"));
+  expect(keptStoreOf(before).get(place)).toBeUndefined();
+  expect(keptStoreOf(now).get(place)).toBe("typed by b");
+});
+
 it("treats a page scoped to another machine as the same session", () => {
   const client = newClient();
   const machine = { nodeId: "studio", name: "Studio" };

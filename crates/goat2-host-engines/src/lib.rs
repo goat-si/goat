@@ -5,6 +5,7 @@
 //! through [ProvidersHost], which the facade's `Host` implements.
 
 pub mod engine;
+pub mod mcp_lazy;
 pub mod providers;
 mod providers_host;
 

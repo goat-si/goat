@@ -471,6 +471,7 @@ export const OTHER_SETTINGS_SEARCH_SPECS: ReadonlyArray<SettingsSearchEntrySpec>
     sectionKey: "settings.group.general",
     path: "/settings/voice",
     pageLabelKey: "settings.section.voice",
+    targetId: "voice",
     scope: "page",
     keywords: ["voice", "speech", "dictation", "microphone", "mic", "transcribe", "whisper", "push to talk", "audio"],
   },

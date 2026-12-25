@@ -201,6 +201,29 @@ pub trait EngineFactory: Send + Sync + 'static {
     fn screen_approval_identity(&self) -> bool {
         false
     }
+    /// Whether this driver can start sessions of `target` behind the Vault fence ([crate::vault_fence]). The host asks
+    /// before each start and sends [SessionSpec::vault_fence] only after `Supported`. A factory that wraps another one
+    /// has to forward it. May read the account's files, so call it off the runtime.
+    fn vault_fence_support(
+        &self,
+        target: &ProviderTarget,
+    ) -> crate::vault_fence::VaultFenceSupport {
+        let _ = target;
+        crate::vault_fence::VaultFenceSupport::default()
+    }
+    /// Every folder and file the account's program reads its settings from, before anything starts. A session without the
+    /// Vault fence needs all of them unchanged, because settings can name commands. Makes no folder and starts nothing. Reads
+    /// files, so call it off the runtime.
+    ///
+    /// An error is a reason for a person, as a clause without a path. Then the account does not start without the fence. That
+    /// is the default as well, for a driver that nobody has looked at.
+    fn account_files(
+        &self,
+        target: &ProviderTarget,
+    ) -> Result<crate::vault_fence::AccountFiles, String> {
+        let _ = target;
+        Err(crate::vault_fence::FILES_UNKNOWN.into())
+    }
     /// Install, version, sign-in state and models, without starting a session. The host probes
     /// every registered provider through this, without knowing the driver crate.
     async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {

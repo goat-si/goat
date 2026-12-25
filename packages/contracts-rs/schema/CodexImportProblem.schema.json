@@ -1,0 +1,40 @@
+{
+  "$defs": {
+    "CodexImportProblemReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "in_use",
+            "not_found",
+            "too_large",
+            "unreadable",
+            "recently_deleted",
+            "folder_not_responding",
+            "not_written"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One conversation the import did not bring over. No path and no message text.",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "reason": {
+      "$ref": "#/$defs/CodexImportProblemReason"
+    }
+  },
+  "required": [
+    "id",
+    "reason"
+  ],
+  "title": "CodexImportProblem",
+  "type": "object"
+}

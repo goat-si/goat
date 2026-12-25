@@ -1,6 +1,6 @@
 import { type RuntimeRequestId, type ScopedThreadRef } from "@goat2/contracts";
 import { markdownProseDirection, textDirection } from "~/textDirection";
-import { memo, use, useEffect, useRef, useState } from "react";
+import { memo, use, useEffect, useId, useRef, useState } from "react";
 import { BackgroundThreadContext } from "./backgroundThread";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { type PendingUserInput } from "../../session-logic";
@@ -12,7 +12,7 @@ import { CheckboxMark } from "../ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Kbd } from "../ui/kbd";
 import { cn } from "~/lib/utils";
-import { isEditableFocused } from "~/lib/editableFocus";
+import { questionKey } from "~/ui-state/questionKeys";
 import ChatMarkdown from "../ChatMarkdown";
 import { ComposerBanner } from "./ComposerBanner";
 import { useWebT } from "~/i18n/index";
@@ -90,6 +90,8 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   const canRespond = prompt.responseCapability !== "not_resumable";
   const responseDisabled = disabled || isResponding || !canRespond;
   const webT = useWebT();
+  // This panel on the screen: a worker's panel can show a request with the same id beside the chat's.
+  const cardId = useId();
   const autoAdvanceTimerRef = useRef<number | null>(null);
   const advance = useStableCallback(onAdvance);
   const [optimisticSingleSelect, setOptimisticSingleSelect] = useState<{
@@ -138,6 +140,8 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     }
     setOptimisticSingleSelect({ questionId, optionValue });
     onToggleOption(questionId, optionValue);
+    // A choice leads on to the next question. It never sends: at the last one that is the button's.
+    if (progress.isLastQuestion) return;
     if (autoAdvanceTimerRef.current !== null) {
       window.clearTimeout(autoAdvanceTimerRef.current);
     }
@@ -151,31 +155,23 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   const backgroundThread = use(BackgroundThreadContext);
 
   useEffect(() => {
-    if (!activeQuestion || responseDisabled || isCollapsed || backgroundThread) return;
+    if (!activeQuestion || responseDisabled || isCollapsed) return;
     const handler = (event: globalThis.KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-      const target = event.target;
-      if (isEditableFocused(target)) return;
-      if (
-        target instanceof HTMLElement &&
-        target.closest(
-          '[role="dialog"], [aria-modal="true"], [role="menu"], [role="combobox"], [data-slot$="popup"]',
-        )
-      ) {
+      const key = questionKey(event, cardId, activeQuestion.multiSelect === true, backgroundThread);
+      if (key === null) return;
+      if (key === "send") {
+        event.preventDefault();
+        advance();
         return;
       }
-      const digit = Number.parseInt(event.key, 10);
-      if (Number.isNaN(digit) || digit < 1 || digit > 9) return;
-      const optionIndex = digit - 1;
-      if (optionIndex >= activeQuestion.options.length) return;
-      const option = activeQuestion.options[optionIndex];
+      const option = activeQuestion.options[key];
       if (!option) return;
       event.preventDefault();
       selectOptionFromShortcut(activeQuestion.id, option.value ?? option.label);
     };
     document.addEventListener("keydown", handler);
     return () => document.removeEventListener("keydown", handler);
-  }, [activeQuestion, backgroundThread, isCollapsed, responseDisabled, selectOptionFromShortcut]);
+  }, [activeQuestion, advance, backgroundThread, cardId, isCollapsed, responseDisabled, selectOptionFromShortcut]);
 
   if (!activeQuestion) {
     return null;
@@ -194,6 +190,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
 
   return (
     <Collapsible
+      data-question-card={cardId}
       dir={promptDirection}
       open={!isCollapsed}
       onOpenChange={(open) => {
@@ -317,12 +314,13 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                     ) : null}
                   </>
                 );
-                // The preview sits outside the button: it can hold links, and a click on a single-select option advances.
+                // The preview sits outside the button: it can hold links, and a click on an option chooses it.
                 return (
                   <div key={`${activeQuestion.id}:${optionValue}`}>
                     <button
                       type="button"
                       aria-pressed={isSelected}
+                      data-question-option={optionValue}
                       disabled={responseDisabled}
                       onClick={() => {
                         handleOptionSelection(activeQuestion.id, optionValue);
@@ -352,7 +350,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
 });
 
 // Drawn with ui/radio-group's look instead of using its Radio: Radio only checks inside a
-// RadioGroup, whose arrow keys select options and would trip the single-select auto-advance.
+// RadioGroup, whose arrow keys select options and would lead on to the next question.
 function OptionRadio({ checked }: { checked: boolean }) {
   return (
     <span

@@ -96,7 +96,7 @@ pub async fn thread_organize_remote(
     }
     let moving = matches!(
         input,
-        In::Reparent { .. } | In::Unparent { .. } | In::Detach { .. }
+        In::Reparent { .. } | In::Unparent { .. } | In::Detach { .. } | In::SetProject { .. }
     );
     let body = PeerRpcBody::OrganizeThread {
         caller_thread_id: caller.thread_id.clone(),
@@ -106,7 +106,7 @@ pub async fn thread_organize_remote(
     // A failure after sending is host_unavailable: the caller's key then stays taken and replays
     // outcome_unknown, so the same key never reaches the peer twice.
     let sent = send_peer_rpc_releasing(client, body, capability_fence).await;
-    // Peers predating these two actions can advertise organize but reject the new enum at decode.
+    // Peers predating these actions can advertise organize but reject the new enum at decode.
     if moving
         && let Ok((response, _, name)) = &sent
         && !response.ok

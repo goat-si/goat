@@ -211,7 +211,7 @@
 
     <!-- Pull Requests -->
     <string name="pr_title">풀 리퀘스트</string>
-    <string name="pr_status_open">열기</string>
+    <string name="pr_status_open">열림</string>
     <string name="pr_status_merged">병합됨</string>
     <string name="pr_status_closed">닫힘</string>
     <string name="pr_status_draft">초안</string>
@@ -333,7 +333,7 @@
     <string name="notifications_delivery_quiet_hours">전달 및 방해 금지 시간</string>
     <string name="notifications_empty">알림이 없어요</string>
     <string name="notifications_lock_screen_hide_title">잠금 화면에서 메시지 내용 숨기기</string>
-    <string name="notifications_lock_screen_hide_detail">이 기기의 알림에는 GOAT와 알림 종류만 표시됩니다. 끄면 스레드 이름과 메시지 미리보기가 표시됩니다.</string>
+    <string name="notifications_lock_screen_hide_detail">켜면 이 기기의 알림에 알림 종류만 표시됩니다. 끄면 대화 이름과 내용이 표시됩니다.</string>
     <string name="notifications_agent_alerts_title">에이전트 알림</string>
     <string name="notifications_agent_scope_all">모든 에이전트</string>
     <string name="notifications_agent_scope_all_detail">내 스레드, 내 봇, 다른 사람이 공유한 에이전트.</string>
@@ -342,9 +342,6 @@
     <string name="notifications_agent_scope_update_host">어떤 에이전트가 알릴지 고르려면 이 컴퓨터를 업데이트하세요.</string>
     <string name="notifications_generic_bot_reply">봇의 새 답장</string>
     <string name="notifications_generic_needs_attention">확인이 필요합니다</string>
-    <string name="notifications_generic_turn_finished">작업이 끝났습니다</string>
-    <string name="notifications_generic_turn_failed">작업이 실패했습니다</string>
-    <string name="notifications_generic_sealed">새 알림</string>
     <string name="settings_host_setting_not_saved">컴퓨터에 설정을 저장하지 못했어요.</string>
 
     <!-- Diagnostics -->

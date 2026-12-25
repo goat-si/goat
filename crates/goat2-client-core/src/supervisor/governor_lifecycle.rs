@@ -1,6 +1,8 @@
 //! OPT-4 lifecycle & quiet keepalive, OPT-8 hidden-tab subscription freeze, unified role-aware
 //! eligibility reconciliation, and deterministic timer ticking.
 
+use std::collections::BTreeSet;
+
 use crate::contracts::{AppLifecyclePhase, ClientSurface};
 
 use super::events::{
@@ -8,7 +10,8 @@ use super::events::{
     SubscriptionFreezeReason, SupervisorCommand, SupervisorEvent,
 };
 use super::governor::{ConnectionGovernor, GovernorEffects};
-use super::types::{ConnectionStatus, KEEPALIVE_PONG_TIMEOUT_MS, QUIET_RESUME_MS};
+use super::link_probe::{LinkProbe, ProbeKind};
+use super::types::{ConnectionStatus, QUIET_RESUME_MS, REPLACEMENT_LIMIT_MS};
 
 /// True for background-only directives that become stale once lifecycle returns to
 /// `Active` or `Foregrounding`.
@@ -54,6 +57,10 @@ impl ConnectionGovernor {
                     if let Some(entry) = self.hosts.get_mut(&env_id)
                         && !entry.revoked
                     {
+                        // Time in the background is no time a person waited.
+                        if let Some(since) = &mut entry.outage_since_ms {
+                            *since = now_ms;
+                        }
                         if let GovernorHostState::Connected {
                             socket_id,
                             last_activity_at_ms,
@@ -62,9 +69,9 @@ impl ConnectionGovernor {
                             && now_ms.saturating_sub(*last_activity_at_ms) >= QUIET_RESUME_MS
                         {
                             let sock_id = socket_id.clone();
-                            entry
-                                .awaiting_pong_deadline_ms
-                                .get_or_insert(now_ms.saturating_add(KEEPALIVE_PONG_TIMEOUT_MS));
+                            entry.probe.get_or_insert_with(|| {
+                                LinkProbe::new(ProbeKind::Routine, now_ms, None)
+                            });
                             effects.commands.push(SupervisorCommand::ProbeSocket {
                                 environment_id: env_id,
                                 socket_id: sock_id,
@@ -144,10 +151,15 @@ impl ConnectionGovernor {
                 {
                     entry.state = GovernorHostState::Disconnected;
                     effects.events.push(SupervisorEvent::HostStateChanged {
-                        environment_id: env_id,
+                        environment_id: env_id.clone(),
                         state: GovernorHostState::Disconnected,
                         status: ConnectionStatus::Disconnected,
                     });
+                }
+                if let Some(entry) = self.hosts.get_mut(&env_id)
+                    && entry.probe.as_ref().is_some_and(LinkProbe::is_recovery)
+                {
+                    entry.probe = None;
                 }
             }
             return Vec::new();
@@ -190,7 +202,7 @@ impl ConnectionGovernor {
         self.slots.clear_host(environment_id);
         let is_bg = self.is_background_restricted();
         let entry = self.hosts.entry(environment_id.to_owned()).or_default();
-        entry.awaiting_pong_deadline_ms = None;
+        entry.probe = None;
         let next_state = if entry.revoked || !entry.desired {
             GovernorHostState::Disconnected
         } else if is_bg {
@@ -241,9 +253,10 @@ impl ConnectionGovernor {
         let env_ids: Vec<String> = self.hosts.keys().cloned().collect();
         for env_id in env_ids {
             if let Some(entry) = self.hosts.get_mut(&env_id) {
-                // Clear pre-background pong deadlines so a fresh `ProbeSocket` deadline is armed
+                // Clear pre-background probes so a fresh `ProbeSocket` deadline is armed
                 // on foreground resume rather than immediately killing the socket on wakeup.
-                entry.awaiting_pong_deadline_ms = None;
+                entry.probe = None;
+                entry.old_path_dial_ms = None;
                 if !entry.revoked
                     && entry.desired
                     && !matches!(
@@ -392,14 +405,21 @@ impl ConnectionGovernor {
         home_cands
     }
 
-    pub(crate) fn tick(&mut self, now_ms: u64, effects: &mut GovernorEffects) -> Vec<String> {
+    /// Advances every timer. `racing` names the hosts with a dial on its way beside their socket.
+    pub(crate) fn tick(
+        &mut self,
+        now_ms: u64,
+        racing: &BTreeSet<String>,
+        effects: &mut GovernorEffects,
+    ) -> Vec<String> {
         for evicted in self.slots.tick_direct_timer(now_ms) {
             self.apply_eviction(evicted, effects);
         }
 
         let is_bg = self.is_background_restricted();
         let is_offline = self.connectivity == NetworkConnectivity::Offline;
-        let keepalive_interval = self.config.keepalive_interval_ms;
+        let keepalive_interval = self.keepalive_interval_ms();
+        let quick = self.is_keepalive_quick();
 
         let mut due_redials = Vec::new();
         let mut expired_keepalives: Vec<(String, String)> = Vec::new();
@@ -420,13 +440,20 @@ impl ConnectionGovernor {
                     if is_bg {
                         continue;
                     }
-                    if let Some(deadline_ms) = entry.awaiting_pong_deadline_ms
-                        && now_ms >= deadline_ms
+                    if let Some(probe) = &mut entry.probe
+                        && probe.has_run_out(now_ms)
                     {
-                        let expired_socket_id = socket_id.clone();
-                        entry.awaiting_pong_deadline_ms = None;
-                        entry.last_keepalive_sent_at_ms = None;
-                        expired_keepalives.push((env_id, expired_socket_id));
+                        if probe.is_recovery() && (racing.contains(&env_id) || probe.holds_to_limit)
+                        {
+                            let since = *probe.expired_at_ms.get_or_insert(now_ms);
+                            if now_ms < since.saturating_add(REPLACEMENT_LIMIT_MS) {
+                                continue;
+                            }
+                        }
+                        expired_keepalives.push((env_id, socket_id.clone()));
+                        continue;
+                    }
+                    if entry.probe.as_ref().is_some_and(LinkProbe::is_recovery) {
                         continue;
                     }
                     if now_ms.saturating_sub(*last_activity_at_ms) < keepalive_interval {
@@ -438,9 +465,10 @@ impl ConnectionGovernor {
                     {
                         let sock_id = socket_id.clone();
                         entry.last_keepalive_sent_at_ms = Some(now_ms);
-                        entry
-                            .awaiting_pong_deadline_ms
-                            .get_or_insert(now_ms.saturating_add(KEEPALIVE_PONG_TIMEOUT_MS));
+                        let answer = quick.then(|| entry.answer_time_ms());
+                        entry.probe.get_or_insert_with(|| {
+                            LinkProbe::new(ProbeKind::Routine, now_ms, answer)
+                        });
                         self.keepalive_pings_sent = self.keepalive_pings_sent.saturating_add(1);
                         effects.commands.push(SupervisorCommand::SendKeepalivePing {
                             environment_id: env_id,
@@ -501,19 +529,7 @@ impl ConnectionGovernor {
             }
         }
         for (env_id, socket_id) in expired_keepalives {
-            let role = self.slots.slot_role_for(&env_id, &socket_id);
-            effects.events.push(SupervisorEvent::SocketEvicted {
-                environment_id: env_id.clone(),
-                socket_id: socket_id.clone(),
-                role,
-                reason: SocketEvictionReason::KeepaliveTimeout,
-            });
-            effects.commands.push(SupervisorCommand::CloseSocket {
-                environment_id: env_id.clone(),
-                socket_id,
-                reason: SocketEvictionReason::KeepaliveTimeout,
-            });
-            self.on_transport_failure(&env_id, None, "timeout".into(), now_ms, effects);
+            self.close_silent_socket(&env_id, socket_id, now_ms, effects);
         }
         self.rank_eligible_candidates(due_redials)
     }

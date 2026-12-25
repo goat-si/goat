@@ -382,6 +382,12 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         // queued_run.start (core actor check_queued_start): decided by the thread's actor before
         // anything starts.
         "thread_running" => before(FailedPrecondition),
+        // A move that stopped halfway: the same key runs again and moves the rest.
+        "partly_moved" => FailureClass {
+            code: Conflict,
+            nothing_ran: false,
+            releases_key: true,
+        },
         "not_queued" => before(Conflict),
         "resend_held" => before(FailedPrecondition),
         // A fenced thread refuses every write until the host restarts.

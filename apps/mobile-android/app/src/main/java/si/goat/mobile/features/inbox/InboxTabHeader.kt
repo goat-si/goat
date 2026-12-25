@@ -44,12 +44,12 @@ fun InboxTabHeaderTrailing(onOpenDecisionHistory: () -> Unit) {
     WorkspaceHeaderIconButton(Icons.Outlined.Schedule, stringResource(R.string.inbox_queue_history), onOpenDecisionHistory)
 }
 
-/** RN InboxTabScreen.tsx:383-389 opens SettingsDecisionInbox. */
+/** The answered questions, opened over the Inbox, so Back leads to the Inbox again. */
 @Composable
 fun InboxHistoryHeader(navigator: GoatNavigator) {
-    if (navigator.canOpen(GoatRouteName.Settings) && navigator.canOpen(GoatRouteName.SettingsDecisionInbox)) {
+    if (navigator.canOpen(GoatRouteName.SettingsDecisionInbox)) {
         InboxTabHeaderTrailing {
-            navigator.openSettings(requireNotNull(GoatRoute.settingsPageRoute(GoatRouteName.SettingsDecisionInbox)))
+            navigator.navigate(requireNotNull(GoatRoute.settingsPageRoute(GoatRouteName.SettingsDecisionInbox)))
         }
     }
 }

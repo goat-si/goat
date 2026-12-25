@@ -97,7 +97,7 @@ impl ProjectThreads for FakeThreads {
             .cloned()
             .collect())
     }
-    fn delete_thread(&self, id: &ThreadId) -> Result<(), String> {
+    fn delete_thread(&self, _: &ProjectId, id: &ThreadId) -> Result<(), String> {
         if self.fail_on.as_ref() == Some(id) {
             return Err("thread is running".into());
         }
@@ -687,7 +687,7 @@ impl ProjectThreads for RacingThreads {
         }
         Ok(live.clone())
     }
-    fn delete_thread(&self, id: &ThreadId) -> Result<(), String> {
+    fn delete_thread(&self, _: &ProjectId, id: &ThreadId) -> Result<(), String> {
         let mut live = self.live.lock().unwrap();
         let at = live.iter().position(|t| t == id).ok_or("already deleted")?;
         live.remove(at);

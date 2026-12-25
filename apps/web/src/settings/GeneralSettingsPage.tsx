@@ -8,6 +8,7 @@ import {
   V1SettingsRow,
   V1SettingsSection,
   V1SettingsSwitch,
+  scrollToSettingsTarget,
 } from "../surfaces.settings.ts";
 import { openWelcomeReplay } from "../onboarding/identityEditorStore.ts";
 import { useWebT } from "../i18n/index.ts";
@@ -101,6 +102,11 @@ function tabFromHash(hash?: string): GeneralSettingsTab | null {
   return null;
 }
 
+/** The ref of a section below the shortcuts that the address names. */
+function openHere(section: HTMLElement | null): void {
+  if (section !== null) scrollToSettingsTarget(section.id, { highlight: false });
+}
+
 export function GeneralSettingsMain({
   tab,
   onSelectTab,
@@ -121,6 +127,7 @@ export function GeneralSettingsMain({
   };
 
   useSettingsV1Location(SETTINGS_GENERAL_PATH, hash);
+  const section = (hash ?? "").replace(/^#/, "");
 
   return (
     <div
@@ -182,10 +189,10 @@ export function GeneralSettingsMain({
           <section id="keybindings" style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
             <ShortcutsSettingsMain hash={hash} />
           </section>
-          <section id="voice" style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+          <section id="voice" ref={section === "voice" ? openHere : undefined} style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
             <VoiceSettingsMain embedded />
           </section>
-          <section id="snapshots" style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+          <section id="snapshots" ref={section === "snapshots" ? openHere : undefined} style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
             <SnapShotSettingsMain embedded />
           </section>
         </div>

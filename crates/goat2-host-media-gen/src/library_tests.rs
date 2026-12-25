@@ -214,6 +214,7 @@ fn input_upload_sniffs_and_is_confined() {
         workspace_root: None,
         thread_blobs_dir: None,
         data_dir: Some(tmp.path().to_path_buf()),
+        fenced: None,
     };
     assert!(
         crate::inputs::read_image_input(&upload.path, &roots, MEDIA_GENERATED_IMAGE_MAX_BYTES)
@@ -261,6 +262,7 @@ fn thread_callers_read_only_their_own_blobs_while_the_studio_reads_the_library()
         workspace_root: None,
         thread_blobs_dir: Some(data_dir.join("threads/thr_1/blobs")),
         data_dir: Some(data_dir.clone()),
+        fenced: None,
     };
     assert!(read(&own, &thread), "a thread reads its own blobs");
     assert!(
@@ -279,6 +281,7 @@ fn thread_callers_read_only_their_own_blobs_while_the_studio_reads_the_library()
         workspace_root: None,
         thread_blobs_dir: None,
         data_dir: Some(data_dir.clone()),
+        fenced: None,
     };
     assert!(read(&own, &studio) && read(&other, &studio));
     assert!(read(&studio_blob, &studio) && read(Path::new(&upload.path), &studio));

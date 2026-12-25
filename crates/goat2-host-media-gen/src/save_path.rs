@@ -15,6 +15,8 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 use goat2_contracts::RuntimeMode;
+use goat2_host_kit::data_folders::{Access, FolderRefusal};
+use goat2_host_kit::fenced_files::{FenceRule, FencedCaller};
 use sha2::{Digest, Sha256};
 
 use crate::error::MediaGenError;
@@ -39,6 +41,8 @@ pub struct SavePathPolicy {
     pub is_plan_mode: bool,
     /// Paired phones may never write arbitrary host paths.
     pub is_phone_caller: bool,
+    /// The caller, when it is an agent behind the Vault fence.
+    pub fenced: Option<FencedCaller>,
 }
 
 impl SavePathPolicy {
@@ -107,6 +111,18 @@ pub fn validate_output_path(
         root.join(path)
     };
 
+    if let Some(caller) = &policy.fenced {
+        // Before the other checks, because those can tell whether a name in a hidden folder exists.
+        let files = caller.files();
+        let files = files.map_err(|rule| MediaGenError::PathDenied(rule.to_string()))?;
+        files.check_writable(&resolved).map_err(|refusal| {
+            fence_error(
+                &refusal,
+                &format!("output_path cannot be written: {refusal}"),
+            )
+        })?;
+    }
+
     if let Some(data_dir) = &policy.data_dir {
         let canon_data = fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.clone());
         let check_target = canonical_ancestor(&resolved);
@@ -119,6 +135,47 @@ pub fn validate_output_path(
 
     reject_symlinks_on_path(&resolved, policy.workspace_root.as_deref())?;
     Ok(resolved)
+}
+
+/// What a refusal of the Vault fence's guard is here.
+pub(crate) fn fence_error(refusal: &FolderRefusal, ordinary: &str) -> MediaGenError {
+    MediaGenError::PathDenied(match FenceRule::of(refusal) {
+        Some(rule) => rule.to_string(),
+        None => ordinary.to_owned(),
+    })
+}
+
+/// [write_output_atomic] for any caller. For an agent behind the Vault fence the fence's guard opens the file, once, and
+/// looks again at where it lies before it gets its name.
+pub fn write_output(
+    dest: &Path,
+    bytes: &[u8],
+    workspace_root: Option<&Path>,
+    fenced: Option<&FencedCaller>,
+) -> Result<(u64, String), MediaGenError> {
+    let Some(caller) = fenced else {
+        return write_output_atomic(dest, bytes, workspace_root);
+    };
+    let files = (caller.files()).map_err(|rule| MediaGenError::PathDenied(rule.to_string()))?;
+    let refused = |refusal: FolderRefusal| match refusal {
+        FolderRefusal::Io(err) => {
+            MediaGenError::Storage(format!("Failed to write output file: {err}"))
+        }
+        refusal => fence_error(
+            &refusal,
+            &format!("output_path cannot be written: {refusal}"),
+        ),
+    };
+    let mut file = files.open(dest, Access::Replace).map_err(refused)?;
+    (file.file().write_all(bytes)).map_err(|err| refused(err.into()))?;
+    match file.commit() {
+        // The file is in place.
+        Err(FolderRefusal::NotConfirmed(err)) => {
+            tracing::warn!("the disk did not confirm a saved media file: {err}");
+        }
+        done => done.map_err(refused)?,
+    }
+    Ok((bytes.len() as u64, crate::inputs::sha256_hex(bytes)))
 }
 
 fn validate_components(path: &Path, allow_root: bool) -> Result<(), MediaGenError> {

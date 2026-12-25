@@ -6,6 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
+use goat2_host_kit::data_folders::SkipList;
+use goat2_host_kit::fenced_files::FencedCaller;
 use goat2_host_ports::mcp::repo_map::RepoMapArgs;
 use goat2_host_ports::mcp::repo_map_policy::{
     OutsidePathError, host_repo_map_deny, precheck_outside_path, resolve_outside_root,
@@ -14,6 +16,7 @@ use goat2_host_ports::remote_symmetry::RemoteRepoMapTarget;
 use goat2_host_search::repo_map::{RepoMapError, RepoMapRequest, RepoMapService, cache_dir};
 
 use super::*;
+use crate::mcp::fenced_paths;
 
 #[derive(Debug, Clone, Copy)]
 struct CallerRepoMapPolicy {
@@ -128,17 +131,18 @@ impl McpSurface {
             Ok(policy) => policy,
             Err(e) => return *e,
         };
+        let fenced = fenced_paths::fenced(caller);
         // Explicit projectId: any registered project for callers with registered-project access;
         // otherwise only the caller's own project (handled by workspace_root).
         if let Some(project_id) = args.project_id.clone() {
             if policy.can_read_registered_projects {
-                return self.map_registered_project(&project_id, args).await;
+                return self.map_registered_project(&project_id, args, fenced).await;
             }
-            return self.map_confined_workspace(caller, args).await;
+            return self.map_confined_workspace(caller, args, fenced).await;
         }
         // Explicit threadId: always confined to that thread's workspace.
         if args.thread_id.is_some() {
-            return self.map_confined_workspace(caller, args).await;
+            return self.map_confined_workspace(caller, args, fenced).await;
         }
         // Absolute `path` with neither threadId nor projectId: use in-workspace mapping if it sits
         // inside the thread's own cwd, otherwise apply the outside-cwd policy.
@@ -149,8 +153,12 @@ impl McpSurface {
             .filter(|p| Path::new(p).is_absolute())
             .map(str::to_owned);
         if let Some(abs_str) = abs_path {
+            // Before the other checks, because those can tell whether a name in a hidden folder exists.
+            if let Err(refusal) = check_visible(fenced.as_ref(), &abs_str).await {
+                return *refusal;
+            }
             if !policy.is_outside_client && self.abs_path_inside_own_cwd(caller, &abs_str).await {
-                return self.map_confined_workspace(caller, args).await;
+                return self.map_confined_workspace(caller, args, fenced).await;
             }
             if let Err(e) = precheck_outside_path(&abs_str) {
                 return outside_path_refusal(e);
@@ -168,10 +176,10 @@ impl McpSurface {
                 Some(self.registered_project_roots())
             };
             return self
-                .map_outside_abs_path(abs_str, allowed_projects, args)
+                .map_outside_abs_path(abs_str, allowed_projects, args, fenced)
                 .await;
         }
-        self.map_confined_workspace(caller, args).await
+        self.map_confined_workspace(caller, args, fenced).await
     }
 
     /// Owning-machine peer `repo.map` for `projectId` or absolute `path` (full peers only;
@@ -189,7 +197,7 @@ impl McpSurface {
             return err(ErrorCode::InvalidRequest, "invalid_params", message);
         }
         if let Some(project_id) = args.project_id.clone() {
-            return self.map_registered_project(&project_id, args).await;
+            return self.map_registered_project(&project_id, args, None).await;
         }
         if let Some(abs_str) = args
             .path
@@ -201,7 +209,7 @@ impl McpSurface {
             if let Err(e) = precheck_outside_path(&abs_str) {
                 return outside_path_refusal(e);
             }
-            return self.map_outside_abs_path(abs_str, None, args).await;
+            return self.map_outside_abs_path(abs_str, None, args, None).await;
         }
         err(
             ErrorCode::InvalidRequest,
@@ -254,6 +262,7 @@ impl McpSurface {
         &self,
         project_id: &goat2_contracts::ProjectId,
         args: RepoMapArgs,
+        fenced: Option<FencedCaller>,
     ) -> SurfaceResult {
         use crate::mcp::workspace_path::AgentPathError;
         let root = {
@@ -298,7 +307,7 @@ impl McpSurface {
             Err(_) => return internal("Repository map failed"),
         };
         let subpath = args.path.clone();
-        self.run_repo_map(root_real, subpath, args, private, &data_dir)
+        self.run_repo_map(root_real, subpath, args, private, &data_dir, fenced)
             .await
     }
 
@@ -307,6 +316,7 @@ impl McpSurface {
         abs_str: String,
         allowed_projects: Option<Vec<PathBuf>>,
         args: RepoMapArgs,
+        fenced: Option<FencedCaller>,
     ) -> SurfaceResult {
         if let Err(refusal) = outside_path_answers(&abs_str).await {
             return refusal;
@@ -326,11 +336,16 @@ impl McpSurface {
             Ok(Err(refusal)) => return *refusal,
             Err(_) => return internal("Repository map failed"),
         };
-        self.run_repo_map(root_real, single_file, args, private, &data_dir)
+        self.run_repo_map(root_real, single_file, args, private, &data_dir, fenced)
             .await
     }
 
-    async fn map_confined_workspace(&self, caller: &Caller, args: RepoMapArgs) -> SurfaceResult {
+    async fn map_confined_workspace(
+        &self,
+        caller: &Caller,
+        args: RepoMapArgs,
+        fenced: Option<FencedCaller>,
+    ) -> SurfaceResult {
         use crate::mcp::workspace_path::AgentPathError;
         let (root, known) = match self
             .workspace_root(caller, args.thread_id.as_ref(), args.project_id.as_ref())
@@ -372,7 +387,7 @@ impl McpSurface {
             Err(_) => return internal("Repository map failed"),
         };
         let subpath = args.path.clone();
-        self.run_repo_map(root_real, subpath, args, private, &data_dir)
+        self.run_repo_map(root_real, subpath, args, private, &data_dir, fenced)
             .await
     }
 
@@ -383,7 +398,12 @@ impl McpSurface {
         args: RepoMapArgs,
         private: crate::mcp::workspace_path::PrivateData,
         data_dir: &Path,
+        fenced: Option<FencedCaller>,
     ) -> SurfaceResult {
+        let hidden = match hidden_below(fenced, root_real.clone(), subpath.clone()).await {
+            Ok(hidden) => hidden,
+            Err(refusal) => return *refusal,
+        };
         let request = RepoMapRequest {
             root: root_real.clone(),
             path: subpath,
@@ -393,7 +413,13 @@ impl McpSurface {
             exclude_unranked: args.exclude_unranked.unwrap_or(false),
             max_files: args.max_files,
         };
-        let deny = host_repo_map_deny(root_real, private);
+        let mut deny = host_repo_map_deny(root_real, private);
+        if let Some(hidden) = hidden {
+            let host_deny = deny;
+            deny = std::sync::Arc::new(move |path: &Path, is_dir: bool| {
+                host_deny(path, is_dir) || hidden.skips(path)
+            });
+        }
         match RepoMapService::shared()
             .map(request, deny, &cache_dir(data_dir))
             .await
@@ -402,6 +428,45 @@ impl McpSurface {
             Err(e) => repo_map_refusal(&e),
         }
     }
+}
+
+/// Refuse an absolute path that leads a fenced caller into a hidden folder.
+async fn check_visible(
+    fenced: Option<&FencedCaller>,
+    path: &str,
+) -> Result<(), Box<SurfaceResult>> {
+    let Some(caller) = fenced.cloned() else {
+        return Ok(());
+    };
+    let path = PathBuf::from(path);
+    let checked = tokio::task::spawn_blocking(move || {
+        let files = caller.files();
+        let files = files.map_err(|rule| Box::new(fenced_paths::rule_refusal(rule)))?;
+        (files.resolve(&path).map(drop))
+            .map_err(|refused| Box::new(fenced_paths::refusal(&refused)))
+    });
+    (checked.await).unwrap_or_else(|_| Err(Box::new(internal("Repository map failed"))))
+}
+
+/// What the map of `root` leaves out for a fenced caller. The map opens files without following links and only those that its
+/// walk found, so nothing below a folder that was left out is opened.
+async fn hidden_below(
+    fenced: Option<FencedCaller>,
+    root: PathBuf,
+    path: Option<String>,
+) -> Result<Option<SkipList>, Box<SurfaceResult>> {
+    let Some(caller) = fenced else {
+        return Ok(None);
+    };
+    let checked = tokio::task::spawn_blocking(move || {
+        let work = fenced_paths::work_folder(&caller, &root)?;
+        let path = path.unwrap_or_default();
+        (work.resolve(Path::new(path.trim())))
+            .and_then(|_| work.skip_list())
+            .map(Some)
+            .map_err(|refused| Box::new(fenced_paths::refusal(&refused)))
+    });
+    (checked.await).unwrap_or_else(|_| Err(Box::new(internal("Repository map failed"))))
 }
 
 fn lexical_fold(path: &Path) -> PathBuf {

@@ -50,10 +50,39 @@ Baseline `origin/goat2` 8d09bebbef (2026-12-25).
 - The queue over an app quit is a separate decision. No text may claim it: the
   disconnect banner now says messages wait while the window is open, the update question that conversations are kept.
 
+## Use without signing in (owner decision 2026-12-25)
+- Someone who chose "continue locally" in the desktop app is an owner of their own (apps/web/src/host/hostIdentity.ts,
+  localUseScope): drafts, files, answers and the place in the app stay through closing, a reload, a quit, an update and a
+  host restart. The queue follows the rule above.
+- It opens only on the running host process's own answer that nobody is signed in, together with the choice. A 503, a
+  timeout, a network error or a refusal opens nothing.
+- Its scope holds no account generation and no fence, so a sign-in or sign-out neither moves nor empties it. An account's
+  sign-in hides it and ends waiting messages, signing out and choosing local use again brings the text back.
+- What was typed in this window while nobody was signed in goes there when the person chooses local use.
+- A started sign-in takes the choice back, but what is open stays until the host names an account, also over a host
+  restart. After a refused token the host has to say again that nobody is signed in.
+- Accepted by the owner: everybody who opens the app signed out on the same computer account can read this text. It is
+  plain text in the app's browser storage, as drafts always were.
+- "The same host" is the app's own host, named by the app's origin as for a signed-in owner. The page has no host id
+  before it connects, so a data folder replaced under the same app is not noticed.
+
+## With fix/sweep-urgent-web (e61914d2f3, on goat2 as d4954f11ca)
+- Retry on a boot screen is one more question beside the first read's schedule. It uses no attempt and moves no end, on the
+  first start and after a host restart alike. An answer it gets ends the wait at once, one that never comes stops nothing.
+- Someone who chose local use and is in stays in when they start a sign-in while the first read is open. Nobody else gets in.
+- A Git action forgets only the kept text it really sent (forgetSentGitDialogText).
+
+## Seen in the pictures of #7380
+- The boot screen counts from the start of this wait (BootScreen.tsx). Boot screens within a second of each other are one
+  wait. The first start keeps the page's clock, so it still takes over from index.html without a jump.
+- The quiet account line moves the window as the top bar does, in the main window and the popout, and keeps clear of the
+  traffic lights at every zoom and of the captions of Windows and Linux.
+
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
 | `fix/keep-text-over-host-restart` | drafts and queue over a host restart | apps/web | see the lane report (2026-12-25) |
+| fix/keep-text-signed-out | use without signing in, on top of it | apps/web | see the lane report (2026-12-25) |
 
 ## Verification Proofs
 - `vitest run --project unit src/host/hostRestart.test.tsx`: 57 pass. Of the first 39, 21 failed with the baseline's
@@ -68,10 +97,19 @@ Baseline `origin/goat2` 8d09bebbef (2026-12-25).
 - Review by a new reviewer on 8f52cc5d69 (those fixes and the refused old token): two P1 (a message for another bot and a
   typed command skipped the loading guard, a refused token could be waited for again after each short endpoint loss), each
   reproduced and fixed. One P2 stays open, see below.
+- vitest run --project unit src/host/signedOutUse.test.tsx: every line of the decision, the wanted behaviour failed on the
+  first branch. The isolation cases fail with their rule removed.
+- Review of 64e2b2db1b (use without signing in): two findings reproduced and fixed (the choice alone opened local use again
+  after a refused token, a host restart during a started sign-in dropped it). A third is older than this work, see below.
+- Second and last round, on f1c3087245: a hung question of a click could stop the schedule (P1), choosing local use spent the
+  signed-out fence too early (P2), kept Git text was compared without its outer spaces (P2). Each reproduced and fixed.
 - No test of #6023 or #6223 was changed.
 - NOT RUN: the packaged desktop app with a real host and Pen.
 
 ## Open Gaps
+- A window writes the signed-out fence once. If another window signs an account in and closes, and the host is then signed
+  out where no window hears it, that same account finds its earlier state again after its next sign-in. Measured the same
+  on 8d09bebbef. Only the account's own state is concerned, so the rules of #6023 were left as they are.
 - Queue over an app quit: ask before quitting while messages wait, then a sealed queue with Electron `safeStorage`.
 - An earlier draft over 16 KiB is replaced by newer typing when a key is pressed during the few milliseconds of its read
   back, or when the disk does not give it back. That is the present rule of the draft store (its spill browser test).

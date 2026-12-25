@@ -188,7 +188,7 @@ pub(super) fn write_lock(path: &Path) -> Arc<Mutex<()>> {
 
 /// v1 `writeFile` (:652-738) text handling: a known format is written back the same way (BOM,
 /// line endings); a non-UTF-8 or mixed format cannot be.
-pub(super) fn encode(contents: &str, format: Option<&WorkspaceTextFormat>) -> Outcome<Vec<u8>> {
+pub fn encode(contents: &str, format: Option<&WorkspaceTextFormat>) -> Outcome<Vec<u8>> {
     let Some(format) = format else {
         return Ok(contents.as_bytes().to_vec());
     };

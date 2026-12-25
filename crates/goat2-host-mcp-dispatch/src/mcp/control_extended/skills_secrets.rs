@@ -370,11 +370,9 @@ pub(super) async fn handle_secret_list(host: &Host, args: Value) -> SurfaceResul
 /// Room for the status, the final URL and the reply envelope beside the headers and the body.
 const REPLY_ENVELOPE_BYTES: usize = 1024;
 
-/// Whether an agent may ask to use a saved secret at all.
-///
-/// Always `true` today, because the write gate asks a person for every request in every mode. The
-/// vault fence can refuse sessions here. Until it is in place, the gate must keep asking.
-fn automatic_vault_use_allowed(_host: &Host, _caller: &Caller) -> bool {
+/// Whether an agent may ask to use a saved secret at all. Always, because the write gate asks a person for each request, unless
+/// the session counts as enforced behind the Vault fence (crate::control::gate).
+fn may_ask_for_vault_use(_host: &Host, _caller: &Caller) -> bool {
     true
 }
 
@@ -443,7 +441,7 @@ pub(super) fn precheck_secret_fetch(
     caller: &Caller,
     args: &Value,
 ) -> Result<(), SurfaceResult> {
-    check_vault_use(host, caller, automatic_vault_use_allowed)?;
+    check_vault_use(host, caller, may_ask_for_vault_use)?;
     decode_secret_fetch(args.clone()).map(|_| ())
 }
 
@@ -452,7 +450,7 @@ pub(super) async fn handle_secret_fetch(
     caller: &Caller,
     args: Value,
 ) -> SurfaceResult {
-    handle_secret_fetch_when(host, caller, args, automatic_vault_use_allowed).await
+    handle_secret_fetch_when(host, caller, args, may_ask_for_vault_use).await
 }
 
 /// [handle_secret_fetch] with the vault rule passed in, so a test can turn it off.
@@ -496,6 +494,17 @@ pub(crate) async fn handle_secret_fetch_when(
     let Ok(Ok(vault)) = opened else {
         return secret_fetch_error(SecretFetchError::VaultUnavailable);
     };
+    // Asked again right before the request goes out: the fence, the mode or the run may have ended meanwhile. What a person
+    // approved is still approved.
+    let gate = crate::control::gate::fence_and_authorize_write(
+        host,
+        caller,
+        "secret.fetch",
+        Some(&target),
+    );
+    if let Err(refused) = gate.await.map(drop) {
+        return refused;
+    }
     let request = SecretFetchRequest {
         secret: args.secret.clone(),
         url: args.url.clone(),

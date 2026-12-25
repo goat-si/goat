@@ -2,7 +2,8 @@
 // The relay installs it from every screen_tab_request and from each screen_browser_policy push; the agent egress guard
 // (egressGuard.ts) reads it on every request an agent page makes, so a change applies to open pages at once. Matching
 // follows crates/goat2-contracts/src/blocked_browser_hosts.rs: a listed name blocks itself and its subdomains, an IP
-// literal only itself, ports never matter, blob: URLs by their origin.
+// literal only itself, ports never matter, blob: URLs by their origin. An entry ":<port>" comes from the host alone, while
+// its Vault fence is on. It blocks that port on every host name, and only GOAT listens there.
 
 export interface AgentBrowserPolicy {
   readonly generation: number;
@@ -10,14 +11,20 @@ export interface AgentBrowserPolicy {
   readonly blockedBrowserHosts: readonly string[];
 }
 
-const MAX_HOSTS = 256;
+// The person's 256 and GOAT's own ports.
+const MAX_HOSTS = 256 + 16;
 const POLICY_KEYS = new Set(["generation", "agentAccess", "blockedBrowserHosts"]);
 
 let installed: AgentBrowserPolicy = { generation: 0, agentAccess: true, blockedBrowserHosts: [] };
 let floor = -1;
 
+function isPortEntry(entry: string): boolean {
+  return /^:[1-9]\d{0,4}$/u.test(entry) && Number(entry.slice(1)) <= 65535;
+}
+
 function canonicalHost(entry: string): string | null {
   if (entry.length === 0 || entry.length > 255) return null;
+  if (isPortEntry(entry)) return entry;
   try {
     const host = new URL(`http://${entry}/`).hostname.replace(/\.+$/u, "");
     return host === entry ? host : null;
@@ -70,13 +77,21 @@ export function isBlockedBrowserHost(hostname: string, hosts: readonly string[])
   return hosts.some((entry) => host === entry || (!isIpEntry(entry) && host.endsWith(`.${entry}`)));
 }
 
+const DEFAULT_PORTS: Readonly<Record<string, string>> = { "http:": "80", "ws:": "80", "https:": "443", "wss:": "443" };
+
+function isBlockedPort(url: URL, hosts: readonly string[]): boolean {
+  const port = url.port === "" ? DEFAULT_PORTS[url.protocol] : url.port;
+  return port !== undefined && hosts.includes(`:${port}`);
+}
+
 /** Whether a URL is blocked by the hosts; an unparseable URL counts as blocked while any host is listed. */
 export function isBlockedBrowserUrl(rawUrl: string, hosts: readonly string[]): boolean {
   if (hosts.length === 0) return false;
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol === "blob:") return isBlockedBrowserUrl(parsed.pathname, hosts);
-    return parsed.hostname !== "" && isBlockedBrowserHost(parsed.hostname, hosts);
+    if (parsed.hostname === "") return false;
+    return isBlockedPort(parsed, hosts) || isBlockedBrowserHost(parsed.hostname, hosts);
   } catch {
     return true;
   }
@@ -85,8 +100,11 @@ export function isBlockedBrowserUrl(rawUrl: string, hosts: readonly string[]): b
 /** Why the installed policy refuses an agent request to this URL, or null. */
 export function agentPolicyRefusal(rawUrl: string, policy: AgentBrowserPolicy = agentBrowserPolicy()): string | null {
   if (!policy.agentAccess) return "Agent browser access is turned off on this computer.";
-  if (isBlockedBrowserUrl(rawUrl, policy.blockedBrowserHosts)) {
+  if (isBlockedBrowserUrl(rawUrl, policy.blockedBrowserHosts.filter((entry) => !isPortEntry(entry)))) {
     return "A person blocked this browser host for agents on this computer.";
+  }
+  if (isBlockedBrowserUrl(rawUrl, policy.blockedBrowserHosts)) {
+    return "This port belongs to GOAT, and agents cannot open it while the Vault fence is on.";
   }
   return null;
 }

@@ -1,3 +1,4 @@
+import { FakeCodex } from "../fakeCodex.ts";
 import { withoutPersistence } from "@goat2/client/persistence";
 // FakeHost layer 4: run() commands for starting threads, bots, turn items, providers, settings, MCP servers,
 // global skills, memory, scheduled tasks, secrets and Dev import. The last link of run()'s switch: exhaustive.
@@ -25,7 +26,7 @@ export type StartCommandType =
   | "update_settings" | "upsert_mcp_server" | "remove_mcp_server" | "patch_mcp_server" | "rescan_global_skills"
   | "remove_global_skill" | "answer_secret_request" | "answer_secret_envelope" | "open_secret_intake" | "remote_vault" | "machine_check" | "secret_providers" | "get_machine_new_thread_options" | "retry_thread"
   | "approve_worktree_script" | "change_thread_workspace" | "handoff_worktree" | "create_asset_url"
-  | "native_app_icon_url" | "surface_icon_url" | "mcp_app_request" | "handoff_take_over" | "mark_read" | "mark_read_many" | "list_bot_notes"
+  | "native_app_icon_url" | "surface_icon_url" | "mcp_app_request" | "handoff_take_over" | "mark_read" | "mark_read_many" | "mark_group_read" | "list_bot_notes"
   | "write_bot_notes" | "work_stall_wait" | "work_stall_stop" | "list_bot_work" | "stop_computer_use"
   | "resume_computer_use" | "memory_list_files" | "memory_read_file" | "memory_write_file" | "memory_search"
   | "memory_forget" | "memory_sync_now" | "memory_compact" | "memory_rebuild_index" | "memory_dream_now"
@@ -38,11 +39,12 @@ export type StartCommandType =
   | "list_app_event_catalog" | "test_app_event_task" | "list_app_event_attempts"
   | "list_bot_waits" | "cancel_bot_wait" | "list_team_routines"
   | "list_secrets" | "create_secret" | "rotate_secret" | "revoke_secret" | "slack_channel" | "bot_channel" | "bot_api" | "proactive_action" | "import_from_dev"
-  | "dismiss_dev_import_offer" | "import_goat1_threads";
+  | "dismiss_dev_import_offer" | "import_goat1_threads" | "list_codex_threads" | "import_codex_threads";
 
 export abstract class FakeHostStartCommands extends FakeHostFeeds {
   /** Moves asked for and not yet done, by thread. */
   private readonly offloads = new Set<string>();
+  private readonly codex = new FakeCodex();
 
   protected runStartCommands(frame: Extract<RunFrame, { type: StartCommandType }>, now: string): Omit<CommandResult, "reqId"> {
     switch (frame.type) {
@@ -739,6 +741,9 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         // Tests only: refuse a read with a real error (a read that failed, not a host without read state).
         if (this.refuseMarkRead !== null) return { type: "command_result", ok: false, error: { code: this.refuseMarkRead, reason: "internal", message: "The read was refused.", retryable: true } } as unknown as CommandResult;
         return this.unavailable("fake_host_unsupported", "unavailable", "The demo host does not serve mark_read.");
+      case "mark_group_read":
+        // The demo host sends no group_rollups, so there is no row to read.
+        return this.unavailable("fake_host_unsupported", "unavailable", "The demo host does not serve mark_group_read.");
       case "list_bot_notes":
       case "write_bot_notes":
       case "work_stall_wait":
@@ -902,6 +907,10 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
       // The demo host has no GOAT 1 data folder to import from (#5518).
       case "import_goat1_threads":
         return this.unavailable("not_available", "unavailable", "There is no GOAT 1 data folder in this demo.");
+      case "list_codex_threads":
+        return this.ok({ codexCatalog: this.codex.list(frame) });
+      case "import_codex_threads":
+        return this.ok({ codexImport: this.codex.import(frame) });
       case "dismiss_dev_import_offer": {
         if (this.devImportStatus === null) {
           return this.unavailable("not_available", "unavailable", "Import from GOAT 2 (Dev) is not available on this host.");

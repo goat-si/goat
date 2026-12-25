@@ -1,6 +1,7 @@
 //! WebSocket plumbing shared by tunnels and v1 sockets: the upgrade, the receive queue and the reader/writer tasks.
 
 use super::*;
+use crate::liveness::{LinkStats, LinkTiming, Pinger, Watchdog};
 use std::collections::VecDeque;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -246,6 +247,7 @@ pub(crate) struct Link {
     ctrl: Arc<Ctrl>,
     write_fail: Arc<OnceLock<u16>>,
     pub(crate) stop: Cancel,
+    pub(crate) stats: Arc<LinkStats>,
 }
 
 pub(crate) enum LinkEvent {
@@ -260,11 +262,14 @@ pub(crate) enum LinkEvent {
 
 impl Link {
     /// Starts the tasks. `on_event` runs on the reader task; returning false ends the socket.
-    pub(crate) fn start(
-        ws: Ws,
+    pub(crate) fn start<S>(
+        ws: WebSocketStream<S>,
         cfg: &TunnelConfig,
         mut on_event: impl FnMut(LinkEvent) -> bool + Send + 'static,
-    ) -> Link {
+    ) -> Link
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
         let (mut sink, mut stream) = ws.split();
         let (fifo, mut fifo_rx) = mpsc::channel::<Outgoing>(OUTGOING_FRAME_LIMIT);
         let window = Arc::new(Semaphore::new(WRITE_WINDOW));
@@ -273,16 +278,20 @@ impl Link {
             notify: Notify::new(),
         });
         let stop = Cancel::new();
-        let (ping_every, write_timeout, silence) =
-            (cfg.ping_interval, cfg.write_timeout, cfg.inbound_silence);
+        let write_timeout = cfg.write_timeout;
+        let timing = LinkTiming {
+            ping_interval: cfg.ping_interval,
+            inbound_silence: cfg.inbound_silence,
+        };
+        let stats = LinkStats::new();
+        let mut pinger = Pinger::new(&cfg.liveness, timing, None, Arc::clone(&stats));
+        let mut watchdog = Watchdog::new(&cfg.liveness, timing, Arc::clone(&stats));
         // The writer reports a stalled or failed write to the reader's handler through this slot.
         let write_fail: Arc<OnceLock<u16>> = Arc::new(OnceLock::new());
         let wf = Arc::clone(&write_fail);
         let (stop_w, ctrl_w, window_w) = (stop.clone(), Arc::clone(&ctrl), Arc::clone(&window));
+        let stats_w = Arc::clone(&stats);
         tokio::spawn(async move {
-            let mut ping =
-                tokio::time::interval_at(tokio::time::Instant::now() + ping_every, ping_every);
-            ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             'run: loop {
                 let mut batch: Vec<Outgoing> = Vec::new();
                 tokio::select! {
@@ -309,7 +318,7 @@ impl Link {
                             batch.push(Outgoing { msg: Message::Text("ping".into()), _permit: None, done: None, gate: None });
                         }
                     }
-                    _ = ping.tick() => batch.push(Outgoing { msg: Message::Text("ping".into()), _permit: None, done: None, gate: None }),
+                    () = pinger.due() => batch.push(Outgoing { msg: Message::Text("ping".into()), _permit: None, done: None, gate: None }),
                     o = fifo_rx.recv() => match o { Some(o) => batch.push(o), None => break 'run },
                 }
                 for o in batch {
@@ -329,8 +338,17 @@ impl Link {
                         continue;
                     }
                     let closing = matches!(msg, Message::Close(_));
+                    let is_ping = matches!(&msg, Message::Text(t) if t.as_str() == "ping");
+                    let data = match &msg {
+                        Message::Binary(b) => b.len(),
+                        _ => 0,
+                    };
                     match tokio::time::timeout(write_timeout, sink.send(msg)).await {
                         Ok(Ok(())) => {
+                            stats_w.wrote(data);
+                            if is_ping {
+                                pinger.written();
+                            }
                             if let Some(done) = done {
                                 let _ = done.send(true);
                             }
@@ -356,20 +374,23 @@ impl Link {
         });
         let (stop_r, ctrl_r) = (stop.clone(), Arc::clone(&ctrl));
         let reader_fail = Arc::clone(&write_fail);
+        let stats_r = Arc::clone(&stats);
         tokio::spawn(async move {
             let mut acks = RelayAckTracker::default();
             let code = loop {
                 let next = tokio::select! {
                     biased;
                     _ = stop_r.canceled() => break *reader_fail.get().unwrap_or(&close_code::NORMAL),
-                    n = tokio::time::timeout(silence, stream.next()) => n,
+                    n = stream.next() => Some(n),
+                    () = watchdog.expired() => None,
                 };
                 let item = match next {
-                    Err(_) => break close_code::TIMEOUT,
-                    Ok(None) => break close_code::ABNORMAL,
-                    Ok(Some(Err(_))) => break close_code::ABNORMAL,
-                    Ok(Some(Ok(item))) => item,
+                    None => break close_code::TIMEOUT,
+                    Some(None) => break close_code::ABNORMAL,
+                    Some(Some(Err(_))) => break close_code::ABNORMAL,
+                    Some(Some(Ok(item))) => item,
                 };
+                stats_r.received();
                 match item {
                     Message::Binary(b) => {
                         if let Some(ack) = acks.on_binary_received(b.len() as u64) {
@@ -387,6 +408,7 @@ impl Link {
                             on_event(LinkEvent::Alive);
                         }
                         "pong" => {
+                            watchdog.on_pong();
                             on_event(LinkEvent::Pong);
                         }
                         _ => {
@@ -411,6 +433,7 @@ impl Link {
             ctrl,
             write_fail,
             stop,
+            stats,
         }
     }
 

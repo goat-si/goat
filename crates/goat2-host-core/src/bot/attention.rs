@@ -1,12 +1,12 @@
 //! Read marks and `ThreadCard.unread` (contracts step 2, owner decision): thin `&Host` wiring over
 //! `goat2_host_ports::bot::attention`.
 
-use goat2_contracts::{LogLine, ReadMark, ThreadCard, ThreadId};
+use goat2_contracts::{LogLine, ThreadCard, ThreadId};
 use goat2_host_ports::bot::attention as pure;
 
 use crate::core::Host;
 
-pub use pure::{Attention, TimerWake, is_news, stored_marks};
+pub use pure::{Attention, Reading, TimerWake, is_news, stored_marks};
 
 pub(crate) fn begin_timer_wake(
     host: &Host,
@@ -68,7 +68,7 @@ pub fn serve(host: &Host, card: ThreadCard) -> ThreadCard {
 }
 
 pub(crate) fn serve_snapshot(host: &Host, card: ThreadCard) -> (ThreadCard, bool) {
-    pure::serve_snapshot_with(&host.inner.bot.state().attention, card)
+    pure::serve_snapshot_with(&host.inner.bot.state().attention, &*host.inner.store, card)
 }
 
 pub(crate) fn refresh_snapshots(host: &Host, threads: Vec<ThreadId>) {
@@ -114,13 +114,13 @@ fn start_snapshot_worker(host: &Host) {
 }
 
 /// Returns the threads marked and the ones this host does not have.
-pub fn mark_read(host: &Host, marks: Vec<ReadMark>) -> (Vec<ThreadId>, Vec<ThreadId>) {
+pub fn mark_read(host: &Host, reading: pure::Reading) -> (Vec<ThreadId>, Vec<ThreadId>) {
     let attention = &host.inner.bot.state().attention;
     let dir = &host.options().data_dir;
-    let (found, missing) = pure::mark_found(dir, attention, host.store().as_ref(), marks);
+    let (found, missing) = pure::mark_found(dir, attention, host.store().as_ref(), reading);
     let mut badge = None;
-    for (card, advanced) in &found {
-        host.settle(&card.id, card.open_asks, |s| s.read(*advanced, &mut badge));
+    for (card, read) in &found {
+        host.settle(&card.id, card.open_asks, |s| s.read(read, &mut badge));
     }
     (
         found.into_iter().map(|(card, _)| card.id).collect(),

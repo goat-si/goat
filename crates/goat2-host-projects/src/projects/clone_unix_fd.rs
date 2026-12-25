@@ -433,7 +433,7 @@ pub(super) fn verify_fd_strictly_within_root(
 }
 
 /// Resolve the kernel realpath of an open directory descriptor.
-pub(super) fn real_path_of_fd(fd: &OwnedFd) -> std::io::Result<PathBuf> {
+pub(super) fn real_path_of_fd(fd: &impl AsRawFd) -> std::io::Result<PathBuf> {
     #[cfg(target_os = "linux")]
     {
         let link = std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()))?;

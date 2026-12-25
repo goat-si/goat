@@ -2,7 +2,6 @@
 // a locked Pen 2 mesh (`host_status.accountJoinApprovals` -> `account_join_answer`).
 // Zero useEffects: uses `useSyncExternalStore` over `client.watchHostStatus`.
 import { useState, useSyncExternalStore } from "react";
-import { createPortal } from "react-dom";
 import type { AccountJoinApprovalRequest } from "@goat2/contracts-rs";
 import type { PhoneAccountAdmitRequest } from "../auth/cloudAccountApi.ts";
 import type { HostClient } from "../host/client";
@@ -10,7 +9,7 @@ import { useOptionalHostClient } from "../host/HostProvider";
 import { useCloudAccountStore } from "../auth/cloudAccountClient.ts";
 import { useDisplacedCornerNotice } from "../auth/FleetResetDisplacedBanner.tsx";
 import { useWebT } from "../i18n/index.ts";
-import { IN_SLOT, useApprovalSlot } from "./approvalSlot.ts";
+import { ApprovalCorner } from "./ApprovalCorner.tsx";
 import { HomeAdmissionCard } from "./HomeAdmissionCard.tsx";
 import { JoinDeniedUndoBar } from "./JoinDeniedUndoBar.tsx";
 import { offerJoinUndo, useJoinUndos } from "./joinUndoStore.ts";
@@ -74,7 +73,6 @@ export function AccountJoinDock() {
   const [answered, setAnswered] = useState<Readonly<Record<string, "allow" | "deny">>>({});
   const [absentIds, setAbsentIds] = useState<ReadonlySet<string>>(() => new Set());
   const undos = useJoinUndos();
-  const slot = useApprovalSlot();
   // The sign-in gate shows the notice itself; the corner has it for a person who went on without signing in, or signed in.
   const displaced = useCloudAccountStore((s) => (s.skippedLocal === true || s.data?.authenticated === true ? (s.data?.fleetResetDisplaced ?? null) : null), client !== null);
   const displacedNotice = useDisplacedCornerNotice(displaced);
@@ -165,26 +163,17 @@ export function AccountJoinDock() {
     return null;
   }
 
-  const dock = (
-    <div
-      data-account-join-dock=""
-      style={slot !== null ? IN_SLOT : {
-        position: "fixed",
-        right: 20,
-        bottom: 20,
-        zIndex: 905,
-        display: "flex",
-        flexDirection: "column",
-        gap: 12,
-        maxWidth: 380,
-        maxHeight: "calc(100vh - 40px)",
-        overflowY: "auto",
-      }}
-    >
+  return (
+    <ApprovalCorner
+      dock="account"
+      waiting={[...visibleRequests.map((r) => r.id), ...visiblePhoneAdmits.map((r) => r.id), ...visibleSignKeyBinds.map((b) => "bind:" + b.bindId)]}
+      notices={<>
       {displacedNotice}
       {undos.map((undo) => (
         <JoinDeniedUndoBar key={"undo-" + undo.computer.id} undo={undo} />
       ))}
+      </>}
+      cards={(onLater) => <>
       {visibleRequests.map((request) => (
         <HomeAdmissionCard
           key={request.id}
@@ -200,6 +189,7 @@ export function AccountJoinDock() {
           pendingAction={answered[request.id] ?? null}
           onAllow={() => void answer(request, true)}
           onDeny={() => void answer(request, false)}
+          onLater={onLater}
         />
       ))}
       {visiblePhoneAdmits.map((phoneReq) => (
@@ -217,6 +207,7 @@ export function AccountJoinDock() {
           pendingAction={answered[phoneReq.id] ?? null}
           onAllow={() => void answerPhoneAdmit(phoneReq, true)}
           onDeny={() => void answerPhoneAdmit(phoneReq, false)}
+          onLater={onLater}
         />
       ))}
       {visibleSignKeyBinds.map((bind) => {
@@ -287,6 +278,7 @@ export function AccountJoinDock() {
             </dl>
 
             <div style={{ display: "flex", gap: 10 }}>
+              {onLater ? <button type="button" data-join-later="" onClick={onLater} style={{ ...secondaryButtonStyle, flex: "1 1 0%" }}>{webT("onboarding.j4.laterAction")}</button> : null}
               <button
                 type="button"
                 data-phone-sign-key-deny={bind.bindId}
@@ -313,7 +305,7 @@ export function AccountJoinDock() {
           </section>
         );
       })}
-    </div>
+      </>}
+    />
   );
-  return slot !== null ? createPortal(dock, slot) : dock;
 }

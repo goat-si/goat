@@ -83,3 +83,53 @@ fn rust_resolves_in_the_same_order_and_never_falls_back_to_go() {
         );
     }
 }
+
+/// Pen runs without the fence, so one that agents can change is not started, also when it was found before the fence was up.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_pen_that_agents_can_change_is_not_started_while_the_fence_is_on() {
+    use goat2_engine_api::vault_fence::fence_for_this_thread;
+    use goat2_host_kit::fenced_start::test_support::FakeFence;
+    use goat2_mesh::pen::{PenNode, ServiceTarget, encode_key32};
+
+    use super::{PeerTransport, PenServiceTransport, check_pen};
+
+    let dir = tempfile::tempdir().unwrap();
+    let pen = dir.path().join("goat2-pen");
+    let started = dir.path().join("started");
+    // What a pipe of Pen says when it stands, and then an echo.
+    let text = format!(
+        "#!/bin/sh\ntouch '{}'\nprintf 'pen-ready v1 %s %s\\npen-path v1 relay https://r.example\\n' \"$3\" \"$5\" >&2\nexec cat\n",
+        started.display()
+    );
+    std::fs::write(&pen, text).unwrap();
+    std::fs::set_permissions(&pen, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let node = PenNode {
+        dir: dir.path().join("node"),
+        channel: PenChannel::Release,
+    };
+    std::fs::create_dir_all(&node.dir).unwrap();
+    std::fs::write(node.dir.join("channel"), "release\n").unwrap();
+    let target = ServiceTarget {
+        node_id: "bbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+        noise_pub: encode_key32(&[7u8; 32]),
+    };
+    let transport = PenServiceTransport::new(node, pen.clone());
+    {
+        let (_fence, _seen) = FakeFence::working()
+            .with_writable(dir.path())
+            .on_this_thread();
+        assert!(check_pen(&pen).is_err());
+        assert!(transport.open(target.clone()).await.is_err());
+        assert!(!started.exists());
+    }
+    {
+        // Agents cannot change this folder.
+        let (_fence, _seen) = FakeFence::working().on_this_thread();
+        assert_eq!(check_pen(&pen).unwrap(), pen);
+    }
+    let _none = fence_for_this_thread(None);
+    assert_eq!(check_pen(&pen).unwrap(), pen);
+    let stream = transport.open(target).await;
+    assert!(stream.is_ok() && started.exists());
+}

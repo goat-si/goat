@@ -17,6 +17,8 @@ mod regression_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_swap;
+#[cfg(test)]
 mod tests_uncertain;
 
 use crate::contracts::CoreContractError;

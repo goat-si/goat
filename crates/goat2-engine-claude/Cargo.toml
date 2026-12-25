@@ -26,6 +26,8 @@ chrono.workspace = true
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+# A Vault fence with fixed answers (vault_fence::FixedFence).
+goat2-engine-api = { path = "../goat2-engine-api", features = ["test-support"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { version = "0.3", features = ["fmt"] }

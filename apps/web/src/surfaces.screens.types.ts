@@ -343,6 +343,8 @@ export declare const V1PullRequestsScreen: ComponentType<{
     Pick<import("@goat2/contracts-rs").Project, "id" | "title" | "workspaceRoot" | "archivedAt" | "deletedAt">
   >;
   readonly projectsUnavailable: string | null;
+  readonly projectsLoaded?: boolean | undefined;
+  readonly onRetryProjects?: (() => void) | undefined;
   readonly externalFilters?: {
     readonly query?: string | undefined;
     readonly projectId?: string | undefined;

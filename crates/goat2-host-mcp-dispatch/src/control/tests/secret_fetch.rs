@@ -59,7 +59,7 @@ async fn fetch_approved(host: &Host, caller: &Caller, args: Value) -> SurfaceRes
     fetch(host, caller, args).await
 }
 
-/// Until agents run behind the vault fence, no mode lets one use a saved secret on its own.
+/// Without the Vault fence no mode lets an agent use a saved secret on its own.
 #[tokio::test]
 async fn full_access_asks_a_person_for_every_request() {
     let (host, _dir, id, caller) = person_run(RuntimeMode::FullAccess).await;
@@ -254,5 +254,183 @@ fn a_long_body_is_cut_so_the_reply_keeps_its_status() {
         );
         let sent: Value = serde_json::from_str(text).unwrap();
         assert_eq!(sent["value"]["status"], 201, "{unit:?}");
+    }
+}
+
+/// What makes a session count as enforced, one piece at a time.
+#[cfg(unix)]
+pub(super) mod behind_the_fence {
+    use goat2_engine_api::vault_fence::{FencedCommand, VaultFenceSupport};
+    use goat2_host_projects::vault_fence::{
+        FenceConfig, HostEnv, Running, SessionFence, SessionFenceState, SessionInput, VaultFence,
+    };
+
+    use super::*;
+    use crate::core::session_fence::StartedFence;
+
+    /// Puts up nothing and becomes the program.
+    const LAUNCHER: &str = "#!/bin/sh
+read -r length
+dd bs=1 count=\"$length\" of=/dev/null 2>/dev/null
+while [ \"$1\" != -- ]; do shift; done
+shift
+printf 'exec\\n'
+exec \"$@\"
+";
+
+    /// The fence of a host with its program and a folder to work in below `home`, on a machine that says it can put it up.
+    pub(in crate::control::tests) fn fence_in(
+        home: &std::path::Path,
+        data_dir: &std::path::Path,
+    ) -> std::sync::Arc<VaultFence> {
+        let home = std::fs::canonicalize(home).unwrap();
+        let install = home.join("apps/goat/versions/1");
+        let work = home.join("work");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        for name in ["goat2-host", "goat2-sandbox-exec"] {
+            use std::os::unix::fs::PermissionsExt;
+            goat2_engine_api::spawn_guard::create_locked(|| {
+                std::fs::write(install.join(name), LAUNCHER).unwrap();
+            });
+            let run = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(install.join(name), run).unwrap();
+        }
+        VaultFence::new(FenceConfig {
+            data_dir: std::fs::canonicalize(data_dir).unwrap(),
+            env: HostEnv {
+                home: Some(home.clone()),
+                ..HostEnv::default()
+            },
+            host_program: Some(install.join("goat2-host")),
+            probe: std::sync::Arc::new(|_| Ok(())),
+            compile: std::sync::Arc::new(|_, _| {
+                Err(goat2_engine_api::vault_fence::FenceFailure::Closed.into())
+            }),
+            chosen: std::sync::Arc::new(Default::default),
+            running: Running::new(),
+        })
+    }
+
+    /// A session of `id` with a real decision and a machine that says it can put up the fence. Its driver confirmed the start
+    /// when `is_confirmed` says so.
+    async fn session(
+        home: &std::path::Path,
+        id: &ThreadId,
+        generation: u64,
+        is_confirmed: bool,
+    ) -> (std::sync::Arc<VaultFence>, SessionFenceState) {
+        let work = std::fs::canonicalize(home).unwrap().join("work");
+        let data_dir = home.join(".goat2");
+        std::fs::create_dir_all(data_dir.join("threads").join(id.as_str())).unwrap();
+        let fence = fence_in(home, &data_dir);
+        let answer = fence.for_session(&SessionInput {
+            thread: id.as_str(),
+            mode: &RuntimeMode::FullAccess,
+            support: VaultFenceSupport::Supported,
+            program: None,
+            arguments: &[],
+            provider_homes: &[],
+            workspaces: &[work],
+            delivered: &[],
+        });
+        let SessionFence::Request { request, .. } = &answer else {
+            panic!("{answer:?}");
+        };
+        if is_confirmed {
+            let started = FencedCommand::new(request.clone(), "/usr/bin/true").spawn();
+            started.unwrap().confirm().await.unwrap();
+            request.record_confirmed().unwrap();
+        }
+        let state = answer.state(generation).unwrap();
+        (fence, state)
+    }
+
+    fn put(host: &Host, id: &ThreadId, state: SessionFenceState) {
+        host.runtime_update(id, |now| {
+            now.session_alive = true;
+            now.vault_fence = Some(Box::new(StartedFence::new(state, true)));
+        });
+    }
+
+    fn turn(host: &Host, is_on: bool) {
+        host.settings_store()
+            .update(|settings| settings.vault_fence_enabled = is_on)
+            .unwrap();
+    }
+
+    async fn reason(host: &Host, caller: &Caller, key: &str) -> String {
+        let mut args = call_args();
+        args["clientRequestId"] = json!(key);
+        match fetch(host, caller, args).await {
+            SurfaceResult::NeedsHuman { .. } => "asks".into(),
+            other => err_parts(other).1,
+        }
+    }
+
+    #[tokio::test]
+    async fn only_an_enforced_session_uses_a_secret_without_a_card() {
+        let (host, _dir, id, caller) = person_run(RuntimeMode::FullAccess).await;
+        let home = tempfile::tempdir().unwrap();
+        let now = host.runtime_of(&id).unwrap().process_generation;
+        turn(&host, true);
+        assert_eq!(reason(&host, &caller, "none").await, "asks");
+
+        // Its driver has not said yet that the program runs behind it.
+        let (_fence, state) = session(home.path(), &id, now, false).await;
+        put(&host, &id, state);
+        assert_eq!(reason(&host, &caller, "unconfirmed").await, "asks");
+
+        let other = tempfile::tempdir().unwrap();
+        let (_old, state) = session(other.path(), &id, now.wrapping_sub(1), true).await;
+        put(&host, &id, state);
+        assert_eq!(reason(&host, &caller, "older").await, "asks");
+
+        let last = tempfile::tempdir().unwrap();
+        let (_fence, state) = session(last.path(), &id, now, true).await;
+        put(&host, &id, state);
+        // The request rules come after the gate. On Linux a service that starts later is a gap, so no session counts there.
+        let passes = if cfg!(target_os = "macos") {
+            "host_not_allowed"
+        } else {
+            "asks"
+        };
+        assert_eq!(reason(&host, &caller, "enforced").await, passes);
+        turn(&host, false);
+        assert_eq!(reason(&host, &caller, "off").await, "asks");
+        turn(&host, true);
+        assert_eq!(reason(&host, &caller, "on").await, passes);
+
+        // GOAT was updated under it.
+        let install = last.path().join("apps/goat/versions/1");
+        std::fs::remove_file(install.join("goat2-sandbox-exec")).unwrap();
+        std::fs::write(install.join("goat2-sandbox-exec"), "another").unwrap();
+        assert_eq!(reason(&host, &caller, "updated").await, "asks");
+    }
+
+    #[tokio::test]
+    async fn a_decline_and_a_run_without_a_person_still_count() {
+        let (host, _dir, id, caller) = person_run(RuntimeMode::FullAccess).await;
+        let home = tempfile::tempdir().unwrap();
+        turn(&host, true);
+        let asked = needs_human_id(fetch(&host, &caller, call_args()).await, PATH);
+        resolve_request(&host, &id, &asked, RequestOutcome::Decline).await;
+        let now = host.runtime_of(&id).unwrap().process_generation;
+        let (_fence, state) = session(home.path(), &id, now, true).await;
+        put(&host, &id, state);
+        let refused = reason(&host, &caller, "after").await;
+        if cfg!(target_os = "macos") {
+            assert_eq!(refused, "capability_denied");
+        }
+
+        let (host, _dir, person, _) = person_run(RuntimeMode::FullAccess).await;
+        let caller = unattended_run(&host, &person).await;
+        let id = caller.thread_id.clone();
+        turn(&host, true);
+        let now = host.runtime_of(&id).unwrap().process_generation;
+        let home = tempfile::tempdir().unwrap();
+        let (_fence, state) = session(home.path(), &id, now, true).await;
+        put(&host, &id, state);
+        assert_eq!(reason(&host, &caller, "routine").await, "asks");
     }
 }

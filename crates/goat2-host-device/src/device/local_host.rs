@@ -279,7 +279,12 @@ impl LocalDeviceHost {
             args.push("android".to_owned());
         }
 
-        let mut cmd = Command::new(node_path);
+        let node_program = goat2_host_kit::fenced_start::unchangeable(node_path)
+            .await
+            .map_err(|err| {
+                DeviceError::operation_failed("start_hub", "command_failed", err.to_string(), false)
+            })?;
+        let mut cmd = Command::new(node_program);
         use goat2_engine_api::spawn_guard::NoConsoleWindow;
         cmd.no_console_window();
         goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
@@ -413,6 +418,9 @@ impl LocalDeviceHost {
 }
 
 async fn emulator_probe(emulator: &Path, arg: &str) -> Option<std::process::Output> {
+    let emulator = goat2_host_kit::fenced_start::unchangeable(emulator)
+        .await
+        .ok()?;
     let mut cmd = Command::new(emulator);
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
     cmd.no_console_window();

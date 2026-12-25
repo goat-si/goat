@@ -191,6 +191,9 @@ pub(super) async fn start(start: Start) -> Result<String, DriverError> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Err(refused) = goat2_engine_api::vault_fence::refuse_unasked() {
+        return Err(DriverError::Refused(refused.to_string()));
+    }
     let (mut child, mut group) = cli::spawn(command).map_err(|_| cli::missing("Codex"))?;
     // Unrecorded it would outlive a host that is killed. Dropping the child and its group ends it here.
     let recorded = owned_groups::register_child(&child).map_err(|_| cli::not_prepared())?;

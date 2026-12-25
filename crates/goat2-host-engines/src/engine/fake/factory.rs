@@ -30,6 +30,26 @@ impl EngineFactory for FakeEngine {
             databases: Vec::new(),
         })
     }
+    fn vault_fence_support(
+        &self,
+        target: &crate::engine::ProviderTarget,
+    ) -> goat2_engine_api::vault_fence::VaultFenceSupport {
+        let state = self.fence_state();
+        if (state.never_fenced.iter()).any(|id| id == target.instance_id.as_str()) {
+            return goat2_engine_api::vault_fence::VaultFenceSupport::Unsupported;
+        }
+        state.vault_fence_support
+    }
+    fn account_files(
+        &self,
+        _: &crate::engine::ProviderTarget,
+    ) -> Result<goat2_engine_api::vault_fence::AccountFiles, String> {
+        use goat2_engine_api::vault_fence::{AccountFiles, FILES_UNKNOWN, VaultFenceSupport};
+        match self.fence_state().vault_fence_support {
+            VaultFenceSupport::Supported => Ok(AccountFiles::default()),
+            _ => Err(FILES_UNKNOWN.into()),
+        }
+    }
     fn supports_cache_keepwarm(&self) -> bool {
         self.shared
             .lock()
@@ -428,6 +448,10 @@ impl EngineFactory for FakeEngine {
         {
             let mut shared = self.lock_shared();
             shared.start_targets.push(spec.instance.clone());
+            let is_fenced = spec.vault_fence.is_some();
+            shared
+                .start_fences
+                .push((spec.thread_id.clone(), is_fenced));
             shared.start_instructions.push(spec.instructions.clone());
             shared.start_skills.push(spec.skills.clone());
             shared

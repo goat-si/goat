@@ -96,6 +96,69 @@ pub enum ProjectCardRequest {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         fold_descendants: bool,
+        /// Send no idle thread beyond `initialBudget`: active cards, a recent window and
+        /// `group_rollups` ([crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]). Not together with the
+        /// launch, descendant, external job or archived fields, nor with a `sort` other than updated_at. Omitted when
+        /// false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        zero_idle_children: bool,
+        /// Most cards that are not active in the first answer (default
+        /// [crate::ZERO_IDLE_BUDGET_DEFAULT]). Only with `zeroIdleChildren`.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "read_budget"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u32", range(min = 1, max = 200))]
+        initial_budget: Option<u32>,
+    },
+    /// One group's threads on one machine, newest update first
+    /// ([crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]).
+    Group {
+        /// `groupKey` of the group's row.
+        #[serde(deserialize_with = "read_group_key")]
+        #[schemars(length(min = 1, max = 1024))]
+        group_key: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::push::read_node",
+            serialize_with = "crate::push::write_node"
+        )]
+        #[ts(optional)]
+        #[schemars(
+            with = "String",
+            length(min = 1, max = 256),
+            regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+        )]
+        node_id: Option<String>,
+        /// Defaults to `all`.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::GroupPageFilter")]
+        filter: Option<crate::GroupPageFilter>,
+        /// Page size (default [crate::GROUP_PAGE_DEFAULT]).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "read_list_limit"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u32", range(min = 1, max = 100))]
+        limit: Option<u32>,
+        /// Opaque page cursor from the group's last `card_page`.
+        #[serde(deserialize_with = "read_nullable::<_, 4096>")]
+        #[schemars(
+            with = "crate::serde_util::Nullable<String>",
+            length(min = 1, max = 4096)
+        )]
+        before: Option<String>,
     },
     /// Up to twenty more roots from one machine and project.
     Next {
@@ -378,6 +441,16 @@ pub struct ProjectCardPage {
     #[ts(optional)]
     #[schemars(with = "String", length(min = 1, max = 256))]
     pub parent_thread_id: Option<String>,
+    /// The group a `projectPage.group` read answers ([crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]).
+    /// Omitted on other pages.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String", length(min = 1, max = 1024))]
+    pub group_key: Option<String>,
     /// Cards omitted from held remote projections in scope when a peer exceeded
     /// `REMOTE_CARDS_CAP`; non-zero signals partial fleet coverage (deeper history lives on the
     /// owning machine). Omitted when zero.
@@ -403,7 +476,7 @@ pub struct ProjectCardPage {
     pub unread_count: u32,
 }
 
-fn is_zero_u32(v: &u32) -> bool {
+pub(crate) fn is_zero_u32(v: &u32) -> bool {
     *v == 0
 }
 
@@ -475,6 +548,22 @@ fn read_search_cursor<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>,
     let value = String::deserialize(d)?;
     if !valid_field(&value, 4096) {
         return Err(de::Error::custom("invalid project search cursor"));
+    }
+    Ok(Some(value))
+}
+
+fn read_group_key<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let value = String::deserialize(d)?;
+    if !valid_field(&value, 1024) {
+        return Err(de::Error::custom("invalid group key"));
+    }
+    Ok(value)
+}
+
+fn read_budget<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    let value = u32::deserialize(d)?;
+    if !(1..=crate::ZERO_IDLE_BUDGET_MAX).contains(&value) {
+        return Err(de::Error::custom("invalid initial budget"));
     }
     Ok(Some(value))
 }

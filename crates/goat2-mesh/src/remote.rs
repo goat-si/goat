@@ -34,6 +34,10 @@ use tokio::sync::{broadcast, watch};
 
 use crate::cards::{CardChange, MachineCards, MirrorChange};
 pub use crate::cards::{InboxParentMeta, MAX_HOT_CARDS};
+use crate::rollups::MachineRollups;
+
+#[path = "remote_groups.rs"]
+mod groups;
 
 /// Enqueues owned source-frame changes; implementations must not perform disk I/O here.
 pub trait CardMirror: Send + Sync {
@@ -63,6 +67,13 @@ pub enum RemoteEvent {
         /// The machine has sent its first `cards_caught_up` in this generation.
         synced: bool,
         omitted: u64,
+    },
+    /// Changes of threads clients paged in that the projection leaves out ([RemoteCards::watch_threads]). Only a
+    /// subscription that watches threads reads it.
+    Watched {
+        machine: Arc<MachineRef>,
+        generation: Epoch,
+        changes: Arc<[CardChange]>,
     },
     /// The machine's link went up or down (a cursorless subscription stops waiting for an unreachable machine).
     Reachable { node_id: String, reachable: bool },
@@ -119,6 +130,8 @@ struct Entry {
     owner: u64,
     /// When it was detached (a hub-wide order), for the cap's LRU; 0 while attached.
     detached_at: u64,
+    /// The machine's own counts per group; none until it reports them.
+    rollups: Option<MachineRollups>,
 }
 
 /// Per machine counters for the host's perf record and `/debug/mesh`.
@@ -200,6 +213,8 @@ pub struct RemoteCards {
     /// Monotonic counter bumped only when any reachable machine's `needs_you` inbox set changes
     /// (or a machine with `needs_you` items joins/leaves/changes reachability).
     inbox_seq: watch::Sender<u64>,
+    /// Bumped when a machine's group rows change, or its link goes up or down.
+    rollup_seq: watch::Sender<u64>,
     cap: NonZeroUsize,
     machine_cap: usize,
     /// Feed tokens and detach order (both only move forward; 0 is never handed out).
@@ -285,6 +300,7 @@ impl RemoteCards {
             bots: broadcast::channel(64).0,
             subscriber_seq: watch::channel(0u64).0,
             inbox_seq: watch::channel(0u64).0,
+            rollup_seq: watch::channel(0u64).0,
             cap: card_cap,
             machine_cap,
             tokens: std::sync::atomic::AtomicU64::new(0),
@@ -488,6 +504,7 @@ impl RemoteCards {
                 reachable: false,
                 owner: 0,
                 detached_at: self.token(),
+                rollups: None,
             },
         );
         Ok(())
@@ -546,6 +563,7 @@ impl RemoteCards {
                 reachable: true,
                 owner,
                 detached_at: 0,
+                rollups: None,
             },
         );
         Ok(Feed {
@@ -870,6 +888,14 @@ impl Feed {
                 omitted: e.cards.omitted(),
             });
         }
+        let watched = e.cards.take_watched();
+        if !watched.is_empty() {
+            self.hub.publish(RemoteEvent::Watched {
+                machine: self.machine.clone(),
+                generation: e.cards.generation().clone(),
+                changes: watched.into(),
+            });
+        }
         r
     }
 
@@ -886,6 +912,7 @@ impl Feed {
             if e.cards.inbox_len() > 0 {
                 self.hub.bump_inbox();
             }
+            self.hub.rollup_seq.send_modify(|n| *n = n.wrapping_add(1));
             self.hub.publish(RemoteEvent::Reachable {
                 node_id: self.machine.node_id.clone(),
                 reachable,

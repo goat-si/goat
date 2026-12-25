@@ -374,6 +374,7 @@ pub(super) async fn host_status(
                         remote_panels: true,
                         remote_mark_read: true,
                         mark_read_many: true,
+                        read_attended: true,
                         remote_thread_commands: true,
                         remote_delete_archive: true,
                         multi_folder_threads: true,
@@ -455,6 +456,8 @@ pub(super) async fn host_status(
                         descendant_pages: true,
                         fleet_thread_pages: true,
                         archived_pages: true,
+                        // group rows, group pages and mark_group_read (ws/project_pages_rollups.rs)
+                        zero_idle_bootstrap: host.store().rollups().is_some(),
                         remote_assets: true,
                         remote_skills: true,
                         // Remote 9-Surface P1 (#4631): subscribe_projects with machine (ws/remote_projects.rs);

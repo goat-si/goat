@@ -426,6 +426,7 @@ function SelectedCardRowDetail({
   readonly onOpenThread: (threadId: string) => void;
 }) {
   const t = useWebT();
+  const connected = useAtomValue(inboxSourceAtom).connected;
   const now = useOptionalHostNow();
   const title = row.title || t("inbox.untitledThread");
   const summary = row.summary || t("inbox.needsYouFallback");
@@ -468,7 +469,7 @@ function SelectedCardRowDetail({
             <p className="m-0 text-[max(12px,0.75rem)] text-muted-foreground">
               {row.outdated
                 ? t("inbox.updateRemote", { machine: row.machineName ?? "" })
-                : t("inbox.unwatchedNotice")}
+                : connected ? t("inbox.unwatchedNotice") : t("inbox.error.notConnected")}
             </p>
             {!row.outdated ? (
               <div>

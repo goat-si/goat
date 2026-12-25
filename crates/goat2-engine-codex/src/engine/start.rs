@@ -1,5 +1,6 @@
 //! Session start: launch, initialize, external MCP and skill roots, and thread start or resume.
 
+use super::fence::{Purpose, is_refusal, serves_session, session_did_not_open};
 use super::*;
 
 /// GOAT's instructions go into Codex's developer instructions (its system slot) on thread/start
@@ -62,7 +63,7 @@ pub(super) async fn start_codex_session(
     let hooks_gen = hooks_generations.counter(&config_home);
     let spawn_hooks_gen = hooks_gen.load(std::sync::atomic::Ordering::Acquire);
     let hook_trust = super::hook_trust::HookTrust::new(hooks_generations, &config_home);
-    let (mut launch, redact) = launch_for(&options, &spec)?;
+    let (mut launch, redact) = launch_for(&options, &spec, Purpose::Session)?;
     let compaction_home = crate::compaction::resolved_codex_home(&launch, &config_home);
     // B-14: a narrowed skill scope starts its own app-server with the other skills off (a warm
     // one was started without them).
@@ -185,11 +186,13 @@ pub(super) async fn start_launched_codex(
         {
             child
         } else {
-            match ChildProcess::spawn(&candidate) {
+            match ChildProcess::start(&candidate).await {
                 Ok(child) => child,
                 Err(error) => {
                     attempts.failed("could not start");
-                    if attempts.has_more() {
+                    // Another program would get the same answer.
+                    let is_refused = is_refusal(&error);
+                    if !is_refused && attempts.has_more() {
                         continue;
                     }
                     return Err(EngineError::StartFailed(format!(
@@ -223,16 +226,21 @@ pub(super) async fn start_launched_codex(
         let opened = match init {
             Ok(initialized) => {
                 attempts.started();
-                open_initialized_thread(
-                    &conn,
-                    initialized,
-                    &options,
-                    &spec,
-                    strict_mcp_only_tools.as_deref(),
-                    bot_api_confined,
-                    Some(&compaction),
-                )
-                .await
+                match serves_session(&child, &conn, &spec, &candidate).await {
+                    Ok(()) => {
+                        open_initialized_thread(
+                            &conn,
+                            initialized,
+                            &options,
+                            &spec,
+                            strict_mcp_only_tools.as_deref(),
+                            bot_api_confined,
+                            Some(&compaction),
+                        )
+                        .await
+                    }
+                    Err(error) => Err(error),
+                }
             }
             Err(error) => Err(("initialize", error.to_string())),
         };
@@ -259,6 +267,7 @@ pub(super) async fn start_launched_codex(
                     again = Some(candidate);
                     continue;
                 }
+                session_did_not_open(&spec, closed);
                 let brief = crate::state_volume::brief_stderr_cause(&redact, &stderr);
                 if closed {
                     attempts.closed(brief.as_ref().map(|(cause, _)| cause.as_str()));
@@ -980,6 +989,7 @@ fn format_open_error(stage: &'static str, error: OpenRpcError) -> (&'static str,
         OpenRpcError::Call(err) if stage == "thread/resume" || stage == "thread/fork" => {
             let msg = match &err {
                 CallError::Rpc(rpc) => crate::retry::active_writer_message(rpc)
+                    .or_else(|| crate::retry::put_away_message(rpc))
                     .map(str::to_owned)
                     .unwrap_or_else(|| err.to_string()),
                 _ => err.to_string(),

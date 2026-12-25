@@ -736,6 +736,42 @@ macro_rules! client_frame_providers_bots {
                 #[ts(as = "u64")]
                 #[schemars(with = "u64")]
                 seq: u64,
+                /// Whether a person was there (host_status readAttended); absent means true. false only moves the read
+                /// mark: the person's phone keeps its alert until an attended read, which may name the same seq.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                attended: Option<bool>,
+            },
+            /// Marks one group's threads read up to a rollup sequence (capability
+            /// [crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]). Only direct members on that machine whose newest news is at
+            /// or below `untilSeq` change; a thread with later news stays unread. Another epoch, an unknown group or an
+            /// `untilSeq` above the current sequence is refused and changes nothing. Never repeat a refused frame
+            /// with a newer row's sequence unless the person asks again: that row can cover news nobody saw.
+            MarkGroupRead {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                /// `groupKey` of the row.
+                group_key: String,
+                /// `latestSeq` of the row the person saw.
+                #[serde(with = "crate::serde_util::safe_u64")]
+                #[ts(as = "u64")]
+                #[schemars(with = "u64")]
+                until_seq: u64,
+                /// `epoch` of the frame that carried the row.
+                epoch: Epoch,
+                /// Machine of the row; omitted for this host.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// mark_read for many threads of one machine at once (host_status markReadMany). The threads are
             /// marked in one step and their cards go out together. A thread that is gone fails alone, in
@@ -760,6 +796,11 @@ macro_rules! client_frame_providers_bots {
                 #[serde(deserialize_with = "crate::read_marks::bounded_read_marks")]
                 #[schemars(length(min = 1, max = 500))]
                 entries: Vec<crate::ReadMark>,
+                /// Whether a person was there (host_status readAttended); absent means true. false only moves the read
+                /// mark: the person's phone keeps its alert until an attended read, which may name the same seq.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                attended: Option<bool>,
             },
             /// Rereads detail every time, never cached; a readable subagent transcript may add reply-only subagentActivity.
             GetTurnItem {

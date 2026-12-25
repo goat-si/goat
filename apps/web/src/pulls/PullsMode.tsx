@@ -150,6 +150,9 @@ export interface PullsModeProps {
   readonly rail: ReactNode;
   readonly projects: ReadonlyArray<Pick<Project, "id" | "title" | "workspaceRoot" | "archivedAt" | "deletedAt">>;
   readonly projectsUnavailable: string | null;
+  /** False until the host has listed its projects. */
+  readonly projectsLoaded?: boolean | undefined;
+  readonly onRetryProjects?: (() => void) | undefined;
   readonly onExit: () => void;
   readonly onOpenSourceControl?: (() => void) | undefined;
   /** Optional shell sidebar wrapper (e.g. App.tsx `wrapFrameSidebar`) for responsive overlay & resize. */
@@ -161,6 +164,8 @@ export function PullsMode({
   rail,
   projects,
   projectsUnavailable,
+  projectsLoaded = true,
+  onRetryProjects,
   onExit,
   onOpenSourceControl,
   wrapSidebar,
@@ -247,6 +252,7 @@ export function PullsMode({
       } : undefined}
       projects={sidebarProjects}
       projectsUnavailable={projectsUnavailable}
+      projectsLoaded={projectsLoaded}
       searchInputRef={sidebarSearchRef}
       onSearchQueryChange={(query) => applySidebarPatch({ query })}
       onSearchSubmit={() => setSubmitVersion((v) => v + 1)}
@@ -291,6 +297,8 @@ export function PullsMode({
           <V1PullRequestsScreen
             projects={projects}
             projectsUnavailable={projectsUnavailable}
+            projectsLoaded={projectsLoaded}
+            onRetryProjects={onRetryProjects}
             externalFilters={syncState.externalFilters}
             externalFiltersVersion={syncState.externalVersion}
             externalSubmitVersion={submitVersion}

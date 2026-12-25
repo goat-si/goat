@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use futures_util::future::join_all;
+use futures_util::future::try_join_all;
 use goat2_contracts::{
     CloudAgentAccessBasis, CloudAgentRepoAccess, CloudAgentRepoVisibility, CloudAgentSpawnRequest,
 };
@@ -13,7 +13,7 @@ use goat2_engine_api::path_env::resolve_program;
 use goat2_host_engines::providers::cloud_accounts::CloudAccountRule;
 use serde::Deserialize;
 
-use super::cli::{self, Scratch};
+use super::cli::{self, RunError, Scratch};
 use crate::cloud::repos::Repository;
 use crate::drivers::{DriverCall, DriverError, ProbedRepo};
 
@@ -135,6 +135,15 @@ fn program(name: &Path, cwd: &Path) -> Option<PathBuf> {
     resolve_program(name, path.as_deref(), Some(cwd)).ok()
 }
 
+/// What a program said, or None when it said nothing. Only a refusal of the Vault fence is an error.
+fn answered(ran: Result<cli::Output, RunError>) -> Result<Option<cli::Output>, DriverError> {
+    match ran {
+        Ok(output) => Ok(Some(output)),
+        Err(RunError::Fenced(reason)) => Err(DriverError::Refused(reason)),
+        Err(RunError::NotStarted | RunError::TimedOut) => Ok(None),
+    }
+}
+
 #[derive(Deserialize)]
 struct GithubRepo {
     private: bool,
@@ -163,7 +172,11 @@ impl Tools {
     }
 
     /// Asks GitHub without any sign-in, setting or helper of this machine: only what everyone can read counts as public.
-    async fn anonymous(&self, repo: &Repository, scratch: &Scratch) -> Option<cli::Output> {
+    async fn anonymous(
+        &self,
+        repo: &Repository,
+        scratch: &Scratch,
+    ) -> Result<Option<cli::Output>, DriverError> {
         let mut args: Vec<String> = Vec::new();
         for setting in [
             "credential.helper=",
@@ -181,58 +194,68 @@ impl Tools {
                 .as_ref()
                 .map(|name| format!("refs/heads/{name}")),
         );
-        cli::run(self.git(&args, scratch)?, None, self.limit)
-            .await
-            .ok()
+        match self.git(&args, scratch) {
+            Some(git) => answered(cli::run_for_work(git, self.limit).await),
+            None => Ok(None),
+        }
     }
 
     /// Asks with this machine's GitHub sign-in, for what a private repository is. It says nothing about the provider's own
     /// access.
-    async fn signed_in(&self, repo: &Repository, scratch: &Scratch) -> Option<GithubRepo> {
+    async fn signed_in(
+        &self,
+        repo: &Repository,
+        scratch: &Scratch,
+    ) -> Result<Option<GithubRepo>, DriverError> {
         let path = format!("repos/{}/{}", repo.owner(), repo.name());
         let args = ["api", "--hostname", "github.com", &path].map(str::to_owned);
-        let mut gh = cli::command(&program(&self.gh, scratch.path())?, &args, scratch.path());
+        let Some(gh) = program(&self.gh, scratch.path()) else {
+            return Ok(None);
+        };
+        let mut gh = cli::command(&gh, &args, scratch.path());
         gh.env("GH_PROMPT_DISABLED", "1").env("NO_COLOR", "1");
-        let output = cli::run(gh, None, self.limit).await.ok()?;
-        (output.code == Some(0)).then(|| serde_json::from_str(&output.stdout).ok())?
+        let output = answered(cli::run_for_work(gh, self.limit).await)?;
+        let output = output.filter(|output| output.code == Some(0));
+        Ok(output.and_then(|output| serde_json::from_str(&output.stdout).ok()))
     }
 
-    pub(in crate::drivers) async fn look(&self, repo: &Repository) -> Facts {
+    /// An error only when the Vault fence is why nothing could be asked, which says nothing about the repository.
+    pub(in crate::drivers) async fn look(&self, repo: &Repository) -> Result<Facts, DriverError> {
         let asked = repo.branch.as_deref();
         let Ok(scratch) = Scratch::new() else {
-            return unknown(repo);
+            return Ok(unknown(repo));
         };
         if asked.is_some_and(|name| !plain_branch(name)) {
-            return unknown(repo);
+            return Ok(unknown(repo));
         }
-        let Some(output) = self.anonymous(repo, &scratch).await else {
-            return unknown(repo);
+        let Some(output) = self.anonymous(repo, &scratch).await? else {
+            return Ok(unknown(repo));
         };
         if output.code == Some(0) {
             let (default_branch, found) = read_refs(&output.stdout, asked);
-            return Facts {
+            return Ok(Facts {
                 visibility: CloudAgentRepoVisibility::Public,
                 branch: branch(asked, default_branch.as_deref(), Some(found)),
                 default_branch,
-            };
+            });
         }
         // Private and missing repositories look the same from outside. Any other failure says nothing.
         let needs_sign_in = output.stderr.contains("could not read Username")
             || output.stderr.contains("terminal prompts disabled");
         let known = if needs_sign_in {
-            self.signed_in(repo, &scratch).await
+            self.signed_in(repo, &scratch).await?
         } else {
             None
         };
         let Some(known) = known.filter(|known| known.private) else {
-            return unknown(repo);
+            return Ok(unknown(repo));
         };
         let default_branch = known.default_branch.filter(|name| plain_branch(name));
-        Facts {
+        Ok(Facts {
             visibility: CloudAgentRepoVisibility::Private,
             branch: branch(asked, default_branch.as_deref(), None),
             default_branch,
-        }
+        })
     }
 
     /// The answers of a preflight. public_works: this provider was seen to clone any public repository. help is a page
@@ -242,8 +265,8 @@ impl Tools {
         repos: &[Repository],
         public_works: bool,
         help: Option<&str>,
-    ) -> Vec<ProbedRepo> {
-        let looks = join_all(repos.iter().map(|repo| self.look(repo))).await;
+    ) -> Result<Vec<ProbedRepo>, DriverError> {
+        let looks = try_join_all(repos.iter().map(|repo| self.look(repo))).await?;
         let answer = |facts: Facts| {
             let public = facts.visibility == CloudAgentRepoVisibility::Public;
             let access = match facts.branch {
@@ -260,7 +283,7 @@ impl Tools {
                 access,
             }
         };
-        looks.into_iter().map(answer).collect()
+        Ok(looks.into_iter().map(answer).collect())
     }
 }
 

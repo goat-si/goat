@@ -23,7 +23,7 @@ class WorkspaceActivityRobolectricTest {
 
     @Test
     @Config(qualifiers = "w390dp-h844dp-xxhdpi")
-    fun compactPhoneLaunchesWithHonestUnboundCoreAndSafePrivacyDefault() {
+    fun compactPhoneLaunchesWithHonestUnboundCoreAndPreviewsOn() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         val activity = controller.get()
         val app = ApplicationProvider.getApplicationContext<GoatNativeApplication>()
@@ -32,7 +32,7 @@ class WorkspaceActivityRobolectricTest {
         assertTrue(app.coreClient is UnboundGoatCoreClient)
         assertTrue(app.coreClient.workspace.value.connectionState is CoreConnectionState.Unbound)
         assertEquals(
-            NotificationPrivacyMode.SAFE_GENERIC,
+            NotificationPrivacyMode.FULL,
             app.coreClient.preferences.value.notificationPrivacy,
         )
         controller.pause().stop().destroy()

@@ -336,6 +336,8 @@ mod imp {
 
     /// Snapshot the index into a private temporary file: (identity copied, temporary, final path).
     fn prepare(index: &Path, install: u64) -> Result<(Identity, PathBuf, PathBuf), &'static str> {
+        goat2_host_kit::fenced_files::named_by_git::check_place(index)
+            .map_err(|_| "Vault fence refused the index folder")?;
         let dir = index.parent().ok_or("no index folder")?;
         let shared = std::fs::read_dir(dir)
             .map_err(|_| "index folder unreadable")?
@@ -355,7 +357,10 @@ mod imp {
             return Err("index locked");
         }
         let before = identity(index).ok_or("no index")?;
-        let bytes = std::fs::read(index).map_err(|_| "index unreadable")?;
+        let mut source = goat2_host_kit::fenced_files::named_by_git::open(index)
+            .map_err(|_| "index unreadable or refused by the Vault fence")?;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut source, &mut bytes).map_err(|_| "index unreadable")?;
         if identity(index) != Some(before) || bytes.len() as u64 != before.len {
             return Err("index changed while copying");
         }

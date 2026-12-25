@@ -37,7 +37,10 @@ pub(super) async fn start(
     mut cancel: tokio::sync::watch::Receiver<bool>,
 ) -> Result<Forward, ()> {
     let (ready_timeout, grace) = (config.ready_timeout, config.stop_grace);
-    let mut cmd = tokio::process::Command::new(&spec.pen);
+    let pen = goat2_host_kit::fenced_start::unchangeable(&spec.pen)
+        .await
+        .map_err(|error| goat2_host_kit::fenced_start::log_refusal("pen", &error))?;
+    let mut cmd = tokio::process::Command::new(pen);
     goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
     cmd.no_console_window();
     cmd.arg("forward")

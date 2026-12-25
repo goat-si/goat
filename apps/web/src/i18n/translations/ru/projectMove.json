@@ -1,0 +1,13 @@
+{
+  "projectMove.blockedRunning": "Остановите тред перед перемещением.",
+  "projectMove.blockedWorktree": "Этот тред работает в worktree своего проекта. Сначала переключите его на папку проекта.",
+  "projectMove.close": "Закрыть",
+  "projectMove.failed": "Не удалось переместить тред",
+  "projectMove.loading": "Загрузка проектов…",
+  "projectMove.noMatch": "Подходящих проектов нет",
+  "projectMove.none": "Без проекта",
+  "projectMove.noneDetail": "Работает в папке по умолчанию",
+  "projectMove.note": "Сообщения сохраняются. Рабочей папкой станет папка проекта. Агенты, кроме Codex, продолжат в новом сеансе с недавней историей.",
+  "projectMove.search": "Поиск проектов",
+  "projectMove.title": "Переместить в проект"
+}

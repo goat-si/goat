@@ -15,7 +15,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import si.goat.mobile.R
 import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.Composable
@@ -45,6 +44,8 @@ import si.goat.mobile.designsystem.components.GoatFaceChoice
 import si.goat.mobile.designsystem.components.GoatRosterTextInput
 import si.goat.mobile.core.transport.FleetMachine
 import si.goat.mobile.core.transport.FleetStatus
+import si.goat.mobile.designsystem.components.GoatFormSheetBack
+import si.goat.mobile.designsystem.components.rememberGoatFormSheet
 import si.goat.mobile.features.bots.BOT_NEUTRAL_COLOR
 import si.goat.mobile.features.bots.readableBotAccent
 import si.goat.mobile.features.bots.BotRosterEntry
@@ -79,12 +80,14 @@ internal fun BotsNewBotSheet(initialName: String, machineName: String, busy: Boo
     var choosingMachine by remember { mutableStateOf(false) }
     var nameChecked by remember { mutableStateOf(false) }
     var nameTyped by remember { mutableStateOf(false) }
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val hasText = (nameTyped && name.isNotBlank() && name != initialName) || purpose.isNotBlank()
+    val sheet = rememberGoatFormSheet(isDirty = hasText, isBusy = effectiveBusy, onClose = onClose)
     val nameLabel = stringResource(R.string.bot_roster_name)
-    ModalBottomSheet(onDismissRequest = { if (!effectiveBusy) onClose() }, sheetState = sheet, containerColor = GoatTheme.colors.screen) {
+    ModalBottomSheet(onDismissRequest = { if (!effectiveBusy) onClose() }, sheetState = sheet.state, properties = sheet.properties, containerColor = GoatTheme.colors.screen) {
+        GoatFormSheetBack(sheet)
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(onClick = onClose, enabled = !effectiveBusy) { Text(stringResource(R.string.bot_roster_cancel)) }
+                TextButton(onClick = sheet.close, enabled = !effectiveBusy) { Text(stringResource(R.string.bot_roster_cancel)) }
                 Text(stringResource(R.string.bot_roster_new), Modifier.padding(top = 12.dp).semantics { heading() }, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 TextButton(onClick = { if (!effectiveBusy && canSubmit) { if (name.isBlank()) nameChecked = true else if (onCreateProfile != null) onCreateProfile(BotCreationProfile(name.trim(), purpose, avatar, sentColor, imageUrl, modelId, if (imageUrl == null) null else crop)) else onCreate(name.trim(), purpose, avatar) } }, enabled = !effectiveBusy && canSubmit,
                     modifier = Modifier.semantics { if (!canSubmit && unavailableReason != null) stateDescription = unavailableReason }) { Text(if (busy) stringResource(R.string.bot_roster_creating) else stringResource(R.string.bot_roster_create)) }

@@ -377,6 +377,7 @@ impl Providers {
                 thread_id,
                 updates,
             } => {
+                super::fence_change::check_hooks_change()?;
                 let scope = self.resolve_codex_hooks_scope(
                     host,
                     instance_id.as_ref().map(|id| id.as_str()),

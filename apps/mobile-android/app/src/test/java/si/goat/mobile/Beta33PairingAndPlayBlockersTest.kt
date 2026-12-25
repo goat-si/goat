@@ -43,6 +43,8 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.push.NotificationQuickActionBuilder
 import si.goat.mobile.core.push.NotificationReplyActionReceiver
 import si.goat.mobile.core.push.NotificationRequestKind
+import si.goat.mobile.core.push.PhoneAlertAction
+import si.goat.mobile.core.push.PhoneAlertGroups
 import si.goat.mobile.core.push.PhoneAlertPoster
 import si.goat.mobile.core.push.notificationRequestKind
 import si.goat.mobile.core.storage.CutoverPairedMachineStore
@@ -110,6 +112,7 @@ class Beta33PairingAndPlayBlockersTest {
         Locale.setDefault(Locale.KOREA)
         Dispatchers.setMain(UnconfinedTestDispatcher())
         ShadowChoreographer.setPaused(false)
+        PhoneAlertGroups.forgetForTests()
     }
 
     @After
@@ -294,7 +297,7 @@ class Beta33PairingAndPlayBlockersTest {
 
     private fun buttons(item: InboxQueueItem?, requestId: String? = "req", alertKind: String = "needs_you"): List<String> {
         NotificationReplyActionReceiver.clientOverrideForTests = { Client(listOfNotNull(item)) }
-        return NotificationQuickActionBuilder.buildActions(context, "env", "thr", requestId, alertKind, "env/ev").map { it.title.toString() }
+        return NotificationQuickActionBuilder.buildActions(context, "env", "thr", requestId, alertKind, PhoneAlertAction.entries, "env/ev").map { it.title.toString() }
     }
 
     @Test
@@ -391,7 +394,7 @@ class Beta33PairingAndPlayBlockersTest {
             PhoneAlertPoster(context, foreground = { false }).onFrame(
                 "env", """{"type":"phone_alert","eventId":"$event","kind":"bot_reply","threadId":"thr","viaPush":false$request}""", NotificationPrivacyMode.SAFE_GENERIC,
             )
-            return manager.activeNotifications.single { it.tag == "env/$event" }.notification.actions.orEmpty().map { it.title.toString() }
+            return manager.alertOf(event).notification.actions.orEmpty().map { it.title.toString() }
         }
         assertEquals(listOf("답장"), buttonsOf("e1", ""))
         assertEquals(listOf("답장"), buttonsOf("e2", ""","requestId":null"""))

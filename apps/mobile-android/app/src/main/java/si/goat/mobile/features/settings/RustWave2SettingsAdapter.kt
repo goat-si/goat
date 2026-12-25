@@ -36,7 +36,7 @@ enum class RustNotificationPrivacyMode(val wire: String) {
 data class RustClientPreferences(
     val theme: RustThemePreference = RustThemePreference.SYSTEM,
     val agentVisibility: RustAgentVisibilityScope = RustAgentVisibilityScope.OWNED_AGENTS_ONLY,
-    val notificationPrivacy: RustNotificationPrivacyMode = RustNotificationPrivacyMode.SAFE_GENERIC,
+    val notificationPrivacy: RustNotificationPrivacyMode = RustNotificationPrivacyMode.FULL_PREVIEW,
     val compactDensity: Boolean = false,
     val hapticsEnabled: Boolean = true,
     val activeMachineId: String? = null,
@@ -134,7 +134,7 @@ object RustWave2SettingsAdapter {
     const val REDACTION_MARKER = "[REDACTED]"
     private const val MAX_EXTRA_KEYS = 64
     private val HH_MM_REGEX = Regex("""^(?:[01]\d|2[0-3]):[0-5]\d$""")
-    private val KNOWN_NOTIF_KEYS = setOf("agentScope", "quietHours", "turnCompleteMode", "phoneOnlyWhenAway", "awayAfterSecs", "heldEscalationSecs", "muteExemptNeedsYou", "goatBotAlerts", "hidePreviews")
+    private val KNOWN_NOTIF_KEYS = setOf("agentScope", "quietHours", "turnCompleteMode", "phoneDelivery", "phoneOnlyWhenAway", "awayAfterSecs", "heldEscalationSecs", "muteExemptNeedsYou", "goatBotAlerts", "hidePreviews")
     private val KNOWN_QH_KEYS = setOf("enabled", "start", "end", "timezone")
 
     @Volatile private var storeFactoryOverride: (() -> RustSettingsSuiteStoreBinding)? = null
@@ -206,6 +206,10 @@ object RustWave2SettingsAdapter {
                     if (value !is String || value !in setOf("off", "unfocused", "long_only", "always")) throw IllegalArgumentException("invalid turnCompleteMode")
                     next.put("turnCompleteMode", value)
                 }
+                "phoneDelivery" -> {
+                    if (value != "always" && value != "when_away") throw IllegalArgumentException("invalid phoneDelivery")
+                    next.put("phoneDelivery", value)
+                }
                 "phoneOnlyWhenAway", "muteExemptNeedsYou", "hidePreviews" -> next.put(key, value as? Boolean ?: throw IllegalArgumentException("invalid boolean `$key`"))
                 "awayAfterSecs" -> next.put("awayAfterSecs", requireIntegralLong(value, "awayAfterSecs", 5L..3600L).toInt())
                 "heldEscalationSecs" -> next.put("heldEscalationSecs", requireIntegralLong(value, "heldEscalationSecs", 0L..300L).toInt())
@@ -220,6 +224,15 @@ object RustWave2SettingsAdapter {
                         next.put(key, value)
                     }
                 }
+            }
+        }
+        // The two members always say the same. A change that names only the older one moves the newer one too, for a
+        // computer that has it (settings_suite/notifications.rs).
+        if (next.has("phoneDelivery")) {
+            if (patchObj.has("phoneDelivery") || !patchObj.has("phoneOnlyWhenAway")) {
+                next.put("phoneOnlyWhenAway", next.getString("phoneDelivery") == "when_away")
+            } else {
+                next.put("phoneDelivery", if (next.getBoolean("phoneOnlyWhenAway")) "when_away" else "always")
             }
         }
         return next

@@ -30,6 +30,9 @@ data class IssueEditorState(
             assignees = assignees.takeIf { canEditMetadata && !sameNames(it, original.assignees.map(IssueActor::login)) },
         ).takeIf { it != IssueWriteInput.Update() }
 
+    /** Closing now would lose something, also a title that was emptied and cannot be saved. */
+    val hasEdits: Boolean get() = change != null || title != original.title
+
     val canSave: Boolean get() = title.isNotBlank() && change != null
 
     private fun sameNames(one: List<String>, other: List<String>) = one.toSet() == other.toSet()

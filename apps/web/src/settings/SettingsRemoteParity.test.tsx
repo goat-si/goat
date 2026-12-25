@@ -391,6 +391,36 @@ describe("Settings remote parity (Cycle 3)", () => {
     expect(onSelectProject).not.toHaveBeenCalled();
   });
 
+  it("imports from the Codex folder of the machine Projects & Git shows (#7315)", async () => {
+    const commands: Array<Record<string, unknown>> = [];
+    const client = {
+      ...baseScopeMocks(),
+      forgeProviders: vi.fn(async () => ({ type: "command_result", reqId: "fp-1", ok: true, value: { forgeProviders: [] } })),
+      forgeGithubApp: vi.fn(async () => ({ type: "command_result", reqId: "gh-1", ok: true, value: { forgeGithubApp: { hosts: [] } } })),
+      watchSettings: (cb: (settings: typeof DEFAULT_HOST_SETTINGS) => void) => { cb(DEFAULT_HOST_SETTINGS); return () => {}; },
+      watchProjects: (cb: (feed: { projects: Project[]; unavailable: string | null }) => void) => { cb({ projects: [], unavailable: null }); return () => {}; },
+      command: vi.fn(async (body: Record<string, unknown>) => {
+        commands.push(body);
+        return { type: "command_result", reqId: "c-1", ok: false, error: { code: "unavailable", reason: "remote_outdated", message: "Update GOAT 2 on Mac B.", retryable: false } };
+      }),
+    } as unknown as HostClient;
+    const listed = async (machineId: string) => {
+      commands.length = 0;
+      const container = mountWithScope(client, "/settings/projects-git", <ProjectsGitSettingsMain projectId={null} onSelectProject={vi.fn()} />, machineId);
+      await act(async () => container.querySelector<HTMLButtonElement>("[data-projects-import-codex]")!.click());
+      await vi.waitFor(() => expect(commands.some((cmd) => cmd.type === "list_codex_threads")).toBe(true), { timeout: 10_000 });
+      return commands.find((cmd) => cmd.type === "list_codex_threads");
+    };
+    expect(await listed(MAC_B.nodeId)).toMatchObject({ type: "list_codex_threads", machine: MAC_B });
+    await vi.waitFor(() => expect(document.querySelector("[data-codex-import]")?.textContent).toContain("Import from Codex on Mac B"));
+    expect(document.querySelector('[data-codex-import] [role="alert"]')?.textContent).toBe("Update GOAT 2 on Mac B.");
+    // This machine's own folder: no machine on the frame, and the first dialog is gone.
+    expect(await listed(MAC_A.nodeId)).not.toHaveProperty("machine");
+    expect(document.querySelectorAll("[data-codex-import]")).toHaveLength(1);
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-codex-import] [data-slot="dialog-action"]')!.click());
+    expect(document.querySelector("[data-codex-import]")).toBeNull();
+  });
+
   it("shows no remote hint where project details open", () => {
     const client = {
       ...baseScopeMocks(),

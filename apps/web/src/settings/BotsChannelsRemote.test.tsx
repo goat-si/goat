@@ -151,6 +151,7 @@ describe("Settings > Bots & Channels on another machine", () => {
     await act(async () => { reset!.click(); await flush(); });
     const dialog = document.querySelector('[data-reset-bot-memory-dialog="bot_b_scribe"]');
     expect(sent.some((f) => f.type === "reset_bot_memory")).toBe(false);
+    expect(document.activeElement, "the question opens on Cancel").toBe(dialog!.querySelectorAll("button")[0]);
     await act(async () => { dialog!.querySelectorAll("button")[1]!.click(); await flush(); });
     expect(dialog!.textContent).toContain("Reply lost");
     await act(async () => { dialog!.querySelectorAll("button")[1]!.click(); await flush(); });

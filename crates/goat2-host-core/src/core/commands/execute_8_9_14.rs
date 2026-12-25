@@ -57,19 +57,13 @@ pub(super) async fn execute_8(
                 }
             }
         }
-        Command::MarkRead { thread_id, seq, .. } => {
-            let mark = goat2_contracts::ReadMark { thread_id, seq };
-            let id = mark.thread_id.clone();
-            if crate::bot::commands::mark_read(host, vec![mark]).is_empty() {
-                return Ok(thread_value(&id));
-            }
-            Err(command_error(Reason::ThreadNotFound, "thread not found").into())
-        }
-        Command::MarkReadMany { entries, .. } => {
+        command @ (Command::MarkRead { .. } | Command::MarkReadMany { .. }) => {
+            use goat2_host_ports::bot::attention::{marked_value, reading};
+            let (read, one) = reading(command);
             let missing = goat2_thread_store::off_async_workers(|| {
-                crate::bot::commands::mark_read(host, entries)
+                crate::bot::commands::mark_read(host, read)
             });
-            Ok(goat2_host_ports::bot::attention::marked_value(missing))
+            Ok(marked_value(one, missing)?)
         }
         Command::RetryThread {
             thread_id,
@@ -337,6 +331,7 @@ pub(super) async fn execute_9(
             computer_use_enabled,
             cua_strict_input_guards,
             final_confirm,
+            vault_fence_enabled,
             default_execution_machine,
             prompt_suggestions,
             enable_agent_browser_access,
@@ -544,6 +539,7 @@ pub(super) async fn execute_9(
                         enable_computer_screen_capture,
                         cua_strict_input_guards,
                         final_confirm,
+                        vault_fence_enabled,
                         default_execution_machine,
                         prompt_suggestions,
                         enable_agent_browser_access,
@@ -571,7 +567,7 @@ pub(super) async fn execute_9(
                         s.memory_dream_authorized_providers = providers.as_ref().clone();
                     }
                     if let Some(next_notifications) = notifications {
-                        s.notifications = next_notifications.normalized();
+                        s.notifications = next_notifications.following(&s.notifications);
                     }
                     if let Some(next_proactive) = proactive_bot {
                         s.proactive_bot = (*next_proactive).following(&s.proactive_bot);

@@ -3,6 +3,7 @@
   "botChat.askedPrefix": "Perguntado: {summary}",
   "botChat.cancelEditing": "Cancelar edição",
   "botChat.questionClosed": "Pergunta encerrada",
+  "botChat.readFailed": "Não foi possível carregar este chat. {reason}",
   "botChat.stopTurnFailed": "Não foi possível parar o turno do Codex.",
   "botChat.threadUpdate": "Atualização de outra conversa",
   "botChat.turnLostThread": "Esse turno do Codex não mantém mais esta conversa.",

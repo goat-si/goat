@@ -10,6 +10,7 @@
 //! GitLab reads go over HTTP and need no such proof, so the GitLab entry carries no detail here, as
 //! the native GitLab backend's own entry does (`gitlab/status.rs`).
 
+use crate::forge::fenced_starts;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -93,21 +94,29 @@ impl Prober for SystemProber {
         env: &[(&str, &str)],
         max_output: usize,
     ) -> ProbeOutput {
-        let mut command = tokio::process::Command::new(program);
-        command
-            .args(args)
-            .current_dir(cwd)
-            .env_clear()
-            .envs(allowed_env())
-            .envs(env.iter().copied())
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
-        let Ok(mut child) = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()) else {
+        let configure = |command: &mut std::process::Command| {
+            command
+                .args(args)
+                .current_dir(cwd)
+                .env_clear()
+                .envs(allowed_env())
+                .envs(env.iter().copied());
+            goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(command);
+        };
+        let plain = |command: &mut tokio::process::Command| {
+            command
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true);
+            goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+                .map(|child| (child, goat2_engine_api::spawn_guard::ProcessTree::default()))
+        };
+        let started = fenced_starts::start(program, cwd, &[], false, configure, plain).await;
+        let Ok(started) = started else {
             return ProbeOutput::default();
         };
+        let mut child = started.ignore_errors().child;
         let run = async {
             let mut stdout = Vec::new();
             if let Some(pipe) = child.stdout.take() {

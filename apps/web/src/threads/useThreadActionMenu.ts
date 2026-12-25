@@ -12,6 +12,7 @@ import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { localizeHostError } from "../i18n/hostErrors.ts";
 import { webT } from "../i18n/index.ts";
+import { confirmClearSession } from "../threads/clearSessionConfirm.ts";
 import {
   shouldConfirmThreadAction,
   threadConfirmationPrompt,
@@ -33,7 +34,7 @@ import { useSnoozeSettings } from "../generalSnoozePrefs";
 import { currentPalettePort, usePalettePort } from "../palette/palettePort";
 import { requestThreadRename } from "../RenameThreadDialog";
 import { hasThreadsBelow } from "../sidebar/threadCleanupStore.ts";
-import { openFinishedThreadsBelow, runThreadMenuPick, THREAD_MENU_MORE_ID, threadMenuItems, withoutThreadMenuIds } from "../sidebar/threadMenu";
+import { openFinishedThreadsBelow, openMoveToProject, runThreadMenuPick, THREAD_MENU_MORE_ID, threadMenuItems, withoutThreadMenuIds } from "../sidebar/threadMenu";
 import { installTimelineHost } from "../timeline/hostItems.ts";
 import { useNavigate } from "../npm-shims/tanstack-react-router";
 import { getClientSettings, useClientSettings } from "../hooks/useSettings";
@@ -348,16 +349,20 @@ export function useThreadActionMenu(input: {
           },
           clearSession: () => {
             track(
-              runHostCommand(
-                client,
-                {
-                  type: "clear_session",
-                  threadId: card.id,
-                  reason: card.kind === "bot" ? "bot_session_reset" : "user_clear",
-                  ...(card.machine ? { machine: card.machine } : {}),
-                },
-                webT("thread.clearSessionFailed"),
-              ),
+              (async () => {
+                const latest = () => client?.getSnapshot().state.cards[cmdThreadId] ?? card;
+                if (!(await confirmClearSession({ title: card.title, action: webT("sidebar.menu.clearSession"), card: latest }))) return;
+                await runHostCommand(
+                  client,
+                  {
+                    type: "clear_session",
+                    threadId: card.id,
+                    reason: card.kind === "bot" ? "bot_session_reset" : "user_clear",
+                    ...(card.machine ? { machine: card.machine } : {}),
+                  },
+                  webT("thread.clearSessionFailed"),
+                );
+              })(),
             );
           },
           delete: () => {
@@ -409,6 +414,7 @@ export function useThreadActionMenu(input: {
             );
           },
           deleteFinished: () => openFinishedThreadsBelow(client, card, (message) => failureToast(webT("sidebar.menu.deleteFinished"), message)),
+          moveToProject: () => openMoveToProject(client, card, (message) => failureToast(webT("sidebar.move.failed"), message)),
           copy: (text, what) => {
             const value = text || (what === "path" ? (input.projectCwd ?? "") : "");
             if (!value) {

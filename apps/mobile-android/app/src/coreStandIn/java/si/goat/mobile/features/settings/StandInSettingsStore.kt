@@ -309,7 +309,7 @@ internal object StandInSettingsStore {
 
     private fun defaultNotificationsJson(): JSONObject = JSONObject()
         .put("turnCompleteMode", "unfocused")
-        .put("phoneOnlyWhenAway", true)
+        .put("phoneOnlyWhenAway", false)
         .put("awayAfterSecs", 60)
         .put("heldEscalationSecs", 30)
         .put("muteExemptNeedsYou", true)

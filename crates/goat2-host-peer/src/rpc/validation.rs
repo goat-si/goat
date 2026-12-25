@@ -237,8 +237,15 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "deleteBranch",
             "deleteUnsavedBranch",
         ],
-        Some("mark_read") => &["type", "reqId", "clientRequestId", "threadId", "seq"],
-        Some("mark_read_many") => &["type", "reqId", "clientRequestId", "entries"],
+        Some("mark_read") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "seq",
+            "attended",
+        ],
+        Some("mark_read_many") => &["type", "reqId", "clientRequestId", "entries", "attended"],
         // ui_thread_control.worktree_scripts/1: the refusal's run and the digest the person saw;
         // the owner's actor checks both against its own refusal and the file on disk.
         Some("approve_worktree_script") => &[
@@ -352,6 +359,9 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "parentThreadId",
             "detach",
         ],
+        Some("set_thread_project") => {
+            &["type", "reqId", "clientRequestId", "threadId", "projectId"]
+        }
         Some("pin_thread") => &["type", "reqId", "clientRequestId", "threadId", "orderKey"],
         Some("unpin_thread") => &["type", "reqId", "clientRequestId", "threadId"],
         Some("get_turn_item") => &[

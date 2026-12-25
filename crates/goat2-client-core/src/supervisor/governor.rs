@@ -10,6 +10,8 @@ use super::events::{
     SubscriptionFreezeReason, SupervisorCommand, SupervisorEvent,
 };
 use super::governor_slots::{EvictedSlot, SlotGovernor};
+use super::link_health::RttEstimator;
+use super::link_probe::LinkProbe;
 use super::types::{ConnectionStatus, PEN_OVER_CAP_CLOSE_CODE, RouteKind, SupervisorConfig};
 
 #[derive(Debug, Default)]
@@ -22,7 +24,18 @@ pub(crate) struct HostGovernorEntry {
     pub(crate) last_error: String,
     pub(crate) backoff: BackoffController,
     pub(crate) last_keepalive_sent_at_ms: Option<u64>,
-    pub(crate) awaiting_pong_deadline_ms: Option<u64>,
+    /// The question this socket has not answered yet.
+    pub(crate) probe: Option<LinkProbe>,
+    /// Sockets in a row that ended in silence.
+    pub(crate) silent_sockets: u32,
+    pub(crate) rtt: RttEstimator,
+    /// Start of a dial from before the last path change, too young to be replaced at once.
+    pub(crate) old_path_dial_ms: Option<u64>,
+    /// Since when the host is wanted and has no socket that works.
+    pub(crate) outage_since_ms: Option<u64>,
+    /// Since when nothing special happens on the connected socket.
+    pub(crate) settled_at_ms: u64,
+    pub(crate) syncing_since_ms: Option<u64>,
 }
 
 /// Parameters for reserving active/racer slots before emitting dial commands.
@@ -58,6 +71,8 @@ pub struct ConnectionGovernor {
     pub(crate) keepalive_pings_skipped: u64,
     pub(crate) keepalive_pings_sent: u64,
     pub(crate) circuit_opens: u64,
+    pub(crate) foreground_keepalive: bool,
+    pub(crate) parallel_replacement: bool,
 }
 
 impl ConnectionGovernor {
@@ -78,6 +93,8 @@ impl ConnectionGovernor {
             keepalive_pings_skipped: 0,
             keepalive_pings_sent: 0,
             circuit_opens: 0,
+            foreground_keepalive: false,
+            parallel_replacement: false,
         }
     }
 
@@ -219,6 +236,9 @@ impl ConnectionGovernor {
             return false;
         }
         entry.desired = true;
+        if !matches!(entry.state, GovernorHostState::Connected { .. }) {
+            entry.outage_since_ms.get_or_insert(now_ms);
+        }
 
         if is_bg {
             self.background_redials_suppressed =
@@ -332,7 +352,11 @@ impl ConnectionGovernor {
         entry.circuit_open_until_ms = None;
         entry.backoff.on_connected(now_ms);
         entry.last_keepalive_sent_at_ms = None;
-        entry.awaiting_pong_deadline_ms = None;
+        entry.probe = None;
+        entry.rtt = RttEstimator::default();
+        entry.old_path_dial_ms = None;
+        entry.outage_since_ms = None;
+        entry.settled_at_ms = now_ms;
         let next_state = GovernorHostState::Connected {
             socket_id: socket_id.to_owned(),
             route_id: route_id.to_owned(),
@@ -361,7 +385,10 @@ impl ConnectionGovernor {
         {
             *last_activity_at_ms = (*last_activity_at_ms).max(now_ms);
             effective_now_ms = *last_activity_at_ms;
-            entry.awaiting_pong_deadline_ms = None;
+            if entry.probe.as_mut().is_some_and(|p| p.on_activity(now_ms)) {
+                entry.probe = None;
+                entry.silent_sockets = 0;
+            }
         }
         self.slots.touch_direct_idle(
             environment_id,
@@ -382,7 +409,9 @@ impl ConnectionGovernor {
         entry.desired = false;
         entry.consecutive_failures = 0;
         entry.circuit_open_until_ms = None;
-        entry.awaiting_pong_deadline_ms = None;
+        entry.probe = None;
+        entry.outage_since_ms = None;
+        entry.syncing_since_ms = None;
         if !matches!(entry.state, GovernorHostState::Disconnected) {
             entry.state = GovernorHostState::Disconnected;
             let status = entry.state.to_connection_status(entry.revoked);
@@ -400,7 +429,7 @@ impl ConnectionGovernor {
         entry.desired = false;
         entry.revoked = true;
         entry.circuit_open_until_ms = None;
-        entry.awaiting_pong_deadline_ms = None;
+        entry.probe = None;
         entry.state = GovernorHostState::Disconnected;
         effects.events.push(SupervisorEvent::HostStateChanged {
             environment_id: environment_id.to_owned(),
@@ -437,7 +466,9 @@ impl ConnectionGovernor {
     pub(crate) fn record_fast_failover_drop(&mut self, environment_id: &str, now_ms: u64) {
         self.slots.clear_host(environment_id);
         let entry = self.hosts.entry(environment_id.to_owned()).or_default();
-        entry.awaiting_pong_deadline_ms = None;
+        entry.probe = None;
+        entry.syncing_since_ms = None;
+        entry.outage_since_ms.get_or_insert(now_ms);
         entry.backoff.on_disconnected(now_ms);
         entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
     }
@@ -458,7 +489,9 @@ impl ConnectionGovernor {
         let safe_reason = sanitize_diagnostic_reason(&reason, close_code);
 
         let entry = self.hosts.entry(environment_id.to_owned()).or_default();
-        entry.awaiting_pong_deadline_ms = None;
+        entry.probe = None;
+        entry.syncing_since_ms = None;
+        entry.outage_since_ms.get_or_insert(now_ms);
         entry.backoff.on_disconnected(now_ms);
         if close_code == Some(PEN_OVER_CAP_CLOSE_CODE) {
             entry.backoff.record_over_cap(now_ms, None);
@@ -556,7 +589,7 @@ impl ConnectionGovernor {
             if !matches!(reason, SocketEvictionReason::Background) {
                 entry.desired = false;
             }
-            entry.awaiting_pong_deadline_ms = None;
+            entry.probe = None;
             entry.state = GovernorHostState::Disconnected;
             let status = entry.state.to_connection_status(entry.revoked);
             effects.events.push(SupervisorEvent::HostStateChanged {

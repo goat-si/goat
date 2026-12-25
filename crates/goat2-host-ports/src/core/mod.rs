@@ -13,6 +13,7 @@ pub mod branch;
 pub mod card_forward;
 pub mod chat_approval;
 pub mod child_preparation;
+pub mod codex_import;
 /// The host command lock (moved from goat2-host-core, a pure type).
 pub mod command_lock;
 pub mod command_receipts;
@@ -47,7 +48,6 @@ pub mod instructions;
 /// Attribution of channel inputs and quoting of peer reports.
 pub mod instructions_framing;
 /// Stdio MCP servers that start on first use (moved from goat2-host-core, host free).
-pub mod mcp_lazy;
 pub mod mcp_ops;
 pub mod persistence;
 pub mod phone_wait_request;
@@ -62,6 +62,8 @@ pub mod pressure_schedule;
 /// Provider wait and retry state of a run (moved from goat2-host-core, host free).
 pub mod provider_wait;
 /// Queue selection and mutation policy (moved from goat2-host-core, host free).
+/// The effect of one queue call (moved from goat2-host-core; the host is a [queue_ops::QueueHost]).
+pub mod queue_ops;
 pub mod queue_policy;
 /// Durable monotonic `queueRevision` CAS store and queue snapshots.
 pub mod queue_revision;

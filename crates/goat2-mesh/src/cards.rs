@@ -59,6 +59,15 @@ pub enum CardChange {
 /// `originClient` and `externalJobId` were cleared.
 pub type CardLabels = Arc<dyn Fn(&str, &mut ThreadCard) + Send + Sync>;
 
+/// Drop what the machine sent in the fields that belong to this host, and put this host's own labels there.
+pub(crate) fn label(labels: &std::sync::OnceLock<CardLabels>, node: &str, card: &mut ThreadCard) {
+    card.origin_client = None;
+    card.external_job_id = None;
+    if let Some(labels) = labels.get() {
+        labels(node, card);
+    }
+}
+
 /// Source-numbered changes to be persisted by the owning host.
 #[derive(Debug, Clone)]
 pub enum MirrorChange {
@@ -192,6 +201,10 @@ pub struct MachineCards {
     /// Bumped only when an inbox-projected card (or its parent's title/bot) changes.
     inbox_revision: u64,
     pins: VecDeque<ThreadId>,
+    /// Threads clients paged in from the owner: a change to one this projection leaves out is reported in
+    /// `watched_out`, never held.
+    watched: crate::rollups::Watched,
+    watched_out: Vec<CardChange>,
     staging: Option<Staging>,
     /// The stream did not match what began it: every frame is ignored until a new replay begins.
     rejected: bool,
@@ -345,6 +358,8 @@ impl MachineCards {
             inbox_parent_meta: HashMap::new(),
             inbox_revision: 0,
             pins: VecDeque::new(),
+            watched: Default::default(),
+            watched_out: Vec::new(),
             staging: None,
             rejected: false,
             refill: false,
@@ -473,6 +488,57 @@ impl MachineCards {
         }
     }
 
+    /// Report later changes of these threads also while they are left out.
+    pub fn watch(&mut self, ids: impl IntoIterator<Item = ThreadId>) {
+        for id in ids {
+            self.watched.add(id);
+        }
+    }
+
+    /// Changes of watched threads that are left out, since the last call.
+    pub fn take_watched(&mut self) -> Vec<CardChange> {
+        let mut out = std::mem::take(&mut self.watched_out);
+        // A thread that is held again was told of with the held cards, in a newer version.
+        out.retain(|change| match change {
+            CardChange::Changed(card) => !self.held.contains_key(&card.id),
+            CardChange::Removed { thread_id, .. } => !self.held.contains_key(thread_id),
+        });
+        out
+    }
+
+    /// Whether the machine has this thread and this projection leaves it out.
+    pub fn leaves_out(&self, id: &ThreadId) -> bool {
+        self.omitted.contains(id)
+    }
+
+    /// Whether the machine told of a later change than `remote_seq` to a thread that is left out.
+    pub fn is_behind(&self, id: &ThreadId, remote_seq: u64) -> bool {
+        !self.held.contains_key(id)
+            && self
+                .fences
+                .last
+                .get(id)
+                .is_some_and(|last| *last > remote_seq)
+    }
+
+    fn report_watched(&mut self, mut card: ThreadCard) {
+        if !self.held.contains_key(&card.id) && self.watched.contains(&card.id) {
+            card.card_seq = self.next();
+            card.machine = Some(self.machine.clone());
+            self.watched_out.push(CardChange::Changed(Arc::new(card)));
+        }
+    }
+
+    fn report_watched_removal(&mut self, id: &ThreadId) {
+        if !self.held.contains_key(id) && self.watched.contains(id) {
+            let card_seq = self.next();
+            self.watched_out.push(CardChange::Removed {
+                thread_id: id.clone(),
+                card_seq,
+            });
+        }
+    }
+
     /// Cards of the machine this projection leaves out.
     pub fn omitted(&self) -> u64 {
         (self.omitted.len() as u64).saturating_add(self.hydrated_omitted)
@@ -532,11 +598,7 @@ impl MachineCards {
     /// External jobs belong to the host that serves a card, so what the machine sent in those fields is dropped and this
     /// host's own labels take their place. Every card of the machine passes here before it is held or mirrored.
     fn label(&self, card: &mut ThreadCard) {
-        card.origin_client = None;
-        card.external_job_id = None;
-        if let Some(labels) = self.labels.get() {
-            labels(&self.machine.node_id, card);
-        }
+        label(&self.labels, &self.machine.node_id, card);
     }
 
     pub(crate) fn share_labels(&mut self, labels: Arc<std::sync::OnceLock<CardLabels>>) {
@@ -612,13 +674,21 @@ impl MachineCards {
                 if self.omitted.contains(&card.id) && self.inbox_parents.contains_key(&card.id) {
                     self.record_omitted_parent_meta(&card);
                 }
+                if self.omitted.contains(&card.id) {
+                    self.report_watched(card);
+                }
             }
             return Vec::new();
         }
         if self.mirror_enabled {
             self.mirror_delta(card.card_seq, vec![card.clone()], vec![]);
         }
-        self.apply(card)
+        let watched = self.watched.contains(&card.id).then(|| card.clone());
+        let out = self.apply(card);
+        if let Some(card) = watched {
+            self.report_watched(card);
+        }
+        out
     }
 
     /// The machine removed a thread.
@@ -647,6 +717,7 @@ impl MachineCards {
             if removed_parent_meta && self.inbox_parents.contains_key(&thread_id) {
                 self.inbox_revision = self.inbox_revision.wrapping_add(1);
             }
+            self.report_watched_removal(&thread_id);
             return Vec::new();
         }
         // a place is free while cards are left out: only a replay can bring them back (the projection keeps only the
@@ -693,7 +764,18 @@ impl MachineCards {
                 cards: st.cards.values().cloned().collect(),
             });
         }
+        let watched: Vec<(ThreadId, Option<ThreadCard>)> = self
+            .watched
+            .iter()
+            .map(|id| (id.clone(), st.cards.get(id).cloned()))
+            .collect();
         let out = self.commit(st.cards);
+        for (id, card) in watched {
+            match card {
+                Some(card) => self.report_watched(card),
+                None => self.report_watched_removal(&id),
+            }
+        }
         self.replays += 1;
         // the replay picked the best set: nothing is left to refill (review of 9a996bac840, P2 3)
         self.refill = false;
