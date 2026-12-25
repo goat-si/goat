@@ -89,7 +89,8 @@ it("shows a late conflict only on the file it is about", async () => {
   await openFile(container, "MEMORY.md");
   await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("Mine for MEMORY"));
   await answer();
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  // The button reads Saving until the answer is dealt with.
+  await waitForCondition(() => expect(findButton(container, "Done")).toBeTruthy());
   expect(container.querySelector("[data-memory-conflict-banner]")).toBeNull();
   expect(getEditorMarkdown(container)).toContain("Mine for MEMORY");
   // The other file still has its edit, and says there what happened.

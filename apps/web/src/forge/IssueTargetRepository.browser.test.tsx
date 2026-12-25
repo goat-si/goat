@@ -291,13 +291,14 @@ it("asks for the account once more when the repository is back after a failed ch
   // Still failing: a list that is drawn again asks nothing.
   form.show([PRIVATE, OPEN]);
   form.show([PRIVATE, OPEN, THIRD]);
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await expect.poll(() => select.element().querySelectorAll("option").length).toBe(3);
   expect(asked).toBe(2);
   works = true;
   form.show([OPEN]);
   await expect.element(page.getByRole("status")).toBeVisible();
   form.show([OPEN, PRIVATE]);
   await expect.element(create).toBeEnabled();
+  expect(asked).toBe(3);
   await create.click();
   await expect.poll(form.created).toEqual([expect.objectContaining(forPrivate)]);
 });

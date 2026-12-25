@@ -157,7 +157,7 @@ it("keeps a review comment for its environment and answer when the question is c
 
 it("keeps a comment that was written after a review was sent", async () => {
   let done = (_ok: boolean) => {};
-  const load = async () => ({ deployments: [], pendingReviews: [{ runId: 7, environments: [{ id: 4, name: "production" }], canApprove: true }], truncated: false });
+  const load = vi.fn(async () => ({ deployments: [], pendingReviews: [{ runId: 7, environments: [{ id: 4, name: "production" }], canApprove: true }], truncated: false }));
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
   const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
   const show = (head: string) => root!.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><Deployments key={head} place="pr-1" load={load} review={() => new Promise((resolve) => { done = resolve; })} /></HostProvider>);
@@ -173,8 +173,10 @@ it("keeps a comment that was written after a review was sent", async () => {
   await userEvent.keyboard("{Enter}");
   await open("b");
   await comment.fill("Written later");
+  // The end of a review reads the list again, after it dealt with the comment.
+  const reads = load.mock.calls.length;
   done(true);
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await expect.poll(() => load.mock.calls.length).toBe(reads + 1);
   await expect.element(comment).toHaveValue("Written later");
   client.close();
 });
