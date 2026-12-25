@@ -7,7 +7,6 @@
 //! an attribute the volume leaves out shifts nothing. `None` when the volume does not support the
 //! call: the caller then walks the portable way.
 
-use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::OpenOptions;
 use std::os::fd::AsRawFd;
@@ -15,7 +14,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use super::{Incomplete, Limits, Usage, Walk, past};
+use super::{Incomplete, Limits, Links, Usage, Walk, past};
 
 /// Bytes read per `getattrlistbulk` call.
 const BUFFER: usize = 64 * 1024;
@@ -41,7 +40,7 @@ pub(super) fn walk(root: &Path, device: u64, limits: &Limits) -> Option<Walk> {
         device,
         limits,
         usage: Usage { bytes: 0, files: 0 },
-        seen_links: HashSet::new(),
+        links: Links::default(),
         stack: vec![root.to_path_buf()],
         buffer: vec![0u8; BUFFER],
     };
@@ -74,7 +73,7 @@ struct Walker<'a> {
     device: u64,
     limits: &'a Limits,
     usage: Usage,
-    seen_links: HashSet<(u64, u64)>,
+    links: Links,
     stack: Vec<PathBuf>,
     buffer: Vec<u8>,
 }
@@ -178,9 +177,9 @@ impl Walker<'_> {
             self.stack.push(dir.join(OsStr::from_bytes(name)));
             return Ok(());
         }
-        if entry.links.is_some_and(|links| links > 1)
+        if let Some(names) = entry.links.filter(|names| *names > 1)
             && let Some(id) = entry.file_id
-            && !self.seen_links.insert((device, id))
+            && !self.links.complete((device, id), u64::from(names))
         {
             return Ok(());
         }

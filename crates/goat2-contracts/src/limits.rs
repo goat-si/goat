@@ -316,6 +316,11 @@ pub const ENGINE_MEMORY_WARN_PERCENT: u8 = 80;
 pub const DEFAULT_WORKTREE_KEEP_RECENT: u32 = 15;
 pub const DEFAULT_WORKTREE_AFTER_DAYS: u32 = 7;
 pub const DEFAULT_WORKTREE_SNAPSHOT_DAYS: u32 = 30;
+/// Hours after which a build tool's debug output in an idle worktree goes. A host does not store this
+/// value or the next one when somebody chose exactly it: a new default changes those hosts too.
+pub const DEFAULT_WORKTREE_BUILD_OUTPUT_HOURS: u32 = 24;
+/// GiB of it idle worktrees may hold before the oldest goes sooner.
+pub const DEFAULT_WORKTREE_BUILD_OUTPUT_BUDGET_GIB: u32 = 50;
 
 /// Maximum steps retained, newest kept, in a subagent activity reply.
 pub const SUBAGENT_ACTIVITY_MAX_STEPS: usize = 200;
