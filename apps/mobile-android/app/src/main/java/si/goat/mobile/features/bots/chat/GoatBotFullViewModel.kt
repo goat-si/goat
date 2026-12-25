@@ -566,8 +566,8 @@ class GoatBotFullViewModel(
 
     fun discardMessage(entryId: String) = waitingMessages.discard(entryId)
 
-    /** Puts a quote on the message that is being written, or takes it off. */
-    fun setQuote(quote: QuotedMessage?) = edit { it.withQuote(quote, quoteDrafts) }
+    /** Puts a quote on the message that is being written, or takes it off. A queued message that is being changed keeps its own. */
+    fun setQuote(quote: QuotedMessage?) = edit { if (quote != null && it.editingQueuedId != null) it else it.withQuote(quote, quoteDrafts) }
 
     fun showStatusFeedback(message: String) { if (message.isNotBlank()) edit { it.copy(statusBannerMessage = message) } }
 

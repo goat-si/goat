@@ -284,14 +284,17 @@ Nowon · Arts Center",
 fn signs_and_numbers_do_not_pass_for_each_other() {
     let (_dir, store) = store();
     let t = create(&store, "t", None);
-    for (run, sign, number) in [("r1", "👍", "1.5"), ("r2", "👎", "15")] {
+    for (run, sign, number) in [("r1", "**👍 done**", "1.5"), ("r2", "👎 done", "15")] {
         add(&store, &t, answer_of(run, "sign", sign));
         add(&store, &t, answer_of(run, "number", number));
     }
-    for (id, excerpt) in [("sign", "👍"), ("number", "1.5")] {
+    for (id, excerpt) in [("sign", "👍 done"), ("number", "1.5")] {
         let block = block(&store, &t, json!({ "excerpt": excerpt, "messageId": id }));
         assert!(
-            block.contains(&format!("<original>\n{excerpt}\n</original>")),
+            block.contains(r#"text="full""#)
+                && block
+                    .replace("**", "")
+                    .contains(&format!("<original>\n{excerpt}\n</original>")),
             "{block}"
         );
     }

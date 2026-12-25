@@ -75,6 +75,7 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.Beta18NoReplySuppression
+import si.goat.mobile.core.rpc.QuotedReplies
 import si.goat.mobile.core.rpc.TurnThreadCreatedTarget
 import si.goat.mobile.features.secrets.ComposerSecretReferences
 import si.goat.mobile.features.secrets.SentSecretChips
@@ -181,7 +182,7 @@ internal fun ThreadUserMessageRow(
                 splitInstructions.block?.let { block ->
                     StandingInstructionsRow(block = block)
                 }
-                item.quote?.let { quote ->
+                remember(item.quote, item.body) { item.quote?.takeUnless { QuotedReplies.isCommand(item.body) } }?.let { quote ->
                     GoatQuoteBlock(
                         quote.authorLabel, quote.excerpt, GoatQuoteStyle.SENT,
                         onClick = onOpenQuote?.let { open -> { open(quote) } }, onLongClick = onOpenActions,

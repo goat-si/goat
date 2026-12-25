@@ -32,12 +32,15 @@ import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullFixtures
 import si.goat.mobile.features.bots.chat.GoatBotFullService
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
+import si.goat.mobile.features.bots.chat.GoatBotFullUiState
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
+import si.goat.mobile.features.bots.chat.GoatBotLoadState
 import si.goat.mobile.features.bots.chat.GoatBotQueueCalls
 import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
 import si.goat.mobile.features.bots.chat.StoredGoatBotQuoteDrafts
 import si.goat.mobile.features.bots.chat.buildGoatBotComposerRenderSlice
 import si.goat.mobile.features.bots.chat.quoted
+import si.goat.mobile.features.bots.chat.toTranscriptState
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
 import si.goat.mobile.features.threads.ComposerAttachment
@@ -148,6 +151,12 @@ class QuotedReplyDraftTest {
     }
 
     // ---- Bot chat ----
+
+    @Test
+    fun nothingNewIsQuotedWhileAQueuedMessageIsChanged() {
+        val editing = GoatBotFullUiState(loadState = GoatBotLoadState.Loaded(chat), editingQueuedId = "in-1")
+        assertEquals("The rows know it", "in-1", editing.toTranscriptState().toEntryBodyState("Ops").editingQueuedId)
+    }
 
     @Test
     fun aQuoteAloneIsADraftThatEditDoesNotReplace() = runTest(dispatcher) {

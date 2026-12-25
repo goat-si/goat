@@ -416,8 +416,8 @@ extension ThreadDetailViewModel {
         guard editingQueuedEntry == nil, outboxEntries.contains(where: { $0.id == id }) else { return false }
         let isKo = GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
         let previousQuote = composerQuote, returnedQuote = entry.quotedText.composerQuote
-        // The message box holds one quote.
-        guard previousQuote == nil || returnedQuote == nil || previousQuote == returnedQuote else {
+        // The message box holds one quote, and it must not go with the words of a message that has none.
+        guard previousQuote == nil || previousQuote == returnedQuote else {
             sendErrorMessage = GoatQuoteL10n.composerHasQuote(GoatL10n.activeLocale)
             return false
         }
@@ -445,7 +445,7 @@ extension ThreadDetailViewModel {
 
         isRestoringDraft = true
         draftText = mergedText
-        composerQuote = returnedQuote ?? previousQuote
+        composerQuote = returnedQuote
         stagedAttachments = combinedAttachments
         isRestoringDraft = false
         persistDraft()

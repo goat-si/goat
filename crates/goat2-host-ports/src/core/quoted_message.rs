@@ -229,12 +229,15 @@ fn notification(store: &dyn ThreadStore, thread: &ThreadId, end: u64, seq: &str)
     })
 }
 
-/// Whether `text` reads exactly as the excerpt, or has all words of a long one.
+/// Whether `text` without its Markdown marks reads as the excerpt, or has all words of a long one.
 fn surely_quoted(text: &str, excerpt: &str) -> bool {
     const SURE_LETTERS: usize = 80;
-    let solid = |s: &str| s.split_whitespace().collect::<String>();
+    let solid = |s: &str| {
+        s.chars()
+            .filter(|c| !c.is_whitespace() && !"*_#>~|\\".contains(*c) && *c != '`')
+            .collect::<String>()
+    };
     solid(text) == solid(excerpt)
-        || (words(excerpt).next().is_some() && words(text).eq(words(excerpt)))
         || (words(excerpt).map(|w| w.chars().count()).sum::<usize>() >= SURE_LETTERS
             && holds_words(text, excerpt))
 }

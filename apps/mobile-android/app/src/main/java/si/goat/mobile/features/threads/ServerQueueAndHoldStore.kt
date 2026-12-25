@@ -427,7 +427,8 @@ internal object ServerQueueAndHoldStore {
                         val newMode = line.optNonNull("mode").takeIf { it.isNotEmpty() }
                         val updatedItem = existing.copy(
                             text = words.body,
-                            quote = words.quote,
+                            // A message changed into a command keeps its quote for the next change. Its row does not draw it.
+                            quote = words.quote ?: existing.quote?.takeUnless { it.isWrittenInText },
                             intent = newMode?.let(::mapWireIntent) ?: existing.intent,
                         )
                         queued[idx] = updatedItem

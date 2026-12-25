@@ -135,6 +135,11 @@ class QuotedReplyLogTest {
         ServerQueueAndHoldStore.applyLiveLine("env::thr-q", JSONObject("""{"seq":9,"type":"input.changed","inputId":"inp-1","text":"How?"}"""))
         val changed = ServerQueueAndHoldStore.serverQueuedFor("env::thr-q").first()
         assertEquals("How?" to "Found it.", changed.text to changed.quote?.excerpt)
+        // Changed into a command and back: the computer still has the quote.
+        for (text in listOf("/compact", "Why now?")) {
+            ServerQueueAndHoldStore.applyLiveLine("env::thr-q", JSONObject("""{"seq":10,"type":"input.changed","inputId":"inp-1","text":"$text"}"""))
+        }
+        assertEquals("Found it.", ServerQueueAndHoldStore.serverQueuedFor("env::thr-q").first().quote?.excerpt)
     }
 
     @Test

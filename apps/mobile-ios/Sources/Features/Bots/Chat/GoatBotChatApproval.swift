@@ -226,7 +226,8 @@ struct GoatBotChatApprovalRow: View {
     var body: some View {
         if let error = approval.error {
             line(error, color: palette.danger.color)
-        } else if let target = approval.target, GoatBotChatApprovalController.soleCard(viewModel)?.requestID == target.binding.requestID {
+        } else if viewModel.composerQuote == nil, let target = approval.target,
+                  GoatBotChatApprovalController.soleCard(viewModel)?.requestID == target.binding.requestID {
             line(
                 GoatBotChatApprovalCopy.hint(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
                 color: palette.foregroundMuted.color

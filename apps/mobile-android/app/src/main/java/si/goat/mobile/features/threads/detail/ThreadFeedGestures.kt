@@ -150,13 +150,13 @@ internal fun declineApprovalWithDraft(viewModel: ThreadViewModel, controller: Th
         if (viewModel.uiState.value.draftText.trim() == feedback) viewModel.updateDraftText("")
         if (quote != null && viewModel.uiState.value.quote == quote) viewModel.setQuote(null)
     } }
-    val typed = BotChatApprovalCodec.classify(feedback)
+    val typed = BotChatApprovalCodec.classify(feedback)?.takeIf { approval.canOperateThread && approval.presentation.confirmsRequests }
     if (quote != null && typed == ChatApprovalWord.ACCEPT) {
         // The "yes" answers the quoted words, which need not be about this request.
         viewModel.showApprovalNeedsTap()
         return true
     }
-    val word = typed?.takeIf { quote == null && approval.canOperateThread && approval.presentation.confirmsRequests } ?: return decline()
+    val word = typed?.takeIf { quote == null } ?: return decline()
     if (approval.respondingRequestId != null) return true
     val requestId = approval.approval.requestId
     val isStillOpen = { controller.uiState.value.let { it.approval?.requestId == requestId && !it.approvalClosed && it.respondingRequestId == null } }

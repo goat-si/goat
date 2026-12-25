@@ -518,7 +518,7 @@ data class GoatBotTranscriptState(
     val closedApprovalIds: Set<String> = emptySet(), val settledProposals: Map<String, GoatBotProposalStatus> = emptyMap(),
     val savingProposalIds: Set<String> = emptySet(), val proposalNowMillis: Long = 0L,
     val activityPlacement: GoatBotActivityPlacement = GoatBotActivityPlacement.EMPTY,
-    val showsTaskSteps: Boolean = false,
+    val showsTaskSteps: Boolean = false, val editingQueuedId: String? = null,
 ) {
     val hasAnyRows: Boolean get() = settledRows.isNotEmpty() || hasStreaming
     internal fun toEntryBodyState(botName: String): GoatBotFullUiState = GoatBotFullUiState(
@@ -532,7 +532,7 @@ data class GoatBotTranscriptState(
         ),
         answeringMessageIds = answeringMessageIds, respondingApprovalId = respondingApprovalId,
         closedApprovalIds = closedApprovalIds, settledProposals = settledProposals,
-        savingProposalIds = savingProposalIds, nowMillis = proposalNowMillis,
+        savingProposalIds = savingProposalIds, nowMillis = proposalNowMillis, editingQueuedId = editingQueuedId,
     )
 }
 
@@ -557,7 +557,7 @@ internal fun GoatBotFullUiState.toTranscriptState(): GoatBotTranscriptState {
             )
     }
     return GoatBotTranscriptState(
-        settledRows = settled, hasStreaming = streaming != null, streamingId = streaming?.id,
+        settledRows = settled, hasStreaming = streaming != null, streamingId = streaming?.id, editingQueuedId = editingQueuedId,
         hasMoreHistory = snap?.hasMoreHistory == true, isLoadingOlderHistory = isLoadingOlderHistory,
         canAnswer = snap?.isOnline == true, isMember = snap?.isMember == true,
         avatar = snap?.avatar.orEmpty(), avatarColor = snap?.avatarColor,
