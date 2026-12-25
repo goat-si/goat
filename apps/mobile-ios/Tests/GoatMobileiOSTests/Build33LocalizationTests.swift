@@ -88,6 +88,22 @@ final class Build33LocalizationTests: XCTestCase {
         XCTAssertEqual(slow.localizedDescription, "RPC 'thread.read' timed out after 15000ms.", "English keeps the call for a bug report")
     }
 
+    /// The kind of an artifact failure decides what the page shows, and it comes from English words.
+    func testAnArtifactFailureHasTheSameKindInEveryLanguage() {
+        func kind(_ error: GoatCoreError) -> String {
+            String("\(ArtifactsClientError.classify(error))".prefix { $0 != "(" })
+        }
+        let errors: [GoatCoreError] = [
+            .rpcFailure(message: "Host connection reset. Reconnecting now."), .rpcFailure(message: "permission_denied"),
+            .environmentOffline(environmentID: "nowhere"),
+        ]
+        let english = errors.map(kind)
+        for locale in Self.others + [Self.ko] {
+            GoatL10n.setActiveLocale(locale)
+            XCTAssertEqual(errors.map(kind), english, locale.identifier)
+        }
+    }
+
     func testWordsOfTheComputerAreLeftAlone() {
         GoatL10n.setActiveLocale(Locale(identifier: "de"))
         XCTAssertEqual(GoatCoreError.rpcFailure(message: "disk quota reached on /data").localizedDescription, "disk quota reached on /data")

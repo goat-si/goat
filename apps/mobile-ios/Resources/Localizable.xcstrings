@@ -258472,7 +258472,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Les bots de %1$@ se créent depuis un ordinateur. Vous pouvez aussi jumeler cet appareil avec lui."
+            "value" : "Les bots de %1$@ se créent depuis un ordinateur. Vous pouvez aussi lui associer cet appareil."
           }
         },
         "ja" : {
@@ -258490,7 +258490,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Os bots de %1$@ são criados em um computador. Você também pode emparelhar este dispositivo com ele."
+            "value" : "Os bots de %1$@ são criados em um computador. Você também pode parear este dispositivo com ele."
           }
         },
         "ru" : {
@@ -258532,7 +258532,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Les bots de cet ordinateur se créent depuis un ordinateur. Vous pouvez aussi jumeler cet appareil avec lui."
+            "value" : "Les bots de cet ordinateur se créent depuis un ordinateur. Vous pouvez aussi lui associer cet appareil."
           }
         },
         "ja" : {
@@ -258550,7 +258550,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Os bots deste computador são criados em um computador. Você também pode emparelhar este dispositivo com ele."
+            "value" : "Os bots deste computador são criados em um computador. Você também pode parear este dispositivo com ele."
           }
         },
         "ru" : {
@@ -267112,7 +267112,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Aucun hôte jumelé"
+            "value" : "Aucun hôte associé"
           }
         },
         "ja" : {
@@ -267172,7 +267172,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ hôte jumelé sur 1 en ligne"
+            "value" : "%1$@ hôte associé sur 1 en ligne"
           }
         },
         "ja" : {
@@ -267232,7 +267232,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ hôtes jumelés sur %2$@ en ligne"
+            "value" : "%1$@ hôtes associés sur %2$@ en ligne"
           }
         },
         "ja" : {
@@ -340426,13 +340426,13 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "La vista previa del dispositivo no está disponible en esta conexión con el teléfono emparejado."
+            "value" : "La vista previa del dispositivo no está disponible en esta conexión con el teléfono vinculado."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "L’aperçu de l’appareil n’est pas disponible sur cette connexion au téléphone appairé."
+            "value" : "L’aperçu de l’appareil n’est pas disponible sur cette connexion au téléphone associé."
           }
         },
         "ja" : {
@@ -340486,13 +340486,13 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "La transmisión del dispositivo no está disponible en esta conexión con el teléfono emparejado."
+            "value" : "La transmisión del dispositivo no está disponible en esta conexión con el teléfono vinculado."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "La diffusion de l’appareil n’est pas disponible sur cette connexion au téléphone appairé."
+            "value" : "La diffusion de l’appareil n’est pas disponible sur cette connexion au téléphone associé."
           }
         },
         "ja" : {
@@ -340546,13 +340546,13 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No se puede reintentar el host de dispositivos en esta conexión con el teléfono emparejado."
+            "value" : "No se puede reintentar el host de dispositivos en esta conexión con el teléfono vinculado."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Impossible de réessayer l’hôte d’appareils sur cette connexion au téléphone appairé."
+            "value" : "Impossible de réessayer l’hôte d’appareils sur cette connexion au téléphone associé."
           }
         },
         "ja" : {
@@ -340606,13 +340606,13 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No se pueden comprobar las herramientas del dispositivo en esta conexión con el teléfono emparejado."
+            "value" : "No se pueden comprobar las herramientas del dispositivo en esta conexión con el teléfono vinculado."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Impossible de vérifier les outils de l’appareil sur cette connexion au téléphone appairé."
+            "value" : "Impossible de vérifier les outils de l’appareil sur cette connexion au téléphone associé."
           }
         },
         "ja" : {
@@ -383326,7 +383326,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Submódulos del árbol de trabajo"
+            "value" : "Submódulos del worktree"
           }
         },
         "fr" : {
@@ -399532,7 +399532,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mettez à jour l’hôte GOAT 2 jumelé pour effectuer cette action sur les fils exécutés sur une autre machine."
+            "value" : "Mettez à jour l’hôte GOAT 2 associé pour effectuer cette action sur les fils exécutés sur une autre machine."
           }
         },
         "ja" : {
@@ -399832,7 +399832,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ nécessite un jumelage direct avec cet hôte."
+            "value" : "%1$@ nécessite une association directe avec cet hôte."
           }
         },
         "ja" : {
@@ -406090,7 +406090,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Emparelhe um computador para escolher onde o GOAT Bot é executado."
+            "value" : "Pareie um computador para escolher onde o GOAT Bot é executado."
           }
         },
         "ru" : {
@@ -422566,7 +422566,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Este host no permite cambiar el modo de submódulos de los árboles de trabajo."
+            "value" : "Este host no permite cambiar el modo de submódulos de los worktrees."
           }
         },
         "fr" : {
@@ -427132,7 +427132,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hôtes jumelés"
+            "value" : "Hôtes associés"
           }
         },
         "ja" : {
@@ -450130,7 +450130,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Emparelhe um computador para conectar Slack, Discord ou Telegram. Os canais são executados no computador usado pelo GOAT Bot."
+            "value" : "Pareie um computador para conectar Slack, Discord ou Telegram. Os canais são executados no computador usado pelo GOAT Bot."
           }
         },
         "ru" : {
@@ -450970,7 +450970,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nenhum computador emparelhado disponível."
+            "value" : "Nenhum computador pareado disponível."
           }
         },
         "ru" : {
@@ -457246,7 +457246,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cargando árboles de trabajo…"
+            "value" : "Cargando worktrees…"
           }
         },
         "fr" : {
@@ -457306,7 +457306,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No se pudieron cargar los árboles de trabajo"
+            "value" : "No se pudieron cargar los worktrees"
           }
         },
         "fr" : {
@@ -457366,7 +457366,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No hay árboles de trabajo"
+            "value" : "No hay worktrees"
           }
         },
         "fr" : {
@@ -457426,7 +457426,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Los árboles de trabajo gestionados y manuales de este host aparecen aquí."
+            "value" : "Los worktrees gestionados y manuales de este host aparecen aquí."
           }
         },
         "fr" : {
@@ -457846,7 +457846,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Se muestra la primera parte de una lista grande de árboles de trabajo."
+            "value" : "Se muestra la primera parte de una lista grande de worktrees."
           }
         },
         "fr" : {
@@ -458086,7 +458086,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sin árbol de trabajo"
+            "value" : "Sin worktree"
           }
         },
         "fr" : {
@@ -459406,7 +459406,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Árboles de trabajo en este equipo"
+            "value" : "Worktrees en este equipo"
           }
         },
         "fr" : {
@@ -459466,7 +459466,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ver, restaurar y eliminar árboles de trabajo"
+            "value" : "Ver, restaurar y eliminar worktrees"
           }
         },
         "fr" : {
@@ -459526,7 +459526,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Eliminar árbol de trabajo %1$@"
+            "value" : "Eliminar worktree %1$@"
           }
         },
         "fr" : {
@@ -459586,7 +459586,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Eliminar árbol de trabajo"
+            "value" : "Eliminar worktree"
           }
         },
         "fr" : {
@@ -459766,7 +459766,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "¿Eliminar árbol de trabajo?"
+            "value" : "¿Eliminar worktree?"
           }
         },
         "fr" : {
@@ -459826,7 +459826,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Todavía no se pueden eliminar árboles de trabajo en este host."
+            "value" : "Todavía no se pueden eliminar worktrees en este host."
           }
         },
         "fr" : {
@@ -459886,7 +459886,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Este teléfono se conecta a %1$@ a través de otro equipo, por lo que solo se muestra el árbol de trabajo de este hilo."
+            "value" : "Este teléfono se conecta a %1$@ a través de otro equipo, por lo que solo se muestra el worktree de este hilo."
           }
         },
         "fr" : {
@@ -459946,7 +459946,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Los árboles de trabajo de un equipo conectado a través de otro solo se pueden eliminar desde su hilo."
+            "value" : "Los worktrees de un equipo conectado a través de otro solo se pueden eliminar desde su hilo."
           }
         },
         "fr" : {
@@ -460006,7 +460006,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Un hilo está usando este árbol de trabajo."
+            "value" : "Un hilo está usando este worktree."
           }
         },
         "fr" : {
@@ -460186,7 +460186,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Este árbol de trabajo contiene trabajo sin guardar."
+            "value" : "Este worktree contiene trabajo sin guardar."
           }
         },
         "fr" : {
@@ -460246,7 +460246,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Este árbol de trabajo está en uso."
+            "value" : "Este worktree está en uso."
           }
         },
         "fr" : {
@@ -460306,7 +460306,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Esta carpeta ya no es un árbol de trabajo."
+            "value" : "Esta carpeta ya no es un worktree."
           }
         },
         "fr" : {
@@ -460426,7 +460426,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "La carpeta %1$@ ya no existe y algunos de sus commits podrían no estar en ningún remoto ni rama. Al eliminarla se limpian los registros de Git de los árboles de trabajo ausentes en este repositorio y no se guardan esos commits."
+            "value" : "La carpeta %1$@ ya no existe y algunos de sus commits podrían no estar en ningún remoto ni rama. Al eliminarla se limpian los registros de Git de los worktrees ausentes en este repositorio y no se guardan esos commits."
           }
         },
         "fr" : {
@@ -460486,7 +460486,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "La carpeta %1$@ ya no existe, por lo que no se mueve ni guarda nada: se limpian los registros de Git de los árboles de trabajo ausentes en este repositorio. Se conservan las ramas y el historial de hilos."
+            "value" : "La carpeta %1$@ ya no existe, por lo que no se mueve ni guarda nada: se limpian los registros de Git de los worktrees ausentes en este repositorio. Se conservan las ramas y el historial de hilos."
           }
         },
         "fr" : {
@@ -460546,7 +460546,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "La carpeta %1$@ se mueve a la papelera de GOAT. Primero se guarda una instantánea de los cambios sin confirmar y puedes restaurar el árbol de trabajo desde su hilo. Se conservan las ramas y el historial de hilos."
+            "value" : "La carpeta %1$@ se mueve a la papelera de GOAT. Primero se guarda una instantánea de los cambios sin confirmar y puedes restaurar el worktree desde su hilo. Se conservan las ramas y el historial de hilos."
           }
         },
         "fr" : {
@@ -460606,7 +460606,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "La carpeta %1$@ se mueve a la papelera de GOAT. Ningún hilo usa este árbol de trabajo, por lo que no se puede restaurar desde uno. Los cambios sin confirmar, salvo los archivos ignorados por Git, se guardan primero como instantánea en refs/goat/snapshots/ del repositorio. Se conservan las ramas."
+            "value" : "La carpeta %1$@ se mueve a la papelera de GOAT. Ningún hilo usa este worktree, por lo que no se puede restaurar desde uno. Los cambios sin confirmar, salvo los archivos ignorados por Git, se guardan primero como instantánea en refs/goat/snapshots/ del repositorio. Se conservan las ramas."
           }
         },
         "fr" : {
@@ -460666,7 +460666,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Este árbol de trabajo tiene cambios sin confirmar o commits que no están en ningún remoto ni rama. Primero se guarda una instantánea y puedes restaurar el árbol de trabajo desde su hilo."
+            "value" : "Este worktree tiene cambios sin confirmar o commits que no están en ningún remoto ni rama. Primero se guarda una instantánea y puedes restaurar el worktree desde su hilo."
           }
         },
         "fr" : {
@@ -460726,7 +460726,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Este árbol de trabajo tiene cambios sin confirmar o commits que no están en ningún remoto ni rama, y no tiene un hilo vinculado. Primero se guarda una instantánea en refs/goat/snapshots/ del repositorio (sin los archivos ignorados por Git), pero no se puede restaurar el árbol de trabajo desde un hilo."
+            "value" : "Este worktree tiene cambios sin confirmar o commits que no están en ningún remoto ni rama, y no tiene un hilo vinculado. Primero se guarda una instantánea en refs/goat/snapshots/ del repositorio (sin los archivos ignorados por Git), pero no se puede restaurar el worktree desde un hilo."
           }
         },
         "fr" : {
@@ -460786,7 +460786,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Algunos commits de este árbol de trabajo podrían no estar en ningún remoto ni rama. Primero se guarda una instantánea que los conserva y puedes restaurar el árbol de trabajo desde su hilo."
+            "value" : "Algunos commits de este worktree podrían no estar en ningún remoto ni rama. Primero se guarda una instantánea que los conserva y puedes restaurar el worktree desde su hilo."
           }
         },
         "fr" : {
@@ -460846,7 +460846,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Algunos commits de este árbol de trabajo podrían no estar en ningún remoto ni rama y no hay ningún hilo vinculado. Primero se guarda una instantánea que los conserva en refs/goat/snapshots/ del repositorio, pero no se puede restaurar el árbol de trabajo desde un hilo."
+            "value" : "Algunos commits de este worktree podrían no estar en ningún remoto ni rama y no hay ningún hilo vinculado. Primero se guarda una instantánea que los conserva en refs/goat/snapshots/ del repositorio, pero no se puede restaurar el worktree desde un hilo."
           }
         },
         "fr" : {
@@ -461026,7 +461026,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Este árbol de trabajo tiene %1$@. Primero se guarda una instantánea y puedes restaurar el árbol de trabajo desde su hilo."
+            "value" : "Este worktree tiene %1$@. Primero se guarda una instantánea y puedes restaurar el worktree desde su hilo."
           }
         },
         "fr" : {
@@ -461086,7 +461086,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Este árbol de trabajo tiene %1$@ y ningún hilo vinculado. Primero se guarda una instantánea en refs/goat/snapshots/ del repositorio (sin los archivos ignorados por Git), pero no se puede restaurar el árbol de trabajo desde un hilo."
+            "value" : "Este worktree tiene %1$@ y ningún hilo vinculado. Primero se guarda una instantánea en refs/goat/snapshots/ del repositorio (sin los archivos ignorados por Git), pero no se puede restaurar el worktree desde un hilo."
           }
         },
         "fr" : {
@@ -475606,13 +475606,13 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "En %1$@, abre Ajustes > Conexiones y muestra un nuevo código de emparejamiento."
+            "value" : "En %1$@, abre Ajustes > Conexiones y muestra un nuevo código de vinculación."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sur %1$@, ouvrez Réglages > Connexions et affichez un nouveau code de jumelage."
+            "value" : "Sur %1$@, ouvrez Réglages > Connexions et affichez un nouveau code d’association."
           }
         },
         "ja" : {
@@ -475666,13 +475666,13 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Elimina %1$@ de este teléfono y vuelve a emparejarlo."
+            "value" : "Elimina %1$@ de este teléfono y vuelve a vincularlo."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Supprimez %1$@ de ce téléphone, puis jumelez-le à nouveau."
+            "value" : "Supprimez %1$@ de ce téléphone, puis associez-le à nouveau."
           }
         },
         "ja" : {
@@ -475726,13 +475726,13 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vuelve a conectar. Si sigue fallando, vuelve a emparejar este teléfono con %1$@."
+            "value" : "Vuelve a conectar. Si sigue fallando, vuelve a vincular este teléfono con %1$@."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Reconnectez-vous. Si le problème persiste, jumelez à nouveau ce téléphone avec %1$@."
+            "value" : "Reconnectez-vous. Si le problème persiste, associez à nouveau ce téléphone avec %1$@."
           }
         },
         "ja" : {
@@ -479986,13 +479986,13 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Toca + para emparejar un equipo."
+            "value" : "Toca + para vincular un equipo."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Touchez + pour jumeler une machine."
+            "value" : "Touchez + pour associer une machine."
           }
         },
         "ja" : {
@@ -485332,7 +485332,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Actualisez le compte sur un ordinateur jumelé au propriétaire."
+            "value" : "Actualisez le compte sur un ordinateur associé au propriétaire."
           }
         },
         "ja" : {
@@ -485392,7 +485392,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Déconnectez-vous directement dans l’app de bureau GOAT. Les téléphones jumelés ne peuvent pas déconnecter un ordinateur distant afin d’éviter toute perte d’accès."
+            "value" : "Déconnectez-vous directement dans l’app de bureau GOAT. Les téléphones associés ne peuvent pas déconnecter un ordinateur distant afin d’éviter toute perte d’accès."
           }
         },
         "ja" : {
@@ -485452,7 +485452,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dissociez l’ordinateur directement dans l’app de bureau GOAT. Les téléphones jumelés ne peuvent pas dissocier un ordinateur distant afin d’éviter toute perte d’accès."
+            "value" : "Dissociez l’ordinateur directement dans l’app de bureau GOAT. Les téléphones associés ne peuvent pas dissocier un ordinateur distant afin d’éviter toute perte d’accès."
           }
         },
         "ja" : {
@@ -497410,7 +497410,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "O GOAT em %1$@ não consegue abrir seus dispositivos para este celular. Atualize o GOAT e emparelhe novamente com acesso ao hub."
+            "value" : "O GOAT em %1$@ não consegue abrir seus dispositivos para este celular. Atualize o GOAT e pareie novamente com acesso ao hub."
           }
         },
         "ru" : {
@@ -498310,7 +498310,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Encaminha o tráfego dos dispositivos por este hub para clientes GOAT Connect emparelhados."
+            "value" : "Encaminha o tráfego dos dispositivos por este hub para clientes GOAT Connect pareados."
           }
         },
         "ru" : {
@@ -511732,7 +511732,7 @@
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Non jumelé"
+            "value" : "Non associé"
           }
         },
         "ja" : {
