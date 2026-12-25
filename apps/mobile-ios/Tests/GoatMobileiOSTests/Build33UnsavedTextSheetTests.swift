@@ -1,0 +1,170 @@
+import SwiftUI
+import XCTest
+#if canImport(UIKit)
+import UIKit
+#endif
+@testable import GoatMobileiOSCore
+
+/// Build 33, lane 8, in a window on the iOS Simulator: a sheet with typed text stays open on a swipe and asks before it closes, and a pasted
+/// secret keeps its spaces. Sheets and alerts open only in a host app with a scene. The package runner has none, so there the sheet's own
+/// view is shown without the sheet, and the check ends at Close, which must not close it.
+@MainActor
+final class Build33UnsavedTextSheetTests: XCTestCase {
+    #if os(iOS)
+    private static let target = GoatPullRequestTarget(
+        environmentId: "mac-studio", projectId: "goat", repository: "goat-si/goat", number: 6528, host: "github.com"
+    )
+    private var screen: HostedScreen?
+    private var hasScene = false
+    private var page: UIView? { hasScene ? screen?.presented?.view : screen?.controller.view }
+
+    override func tearDown() async throws {
+        screen?.close()
+        screen = nil
+    }
+
+    /// The app's own route host with the app's own sheets.
+    private func present(_ route: GoatRoute) async throws -> (GoatNavigator, PullRequestCoordinatorStore) {
+        let client = PreviewGoatCoreClient()
+        let coordinator = PullRequestCoordinatorStore(client: client, preferences: PullRequestPreferencesStore(
+            storage: MemoryPullRequestStorage(), settingsPreferences: SettingsPreferences(storage: MemoryPreferenceStorage())
+        ))
+        let navigator = GoatNavigator(registry: GoatDestinationRegistry(), effects: .none, onUnregisteredRoute: { XCTFail("\($0.name)") })
+        PullRequestsDestinations.register(into: navigator.registry, coordinator: coordinator)
+        navigator.registry.registerPartial(.gitCommit) { route in
+            guard case .gitCommit(let ref) = route else { return nil }
+            return AnyView(GitCommitSheetView(thread: ref, client: client))
+        }
+        XCTAssertTrue(navigator.navigate(route))
+        hasScene = UIApplication.shared.connectedScenes.contains { $0 is UIWindowScene }
+        let hosted = hasScene
+            ? HostedScreen(Color.clear.goatPresentations(navigator).environment(navigator))
+            : HostedScreen(GoatPresentedLayerView(navigator: navigator, level: 0))
+        screen = hosted
+        let isShown = await hosted.wait { self.editor != nil }
+        XCTAssertTrue(isShown, "the sheet shows its field")
+        return (navigator, coordinator)
+    }
+
+    private var editor: (UIView & UITextInput)? {
+        guard let root = page else { return nil }
+        return HostedScreen.views(in: root).compactMap { $0 as? any (UIView & UITextInput) }.first { view in
+            (view as? UITextView)?.isEditable ?? (view as? UITextField)?.isEnabled ?? false
+        }
+    }
+
+    private func write(_ text: String) throws {
+        let field = try XCTUnwrap(editor)
+        field.becomeFirstResponder()
+        field.insertText(text)
+    }
+
+    private var written: String {
+        guard let field = editor else { return "" }
+        return field.textRange(from: field.beginningOfDocument, to: field.endOfDocument).flatMap(field.text(in:)) ?? ""
+    }
+
+    private func tap(_ label: String) async throws {
+        let hosted = try XCTUnwrap(screen)
+        let isThere = await hosted.wait { self.page.map { HostedScreen.button(label, in: $0) != nil } ?? false }
+        XCTAssertTrue(isThere, "\(label) is on the screen")
+        let root = try XCTUnwrap(page)
+        XCTAssertTrue(try XCTUnwrap(HostedScreen.button(label, in: root), label).accessibilityActivate())
+    }
+
+    /// Types, and expects the sheet to hold on to the text until the person agrees to lose it.
+    private func checkTextIsKept(in navigator: GoatNavigator, closeLabel: String, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let hosted = try XCTUnwrap(screen)
+        guard hasScene else {
+            try write("Needs a test")
+            _ = await hosted.wait(seconds: 1) { false }
+            try await tap(closeLabel)
+            XCTAssertEqual(navigator.presentations.count, 1, "Close must not drop typed text", file: file, line: line)
+            XCTAssertTrue(written.contains("Needs a test"), file: file, line: line)
+            return
+        }
+        let sheet = try XCTUnwrap(hosted.presented)
+        XCTAssertFalse(sheet.isModalInPresentation, "nothing typed yet, so a swipe closes it", file: file, line: line)
+        try write("Needs a test")
+        let isHeld = await hosted.wait(seconds: 3) { sheet.isModalInPresentation }
+        XCTAssertTrue(isHeld, "a swipe must not close a sheet with typed text", file: file, line: line)
+
+        try await tap(closeLabel)
+        let asks = await hosted.wait(seconds: 3) { hosted.presented is UIAlertController }
+        XCTAssertTrue(asks, "Close asks first", file: file, line: line)
+        XCTAssertEqual(navigator.presentations.count, 1, "the sheet is still open", file: file, line: line)
+        guard asks else { return }
+        try await tap("Keep editing")
+        let isBack = await hosted.wait { hosted.presented === sheet }
+        XCTAssertTrue(isBack, file: file, line: line)
+        XCTAssertEqual(navigator.presentations.count, 1, file: file, line: line)
+        XCTAssertTrue(written.contains("Needs a test"), "the text is still there", file: file, line: line)
+
+        try await tap(closeLabel)
+        _ = await hosted.wait { hosted.presented is UIAlertController }
+        try await tap("Discard changes")
+        let isClosed = await hosted.wait { navigator.presentations.isEmpty }
+        XCTAssertTrue(isClosed, "Discard closes it", file: file, line: line)
+    }
+
+    private static func comment(draftId: String? = nil) -> GoatRoute {
+        .pullRequestInlineComment(GoatPullRequestInlineCommentParams(
+            target: target, draftId: draftId, path: "a.swift", side: "right", newLine: 4, positionKind: "added", headSha: "abc", code: "let a = 1"
+        ))
+    }
+
+    func testALineCommentIsKept() async throws {
+        let (navigator, coordinator) = try await present(Self.comment())
+        try await checkTextIsKept(in: navigator, closeLabel: "Cancel")
+        XCTAssertTrue(coordinator.draft(for: Self.target).comments.isEmpty)
+    }
+
+    func testAnUntouchedLineCommentClosesAtOnce() async throws {
+        let (navigator, _) = try await present(Self.comment())
+        try await tap("Cancel")
+        XCTAssertTrue(navigator.presentations.isEmpty)
+    }
+
+    func testAnEditedPullRequestCommentIsKept() async throws {
+        let (navigator, _) = try await present(.pullRequestEdit(GoatPullRequestEditParams(
+            target: Self.target, field: .comment, commentId: "c1", commentKind: "issueComment", commentBody: "Before. "
+        )))
+        try await checkTextIsKept(in: navigator, closeLabel: "Cancel")
+    }
+
+    func testAnEditedPullRequestTitleIsKept() async throws {
+        let (navigator, _) = try await present(.pullRequestEdit(GoatPullRequestEditParams(target: Self.target, field: .title)))
+        try await checkTextIsKept(in: navigator, closeLabel: "Cancel")
+    }
+
+    func testACommitMessageIsKept() async throws {
+        let (navigator, _) = try await present(.gitCommit(GoatThreadRef(environmentId: "mac-studio", threadId: "thr-ios-scaffold")))
+        try await checkTextIsKept(in: navigator, closeLabel: GitL10n.cancelCommit(locale: Locale(identifier: "en")))
+    }
+
+    // MARK: - P2-7
+
+    private func paste(_ text: String, into kind: SecretInputKind) async throws -> String {
+        final class Box { var text = "" }
+        let box = Box()
+        let hosted = HostedScreen(SecretEntryField(label: "Key", text: Binding(get: { box.text }, set: { box.text = $0 }), kind: kind))
+        defer { hosted.close() }
+        _ = await hosted.wait { HostedScreen.views(in: hosted.controller.view).contains { $0 is SecretPasteControlView.Target } }
+        let target = try XCTUnwrap(HostedScreen.views(in: hosted.controller.view).compactMap { $0 as? SecretPasteControlView.Target }.first)
+        target.paste(itemProviders: [NSItemProvider(object: text as NSString)])
+        _ = await hosted.wait { !box.text.isEmpty }
+        return box.text
+    }
+
+    func testAPastedSecretKeepsItsSpaces() async throws {
+        let password = try await paste(" pass word ", into: .password)
+        XCTAssertEqual(password, " pass word ")
+        let key = try await paste(" key \n", into: .plain)
+        XCTAssertEqual(key, " key ", "the line break of a copied line is not part of it")
+        let code = try await paste(" 123456 ", into: .oneTimeCode)
+        XCTAssertEqual(code, "123456")
+    }
+    #else
+    func testOnTheSimulatorOnly() throws { throw XCTSkip("iOS only") }
+    #endif
+}

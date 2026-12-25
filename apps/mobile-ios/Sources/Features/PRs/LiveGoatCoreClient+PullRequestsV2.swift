@@ -166,6 +166,16 @@ extension LiveGoatCoreClient {
         return (panel, cwd, rawThreadID)
     }
 
+    /// The host gives a GitHub command 30 seconds (GH_CLI_TIMEOUT in goat2-host-forge). A shorter limit here reports a failure for a
+    /// comment that is then posted, and the next try posts it twice.
+    static let forgeWriteTimeoutMs: UInt64 = 35_000
+    private static let forgeWriteMethods: Set<String> = [
+        "pull_request_run_action", "pull_request_update", "pull_request_comment", "pull_request_update_comment",
+        "pull_request_submit_review", "pull_request_reply_thread", "pull_request_set_thread_resolution", "pull_request_set_reaction",
+        "pull_request_set_file_viewed", "pull_request_request_reviewers", "pull_request_set_milestone", "pull_request_set_assignees",
+        "pull_request_set_labels", "issue_write",
+    ]
+
     func performPullRequestRPC(
         panel: PanelTransportContext,
         method: String,
@@ -183,7 +193,8 @@ extension LiveGoatCoreClient {
             environmentID: panel.transportEnvironmentID,
             method: method,
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(wire),
-            clientRequestID: UUID().uuidString
+            clientRequestID: UUID().uuidString,
+            timeoutMs: Self.forgeWriteMethods.contains(method) ? Self.forgeWriteTimeoutMs : Self.defaultRpcTimeoutMs
         )
     }
 

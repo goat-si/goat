@@ -52,9 +52,19 @@ extension RemoteBrowserViewModel {
         case .failure(.empty):
             return
         case let .success(event):
+            let text = textDraft
             textDraft = ""
-            enqueueAction([event])
+            returnedText = ""
+            enqueueAction([event], onUnsent: { $0.putBack(text) })
         }
+    }
+
+    /// Text the page did not get goes back in front of what was typed since (Android RemoteBrowserViewModel.type). Several come back in
+    /// the order they were sent.
+    private func putBack(_ text: String) {
+        let earlier = textDraft.hasPrefix(returnedText) ? returnedText : ""
+        textDraft = earlier + text + textDraft.dropFirst(earlier.count)
+        returnedText = earlier + text
     }
 
     /// Go in the address field. The field never shows the page's own address.
@@ -131,7 +141,8 @@ extension RemoteBrowserViewModel {
     /// across a tab switch or Stop, so the host never keeps a button held. A session change ends it: the old
     /// channel is gone and the replacement session never saw the first event. The view model drops the rest once
     /// it has seen the change, and the service refuses it if the connection was replaced before that.
-    func enqueueAction(_ events: [RemoteBrowserInputEvent]) {
+    /// `onUnsent` runs when the action was dropped or refused.
+    func enqueueAction(_ events: [RemoteBrowserInputEvent], onUnsent: (@MainActor (RemoteBrowserViewModel) -> Void)? = nil) {
         guard !events.isEmpty else { return }
         let epoch = targetEpoch
         let tab = activeTabId
@@ -143,6 +154,7 @@ extension RemoteBrowserViewModel {
             guard let self else { return }
             guard self.targetEpoch == epoch, self.hasControlLease, seq > self.lastDispatchedActionSeq else {
                 self.blockedActionCount += 1
+                onUnsent?(self)
                 return
             }
             self.lastDispatchedActionSeq = seq
@@ -156,6 +168,7 @@ extension RemoteBrowserViewModel {
                         surface: self.surface, threadId: self.threadId, tabId: tab, event: event, session: sentOn
                     )
                 } catch {
+                    onUnsent?(self)
                     // A closed or replaced session ends the action: RN sends a click's down and up together on one
                     // connection (BrowserPreviewRouteScreen.tsx:391-410), so nothing more of it may reach a new one.
                     if (error as? RemoteBrowserServiceError)?.isSessionClosed == true { return }

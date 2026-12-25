@@ -12,10 +12,17 @@ extension SecretRequestForm {
 
     func submission(_ kind: SecretFieldKind) -> InboxSecretSubmission {
         switch kind {
-        case .value, .code: InboxSecretSubmission(value: value.trimmingCharacters(in: .whitespacesAndNewlines))
-        case .login: InboxSecretSubmission(username: username, password: value, authenticatorKey: setupKey.isEmpty ? nil : setupKey)
+        // As typed, like the web app: spaces can belong to a secret.
+        case .value: InboxSecretSubmission(value: value)
+        case .code: InboxSecretSubmission(value: value.trimmingCharacters(in: .whitespacesAndNewlines))
+        case .login: InboxSecretSubmission(username: username, password: value, authenticatorKey: typedSetupKey)
         case .card: InboxSecretSubmission(card: card)
         }
+    }
+
+    private var typedSetupKey: String? {
+        let key = setupKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        return key.isEmpty ? nil : key
     }
 
     /// A vault name from the agent's label. A label that is itself a key is never used.

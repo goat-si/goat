@@ -15,6 +15,7 @@ public struct PullRequestEditView: View {
     @State private var hasEdited = false
     @State private var isLoading = false
     @State private var isSaving = false
+    @State private var asksToDiscard = false
     @State private var errorMessage: String?
 
     @State private var activeToken: PullRequestMentionDetector.ActiveToken?
@@ -126,6 +127,7 @@ public struct PullRequestEditView: View {
         }
         .background(palette.sheet.color.ignoresSafeArea())
         .presentationDetents([.fraction(0.75), .large])
+        .goatKeepsUnsavedText(!isUnchanged, asksToDiscard: $asksToDiscard, onDiscard: closeSheet)
         .task(id: params.target.storageKey) { await loadDetailIfNeeded() }
         .task(id: completionLookupKey) { await loadCompletionsIfNeeded() }
     }
@@ -142,7 +144,7 @@ public struct PullRequestEditView: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            Button("Cancel") { closeSheet() }
+            Button("Cancel") { if isUnchanged { closeSheet() } else { asksToDiscard = true } }
                 .font(GoatTokens.Typography.pill)
                 .foregroundStyle(palette.foreground.color)
                 .disabled(isSaving)

@@ -8,6 +8,7 @@ public struct GitCommitSheetView: View {
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
 
     @State private var viewModel: GitCommitViewModel
+    @State private var asksToDiscard = false
     private let loadOnAppear: Bool
 
     public init(thread: GoatThreadRef, client: any GoatCoreClientProtocol) {
@@ -64,9 +65,10 @@ public struct GitCommitSheetView: View {
                 title: GitL10n.commitChanges(locale: effectiveLocale),
                 subtitle: viewModel.localizedBranchSubtitle(locale: effectiveLocale),
                 closeAccessibilityLabel: GitL10n.cancelCommit(locale: effectiveLocale),
-                onClose: closeSheet
+                onClose: { if viewModel.trimmedMessage.isEmpty { closeSheet() } else { asksToDiscard = true } }
             )
         )
+        .goatKeepsUnsavedText(!viewModel.trimmedMessage.isEmpty, asksToDiscard: $asksToDiscard, onDiscard: closeSheet)
         .task {
             if loadOnAppear {
                 await viewModel.load()

@@ -117,12 +117,19 @@ private struct PRMultilineEditorBox: View {
 private struct PRSheetTitleHeader: View {
     @Environment(\.goatPalette) private var palette
     let title: String; let subtitle: String
+    var onCancel: (() -> Void)?
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(GoatTokens.Typography.headerTitle).foregroundStyle(palette.foreground.color)
-            Text(subtitle).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits()
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(GoatTokens.Typography.headerTitle).foregroundStyle(palette.foreground.color)
+                Text(subtitle).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let onCancel {
+                Button(GoatL10n.string(.actionCancel, locale: GoatL10n.activeLocale), action: onCancel)
+                    .font(GoatTokens.Typography.pill).foregroundStyle(palette.foreground.color).goatMinTouchTarget()
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding).padding(.vertical, GoatTokens.Layout.sectionSpacing)
     }
 }
@@ -366,7 +373,7 @@ public struct PullRequestInlineCommentRouteScreenView: View {
 
     @State private var detailLoader = PullRequestRouteDetailLoader()
     @State private var bodyText: String
-    @State private var confirmDelete = false; @State private var completions = PullRequestCompletionState()
+    @State private var confirmDelete = false; @State private var asksToDiscard = false; @State private var completions = PullRequestCompletionState()
 
     public init(params: GoatPullRequestInlineCommentParams, coordinator: PullRequestCoordinatorStore) {
         self.params = params; self.coordinator = coordinator
@@ -379,13 +386,18 @@ public struct PullRequestInlineCommentRouteScreenView: View {
     private var position: ReviewPosition { reviewPosition(from: params) }
     private var isEditing: Bool { params.draftId.map { id in coordinator.draft(for: params.target).comments.contains(where: { $0.id == id }) } ?? false }
     private var isStale: Bool { guard let latest = detail?.entry.headSha, !latest.isEmpty else { return false }; return latest != params.headSha }
+    private var hasUnsavedText: Bool {
+        let saved = coordinator.draft(for: params.target).comments.first { $0.id == params.draftId }?.body
+        return saved.map { $0 != bodyText } ?? !bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
     private var canSave: Bool { !bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isStale && (detail?.capabilities.reviewPermissions.canInlineComment ?? true) }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             PRSheetTitleHeader(
                 title: PRReviewRules.inlineCommentTitle(isEditing: isEditing),
-                subtitle: PRReviewRules.inlineCommentSubtitle(number: params.target.number, position: position)
+                subtitle: PRReviewRules.inlineCommentSubtitle(number: params.target.number, position: position),
+                onCancel: { if hasUnsavedText { asksToDiscard = true } else { closeSheet() } }
             )
             ScrollView {
                 VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
@@ -421,6 +433,7 @@ public struct PullRequestInlineCommentRouteScreenView: View {
                 .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding).padding(.vertical, GoatTokens.Layout.sectionSpacing).background(palette.sheet.color)
         }
         .modifier(PRReviewSheetModifier(isDisabled: false))
+        .goatKeepsUnsavedText(hasUnsavedText, asksToDiscard: $asksToDiscard, onDiscard: closeSheet)
         .confirmationDialog(PRReviewRules.deleteDraftConfirmTitle, isPresented: $confirmDelete, titleVisibility: .visible) {
             Button(PRReviewRules.deleteDraftConfirmAction, role: .destructive) { deleteDraft() }
             Button(PRReviewRules.cancelTitle, role: .cancel) {}

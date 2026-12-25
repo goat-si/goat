@@ -237,7 +237,7 @@ extension UniFFINativeClientBridge: PenMediaProxyBridgeProtocol {
 /// (`/api/media-gen/*`, matching RN `apps/mobile/src/features/media-gen/api.ts`).
 extension LiveGoatCoreClient {
     /// Rust `MAX_HTTP_TIMEOUT_MS` ceiling in `crates/goat2-mobile-transport/src/svc/http_pool.rs:66`.
-    static let mediaStudioGenerateTimeoutMs: UInt64 = 120_000
+    static let mediaStudioGenerateTimeoutMs: UInt64 = 300_000
 
     struct MediaStudioHttpTarget {
         let transportEnvironmentID: String
