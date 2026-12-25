@@ -440,6 +440,26 @@ fn damaged_lines_and_injected_context_stay_out_of_an_older_session() {
 }
 
 #[test]
+fn a_turn_id_named_twice_still_gives_two_runs() {
+    let f = Fixture::new();
+    let mut lines = vec![f.meta(&id(1), json!({}))];
+    lines.extend(Fixture::turn("1", "first", "one"));
+    lines.extend(Fixture::turn("1", "second", "two"));
+    f.write(&id(1), false, &lines);
+    let store = f.store();
+    let report = import_ids(&f, &store, &[id(1)]);
+    assert_eq!((report.imported, report.runs_imported), (1, 2), "{report:?}");
+    let runs: HashSet<String> = events(&store, 1)
+        .into_iter()
+        .filter_map(|e| match e {
+            LogEvent::RunStarted(r) => Some(r.run_id.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(runs.len(), 2, "{runs:?}");
+}
+
+#[test]
 fn the_desktop_apps_projects_and_names_are_used() {
     let f = Fixture::new();
     for n in 1..=3 {

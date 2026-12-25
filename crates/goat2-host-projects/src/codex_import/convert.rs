@@ -6,6 +6,8 @@
 //! that holds a message, because the others repeat it. Raw user messages also hold context Codex
 //! added itself, which is left out.
 
+use std::collections::HashSet;
+
 use goat2_contracts::{
     CreationSource, InputAccepted, InputId, InputMode, InputSource, RunId, RunOutcome, ThreadId,
     TurnItem, TurnItemBody,
@@ -325,6 +327,8 @@ pub struct Converter {
     thread: ThreadId,
     clock: Clock,
     turn: Option<Turn>,
+    /// Turn ids already used by a run of this thread.
+    used: HashSet<String>,
     runs: u32,
     next_item: u32,
     /// The model of the last turn.
@@ -339,6 +343,7 @@ impl Converter {
             thread,
             clock,
             turn: None,
+            used: HashSet::new(),
             runs: 0,
             next_item: 0,
             model: None,
@@ -500,9 +505,10 @@ impl Converter {
             .into_iter()
             .find(Form::has_message)?;
         self.runs += 1;
-        let run_id = RunId::new(match &turn.id {
-            Some(id) => format!("codex-{id}"),
-            None => format!("codex-turn-{}", self.runs),
+        // A run id is used once in a thread, also when a file names one turn id twice.
+        let run_id = RunId::new(match turn.id {
+            Some(id) if self.used.insert(id.clone()) => format!("codex-{id}"),
+            _ => format!("codex-turn-{}", self.runs),
         });
         let start_at = self.clock.at(&[Some(&turn.started_at)]);
         let mut input = None;
