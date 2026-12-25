@@ -262,7 +262,7 @@ const GOAT_LIVE_VISUAL_BOOTSTRAP_SCRIPT = [
 export const GOAT_LIVE_VISUAL_BOOTSTRAP_HTML = `<style id="goat-theme">${DEFAULT_THEME_VARS_CSS}</style><style id="goat-live-visual-kit">${GOAT_LIVE_VISUAL_KIT_CSS}</style><script>${GOAT_LIVE_VISUAL_BOOTSTRAP_SCRIPT}</script>`;
 
 /**
- * Builds the 1-time opaque-origin `srcdoc` HTML shell exclusively for live visuals (`LiveVisualFrame` / `LiveDialogDocument`).
+ * Builds the 1-time opaque-origin `srcdoc` HTML shell exclusively for live visuals (the dialogs' fallback, "Save as artifact", the built shell file).
  * Never used for static `html.render` documents.
  */
 export function buildLiveVisualShellHtml(

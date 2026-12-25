@@ -44,11 +44,12 @@ Observed in Chromium 160.0.8195.19 with a loopback UDP listener as the STUN serv
 6. **The script text is not first-frame code.** The guard adds 1,369 B gzip, and `goat2` was 252 B under one first-frame budget. The text now has an entry point of its
    own (`@goat2/client/sandbox-lockdown`), and the shell document builder is in `liveVisualShellDocument.ts`, loaded by the dialogs and "Save as artifact". The first
    frame is 1,070 B smaller than `goat2` alone. The inline visual always loads the shell by URL now. Its `srcdoc` fallback was for `file:` and `about:` pages, which
-   neither the web nor the desktop app has, and the page's own CSP blocks the script in it.
+   neither the web nor the desktop app has, and the page's own CSP blocks the script in it. The dialogs keep theirs: they load on demand, so it costs nothing.
 7. **Rejected:** Trusted Types (does not cover parsed markup, breaks pages without a default policy), nonces (inline handlers in a child still run).
 
 What authors can notice: a `srcdoc` iframe disappears without a placeholder. A script that runs while the page is parsed sees `shadowRoot === null` for declarative roots,
-which attach when parsing ends. `stream*HTML` methods throw. Written templates show `shadowrootmode=x` in `outerHTML` and in script strings, and a last\nwrite that ends in `<` loses it. `clonable` is ignored, and a declarative root loses
+which attach when parsing ends. `stream*HTML` methods throw. Written templates show `shadowrootmode=x` in `outerHTML` and in script strings.
+A write that ends in `<` loses it when it is the last one or is nested in another write. `clonable` is ignored, and a declarative root loses
 `shadowrootclonable` and its slot assignment. A visible code sample that spells the attribute shows `shadowrootmodx`, and a local image path that contains
 the word is not found. A browser without `attachShadow` or `MutationObserver` gets no guard.
 
@@ -63,7 +64,9 @@ the word is not found. A browser without `attachShadow` or `MutationObserver` ge
   the P3s are fixed, except the image path, which is listed above.
 - Code review round 2: 1 P0 and 3 P3. The nested write was closed. A hosted artifact that ends inside `<template` could still be finished by a later write (decision 5).
   One P3 is fixed (held text no longer reaches a nested write), two are listed above.
-- Code review round 3, on that fix and the split of decision 6: ROUND3_PLACEHOLDER
+- Code review round 3, on that fix and the split of decision 6: PASS, 0 P0 and 0 P1. 45 page endings with both triggers gave 0 packets, and 63 rows
+  leaked in the control without the page end. Of 4 P3, the web comments and this file are fixed, the dialogs' fallback stays (decision 6), and the comment in the
+  Android copy waits for its own change (open gap 2).
 - No separate architect consultation was run. The lane named two reviews, the plan audit and the code review.
 
 ## Verification proofs
@@ -77,7 +80,8 @@ control must receive packets.
 | Live visual | 28 | 4 or 8 | 0 |
 
 "Before" used the production files of the base commit with the final test files: 11 of 29 tests fail (7 packet tests, 4 method tests) and no vector is silent. After: 29 of 29 pass.
-On the first commit of this branch the five nested `document.write` vectors sent packets, so they catch the bug the review found.\nOn the second commit all ten vectors for a page that ends inside a tag did, on the hosted surface only.
+On the first commit of this branch the five nested `document.write` vectors sent packets, so they catch the bug the review found.
+On the second commit all ten vectors for a page that ends inside a tag did, on the hosted surface only.
 The host pages in this test are put together from the same files Rust includes. Rust tests pin where `prepare()` and `serve()` put them.
 
 One-off check with pages written by the real `prepare()` and served with `HTML_CSP` in two parts: 0 packets for a parsed frame, a closed declarative root in a

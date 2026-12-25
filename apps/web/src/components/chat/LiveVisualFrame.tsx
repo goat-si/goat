@@ -1,7 +1,7 @@
 import { useWindowFileDragActive } from "../../hooks/useWindowFileDragActive";
 import { useLatestRef } from "../../lib/useLatest.ts";
 import { useWebT } from "../../i18n/index.ts";
-// Part 12 Visualize: 1-time opaque-origin srcdoc streaming widget frame for Web / Desktop.
+// Part 12 Visualize: 1-time opaque-origin streaming widget frame (shell loaded by URL) for Web / Desktop.
 // Streams incremental HTML fragments over a prototype-hardened MessageChannel at 120ms throttle,
 // reveals on goat/ready (>=32px), grows monotonically in 72px steps (250ms debounce) with final
 // exact snap on isFinal, enforces MAX_ACTIVE_WEB_WIDGETS=4 via widgetViewportLru, passes file drags
@@ -101,6 +101,12 @@ interface VisualRuntimeError {
   readonly kind: GoatVizErrorKind;
   readonly message: string;
   readonly line?: number | undefined;
+}
+
+/** "Save as artifact": the document builder loads on demand. Outside the component, where React Compiler accepts import(). */
+async function loadLiveVisualArtifactHtml(html: string, title: string, theme: ReturnType<typeof useHtmlRenderTheme>): Promise<string> {
+  const { buildLiveVisualArtifactHtml } = await import("./liveVisualArtifact");
+  return buildLiveVisualArtifactHtml(html, title, theme);
 }
 
 export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFrameProps) {
@@ -519,7 +525,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
                   threadRef={props.threadRef}
                   sourceKey={props.id}
                   title={displayTitle}
-                  load={async () => (await import("./liveVisualArtifact")).buildLiveVisualArtifactHtml(props.html, displayTitle, theme)}
+                  load={() => loadLiveVisualArtifactHtml(props.html, displayTitle, theme)}
                 />
               ) : null}
               <LiveVisualExpandButton onExpand={() => setExpanded(true)} />
