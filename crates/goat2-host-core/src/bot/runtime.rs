@@ -28,6 +28,10 @@ use crate::api::{
 use crate::core::{ChildOutcome, Host};
 use crate::engine::EngineInput;
 
+/// Prefix of the key a bot's result comes back to the asking thread under. The thread takes each such key once, also after
+/// a restart.
+pub const EXCHANGE_RETURN_KEY: &str = "exchange-return:";
+
 /// Builds one host's bot runtime (`HostOptions.bot_runtime`): every `Host::open` gets its own.
 pub type BotRuntimeFactory = fn() -> Arc<dyn BotRuntime>;
 

@@ -608,7 +608,10 @@ impl Actor {
                     let automatic = input.client_request_id.starts_with("pr-watch:");
                     let is_progress_wake =
                         input.client_request_id.starts_with("pr-watch:progress:");
-                    let prior = if automatic {
+                    let once = automatic
+                        || (input.client_request_id)
+                            .starts_with(crate::bot::runtime::EXCHANGE_RETURN_KEY);
+                    let prior = if once {
                         self.prior_wake(&input.client_request_id).await
                     } else {
                         Ok(None)

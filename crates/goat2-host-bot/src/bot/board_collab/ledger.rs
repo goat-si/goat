@@ -35,6 +35,28 @@ impl Visibility {
     }
 }
 
+/// Where the result of a request stands on its way back to the bot that asked.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Return {
+    /// The request is not settled.
+    #[default]
+    Open,
+    /// Settled, and the asker does not have the result yet.
+    Owed,
+    /// `run` read it. It counts as read once that run has ended, because a stop would take the text with the run.
+    Read {
+        run: RunId,
+    },
+    Done,
+}
+
+impl Return {
+    fn is_open(&self) -> bool {
+        *self == Self::Open
+    }
+}
+
 /// One hand-off from one bot to another.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,6 +87,16 @@ pub struct Hop {
     /// The run of the target that took it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken_by: Option<RunId>,
+    /// The thread that sent it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_thread: Option<ThreadId>,
+    #[serde(default)]
+    pub sent_at_ms: i64,
+    /// A message back to the thread that asked. It is no request of its own and gets no result.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answers: bool,
+    #[serde(default, skip_serializing_if = "Return::is_open")]
+    pub ret: Return,
 }
 
 /// One collaboration between bots.
@@ -220,6 +252,7 @@ pub struct HopRequest<'a> {
     /// Internal for board work. It also decides the flow this hand-off starts when it stands in none.
     pub visibility: Visibility,
     pub from_run: Option<&'a RunId>,
+    pub from_thread: Option<&'a ThreadId>,
     pub from_external: bool,
     pub to_external: bool,
     pub now_ms: i64,
@@ -341,6 +374,105 @@ impl Ledger {
             .unwrap_or(0)
     }
 
+    /// The request `delivery` of a conversation.
+    pub fn request(&self, delivery: &str) -> Option<(&Flow, &Hop)> {
+        let flow = (self.flows.iter())
+            .find(|f| !f.visibility.is_internal() && f.hop(delivery).is_some())?;
+        let hop = flow.hop(delivery)?;
+        (!hop.carried && !hop.answers).then_some((flow, hop))
+    }
+
+    /// The requests of conversations whose result did not reach the asker, sent to `thread` (none: to any).
+    pub fn unreturned(&self, thread: Option<&ThreadId>) -> Vec<String> {
+        (self.flows.iter().filter(|f| !f.visibility.is_internal()))
+            .flat_map(|f| &f.hops)
+            .filter(|h| !h.carried && !h.answers && h.from_thread.is_some())
+            .filter(|h| matches!(h.ret, Return::Open | Return::Owed))
+            .filter(|h| thread.is_none_or(|t| &h.to_thread == t))
+            .map(|h| h.delivery.clone())
+            .collect()
+    }
+
+    /// The results read by a run that has not ended: the request, the thread that asked and that run.
+    pub fn read_by_runs(&self) -> Vec<(String, ThreadId, RunId)> {
+        (self.flows.iter().flat_map(|f| &f.hops))
+            .filter_map(|h| match &h.ret {
+                Return::Read { run } => {
+                    Some((h.delivery.clone(), h.from_thread.clone()?, run.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn set_return(&mut self, delivery: &str, ret: Return) -> bool {
+        let found = (self.flows.iter_mut().flat_map(|f| f.hops.iter_mut()))
+            .find(|h| h.delivery == delivery && !h.carried);
+        found.is_some_and(|h| std::mem::replace(&mut h.ret, ret.clone()) != ret)
+    }
+
+    /// `run` ended: what it read is read.
+    pub fn read_for_good(&mut self, run: &RunId) -> bool {
+        let mut changed = false;
+        for hop in self.flows.iter_mut().flat_map(|f| f.hops.iter_mut()) {
+            if matches!(&hop.ret, Return::Read { run: by } if by == run) {
+                hop.ret = Return::Done;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// The result of `delivery` goes back as the input `key`. The run that takes it stands where the asker stood, at the
+    /// hop of the request. False when the result is not owed (any more).
+    pub fn owe(&mut self, flow: &str, delivery: &str, key: &str) -> bool {
+        let Some(flow) = self.flows.iter_mut().find(|f| f.id == flow) else {
+            return false;
+        };
+        let Some(at) = (flow.hops.iter()).position(|h| h.delivery == delivery) else {
+            return false;
+        };
+        if !matches!(flow.hops[at].ret, Return::Open | Return::Owed) {
+            return false;
+        }
+        let Some(asker) = flow.hops[at].from_thread.clone() else {
+            return false;
+        };
+        flow.hops[at].ret = Return::Owed;
+        if flow.hop(key).is_none() {
+            let request = &flow.hops[at];
+            let back = Hop {
+                delivery: key.to_owned(),
+                to: request.from.clone(),
+                to_thread: asker,
+                input: None,
+                taken: false,
+                carried: true,
+                from_run: None,
+                taken_by: None,
+                from_thread: None,
+                ret: Return::Open,
+                ..request.clone()
+            };
+            flow.hops.push(back);
+        }
+        true
+    }
+
+    /// The engine did not take `inputs` into `run`: they wait again.
+    pub fn untake(&mut self, inputs: &[InputId], run: &RunId) -> bool {
+        let mut changed = false;
+        for hop in self.flows.iter_mut().flat_map(|f| f.hops.iter_mut()) {
+            if hop.taken_by.as_ref() == Some(run)
+                && hop.input.as_ref().is_some_and(|i| inputs.contains(i))
+            {
+                (hop.taken, hop.taken_by) = (false, None);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// `run` is the one that took `inputs`.
     pub fn taken_by(&mut self, inputs: &[InputId], run: &RunId) -> bool {
         let mut changed = false;
@@ -387,6 +519,10 @@ impl Ledger {
                     carried: false,
                     from_run: None,
                     taken_by: None,
+                    from_thread: None,
+                    sent_at_ms: now_ms,
+                    answers: false,
+                    ret: Return::Open,
                 }],
                 updated_at_ms: now_ms,
             });
@@ -434,6 +570,9 @@ impl Ledger {
         }) {
             return Err(Refusal::Crossed { with: r.to.clone() });
         }
+        let back = (parent.as_deref().and_then(|d| flow.hop(d))).is_some_and(|h| {
+            !h.answers && !h.carried && h.from_thread.as_ref() == Some(r.to_thread)
+        });
         flow.external |= r.from_external || r.to_external;
         flow.updated_at_ms = r.now_ms;
         flow.hops.push(Hop {
@@ -448,6 +587,10 @@ impl Ledger {
             carried: false,
             from_run: r.from_run.cloned(),
             taken_by: None,
+            from_thread: r.from_thread.cloned(),
+            sent_at_ms: r.now_ms,
+            answers: back,
+            ret: Return::Open,
         });
         Ok(Admitted {
             flow: flow.id.clone(),
@@ -584,6 +727,10 @@ impl Ledger {
             carried: true,
             from_run: None,
             taken_by: None,
+            from_thread: None,
+            sent_at_ms: now_ms,
+            answers: false,
+            ret: Return::Open,
         });
         true
     }

@@ -38,7 +38,10 @@ use super::guards::reply_sink::{self, ExecutionOrigin, ReplySink};
 use crate::core::Host;
 
 mod ledger;
+mod returns;
 pub use ledger::*;
+pub(crate) use returns::recheck;
+pub use returns::{Awaited, expect_reply};
 
 /// The host's flows and where its runs stand in them. Runs live in memory: a run does not
 /// outlive its process.
@@ -55,6 +58,8 @@ pub struct Flows {
     reports: std::collections::HashSet<InputId>,
     /// The run that wrote each recent bot post and where it stood then ([note_post]).
     posts: std::collections::VecDeque<PostedBy>,
+    /// Requests whose sending run waits for the result ([returns::Awaited]).
+    waiting: std::collections::HashSet<String>,
 }
 
 /// Who wrote a bot's board post: its board, request key and thread, the run, and the run's standing
@@ -399,6 +404,7 @@ fn prepare_from(
             false => Visibility::Internal,
         },
         from_run: Some(from_run),
+        from_thread: Some(from_thread),
         from_external: crate::bot::capabilities::is_external_boundary(host, from_thread),
         to_external: crate::bot::capabilities::is_external_boundary(host, to_thread),
         now_ms: chrono::Utc::now().timestamp_millis(),
@@ -578,6 +584,7 @@ pub(crate) fn start(host: &Host) {
             reply_sink::unmark_request(host, &thread, &delivery);
         }
     }
+    returns::start(host);
 }
 
 /// Hook (lines appended to a thread): a hand-off's input was accepted; an internal run started a
@@ -725,9 +732,18 @@ pub(crate) fn bound(host: &Host, run: &RunId, inputs: &[InputId]) {
     }
 }
 
+/// Hook (the engine declined a steer): its hand-offs are on their way again. The run keeps its place, so its count never
+/// drops.
+pub(crate) fn unbound(host: &Host, run: &RunId, inputs: &[InputId]) {
+    with_flows(host, |f| (f.ledger.untake(inputs, run), ()));
+}
+
 /// Hook (a run ended): it stands nowhere any more.
 pub(crate) fn run_ended(host: &Host, run: &RunId) {
-    with_flows(host, |f| (false, f.runs.remove(run)));
+    with_flows(host, |f| {
+        f.runs.remove(run);
+        (f.ledger.read_for_good(run), ())
+    });
 }
 
 /// Where `run` stands in a flow, if it does.

@@ -97,8 +97,20 @@ impl McpSurface {
                 args.host = Some(resolved.clone());
             }
             let timeout_ms = args.wait_timeout_ms.take();
+            // Another bot's result goes to this wait and not to a wake: said before the send, under its key.
+            let awaited = if host.is_none() {
+                let id = args.client_request_id.get_or_insert_with(|| new_id("call"));
+                let key = format!("mcp:{}:send:{id}", caller.thread_id);
+                goat2_host_bot::bot::board_collab::expect_reply(self, &key, &caller.run_id)
+            } else {
+                None
+            };
             let sent = Box::pin(self.thread_send(caller, args)).await;
-            return self.attach_reply(caller, host, timeout_ms, sent).await;
+            let mut answer = self.attach_reply(caller, host, timeout_ms, sent).await;
+            if let (Some(awaited), SurfaceResult::Ok { value, .. }) = (awaited, &mut answer) {
+                *value = awaited.hand_over(value.take());
+            }
+            return answer;
         }
         if args.wait_timeout_ms.is_some() {
             return err(

@@ -250,6 +250,7 @@ pub(crate) fn inputs_bound(host: &Host, run: &RunId, inputs: &[InputId]) {
 
 /// Hook (a steer the engine declined): the input is queued again, its guard goes on.
 pub(crate) fn inputs_unbound(host: &Host, run: &RunId, inputs: &[InputId]) {
+    board_collab::unbound(host, run, inputs);
     guards::unbind(host, run, inputs);
 }
 
@@ -679,6 +680,7 @@ pub(crate) fn run_finished(
             if silent { "" } else { last_answer },
         );
     }
+    board_collab::recheck(host, thread);
 }
 
 #[cfg(test)]
