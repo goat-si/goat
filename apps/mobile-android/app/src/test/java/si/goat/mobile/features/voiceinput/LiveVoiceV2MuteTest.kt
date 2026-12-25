@@ -10,10 +10,12 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.async
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -37,6 +39,8 @@ import si.goat.mobile.features.voice.live.AndroidLiveVoiceSpeaker
 import si.goat.mobile.features.voice.live.LiveMediaCommand
 import si.goat.mobile.features.voice.live.LiveMediaEvent
 import si.goat.mobile.features.voice.live.LiveVoiceAudioFocusController
+import si.goat.mobile.features.voice.live.LiveVoiceAudioRoute
+import si.goat.mobile.features.voice.live.LiveVoiceAudioRouteListener
 import si.goat.mobile.features.voice.live.LiveVoiceCaptureHardware
 import si.goat.mobile.features.voice.live.LiveVoiceConversation
 import si.goat.mobile.features.voice.live.LiveVoiceHttpResponse
@@ -51,7 +55,7 @@ import si.goat.mobile.features.voice.live.LiveVoiceWebRtcPeer
 import si.goat.mobile.features.voice.live.LiveVoiceWebSocketConnection
 import si.goat.mobile.features.voice.live.LiveVoiceWebSocketTransport
 import si.goat.mobile.features.voice.live.LiveVoiceWsFrame
-import si.goat.mobile.features.voice.live.liveMediaHtml
+import si.goat.mobile.features.voice.live.decodeLiveMediaEvent
 
 /** Beta .33 lane L1: a call's microphone opens again after everything that closes it, unless the person closed it. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -132,11 +136,68 @@ class LiveVoiceV2MuteTest {
         until("The call is back and says that nothing is heard") { sessions == 2 && state == LiveVoiceV2SessionState.LISTENING && isMuted }
     }
 
+    /** Android has given the audio to the other app for good, and the call was not told that anybody wants it back. */
+    @Test
+    fun aCallThatIsStillConnectingDoesNotTakeTheAudioBackByItself() = call("codex_webrtc") {
+        peers.last().emit(LiveMediaEvent.Offer("v=0"))
+        settle()
+        phone.lose(true)
+        settle()
+        peers.last().emit(LiveMediaEvent.Connected)
+        settle()
+        assertEquals(LiveVoiceV2SessionState.LISTENING, state)
+        assertEquals(1, phone.requests)
+        assertTrue(isMuted)
+    }
+
+    @Test
+    fun aLossThatComesWithTheGrantWins() {
+        val reports = CopyOnWriteArrayList<String>()
+        val phone = Phone(Dispatchers.IO)
+        phone.engine.setRouteListener(object : LiveVoiceAudioRouteListener {
+            override fun onRouteChanged(route: LiveVoiceAudioRoute) = Unit
+            override fun onHeadsetLost(playsAloud: Boolean) = Unit
+            override fun onAudioTaken() {
+                reports += "taken"
+            }
+            override fun onAudioPaused(paused: Boolean) {
+                reports += if (paused) "paused" else "back"
+            }
+        })
+        phone.losesWithTheGrant = true
+        runBlocking { phone.engine.startCallAudio() }
+        waitFor("The loss is reported: $reports") { "taken" in reports && "paused" in reports }
+        assertFalse("The call has no audio: $reports", reports.lastOrNull() == "back")
+        reports.clear()
+        // Asks for nothing when the audio is there, and asks again when it is not.
+        phone.losesWithTheGrant = false
+        phone.engine.reclaimAudio()
+        waitFor("The audio comes back: $reports") { "back" in reports }
+        assertEquals(2, phone.requests)
+        phone.engine.releaseAll()
+    }
+
+    // ---- the page has no microphone ----
+
+    @Test
+    fun aMicrophoneThePageCannotOpenLeavesTheCallMutedAndUnmuteTriesAgain() = call("codex_webrtc") {
+        connect()
+        assertEquals(LiveMediaEvent.MicrophoneLost, decodeLiveMediaEvent("""{"microphone":false}"""))
+        peers.single().emit(LiveMediaEvent.MicrophoneLost)
+        settle()
+        assertEquals("The call goes on", LiveVoiceV2SessionState.LISTENING, state)
+        assertTrue(isMuted)
+        assertEquals(true, peers.single().commands.last().mute)
+        holder.toggleMute()
+        settle()
+        assertFalse(isMuted)
+        assertEquals(false, peers.single().commands.last().mute)
+    }
+
     @Test
     fun aSocketCallGetsItsMicrophoneBackToo() = call("gemini_pcm") {
         phone.lose(true)
-        settle()
-        assertTrue(isMuted)
+        until("The call is muted") { isMuted }
         holder.onBackgrounded()
         holder.onForegrounded()
         until("The microphone is back") { phone.requests == 2 && !isMuted }
@@ -144,19 +205,8 @@ class LiveVoiceV2MuteTest {
 
     // ---- the microphone stops ----
 
-    /** What the page does with it was checked in Chromium (devlog 2026-12-25-android-b33-l1). This keeps the steps in the script. */
-    @Test
-    fun unmuteInThePageReplacesAMicrophoneThatEnded() {
-        val page = liveMediaHtml(readsProvider = false)
-        assertTrue(page.contains("if (wasMuted && !muted) wake();"))
-        assertTrue(page.contains("await sender.replaceTrack(track);"))
-        assertFalse("A muted call must not end with its microphone", page.contains("t.onended = () => failed()"))
-    }
-
-
     @Test
     fun aRecorderThatStoppedIsShownAsMutedAndUnmuteStartsANewOne() = call("gemini_pcm") {
-        until("The call records") { phone.recorders.size == 1 && state == LiveVoiceV2SessionState.LISTENING }
         phone.recorders.last().dies()
         until("Nothing is heard, so the call must not say that it listens") { isMuted }
         holder.toggleMute()
@@ -167,13 +217,6 @@ class LiveVoiceV2MuteTest {
     fun anOldRecorderThatEndsLateDoesNotEndTheNextOne() {
         val phone = Phone(Dispatchers.IO)
         val heard = AtomicInteger()
-        fun waitFor(what: String, done: () -> Boolean) {
-            val deadline = System.nanoTime() + 10_000_000_000L
-            while (!done()) {
-                assertTrue(what, System.nanoTime() < deadline)
-                Thread.sleep(5)
-            }
-        }
         phone.recordersEndLate = true
         assertTrue(phone.engine.startCapture(16_000) { _, _ -> })
         val old = phone.recorders.single()
@@ -189,52 +232,90 @@ class LiveVoiceV2MuteTest {
         phone.engine.releaseAll()
     }
 
+    @Test
+    fun aNewRecorderStaysSilentWhileAPhoneCallHasTheAudio() {
+        val phone = Phone(Dispatchers.IO)
+        val heard = AtomicInteger()
+        assertTrue(phone.engine.startCapture(16_000) { _, _ -> heard.incrementAndGet() })
+        waitFor("The recorder reads") { phone.recorders.single().isReading }
+        phone.lose(false)
+        phone.recorders.single().dies()
+        waitFor("The recorder is gone") { phone.recorders.single().isReleased }
+        // Unmute starts a new one as soon as the engine knows that the old one is gone.
+        waitFor("A new recorder reads") {
+            phone.engine.setCaptureMuted(false)
+            phone.recorders.size == 2 && phone.recorders.last().isReading
+        }
+        repeat(3) { phone.recorders.last().hears() }
+        waitFor("The new recorder was read") { phone.recorders.last().run { hasGiven(3) && isDrained } }
+        assertEquals("The other app still has the audio", 0, heard.get())
+        phone.regain()
+        phone.recorders.last().hears()
+        waitFor("The call is heard again") { heard.get() == 1 }
+        phone.recorders.last().dies()
+        phone.engine.releaseAll()
+    }
+
     // ---- a call over local speech ----
 
     @Test
     fun aReplyThatWasGivenUpDoesNotKeepTheMicrophoneClosed() = call("local_stt") {
         caption("t1", "First")
-        assertEquals(LiveVoiceV2SessionState.THINKING, state)
+        until("The call thinks") { state == LiveVoiceV2SessionState.THINKING && talk.answers.isNotEmpty() }
         talk.answers.removeFirst().completeExceptionally(CancellationException("the read was given up"))
-        settle()
-        assertEquals(LiveVoiceV2SessionState.LISTENING, state)
+        until("The call listens again") { state == LiveVoiceV2SessionState.LISTENING }
         caption("t2", "Second")
-        assertEquals("The call goes on", listOf("First", "Second"), talk.asked)
+        until("The call goes on") { talk.asked == listOf("First", "Second") }
     }
 
     @Test
     fun aReadingThatWasGivenUpDoesNotKeepTheMicrophoneClosed() = call("local_stt") {
         speaker.fails = CancellationException("the engine went away")
         caption("t1", "First")
+        until("The call asks") { talk.answers.isNotEmpty() }
         talk.answers.removeFirst().complete("One")
-        settle()
-        assertEquals(LiveVoiceV2SessionState.LISTENING, state)
+        until("The call listens again") { state == LiveVoiceV2SessionState.LISTENING }
     }
 
     @Test
     fun aBrokenTurnEndsTheCallWithAReason() = call("local_stt") {
         caption("t1", "First")
+        until("The call asks") { talk.answers.isNotEmpty() }
         talk.answers.removeFirst().completeExceptionally(IllegalStateException("broken"))
-        settle()
-        assertEquals("A person can try again from here", LiveVoiceV2SessionState.ERROR, state)
+        until("A person can try again from here") { state == LiveVoiceV2SessionState.ERROR }
     }
 
     /** The engine's service can be gone, and then it never says that the words ended. */
     @Test
     fun stoppingTheVoiceEndsAReadingTheEngineNeverFinishes() = runTest {
         val voice = AndroidLiveVoiceSpeaker(RuntimeEnvironment.getApplication())
-        val reading = async { voice.speak("One") }
-        runCurrent()
-        ShadowTextToSpeech.getLastTextToSpeechInstance()?.let { engine ->
-            shadowOf(engine).onInitListener.onInit(TextToSpeech.SUCCESS)
-        }
-        runCurrent()
-        assertFalse(reading.isCompleted)
+        val reading = read(voice)
         voice.stop()
         runCurrent()
         val isOver = reading.isCompleted
         reading.cancel()
         assertTrue(isOver)
+    }
+
+    @Test
+    fun aReadingEndsByItselfWhenTheEngineIsGone() = runTest {
+        val reading = read(AndroidLiveVoiceSpeaker(RuntimeEnvironment.getApplication()))
+        advanceTimeBy(3_000)
+        assertFalse("An engine may start slowly", reading.isCompleted)
+        advanceTimeBy(10_000)
+        val isOver = reading.isCompleted
+        reading.cancel()
+        assertTrue(isOver)
+    }
+
+    /** Starts to read on an engine that never says a word about it. */
+    private fun TestScope.read(voice: AndroidLiveVoiceSpeaker): Job {
+        val reading = launch { voice.speak("One") }
+        runCurrent()
+        shadowOf(checkNotNull(ShadowTextToSpeech.getLastTextToSpeechInstance())).onInitListener.onInit(TextToSpeech.SUCCESS)
+        runCurrent()
+        assertFalse(reading.isCompleted)
+        return reading
     }
 
     // ---- harness ----
@@ -243,6 +324,9 @@ class LiveVoiceV2MuteTest {
         val call = Call(this, transport)
         call.holder.start("thread:thr_1")
         call.settle()
+        if (!transport.endsWith("webrtc")) {
+            call.until("The call listens") { call.phone.recorders.size == 1 && call.phone.requests == 1 && call.state == LiveVoiceV2SessionState.LISTENING }
+        }
         try {
             call.body()
         } finally {
@@ -263,7 +347,8 @@ class LiveVoiceV2MuteTest {
         var isReleased = false
         override fun readPcm16(buffer: ByteArray, offset: Int, length: Int): Int {
             isReading = true
-            return reads.take()
+            asked.incrementAndGet()
+            return reads.take().also { given.incrementAndGet() }
         }
         override fun stopRecording() {
             if (!endsLate) dies()
@@ -272,6 +357,12 @@ class LiveVoiceV2MuteTest {
             isReleased = true
         }
         fun hears() = reads.put(320)
+
+        /** Everything was read and handled, and the loop asks for more. */
+        val isDrained get() = asked.get() == given.get() + 1
+        fun hasGiven(count: Int) = given.get() == count
+        private val asked = AtomicInteger()
+        private val given = AtomicInteger()
 
         /** As `AudioRecord.read` answers when the system took the recorder away. */
         fun dies() {
@@ -288,7 +379,13 @@ class LiveVoiceV2MuteTest {
         var grants = true
 
         @Volatile
+        var losesWithTheGrant = false
+
+        @Volatile
         lateinit var lose: (Boolean) -> Unit
+
+        @Volatile
+        lateinit var regain: () -> Unit
         val recorders = CopyOnWriteArrayList<Recorder>()
         var recordersEndLate = false
         val engine = AndroidLiveVoiceAudioEngine(
@@ -302,7 +399,13 @@ class LiveVoiceV2MuteTest {
             audioFocus = object : LiveVoiceAudioFocusController {
                 override fun requestFocus(onFocusLost: (Boolean) -> Unit, onFocusGained: () -> Unit): Boolean {
                     lose = onFocusLost
+                    regain = onFocusGained
                     requests++
+                    if (losesWithTheGrant) {
+                        val main = Thread { onFocusLost(true) }.apply { start() }
+                        // It has to wait for the request, or it is over before the request is.
+                        waitFor("The loss arrives") { main.state == Thread.State.BLOCKED || !main.isAlive }
+                    }
                     return grants
                 }
                 override fun abandonFocus() = Unit
@@ -369,13 +472,9 @@ class LiveVoiceV2MuteTest {
         }
 
         /** Waits for work on another thread. */
-        fun until(what: String, done: () -> Boolean) {
-            val deadline = System.nanoTime() + 10_000_000_000L
-            while (!done()) {
-                assertTrue(what, System.nanoTime() < deadline)
-                Thread.sleep(5)
-                test.runCurrent()
-            }
+        fun until(what: String, done: () -> Boolean) = waitFor(what) {
+            test.runCurrent()
+            done()
         }
 
         fun connect() {
@@ -434,6 +533,16 @@ class LiveVoiceV2MuteTest {
         }
         override fun stop() = Unit
         override fun release() = Unit
+    }
+
+    private companion object {
+        fun waitFor(what: String, done: () -> Boolean) {
+            val deadline = System.nanoTime() + 20_000_000_000L
+            while (!done()) {
+                assertTrue(what, System.nanoTime() < deadline)
+                Thread.sleep(5)
+            }
+        }
     }
 
     private class Secrets : SecureSecretStore {

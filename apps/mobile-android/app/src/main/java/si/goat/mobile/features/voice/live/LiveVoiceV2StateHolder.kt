@@ -60,7 +60,7 @@ class LiveVoiceV2StateHolder internal constructor(
 
             override fun onAudioPaused(paused: Boolean) {
                 isAudioPaused = paused
-                if (!paused && isTaken()) return changeMute { it.copy(isMuted = false) }
+                if (!paused && isTaken()) return changeMute(::giveBack)
                 // Only the page changes. Telling the engine to unmute would take the audio back from the other app at once.
                 synchronized(stateLock) { syncRtcSoundLocked() }
             }
@@ -161,6 +161,9 @@ class LiveVoiceV2StateHolder internal constructor(
 
     /** The call is muted, but not by the person. */
     private fun isTaken(): Boolean = _state.value.run { isMuted && !isMutedByPerson }
+
+    /** Opens what the person did not close. They, or a lost headset, may have closed it a moment ago. */
+    private fun giveBack(now: LiveVoiceV2UiSnapshot) = now.copy(isMuted = now.isMutedByPerson)
 
     private fun changeMute(change: (LiveVoiceV2UiSnapshot) -> LiveVoiceV2UiSnapshot) {
         _state.update { change(it).run { if (isMuted) copy(inputLevel = 0f) else this } }
@@ -277,7 +280,7 @@ class LiveVoiceV2StateHolder internal constructor(
         if (!isInBackground) return
         isInBackground = false
         // The person may be back from an app that took the audio. A refusal mutes the call again.
-        if (isTaken()) changeMute { it.copy(isMuted = false) } else applySound()
+        if (isTaken()) changeMute(::giveBack) else applySound()
         audioBridge.reclaimAudio()
         val waiting = synchronized(stateLock) {
             returnsWithApp?.also {
@@ -543,8 +546,9 @@ class LiveVoiceV2StateHolder internal constructor(
             LiveMediaEvent.Connected -> {
                 onConnected()
                 // The WebView picks an output of its own when its sound starts.
-                scope.launch { audioBridge.startCallAudio() }
+                scope.launch { audioBridge.routeCallAudio() }
             }
+            LiveMediaEvent.MicrophoneLost -> changeMute { it.copy(isMuted = true) }
             LiveMediaEvent.ChannelOpen -> provider?.onOpen()
             is LiveMediaEvent.Provider -> provider?.onMessage(event.json)
             is LiveMediaEvent.Failed -> lastStartParams?.let { onMediaLost(event.code, it, currentAttempt) }

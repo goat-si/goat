@@ -60,6 +60,9 @@ internal sealed interface LiveMediaEvent {
     data object Connected : LiveMediaEvent
     data class Level(val rms: Float) : LiveMediaEvent
 
+    /** The page has no working microphone now, and the call goes on. Unmute tries again. */
+    data object MicrophoneLost : LiveMediaEvent
+
     /** This phone's WebView has no WebRTC. Nothing was opened yet, so another transport may be used. */
     data object Unsupported : LiveMediaEvent
     data class Failed(val code: LiveV2ErrorCode = LiveV2ErrorCode.DISCONNECTED) : LiveMediaEvent
@@ -86,6 +89,7 @@ internal fun decodeLiveMediaEvent(raw: String?): LiveMediaEvent? {
             ?.takeIf { it.isNotBlank() && withinCodePoints(it, LIVE_V2_MAX_SDP) }
             ?.let(LiveMediaEvent::Offer)
         m.opt("connected") == true -> LiveMediaEvent.Connected
+        m.opt("microphone") == false -> LiveMediaEvent.MicrophoneLost
         m.opt("channel") == true -> LiveMediaEvent.ChannelOpen
         m.has("provider") -> m.optStringOrNull("provider")?.let(LiveMediaEvent::Provider)
         m.has("rms") -> (m.opt("rms") as? Number)?.toFloat()?.takeIf(Float::isFinite)
@@ -148,16 +152,24 @@ function own(track) {
   track.enabled = !muted;
   track.onended = lost;
 }
+const isLive = () => stream.getAudioTracks().some(t => t.readyState === 'live');
 // The phone ended the microphone. A muted call opens a new one with Unmute, an open call at once, but only one time.
 function lost() {
-  if (stopped || muted) return;
-  if (renewed) return failed();
+  if (stopped || muted || renewing) return;
+  if (renewed) return silent();
   renewed = true;
   renew();
 }
+// The call goes on without a microphone and says so.
+function silent() {
+  muted = true;
+  apply();
+  notify({microphone:false});
+}
 async function renew() {
-  if (stopped || renewing || !sender || stream.getAudioTracks().some(t => t.readyState === 'live')) return;
+  if (stopped || renewing || !sender || isLive()) return;
   renewing = true;
+  let isRefused = false;
   try {
     const opened = await openMicrophone();
     if (stopped) return opened.getTracks().forEach(t => t.stop());
@@ -166,11 +178,12 @@ async function renew() {
     own(track);
     await sender.replaceTrack(track);
     if (!stopped) listen();
-  } catch (e) {
-    failed(microphoneError(e));
-  } finally {
-    renewing = false;
-  }
+  } catch { isRefused = true; }
+  renewing = false;
+  if (stopped || muted) return;
+  if (isRefused) silent();
+  // The new microphone can end before it is in use.
+  else if (!isLive()) lost();
 }
 // Enabling a track starts nothing that the phone has stopped.
 function wake() {

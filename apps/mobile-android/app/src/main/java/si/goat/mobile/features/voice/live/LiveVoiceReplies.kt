@@ -162,6 +162,8 @@ internal fun spokenLiveVoiceText(markdown: String): String = markdown
 /** RN speaks at most this much, and Android's speech engines refuse more than 4000. */
 private const val MAX_SPOKEN_CHARS = 3_500
 private const val ENGINE_START_TIMEOUT_MS = 5_000L
+private const val SPEECH_CHECK_MS = 1_000L
+private const val MAX_SILENT_CHECKS = 5
 
 /** The phone's own speech engine. It starts with the first reply and plays where the call plays. */
 internal class AndroidLiveVoiceSpeaker(private val context: Context) : LiveVoiceSpeaker {
@@ -212,7 +214,12 @@ internal class AndroidLiveVoiceSpeaker(private val context: Context) : LiveVoice
         try {
             if (stops != stopsBefore) return
             if (speech.speak(words, TextToSpeech.QUEUE_FLUSH, Bundle(), id) != TextToSpeech.SUCCESS) return
-            done.await()
+            var silentChecks = 0
+            while (withTimeoutOrNull(SPEECH_CHECK_MS) { done.await() } == null) {
+                // The engine's service can be gone, and then nobody reports the end. A slow start is not that.
+                silentChecks = if (speech.isSpeaking) 0 else silentChecks + 1
+                if (silentChecks == MAX_SILENT_CHECKS) break
+            }
             isOver = stops == stopsBefore
         } finally {
             reading = null

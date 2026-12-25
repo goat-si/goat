@@ -320,6 +320,9 @@ class AndroidLiveVoiceAudioEngine(
     private var playbackJob: Job? = null
     private var focusHeld: Boolean = false
 
+    /** Only the newest request counts. An older one can still get an answer. */
+    private var focusRequest = 0
+
     @Volatile
     private var routeListener: LiveVoiceAudioRouteListener? = null
 
@@ -362,6 +365,10 @@ class AndroidLiveVoiceAudioEngine(
         reportAudioPause()
     }
 
+    override suspend fun routeCallAudio() = withContext(controlDispatcher) {
+        synchronized(lock) { if (hasOutsideMedia.get()) startRouteLocked() }
+    }
+
     private fun startRouteLocked() {
         routeListener?.let { listener -> audioRouter?.start({ work -> controlScope.launch { work() } }, listener) }
     }
@@ -392,8 +399,10 @@ class AndroidLiveVoiceAudioEngine(
                 runCatching { hw.release() }
                 return false
             }
-            if (!focusHeld) focusHeld = requestAudioFocusLocked()
-            if (focusHeld) focusSuppressed.set(false)
+            if (!focusHeld) {
+                focusHeld = requestAudioFocusLocked()
+                if (focusHeld) focusSuppressed.set(false)
+            }
             captureHardware = hw
             aecHandle = aec
             val running = AtomicBoolean(true)
@@ -447,14 +456,18 @@ class AndroidLiveVoiceAudioEngine(
 
     override fun setCaptureMuted(muted: Boolean) {
         this.muted.set(muted)
-        if (!muted) reclaimAudio()
+        if (!muted) reclaim { this.muted.get() }
     }
 
-    override fun reclaimAudio() {
+    override fun reclaimAudio() = reclaim { false }
+
+    /** [isObsolete] is asked when the request is due. The call can be muted again by then. */
+    private fun reclaim(isObsolete: () -> Boolean) {
         val restart = restartCapture
         if (restart == null && !focusSuppressed.get()) return
         // After another app took the audio for good, Android never gives it back by itself.
         controlScope.launch {
+            if (isObsolete()) return@launch
             if (restart != null) {
                 if (restartCapture !== restart || restart()) return@launch
                 restartCapture = restart
@@ -551,6 +564,7 @@ class AndroidLiveVoiceAudioEngine(
                 if (focusHeld) {
                     audioFocus.abandonFocus()
                     focusHeld = false
+                    focusRequest++
                 }
                 focusSuppressed.set(false)
                 hasOutsideMedia.set(false)
@@ -588,21 +602,37 @@ class AndroidLiveVoiceAudioEngine(
      * state only then, so the last change wins.
      */
     private fun reportAudioPause() {
-        controlScope.launch { if (hasOutsideMedia.get() || recording.get()) routeListener?.onAudioPaused(focusSuppressed.get()) }
+        controlScope.launch {
+            if (!hasOutsideMedia.get() && !recording.get()) return@launch
+            val isPaused = focusSuppressed.get()
+            routeListener?.onAudioPaused(isPaused)
+            // The audio went for good while the call was told that it is back.
+            if (!isPaused && synchronized(lock) { focusSuppressed.get() && !focusHeld }) reportAudioTaken()
+        }
     }
 
-    private fun requestAudioFocusLocked(): Boolean = audioFocus.requestFocus(
-        onFocusLost = { permanent ->
-            focusSuppressed.set(true)
-            reportAudioPause()
-            if (permanent) {
-                synchronized(lock) { focusHeld = false }
-                reportAudioTaken()
-            }
-            cutPlayback()
-        },
-        onFocusGained = ::onFocusBack,
-    )
+    /** Android answers on another thread. An answer waits for [lock], so it never comes before its own request is done. */
+    private fun requestAudioFocusLocked(): Boolean {
+        val request = ++focusRequest
+        return audioFocus.requestFocus(
+            onFocusLost = { permanent ->
+                val isCurrent = synchronized(lock) {
+                    (request == focusRequest).also {
+                        if (it) focusSuppressed.set(true)
+                        if (it && permanent) focusHeld = false
+                    }
+                }
+                if (isCurrent) {
+                    reportAudioPause()
+                    if (permanent) reportAudioTaken()
+                    cutPlayback()
+                }
+            },
+            onFocusGained = {
+                synchronized(lock) { if (request == focusRequest && focusHeld) onFocusBack() }
+            },
+        )
+    }
 
     private fun onFocusBack() {
         focusSuppressed.set(false)

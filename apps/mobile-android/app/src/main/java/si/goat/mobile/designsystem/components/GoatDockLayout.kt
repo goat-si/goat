@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,7 +30,13 @@ import si.goat.mobile.designsystem.theme.GoatLayout
  * The dock and everything that leaves room for it ask here, so they never disagree.
  */
 @Composable
-fun isKeyboardOverWindow(): Boolean = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+fun isKeyboardOverWindow(): Boolean {
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    // The height changes with every frame while the keyboard moves. Only the answer may redraw the caller.
+    val isOver by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
+    return isOver
+}
 
 /**
  * Lays [content] full height and floats [dock] over its bottom edge, so lists scroll beneath the
