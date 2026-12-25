@@ -20,7 +20,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::process::ChildStdin;
 use tokio::sync::mpsc;
 
-use crate::inline_image::{Recovery, SizeError, too_large};
+use crate::inline_image::{Recovery, SizeError, stated_limit, too_large};
 use crate::jsonl::{
     CANCELLED_BEFORE_WRITE, CallError, Connection, Dialect, Inbound, RemoteError, WriteCancel,
 };
@@ -131,7 +131,11 @@ fn remote_error(error: &Value) -> RemoteError {
                     || error["data"]["status"] == 413
                     || error["data"]["statusCode"] == 413)
             {
-                "HTTP 413".to_owned()
+                // Only the limit it states is kept of the provider's text.
+                match stated_limit(message) {
+                    Some(limit) => format!("HTTP 413, limit {limit} bytes"),
+                    None => "HTTP 413".to_owned(),
+                }
             } else {
                 message.to_string()
             },
@@ -452,7 +456,7 @@ impl MspClient {
                 {
                     // This rejection admitted nothing. Keep the command identity and acquire
                     // a fresh permit on the next write. A local resize timeout is a decline.
-                    params = tokio::time::timeout_at(deadline, recovery.shrink(params))
+                    params = tokio::time::timeout_at(deadline, recovery.shrink(params, &message))
                         .await
                         .map_err(|_| MspError::Size(SizeError::Processing))?
                         .map_err(MspError::Size)?;

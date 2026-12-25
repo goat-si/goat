@@ -256,3 +256,67 @@ async fn size_retry_exhaustion_restores_adopted_continuation() {
     }
     handle.session.shutdown().await;
 }
+
+/// Nine equal pictures and a provider whose limit is less than one of them: lowering four at a time
+/// never gets there, because two resends leave one picture as it was.
+#[tokio::test]
+async fn many_pictures_fit_the_limit_the_provider_states() {
+    let picture = |n: u32| {
+        let mut seed = n + 1;
+        image::RgbImage::from_fn(480, 360, |x, y| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = (seed >> 27) as u8;
+            image::Rgb([(x / 4) as u8 ^ noise, (y / 4) as u8 ^ noise, noise])
+        })
+    };
+    let probe = tempfile_png(&picture(0));
+    let one = STANDARD.encode(&probe).len();
+    let limit = one * 4 / 5;
+    let fixture = Fixture::new(json!({"maxBytes":limit}));
+    let mut inputs = input("compare");
+    for n in 0..9 {
+        let path = fixture.root.join(format!("picture-{n}.png"));
+        picture(n).save(&path).unwrap();
+        inputs[0].attachments.push(ChatAttachment {
+            kind: ChatAttachmentType::Image,
+            id: format!("picture-{n}"),
+            name: format!("picture-{n}.png"),
+            mime_type: "image/png".into(),
+            size_bytes: path.metadata().unwrap().len(),
+            blob: None,
+            duration_ms: None,
+            width: None,
+            height: None,
+        });
+    }
+    let root = fixture.root.clone();
+    let factory = MuseFactory::new().with_attachment_resolver(Arc::new(move |_, attachment| {
+        Some(root.join(&attachment.name))
+    }));
+    let handle = factory
+        .start(fixture.spec(RuntimeMode::FullAccess))
+        .await
+        .unwrap();
+    let result = handle
+        .session
+        .start_turn(inputs, &settings(RuntimeMode::FullAccess))
+        .await;
+    assert!(
+        matches!(result, TurnStartResult::Accepted { .. }),
+        "{result:?}"
+    );
+    let frames = fixture.frames("turn/start");
+    assert_eq!(
+        frames.len(),
+        2,
+        "one resend is enough when the limit is known"
+    );
+    assert!(frames[1]["params"].to_string().len() <= limit);
+    handle.session.shutdown().await;
+}
+
+fn tempfile_png(image: &image::RgbImage) -> Vec<u8> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    png.into_inner()
+}
