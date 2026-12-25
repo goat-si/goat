@@ -109,12 +109,12 @@ class Wave12F2AccountTest {
         // Hub devices empty: disconnected vs connected hub detail copy.
         val hubDisconnected = SettingsPages.build(SettingsRoute.HUB_DEVICES, unpaired.copy(hubDevices = emptyList()), SettingsPageUi())
         assertEquals("No devices added yet.", hubDisconnected.emptyTitle)
-        assertEquals("Select a connected hub in Settings to see its devices.", hubDisconnected.emptyDetail)
+        assertEquals("Select a connected computer in Settings to see its devices.", hubDisconnected.emptyDetail)
         assertTrue(shouldShowEmptyState(hubDisconnected))
 
         val hubConnectedEmpty = SettingsPages.build(SettingsRoute.HUB_DEVICES, base.copy(hubDevices = emptyList()), SettingsPageUi())
         assertEquals("No devices added yet.", hubConnectedEmpty.emptyTitle)
-        assertEquals("Add devices from the hub's Settings on desktop or web.", hubConnectedEmpty.emptyDetail)
+        assertEquals("Add devices from the computer's Settings on desktop or web.", hubConnectedEmpty.emptyDetail)
         assertTrue(shouldShowEmptyState(hubConnectedEmpty))
 
         // Decision inbox empty has a Toggle control but 0 data rows -> still shows empty state.
@@ -296,10 +296,10 @@ class Wave12F2AccountTest {
         assertTrue(visibleControls(page.sections.first(), noPair).isEmpty())
 
         // Hub card with Fleet count and body copy.
-        val hubSection = page.sections.first { it.title == "Hub" }
+        val hubSection = page.sections.first { it.title == "Main computer" }
         assertEquals("Always-on primary machine that coordinates your fleet, mobile sync, and bots.", hubSection.footer)
         val hubInfos = hubSection.controls.filterIsInstance<SettingsControl.Info>()
-        assertEquals("Mac Studio (Office)", hubInfos.first { it.label == "Hub" }.value)
+        assertEquals("Mac Studio (Office)", hubInfos.first { it.label == "Main computer" }.value)
         assertEquals("Fleet 2/2 online", hubInfos.first { it.label == "Fleet" }.value)
 
         // Machine rows resolve to SettingsTarget.EnvironmentDetail(id) and gate on canOpen.
@@ -324,8 +324,8 @@ class Wave12F2AccountTest {
             ),
         )
         val noHubPage = SettingsPages.build(SettingsRoute.PAIRED_HOSTS, noHub, SettingsPageUi())
-        val noHubSection = noHubPage.sections.first { it.title == "Hub" }
-        assertEquals("No Hub selected", noHubSection.controls.filterIsInstance<SettingsControl.Info>().first { it.label == "Hub" }.value)
+        val noHubSection = noHubPage.sections.first { it.title == "Main computer" }
+        assertEquals("No main computer selected", noHubSection.controls.filterIsInstance<SettingsControl.Info>().first { it.label == "Main computer" }.value)
         assertEquals("Fleet 1/2 online", noHubSection.controls.filterIsInstance<SettingsControl.Info>().first { it.label == "Fleet" }.value)
         assertEquals("Pair a machine", (noHubPage.sections.first().controls.single() as SettingsControl.Action).label)
     }
@@ -451,13 +451,13 @@ class Wave12F2AccountTest {
         assertTrue(recovery is OfflineHubRecovery.HubOfflineStandbyAvailable)
         val available = recovery as OfflineHubRecovery.HubOfflineStandbyAvailable
         assertEquals("srv-1", available.standby.id)
-        assertEquals("Hub (Mac Studio) is offline", OfflineHubRecoveryEvaluator.title(available))
-        assertEquals("Switch to cc-03 (Linux Builder) now or promote it as your primary Hub.", OfflineHubRecoveryEvaluator.detail(available))
+        assertEquals("Main computer (Mac Studio) is offline", OfflineHubRecoveryEvaluator.title(available))
+        assertEquals("Switch to cc-03 (Linux Builder) now or make it your main computer.", OfflineHubRecoveryEvaluator.detail(available))
 
         // Confirm copy includes laptop sleep warning only when sleep-prone.
         val desktopConfirm = OfflineHubRecoveryEvaluator.promoteConfirmation(available)!!
-        assertEquals("Set cc-03 (Linux Builder) as Hub?", desktopConfirm.title)
-        assertEquals("Set as Hub", desktopConfirm.confirmLabel)
+        assertEquals("Set cc-03 (Linux Builder) as main computer?", desktopConfirm.title)
+        assertEquals("Set as main computer", desktopConfirm.confirmLabel)
         assertFalse(desktopConfirm.message.contains("Laptops sleep"))
 
         val laptopOnly = OfflineHubRecoveryEvaluator.evaluate(listOf(offlineHub, laptop))
@@ -471,7 +471,7 @@ class Wave12F2AccountTest {
         )
         assertTrue(failedOver is OfflineHubRecovery.FailedOverToStandby)
         assertEquals(StandbyHubRecoveryPhase.CHECKING, (failedOver as OfflineHubRecovery.FailedOverToStandby).recoveryPhase)
-        assertEquals("Connected through standby Hub cc-03 (Linux Builder)", OfflineHubRecoveryEvaluator.title(failedOver))
+        assertEquals("Connected through standby computer cc-03 (Linux Builder)", OfflineHubRecoveryEvaluator.title(failedOver))
         assertEquals("Checking whether Mac Studio is back. This phone moves back to it automatically.", OfflineHubRecoveryEvaluator.detail(failedOver))
 
         // Confirming PromoteHub updates isHub and clears failover through the service.

@@ -212,7 +212,7 @@ internal object LiveGoatBotRouting {
         val target = route.targetNodeId?.trim()
         return ws.hosts.firstOrNull { it.id == target }?.name
             ?: route.effectiveEnvId?.let { eff -> ws.hosts.firstOrNull { it.id == eff }?.name }
-            ?: "the Hub computer"
+            ?: "the bot's computer"
     }
 
     fun JSONObject.withRoute(

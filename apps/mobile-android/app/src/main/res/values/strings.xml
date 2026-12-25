@@ -361,8 +361,8 @@
     <string name="adaptive_rail_navigation">Navigation</string>
     <string name="adaptive_rail_close">Close</string>
     <string name="adaptive_pending_badge">%1$d pending</string>
-    <string name="adaptive_connect_hub_title">Connect your hub</string>
-    <string name="adaptive_connect_hub_detail">Scan the QR code your hub shows to see its sessions here.</string>
+    <string name="adaptive_connect_hub_title">Connect your computer</string>
+    <string name="adaptive_connect_hub_detail">Scan the QR code your computer shows to see its sessions here.</string>
     <string name="adaptive_scan_qr_code">Scan QR code</string>
     <string name="adaptive_empty_thread_title">Select a thread</string>
     <string name="adaptive_empty_thread_detail">Choose a thread from the sidebar or start a new thread.</string>

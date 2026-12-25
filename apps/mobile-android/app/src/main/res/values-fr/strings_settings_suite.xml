@@ -34,7 +34,7 @@
     <string name="settings_suite_section_app">App</string>
     <string name="settings_suite_route_account">Compte</string>
     <string name="settings_suite_route_account_delete">Supprimer le compte</string>
-    <string name="settings_suite_route_hub_devices">Appareils du hub</string>
+    <string name="settings_suite_route_hub_devices">Ordinateurs reliés</string>
     <string name="settings_suite_route_paired_hosts">Hôtes appairés</string>
     <string name="settings_suite_route_machines">Machines</string>
     <string name="settings_suite_route_notifications">Notifications</string>
@@ -166,9 +166,9 @@
     <string name="settings_suite_version">Version</string>
     <string name="settings_suite_connection">Connexion</string>
     <string name="settings_suite_reconnect">Reconnecter</string>
-    <string name="settings_suite_hub_role">Rôle de Hub</string>
-    <string name="settings_suite_set_as_hub">Définir comme Hub</string>
-    <string name="settings_suite_current_hub">Hub actuel</string>
+    <string name="settings_suite_hub_role">Rôle d’ordinateur principal</string>
+    <string name="settings_suite_set_as_hub">Définir comme ordinateur principal</string>
+    <string name="settings_suite_current_hub">Ordinateur principal actuel</string>
     <string name="settings_suite_worktree_cleanup">Nettoyage des worktrees</string>
     <string name="settings_suite_check_for_updates">Rechercher des mises à jour</string>
     <string name="settings_suite_providers">Fournisseurs</string>

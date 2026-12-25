@@ -109,7 +109,7 @@ class A8NotesRenderTest {
             val core = PreviewGoatCoreClient()
             val navigator = buildNotesNavigator(core)
             renderDirect(core, navigator) { NotesDestination(coreClient = core) }
-            ui.assertShows("Notes live on the selected hub")
+            ui.assertShows("Notes live on the selected computer")
             ui.assertShows("Pinned")
             ui.assertShows("Android release checklist")
             capture("notes-hub-list")
@@ -132,7 +132,7 @@ class A8NotesRenderTest {
             val navigator = buildNotesNavigator(core)
             val route = GoatRoute.Note(PreviewNotesHostCalls.ENV_MAC_LAN, "android/release-checklist.md")
             renderDirect(core, navigator) { NoteDestination(route = route, coreClient = core) }
-            ui.assertShows("Synced with hub")
+            ui.assertShows("Synced with computer")
             ui.assertShows("Edit markdown")
             ui.assertShows("Start work from this note")
             capture("note-read")
@@ -180,7 +180,7 @@ class A8NotesRenderTest {
             renderDirect(core, navigator) { NoteConflictDestination(route = route, coreClient = core) }
             ui.assertShows("Compare versions")
             ui.assertShows("On this phone · done")
-            ui.assertShows("On the hub · doing")
+            ui.assertShows("On the computer · doing")
             capture("note-conflict")
         }
 
@@ -206,7 +206,7 @@ class A8NotesRenderTest {
             ui.settle()
             ui.assertShows("Start work")
             ui.assertShows("goat · Selected")
-            ui.assertShows("Hub default")
+            ui.assertShows("Computer default")
             capture("note-start-work")
         }
 

@@ -117,7 +117,7 @@
     <string name="b21_machine_title">%1$s 上的默认设备</string>
     <string name="b21_machine_detail">除非选择其他设备，否则新任务将在此处启动。</string>
     <string name="b21_machine_last">上次使用的设备</string>
-    <string name="b21_machine_hub">中心</string>
+    <string name="b21_machine_hub">主电脑</string>
     <string name="b21_machine_offline">离线</string>
     <string name="b21_machine_update">请更新 %1$s 上的 GOAT 以选择默认设备。</string>
     <string name="b21_machine_not_saved">电脑未能保存该设置。</string>

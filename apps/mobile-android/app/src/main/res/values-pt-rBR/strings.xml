@@ -361,8 +361,8 @@
     <string name="adaptive_rail_navigation">Navegação</string>
     <string name="adaptive_rail_close">Fechar</string>
     <string name="adaptive_pending_badge">%1$d pendentes</string>
-    <string name="adaptive_connect_hub_title">Conecte seu hub</string>
-    <string name="adaptive_connect_hub_detail">Escaneie o QR code exibido pelo seu hub para ver as sessões dele aqui.</string>
+    <string name="adaptive_connect_hub_title">Conecte seu computador</string>
+    <string name="adaptive_connect_hub_detail">Escaneie o QR code exibido pelo seu computador para ver as sessões dele aqui.</string>
     <string name="adaptive_scan_qr_code">Escanear código QR</string>
     <string name="adaptive_empty_thread_title">Selecione uma conversa</string>
     <string name="adaptive_empty_thread_detail">Escolha uma conversa na barra lateral ou inicie uma nova conversa.</string>

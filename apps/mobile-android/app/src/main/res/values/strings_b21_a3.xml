@@ -120,7 +120,7 @@
     <string name="b21_machine_title">Default machine on %1$s</string>
     <string name="b21_machine_detail">New work starts here unless you pick another machine.</string>
     <string name="b21_machine_last">Last used</string>
-    <string name="b21_machine_hub">Hub</string>
+    <string name="b21_machine_hub">Main computer</string>
     <string name="b21_machine_offline">Offline</string>
     <string name="b21_machine_update">Update GOAT on %1$s to choose a default machine.</string>
     <string name="b21_machine_not_saved">The computer did not save the setting.</string>

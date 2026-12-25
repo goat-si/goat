@@ -361,8 +361,8 @@
     <string name="adaptive_rail_navigation">导航</string>
     <string name="adaptive_rail_close">关闭</string>
     <string name="adaptive_pending_badge">%1$d 项待处理</string>
-    <string name="adaptive_connect_hub_title">连接你的中枢</string>
-    <string name="adaptive_connect_hub_detail">扫描 Hub 显示的二维码即可在此查看其会话。</string>
+    <string name="adaptive_connect_hub_title">连接你的电脑</string>
+    <string name="adaptive_connect_hub_detail">扫描电脑上显示的二维码即可在此查看其会话。</string>
     <string name="adaptive_scan_qr_code">扫描二维码</string>
     <string name="adaptive_empty_thread_title">选择一个线程</string>
     <string name="adaptive_empty_thread_detail">请从侧边栏选择一个线程，或开启新线程。</string>

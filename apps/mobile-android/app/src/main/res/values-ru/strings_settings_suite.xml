@@ -34,7 +34,7 @@
     <string name="settings_suite_section_app">Приложение</string>
     <string name="settings_suite_route_account">Аккаунт</string>
     <string name="settings_suite_route_account_delete">Удалить аккаунт</string>
-    <string name="settings_suite_route_hub_devices">Устройства хаба</string>
+    <string name="settings_suite_route_hub_devices">Связанные компьютеры</string>
     <string name="settings_suite_route_paired_hosts">Подключённые хосты</string>
     <string name="settings_suite_route_machines">Компьютеры</string>
     <string name="settings_suite_route_notifications">Уведомления</string>
@@ -166,9 +166,9 @@
     <string name="settings_suite_version">Версия</string>
     <string name="settings_suite_connection">Подключение</string>
     <string name="settings_suite_reconnect">Переподключить</string>
-    <string name="settings_suite_hub_role">Роль хаба</string>
-    <string name="settings_suite_set_as_hub">Назначить хабом</string>
-    <string name="settings_suite_current_hub">Текущий хаб</string>
+    <string name="settings_suite_hub_role">Роль основного компьютера</string>
+    <string name="settings_suite_set_as_hub">Назначить основным компьютером</string>
+    <string name="settings_suite_current_hub">Текущий основной компьютер</string>
     <string name="settings_suite_worktree_cleanup">Очистка рабочих деревьев</string>
     <string name="settings_suite_check_for_updates">Проверить обновления</string>
     <string name="settings_suite_providers">Провайдеры</string>

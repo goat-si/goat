@@ -87,7 +87,7 @@ class NewTaskCapabilityEntryRobolectricTest {
             assertEquals("Expected dock New thread to call createThread when catalog is unattached", 1, phoneLegacy.createThreadCalls)
             assertEquals(phoneThreadsBefore + 1, phoneLegacy.workspace.value.threads.size)
             assertTrue("Choose project must not appear", ui.enabledStates("Choose project").isEmpty())
-            assertTrue("Connect your hub must not appear", ui.enabledStates("Connect your hub").isEmpty())
+            assertTrue("Connect your hub must not appear", ui.enabledStates("Connect your computer").isEmpty())
         }
 
         // A populated snapshot cannot enable drafts when the client does not support them.
@@ -99,7 +99,7 @@ class NewTaskCapabilityEntryRobolectricTest {
             assertEquals("Expected rail New thread to call createThread when catalog is unattached", 1, tabletLegacy.createThreadCalls)
             assertEquals(tabletThreadsBefore + 1, tabletLegacy.workspace.value.threads.size)
             assertTrue("Choose project must not appear", ui.enabledStates("Choose project").isEmpty())
-            assertTrue("Connect your hub must not appear", ui.enabledStates("Connect your hub").isEmpty())
+            assertTrue("Connect your hub must not appear", ui.enabledStates("Connect your computer").isEmpty())
         }
 
         // 3. Phone dock with catalog attached (PreviewGoatCoreClient): opens draft and never calls createThread.
