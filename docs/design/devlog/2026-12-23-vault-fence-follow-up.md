@@ -405,7 +405,7 @@ Before `VAULT_FENCE_READY` becomes true:
 - [ ] The two tests for keyboard and mouse (`vault_fence_macos_input`) on the final code, started from a program with the Accessibility
   permission. They passed at `8e1b8165a4`. On the final code the control without the fence could not send input, because the
   program that ran it has no such permission.
-- [ ] Measure whether a fenced agent can use the socket of the phone helper in the temporary folder.
+- [x] Measure whether a fenced agent can use the socket of the phone helper in the temporary folder. It could. Section 9 says what changed.
 
 ## 7. Verification of the merged tree (2026-12-25)
 
@@ -456,3 +456,33 @@ and `rejects_home_dir_and_symlink_to_home_in_write_paths_even_without_home_env`.
 `cli_path_discovery_skips_broken_shadows_without_claiming_a_fresh_install` and `a_running_thread_continues_there_with_its_unsaved_work`.
 
 NOT RUN: an independent review of this merge, a recording on a real phone or simulator, and what section 7 lists.
+
+## 9. Status, settings page and the folders of helpers (2026-12-26)
+
+Part 1 is on `goat2` as fc2c717d1b (#7362). `VAULT_FENCE_READY` is still false, so nobody can turn the fence on.
+
+- **Status.** A host on which the fence can be turned on says how many sessions run behind it, and names those that do not, with the reason. Only
+  windows of that host get it.
+- **Settings.** Settings > Vault & Secrets has the switch, what changes while it is on, and the sessions without the fence. The card is not there while
+  `VAULT_FENCE_READY` is false, because a switch that does nothing must not be shown. The page no longer says that agents cannot use saved
+  secrets: they ask through `secret.fetch`, and GOAT asks the person.
+- **Folders of helpers.** Agents run as the same user, so a folder with mode 0700 in the temporary folder is open to them. A program behind the fence
+  connected to a socket there, read a file next to it and changed it (`vault_fence_host_folders` without the new rule). Now `HostFolder` puts such a
+  folder into GOAT's data folder while a fence is installed. A folder that was made before stays where it is, and the policy of every later start hides
+  it by its name. It is used for the sockets of the phone and device helpers, the profile of the headless browser, files on their way into an upload,
+  the script that catches Claude's sign-in page, the settings of Claude's text generation and of Codex without the fence, an installer's work
+  folder, the socket that hands a terminal its environment, screenshots of a simulator and answers of `codesign`.
+- **Not used** for folders that a program behind the fence reads itself (text generation of the other providers, images, memory), and not for
+  finished downloads, whose path the agent gets.
+- The computer use driver puts its socket into the data folder. Where that path is too long it used a known name elsewhere. While a fence is on it
+  does not start there.
+- The install script for another machine goes through a file that `scp` reads behind the fence, so agents can change it. With a fence GOAT compares its
+  SHA-256 over there before it runs.
+
+Open, before the fence is made ready:
+
+- [ ] While the fence is on, "GOAT asks you first" on the Secrets page is not true for sessions behind it. The card below says so, the first text does not.
+- [ ] The plan of a decommission lies in the temporary folder until the host has ended.
+- [ ] The two tests for keyboard and mouse, see section 6.
+
+NOT RUN: what section 7 lists, the helpers of real phones with the fence on, and the settings page of a packaged app.
