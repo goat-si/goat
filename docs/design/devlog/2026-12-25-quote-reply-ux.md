@@ -115,7 +115,7 @@ Revision 3, after audit rounds 1 and 2. "F1" to "F22" are round 1 findings, "R2"
 | Code 1 | Opus 5.6, host, shared rules, web | FAIL, 1 P1 | fixed in the fa039435db commit |
 | Code 1 | Opus 5.6, iOS and Android | FAIL, 2 P1 | fixed in the fa039435db commit |
 | Code 2 | same reviewers | PASS twice, small findings | fixed in 28a1f0e5e7 |
-| Code 3 | Opus 5.6, both merges with goat2 and all later commits, at c4302511430e | PASS, 2 P2 and 2 P3 | fixed in 72f1822bad, which no one else has reviewed |
+| Code 3 | Opus 5.6, both merges with goat2 and all later commits, at c4302511430e | PASS, 2 P2 and 2 P3 | fixed in 72f1822bad. That commit and the two merges after it had no independent review |
 
 ## Work order
 | Step | Scope | Failing test first |
@@ -137,7 +137,7 @@ Revision 3, after audit rounds 1 and 2. "F1" to "F22" are round 1 findings, "R2"
 | `f3518dd2a2` | B4: browser test, demo scenes, tone and position of the block |
 | 2e441b48e3, 393c17bce8 | B5 iOS and B6 Android |
 | fa039435db, 28a1f0e5e7, a9a819e9fc | review fixes |
-| 97e64f741d, a8bef1ee0e | merges with goat2 |
+| 97e64f741d, a8bef1ee0e, 0e16d39922, 222589f241 | merges with goat2 |
 | 413e9462bc | two quote rules moved from goat2-host-core to goat2-contracts, so its line limit holds |
 | 72f1822bad | both quotes stay when two drafts join, and Live Voice gets the quoted words |
 
@@ -161,19 +161,15 @@ Revision 3, after audit rounds 1 and 2. "F1" to "F22" are round 1 findings, "R2"
 | `e2e/quote-reply.spec.ts`, bot chat and thread, Light and Dark | `f3518dd2a2` | 4 pass |
 | full web unit and perf run | before `6ae6060958` | 15 failed. 2 came from this change and are fixed. 1 passed when run alone. 12 (`AccountMeshJoinPanel.recovery`, `notifications.perf`) fail the same way on the baseline |
 
-| workspace Clippy with warnings as errors | a8bef1ee0e | pass |
-| Clippy of goat2-host-mcp-dispatch | 72f1822bad | pass |
-| Rust tests of nine crates | a8bef1ee0e | 6,370 pass, 1 fails on goat2 as well (below) |
-| web unit tests | 72f1822bad | 11,921 pass, 11 fail in AccountMeshJoinPanel.recovery as before this change |
-| typecheck, ratchets, parity | 72f1822bad | pass, no limit raised |
-| e2e/quote-reply.spec.ts | 72f1822bad | 4 pass |
-| iOS, 37 test classes around quotes, drafts, menus, queues and scrolling | c430251143 | 293 pass |
-| Android unit suite, JDK 17 | 72f1822bad | 5,786 run, 1 fails on goat2 as well (below) |
-| iOS app paired with a scratch host, bot chat and thread | 72f1822bad | quote, send, jump and highlight work, and the log holds clean text with the quote beside it |
-
-Failures that come from goat2, in files this change does not alter in substance:
-- perf_r5_stdio_server_reaches_the_engine_through_the_lazy_proxy_by_default expects no --short-lists argument.
-- Beta24IntegrationWiringTest.theKnownHostFramesAreTheOnesOfTheRustClient finds group_rollups in another place of the list.
+| workspace Clippy with warnings as errors | 222589f241 | pass |
+| Rust tests of ten crates | 222589f241 | 6,873 pass, 1 failed under load and passed 3 of 3 alone (a_lost_start_answer_is_asked_again_and_never_placed_twice) |
+| web unit tests | 222589f241 | all pass except 11 in AccountMeshJoinPanel.recovery, which fail without this change too |
+| @goat2/client tests | 222589f241 | 4,337 pass |
+| typecheck, ratchets, parity, i18n | 222589f241 | pass, no limit raised |
+| e2e/quote-reply.spec.ts | 222589f241 | 4 pass |
+| iOS test classes around quotes, drafts, menus, queues and scrolling | 222589f241 | 293 pass |
+| Android unit suite, JDK 17 | e0f67608ff | 5,910 run, 0 failed, 30 skipped |
+| iOS app paired with a scratch host, bot chat and thread | 222589f241 | quote, send, jump and highlight work. The log holds clean text with the quote beside it (read at 72f1822bad) |
 
 NOT RUN: a live check on an Android device or emulator (the shared one was paused by a person), so the Android pictures are
 rendered without a device. Also not run: the full iOS suite after the merges, TalkBack, spoken VoiceOver, a real model turn,
