@@ -3,6 +3,7 @@ import type { DesktopSnapShotContext } from "./env.d.ts";
 import type { ComposerAttachmentDraftEntry } from "./composerAttachmentDrafts";
 import type { ComposerThreadTarget } from "./composerDraftStore";
 import type { HostClient } from "./host/client.ts";
+import { hostDraftScope } from "./host/hostIdentity.ts";
 import { ThreadId } from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { readAttachmentUpload, startAttachmentUpload, subscribeAttachmentUploadReady } from "./lib/attachmentUploadQueue";
@@ -161,6 +162,11 @@ function reviveEntries(record: StoredAttachmentDraft): ReadonlyArray<ComposerAtt
   return entries;
 }
 
+/** The same files for another client: the previews of the one that held them end with it. */
+export function copyDraftEntries(entries: ReadonlyArray<ComposerAttachmentDraftEntry>): ReadonlyArray<ComposerAttachmentDraftEntry> {
+  return reviveEntries({ version: 1, updatedAt: 0, entries: storedEntries(entries) });
+}
+
 function mergeRestoredEntries(
   restored: ReadonlyArray<ComposerAttachmentDraftEntry>,
   current: ReadonlyArray<ComposerAttachmentDraftEntry>,
@@ -250,7 +256,7 @@ function ownsDraft(client: HostClient, key: string): boolean {
   if (state?.accessRefused || state?.intentionallyClosed || client.storageScope?.startsWith("volatile:")) return false;
   try {
     const parsed: unknown = JSON.parse(key);
-    return Array.isArray(parsed) && (parsed[3] ?? null) === (client.storageScope ?? null);
+    return Array.isArray(parsed) && (parsed[3] ?? null) === hostDraftScope(client);
   } catch { return false; }
 }
 
@@ -269,7 +275,9 @@ export async function hydrateDraft(
   }
   if (started.has(key)) return;
   started.add(key);
-  const restored = await readComposerAttachmentDraftPersistence(key);
+  // A write of the same owner's last client (a host restart) that is not on disk yet is the draft.
+  const unwritten = unsettledWrites.get(key);
+  const restored = unwritten ? copyDraftEntries(unwritten) : await readComposerAttachmentDraftPersistence(key);
   if (!ownsDraft(client, key) || restored == null || restored.length === 0 || clearsSinceHydration.get(client)?.delete(key) === true) return;
   const entries = mergeRestoredEntries(restored, host.drafts.get(client)?.drafts.get(key) ?? []);
   if (entries.length === 0) return;
@@ -283,6 +291,8 @@ type PendingWrite = {
 };
 
 const pendingWrites = new Map<string, PendingWrite>();
+/** The newest entries of each draft that no commit holds yet, also when the disk refused them. */
+const unsettledWrites = new Map<string, ReadonlyArray<ComposerAttachmentDraftEntry>>();
 const localWriteRevision = new Map<string, number>();
 let writeChain: Promise<void> = Promise.resolve();
 let writeClock = 0;
@@ -381,7 +391,10 @@ async function drainPersistenceWrites(): Promise<void> {
     } catch {
       tx.abort();
     }
-    if (await done) broadcastWrites(batch);
+    const written = await done;
+    if (!written) continue;
+    for (const [key, write] of batch) if (unsettledWrites.get(key) === write.entries) unsettledWrites.delete(key);
+    broadcastWrites(batch);
   }
 }
 
@@ -398,6 +411,7 @@ async function adoptRemoteWrite(host: PersistenceHost, message: DraftWriteMessag
   if (newerLocalWrite()) return;
   const record = await readPersistedDraft(message.key);
   if (record === undefined || newerLocalWrite()) return;
+  unsettledWrites.delete(message.key);
   const observingClients = [...host.clients].filter((client) => {
     if (!ownsDraft(client, message.key)) return false;
     const held = host.drafts.get(client);
@@ -441,6 +455,7 @@ export function writeDraftPersistence(
   const updatedAt = nextWriteRevision();
   localWriteRevision.set(key, updatedAt);
   pendingWrites.set(key, { entries: currentEntries, updatedAt });
+  unsettledWrites.set(key, currentEntries);
   writeChain = writeChain.then(drainPersistenceWrites, drainPersistenceWrites);
 }
 
@@ -453,6 +468,7 @@ export function resetDraftPersistenceForTests(): void {
   hydrationStarted = new WeakMap();
   clearsSinceHydration = new WeakMap();
   localWriteRevision.clear();
+  unsettledWrites.clear();
 }
 
 function draftUploadTarget(key: string): { readonly draftTarget?: ComposerThreadTarget } {
@@ -469,7 +485,7 @@ function draftUploadTarget(key: string): { readonly draftTarget?: ComposerThread
 }
 
 /** Rehydrated bytes have no in-memory upload job after a process restart; verify their persisted id or upload again. */
-function restartRecoveredUploads(key: string, entries: ReadonlyArray<ComposerAttachmentDraftEntry>): void {
+export function restartRecoveredUploads(key: string, entries: ReadonlyArray<ComposerAttachmentDraftEntry>): void {
   const target = draftUploadTarget(key);
   for (const entry of entries) {
     if (entry.error || entry.preparing || !entry.attachment.file) continue;

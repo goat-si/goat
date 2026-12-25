@@ -7,7 +7,7 @@
   "status.diskFull.label": "Disque plein",
   "status.fenced.detail": "Ce fil n’a pas pu enregistrer son journal. GOAT réessaie.",
   "status.fenced.label": "Fil arrêté",
-  "status.hostDisconnected.detail": "La connexion à l’hôte GOAT a été perdue. Reconnexion automatique : les messages non envoyés attendent ici en toute sécurité.",
+  "status.hostDisconnected.detail": "La connexion à l’hôte GOAT a été perdue. Reconnexion automatique : les messages non envoyés attendent ici tant que cette fenêtre est ouverte.",
   "status.hostDisconnected.detailWithCount": "Connexion à l’hôte GOAT perdue ({count}x). Reconnexion automatique en cours.",
   "status.hostDisconnected.label": "Hôte déconnecté",
   "status.offline.detail": "Non connecté à l’hôte GOAT. Les messages que vous envoyez attendront ici jusqu’à la connexion.",
