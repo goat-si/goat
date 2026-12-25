@@ -681,6 +681,8 @@ internal class LiveGoatCoreClientRuntime(
         private const val RUST_V3_HYDRATE_PAGE_LIMIT: Int = 256
         private const val MAX_V3_HYDRATE_PAGES_PER_MACHINE: Int = 64
         const val DEFAULT_ZOMBIE_PROBE_TIMEOUT_MS: Long = 5_000L
+        /** A bot chat on a Hub no connected computer has listed. The thread registry cannot reach it. */
+        const val BOT_THREAD_SCOPE: String = "bot-thread:"
         const val MAX_CACHED_THREAD_FLOWS: Int = 16
         internal val SCREEN_TOPICS = setOf(
             "subscribe_vcs_branch", "subscribe_workspace", "subscribe_vcs_status", "subscribe_pull_request", "subscribe_pull_request_refreshes",

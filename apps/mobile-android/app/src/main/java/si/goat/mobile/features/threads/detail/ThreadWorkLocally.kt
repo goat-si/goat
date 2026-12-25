@@ -67,7 +67,7 @@ internal class ThreadWorkLocally(
 
     /** Null once the thread has work of its own, or while its start is not loaded. */
     fun waiting(snapshot: ThreadDetailSnapshot?): ThreadWaitingMessages? {
-        if (snapshot == null || snapshot.hasMoreHistory || ThreadWorkLocallyJournal.isMoved(threadKey)) return null
+        if (snapshot == null || snapshot.hasMoreHistory || snapshot.gaps.isNotEmpty() || ThreadWorkLocallyJournal.isMoved(threadKey)) return null
         if (snapshot.runBoundaries.isNotEmpty() || snapshot.items.any { it.kind == ThreadMessageKind.ASSISTANT }) return null
         val metadata = (coreClient as? ThreadsListClient)?.threadsListMetadata?.value?.get(threadKey)
         if (metadata?.hasActiveRun == true) return null

@@ -87,7 +87,7 @@ class GoatBotFullViewModel(
         edit {
             it.copy(
                 loadState = if (keepSnapshot) it.loadState else GoatBotLoadState.Loading,
-                actionErrorMessage = null,
+                actionErrorMessage = null, olderHistoryFailed = false,
             )
         }
         loadJob?.cancel()

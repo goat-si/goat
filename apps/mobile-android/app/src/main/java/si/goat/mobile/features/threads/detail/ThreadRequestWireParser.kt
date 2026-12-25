@@ -781,7 +781,7 @@ object ThreadRequestWireParser {
                 ?.takeIf { it > 0 }
             if (explicit != null) result[runId] = explicit
         }
-        if (!snapshot.hasMoreHistory && !atHistoryCap) {
+        if (!snapshot.hasMoreHistory && snapshot.gaps.isEmpty() && !atHistoryCap) {
             val checkpointRunIds = snapshot.items
                 .filter { it.toolCall?.itemType == "checkpoint" && !it.runId.isNullOrBlank() }
                 .mapNotNullTo(HashSet()) { it.runId }

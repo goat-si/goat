@@ -528,7 +528,8 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                         .put("includeRemote", includeRemoteForSocket).toString()
                 } else sub.paramsJson
                 val fallbackId = sub.subscriptionId ?: sub.scopeId.ifBlank { "${sub.topic}:$id" }
-                if (threadScope != null) rt.frames.coverage.subscribes(threadScope, hasCursor = effectiveCursor != null)
+                val chatScope = sub.scopeId.removePrefix(LiveGoatCoreClientRuntime.BOT_THREAD_SCOPE).takeIf { it != sub.scopeId }
+                (threadScope ?: chatScope)?.let { rt.frames.coverage.subscribes(it, hasCursor = effectiveCursor != null) }
                 val olderId = if (replaceSubscriptions) rt.rpcCoordinator.subscriptionIdForScope(id, sub.scopeId) else null
                 val dispatchedSubId = rt.sendSubscriptionFrame(attached, sub.scopeId, sub.topic, effectiveParamsJson, effectiveCursor, fallbackId)
                 if (olderId != null && dispatchedSubId != null && olderId != dispatchedSubId) {
@@ -536,10 +537,12 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                 }
                 if (dispatchedSubId != null) {
                     if (isMainCardsScope) cardsSubOk = true
+                    if (chatScope != null) rt.frames.coverage.continueFilling(chatScope)
                     if (threadScope != null) {
                         rt.subscribedThreads.add(threadScope)
                         rt.threadSubIdsByScopedId[threadScope] = id to dispatchedSubId
                         rt.outboxSync.openLoader.attach(rt)
+                        rt.frames.coverage.continueFilling(threadScope)
                         if (rt.outboxSync.needsPage(threadScope)) rt.scope.launch { rt.outboxSync.loadThreadPage(threadScope) }
                     }
                 }

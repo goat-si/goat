@@ -37,6 +37,7 @@ import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import si.goat.mobile.features.threads.detail.ThreadReplayGap
 
 internal data class PhonePushTargetRecord(val baseUrl: String, val accountId: String, val entitlement: String? = null)
 
@@ -463,9 +464,10 @@ internal class LiveGoatCoreClientFrames(
                 threadFrames.handleThreadReset(targetEnv, root)
             }
             "thread_caught_up" -> {
-                coverage.caughtUp(HostScopedThreadId.format(targetEnv, (routed?.threadId ?: root.optNullableString("threadId")).orEmpty().trim()))
-                val caughtUpId = (routed?.threadId ?: root.optNullableString("threadId")).orEmpty().trim()
-                threadFrames.handleThreadCaughtUp(environmentId, rawJson, root, targetEnv, coverage.newest(HostScopedThreadId.format(targetEnv, caughtUpId)))
+                val scopedId = HostScopedThreadId.format(targetEnv, (routed?.threadId ?: root.optNullableString("threadId")).orEmpty().trim())
+                val closed = coverage.caughtUp(scopedId)
+                threadFrames.noteReplayGap(scopedId, closed, ThreadReplayGap.of(root))
+                threadFrames.handleThreadCaughtUp(environmentId, rawJson, root, targetEnv, coverage.newest(scopedId))
             }
             "thread_event", "thread_event_batch" -> {
                 val rawThreadId = (routed?.threadId ?: root.optNullableString("threadId"))?.trim().orEmpty()
