@@ -112,6 +112,8 @@ it("reads again at the same position after a window marked it with nobody there"
   expect(sent).toHaveLength(1);
   expect(readByPerson(state.client as never, "t1")).toBe(false);
   await input();
+  expect(sent).toHaveLength(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
   expect(sent.map((b) => (b as { seq: number }).seq)).toEqual([5, 5]);
 });
 

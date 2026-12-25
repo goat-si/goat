@@ -216,6 +216,9 @@ input reads only what was there at that moment, and an input after an unattended
 - Codex approvals have no Approve and Deny on either phone. Sending "cancel" for Deny would bring them back, and stops the turn.
 - A start failure that told nobody (started by hand, or with a snoozed thread) silences the start failures after it until a run
   starts or succeeds. Closing that needs a stored mark for "told".
+- An alert without a log position (a routine that never started) stays while its thread is open and already read, until the thread is
+  reopened or something new arrives there.
+- A run that ends without a message right after a group was shown can have its alert cleared by "mark all read".
 - A read and a new reply within the same moment: the reply's live copy can be cleared unread (dismiss.rs, read).
 - A push whose answer from the relay timed out may still arrive after its thread was read.
 - Retries check who may be alerted again, but not quiet hours.
