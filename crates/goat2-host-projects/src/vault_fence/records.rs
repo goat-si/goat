@@ -75,7 +75,8 @@ impl HostEnv {
 
     /// Where a person's own services lie when `XDG_CONFIG_HOME` is set. They start at sign-in without the fence.
     pub(super) fn units_folder(&self) -> Option<PathBuf> {
-        Some(self.config_home.as_ref()?.join("systemd/user"))
+        let config = self.config_home.as_ref().filter(|dir| dir.is_absolute());
+        Some(config?.join("systemd/user"))
     }
 
     /// Where a program that GOAT starts without the fence looks for its settings.
@@ -237,12 +238,14 @@ impl Records {
     }
 
     /// Service definitions of GOAT outside the folders the fence protects anyway, and the AppImage.
+    #[cfg(unix)]
     fn service_files(&self) -> std::io::Result<Vec<PathBuf>> {
         let mut files = Vec::from_iter(self.env.app_image.clone());
-        let units = (self.env.units_folder()).map(std::fs::read_dir);
-        let entries = match units.transpose() {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(files),
-            entries => entries?.into_iter().flatten(),
+        let Some(units) = self.env.units_folder() else {
+            return Ok(files);
+        };
+        let Some(entries) = goat2_sandbox::if_there(&units, std::fs::read_dir(&units))? else {
+            return Ok(files);
         };
         for entry in entries {
             let entry = entry?;

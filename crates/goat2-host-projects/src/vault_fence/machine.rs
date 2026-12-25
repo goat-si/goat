@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use goat2_engine_api::vault_fence::{FenceFailure, FenceStartError};
 use goat2_sandbox::FenceUnavailable;
@@ -23,6 +23,8 @@ pub(super) enum MachineFence {
 
 pub(super) struct Machine {
     host_program: Option<PathBuf>,
+    /// Kept once it was found. When it is gone later, this is still a machine that can fence.
+    launcher: OnceLock<PathBuf>,
     probe: Probe,
     answer: Mutex<Option<MachineFence>>,
     /// How often the launcher was asked.
@@ -34,6 +36,7 @@ impl Machine {
     pub(super) fn new(host_program: Option<PathBuf>, probe: Probe) -> Self {
         Self {
             host_program,
+            launcher: OnceLock::new(),
             probe,
             answer: Mutex::default(),
             asked: AtomicU64::new(0),
@@ -79,17 +82,19 @@ impl Machine {
         if !cfg!(unix) {
             return MachineFence::Cannot(FenceUnavailable::SystemUnsupported);
         }
-        let beside = (self.host_program.as_deref()).map(crate::sandbox::look_beside_host);
-        let launcher = match beside.transpose() {
-            Ok(found) => found.flatten(),
-            // An agent can cause this, and must not get a machine without a fence that way.
-            Err(error) => {
-                let refused = FenceStartError::refused("installation_unusable", error.to_string());
-                return MachineFence::Unknown(refused);
-            }
-        };
-        let Some(launcher) = launcher else {
-            return MachineFence::Cannot(FenceUnavailable::LauncherMissing);
+        let launcher = match (self.launcher.get(), self.host_program.as_deref()) {
+            (Some(known), _) => known.clone(),
+            (None, None) => return MachineFence::Cannot(FenceUnavailable::LauncherMissing),
+            (None, Some(host)) => match crate::sandbox::look_beside_host(host) {
+                Ok(Some(found)) => self.launcher.get_or_init(|| found).clone(),
+                Ok(None) => return MachineFence::Cannot(FenceUnavailable::LauncherMissing),
+                // An agent can cause this, and must not get a machine without a fence that way.
+                Err(error) => {
+                    let detail = format!("{}: {error}", host.display());
+                    let refused = FenceStartError::refused("installation_unusable", detail);
+                    return MachineFence::Unknown(refused);
+                }
+            },
         };
         let Err(error) = (self.probe)(&launcher) else {
             return MachineFence::Ready {

@@ -693,16 +693,12 @@ pub fn launcher_beside_host(exe: &Path) -> Option<PathBuf> {
     look_beside_host(exe).ok().flatten()
 }
 
-/// [launcher_beside_host], and an error when nobody could look.
+/// [launcher_beside_host], and an error when nobody could look or the host itself is gone.
 pub(crate) fn look_beside_host(exe: &Path) -> std::io::Result<Option<PathBuf>> {
-    let look = || -> std::io::Result<Option<PathBuf>> {
-        let launcher = std::fs::canonicalize(exe)?.with_file_name(LAUNCHER_NAME);
-        let is_file = launcher.metadata()?.is_file();
-        Ok(is_file.then_some(launcher))
-    };
-    match look() {
+    let launcher = std::fs::canonicalize(exe)?.with_file_name(LAUNCHER_NAME);
+    match launcher.metadata() {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        found => found,
+        found => Ok(found?.is_file().then_some(launcher)),
     }
 }
 

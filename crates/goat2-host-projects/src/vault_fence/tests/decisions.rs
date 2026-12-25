@@ -486,8 +486,6 @@ fn a_fence_that_fails_now_still_looks_at_programs_that_run_without_it() {
         FenceDecision::Refuse(_)
     ));
     assert!(fence.holds_back());
-    let home = host.home.join("open-home");
-    std::fs::create_dir_all(&home).unwrap();
     let start = fence.unfenced_start(&planted, &[], None);
     assert!(!matches!(start, Ok(None)), "{start:?}");
 }
@@ -522,4 +520,33 @@ fn the_folder_of_services_is_protected_where_the_person_put_it() {
     let units = config.join("systemd/user");
     std::fs::create_dir_all(&units).unwrap();
     assert!(host.fence().folders().read_only.contains(&units));
+    // Something else at that place, or a setting that names no folder, is in nobody's way.
+    std::fs::remove_dir_all(&config).unwrap();
+    file(&config.join("systemd"), "a file");
+    assert!(matches!(
+        host.fence().decide(FenceScope::Startup),
+        FenceDecision::Fenced(_)
+    ));
+    host.env.config_home = Some("/dev/null".into());
+    assert!(matches!(
+        host.fence().decide(FenceScope::Startup),
+        FenceDecision::Fenced(_)
+    ));
+}
+
+/// An update replaces the files of a host that still runs.
+#[test]
+fn a_launcher_that_was_there_is_not_missing_later() {
+    let host = Host::new();
+    host.answers(Err("unsupported"));
+    let fence = host.fence();
+    assert!(matches!(
+        fence.decide(FenceScope::Startup),
+        FenceDecision::Refuse(_)
+    ));
+    std::fs::remove_file(host.install.join("goat2-sandbox-exec")).unwrap();
+    assert!(matches!(
+        fence.decide(FenceScope::Startup),
+        FenceDecision::Refuse(_)
+    ));
 }

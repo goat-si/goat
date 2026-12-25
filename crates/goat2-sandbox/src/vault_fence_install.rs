@@ -89,14 +89,14 @@ pub fn install_paths(inputs: &InstallInputs<'_>, home: Option<&Path>) -> io::Res
     }
     let mut more = Vec::new();
     for link in inputs.links {
-        if there(real_path(link))?
+        if if_there(link, real_path(link))?
             .is_some_and(|real| roots.iter().any(|root| real.starts_with(root)))
         {
             more.push(link.clone());
         }
     }
     for file in inputs.files {
-        if there(file.metadata())?.is_some_and(|meta| meta.is_file()) {
+        if if_there(file, file.metadata())?.is_some_and(|meta| meta.is_file()) {
             more.push(file.clone());
         }
     }
@@ -104,9 +104,9 @@ pub fn install_paths(inputs: &InstallInputs<'_>, home: Option<&Path>) -> io::Res
     Ok(roots)
 }
 
-/// None when nothing is there, or a link that leads nowhere. Every other error counts, because an agent can keep GOAT from
-/// looking with the permissions of a folder, and what is left out here is open to it.
-fn there<T>(found: io::Result<T>) -> io::Result<Option<T>> {
+/// What a look at `path` found. None when nothing is there, or a link that leads nowhere. Every other error counts, because an
+/// agent can keep GOAT from looking with the permissions of a folder, and what is left out then is open to it.
+pub fn if_there<T>(path: &Path, found: io::Result<T>) -> io::Result<Option<T>> {
     match found {
         Ok(found) => Ok(Some(found)),
         Err(err)
@@ -117,7 +117,10 @@ fn there<T>(found: io::Result<T>) -> io::Result<Option<T>> {
         {
             Ok(None)
         }
-        Err(err) => Err(err),
+        Err(err) => Err(io::Error::new(
+            err.kind(),
+            format!("{}: {err}", path.display()),
+        )),
     }
 }
 
