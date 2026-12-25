@@ -14,19 +14,28 @@ use goat2_host::core::actor::{Msg, NewInput};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::engine::{EngineEvent, SteerStatus};
+use goat2_host::forge::ForgeService;
+use goat2_host::forge::host::ForgeHostConfig;
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
 use goat2_host_mcp_dispatch::HostMcp as _;
 
+use super::prs::Prs;
+
 pub struct World {
     pub host: Host,
     pub fake: FakeEngine,
+    pub prs: Arc<Prs>,
     dir: tempfile::TempDir,
     generation: u64,
 }
 
-fn options(path: std::path::PathBuf, generation: u64) -> HostOptions {
+fn options(path: std::path::PathBuf, generation: u64, prs: &Arc<Prs>) -> HostOptions {
     HostOptions {
+        forge: Some(ForgeHostConfig {
+            service: Some(ForgeService::new(prs.clone())),
+            ..Default::default()
+        }),
         bot_runtime: Some(goat2_host::bot::runtime::BotService::FACTORY),
         idle_stop: Duration::from_secs(30),
         // Far beyond a test: no acknowledgment or fallback line lands on a loaded machine.
@@ -59,10 +68,15 @@ impl World {
             auto_finish: false,
             ..FakeScript::default()
         });
-        Self::open(dir, fake, 1).await
+        Self::open(dir, fake, Prs::new(), 1).await
     }
 
-    async fn open(dir: tempfile::TempDir, fake: FakeEngine, generation: u64) -> Self {
+    async fn open(
+        dir: tempfile::TempDir,
+        fake: FakeEngine,
+        prs: Arc<Prs>,
+        generation: u64,
+    ) -> Self {
         let path = dir.path().to_path_buf();
         let (store, report) = LaneAStore::open(&path).unwrap();
         let settled: Vec<ThreadId> = report
@@ -72,7 +86,7 @@ impl World {
             .collect();
         let stall = StallRecorder::open(&path).unwrap();
         let host = Host::open(
-            options(path, generation),
+            options(path, generation, &prs),
             Arc::new(store),
             Arc::new(fake.clone()),
             stall,
@@ -83,6 +97,7 @@ impl World {
         Self {
             host,
             fake,
+            prs,
             dir,
             generation,
         }
@@ -93,12 +108,13 @@ impl World {
         let Self {
             host,
             fake,
+            prs,
             dir,
             generation,
         } = self;
         host.shutdown().await;
         drop(host);
-        Self::open(dir, fake, generation + 1).await
+        Self::open(dir, fake, prs, generation + 1).await
     }
 
     /// A folder of this test's own.
@@ -152,6 +168,15 @@ impl World {
             })
             .await
             .unwrap();
+    }
+
+    /// The run of `caller` calls the tool `path`.
+    pub async fn tool(&self, caller: &Caller, path: &str, args: serde_json::Value) {
+        let done = self.host.mcp().dispatch_extra(caller, path, args).await;
+        assert!(
+            matches!(done, Some(SurfaceResult::Ok { .. })),
+            "{path}: {done:?}"
+        );
     }
 
     /// The host wakes `thread` with `text` and says nothing about where the wake comes from.

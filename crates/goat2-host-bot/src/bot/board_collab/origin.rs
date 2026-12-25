@@ -107,7 +107,7 @@ pub(super) fn accepted(host: &Host, thread: &ThreadId, input: &InputAccepted) {
         let owed = (key.strip_prefix(&format!("reply-owed:{thread}:")))
             .and_then(|rest| rest.rsplit_once(':'))
             .map(|(message, _)| Cursor::root(&first_sent(&InputId::new(message))));
-        let at = owed.or_else(|| work_behind(host, key));
+        let at = owed.or_else(|| work_behind(host, thread, key));
         if at.is_some() {
             return place(host, &input.input_id, at);
         }
@@ -137,12 +137,17 @@ pub(super) fn place(host: &Host, input: &InputId, at: Option<Cursor>) {
 }
 
 /// `run` of `thread` set up `work` that wakes the thread later: a wait (`wait_...`), a background process (`proc_...`) or a
-/// pull request watch (`pr-watch_...`). Its wakes go on from where the run stands now, also after a restart.
-pub fn work_started(host: &Host, thread: &ThreadId, run: &RunId, work: &str) {
+/// pull request watch (`pr-watch_...`). Its wakes go on from where the run stands now, also after a restart. Without a run
+/// a person set it up, and it is the start of an exchange of its own.
+pub fn work_started(host: &Host, thread: &ThreadId, run: Option<&RunId>, work: &str) {
     if !crate::bot::runtime::installed(host) || owning_bot(host, thread).is_none() {
         return;
     }
-    let Some(at) = of_run(host, thread, run) else {
+    let at = match run {
+        Some(run) => of_run(host, thread, run),
+        None => Some(Cursor::root(&InputId::new(work))),
+    };
+    let Some(at) = at else {
         return;
     };
     let now_ms = chrono::Utc::now().timestamp_millis();
@@ -155,7 +160,10 @@ pub fn work_ended(host: &Host, work: &str) {
 }
 
 /// The place saved for the work whose wake has the key `key`. A wait and a finished process wake once, so theirs goes.
-fn work_behind(host: &Host, key: &str) -> Option<Cursor> {
+fn work_behind(host: &Host, thread: &ThreadId, key: &str) -> Option<Cursor> {
+    if key.starts_with("pr-watch:") {
+        return watches_behind(host, thread, key);
+    }
     let (work, last) = if let Some(rest) = key.strip_prefix("bot-wait:") {
         (rest.split(':').next()?, true)
     } else if let Some(rest) = key.strip_prefix("bgproc:") {
@@ -177,4 +185,19 @@ fn asked_by(host: &Host, thread: &ThreadId, request: &RequestId) -> Option<RunId
         LogEvent::RequestOpened(r) if &r.request_id == request => r.run_id,
         _ => None,
     })
+}
+
+/// The place of the watches whose updates the wake `key` brings, at the highest hop of them all. One a person may see goes
+/// first, so an update for them is never hidden.
+fn watches_behind(host: &Host, thread: &ThreadId, key: &str) -> Option<Cursor> {
+    let watches = crate::core::pr_watch::carried_by(host, thread, key);
+    with_flows(host, |f| {
+        let places: Vec<Cursor> = (watches.iter())
+            .filter_map(|w| f.ledger.work_at(w))
+            .collect();
+        let hop = places.iter().map(|at| at.hop).max();
+        let first = (places.into_iter()).max_by_key(|at| (!f.ledger.is_internal(&at.flow), at.hop));
+        (false, first.zip(hop).map(|(at, hop)| Cursor { hop, ..at }))
+    })
+    .0
 }

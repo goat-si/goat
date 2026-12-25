@@ -676,7 +676,12 @@ pub async fn wait_until(
         return error(ErrorCode::Unavailable, "waits_unwritable", e.to_string());
     }
     drop(state);
-    super::board_collab::work_started(host, &caller.thread_id, &caller.run_id, &entry.wait_id);
+    super::board_collab::work_started(
+        host,
+        &caller.thread_id,
+        Some(&caller.run_id),
+        &entry.wait_id,
+    );
     host.bot_services().waits_wake.notify_one();
     watching(&entry)
 }
@@ -768,6 +773,8 @@ pub fn cancel_wait(
         state.entries.insert(index, entry);
         return error(ErrorCode::Unavailable, "waits_unwritable", e.to_string());
     }
+    drop(state);
+    super::board_collab::work_ended(host, &args.wait_id);
     SurfaceResult::ok(serde_json::json!({ "cancelled":true, "waitId":args.wait_id }))
 }
 
@@ -878,6 +885,8 @@ pub fn cancel_wait_for_ui(
             format!("wait state could not be saved: {e}"),
         ));
     }
+    drop(state);
+    super::board_collab::work_ended(host, trimmed);
     Ok(goat2_contracts::BotWaitCancelResult {
         wait_id: trimmed.to_owned(),
         cancelled: true,

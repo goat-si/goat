@@ -69,6 +69,8 @@ pub trait BotRuntime: Send + Sync + 'static {
     fn inputs_bound(&self, host: &Host, run: &RunId, inputs: &[InputId]);
     fn inputs_unbound(&self, host: &Host, run: &RunId, inputs: &[InputId]);
     fn inputs_dropped(&self, host: &Host, run: &RunId, inputs: &[InputId]);
+    /// `work` will wake `thread` later. `run` set it up, or a person did (None).
+    fn work_started(&self, host: &Host, thread: &ThreadId, run: Option<&RunId>, work: &str);
     fn rotation_due(
         &self,
         host: &Host,

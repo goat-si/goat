@@ -117,6 +117,7 @@ impl BotRuntime for NoBots {
     fn inputs_bound(&self, _: &Host, _: &RunId, _: &[InputId]) {}
     fn inputs_unbound(&self, _: &Host, _: &RunId, _: &[InputId]) {}
     fn inputs_dropped(&self, _: &Host, _: &RunId, _: &[InputId]) {}
+    fn work_started(&self, _: &Host, _: &ThreadId, _: Option<&RunId>, _: &str) {}
 
     fn rotation_due(
         &self,

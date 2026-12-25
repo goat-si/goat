@@ -84,7 +84,7 @@ impl BgProcessWakeSink for HostBgWakeSink {
         goat2_host_bot::bot::board_collab::work_started(
             &self.host,
             &self.caller.thread_id,
-            &self.caller.run_id,
+            Some(&self.caller.run_id),
             process_id,
         );
     }

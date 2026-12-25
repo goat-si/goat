@@ -306,6 +306,10 @@ impl BotRuntime for BotService {
         super::inputs_dropped(host, run, inputs)
     }
 
+    fn work_started(&self, host: &Host, thread: &ThreadId, run: Option<&RunId>, work: &str) {
+        super::board_collab::work_started(host, thread, run, work)
+    }
+
     fn rotation_due(
         &self,
         host: &Host,
