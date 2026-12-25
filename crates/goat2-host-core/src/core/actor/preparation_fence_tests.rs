@@ -82,6 +82,7 @@ async fn stop(actor: &mpsc::UnboundedSender<Msg>) {
     actor
         .send(Msg::Stop {
             hold: true,
+            fence: None,
             reply: Some(tx),
         })
         .unwrap();

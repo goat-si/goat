@@ -54,6 +54,8 @@ pub struct TelegramInboundEvent {
     pub holder_machine_id: String,
     pub lease_seq: u64,
     pub update_id: Option<i64>,
+    /// The updates of the album's other parts.
+    pub album_update_ids: Vec<i64>,
     pub callback_query_id: Option<String>,
     pub chat_id: String,
     pub chat_title: Option<String>,
@@ -75,6 +77,7 @@ pub struct TelegramInboundEvent {
 pub struct TelegramDedupKeys {
     pub connection_id: String,
     pub update_id: Option<i64>,
+    pub album_update_ids: Vec<i64>,
     pub callback_query_id: Option<String>,
 }
 
@@ -592,6 +595,7 @@ impl TelegramChannelManager {
         let dedup_keys = TelegramDedupKeys {
             connection_id: event.connection_id.clone(),
             update_id: event.update_id,
+            album_update_ids: event.album_update_ids,
             callback_query_id: event.callback_query_id,
         };
 
@@ -626,7 +630,9 @@ impl TelegramChannelManager {
         }
         self.store.record_dedup_keys(
             &keys.connection_id,
-            keys.update_id,
+            keys.update_id
+                .into_iter()
+                .chain(keys.album_update_ids.iter().copied()),
             keys.callback_query_id.as_deref(),
             now_ms,
         )?;

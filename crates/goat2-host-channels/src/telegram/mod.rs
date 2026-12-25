@@ -2,6 +2,7 @@
 //! managed bridge mode, multi-row SQLite WAL persistence, rate limiting, HTML/MarkdownV2
 //! formatting, forum-topic routing, and single-leader lease fencing (`telegram.conn/<id>`).
 
+mod album;
 pub mod bot_api;
 mod bot_api_types;
 pub mod config_store;
@@ -31,6 +32,7 @@ mod tools_scope;
 mod tools_tests;
 mod tools_transport;
 
+use goat2_host_kit::sqlite_journal::Journal;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -136,12 +138,14 @@ pub(super) fn configure_sqlite_connection(
     wal: bool,
 ) -> rusqlite::Result<()> {
     conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
+    let journal = wal
+        .then(|| Journal::prepare(conn, "telegram"))
+        .transpose()?;
     configure_auto_vacuum(conn)?;
-    if wal {
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+    if let Some(journal) = journal {
+        journal.apply(conn, "NORMAL")?;
         conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
         conn.pragma_update(None, "journal_size_limit", SQLITE_JOURNAL_SIZE_LIMIT_BYTES)?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
     }
     Ok(())
 }

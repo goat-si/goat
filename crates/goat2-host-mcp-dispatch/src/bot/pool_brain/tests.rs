@@ -1897,6 +1897,7 @@ async fn a_thread_takes_a_fenced_write_only_before_its_deadline() {
     let stop = || {
         crate::core::commands::ask(&host, &thread, |tx| Msg::Stop {
             hold: false,
+            fence: None,
             reply: Some(tx),
         })
     };
@@ -1983,6 +1984,7 @@ async fn a_fenced_stop_that_waits_past_its_deadline_on_the_thread_fence_does_not
             match op {
                 "stop" => crate::core::commands::ask(&h, &t, |tx| Msg::Stop {
                     hold: false,
+                    fence: None,
                     reply: Some(tx),
                 })
                 .await

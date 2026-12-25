@@ -1535,6 +1535,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
             req_id: "r-stop-target".into(),
             client_request_id: "stop-target".into(),
             thread_id: target.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();

@@ -10,6 +10,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use goat2_contracts::{RequestId, ThreadId};
+use goat2_host_kit::sqlite_journal::Journal;
 use goat2_thread_store::sqlite_space;
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior, params};
 
@@ -400,7 +401,7 @@ impl OpenError {
 
 /// Keeps a damaged ledger for a look at it. The new one then finds a marker that is not its own.
 fn set_aside(path: &Path) -> std::io::Result<()> {
-    for end in ["-wal", "-shm", ""] {
+    for end in ["-journal", "-wal", "-shm", ""] {
         let mut from = path.as_os_str().to_owned();
         from.push(end);
         let mut to = path.with_extension("damaged").into_os_string();
@@ -562,9 +563,10 @@ fn open_connection(data_dir: &Path, path: &Path) -> Result<(Connection, FileId),
             | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     conn.busy_timeout(Duration::from_secs(5))?;
+    let journal = Journal::prepare(&conn, "secret-burn")?;
     sqlite_space::prefer_incremental(&conn)?;
-    let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
-    if !mode.eq_ignore_ascii_case("wal") {
+    let mode = journal.apply(&conn, "FULL")?;
+    if !mode.eq_ignore_ascii_case(journal.mode()) {
         return Err(OpenError::Setting("journal_mode"));
     }
     conn.pragma_update(

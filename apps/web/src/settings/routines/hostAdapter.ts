@@ -1,5 +1,6 @@
 import "../../i18n/groups/settingsRoutines.ts";
 import type {
+  GateScriptTest,
   ScheduledTaskSchedule,
   ScheduledTaskWebhookDelivery,
 } from "@goat2/contracts-rs";
@@ -11,6 +12,7 @@ import {
   normalizeWeekdays,
   validateTimeOfDay,
   type CreateRoutineInput,
+  type GateScriptTestInput,
   type RoutineCreatorKind,
   type RoutineEntry,
   type RoutineLastRunStatus,
@@ -741,6 +743,30 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
         };
       }
       return { ok: true, routine: parsed };
+    },
+
+    async testGateScript(
+      id: string,
+      input: GateScriptTestInput,
+    ): Promise<RoutinesMutationResult<GateScriptTest>> {
+      if (!client || client.getSnapshot().connection !== "open") {
+        return { ok: false, message: webT("settings.routines.error.notConnected"), code: "unavailable" };
+      }
+      const result = await client.command({
+        type: "test_gate_script",
+        scheduledTaskId: id,
+        gateScript: input.gateScript,
+        ...(input.gateTimeoutMs === null ? {} : { gateTimeoutMs: input.gateTimeoutMs }),
+        // The host's own default, and room for its answer.
+      }, undefined, { timeoutMs: (input.gateTimeoutMs ?? 15_000) + 10_000 });
+      const tested = result.ok ? result.value?.gateScriptTest : undefined;
+      return tested
+        ? { ok: true, routine: tested }
+        : {
+            ok: false,
+            message: result.error?.message ?? webT("settings.routines.gate.testError"),
+            code: mutationErrorCode(result),
+          };
     },
 
     async sendWebhookTestEvent(
