@@ -6,7 +6,6 @@
  */
 export type ArtifactCapabilities = { ai: boolean, storage: boolean, offlineSnapshot: boolean,
 /**
- * A published copy of a pinned version exists (public publishing,
- * `docs/design/artifacts-publish.md`); always `false` until that design ships.
+ * Kept for the wire; always `false`. The live links of an artifact come from `artifact_share`.
  */
 share: boolean, };

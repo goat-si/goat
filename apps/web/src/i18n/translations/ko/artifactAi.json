@@ -1,0 +1,16 @@
+{
+  "artifactAi.allow": "허용",
+  "artifactAi.ask": "이 페이지가 AI를 쓰려고 해요. 모델: {model}",
+  "artifactAi.askNote": "페이지의 텍스트가 내 계정으로 모델에 전달되고, 하루 최대 {count}회까지 호출해요. 모델은 도구를 쓰거나 파일을 읽을 수 없어요.",
+  "artifactAi.changed": "AI를 허용한 뒤 페이지가 바뀌었어요.",
+  "artifactAi.decline": "나중에",
+  "artifactAi.failed": "AI 설정을 바꾸지 못했어요.",
+  "artifactAi.off": "이 페이지는 AI를 쓸 수 있어요. 모델: {model}",
+  "artifactAi.on": "AI 사용 중. 모델: {model}. 오늘 남은 호출: {count}회",
+  "artifactAi.pause": "모든 아티팩트에서 일시 중지",
+  "artifactAi.paused": "모든 아티팩트의 AI가 일시 중지됐어요.",
+  "artifactAi.resume": "다시 시작",
+  "artifactAi.stop": "끄기",
+  "artifactAi.unavailable": "이 페이지는 AI를 쓸 수 있지만, 이 기기에 준비된 모델이 없어요.",
+  "artifactAi.workspaceData": "이 페이지에 Google Workspace 데이터가 있을 수 있어서, 이 기기의 AI 모델에 보낼 수 없어요."
+}

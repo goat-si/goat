@@ -427,7 +427,7 @@ NOT RUN:
 - Real sign-ins of `gh` in the Keychain, and real installs and updates of providers with the fence on. The tests use programs that stand in.
 - Linux on aarch64, kernels with Landlock below 6, real container and display services.
 
-## 8. Merges of goat2 at 79b3a94b03 and 9232afecb7 (2026-12-25)
+## 8. Merges of goat2 at 79b3a94b03, 9232afecb7 and a3d85aa2e9 (2026-12-25)
 
 - The Android recording tool of Phone Use starts `adb` and `xcrun` for a while. It now asks the fence like the other device commands, so an
   `adb` that agents can change runs behind it.
@@ -436,6 +436,11 @@ NOT RUN:
 - `goat2-host-core` was at 88,408 lines after the merge. The proof of a Fleet Hub request moved to `goat2-host-ports`, and the list of what a
   window reaches on another machine to `goat2-host-peer`, both without a change in what they do. After the second merge the reasons why a Pool
   replica is not kept went to `goat2-host-ports` too.
+- On macOS the terminal asks `/bin/ps` and `/usr/sbin/lsof` for the ports that its programs listen on. Both are tools of the system. The list of program
+  starts names them.
+
+The tests below ran after the first merge. After the later ones Clippy of the whole workspace and the ratchets ran again, and of the tests those of
+the crates with conflicts, those of the fence in six crates and the test files of the fence in `goat2-host`.
 
 On macOS: Clippy of the whole workspace with `-D warnings`, format, ratchets, parity, discipline and layers. The unit tests of the crates where
 the two branches meet, ten test files of `goat2-host`, and with the real launcher 185 tests in `goat2-host-projects` and 51 in the test files of

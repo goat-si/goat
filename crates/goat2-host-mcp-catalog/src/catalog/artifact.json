@@ -56,6 +56,10 @@
             "storage": {
               "type": "boolean",
               "description": "An html artifact may keep data with window.goat.storage (get, set, delete, keys)."
+            },
+            "ai": {
+              "type": "boolean",
+              "description": "An html artifact may ask a text model with window.goat.ai (complete(prompt), json(prompt, schema), limits()) after the person allows it. Such an artifact cannot be shared by link."
             }
           },
           "additionalProperties": false,

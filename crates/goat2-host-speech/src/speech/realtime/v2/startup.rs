@@ -63,15 +63,23 @@ pub(super) async fn history(
     Ok(items)
 }
 
-/// Turns true when a call whose page talks to the vendor itself has to end.
-pub(super) fn page_call(kind: Transport, port: Option<&Port>) -> LiveResult<super::Cancel> {
+/// Turns true when a call whose page talks to the vendor itself has to end. Also whether that page may
+/// quote chats of linked machines, which only a page on this machine (`tell`) hears.
+pub(super) fn page_call(
+    kind: Transport,
+    port: Option<&Port>,
+    tell: bool,
+) -> LiveResult<(super::Cancel, bool)> {
     match port {
         Some(port) if kind == Transport::OpenaiWebrtc => {
-            page_text::PageCall::admit(port.clone(), page_text::OPENAI)
-                .map(|call| Some(call.watch()))
+            page_text::PageCall::admit(port.clone(), page_text::OPENAI, tell)
+                .map(|call| {
+                    let linked = call.linked_chats_allowed();
+                    (Some(call.watch()), linked)
+                })
                 .ok_or(Code::NotAllowed)
         }
-        _ => Ok(None),
+        _ => Ok((None, false)),
     }
 }
 

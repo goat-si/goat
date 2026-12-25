@@ -289,6 +289,7 @@ const STARTS: &[(&str, usize, Why)] = &[
         2,
         Asks,
     ),
+    ("goat2-host-terminal/src/terminal/ports.rs", 2, System),
     ("goat2-host-terminal/src/terminal/ssh_master.rs", 1, Asks),
     (
         "goat2-host-terminal/src/terminal/tui.rs",

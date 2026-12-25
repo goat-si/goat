@@ -37,6 +37,7 @@ export {
   servesArtifactLibrary,
   artifactsScopeKey,
   type ArtifactListRequest,
+  type ArtifactFeedEvent,
   type ArtifactsFeed,
   hasPinnedVersions,
   type ArtifactsScopeList,

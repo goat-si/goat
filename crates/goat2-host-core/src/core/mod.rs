@@ -24,7 +24,7 @@ mod folder_status;
 pub(crate) mod fork;
 pub mod google_ai_transfer;
 pub(crate) mod handoff;
-mod host_adapters;
+pub mod host_adapters;
 mod host_background;
 pub mod host_bot;
 pub mod host_files;
