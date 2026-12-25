@@ -385,8 +385,7 @@ class Beta20SettingsAccountMediaMaskTest {
             assertEquals("Plan & billing", en.sectionTitle)
             assertEquals("플랜 및 결제", ko.sectionTitle)
             assertEquals(plan.label, en.tierBadge)
-            assertTrue(en.billingNote.isNotBlank())
-            assertTrue(ko.billingNote.isNotBlank())
+            assertEquals(en.planNote, ko.planNote)
             assertNotNull(en.activeRunsNote)
             assertNotNull(ko.activeRunsNote)
         }

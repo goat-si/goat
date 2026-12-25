@@ -288,6 +288,8 @@ internal class PhoneAlertPoster(
             notification.setContentText(if (legacy) "" else alertPreviewLine(frame.opt("preview") as? String).orEmpty())
         }
         if (normalizedThreadId != null) {
+            // Only "approval" says what the request is. "question" also covers decisions and kinds newer than this app (alerts.rs, found).
+            val isApproval = legacy && frame.opt("kind") == "approval" && frame.optJSONObject("request")?.opt("kind") == "runtime"
             for (action in NotificationQuickActionBuilder.buildActions(
                 context = context,
                 environmentId = env,
@@ -296,6 +298,7 @@ internal class PhoneAlertPoster(
                 alertKind = kind,
                 notificationTag = key,
                 notificationId = 0,
+                requestKind = notificationRequestKind(context, env, request, NotificationRequestKind.APPROVAL.takeIf { isApproval }),
             )) {
                 notification.addAction(action)
             }

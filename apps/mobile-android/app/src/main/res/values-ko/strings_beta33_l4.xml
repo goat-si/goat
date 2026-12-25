@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b33_notification_reply">답장</string>
+    <string name="b33_notification_approve">승인</string>
+    <string name="b33_notification_deny">거부</string>
+    <string name="b33_notification_failed">응답을 보내지 못했어요. 눌러서 GOAT를 여세요.</string>
+    <string name="b33_notification_answer_in_app">아무것도 보내지 않았어요. 눌러서 GOAT에서 답하세요.</string>
+    <string name="b33_pair_remove_body">새 컴퓨터가 연결됐어요. %1$s을(를) 제거하면 이 휴대전화에 있는 초안, 보내지 않은 메시지, 작업도 삭제돼요.</string>
+    <string name="b33_account_plan_free">로컬 및 페어링된 컴퓨터 사용은 무료예요.</string>
+    <string name="b33_account_plan_paid">이 플랜은 내 GOAT 계정에 속해 있어요.</string>
+    <string name="b33_report_intro">이 응답에 어떤 문제가 있나요?</string>
+    <string name="b33_report_reason_harmful">유해하거나 위험함</string>
+    <string name="b33_report_reason_hateful">혐오 또는 괴롭힘</string>
+    <string name="b33_report_reason_sexual">성적인 내용</string>
+    <string name="b33_report_reason_misleading">거짓이거나 오해를 일으킴</string>
+    <string name="b33_report_reason_private">개인정보가 드러남</string>
+    <string name="b33_report_reason_other">기타</string>
+    <string name="b33_report_details">자세한 내용(선택)</string>
+    <string name="b33_report_details_hint">선택 사항이에요. 문제를 설명하거나 해당 부분을 붙여 넣으세요.</string>
+    <string name="b33_report_consent">이 신고 내용을 GOAT 팀과 공유하는 데 동의해요.</string>
+    <string name="b33_report_create">신고 내용 만들기</string>
+    <string name="b33_report_ready_title">신고 내용 준비됨</string>
+    <string name="b33_report_ready_body">GOAT 앱에서는 신고를 보낼 수 없어서 아직 아무것도 전송되지 않았어요. 내용을 복사해 %1$s(으)로 이메일을 보내 주세요.</string>
+    <string name="b33_report_copy">신고 내용 복사</string>
+    <string name="b33_report_copied">신고 내용 복사됨</string>
+    <string name="b33_report_done">완료</string>
+    <string name="b33_report_line_reason">사유: %1$s</string>
+    <string name="b33_report_line_details">자세한 내용: %1$s</string>
+    <string name="b33_report_line_app">Android용 GOAT %1$s</string>
+    <string-array name="b33_connection_text">
+        <item>이 기기에서 연결을 준비하지 못했어요</item>
+        <item>{0}의 GOAT가 이 기기를 허용하지 않았어요</item>
+        <item>릴레이가 {0} 연결을 제한하고 있어요</item>
+        <item>{0}이(가) 오프라인이에요</item>
+        <item>이 기기에서 {0}의 GOAT에 연결할 수 없어요</item>
+        <item>이 휴대전화를 {0}에 다시 연결하세요.</item>
+        <item>이 기기에서 GOAT를 다시 시작하세요.</item>
+        <item>계속 실패하면 이 기기에서 {0}을(를) 제거한 뒤 다시 추가하세요.</item>
+        <item>{0}에서 GOAT가 실행 중인지 확인하세요.</item>
+        <item>{0}에서 GOAT가 실행 중이면 이 휴대전화를 다시 연결하세요.</item>
+        <item>1분만 기다리세요. GOAT가 자동으로 다시 시도해요.</item>
+        <item>같은 네트워크에 있다면 {0}의 직접 주소를 추가하세요.</item>
+        <item>{0}을(를) 켜고 인터넷에 연결하세요.</item>
+        <item>이 기기의 인터넷 연결을 확인하세요.</item>
+        <item>다시 시도하세요. 계속 실패하면 진단 정보를 복사하세요.</item>
+        <item>이 기기</item>
+        <item>Pen 릴레이</item>
+        <item>{0}의 GOAT</item>
+        <item>실패</item>
+        <item>확인 안 함</item>
+        <item>원인</item>
+        <item>시도 횟수</item>
+        <item>다음 재시도</item>
+        <item>경로</item>
+        <item>앱 버전</item>
+        <item>오류</item>
+        <item>꺼짐</item>
+        <item>연결됨 · {0}</item>
+        <item>연결 중…</item>
+        <item>다시 연결 중…</item>
+        <item>연결이 거부됐어요. 다시 연결하세요</item>
+        <item>오프라인</item>
+        <item>직접 LAN</item>
+        <item>Tailscale</item>
+        <item>Pen 릴레이</item>
+    </string-array>
+</resources>

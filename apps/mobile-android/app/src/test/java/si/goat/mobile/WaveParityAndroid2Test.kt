@@ -42,6 +42,7 @@ import si.goat.mobile.core.push.NotificationBadgeSynchronizer
 import si.goat.mobile.core.auth.NotificationPrivacyMode
 import si.goat.mobile.core.push.NotificationQuickActionBuilder
 import si.goat.mobile.core.push.NotificationReplyActionReceiver
+import si.goat.mobile.core.push.NotificationRequestKind
 import si.goat.mobile.features.threads.NullableGuard
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.threads.PersistenceControlAction
@@ -446,7 +447,7 @@ class WaveParityAndroid2Test {
 
     @Test
     fun par14_actionBuilderCreatesMutableRemoteInputAndImmutableApproveDenyActions() {
-        val actions = NotificationQuickActionBuilder.buildActions(
+        fun actionsFor(kind: NotificationRequestKind) = NotificationQuickActionBuilder.buildActions(
             context = context,
             environmentId = "env-1",
             threadId = "thr-9",
@@ -454,11 +455,10 @@ class WaveParityAndroid2Test {
             alertKind = "needs_you",
             notificationTag = "env-1/ev-1",
             notificationId = 0,
+            requestKind = kind,
         )
-        assertEquals(3, actions.size)
-        val replyAction = actions[0]
-        val approveAction = actions[1]
-        val denyAction = actions[2]
+        val replyAction = actionsFor(NotificationRequestKind.QUESTION).single()
+        val (approveAction, denyAction) = actionsFor(NotificationRequestKind.APPROVAL).also { assertEquals(2, it.size) }
 
         assertEquals(1, replyAction.remoteInputs?.size)
         assertEquals(NotificationReplyActionReceiver.KEY_DIRECT_REPLY_TEXT, replyAction.remoteInputs!![0].resultKey)
@@ -523,6 +523,7 @@ class WaveParityAndroid2Test {
             putExtra(NotificationReplyActionReceiver.EXTRA_ENVIRONMENT_ID, "env-1")
             putExtra(NotificationReplyActionReceiver.EXTRA_THREAD_ID, "thr-9")
             putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_ID, "req-approve-1")
+            putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_KIND, "approval")
             putExtra(NotificationReplyActionReceiver.EXTRA_NOTIFICATION_TAG, postedTag)
             putExtra(NotificationReplyActionReceiver.EXTRA_NOTIFICATION_ID, 0)
         }
@@ -541,6 +542,7 @@ class WaveParityAndroid2Test {
             putExtra(NotificationReplyActionReceiver.EXTRA_ENVIRONMENT_ID, "env-1")
             putExtra(NotificationReplyActionReceiver.EXTRA_THREAD_ID, "thr-9")
             putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_ID, "req-deny-2")
+            putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_KIND, "approval")
         }
         receiver.onReceive(context, denyIntent)
         val denyParams = JSONObject(bridge.sentRpcs.last { it.method == "resolve_request" }.paramsJson)
@@ -553,6 +555,7 @@ class WaveParityAndroid2Test {
             putExtra(NotificationReplyActionReceiver.EXTRA_ENVIRONMENT_ID, "env-1")
             putExtra(NotificationReplyActionReceiver.EXTRA_THREAD_ID, "thr-9")
             putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_ID, "req-ask-3")
+            putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_KIND, "question")
         }
         val remoteInput = RemoteInput.Builder(NotificationReplyActionReceiver.KEY_DIRECT_REPLY_TEXT).build()
         RemoteInput.addResultsToIntent(
@@ -769,6 +772,7 @@ class WaveParityAndroid2Test {
             putExtra(NotificationReplyActionReceiver.EXTRA_ENVIRONMENT_ID, "env-1")
             putExtra(NotificationReplyActionReceiver.EXTRA_THREAD_ID, "thr-9")
             putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_ID, "req-fail-1")
+            putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_KIND, "approval")
             putExtra(NotificationReplyActionReceiver.EXTRA_ALERT_KIND, "needs_you")
             putExtra(NotificationReplyActionReceiver.EXTRA_NOTIFICATION_TAG, postedTag)
             putExtra(NotificationReplyActionReceiver.EXTRA_NOTIFICATION_ID, 0)

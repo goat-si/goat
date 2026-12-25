@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b33_notification_reply">Ответить</string>
+    <string name="b33_notification_approve">Одобрить</string>
+    <string name="b33_notification_deny">Отклонить</string>
+    <string name="b33_notification_failed">Не удалось отправить ответ. Нажмите, чтобы открыть GOAT.</string>
+    <string name="b33_notification_answer_in_app">Ничего не отправлено. Нажмите, чтобы ответить в GOAT.</string>
+    <string name="b33_pair_remove_body">Новый компьютер подключён. Если удалить %1$s, его черновики, неотправленные сообщения и задачи будут удалены с этого телефона.</string>
+    <string name="b33_account_plan_free">Использование локально и на связанных компьютерах бесплатно.</string>
+    <string name="b33_account_plan_paid">Этот тариф относится к вашему аккаунту GOAT.</string>
+    <string name="b33_report_intro">Что не так с этим ответом?</string>
+    <string name="b33_report_reason_harmful">Вредный или опасный</string>
+    <string name="b33_report_reason_hateful">Ненависть или травля</string>
+    <string name="b33_report_reason_sexual">Сексуальное содержание</string>
+    <string name="b33_report_reason_misleading">Ложный или вводящий в заблуждение</string>
+    <string name="b33_report_reason_private">Раскрывает личные данные</string>
+    <string name="b33_report_reason_other">Другое</string>
+    <string name="b33_report_details">Подробности (необязательно)</string>
+    <string name="b33_report_details_hint">Необязательно. Опишите проблему или вставьте нужный фрагмент.</string>
+    <string name="b33_report_consent">Я согласен поделиться этой жалобой с командой GOAT.</string>
+    <string name="b33_report_create">Создать жалобу</string>
+    <string name="b33_report_ready_title">Жалоба готова</string>
+    <string name="b33_report_ready_body">Пока ничего не отправлено: GOAT не может отправлять жалобы из приложения. Скопируйте жалобу и отправьте её на %1$s.</string>
+    <string name="b33_report_copy">Скопировать жалобу</string>
+    <string name="b33_report_copied">Жалоба скопирована</string>
+    <string name="b33_report_done">Готово</string>
+    <string name="b33_report_line_reason">Причина: %1$s</string>
+    <string name="b33_report_line_details">Подробности: %1$s</string>
+    <string name="b33_report_line_app">GOAT для Android %1$s</string>
+    <string-array name="b33_connection_text">
+        <item>Устройству не удалось подготовить подключение</item>
+        <item>GOAT на {0} не принял это устройство</item>
+        <item>Ретранслятор ограничивает подключения к {0}</item>
+        <item>{0} не в сети</item>
+        <item>Устройство не может связаться с GOAT на {0}</item>
+        <item>Снова свяжите этот телефон с {0}.</item>
+        <item>Перезапустите GOAT на этом устройстве.</item>
+        <item>Если ошибка повторяется, удалите {0} с этого устройства и добавьте снова.</item>
+        <item>Проверьте, что GOAT запущен на {0}.</item>
+        <item>Если GOAT запущен на {0}, снова свяжите с ним этот телефон.</item>
+        <item>Подождите минуту. GOAT повторит попытку сам.</item>
+        <item>В той же сети добавьте прямой адрес для {0}.</item>
+        <item>Включите {0} и подключите его к интернету.</item>
+        <item>Проверьте подключение устройства к интернету.</item>
+        <item>Повторите попытку. Если ошибка повторяется, скопируйте диагностику.</item>
+        <item>Это устройство</item>
+        <item>Ретранслятор Pen</item>
+        <item>GOAT на {0}</item>
+        <item>Ошибка</item>
+        <item>Не проверено</item>
+        <item>Причина</item>
+        <item>Попытки</item>
+        <item>Следующая попытка</item>
+        <item>Маршрут</item>
+        <item>Версия приложения</item>
+        <item>Ошибка</item>
+        <item>Выключено</item>
+        <item>Подключено · {0}</item>
+        <item>Подключение…</item>
+        <item>Переподключение…</item>
+        <item>Связь отклонена. Свяжите снова</item>
+        <item>Не в сети</item>
+        <item>Прямая LAN</item>
+        <item>Tailscale</item>
+        <item>Ретранслятор Pen</item>
+    </string-array>
+</resources>

@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android Beta .33: notification buttons, connection help, replacing a computer, the plan note and reports of AI output. -->
+<resources>
+    <!-- Notification buttons (core/push). -->
+    <string name="b33_notification_reply">Reply</string>
+    <string name="b33_notification_approve">Approve</string>
+    <string name="b33_notification_deny">Deny</string>
+    <string name="b33_notification_failed">Could not send response. Tap to open GOAT.</string>
+    <string name="b33_notification_answer_in_app">Nothing was sent. Tap to answer in GOAT.</string>
+    <!-- Removing the old computer after "Change machine". -->
+    <string name="b33_pair_remove_body">The new computer is connected. If you remove %1$s, its drafts, unsent messages and tasks are deleted from this phone.</string>
+    <!-- Plan note on the account page. It names no place to buy, change or pay for a plan. -->
+    <string name="b33_account_plan_free">Local and paired machine usage is free.</string>
+    <string name="b33_account_plan_paid">This plan belongs to your GOAT account.</string>
+    <!-- Reporting what an AI wrote (Google Play, AI-Generated Content). The title is b28_report_action. -->
+    <string name="b33_report_intro">What is wrong with this response?</string>
+    <string name="b33_report_reason_harmful">Harmful or dangerous</string>
+    <string name="b33_report_reason_hateful">Hateful or harassing</string>
+    <string name="b33_report_reason_sexual">Sexual content</string>
+    <string name="b33_report_reason_misleading">False or misleading</string>
+    <string name="b33_report_reason_private">Shows private information</string>
+    <string name="b33_report_reason_other">Something else</string>
+    <string name="b33_report_details">Details (optional)</string>
+    <string name="b33_report_details_hint">Optional. Describe the problem or paste the part you mean.</string>
+    <string name="b33_report_consent">I agree to share this report with the GOAT team.</string>
+    <string name="b33_report_create">Create report</string>
+    <string name="b33_report_ready_title">Report ready</string>
+    <string name="b33_report_ready_body">Nothing has been sent yet, because GOAT can\'t send reports from the app. Copy the report and email it to %1$s.</string>
+    <string name="b33_report_copy">Copy report</string>
+    <string name="b33_report_copied">Report copied</string>
+    <string name="b33_report_done">Done</string>
+    <string name="b33_report_line_reason">Reason: %1$s</string>
+    <string name="b33_report_line_details">Details: %1$s</string>
+    <string name="b33_report_line_app">GOAT for Android %1$s</string>
+
+    <!-- What LivePairingHost writes about a connection, and the same in the language of the phone, in the same order (CopyTranslator). -->
+    <string-array name="b33_connection_source" translatable="false">
+        <item>This device could not prepare the connection</item>
+        <item>GOAT on {0} did not accept this device</item>
+        <item>The relay is limiting connections to {0}</item>
+        <item>{0} is offline</item>
+        <item>This device can\'t reach GOAT on {0}</item>
+        <item>Pair this phone with {0} again.</item>
+        <item>Restart GOAT on this device.</item>
+        <item>If it keeps failing, remove {0} from this device and add it again.</item>
+        <item>Make sure GOAT is running on {0}.</item>
+        <item>If GOAT is running on {0}, pair this phone with it again.</item>
+        <item>Wait a minute. GOAT retries on its own.</item>
+        <item>On the same network, add a direct address for {0}.</item>
+        <item>Turn on {0} and connect it to the internet.</item>
+        <item>Check this device\'s internet connection.</item>
+        <item>Retry. If it keeps failing, copy the diagnostics.</item>
+        <item>This device</item>
+        <item>Pen relay</item>
+        <item>GOAT on {0}</item>
+        <item>Failed</item>
+        <item>Not checked</item>
+        <item>Cause</item>
+        <item>Attempts</item>
+        <item>Next retry</item>
+        <item>Route</item>
+        <item>App version</item>
+        <item>Error</item>
+        <item>Off</item>
+        <item>Connected · {0*}</item>
+        <item>Connecting…</item>
+        <item>Reconnecting…</item>
+        <item>Pairing refused — re-pair required</item>
+        <item>Offline</item>
+        <item>Direct LAN</item>
+        <item>Tailscale</item>
+        <item>Pen Relay</item>
+    </string-array>
+    <string-array name="b33_connection_text">
+        <item>This device could not prepare the connection</item>
+        <item>GOAT on {0} did not accept this device</item>
+        <item>The relay is limiting connections to {0}</item>
+        <item>{0} is offline</item>
+        <item>This device can\'t reach GOAT on {0}</item>
+        <item>Pair this phone with {0} again.</item>
+        <item>Restart GOAT on this device.</item>
+        <item>If it keeps failing, remove {0} from this device and add it again.</item>
+        <item>Make sure GOAT is running on {0}.</item>
+        <item>If GOAT is running on {0}, pair this phone with it again.</item>
+        <item>Wait a minute. GOAT retries on its own.</item>
+        <item>On the same network, add a direct address for {0}.</item>
+        <item>Turn on {0} and connect it to the internet.</item>
+        <item>Check this device\'s internet connection.</item>
+        <item>Retry. If it keeps failing, copy the diagnostics.</item>
+        <item>This device</item>
+        <item>Pen relay</item>
+        <item>GOAT on {0}</item>
+        <item>Failed</item>
+        <item>Not checked</item>
+        <item>Cause</item>
+        <item>Attempts</item>
+        <item>Next retry</item>
+        <item>Route</item>
+        <item>App version</item>
+        <item>Error</item>
+        <item>Off</item>
+        <item>Connected · {0}</item>
+        <item>Connecting…</item>
+        <item>Reconnecting…</item>
+        <item>Pairing refused — re-pair required</item>
+        <item>Offline</item>
+        <item>Direct LAN</item>
+        <item>Tailscale</item>
+        <item>Pen Relay</item>
+    </string-array>
+</resources>

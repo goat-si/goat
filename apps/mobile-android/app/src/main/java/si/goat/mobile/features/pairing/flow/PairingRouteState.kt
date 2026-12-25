@@ -72,8 +72,8 @@ data class IncomingPenLinkState(val link: PenPairingDeepLink, val inspecting: Bo
 
 /** RN `Dialog.alert` / `Dialog.confirm` calls of the page. */
 sealed interface PairingDialog {
-    /** confirmHubRemoval.ts: "Remove {hub}?". */
-    data class RemoveOldHub(val hubLabel: String, val notice: String) : PairingDialog
+    /** confirmHubRemoval.ts: "Remove {hub}?". [notice] names the computers that go with it, if any. */
+    data class RemoveOldHub(val hubLabel: String, val notice: String?) : PairingDialog
 
     /** A computer that was confirmed on this phone answers with other keys. */
     data class ConfirmedMachineChanged(val machine: String) : PairingDialog

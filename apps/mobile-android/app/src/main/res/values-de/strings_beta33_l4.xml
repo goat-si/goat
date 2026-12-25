@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b33_notification_reply">Antworten</string>
+    <string name="b33_notification_approve">Genehmigen</string>
+    <string name="b33_notification_deny">Ablehnen</string>
+    <string name="b33_notification_failed">Antwort konnte nicht gesendet werden. Tippen Sie, um GOAT zu öffnen.</string>
+    <string name="b33_notification_answer_in_app">Es wurde nichts gesendet. Tippen Sie, um in GOAT zu antworten.</string>
+    <string name="b33_pair_remove_body">Der neue Computer ist verbunden. Wenn Sie %1$s entfernen, werden seine Entwürfe, nicht gesendeten Nachrichten und Aufgaben von diesem Telefon gelöscht.</string>
+    <string name="b33_account_plan_free">Die Nutzung lokaler und gekoppelter Geräte ist kostenlos.</string>
+    <string name="b33_account_plan_paid">Dieser Tarif gehört zu Ihrem GOAT-Konto.</string>
+    <string name="b33_report_intro">Was stimmt mit dieser Antwort nicht?</string>
+    <string name="b33_report_reason_harmful">Schädlich oder gefährlich</string>
+    <string name="b33_report_reason_hateful">Hass oder Belästigung</string>
+    <string name="b33_report_reason_sexual">Sexuelle Inhalte</string>
+    <string name="b33_report_reason_misleading">Falsch oder irreführend</string>
+    <string name="b33_report_reason_private">Zeigt private Informationen</string>
+    <string name="b33_report_reason_other">Etwas anderes</string>
+    <string name="b33_report_details">Einzelheiten (optional)</string>
+    <string name="b33_report_details_hint">Optional. Beschreiben Sie das Problem oder fügen Sie die betreffende Stelle ein.</string>
+    <string name="b33_report_consent">Ich bin damit einverstanden, diesen Bericht mit dem GOAT-Team zu teilen.</string>
+    <string name="b33_report_create">Bericht erstellen</string>
+    <string name="b33_report_ready_title">Bericht fertig</string>
+    <string name="b33_report_ready_body">Es wurde noch nichts gesendet, weil GOAT Berichte nicht aus der App senden kann. Kopieren Sie den Bericht und senden Sie ihn per E-Mail an %1$s.</string>
+    <string name="b33_report_copy">Bericht kopieren</string>
+    <string name="b33_report_copied">Bericht kopiert</string>
+    <string name="b33_report_done">Fertig</string>
+    <string name="b33_report_line_reason">Grund: %1$s</string>
+    <string name="b33_report_line_details">Einzelheiten: %1$s</string>
+    <string name="b33_report_line_app">GOAT für Android %1$s</string>
+    <string-array name="b33_connection_text">
+        <item>Dieses Gerät konnte die Verbindung nicht vorbereiten</item>
+        <item>GOAT auf {0} hat dieses Gerät nicht akzeptiert</item>
+        <item>Das Relay begrenzt Verbindungen zu {0}</item>
+        <item>{0} ist offline</item>
+        <item>Dieses Gerät erreicht GOAT auf {0} nicht</item>
+        <item>Koppeln Sie dieses Telefon erneut mit {0}.</item>
+        <item>Starten Sie GOAT auf diesem Gerät neu.</item>
+        <item>Wenn es weiterhin fehlschlägt, entfernen Sie {0} von diesem Gerät und fügen Sie es erneut hinzu.</item>
+        <item>Prüfen Sie, ob GOAT auf {0} läuft.</item>
+        <item>Wenn GOAT auf {0} läuft, koppeln Sie dieses Telefon erneut damit.</item>
+        <item>Warten Sie eine Minute. GOAT versucht es von selbst erneut.</item>
+        <item>Fügen Sie im selben Netzwerk eine direkte Adresse für {0} hinzu.</item>
+        <item>Schalten Sie {0} ein und verbinden Sie es mit dem Internet.</item>
+        <item>Prüfen Sie die Internetverbindung dieses Geräts.</item>
+        <item>Versuchen Sie es erneut. Wenn es weiterhin fehlschlägt, kopieren Sie die Diagnose.</item>
+        <item>Dieses Gerät</item>
+        <item>Pen-Relay</item>
+        <item>GOAT auf {0}</item>
+        <item>Fehlgeschlagen</item>
+        <item>Nicht geprüft</item>
+        <item>Ursache</item>
+        <item>Versuche</item>
+        <item>Nächster Versuch</item>
+        <item>Route</item>
+        <item>App-Version</item>
+        <item>Fehler</item>
+        <item>Aus</item>
+        <item>Verbunden · {0}</item>
+        <item>Verbindung wird hergestellt…</item>
+        <item>Verbindung wird wiederhergestellt…</item>
+        <item>Kopplung abgelehnt, bitte erneut koppeln</item>
+        <item>Offline</item>
+        <item>Direktes LAN</item>
+        <item>Tailscale</item>
+        <item>Pen-Relay</item>
+    </string-array>
+</resources>

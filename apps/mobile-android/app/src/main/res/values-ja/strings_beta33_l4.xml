@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b33_notification_reply">返信</string>
+    <string name="b33_notification_approve">承認</string>
+    <string name="b33_notification_deny">拒否</string>
+    <string name="b33_notification_failed">返信を送信できませんでした。タップして GOAT を開いてください。</string>
+    <string name="b33_notification_answer_in_app">何も送信されていません。タップして GOAT で回答してください。</string>
+    <string name="b33_pair_remove_body">新しいコンピューターに接続しました。%1$s を削除すると、その下書き、未送信メッセージ、タスクもこの端末から削除されます。</string>
+    <string name="b33_account_plan_free">ローカルおよびペアリング済みマシンでの利用は無料です。</string>
+    <string name="b33_account_plan_paid">このプランはお使いの GOAT アカウントのものです。</string>
+    <string name="b33_report_intro">この回答の問題点を選んでください。</string>
+    <string name="b33_report_reason_harmful">有害または危険</string>
+    <string name="b33_report_reason_hateful">憎悪表現または嫌がらせ</string>
+    <string name="b33_report_reason_sexual">性的な内容</string>
+    <string name="b33_report_reason_misleading">誤りまたは誤解を招く内容</string>
+    <string name="b33_report_reason_private">個人情報が含まれている</string>
+    <string name="b33_report_reason_other">その他</string>
+    <string name="b33_report_details">詳細（任意）</string>
+    <string name="b33_report_details_hint">任意。問題の内容を書くか、該当する部分を貼り付けてください。</string>
+    <string name="b33_report_consent">この報告を GOAT チームと共有することに同意します。</string>
+    <string name="b33_report_create">報告を作成</string>
+    <string name="b33_report_ready_title">報告の準備ができました</string>
+    <string name="b33_report_ready_body">GOAT はアプリから報告を送信できないため、まだ何も送信されていません。報告をコピーして %1$s にメールで送ってください。</string>
+    <string name="b33_report_copy">報告をコピー</string>
+    <string name="b33_report_copied">報告をコピーしました</string>
+    <string name="b33_report_done">完了</string>
+    <string name="b33_report_line_reason">理由: %1$s</string>
+    <string name="b33_report_line_details">詳細: %1$s</string>
+    <string name="b33_report_line_app">Android 版 GOAT %1$s</string>
+    <string-array name="b33_connection_text">
+        <item>この端末で接続の準備ができませんでした</item>
+        <item>{0} の GOAT がこの端末を受け付けませんでした</item>
+        <item>リレーが {0} への接続を制限しています</item>
+        <item>{0} はオフラインです</item>
+        <item>この端末から {0} の GOAT に接続できません</item>
+        <item>この端末を {0} ともう一度ペアリングしてください。</item>
+        <item>この端末で GOAT を再起動してください。</item>
+        <item>それでも失敗する場合は、この端末から {0} を削除して追加し直してください。</item>
+        <item>{0} で GOAT が動作していることを確認してください。</item>
+        <item>{0} で GOAT が動作している場合は、この端末をもう一度ペアリングしてください。</item>
+        <item>1 分ほどお待ちください。GOAT が自動で再試行します。</item>
+        <item>同じネットワーク上の場合は、{0} の直接アドレスを追加してください。</item>
+        <item>{0} の電源を入れてインターネットに接続してください。</item>
+        <item>この端末のインターネット接続を確認してください。</item>
+        <item>もう一度お試しください。それでも失敗する場合は、診断情報をコピーしてください。</item>
+        <item>この端末</item>
+        <item>Pen リレー</item>
+        <item>{0} の GOAT</item>
+        <item>失敗</item>
+        <item>未確認</item>
+        <item>原因</item>
+        <item>試行回数</item>
+        <item>次の再試行</item>
+        <item>経路</item>
+        <item>アプリのバージョン</item>
+        <item>エラー</item>
+        <item>オフ</item>
+        <item>接続済み · {0}</item>
+        <item>接続中…</item>
+        <item>再接続中…</item>
+        <item>ペアリングが拒否されました。もう一度ペアリングしてください</item>
+        <item>オフライン</item>
+        <item>直接 LAN</item>
+        <item>Tailscale</item>
+        <item>Pen リレー</item>
+    </string-array>
+</resources>
