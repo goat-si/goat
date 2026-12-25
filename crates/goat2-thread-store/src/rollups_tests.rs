@@ -207,6 +207,18 @@ fn a_group_read_covers_threads_whose_history_is_not_known_yet() {
 }
 
 #[test]
+fn a_group_read_covers_the_end_of_a_finished_run() {
+    let mut index = RollupIndex::default();
+    index.put(&under(card("done", 7, 0), "root"));
+    // The reply is line 5, and the run ends at line 7, where the phone's alert is placed.
+    index.note_scan("done", 5, 7);
+    let seen = index.group_row("thread:root").unwrap().latest_seq;
+    index.mark_group("thread:root", seen).unwrap();
+    assert_eq!(index.unread("done"), Some(false));
+    assert_eq!(index.read_state("done").unwrap().read, 7);
+}
+
+#[test]
 fn a_group_read_from_the_future_or_of_no_group_changes_nothing() {
     let mut index = RollupIndex::default();
     index.put(&under(card("a", 5, 0), "root"));

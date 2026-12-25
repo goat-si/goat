@@ -208,15 +208,22 @@ export function useReadBaselines(ui: UiState, setUi: UiStore["set"]): void {
 
 /** The browser is handling an input of the person right now (a click that opened the conversation, say). A window that
  * marks its open conversation read without one moves the unread dot and leaves the phone's alert alone. */
-export const readByPerson = (): boolean => !!navigator.userActivation?.isActive;
+export function readByPerson(client: HostClient, key: string): boolean {
+  if (navigator.userActivation?.isActive) return true;
+  attended?.forgetAttended(client, key);
+  return false;
+}
 
 let attended: typeof import("./attendedReadWatch.ts") | undefined;
 
 /** The code for it loads with the first input. */
 function personInput(client: HostClient, key: string | null | undefined, event: Event): void {
-  if (!key || !event.isTrusted) return;
-  if (attended) attended.attendedInput(client, key);
-  else void import("./attendedReadWatch.ts").then((m) => (attended = m).attendedInput(client, key));
+  if (!key || !event.isTrusted || !document.hasFocus() || !client.readAttended()) return;
+  // Taken now: what arrives while the code loads was not there to see.
+  const seq = client.getSnapshot().state.cards[key]?.appliedSeq;
+  if (seq === undefined) return;
+  if (attended) attended.attendedInput(client, key, seq);
+  else void import("./attendedReadWatch.ts").then((m) => (attended = m).attendedInput(client, key, seq));
 }
 
 /** Reads the open conversation once the person is really there: the first real input clears the phone. */
